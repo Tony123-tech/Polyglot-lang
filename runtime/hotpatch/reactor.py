@@ -58,7 +58,7 @@ def _poller_fd(selector: selectors.BaseSelector) -> int | None:
         return None
     try:
         return int(fileno())
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
 
 

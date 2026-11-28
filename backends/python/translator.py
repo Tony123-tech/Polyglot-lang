@@ -453,7 +453,7 @@ def _runtime_assert(
         if rest and render is not None:
             try:
                 message = render(*rest)
-            except IndexError, KeyError, ValueError:
+            except (IndexError, KeyError, ValueError):
                 message = str(fmt)
         else:
             message = str(fmt)

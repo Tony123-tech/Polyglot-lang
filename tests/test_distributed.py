@@ -6,12 +6,12 @@ import json
 import socket
 import struct
 import time
-import tomllib
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
 import pytest
+import tomllib
 
 from compiler.analysis.monomorph import monomorphize
 from compiler.core.lexer import lex

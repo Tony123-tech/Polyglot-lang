@@ -77,7 +77,7 @@ def _normalize_span(span: tuple[int, int] | None) -> tuple[int, int] | None:
         return None
     try:
         return (int(span[0]), int(span[1]))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 

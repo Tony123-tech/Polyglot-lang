@@ -122,7 +122,7 @@ def _error_span(
     if isinstance(span, (tuple, list)) and len(span) == 2:
         try:
             start, end = int(span[0]), int(span[1])
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             pass
         else:
             if 0 <= start <= end <= len(source):
@@ -228,7 +228,7 @@ def span_to_lsp_range(
     if isinstance(span, (tuple, list)) and len(span) == 2:
         try:
             start, end = int(span[0]), int(span[1])
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             start, end = -1, -1
         if 0 <= start <= end <= len(source):
             return {
@@ -252,7 +252,7 @@ def span_to_lsp_range(
     if isinstance(span, (tuple, list)) and len(span) == 2:
         try:
             width = max(1, int(span[1]) - int(span[0]))
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             width = 1
     if start_line < len(lines):
         end_offset = start["character"] + _utf16_length(

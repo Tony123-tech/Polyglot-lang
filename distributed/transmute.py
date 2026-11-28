@@ -600,7 +600,7 @@ def _probe(value: Any) -> bytes:
     writer = Writer()
     try:
         _Encoder(writer).value(value)
-    except DistributedError, WireError:
+    except (DistributedError, WireError):
         return repr(value).encode("utf-8", "backslashreplace")
     return writer.build()
 

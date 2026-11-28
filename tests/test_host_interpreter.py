@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
+import tomllib
 
 from diagnostics.host import (
     MIN_LABEL,

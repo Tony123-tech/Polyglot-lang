@@ -285,7 +285,7 @@ def pyinterop_bind_callable(
         _fail("E001", f"unsupported binding source: {origin!r}")
     try:
         signature = inspect.signature(callable_value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         _fail("E004", f"cannot inspect callable {symbol}")
     required = sum(
         1

@@ -2831,3 +2831,30 @@ the process and toolchain startup each assertion drags in. A test that needs a
 compiler is a different category from a test that needs a compiler's output, and
 the two belong in different lanes — but each lane needs one canary of the other,
 or the split quietly stops testing what it claims to test.
+
+## Reading the source on Python 3.10
+
+**Symptom:** `python3.10 -m compileall compiler backends api runtime diagnostics
+tools tests` refused 25 modules. The syntax was not merely old-fashioned, it was
+3.14-only: `except ValueError, TypeError:` (PEP 758), `type Span = ...` and
+`def f[T](...)` (PEP 695), and an f-string nested inside an f-string with the
+same quote character (PEP 701).
+
+**Cause:** the project has run on 3.14 from the start, so the newer grammar was
+free. Nothing in the toolchain noticed: ruff's `target-version` defaulted to the
+interpreter running it, `requires-python` said `>=3.14.8`, and CI only ever
+installed 3.14.
+
+**Fix:** every `except A, B:` is parenthesised (40 sites, 28 files), the three
+`type X = ...` aliases became plain assignments (`X = A | B` is a runtime union
+from 3.10 on), the nine PEP 695 type parameters became `TypeVar` declarations
+(`Generic[T]` bases for the three generic classes, `typing.Self` behind an
+`ImportError` fallback because 3.11 owns it), and two nested f-strings compute
+their columns before formatting. `[tool.ruff] target-version = "py310"` makes a
+3.11+ construct a lint error rather than a runtime one.
+
+**Lesson:** "it runs on the interpreter I use" is not a compatibility claim, and
+grammar is the cheapest part of one to check — `compileall` under the old
+interpreter answers in seconds what a test matrix answers in hours. The expensive
+part is behaviour, not syntax, so the syntax pass is worth doing first precisely
+because it is the part that cannot fail silently.

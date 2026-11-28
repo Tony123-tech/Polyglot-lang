@@ -560,7 +560,7 @@ class NativeBackend(BackendBase):
                 capture_output=True,
                 text=True,
             )
-        except OSError, subprocess.CalledProcessError:
+        except (OSError, subprocess.CalledProcessError):
             shutil.rmtree(seed, ignore_errors=True)
             return
         if seed.is_dir() and not target.exists():
@@ -734,7 +734,7 @@ def _fragment_filename(name: str, digest: str) -> str:
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 

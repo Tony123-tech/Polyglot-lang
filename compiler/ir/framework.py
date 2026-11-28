@@ -65,7 +65,7 @@ __all__ = [
     "ir_verify_dual_backend_invariants",
 ]
 
-type Span = tuple[int, int] | None
+Span = tuple[int, int] | None
 
 UNIT = "()"
 UNKNOWN = "?"
@@ -1861,7 +1861,7 @@ def _eval_binary(op: str, left: Any, right: Any) -> tuple[bool, Any]:
         return False, None
     try:
         return True, func(left, right)
-    except ArithmeticError, TypeError, ValueError, OverflowError:
+    except (ArithmeticError, TypeError, ValueError, OverflowError):
         return False, None
 
 
@@ -1874,7 +1874,7 @@ def _eval_unary(op: str, value: Any) -> tuple[bool, Any]:
             return True, not value
         if op == "+":
             return True, +value
-    except ArithmeticError, TypeError, ValueError:
+    except (ArithmeticError, TypeError, ValueError):
         return False, None
     return False, None
 

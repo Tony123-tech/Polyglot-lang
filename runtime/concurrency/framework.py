@@ -28,7 +28,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import IO, Any, Literal, Protocol, Self
+from typing import IO, Any, Generic, Literal, Protocol, TypeVar
+
+try:  # `typing.Self` is 3.11+; the floor is 3.10 and the alias is erased.
+    from typing import Self
+except ImportError:  # pragma: no cover - exercised only on 3.10
+    Self = TypeVar("Self")
 
 
 class ConcurrencyError(RuntimeError):
@@ -141,7 +146,11 @@ class TaskScope:
         self._executor.shutdown(wait=True, cancel_futures=True)
 
 
-def conc_spawn_scoped_task[T](
+# PEP 695 is 3.12-only and the floor is 3.10; the parameter is erased at runtime.
+T = TypeVar("T")
+
+
+def conc_spawn_scoped_task(
     scope: TaskScope,
     name: str,
     fn: Callable[..., T],
@@ -214,7 +223,7 @@ def conc_acquire_lock_ordered(
 # ---------------------------------------------------------------------------
 
 
-class ResourceGuard[T]:
+class ResourceGuard(Generic[T]):
     """Idempotent context-manager guard that releases a resource on exit.
 
     ``__del__`` is a best-effort fallback for forgotten guards; deterministic
@@ -289,7 +298,7 @@ class ResourceGuard[T]:
             pass
 
 
-def conc_release_guard_on_drop[T](
+def conc_release_guard_on_drop(
     resource: T,
     releaser: Callable[[T], None] | None = None,
     *,
@@ -327,7 +336,7 @@ class ChannelEmptyError(ConcurrencyError):
     """Raised when no item arrives before a ``get`` timeout."""
 
 
-class BoundedChannel[T]:
+class BoundedChannel(Generic[T]):
     """Fixed-capacity FIFO with blocking, close-aware put/get operations."""
 
     def __init__(self, capacity: int, *, name: str = "channel") -> None:
@@ -562,7 +571,7 @@ class FutureTimeoutError(ConcurrencyError):
         self.timed_out = True
 
 
-def conc_timeout_future_cleanly[T](
+def conc_timeout_future_cleanly(
     future: Future[T],
     *,
     timeout: float,
@@ -746,7 +755,7 @@ class WorkerPool:
         """Whether the pool's executor has been shut down."""
         return self._closed
 
-    def submit[T](
+    def submit(
         self,
         name: str,
         fn: Callable[..., T],
@@ -1028,7 +1037,7 @@ class AuditReport:
         return not self.open and not self.cleanup_errors
 
 
-class TrackedHandle[T]:
+class TrackedHandle(Generic[T]):
     """Wrapper that closes a resource once and reports to its registry."""
 
     def __init__(
@@ -1106,7 +1115,7 @@ class HandleRegistry:
         with self._lock:
             return tuple(self._handles.values())
 
-    def track[T](
+    def track(
         self,
         kind: HandleKind,
         name: str,
@@ -1140,7 +1149,7 @@ class HandleRegistry:
         resource = open(path, mode)  # noqa: SIM115 - ownership moves to the guard
         return self.track("file", os.fspath(path), resource)
 
-    def track_socket_like[T](self, resource: T, *, name: str) -> TrackedHandle[T]:
+    def track_socket_like(self, resource: T, *, name: str) -> TrackedHandle[T]:
         """Track any socket-like object exposing ``close()`` (no socket import)."""
         return self.track("socket", name, resource)
 

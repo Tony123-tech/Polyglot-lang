@@ -114,7 +114,7 @@ def _normalize_outcome(result: Any) -> tuple[int, str, str]:
         payload = _mapping(result, "runner result")
         try:
             returncode = int(payload["returncode"])
-        except KeyError, TypeError, ValueError:
+        except (KeyError, TypeError, ValueError):
             _fail("E008", "runner result has no integer 'returncode'")
         return (
             returncode,
@@ -127,7 +127,7 @@ def _normalize_outcome(result: Any) -> tuple[int, str, str]:
             _text(result.stdout or "", "runner stdout"),
             _text(result.stderr or "", "runner stderr"),
         )
-    except AttributeError, TypeError, ValueError:
+    except (AttributeError, TypeError, ValueError):
         _fail("E008", "runner result must be a mapping or CompletedProcess-like object")
 
 
@@ -723,7 +723,7 @@ def rsk_failure_classify(step: Mapping[str, Any]) -> dict[str, Any]:
     name = _text(payload.get("name", ""), "step name")
     try:
         returncode = int(payload.get("returncode", 0))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         _fail("E008", "check step has a malformed returncode")
     stderr = _text(payload.get("stderr", ""), "step stderr")
     if returncode == 0:

@@ -23,11 +23,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
+
+import tomllib
 
 CommandRunner = Callable[[tuple[str, ...], Path], subprocess.CompletedProcess[str]]
 """Callable invoked as ``runner(args, cwd)``; defaults to :func:`subprocess.run`."""
@@ -996,7 +997,7 @@ def ci_verify_benchmark_regression(
             candidate = int(payload["operations"])
             if candidate > 0:
                 baseline = candidate
-        except OSError, KeyError, TypeError, ValueError:
+        except (OSError, KeyError, TypeError, ValueError):
             baseline = None
 
     if baseline is None:
@@ -1106,7 +1107,7 @@ def ci_verify_release_metadata(
         missing.append("tools.build_ci")
     try:
         spec = importlib.util.find_spec("tools.build_ci.framework")
-    except ImportError, ValueError, TypeError:
+    except (ImportError, ValueError, TypeError):
         spec = None
     if spec is None:
         missing.append("tools.build_ci.framework (not importable)")

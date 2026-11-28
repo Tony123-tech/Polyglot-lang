@@ -29,7 +29,10 @@ import copy
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
-from typing import Any
+from typing import Any, TypeVar
+
+KeyT = TypeVar("KeyT")
+ValueT = TypeVar("ValueT")
 
 import compiler.core.ast_nodes as ast
 from compiler.analysis import monomorph
@@ -1294,8 +1297,12 @@ def typecheck_detect_occurs_check_cycle(
 # 14 - placeholder registration
 # ---------------------------------------------------------------------------
 
+# PEP 695 (`def f[ItemT: ast.Item]`) is 3.12-only; the floor is 3.10, so the
+# type parameter is declared the old way. It is erased at runtime either way.
+ItemT = TypeVar("ItemT", bound=ast.Item)
 
-def monomorph_cache_placeholder_register[ItemT: ast.Item](
+
+def monomorph_cache_placeholder_register(
     cache: MutableMapping[Any, ItemT], key: Any, placeholder: ItemT
 ) -> ItemT:
     """Register an in-progress instantiation in ``cache`` before expanding it.
@@ -1422,7 +1429,7 @@ def monomorph_resolve_recursive_struct(
 # ---------------------------------------------------------------------------
 
 
-def monomorph_unify_cache_keys[KeyT, ValueT](
+def monomorph_unify_cache_keys(
     cache: MutableMapping[KeyT, ValueT],
     aliases: Iterable[tuple[KeyT, KeyT]],
 ) -> int:

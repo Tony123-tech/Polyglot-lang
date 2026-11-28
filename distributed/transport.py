@@ -521,7 +521,7 @@ class TCPNodeServer:
                 if reply is not None:
                     payload = encode_envelope(reply)
                     client.sendall(LENGTH.pack(len(payload)) + payload)
-        except OSError, DistributedError:
+        except (OSError, DistributedError):
             return
         finally:
             try:

@@ -606,7 +606,7 @@ def _validate_local_actions(
         elif action.kind == "loop":
             try:
                 times = int(action.label or "0")
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 _fail("E003", "local repeat count must be an integer", span=span)
             if times < 0:
                 _fail("E003", "local repeat count must be non-negative", span=span)

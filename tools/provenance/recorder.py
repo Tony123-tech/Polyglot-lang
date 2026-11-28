@@ -64,7 +64,7 @@ def _toolchain_version(binary: str) -> tuple[str, bool]:
         )
         text = (result.stdout or result.stderr or "").strip()
         return text.splitlines()[0] if text else "", True
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return "", True
 
 

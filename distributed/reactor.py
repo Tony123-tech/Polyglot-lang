@@ -155,7 +155,7 @@ class Reactor:
     def remove(self, fd: int) -> None:
         try:
             self.selector.unregister(fd)
-        except KeyError, ValueError:
+        except (KeyError, ValueError):
             return
 
     def _invoke(self, callback: Callback, args: tuple[Any, ...]) -> None:

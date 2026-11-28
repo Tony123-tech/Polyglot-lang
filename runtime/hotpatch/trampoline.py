@@ -466,7 +466,7 @@ class ExecutableRegion:
     def available(cls) -> bool:
         try:
             region = cls(_PAGE, name="probe")
-        except HotpatchError, OSError:
+        except (HotpatchError, OSError):
             return False
         region.close()
         return True

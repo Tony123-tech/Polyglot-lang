@@ -291,7 +291,7 @@ class NegExpr:
     value: Expr
 
 
-type Expr = VarExpr | ConstExpr | AddExpr | SubExpr | MulExpr | DivExpr | NegExpr
+Expr = VarExpr | ConstExpr | AddExpr | SubExpr | MulExpr | DivExpr | NegExpr
 
 
 @dataclass(frozen=True)
@@ -376,7 +376,7 @@ class Truth:
     value: bool
 
 
-type Predicate = (
+Predicate = (
     EqExpr
     | NeExpr
     | LeExpr
@@ -840,7 +840,7 @@ def eval_predicate_abstract(predicate: Predicate, state: AbstractState) -> Truth
 # ---------------------------------------------------------------------------
 
 
-type Op = Literal[
+Op = Literal[
     "const",
     "param",
     "add",
@@ -1038,7 +1038,7 @@ def constant_fold_pass() -> IRPass:
                             result = values[0] / values[1]
                         else:
                             result = -values[0]
-                    except IndexError, ZeroDivisionError, TypeError:
+                    except (IndexError, ZeroDivisionError, TypeError):
                         output.append(node)
                         continue
                     output.append(

@@ -6,7 +6,6 @@ import json
 import subprocess
 import sys
 import threading
-import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 import pytest
+import tomllib
 
 from api.visualizer import (
     analyze,

@@ -805,7 +805,7 @@ class QuorumCertificate:
                     allow_nan=False,
                 ).encode("utf-8")
             ).hexdigest()
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return False
         return hmac.compare_digest(expected, self.payload_digest)
 

@@ -84,7 +84,7 @@ def _nullary(address: int) -> int:
 def _close_quietly(selector) -> None:
     try:
         selector.close()
-    except OSError, ValueError:
+    except (OSError, ValueError):
         pass
 
 

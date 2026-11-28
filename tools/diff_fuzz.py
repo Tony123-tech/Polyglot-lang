@@ -914,7 +914,7 @@ def _captured_stdout() -> Iterator[io.StringIO]:
 def _generated_args(function: Callable[..., Any], rng: random.Random) -> list[Any]:
     try:
         parameters = inspect.signature(function).parameters.values()
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return []
     args: list[Any] = []
     for parameter in parameters:

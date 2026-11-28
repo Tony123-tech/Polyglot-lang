@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
+import tomllib
 
 from compiler.core.ast_nodes import FnDecl, StructDecl
 from compiler.core.include_expander import IncludeNotFoundError, load_program

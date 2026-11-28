@@ -278,7 +278,7 @@ def bp_compare_numeric_outputs(
             _fail("E003", f"{name} must be numeric")
         try:
             number = float(value)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             _fail("E003", f"{name} is not numeric: {value!r}")
         if not math.isfinite(number):
             _fail("E003", f"{name} must be finite")

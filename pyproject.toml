@@ -84,5 +84,12 @@ markers = [
 # purge (`rm -rf /tmp/polyglot-pytest`) and never shows up in `git status`.
 addopts = "-m 'not slow and not generated_heavy' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
 
+[tool.ruff]
+# The floor is Python 3.10: the source is parsed and linted as 3.10, so a
+# 3.11+/3.12+ construct is a lint error instead of a runtime surprise on an
+# older host. `requires-python` stays at 3.14 in this batch; both move down
+# together in the commit that finishes the compatibility layer.
+target-version = "py310"
+
 [tool.ruff.lint]
 ignore = ["ISC004", "BLE001", "B017"]

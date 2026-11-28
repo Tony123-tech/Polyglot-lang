@@ -52,7 +52,7 @@ def _read_text(path: Path) -> str | None:
     """Return UTF-8 text for ``path``, or ``None`` when it is absent/unreadable."""
     try:
         return path.read_text(encoding="utf-8")
-    except OSError, UnicodeError:
+    except (OSError, UnicodeError):
         return None
 
 
@@ -374,7 +374,7 @@ def _literal(node: ast.expr | None) -> Any:
     """Return a literal value from an AST node, or ``None``."""
     try:
         return ast.literal_eval(node) if node is not None else None
-    except ValueError, TypeError, SyntaxError:
+    except (ValueError, TypeError, SyntaxError):
         return None
 
 

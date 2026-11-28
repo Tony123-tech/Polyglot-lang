@@ -14,11 +14,12 @@ import os
 import re
 import shutil
 import subprocess
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NoReturn
+
+import tomllib
 
 from backends.rust.codegen import RustCodegen
 from compiler.core.ast_nodes import Program
@@ -765,7 +766,7 @@ def _default_pyo3_version() -> str:
         dependencies = tomllib.loads(manifest.read_text(encoding="utf-8")).get(
             "dependencies", {}
         )
-    except OSError, tomllib.TOMLDecodeError:
+    except (OSError, tomllib.TOMLDecodeError):
         return "0.26"
     dependency = dependencies.get("pyo3", "0.26")
     if isinstance(dependency, Mapping):

@@ -961,7 +961,7 @@ def load_baseline(name: str) -> dict[str, Any] | None:
     path = _baseline_path(name)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, UnicodeDecodeError, json.JSONDecodeError:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if (
         not isinstance(raw, dict)
@@ -1221,12 +1221,10 @@ def _format_cache_section(payload: Mapping[str, Any], color: bool) -> list[str]:
         for scope in scopes:
             name = str(scope.get("scope", "default"))
             scope_rate = _optional_float(scope.get("hit_rate")) or 0.0
-            lines.append(
-                f"  {name:<26}"
-                f"{_value(f'{_count(scope.get("hits")):>8}', color)}"
-                f"{_value(f'{_count(scope.get("misses")):>8}', color)}"
-                f"{_value(f'{scope_rate:>10.4f}', color)}"
-            )
+            hits = _value(f"{_count(scope.get('hits')):>8}", color)
+            misses = _value(f"{_count(scope.get('misses')):>8}", color)
+            rate = _value(f"{scope_rate:>10.4f}", color)
+            lines.append(f"  {name:<26}" + hits + misses + rate)
     else:
         lines.append(_row("scopes", "none", color, warning=True))
 
@@ -1237,12 +1235,10 @@ def _format_cache_section(payload: Mapping[str, Any], color: bool) -> list[str]:
         for name in sorted(backends):
             info = backends[name] or {}
             backend_rate = _optional_float(info.get("hit_rate")) or 0.0
-            lines.append(
-                f"  {name!s:<26}"
-                f"{_value(f'{_count(info.get("hits")):>6}', color)} / "
-                f"{_value(f'{_count(info.get("misses")):<6}', color)}"
-                f"{_value(f'{backend_rate:>10.4f}', color)}"
-            )
+            hits = _value(f"{_count(info.get('hits')):>6}", color)
+            misses = _value(f"{_count(info.get('misses')):<6}", color)
+            rate = _value(f"{backend_rate:>10.4f}", color)
+            lines.append(f"  {name!s:<26}" + hits + " / " + misses + rate)
     else:
         lines.append(_row("backends", "none", color, warning=True))
 

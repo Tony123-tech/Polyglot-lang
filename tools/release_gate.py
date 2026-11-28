@@ -278,7 +278,7 @@ def _allowed_artifact_paths(root: Path, artifacts: Path) -> tuple[str, ...]:
     allowed = [".artifacts", DEFAULT_ARTIFACTS]
     try:
         relative = artifacts.resolve().relative_to(root).as_posix()
-    except ValueError, OSError:
+    except (ValueError, OSError):
         return tuple(allowed)
     if relative not in allowed:
         allowed.append(relative)
@@ -569,7 +569,7 @@ def _run_fuzz_subprocess(
     )
     try:
         payload = json.loads(process.stdout)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         detail = process.stderr.strip() or process.stdout.strip() or "no output"
         return {
             "passed": False,

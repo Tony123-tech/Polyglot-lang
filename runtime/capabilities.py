@@ -1150,7 +1150,7 @@ def span_of(node: Any) -> tuple[int, int] | None:
     if isinstance(span, (tuple, list)) and len(span) == 2:
         try:
             return (int(span[0]), int(span[1]))
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return None
     return None
 
@@ -1257,7 +1257,7 @@ def resolve(cap: Capability) -> Callable[..., Any] | None:
         return None
     try:
         spec = importlib.util.find_spec(cap.module)
-    except ImportError, AttributeError, ValueError:
+    except (ImportError, AttributeError, ValueError):
         # A missing/broken parent package is treated like an absent opt-in
         # module; errors raised by the module itself are never swallowed.
         return None
@@ -1285,7 +1285,7 @@ def _callable_location(
     """
     try:
         signature = inspect.signature(fn)
-    except TypeError, ValueError:  # builtins without an introspectable signature
+    except (TypeError, ValueError):  # builtins without an introspectable signature
         return {}
     positional = [
         parameter.name
@@ -1428,7 +1428,7 @@ def capability_signature(name: str, *, backend: str = "python") -> str:
         return f"{name}(*args, **kwargs) -> PillarError[{cap.code}]"
     try:
         return f"{name}{inspect.signature(fn)}"
-    except TypeError, ValueError:  # pragma: no cover - builtins
+    except (TypeError, ValueError):  # pragma: no cover - builtins
         return f"{name}(*args, **kwargs)"
 
 

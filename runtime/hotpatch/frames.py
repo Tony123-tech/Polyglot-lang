@@ -160,7 +160,7 @@ def _require_writable_locals(
     """
     # Runtime capability gate, not a static compatibility shim: the module can
     # be imported on older interpreters but must refuse live-local migration.
-    if sys.version_info < (3, 13):  # noqa: UP036
+    if sys.version_info < (3, 13):
         raise HotpatchError(
             "this interpreter does not expose writable frame locals",
             code="E007",

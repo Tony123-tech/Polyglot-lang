@@ -404,7 +404,7 @@ def _invoke_runner(
 ) -> subprocess.CompletedProcess[str]:
     try:
         accepts_env = "env" in inspect.signature(runner).parameters
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         accepts_env = True
     process = runner(args, cwd=cwd, env=env) if accepts_env else runner(args, cwd)
     if not hasattr(process, "returncode"):

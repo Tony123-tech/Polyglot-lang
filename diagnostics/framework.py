@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 
 from api.visualizer import (
     diagnostic as visualizer_diagnostic,
@@ -536,7 +536,7 @@ def _normalize_span(
         return None
     try:
         start, end = int(span[0]), int(span[1])
-    except TypeError, ValueError, OverflowError:
+    except (TypeError, ValueError, OverflowError):
         return None
     start, end = max(0, start), max(0, end)
     if end < start:
@@ -1194,7 +1194,11 @@ def _elapsed_seconds(value: Any, *, unit: str, label: str) -> float:
     return elapsed
 
 
-def diag_record_compile_phase_timing[T](
+# PEP 695 is 3.12-only and the floor is 3.10; the parameter is erased at runtime.
+T = TypeVar("T")
+
+
+def diag_record_compile_phase_timing(
     samples: (
         Mapping[str, float | Mapping[str, Any] | Callable[[], T]]
         | Sequence[tuple[str, float | Mapping[str, Any] | Callable[[], T]]]

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ast
 import os
-import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import tomllib
 
 # For a test under tests/, parents[1] is the workspace root. parents[2] is the
 # shared parent of this workspace and the sibling checkout, so it cannot be used

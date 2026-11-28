@@ -120,7 +120,7 @@ class GlobalSelect:
         }
 
 
-type GlobalProtocol = GlobalEnd | GlobalVar | GlobalRec | GlobalSelect
+GlobalProtocol = GlobalEnd | GlobalVar | GlobalRec | GlobalSelect
 
 # ---------------------------------------------------------------------------
 # Local endpoints
@@ -197,7 +197,7 @@ class LocalRecv:
         }
 
 
-type LocalType = LocalEnd | LocalVar | LocalRec | LocalSend | LocalRecv
+LocalType = LocalEnd | LocalVar | LocalRec | LocalSend | LocalRecv
 
 # ---------------------------------------------------------------------------
 # Validation
