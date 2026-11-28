@@ -23,7 +23,7 @@ installation. They are not part of the Python/native parity contract.
 
 ## Requirements
 
-None beyond Python 3.14.8. Every module is pure Python and deterministic.
+None beyond Python 3.10. Every module is pure Python and deterministic.
 
 ```python
 from compiler.gleam_style import (

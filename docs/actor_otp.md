@@ -23,7 +23,7 @@ contract.
 
 ## Requirements
 
-None beyond Python 3.14.8. The model is deterministic: time is supplied by
+None beyond Python 3.10. The model is deterministic: time is supplied by
 the caller as a float, and no wall-clock sleeping is used.
 
 ```python

@@ -1,83 +1,83 @@
-# Python 3.14.8 compatibility plan (design note, not implemented)
+# The Python floor: 3.14.8 → 3.10
 
-This is a design note, not a schedule. Nothing here is shipped: the CLI refuses
-anything below 3.14.8 today, no 3.11–3.13 run is recorded, and the compatibility
-layer described below does not exist (SPEC 9.9.1, 10.57). It is written so that
-the floor is a visible decision rather than a wall, and so the next person to
-pick this up starts from evidence instead of starting over.
+This started as a design note written while the floor was still a wall. It is now
+a record of the change: what the floor actually depended on, what was built to
+remove it, and which measurements back the new claim. SPEC 9.9/9.9.1–9.9.3 and
+10.57 are the normative version of the same facts.
 
-## What the floor actually buys
+## What the old floor depended on
 
-The gate lives in `diagnostics/host.py` (`MIN_VERSION = (3, 14, 8)`,
-`require_supported_python`) and `api/cli.py::main` calls it before it parses
-arguments, so an older interpreter gets one `error:` line and one `help:` line
-instead of a traceback.
+`diagnostics/host.py` held `MIN_VERSION = (3, 14, 8)` and the CLI called it before
+parsing arguments, so an older interpreter got one `error:` line and one `help:`
+line instead of a traceback. The documented reason was PEP 649: under 3.14
+annotations are deferred, so `def add(a: i64) -> i64` does not resolve `i64` at
+definition time. On 3.11–3.13 it does, and the module raises
+`NameError: name 'i64' is not defined` before `@inline_lang` can read its source.
 
-Reading the code, the floor rests on a single mechanism: **when annotations are
-evaluated**. Under PEP 649 (3.14 default) `def add(a: i64) -> i64` does not
-resolve `i64` at definition time. On 3.11–3.13 it does, so the module fails with
-`NameError: name 'i64' is not defined` before the inline-language decorator runs.
+That reasoning was correct but incomplete. Reading the code showed the decorator
+never needs annotation *objects*: `compiler/core/inline_lang.py` re-parses the
+function's source and unparses the annotation nodes itself. So what mattered was
+evaluation timing, not 3.14-specific semantics — and evaluation timing is a
+future-import away on older interpreters.
 
-What matters is that the decorator never needs the annotations as *objects*:
-`compiler/core/inline_lang.py` reads the decorated function's source with
-`inspect.getsource`, and `_format_params`/`_format_return` take
-`ast.unparse` of the annotation nodes. It rebuilds a `fn` header as text and
-parses that. No entry point calls `typing.get_type_hints`, and nothing imports
-`annotationlib`; the only reflective use of annotations in the tree is
-`backends/hotpatch.py` copying `__annotations__` dictionaries verbatim, which is
-version-independent.
+What the note missed was grammar. The source was also written in 3.14-only
+syntax, which no amount of annotation shimming would fix.
 
-So the honest summary is: the floor is about *evaluation timing*, not about
-3.14-only syntax or library features. That makes a lower floor plausible, and
-also explains why the refusal is a one-line check rather than a compatibility
-shim.
+## What was actually needed
 
-## Options
+| Layer | Blocker | Fix |
+| --- | --- | --- |
+| Grammar | PEP 758 bare-tuple `except`, PEP 695 `type X = …` and `def f[T]`, PEP 701 nested same-quote f-strings — 25 modules failed `python3.10 -m compileall` | rewrite to 3.10 grammar; `[tool.ruff] target-version = "py310"` keeps it that way |
+| Annotations | eager evaluation on 3.10–3.13 | `from __future__ import annotations` in every module (two test modules lacked it) |
+| `tomllib` (3.11) | nine modules read `pyproject.toml` | `_compat.py` re-exports `tomllib` or `tomli`; `tomli` is a conditional dependency below 3.11 |
+| `typing.Self` (3.11) | nine modules use it as an annotation | `_compat.py` falls back to a `TypeVar`, safe because the annotation is never evaluated |
+| Declared floor | `requires-python`, `MIN_VERSION`, refusal text, README/GUIDE/SPEC | one commit moves them together |
 
-| Option | What it is | Cost | Risk |
-| --- | --- | --- | --- |
-| A. Keep 3.14.8 only | Status quo, refusal documented in README/SPEC 9.9.2 | None | Every reader on 3.11–3.13 is turned away, including people who only want to read the source |
-| B. Future-import shim | Require `from __future__ import annotations` in modules that declare inline `fn` bodies, then lower the floor | Low: one documented rule, one test, plus a real version matrix | A module that forgets the import fails at import time with `NameError`; the rule is easy to miss because the failure is in the user's file, not in the CLI |
-| C. Import-hook rewrite | A loader that rewrites `def` headers into decorator calls before execution, so annotations never exist | High: a custom finder/loader in the import path, plus debugging surface | Every traceback, `inspect.getsource` call and tool that reads source now depends on the rewrite behaving; `inline_lang` *itself* reads source, so the hook and the decorator would have to agree |
-| D. Annotation backport | Vendor deferred-annotation semantics for 3.11–3.13 | Very high: patching evaluation timing of the host interpreter is not something a library can do safely | Fragile against any interpreter update; would make the project's behaviour differ from the host it runs on |
+Option B from the original note (the future-import shim) was the right shape, but
+it had to be paired with a grammar pass — the note treated the floor as
+"evaluation timing, not 3.14-only syntax", and the `compileall` audit disproved
+that within seconds.
 
-B is the only option whose failure mode is boring: a missing import statement in
-a user module. C changes the import machinery that the whole project is built on
-top of, and D is not a library-level operation at all.
+## The measured matrix
 
-## If B is attempted, in this order
+`pytest -q -m "core_only and not slow"`, one run per interpreter, same tree:
 
-1. **Measure before changing anything.** Create 3.12 and 3.13 environments, run
-   `pytest -q -m core_only`, and write down every failure with its message. The
-   claim "the floor only exists because of annotations" is currently an
-   inference from reading the code, not a measured fact; `backends/hotpatch.py`
-   copying annotations and any framework decorator that inspects signatures are
-   exactly the places where that inference could be wrong.
-2. **Prototype the shim, not the floor.** Add `from __future__ import annotations`
-   to the modules that declare inline `fn` bodies, run the core-only set on the
-   old interpreter, and record what still fails. Only a clean run justifies
-   touching `MIN_VERSION`.
-3. **Lower the floor in one place, with the matrix attached.** `MIN_VERSION`,
-   `pyproject.toml`'s `requires-python`, SPEC 9.9.1, README's Host interpreter
-   section and the changelog move together. The revision of 9.9.1 must name the
-   interpreter versions actually exercised, because "works on 3.11" without a
-   recorded run is the same mistake 10.57 already admits to.
-4. **Keep the refusal path tested.** `tests/test_host_interpreter.py` proves the
-   CLI rejects an unsupported interpreter; a lowered floor needs the same proof
-   for the new one, plus a test that asserts the future-import rule is present
-   in the modules that need it.
+| Interpreter | Result |
+| --- | --- |
+| 3.10.12 | 449 passed, 21 skipped |
+| 3.11 | 449 passed, 21 skipped |
+| 3.12 | 449 passed, 21 skipped |
+| 3.13 | 449 passed, 21 skipped |
+| 3.14.8 (full fast lane) | 2901 passed, 92 skipped |
 
-## What would make the floor stay
+The CI `compat` job runs that selection across 3.10–3.13 and is blocking; the
+3.14 job still owns the full fast and slow lanes.
 
-- A dependency on `annotationlib` or `typing` helpers that only exist in 3.14,
-   or on 3.14-only syntax.
-- A measured 3.11–3.13 failure that the future-import shim cannot reach — for
-   example a decorator that turns annotations into runtime types before
-   `inline_lang` sees the source.
-- A native, WASM or Zig path that fails for a reason unrelated to annotations on
-   the older interpreter. Lowering the Python-side floor while a backend silently
-   breaks would trade one honest refusal for three dishonest partial passes.
+## What this exposed
 
-Until one of those is measured, the floor is a declared requirement, and the
-documentation says so in the same words as SPEC 9.9.1 and 10.57. A reader on
-3.12 should expect the CLI's refusal, not a partial pass.
+The native backend cached by source hash alone, so a 3.14 `libpolyglot_native.so`
+was handed to a 3.10 process: `undefined symbol: PyErr_SetRaisedException` at
+import, reported as an `INTERNALERROR` during collection rather than as a stale
+cache. The cache key now carries an ABI tag (`cp310-linux-x86_64`), the manifest
+records it, `_is_built` rejects a foreign entry, and a `target/` directory is only
+warmed from a build made for the same interpreter. Builds also pin
+`PYO3_PYTHON` to `sys.executable`, because PyO3 otherwise links against whichever
+`python3` is first on `PATH` — on the build machine that was 3.12.
+
+This is the general lesson: a version matrix tests the code, but a *cache* is
+what silently converts a version-independent artefact into a version-specific
+one. The matrix caught it only because the second interpreter was run in the same
+session as the first.
+
+## What would move the floor again
+
+Not "nothing" — the next floor question should start from the same audit:
+
+- `python3.9 -m compileall` clean, and a lint target at `py39`, before any
+  behavioural work;
+- a measured `core_only` run on 3.9, not an inference from 3.10 passing;
+- the dependency floor checked the same way: `lazyscan`, `pytest`, `ruff` and
+  `wasmtime` each have their own `Requires-Python`.
+
+Until then 3.10 is the floor, and the refusal for anything older is a syntax
+question rather than a behaviour one.

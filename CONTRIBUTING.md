@@ -12,7 +12,7 @@ this file. The long form of every step is below.
    `git switch -c fix/<short-name>`.
 2. Install once:
    `python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"`
-   (Python 3.14.8 or later — see below.)
+   (Python 3.10 or later — see below.)
 3. Make the change. If behaviour changed, add a test in the same commit; a fix
    without a covering test has to say so in `NOTES.md`.
 4. Run the quick gate: `make core` — the front end, analysis, diagnostics and
@@ -59,7 +59,7 @@ and layer responsibilities. In short:
     source .venv/bin/activate
     pip install -e ".[dev]"
 
-Python 3.14.8 or later is required. The native backend also requires a
+Python 3.10 or later is required. The native backend also requires a
 Rust toolchain:
 
     rustc --version
@@ -279,6 +279,6 @@ people do not take the same task.
 
 - New to the project's jargon (tier, parity, bounded NLL, guarded failure,
   span)? See [docs/glossary.md](docs/glossary.md).
-- Wondering why Python 3.14.8 is required and whether that can change? See
-  [docs/compatibility_plan.md](docs/compatibility_plan.md) — a design note,
-  explicitly not a promise.
+- Wondering why the floor is 3.10 and how it got there? See
+  [docs/compatibility_plan.md](docs/compatibility_plan.md) — the record of the
+  change, with the interpreter matrix attached.

@@ -26,7 +26,7 @@ contract.
 
 ## Requirements
 
-None beyond Python 3.14.8.
+None beyond Python 3.10.
 
 ```python
 from compiler.mojo_bridge import (

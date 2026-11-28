@@ -4,6 +4,17 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased — Bounded syntax, diagnostics, and codegen expansion
 
+- The host floor drops from Python 3.14.8 to 3.10 (SPEC 9.9). The source is
+  rewritten to 3.10 grammar and linted at `py310`; `_compat.py` supplies
+  `tomllib` (via `tomli` below 3.11) and `typing.Self`; every module carries
+  `from __future__ import annotations`, which is the same deferral PEP 649
+  gives 3.14. `core_only` measured 449 passed, 21 skipped on 3.10, 3.11, 3.12
+  and 3.13, and the CI `compat` job is blocking.
+- The native cache is keyed by interpreter ABI: a build made on one CPython
+  failed to import on another, and the failure surfaced during collection
+  rather than as a rebuild. `_is_built` rejects a manifest recorded for
+  another interpreter, and builds pin `PYO3_PYTHON` to `sys.executable`.
+
 - Paired Python/native support lands for `while let`, `let else`, struct update
   `rest`, type aliases, simple `use`, inline `mod`, and labelled `break`/
   `continue`. `PatConst` lowers to a constant path; `PatMacro` is rejected by one

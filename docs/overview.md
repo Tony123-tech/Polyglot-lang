@@ -11,7 +11,7 @@ WebAssembly text format (`.wat`), and an experimental Zig backend compiles a
 narrow subset to a C-ABI shared library. All backends are selected through the
 same interface and CLI.
 
-Python 3.14.8 or later is required.
+Python 3.10 or later is required.
 
 ## Where to start
 
@@ -24,7 +24,7 @@ Python 3.14.8 or later is required.
 | [CONTRIBUTING](../CONTRIBUTING.md) | Development setup, tests, Makefile, adding error codes/examples |
 | [architecture.md](architecture.md) | ASCII pipeline diagram and layer responsibilities |
 | [glossary.md](glossary.md) | The project's own vocabulary: tier, parity, guarded failure, bounded NLL, span, capability status |
-| [compatibility_plan.md](compatibility_plan.md) | Why Python 3.14.8 is required, the four options for lowering it, and what a version matrix would have to prove |
+| [compatibility_plan.md](compatibility_plan.md) | How the floor moved from 3.14.8 to 3.10: the measured matrix, the two shims, and the native cache defect it exposed |
 | [zig.md](zig.md) | Experimental Zig backend: saturating ops, arbitrary-width integers, `#[parallel]`, SIMD, and boundaries |
 | [gleam_style.md](gleam_style.md) | Gleam-inspired total ADTs, exhaustive matching with missing-pattern witnesses, bit-array patterns, and cross-target contracts |
 | [actor_otp.md](actor_otp.md) | Elixir/OTP-inspired isolated actors, supervision strategies, restart budgets, crash reports, and telemetry |
