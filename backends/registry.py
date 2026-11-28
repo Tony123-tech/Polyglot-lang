@@ -37,8 +37,10 @@ def get_backend(
     Args:
         name: "python" (transpile to Python AST), "native" (compile
             to a Rust/PyO3 extension), "wasm" (emit WAT and run it
-            through wasmtime), or "jit" (encode AArch64 machine code
-            directly; macOS on Apple Silicon only). Default: "python".
+            through wasmtime), "c99" (emit a C translation unit, compile it
+            with the system compiler and bind it through ctypes),
+            or "jit" (encode AArch64 machine code directly; macOS on
+            Apple Silicon only). Default: "python".
         trusted: Allow compilation of untrusted input. If None, read
             from POLYGLOT_TRUSTED (default: "0"). See SECURITY.md.
         target_width: Simulate a 32- or 64-bit usize/isize target.
@@ -91,6 +93,13 @@ def get_backend(
         from zig.backend import ZigBackend
 
         return ZigBackend(trusted=trusted)
+
+    if name == "c99":
+        if target_width is not None:
+            raise ValueError("target_width is supported only by the Python backend")
+        from backends.c99 import C99Backend
+
+        return C99Backend(trusted=trusted)
     raise ValueError(f"Unknown backend: {name!r}")
 
 

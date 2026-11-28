@@ -661,11 +661,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("file", help="Path to the .poly file")
     run_p.add_argument(
         "--backend",
-        choices=["python", "native", "wasm", "jit", "zig"],
+        choices=["python", "native", "wasm", "jit", "zig", "c99"],
         default="python",
         help=(
             "Backend to use (default: python). `jit` emits AArch64 machine "
-            "code directly and requires macOS on Apple Silicon."
+            "code directly and requires macOS on Apple Silicon; `c99` emits a C "
+            "translation unit and needs a C compiler on PATH."
         ),
     )
     run_p.add_argument(
@@ -816,7 +817,7 @@ def build_parser() -> argparse.ArgumentParser:
     exec_src.add_argument("--stdin", action="store_true")
     exec_p.add_argument(
         "--backend",
-        choices=["python", "native", "wasm", "jit", "zig"],
+        choices=["python", "native", "wasm", "jit", "zig", "c99"],
         default="python",
         help="Backend to use (default: python)",
     )
@@ -884,7 +885,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Compile and print the exported names. Used by api.executor.",
     )
     compile_p.add_argument(
-        "--backend", choices=["python", "native", "wasm", "jit", "zig"], required=True
+        "--backend",
+        choices=["python", "native", "wasm", "jit", "zig", "c99"],
+        required=True,
     )
     src = compile_p.add_mutually_exclusive_group(required=True)
     src.add_argument("--stdin", action="store_true")

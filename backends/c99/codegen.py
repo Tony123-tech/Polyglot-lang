@@ -1,0 +1,606 @@
+"""Emit ISO C99 from the Polyglot AST for the experimental ``c99`` backend.
+
+The backend exists to answer a narrow question: how much of the front end compiles
+to something a C compiler accepts, and does it compute the same answers as the
+Python backend? It is deliberately small. The supported slice is scalar numerics
+(``i64``, ``f64``, ``bool``), control flow (``if``/``while``/``loop``, ``break``,
+``continue``, ``return``), user function calls and casts between the two numeric
+types.
+
+Anything outside that slice is refused by name, with the line it came from, rather
+than emitted as something that compiles but means a different thing. A refusal is
+cheap to read and cheap to fix; a silent miscompile is neither.
+
+Two things make the emission less obvious than it looks:
+
+* locals are renamed per scope (``v1_x``, ``v2_x``), because Rust allows shadowing
+  in one block and C does not;
+* a ``let`` without an annotation needs an inferred type, which only works for
+  expressions whose type is decidable from literals, locals, calls and the
+  arithmetic rules. Where it is not decidable the emitter refuses instead of
+  defaulting to a type.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from compiler.core import ast_nodes as A
+
+#: Scalar types this backend can emit. Everything else is refused by name.
+C_TYPES = {
+    "i64": "long long",
+    "f64": "double",
+    "bool": "int",
+}
+
+#: Binary operators that map onto the same C operator with the same semantics.
+BINARY_OPS = {
+    "+": "+",
+    "-": "-",
+    "*": "*",
+    "/": "/",
+    "%": "%",
+    "<": "<",
+    "<=": "<=",
+    ">": ">",
+    ">=": ">=",
+    "==": "==",
+    "!=": "!=",
+    "&&": "&&",
+    "||": "||",
+    "&": "&",
+    "|": "|",
+    "^": "^",
+    "<<": "<<",
+    ">>": ">>",
+}
+
+COMPARISON_OPS = {"<", "<=", ">", ">=", "==", "!=", "&&", "||"}
+BITWISE_OPS = {"&", "|", "^", "<<", ">>"}
+
+
+def _type_label(ty: A.Type) -> str:
+    """Render a type for a refusal message, without mapping it to C."""
+    if isinstance(ty, A.TypeName):
+        if ty.args:
+            return f"{ty.name}<{', '.join(_type_label(arg) for arg in ty.args)}>"
+        return ty.name
+    if isinstance(ty, A.TypeUnit):
+        return "()"
+    return type(ty).__name__
+
+
+#: Constructs whose node class name is not the word a reader would use.
+_EXPR_LABELS = {
+    "For": "`for` loop",
+    "MatchExpr": "`match`",
+    "IfLet": "`if let`",
+    "WhileLet": "`while let`",
+    "MethodCall": "method call",
+    "Field": "field access",
+    "Index": "indexing",
+    "TupleExpr": "tuple",
+    "ArrayExpr": "array literal",
+    "RepeatArray": "repeat array literal",
+    "StructLiteral": "struct literal",
+    "Closure": "closure",
+    "Range": "range expression",
+    "MacroCall": "macro call",
+    "Await": "`await`",
+    "Try": "`?` operator",
+    "LitStr": "string literal",
+    "LitChar": "char literal",
+    "OptionSome": "`Some`",
+    "OptionNone": "`None`",
+    "ResultOk": "`Ok`",
+    "ResultErr": "`Err`",
+}
+
+
+class C99UnsupportedError(NotImplementedError):
+    """The AST contains a construct this backend does not emit.
+
+    The message names the construct rather than the node class, because the
+    message is read by the person holding the source file.
+    """
+
+    def __init__(self, feature: str, line: int = 0) -> None:
+        self.feature = feature
+        self.line = line
+        where = f" at line {line}" if line else ""
+        super().__init__(
+            f"the c99 backend does not support {feature}{where}; "
+            "supported: i64/f64/bool scalars, if/while/loop, break/continue/return, "
+            "user function calls and numeric casts"
+        )
+
+
+@dataclass
+class _Var:
+    c_name: str
+    c_type: str
+
+
+@dataclass
+class _FnSig:
+    c_name: str
+    param_types: list[str]
+    ret_type: str
+
+
+@dataclass
+class CCodeGen:
+    """Translate one ``Program`` into a single C translation unit."""
+
+    program: A.Program
+    #: Emitted declarations, in source order.
+    declarations: list[str] = field(default_factory=list)
+    _sigs: dict[str, _FnSig] = field(default_factory=dict)
+    _scopes: list[dict[str, _Var]] = field(default_factory=list)
+    _counter: int = 0
+    _lines: list[str] = field(default_factory=list)
+    _ret_type: str = "void"
+    _in_loop: int = 0
+
+    # ---- entry -------------------------------------------------------------
+
+    def emit(self) -> str:
+        self._collect_signatures()
+        body_lines: list[str] = []
+        for item in self.program.items:
+            if isinstance(item, A.FnDecl):
+                body_lines.extend(self._emit_fn(item))
+                body_lines.append("")
+            else:
+                raise C99UnsupportedError(
+                    f"item {type(item).__name__} (only `fn` declarations)", item.line
+                )
+        header = [
+            "/* generated by the polyglot c99 backend; do not edit */",
+            "#include <stdint.h>",
+            "",
+        ]
+        protos = [
+            f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
+            for sig in self._sigs.values()
+        ]
+        return "\n".join(header + protos + [""] + body_lines).rstrip() + "\n"
+
+    # ---- signatures --------------------------------------------------------
+
+    def signatures(self) -> list[tuple[str, str, list[str], str]]:
+        """Return ``(name, c_name, param_types, ret_type)`` for every function."""
+        self._collect_signatures()
+        return [
+            (name, sig.c_name, list(sig.param_types), sig.ret_type)
+            for name, sig in self._sigs.items()
+        ]
+
+    def _collect_signatures(self) -> None:
+        for item in self.program.items:
+            if not isinstance(item, A.FnDecl):
+                continue
+            if item.generics:
+                raise C99UnsupportedError("generic function", item.line)
+            if item.is_async or item.is_unsafe:
+                raise C99UnsupportedError("async/unsafe function", item.line)
+            if item.body is None:
+                raise C99UnsupportedError("function without a body", item.line)
+            params = [self._type_of(param.ty, item.line) for param in item.params]
+            ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
+            self._sigs[item.name] = _FnSig(
+                c_name=f"pg_{item.name}", param_types=params, ret_type=ret
+            )
+
+    @staticmethod
+    def _param_list(sig: _FnSig) -> str:
+        if not sig.param_types:
+            return "void"
+        return ", ".join(
+            f"{type_} a{index}" for index, type_ in enumerate(sig.param_types)
+        )
+
+    def _type_of(self, ty: A.Type | None, line: int) -> str:
+        """Map a Polyglot type onto a C type, or refuse."""
+        if ty is None:
+            return "void"
+        if isinstance(ty, A.TypeUnit):
+            return "void"
+        if isinstance(ty, A.TypeName):
+            if not ty.args and ty.name in C_TYPES:
+                return C_TYPES[ty.name]
+            rendered = ty.name
+            if ty.args:
+                rendered = (
+                    f"{ty.name}<{', '.join(_type_label(arg) for arg in ty.args)}>"
+                )
+            raise C99UnsupportedError(f"type `{rendered}`", ty.line or line)
+        raise C99UnsupportedError(f"type {type(ty).__name__}", ty.line or line)
+
+    # ---- functions ---------------------------------------------------------
+
+    def _emit_fn(self, fn: A.FnDecl) -> list[str]:
+        sig = self._sigs[fn.name]
+        self._ret_type = sig.ret_type
+        self._scopes = [{}]
+        self._counter = 0
+        for index, param in enumerate(fn.params):
+            pattern = param.pattern
+            if not isinstance(pattern, A.PatIdent):
+                raise C99UnsupportedError(
+                    "destructuring parameter", param.line or fn.line
+                )
+            self._scopes[0][pattern.name] = _Var(
+                c_name=f"a{index}", c_type=sig.param_types[index]
+            )
+        assert fn.body is not None
+        lines = [
+            f"{sig.ret_type} {sig.c_name}({self._param_list(sig)}) {{",
+        ]
+        lines.extend(self._emit_block(fn.body, indent="    ", as_void_tail=False))
+        lines.append("}")
+        return lines
+
+    def _emit_block(
+        self, block: A.Block, *, indent: str, as_void_tail: bool
+    ) -> list[str]:
+        lines: list[str] = []
+        for stmt in block.stmts:
+            lines.extend(self._emit_stmt(stmt, indent=indent))
+        if block.tail is not None:
+            expr = self._expr(block.tail)
+            if as_void_tail or self._ret_type == "void":
+                lines.append(f"{indent}(void)({expr});")
+            else:
+                lines.append(f"{indent}return {expr};")
+        return lines
+
+    def _emit_stmt(self, stmt: A.Stmt, *, indent: str) -> list[str]:
+        if isinstance(stmt, A.LetStmt):
+            return self._emit_let(stmt, indent=indent)
+        if isinstance(stmt, A.ExprStmt):
+            return self._emit_expr_stmt(stmt, indent=indent)
+        if isinstance(stmt, A.Assign):
+            return [f"{indent}{self._lvalue(stmt.target)} = {self._expr(stmt.value)};"]
+        if isinstance(stmt, A.CompoundAssign):
+            op = stmt.op[:-1]
+            if op not in {"+", "-", "*", "/", "%"}:
+                raise C99UnsupportedError(f"compound assignment `{stmt.op}`", stmt.line)
+            return [
+                f"{indent}{self._lvalue(stmt.target)} {op}= {self._expr(stmt.value)};"
+            ]
+        if isinstance(stmt, A.Return):
+            if stmt.value is None:
+                return [f"{indent}return;"]
+            if self._ret_type == "void":
+                raise C99UnsupportedError(
+                    "`return value` in a unit function", stmt.line
+                )
+            return [f"{indent}return {self._expr(stmt.value)};"]
+        if isinstance(stmt, A.Break):
+            if stmt.label is not None:
+                raise C99UnsupportedError("labelled break", stmt.line)
+            if stmt.value is not None:
+                raise C99UnsupportedError("`break` with a value", stmt.line)
+            if not self._in_loop:
+                raise C99UnsupportedError("`break` outside a loop", stmt.line)
+            return [f"{indent}break;"]
+        if isinstance(stmt, A.Continue):
+            if stmt.label is not None:
+                raise C99UnsupportedError("labelled continue", stmt.line)
+            if not self._in_loop:
+                raise C99UnsupportedError("`continue` outside a loop", stmt.line)
+            return [f"{indent}continue;"]
+        if isinstance(stmt, A.ItemStmt):
+            raise C99UnsupportedError(
+                f"nested item {type(stmt.item).__name__}", stmt.line
+            )
+        if isinstance(stmt, (A.DeferStmt, A.ErrDeferStmt)):
+            raise C99UnsupportedError("`defer`", stmt.line)
+        raise C99UnsupportedError(f"statement {type(stmt).__name__}", stmt.line)
+
+    def _emit_let(self, stmt: A.LetStmt, *, indent: str) -> list[str]:
+        if not isinstance(stmt.pattern, A.PatIdent):
+            raise C99UnsupportedError("destructuring `let`", stmt.line)
+        if stmt.else_branch is not None:
+            raise C99UnsupportedError("`let ... else`", stmt.line)
+        value = self._expr(stmt.value) if stmt.value is not None else None
+        if stmt.ty is not None:
+            c_type = self._type_of(stmt.ty, stmt.line)
+        elif value is not None and (inferred := self._infer(stmt.value)) is not None:
+            c_type = inferred
+        else:
+            raise C99UnsupportedError(
+                "`let` without an annotation whose type cannot be inferred", stmt.line
+            )
+        if c_type == "void":
+            raise C99UnsupportedError("`let` bound to a unit value", stmt.line)
+        self._counter += 1
+        c_name = f"v{self._counter}_{stmt.pattern.name}"
+        self._scopes[-1][stmt.pattern.name] = _Var(c_name=c_name, c_type=c_type)
+        if value is None:
+            # C has no uninitialised-but-declared form worth relying on; `= 0`
+            # keeps the emitted code deterministic under -O2 and under valgrind.
+            return [f"{indent}{c_type} {c_name} = 0;"]
+        return [f"{indent}{c_type} {c_name} = {value};"]
+
+    def _emit_expr_stmt(self, stmt: A.ExprStmt, *, indent: str) -> list[str]:
+        expr = stmt.expr
+        if isinstance(expr, A.IfExpr):
+            return self._emit_if(expr, indent=indent, as_value=False)
+        if isinstance(expr, A.For):
+            raise C99UnsupportedError("`for` loop", expr.line)
+        if isinstance(expr, (A.WhileLet, A.IfLet, A.MatchExpr)):
+            raise C99UnsupportedError(
+                {
+                    "WhileLet": "`while let`",
+                    "IfLet": "`if let`",
+                    "MatchExpr": "`match`",
+                }[type(expr).__name__],
+                expr.line,
+            )
+        if isinstance(expr, A.While):
+            return self._emit_while(expr, indent=indent)
+        if isinstance(expr, A.Loop):
+            return self._emit_loop(expr, indent=indent)
+        if isinstance(expr, A.Break):
+            return self._emit_stmt(expr, indent=indent)
+        if isinstance(expr, A.Continue):
+            return self._emit_stmt(expr, indent=indent)
+        if isinstance(expr, A.Return):
+            return self._emit_stmt(expr, indent=indent)
+        if isinstance(expr, A.Assign):
+            return [f"{indent}{self._lvalue(expr.target)} = {self._expr(expr.value)};"]
+        if isinstance(expr, A.CompoundAssign):
+            op = expr.op[:-1]
+            if op not in {"+", "-", "*", "/", "%"}:
+                raise C99UnsupportedError(f"compound assignment `{expr.op}`", expr.line)
+            return [
+                f"{indent}{self._lvalue(expr.target)} {op}= {self._expr(expr.value)};"
+            ]
+        return [f"{indent}(void)({self._expr(expr)});"]
+
+    # ---- control flow ------------------------------------------------------
+
+    def _emit_if(self, node: A.IfExpr, *, indent: str, as_value: bool) -> list[str]:
+        if as_value:
+            raise C99UnsupportedError(
+                "`if` used as a value inside a statement", node.line
+            )
+        lines = [f"{indent}if ({self._expr(node.cond)}) {{"]
+        lines.extend(
+            self._emit_block(node.then_block, indent=indent + "    ", as_void_tail=True)
+        )
+        lines.append(f"{indent}}}")
+        else_branch = node.else_branch
+        if else_branch is None:
+            return lines
+        lines[-1] += " else {"
+        if isinstance(else_branch, A.IfExpr):
+            # `else if` chains keep their nesting instead of growing a block per
+            # level.
+            nested = self._emit_if(else_branch, indent=indent + "    ", as_value=False)
+            lines.extend(nested)
+            lines.append(f"{indent}}}")
+            return lines
+        if isinstance(else_branch, A.Block):
+            lines.extend(
+                self._emit_block(else_branch, indent=indent + "    ", as_void_tail=True)
+            )
+            lines.append(f"{indent}}}")
+            return lines
+        raise C99UnsupportedError("`else` branch that is not a block", node.line)
+
+    def _emit_while(self, node: A.While, *, indent: str) -> list[str]:
+        if node.label is not None:
+            raise C99UnsupportedError("labelled loop", node.line)
+        lines = [f"{indent}while ({self._expr(node.cond)}) {{"]
+        self._in_loop += 1
+        try:
+            lines.extend(
+                self._emit_block(node.body, indent=indent + "    ", as_void_tail=True)
+            )
+        finally:
+            self._in_loop -= 1
+        lines.append(f"{indent}}}")
+        return lines
+
+    def _emit_loop(self, node: A.Loop, *, indent: str) -> list[str]:
+        if node.label is not None:
+            raise C99UnsupportedError("labelled loop", node.line)
+        lines = [f"{indent}while (1) {{"]
+        self._in_loop += 1
+        try:
+            lines.extend(
+                self._emit_block(node.body, indent=indent + "    ", as_void_tail=True)
+            )
+        finally:
+            self._in_loop -= 1
+        lines.append(f"{indent}}}")
+        return lines
+
+    # ---- expressions -------------------------------------------------------
+
+    def _lvalue(self, node: A.Expr) -> str:
+        if isinstance(node, A.Ident):
+            var = self._lookup(node.name, node.line)
+            return var.c_name
+        raise C99UnsupportedError(
+            f"assignment target {type(node).__name__}", getattr(node, "line", 0)
+        )
+
+    def _lookup(self, name: str, line: int) -> _Var:
+        for scope in reversed(self._scopes):
+            if name in scope:
+                return scope[name]
+        if name in self._sigs:
+            raise C99UnsupportedError(
+                f"function `{name}` used as a value (function pointers)", line
+            )
+        raise C99UnsupportedError(f"unknown name `{name}`", line)
+
+    def _expr(self, node: A.Expr) -> str:
+        if isinstance(node, A.LitInt):
+            return f"{node.value}LL"
+        if isinstance(node, A.LitFloat):
+            text = repr(float(node.value))
+            return text if ("." in text or "e" in text) else text + ".0"
+        if isinstance(node, A.LitBool):
+            return "1" if node.value else "0"
+        if isinstance(node, A.Ident):
+            return self._lookup(node.name, node.line).c_name
+        if isinstance(node, A.Paren):
+            return f"({self._expr(node.inner)})"
+        if isinstance(node, A.Unary):
+            return self._unary(node)
+        if isinstance(node, A.Binary):
+            return self._binary(node)
+        if isinstance(node, A.Call):
+            return self._call(node)
+        if isinstance(node, A.Cast):
+            return self._cast(node)
+        if isinstance(node, A.IfExpr):
+            return self._if_value(node)
+        named = _EXPR_LABELS.get(type(node).__name__)
+        if named is not None:
+            raise C99UnsupportedError(named, node.line)
+        raise C99UnsupportedError(f"expression {type(node).__name__}", node.line)
+
+    def _unary(self, node: A.Unary) -> str:
+        if node.op == "-":
+            return f"(-{self._expr(node.operand)})"
+        if node.op == "!":
+            return f"(!{self._expr(node.operand)})"
+        if node.op in {"&", "&mut", "*"}:
+            raise C99UnsupportedError(f"reference operator `{node.op}`", node.line)
+        raise C99UnsupportedError(f"unary operator `{node.op}`", node.line)
+
+    def _binary(self, node: A.Binary) -> str:
+        c_op = BINARY_OPS.get(node.op)
+        if c_op is None:
+            raise C99UnsupportedError(f"binary operator `{node.op}`", node.line)
+        return f"({self._expr(node.left)} {c_op} {self._expr(node.right)})"
+
+    def _call(self, node: A.Call) -> str:
+        if not isinstance(node.func, A.Ident):
+            raise C99UnsupportedError("call to a non-name", node.line)
+        name = node.func.name
+        sig = self._sigs.get(name)
+        if sig is None:
+            raise C99UnsupportedError(
+                f"call to `{name}` (only functions declared in this program)", node.line
+            )
+        if len(node.args) != len(sig.param_types):
+            raise C99UnsupportedError(
+                f"call to `{name}` with {len(node.args)} arguments "
+                f"(declared with {len(sig.param_types)})",
+                node.line,
+            )
+        return f"{sig.c_name}({', '.join(self._expr(arg) for arg in node.args)})"
+
+    def _cast(self, node: A.Cast) -> str:
+        target = self._type_of(node.ty, node.line)
+        if target == "void":
+            raise C99UnsupportedError("cast to `()`", node.line)
+        return f"(({target})({self._expr(node.expr)}))"
+
+    def _if_value(self, node: A.IfExpr) -> str:
+        """`if` in value position, as a C conditional expression.
+
+        Only the shape ``if c { a } else { b }`` where both branches are a bare
+        tail expression is representable; anything with statements in the branch
+        would need a temporary and a statement form, which this emitter does not
+        build.
+        """
+        if node.then_block.stmts:
+            raise C99UnsupportedError(
+                "`if` used as a value with statements in the branch", node.line
+            )
+        then_tail = node.then_block.tail
+        if then_tail is None:
+            raise C99UnsupportedError(
+                "`if` used as a value with a unit branch", node.line
+            )
+        else_branch = node.else_branch
+        if isinstance(else_branch, A.Block):
+            if else_branch.stmts or else_branch.tail is None:
+                raise C99UnsupportedError(
+                    "`if` used as a value with statements in the branch", node.line
+                )
+            else_expr = self._expr(else_branch.tail)
+        elif else_branch is None:
+            raise C99UnsupportedError("`if` used as a value without `else`", node.line)
+        else:
+            else_expr = self._expr(else_branch)
+        return f"({self._expr(node.cond)} ? {self._expr(then_tail)} : {else_expr})"
+
+    # ---- inference ---------------------------------------------------------
+
+    def _infer(self, node: A.Expr | None) -> str | None:
+        """Best-effort C type of an expression, or None when undecidable."""
+        if node is None:
+            return None
+        if isinstance(node, (A.LitInt,)):
+            return C_TYPES["i64"]
+        if isinstance(node, A.LitFloat):
+            return C_TYPES["f64"]
+        if isinstance(node, A.LitBool):
+            return C_TYPES["bool"]
+        if isinstance(node, A.Ident):
+            for scope in reversed(self._scopes):
+                if node.name in scope:
+                    return scope[node.name].c_type
+            return None
+        if isinstance(node, A.Paren):
+            return self._infer(node.inner)
+        if isinstance(node, A.Cast):
+            try:
+                return self._type_of(node.ty, node.line)
+            except C99UnsupportedError:
+                return None
+        if isinstance(node, A.Call):
+            if isinstance(node.func, A.Ident) and node.func.name in self._sigs:
+                return self._sigs[node.func.name].ret_type
+            return None
+        if isinstance(node, A.Unary):
+            if node.op == "!":
+                return C_TYPES["bool"]
+            if node.op == "-":
+                return self._infer(node.operand)
+            return None
+        if isinstance(node, A.Binary):
+            if node.op in COMPARISON_OPS:
+                return C_TYPES["bool"]
+            left = self._infer(node.left)
+            right = self._infer(node.right)
+            if left is None or right is None:
+                return None
+            if left == C_TYPES["f64"] or right == C_TYPES["f64"]:
+                if node.op in BITWISE_OPS:
+                    return None
+                return C_TYPES["f64"]
+            if left == C_TYPES["bool"] and right == C_TYPES["bool"]:
+                return None
+            return C_TYPES["i64"]
+        if isinstance(node, A.IfExpr) and not node.then_block.stmts:
+            then_type = self._infer(node.then_block.tail)
+            else_branch = node.else_branch
+            if isinstance(else_branch, A.Block) and not else_branch.stmts:
+                else_type = self._infer(else_branch.tail)
+            elif else_branch is not None and not isinstance(else_branch, A.Block):
+                else_type = self._infer(else_branch)
+            else:
+                return None
+            if then_type is not None and then_type == else_type:
+                return then_type
+            return None
+        return None
+
+
+def emit(program: A.Program) -> str:
+    """Return the C translation unit for ``program``."""
+    return CCodeGen(program=program).emit()
+
+
+__all__ = ["BINARY_OPS", "C_TYPES", "C99UnsupportedError", "CCodeGen", "emit"]

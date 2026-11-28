@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-3520%20passing-brightgreen)
-![Backends](https://img.shields.io/badge/backends-4-informational)
+![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **Write Rust-style code in a single `.poly` file and run it with Python — no
@@ -43,8 +43,8 @@ this month.
 - **Ownership that rejects, once.** `E009` catches use-after-move, double drop and
   borrow-vs-move conflicts. The decision is made in one shared pass before either
   backend runs, so the Python and native backends cannot disagree about it.
-- **Four backends, one CLI.** Python runs anywhere with no toolchain; native
-  compiles to a PyO3 extension; WASM and Zig are opt-in research modes whose
+- **Six backends, one CLI.** Python runs anywhere with no toolchain; native
+  compiles to a PyO3 extension; WASM, Zig and C99 are opt-in research modes whose
   limits are written down rather than glossed over.
 - **Borrowed design, honestly labelled.** Gleam-style total ADTs, Elixir/OTP
   actors and Mojo-style value semantics are modelled and tested in pure Python.
@@ -80,6 +80,7 @@ error-code guarantees only cover tier 1.
 | 2 | WASM | `wasm` | `.wat` via wasmtime | `wasmtime` extra | Best effort, compute-only |
 | 3 | JIT | `jit` | AArch64 machine code | macOS, Apple Silicon | Research |
 | 3 | Zig | `zig` | C-ABI dynamic library via `ctypes` | `zig` on `PATH` | Research |
+| 3 | C99 | `c99` | C translation unit via `cc` + `ctypes` | a C compiler on `PATH` | Research, scalars only |
 
 Tier 1 backends share one front end and are parity-tested. Tier 2 and 3 are opt-in
 experiments: they are not covered by the parity contract, they can lag behind
@@ -169,12 +170,12 @@ New to Rust-like syntax? See [GUIDE.md](GUIDE.md) for a step-by-step tutorial.
 ```sh
 polyglot new <dir>                    create a starter project
 polyglot explain [E001]               explain an error code (omit to list all)
-polyglot run <file>        [--backend python|native|wasm|jit|zig] [--target-width N] [--error-format text|json] [--verbose]
+polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--error-format text|json] [--verbose]
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
 polyglot check <file>                  [--all-errors] [--error-format text|json] [--verbose]
 polyglot lsp
-polyglot compile --backend python|native|wasm|jit|zig (--file <path> | --stdin) [--trusted] [--error-format text|json] [--verbose]
-polyglot exec (<file> | --stdin)       [--backend python|native|wasm|jit|zig] [--target-width N] [--result-file <path>] [--error-format text|json] [--verbose]
+polyglot compile --backend python|native|wasm|jit|zig|c99 (--file <path> | --stdin) [--trusted] [--error-format text|json] [--verbose]
+polyglot exec (<file> | --stdin)       [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--result-file <path>] [--error-format text|json] [--verbose]
 polyglot visualizer [--host 127.0.0.1] [--port 8765] [--no-open] [--verbose]   (alias: gui)
 polyglot telemetry [--section all|telemetry|cache|hotpatch] [--json] [--color] [--save-as NAME] [--compare NAME]
 polyglot timings [--json] [--color] [--save-as NAME] [--compare NAME]
@@ -406,8 +407,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2901 passed, 92 skipped, 646 deselected (`pytest -q`,
-53s on two cores); 644 passed, 2987 deselected (`pytest -q -m slow`).
+**Current test status:** 2927 passed, 92 skipped, 646 deselected (`pytest -q`,
+53s on two cores); 644 passed, 3019 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
 except one native canary module (`test_native_skeleton`) and one real

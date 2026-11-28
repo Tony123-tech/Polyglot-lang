@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 2901 passed, 92 skipped, 646 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 644 passed, 2987 deselected.
+**Latest baseline:** 2927 passed, 92 skipped, 646 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 644 passed, 3019 deselected.
 
 **Baseline ledger.** The counts quoted further down are the numbers printed by the
 run that closed each batch, oldest first: 3258 (comprehension pass) → 3340
@@ -2902,3 +2902,41 @@ what a floor costs is to run under it. The syntax half is mechanical
 there); the behaviour half is three shims and one import. The expensive part
 turned out to be neither — it was the cache, which silently turned a
 version-independent artifact into a version-specific one.
+
+## A C99 backend, and what it refuses
+
+**Symptom:** every backend that ran Polyglot natively needed a toolchain the
+project already trusted end to end — Rust/PyO3 for `native`, Zig for `zig`,
+wasmtime for `wasm`. There was no way to ask "does this front end produce
+something a plain C compiler accepts, and does it compute the same answers?"
+
+**Cause:** nothing, in the sense that no bug forced this. The useful finding was
+structural: the AST already carries everything a scalar C emitter needs, but the
+pieces that make a backend *honest* — a type map, a refusal list, a cache key,
+a parity check against the Python backend — were missing.
+
+**Fix:** `backends/c99` emits one translation unit per program and compiles it
+with `cc -std=c99 -O2 -fPIC -shared`, then binds the exports through `ctypes`.
+The supported slice is `i64`/`f64`/`bool`, `let` (annotated or inferable),
+assignment, `if`/`while`/`loop`, `break`/`continue`/`return`, user calls and
+numeric casts. Everything else raises `C99UnsupportedError` naming the construct
+and the line — ``type `Vec<i64>` ``, `` `for` loop ``, ``labelled loop`` — because
+the message is read by whoever holds the source file.
+
+Three parts carry the weight:
+
+- **locals are renamed per scope** (`v1_x`, `v2_x`): Rust allows shadowing in one
+  block, C does not, and renaming is cheaper to reason about than emitting
+  nested blocks everywhere;
+- **`let` without an annotation** needs inference, and the inferencer refuses
+  when the type is undecidable rather than defaulting to `i64`;
+- **the cache key covers source, compiler path and flags**, so a different `cc`
+  never reuses another compiler's artifact — the same lesson the native cache
+  taught when a PyO3 build leaked across interpreters.
+
+**Lesson:** the interesting part of a new backend is its refusal list. A backend
+that emits plausible C for constructs it does not understand produces wrong
+numbers with no traceback; one that refuses by name produces a work item. Nine
+parity cases against the Python backend keep the supported slice honest, and they
+were written before the emitter was finished precisely so that "it compiles" could
+not be mistaken for "it agrees".
