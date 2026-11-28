@@ -29,8 +29,9 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, Self, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
+from _compat import Self
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 from runtime.diagnostics import PillarError

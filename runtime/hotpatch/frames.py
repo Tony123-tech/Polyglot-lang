@@ -31,8 +31,9 @@ import threading
 import types
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Self
+from typing import Any
 
+from _compat import Self
 from runtime.hotpatch.errors import HotpatchError, abi_error
 from runtime.hotpatch.events import emit
 

@@ -19,7 +19,8 @@ import os
 import platform
 import struct
 from dataclasses import dataclass, field
-from typing import Self
+
+from _compat import Self
 
 # ---------------------------------------------------------------------------
 # Constants (macOS <sys/mman.h>)

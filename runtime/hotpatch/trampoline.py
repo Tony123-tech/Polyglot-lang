@@ -30,8 +30,9 @@ import struct
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from typing import Any, Self
+from typing import Any
 
+from _compat import Self
 from runtime.hotpatch.errors import HotpatchError, abi_error, relocation_error
 
 _PAGE = mmap.PAGESIZE

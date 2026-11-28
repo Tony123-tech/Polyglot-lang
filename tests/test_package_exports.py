@@ -17,7 +17,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import pytest
-import tomllib
+
+from _compat import toml as tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 

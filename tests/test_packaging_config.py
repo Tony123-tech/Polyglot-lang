@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import tomllib
+from _compat import toml as tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -16,7 +16,7 @@ def _pyproject() -> dict:
 
 def test_requires_python_matches_supported_runtime():
     project = _pyproject()["project"]
-    assert project["requires-python"] == ">=3.14.8"
+    assert project["requires-python"] == ">=3.10"
 
 
 def test_version_matches_specification_title():

@@ -5,7 +5,7 @@ holds that floor in one place and turns an unsupported interpreter into a
 readable refusal instead of an internal traceback:
 
 * :data:`MIN_VERSION` is the floor the packaging metadata and the spec both
-  name, ``3.14.8``;
+  name, ``3.10.0``;
 * :func:`require_supported_python` raises
   :class:`UnsupportedInterpreterError` on anything older, carrying the two
   versions and the reason;
@@ -13,11 +13,19 @@ readable refusal instead of an internal traceback:
   never reaches the lexer, the backends, or a decorator that would fail with
   a confusing ``NameError``.
 
-Why 3.14: the front end relies on PEP 649 deferred annotation evaluation, which
-is the default only from Python 3.14. On 3.12 the same test module failed with
-``NameError: name 'i64' is not defined`` because annotations were evaluated
-eagerly and the framework decorators received strings where they expected
-types. That is a host-behaviour difference the language does not paper over.
+Why 3.10: it is the oldest interpreter that supplies everything the source
+uses. Annotations are why this had to be written down at all — on 3.14 PEP 649
+defers their evaluation, while on 3.10–3.13 a module without
+``from __future__ import annotations`` evaluates ``def add(a: i64) -> i64`` at
+definition time and raises ``NameError`` before a decorator can run. Every
+module in this project carries the future import, which is the same deferral by
+a different mechanism, so the decorators see source text either way. The two
+3.11 conveniences the source used to take for granted — ``tomllib`` and
+``typing.Self`` — come from ``_compat``.
+
+Interpreter versions below the floor are refused rather than attempted: the
+source is linted and parsed as 3.10, so anything older is a syntax question,
+not a behaviour one.
 """
 
 from __future__ import annotations
@@ -35,16 +43,16 @@ __all__ = [
 ]
 
 #: Interpreter floor, kept in sync with ``pyproject.toml``'s
-#: ``requires-python = ">=3.14.8"``. A test asserts the two agree.
-MIN_VERSION = (3, 14, 8)
+#: ``requires-python = ">=3.10"``. A test asserts the two agree.
+MIN_VERSION = (3, 10, 0)
 
 MIN_LABEL = "Python " + ".".join(str(part) for part in MIN_VERSION)
 
 REASON = (
-    "the front end relies on PEP 649 deferred annotation evaluation, which is "
-    "the default only from Python 3.14; on older interpreters annotations are "
-    "evaluated eagerly and decorator-based tooling sees strings instead of "
-    "types"
+    "the front end needs deferred annotation evaluation, which this project gets "
+    "from `from __future__ import annotations` on 3.10-3.13 and from PEP 649 on "
+    "3.14; interpreters older than 3.10 also predate the syntax the source is "
+    "written in"
 )
 
 

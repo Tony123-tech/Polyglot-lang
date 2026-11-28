@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import importlib.util
 import sys
 import textwrap
@@ -14,9 +16,10 @@ from compiler.core.inline_lang import (
 
 
 def _load_inline(tmp_path: Path, body: str, name: str = "inline_case") -> ModuleType:
-    source = "from compiler.core.inline_lang import inline_lang\n\n" + textwrap.dedent(
-        body
-    )
+    source = (
+        "from __future__ import annotations\n"
+        "from compiler.core.inline_lang import inline_lang\n\n"
+    ) + textwrap.dedent(body)
     path = tmp_path / f"{name}.py"
     path.write_text(source, encoding="utf-8")
     spec = importlib.util.spec_from_file_location(name, path)

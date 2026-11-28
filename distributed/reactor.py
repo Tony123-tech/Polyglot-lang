@@ -27,8 +27,9 @@ import selectors
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Self
+from typing import Any
 
+from _compat import Self
 from distributed.diagnostics import DistributedError, wire_error
 from distributed.transmute import decode_state, encode_state
 

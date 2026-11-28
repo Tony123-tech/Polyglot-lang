@@ -19,8 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NoReturn
 
-import tomllib
-
+from _compat import toml as tomllib
 from backends.rust.codegen import RustCodegen
 from compiler.core.ast_nodes import Program
 from runtime.diagnostics import ERROR_CODES, PillarError

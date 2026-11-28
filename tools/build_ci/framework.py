@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
-import tomllib
+from _compat import toml as tomllib
 
 CommandRunner = Callable[[tuple[str, ...], Path], subprocess.CompletedProcess[str]]
 """Callable invoked as ``runner(args, cwd)``; defaults to :func:`subprocess.run`."""

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from backends.rust.compiler import NativeBackend
+from backends.rust.compiler import NativeBackend, _interpreter_tag
 
 MODULE = "polyglot_native"
 
@@ -63,6 +63,7 @@ def test_manifest_for_a_different_source_dir_is_not_reused(tmp_path: Path) -> No
             {
                 "source_hash": "ffffffffffffffff",
                 "module": MODULE,
+                "interpreter": _interpreter_tag(),
                 "extension": f"lib{MODULE}.dylib",
             }
         ),
@@ -99,6 +100,7 @@ def test_matching_manifest_is_reused(tmp_path: Path) -> None:
             {
                 "source_hash": build_dir.name,
                 "module": MODULE,
+                "interpreter": _interpreter_tag(),
                 "extension": f"lib{MODULE}.dylib",
             }
         ),

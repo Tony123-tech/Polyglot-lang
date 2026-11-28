@@ -18,13 +18,13 @@
 - Ownership: explicit `drop(x)`, borrow-vs-move conflicts, bounded NLL, loop fixpoint
 - Rust ergonomics: trait coherence/composition/dispatch plans, arena handles, async boundaries
 - Repository root cleanup: stage modules into `compiler/core/` and `compiler/analysis/`, shims removed, string-embedded imports swept
-- Host interpreter: 3.14.8 floor checked at the CLI door, refusal as `error:`/`help:`, PEP 649 reason
+- Host interpreter: 3.10 floor checked at the CLI door, refusal as `error:`/`help:`, `from __future__ import annotations` as the deferral
 - Parser/translator/codegen: `if let` as a tail expression (10 bugs)
 - Priority features: `vec!`, `String::from`, lazy fallbacks, `std:fs`, expression-position `if let`, entry API, termination, diagnostics
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 2895 passed, 92 skipped, 646 deselected (fast suite, after the fast-lane split and the in-process CLI helper); slow suite 644 passed, 2987 deselected.
+**Latest baseline:** 2901 passed, 92 skipped, 646 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 644 passed, 2987 deselected.
 
 **Baseline ledger.** The counts quoted further down are the numbers printed by the
 run that closed each batch, oldest first: 3258 (comprehension pass) → 3340
@@ -2858,3 +2858,47 @@ grammar is the cheapest part of one to check — `compileall` under the old
 interpreter answers in seconds what a test matrix answers in hours. The expensive
 part is behaviour, not syntax, so the syntax pass is worth doing first precisely
 because it is the part that cannot fail silently.
+
+## Lowering the Python floor to 3.10
+
+**Symptom:** `polyglot` refused every interpreter below 3.14.8, with a reason that
+named PEP 649. That was true of the grammar too, but only the annotations were
+written down: it read as one unavoidable host dependency when it was three
+replaceable ones.
+
+**Cause:** three 3.11+/3.14-only constructs had accumulated, each cheap to avoid:
+
+- `tomllib` (3.11) in nine modules, all reading `pyproject.toml`;
+- `typing.Self` (3.11) in nine modules, always as an unevaluated annotation;
+- eager annotation evaluation, which PEP 649 removes in 3.14 and
+  `from __future__ import annotations` removes everywhere.
+
+Nothing caught the last one because the suite only ever ran on 3.14, and the two
+`inline_lang` test modules were the only modules in the tree without the future
+import — they are the ones that raised `NameError: name 'i64' is not defined` on
+3.10.
+
+**Fix:** `_compat.py` serves `toml` (falling back to `tomli`, a conditional
+dependency below 3.11) and `Self` (a `TypeVar`), so each has one import site
+instead of a version check per module. The two test modules gained the future
+import. `requires-python`, `diagnostics/host.py`'s `MIN_VERSION` and its reason
+moved to 3.10, the refusal message follows the constant, and the CI `compat` job
+lost `continue-on-error` because the four versions it names were measured here:
+449 passed, 21 skipped on each.
+
+**Second defect, found by this work:** the native cache keyed builds by source
+alone, so a 3.14 `libpolyglot_native.so` was handed to a 3.10 process and died with
+`undefined symbol: PyErr_SetRaisedException` — as an `INTERNALERROR` during
+collection, not as a rebuild. The key now carries an ABI tag
+(`cp310-linux-x86_64`), the manifest records it, `_is_built` rejects a foreign
+entry, and a `target/` directory is only warmed from an entry built for the same
+interpreter. A build also pins `PYO3_PYTHON` to `sys.executable`, because PyO3
+otherwise picks whichever `python3` is first on `PATH` — here, a 3.12 that
+produced extensions this process could not import either.
+
+**Lesson:** a floor is a claim about behaviour, and the honest way to find out
+what a floor costs is to run under it. The syntax half is mechanical
+(`compileall` under the target interpreter, plus a lint target that keeps it
+there); the behaviour half is three shims and one import. The expensive part
+turned out to be neither — it was the cache, which silently turned a
+version-independent artifact into a version-specific one.

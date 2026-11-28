@@ -21,8 +21,9 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Final, Self
+from typing import Final
 
+from _compat import Self
 from distributed.diagnostics import (
     DistributedError,
     node_unavailable,

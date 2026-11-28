@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import tomllib
 
+from _compat import toml as tomllib
 from compiler.core.ast_nodes import FnDecl, StructDecl
 from compiler.core.include_expander import IncludeNotFoundError, load_program
 

@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -284,7 +285,9 @@ class NativeBackend(BackendBase):
                 source_line_text=program.source_lines.get(error.line),
                 code="E008",
             ) from error
-        key = hashlib.sha256(source.encode()).hexdigest()[:16]
+        key = hashlib.sha256(
+            (source + "\n#interpreter:" + _interpreter_tag()).encode()
+        ).hexdigest()[:16]
         build_dir = self.cache_dir / key
 
         if self._is_built(build_dir, module_name):
@@ -335,6 +338,10 @@ class NativeBackend(BackendBase):
         if manifest.get("module") != module_name:
             return False
         if manifest.get("source_hash") != build_dir.name:
+            return False
+        # A cache entry built for another interpreter is a different artefact,
+        # not a stale one: its extension would fail to import here.
+        if manifest.get("interpreter") != _interpreter_tag():
             return False
         extension = manifest.get("extension")
         if not isinstance(extension, str) or not extension:
@@ -438,6 +445,7 @@ class NativeBackend(BackendBase):
             manifest = {
                 "source_hash": key,
                 "module": module_name,
+                "interpreter": _interpreter_tag(),
                 "fragments": dict(codegen.fragment_hashes),
                 "extension": extension.name,
             }
@@ -524,14 +532,15 @@ class NativeBackend(BackendBase):
                 except OSError:
                     nested = []
                 for path in nested:
-                    if path != scope_dir:
+                    if path != scope_dir and _built_for_this_interpreter(path):
                         candidate = _target_candidate(path)
                         if candidate is not None:
                             candidates.append(candidate)
                 continue
-            candidate = _target_candidate(child)
-            if candidate is not None:
-                candidates.append(candidate)
+            if _built_for_this_interpreter(child):
+                candidate = _target_candidate(child)
+                if candidate is not None:
+                    candidates.append(candidate)
         if not candidates:
             return
         _, source_target = max(candidates)
@@ -634,6 +643,7 @@ class NativeBackend(BackendBase):
                 {
                     "source_hash": build_dir.name,
                     "module": module_name,
+                    "interpreter": _interpreter_tag(),
                     "extension": extension.name,
                 },
             )
@@ -690,6 +700,11 @@ mio = {{ version = "1", features = ["os-poll", "os-ext"] }}
 
 def _build_env() -> dict[str, str]:
     env = os.environ.copy()
+    # PyO3 resolves the interpreter it links against from `python3` on PATH,
+    # which is not necessarily the interpreter running this code: a 3.12
+    # `python3` produced an extension a 3.10 process could not import
+    # (`undefined symbol: PyErr_SetRaisedException`). Pin it to our own.
+    env["PYO3_PYTHON"] = sys.executable
     env["PYO3_USE_ABI3_FORWARD_COMPATIBILITY"] = "1"
     env.setdefault("CARGO_PROFILE_RELEASE_DEBUG", "false")
     # Diagnostics are parsed, not read by a person, so ask for no colour: the
@@ -714,6 +729,33 @@ def _find_extension_path(
         if matches:
             return matches[0]
     return None
+
+
+def _interpreter_tag() -> str:
+    """Identify the host ABI a native artefact was built against.
+
+    A PyO3 extension links against the interpreter it was built with: a 3.14
+    build references C-API symbols that 3.10 does not export, so importing it
+    fails with ``undefined symbol`` rather than an honest rebuild. The tag
+    therefore belongs in the cache key, and the manifest records it so a
+    ``target/`` directory from another interpreter is not used to warm this
+    one.
+    """
+    return f"cp{sys.version_info[0]}{sys.version_info[1]}-{sysconfig.get_platform()}"
+
+
+def _built_for_this_interpreter(directory: Path) -> bool:
+    """Is this directory's recorded build for the running interpreter?
+
+    Warming a ``target/`` from another interpreter would seed pyo3 artifacts
+    whose linked API belongs to that interpreter. An entry with no recorded
+    interpreter is not reused, because it cannot be distinguished from one
+    built before the tag existed.
+    """
+    manifest = _read_json(directory / ".polyglot-manifest.json")
+    return isinstance(manifest, dict) and manifest.get("interpreter") == (
+        _interpreter_tag()
+    )
 
 
 def _target_candidate(directory: Path) -> tuple[float, Path] | None:

@@ -30,10 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import IO, Any, Generic, Literal, Protocol, TypeVar
 
-try:  # `typing.Self` is 3.11+; the floor is 3.10 and the alias is erased.
-    from typing import Self
-except ImportError:  # pragma: no cover - exercised only on 3.10
-    Self = TypeVar("Self")
+from _compat import Self
 
 
 class ConcurrencyError(RuntimeError):

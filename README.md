@@ -1,6 +1,6 @@
 # polyglot-lang
 
-![Python](https://img.shields.io/badge/python-3.14.8%2B-blue)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-3520%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-4-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -57,7 +57,7 @@ this month.
   and the LSP publishes the same diagnostics.
 
 > **Honest limits, up front**
-> Python `3.14.8`+ only, because the front end needs PEP 649 deferred annotations ·
+> Python `3.10`+ only, because older interpreters predate the syntax ·
 > the Python backend runs recursive `fib` about 15× slower than CPython ·
 > WASM is `i64`/`bool` compute-only · Zig indexing is unchecked and an out-of-range
 > read is undefined behaviour · research surfaces sit outside the Tier 1 parity
@@ -89,26 +89,32 @@ single-file program.
 
 ## Host interpreter
 
-**Python 3.14.8 or later. Nothing older, on any backend.**
+**Python 3.10 or later, on every backend.**
 
-The front end depends on PEP 649 deferred annotation evaluation, which became the
-default only in Python 3.14. On 3.11–3.13 annotations are evaluated at definition
-time, so a declaration like `def add(a: i64) -> i64` raises
-`NameError: name 'i64' is not defined` before the decorator that implements an
-inline language can run. That is a host behaviour the project does not paper over.
+Annotation timing is the reason this needed stating at all. On 3.14 PEP 649 defers
+annotation evaluation; on 3.10–3.13 a module without
+`from __future__ import annotations` evaluates `def add(a: i64) -> i64` at
+definition time and raises `NameError` before the decorator that implements an
+inline language can run. Every module here carries the future import, which is the
+same deferral by another mechanism.
+
+Two 3.11 conveniences are shimmed in `_compat.py`: `tomllib` falls back to `tomli`
+(it is a declared dependency below 3.11), and `typing.Self` falls back to a
+`TypeVar`, which is safe because the annotation is never evaluated.
 
 So the CLI checks the floor before it parses arguments. On an older interpreter it
 prints two lines and exits 2, without a traceback:
 
 ```
-error: polyglot-lang requires Python 3.14.8 or later; this interpreter is Python 3.12.4
-  help: the front end relies on PEP 649 deferred annotation evaluation, ...
+error: polyglot-lang requires Python 3.10.0 or later; this interpreter is Python 3.9.0
+  help: the front end needs deferred annotation evaluation, ...
 ```
 
-This is a declared requirement, not a tested range: no 3.11–3.13 run is recorded,
-and widening the floor to 3.11–3.14 is a plan for a later release rather than a
-shipped behaviour (SPEC 9.9, 10.57). The refusal itself is tested in
-`tests/test_host_interpreter.py`.
+The floor is tested rather than declared: `core_only` gives 449 passed, 21 skipped
+on each of 3.10, 3.11, 3.12 and 3.13, the full fast lane runs on 3.14, the CI
+`compat` job repeats that selection across the four versions, and
+`tests/test_host_interpreter.py` pins that the floor, `requires-python` and the
+refusal agree.
 
 ## Quick Start
 
@@ -118,7 +124,7 @@ Install:
 pip install polyglot-lang
 ```
 
-Python 3.14.8 or later is required. Create a project and run it:
+Python 3.10 or later is required. Create a project and run it:
 
 ```sh
 polyglot new myapp
@@ -400,7 +406,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2895 passed, 92 skipped, 646 deselected (`pytest -q`,
+**Current test status:** 2901 passed, 92 skipped, 646 deselected (`pytest -q`,
 53s on two cores); 644 passed, 2987 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

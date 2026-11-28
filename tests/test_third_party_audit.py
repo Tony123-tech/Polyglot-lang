@@ -8,7 +8,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import tomllib
+
+from _compat import toml as tomllib
 
 # For a test under tests/, parents[1] is the workspace root. parents[2] is the
 # shared parent of this workspace and the sibling checkout, so it cannot be used

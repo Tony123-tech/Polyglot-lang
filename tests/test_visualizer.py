@@ -13,8 +13,8 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 import pytest
-import tomllib
 
+from _compat import toml as tomllib
 from api.visualizer import (
     analyze,
     diagnostic,

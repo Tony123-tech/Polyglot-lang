@@ -23,8 +23,9 @@ import operator
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Final, NoReturn, Self
+from typing import Any, Final, NoReturn
 
+from _compat import Self
 from runtime.diagnostics import PillarError
 
 REFERENCE_CAVEAT: Final[str] = (

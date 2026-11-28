@@ -11,8 +11,8 @@ from enum import Enum
 from pathlib import Path
 
 import pytest
-import tomllib
 
+from _compat import toml as tomllib
 from compiler.analysis.monomorph import monomorphize
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
