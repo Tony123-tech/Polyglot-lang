@@ -76,10 +76,13 @@ markers = [
     "generated_heavy: marks optional generated grids that are too slow by default",
 ]
 # Tests are independent, so the default run fans out across all cores
-# (pytest-xdist is a dev dependency). `--dist load` spreads individual tests
-# rather than whole files, which keeps the native/cargo-heavy modules from
-# landing on a single worker.
-addopts = "-m 'not slow and not generated_heavy' -n auto --dist load"
+# (pytest-xdist is a dev dependency). `--dist worksteal` hands idle workers
+# more work as they finish, which matters because the native/cargo tests vary
+# a lot in cost; `--dist load` can leave a worker stuck on one long module
+# while the others drain. `--basetemp` keeps every worker's tmp_path out of the
+# repository and off the default system temp, so a stale cache is easy to
+# purge (`rm -rf /tmp/polyglot-pytest`) and never shows up in `git status`.
+addopts = "-m 'not slow and not generated_heavy' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
 
 [tool.ruff.lint]
 ignore = ["ISC004", "BLE001", "B017"]

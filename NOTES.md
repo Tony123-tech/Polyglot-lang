@@ -24,14 +24,15 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3520 passed, 5 skipped, 31 deselected (fast suite, after the demo smoke test, the Linux `RTLD_DEFAULT` fix, the GOT-scan restriction and the backend-registry split); slow suite 31 passed, 3520 deselected.
+**Latest baseline:** 2895 passed, 92 skipped, 646 deselected (fast suite, after the fast-lane split and the in-process CLI helper); slow suite 644 passed, 2987 deselected.
 
 **Baseline ledger.** The counts quoted further down are the numbers printed by the
 run that closed each batch, oldest first: 3258 (comprehension pass) → 3340
 (priority features) → 3390 (runtime failure reporting, 11.30) → 3411 (explicit
 `drop` and borrow conflicts, 11.31) → 3498 (Rust ergonomics, 11.32) → 3511
 (host-interpreter floor, 12.1) → 3512 (console-script path fix, 12.2), 3513 (xdist parallelization and pinned `scalar-add` parity) → 3518 (demo smoke test, `RTLD_DEFAULT` platform value, gate failure logs) → 3519 (GOT scan restricted to readable
-file-backed mappings) → 3520 (`backends.base` import-graph probe). Two sections
+file-backed mappings) → 3520 (`backends.base` import-graph probe) → 3596
+(bounded syntax/diagnostics/codegen batches, 8.23). Two sections
 still quote 3258 because the later section copied the earlier figure instead of
 re-running the suite; read each quoted count as the close of its own batch, not as
 the current total.
@@ -2799,3 +2800,34 @@ adds local dead-code allows to generated helpers, lowers immutable `&String` to
 `&str` and immutable `&Vec<T>` to `&[T]`, and keeps an owned-`Vec` PyO3 wrapper
 because generic slices cannot be extracted from Python. Literal comparisons are
 folded to `true`/`false`; no general constant propagation is implied.
+
+## The fast lane: toolchain tests out of the inner loop
+
+**Symptom:** `pytest -q` took 28 minutes on the development machine and 4:40 on a
+two-core cloud box, for a suite whose non-native half finishes in under a minute.
+Every run paid for the merged native crate (the session fixture compiles all
+`SOURCES` into one crate), the Zig and WASM toolchain suites, and one fresh
+interpreter per CLI assertion.
+
+**Cause:** two costs were hidden behind the default selection. `addopts` deselects
+only `slow` and `generated_heavy`, so `native`, zig and wasm tests run in the inner
+loop even though the first of them rebuilds a Rust crate and the others shell out
+to `zig`/`wasmtime`. `tests/test_f1_cli.py` also spawned `python -m api.cli` for
+roughly every assertion, paying lexer, parser and backend import each time.
+
+**Fix:** `conftest.py` demotes every `native` item to `slow` at collection time
+(`tryfirst`, so the `-m` filter sees the marker) with two exemptions that keep the
+surface honest: the `test_native_skeleton` module, which exercises
+`compile_sources` → emit → load end to end, and a single real `subprocess` CLI
+call. Zig and WASM modules are tagged the same way. `_run_cli` now calls
+`api.cli.main()` in-process and captures stdout/stderr, with
+`POLYGLOT_CLI_SUBPROCESS=1` to restore the old behaviour. `addopts` moves to
+`--dist worksteal` and a fixed `--basetemp`. CI gains a non-blocking
+`compat` job that runs `-m core_only` on 3.10–3.13, as the ratchet for the
+interpreter floor.
+
+**Lesson:** the expensive part of a test suite is usually not the assertions but
+the process and toolchain startup each assertion drags in. A test that needs a
+compiler is a different category from a test that needs a compiler's output, and
+the two belong in different lanes — but each lane needs one canary of the other,
+or the split quietly stops testing what it claims to test.

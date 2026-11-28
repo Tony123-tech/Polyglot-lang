@@ -400,8 +400,14 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3596 passed, 5 skipped, 31 deselected (`pytest -q`);
-31 passed, 3601 deselected (`pytest -q -m slow`).
+**Current test status:** 2895 passed, 92 skipped, 646 deselected (`pytest -q`,
+53s on two cores); 644 passed, 2987 deselected (`pytest -q -m slow`).
+
+The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
+except one native canary module (`test_native_skeleton`) and one real
+`subprocess` CLI call, so a broken lowering still fails the inner loop; the
+toolchain itself is verified in the slow lane. CLI tests call `api.cli.main()`
+in-process instead of spawning an interpreter per assertion.
 
 The Zig backend was upgraded for Zig 0.17.1 (signed `/`/`%` to `@divTrunc`/`@rem`,
 unchecked slice indexing, labeled-block `break <value>`, and

@@ -57,6 +57,25 @@ CORE_ONLY_MODULES = frozenset(
     }
 )
 
+# Native modules allowed to stay in the fast lane. One module is enough: it
+# exercises `compile_sources`, the emit path and the load path end to end, so a
+# regression in the lowerer fails the inner loop. Everything else native is
+# demoted to `slow` (see `pytest_collection_modifyitems`).
+NATIVE_FAST_CANARY = frozenset({"test_native_skeleton"})
+
+# Modules that shell out to `zig` or `wasmtime`. They are toolchain tests, not
+# language tests: the fast lane is Python-only, and CI installs the toolchains
+# for the slow lane.
+TOOLCHAIN_SLOW_MODULES = frozenset(
+    {
+        "test_zig_backend",
+        "test_zig_rollout",
+        "test_zig_special",
+        "test_wasm_backend",
+        "test_wasm_framework",
+    }
+)
+
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "native: requires cargo on PATH")
@@ -67,6 +86,7 @@ def pytest_configure(config):
     )
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     """Merge all SOURCES from test modules, compile once, store namespace."""
     global _NATIVE_NS
@@ -77,6 +97,28 @@ def pytest_collection_modifyitems(config, items):
             continue
         if module.__name__.rsplit(".", 1)[-1] in CORE_ONLY_MODULES:
             item.add_marker(pytest.mark.core_only)
+
+    # Demote every native test to `slow` except the toolchain canary. A native
+    # item costs a cargo build, so it belongs in the slow lane; the canary keeps
+    # one end-to-end compile in the fast lane so a broken lowerer is still
+    # caught in the inner loop instead of only on the nightly run. `tryfirst`
+    # matters: the `-m` filter runs in its own hook implementation, and the
+    # deselection only sees markers that exist before that hook runs.
+    for item in items:
+        if "native" not in item.keywords:
+            continue
+        module = getattr(item, "module", None)
+        name = "" if module is None else module.__name__.rsplit(".", 1)[-1]
+        if name in NATIVE_FAST_CANARY:
+            continue
+        item.add_marker(pytest.mark.slow)
+
+    for item in items:
+        module = getattr(item, "module", None)
+        if module is None:
+            continue
+        if module.__name__.rsplit(".", 1)[-1] in TOOLCHAIN_SLOW_MODULES:
+            item.add_marker(pytest.mark.slow)
 
     if CARGO is None:
         for item in items:

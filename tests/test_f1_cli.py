@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -17,13 +19,58 @@ from zig.features import is_zig_only_source
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+class _CLIResult:
+    """Stand-in for ``subprocess.CompletedProcess`` from an in-process call."""
+
+    def __init__(self, returncode: int, stdout: str, stderr: str) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _run_cli(*args: str, cwd: Path | None = None) -> _CLIResult:
+    """Invoke the CLI in this process.
+
+    A fresh interpreter per assertion used to dominate this module's runtime:
+    every call paid import cost for the lexer, the parser and both backends,
+    and the suite spawns several hundred of them. `main()` is already an
+    ordinary function that returns an int, so the only thing the subprocess
+    added was isolation. `POLYGLOT_CLI_SUBPROCESS=1` restores that isolation
+    when a real process boundary is what is under test (and
+    `test_cli_subprocess_boundary_still_works` keeps one such call in the
+    suite so the entry point cannot rot unnoticed).
+    """
+    if os.environ.get("POLYGLOT_CLI_SUBPROCESS"):
+        return _run_cli_subprocess(*args, cwd=cwd)
+
+    from api.cli import main
+
+    previous = os.getcwd()
+    if cwd is not None:
+        os.chdir(str(cwd))
+    buffer_out, buffer_err = io.StringIO(), io.StringIO()
+    try:
+        with (
+            contextlib.redirect_stdout(buffer_out),
+            contextlib.redirect_stderr(buffer_err),
+        ):
+            try:
+                code = main(list(args))
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        os.chdir(previous)
+    return _CLIResult(int(code), buffer_out.getvalue(), buffer_err.getvalue())
+
+
+def _run_cli_subprocess(*args: str, cwd: Path | None = None) -> _CLIResult:
     env = os.environ.copy()
     pythonpath = str(ROOT)
     if env.get("PYTHONPATH"):
         pythonpath = pythonpath + os.pathsep + env["PYTHONPATH"]
     env["PYTHONPATH"] = pythonpath
-    return subprocess.run(
+    env.pop("POLYGLOT_CLI_SUBPROCESS", None)
+    completed = subprocess.run(
         [sys.executable, "-m", "api.cli", *args],
         cwd=str(cwd or ROOT),
         env=env,
@@ -31,6 +78,7 @@ def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess
         text=True,
         check=False,
     )
+    return _CLIResult(completed.returncode, completed.stdout, completed.stderr)
 
 
 def _cli_main(argv: list[str]) -> int:
@@ -271,3 +319,15 @@ def test_build_output_importable_by_stem(tmp_path: Path):
     mod = module_from_spec(spec)
     loader.exec_module(mod)
     assert mod.add(2, 3) == 5
+
+
+def test_cli_subprocess_boundary_still_works():
+    """One real process boundary stays in the suite.
+
+    Every other test in this module calls `main()` directly, which is cheap but
+    skips `__main__`, argument propagation and the exit-code path a user actually
+    hits. This is the canary for that surface.
+    """
+    result = _run_cli_subprocess("run", "examples/hello.poly")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "5"
