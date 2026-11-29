@@ -85,7 +85,7 @@ def test_single_file_program_is_never_checked():
     check_visibility(program.items, {id(item): "<program>" for item in program.items})
 
 
-def test_stdlib_declarations_are_exempt_from_pub(tmp_path):
+def test_stdlib_exports_are_pub(tmp_path):
     main = _write(
         tmp_path / "main.poly",
         "import math;\nfn main() -> i64 { abs_i64(-3) }\n",

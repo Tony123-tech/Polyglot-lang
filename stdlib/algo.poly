@@ -3,7 +3,7 @@
 // All functions are pure: they take a vector, work on a clone, and return a
 // new vector. Callers keep ownership of their input.
 
-fn bubble_sort(values: Vec<i64>) -> Vec<i64> {
+pub fn bubble_sort(values: Vec<i64>) -> Vec<i64> {
     let mut out = values.clone();
     let n = out.len();
     if n < 2 { return out; }
@@ -23,7 +23,7 @@ fn bubble_sort(values: Vec<i64>) -> Vec<i64> {
     out
 }
 
-fn insertion_sort(values: Vec<i64>) -> Vec<i64> {
+pub fn insertion_sort(values: Vec<i64>) -> Vec<i64> {
     let mut out = values.clone();
     let n = out.len();
     let mut i = 1;
@@ -40,7 +40,7 @@ fn insertion_sort(values: Vec<i64>) -> Vec<i64> {
     out
 }
 
-fn selection_sort(values: Vec<i64>) -> Vec<i64> {
+pub fn selection_sort(values: Vec<i64>) -> Vec<i64> {
     let mut out = values.clone();
     let n = out.len();
     let mut i = 0;
@@ -61,7 +61,7 @@ fn selection_sort(values: Vec<i64>) -> Vec<i64> {
     out
 }
 
-fn binary_search(values: Vec<i64>, target: i64) -> Option<usize> {
+pub fn binary_search(values: Vec<i64>, target: i64) -> Option<usize> {
     let mut low = 0;
     let mut high = values.len();
     while low < high {
@@ -72,7 +72,7 @@ fn binary_search(values: Vec<i64>, target: i64) -> Option<usize> {
     None
 }
 
-fn linear_search(values: Vec<i64>, target: i64) -> Option<usize> {
+pub fn linear_search(values: Vec<i64>, target: i64) -> Option<usize> {
     let mut i = 0;
     while i < values.len() {
         if values[i] == target { return Some(i); }
@@ -81,7 +81,7 @@ fn linear_search(values: Vec<i64>, target: i64) -> Option<usize> {
     None
 }
 
-fn is_sorted(values: Vec<i64>) -> bool {
+pub fn is_sorted(values: Vec<i64>) -> bool {
     let mut i = 1;
     while i < values.len() {
         if values[i - 1] > values[i] { return false; }
@@ -90,7 +90,7 @@ fn is_sorted(values: Vec<i64>) -> bool {
     true
 }
 
-fn sum(values: Vec<i64>) -> i64 {
+pub fn sum(values: Vec<i64>) -> i64 {
     let mut total = 0;
     let mut i = 0;
     while i < values.len() {
@@ -100,7 +100,7 @@ fn sum(values: Vec<i64>) -> i64 {
     total
 }
 
-fn max_value(values: Vec<i64>) -> Option<i64> {
+pub fn max_value(values: Vec<i64>) -> Option<i64> {
     if values.is_empty() { return None; }
     let mut best = values[0];
     let mut i = 1;
@@ -111,7 +111,7 @@ fn max_value(values: Vec<i64>) -> Option<i64> {
     Some(best)
 }
 
-fn min_value(values: Vec<i64>) -> Option<i64> {
+pub fn min_value(values: Vec<i64>) -> Option<i64> {
     if values.is_empty() { return None; }
     let mut best = values[0];
     let mut i = 1;
@@ -122,21 +122,21 @@ fn min_value(values: Vec<i64>) -> Option<i64> {
     Some(best)
 }
 
-fn reverse_values(values: Vec<i64>) -> Vec<i64> {
+pub fn reverse_values(values: Vec<i64>) -> Vec<i64> {
     let mut out = values.clone();
     out.reverse();
     out
 }
 
 // Sorted unique elements; duplicates collapse.
-fn unique(values: Vec<i64>) -> Vec<i64> {
+pub fn unique(values: Vec<i64>) -> Vec<i64> {
     let mut out = values.clone();
     out.sort();
     out.dedup();
     out
 }
 
-fn count_occurrences(values: Vec<i64>, target: i64) -> i64 {
+pub fn count_occurrences(values: Vec<i64>, target: i64) -> i64 {
     let mut count = 0;
     let mut i = 0;
     while i < values.len() {
@@ -147,7 +147,7 @@ fn count_occurrences(values: Vec<i64>, target: i64) -> i64 {
 }
 
 // Sum each non-overlapping window of `size` elements; a zero size yields [].
-fn chunk_sum(values: Vec<i64>, size: usize) -> Vec<i64> {
+pub fn chunk_sum(values: Vec<i64>, size: usize) -> Vec<i64> {
     if size == 0 { return [].to_vec(); }
     let chunks = values.chunks(size);
     let mut out: Vec<i64> = [].to_vec();
@@ -160,7 +160,7 @@ fn chunk_sum(values: Vec<i64>, size: usize) -> Vec<i64> {
 }
 
 // Prefix maxima: result[i] is the largest value in values[0..=i].
-fn running_max(values: Vec<i64>) -> Vec<i64> {
+pub fn running_max(values: Vec<i64>) -> Vec<i64> {
     let mut out: Vec<i64> = [].to_vec();
     if values.is_empty() { return out; }
     let mut best = values[0];
@@ -173,7 +173,7 @@ fn running_max(values: Vec<i64>) -> Vec<i64> {
     out
 }
 
-fn find_index(values: Vec<i64>, target: i64) -> Option<i64> {
+pub fn find_index(values: Vec<i64>, target: i64) -> Option<i64> {
     let mut i = 0;
     while i < values.len() {
         if values[i] == target { return Some(i as i64); }
@@ -182,7 +182,7 @@ fn find_index(values: Vec<i64>, target: i64) -> Option<i64> {
     None
 }
 
-fn all_equal(values: Vec<i64>) -> bool {
+pub fn all_equal(values: Vec<i64>) -> bool {
     if values.len() < 2 { return true; }
     let mut i = 1;
     while i < values.len() {
@@ -193,7 +193,7 @@ fn all_equal(values: Vec<i64>) -> bool {
 }
 
 // Rotate left by `k`, wrapping with a modulo so large k stays in range.
-fn rotate_left(values: Vec<i64>, k: usize) -> Vec<i64> {
+pub fn rotate_left(values: Vec<i64>, k: usize) -> Vec<i64> {
     let mut out = values.clone();
     if out.is_empty() { return out; }
     let amount = k % out.len();
@@ -202,7 +202,7 @@ fn rotate_left(values: Vec<i64>, k: usize) -> Vec<i64> {
 }
 
 // Element-wise sums, truncated to the shorter input.
-fn zip_sum(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+pub fn zip_sum(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     let n = if a.len() < b.len() { a.len() } else { b.len() };
     let mut out: Vec<i64> = [].to_vec();
     let mut i = 0;

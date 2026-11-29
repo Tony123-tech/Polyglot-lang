@@ -4,7 +4,7 @@
 // Python and native backends without extra runtime support.
 
 #[derive(Clone)]
-struct Stack {
+pub struct Stack {
     items: Vec<i64>,
 }
 
@@ -34,7 +34,7 @@ impl Stack {
 }
 
 #[derive(Clone)]
-struct Queue {
+pub struct Queue {
     items: Vec<i64>,
 }
 
@@ -65,7 +65,7 @@ impl Queue {
 }
 
 #[derive(Clone)]
-struct SetI64 {
+pub struct SetI64 {
     items: Vec<i64>,
 }
 
@@ -109,7 +109,7 @@ impl SetI64 {
 }
 
 #[derive(Clone)]
-struct Counter {
+pub struct Counter {
     names: Vec<String>,
     counts: Vec<i64>,
 }

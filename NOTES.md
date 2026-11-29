@@ -109,8 +109,9 @@ stem and still obeys `pub`.
 
 The mangling lives in one AST pass, so both backends see ordinary names and
 neither needed a change. `include!` stays textual and keeps the includer's
-origin, which is why the whole stdlib still works untouched: it is spliced
-rather than imported. Stack traces and `--file` output show the mangled name
+origin, which is why the stdlib is spliced rather than imported. Its 91 top-level
+declarations are now `pub`, so the visibility check no longer needs a stdlib
+exemption. Stack traces and `--file` output show the mangled name
 after expansion, which is the honest cost of not having a symbol table yet.
 
 **`pub` visibility (E011).** Names still live in one flat program, so a

@@ -1,29 +1,29 @@
 // std:math — integer and floating-point helpers.
 
 #[terminates]
-fn abs_i64(x: i64) -> i64 {
+pub fn abs_i64(x: i64) -> i64 {
     if x < 0 { -x } else { x }
 }
 
-fn abs_f64(x: f64) -> f64 {
+pub fn abs_f64(x: f64) -> f64 {
     if x < 0.0 { -x } else { x }
 }
 
-fn min_i64(a: i64, b: i64) -> i64 {
+pub fn min_i64(a: i64, b: i64) -> i64 {
     if a < b { a } else { b }
 }
 
-fn max_i64(a: i64, b: i64) -> i64 {
+pub fn max_i64(a: i64, b: i64) -> i64 {
     if a > b { a } else { b }
 }
 
-fn clamp_i64(x: i64, low: i64, high: i64) -> i64 {
+pub fn clamp_i64(x: i64, low: i64, high: i64) -> i64 {
     if x < low { return low; }
     if x > high { return high; }
     x
 }
 
-fn gcd(a: i64, b: i64) -> i64 {
+pub fn gcd(a: i64, b: i64) -> i64 {
     let mut x = if a < 0 { -a } else { a };
     let mut y = if b < 0 { -b } else { b };
     while y != 0 {
@@ -34,14 +34,14 @@ fn gcd(a: i64, b: i64) -> i64 {
     x
 }
 
-fn lcm(a: i64, b: i64) -> i64 {
+pub fn lcm(a: i64, b: i64) -> i64 {
     if a == 0 || b == 0 { return 0; }
     let divisor = gcd(a, b);
     let quotient = a / divisor;
     ((quotient as i128) * (b as i128)) as i64
 }
 
-fn pow_mod(base: i64, exponent: i64, modulus: i64) -> i64 {
+pub fn pow_mod(base: i64, exponent: i64, modulus: i64) -> i64 {
     if modulus == 0 { return 0; }
     let m = abs_i64(modulus);
     let mut factor = base % m;
@@ -60,7 +60,7 @@ fn pow_mod(base: i64, exponent: i64, modulus: i64) -> i64 {
     result
 }
 
-fn is_prime(n: i64) -> bool {
+pub fn is_prime(n: i64) -> bool {
     if n < 2 { return false; }
     if n % 2 == 0 { return n == 2; }
     let mut d = 3;
@@ -71,7 +71,7 @@ fn is_prime(n: i64) -> bool {
     true
 }
 
-fn sqrt_f64(x: f64) -> Result<f64, String> {
+pub fn sqrt_f64(x: f64) -> Result<f64, String> {
     if x < 0.0 { return Err("sqrt of a negative number".to_string()); }
     if x == 0.0 { return Ok(0.0); }
     let mut guess = x;
@@ -88,7 +88,7 @@ fn sqrt_f64(x: f64) -> Result<f64, String> {
     Ok(guess)
 }
 
-fn exp_f64(x: f64) -> f64 {
+pub fn exp_f64(x: f64) -> f64 {
     let mut scaled = x;
     let mut squarings = 0;
     while scaled > 0.5 {

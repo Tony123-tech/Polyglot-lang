@@ -6,7 +6,7 @@
 include!("std:math");
 
 #[derive(Clone)]
-struct NdArray {
+pub struct NdArray {
     data: Vec<f64>,
     rows: usize,
     cols: usize,
@@ -362,30 +362,30 @@ impl NdArray {
     }
 }
 
-fn zeros(rows: usize, cols: usize) -> NdArray {
+pub fn zeros(rows: usize, cols: usize) -> NdArray {
     NdArray::zeros(rows, cols)
 }
 
-fn ones(rows: usize, cols: usize) -> NdArray {
+pub fn ones(rows: usize, cols: usize) -> NdArray {
     NdArray::ones(rows, cols)
 }
 
-fn full(rows: usize, cols: usize, value: f64) -> NdArray {
+pub fn full(rows: usize, cols: usize, value: f64) -> NdArray {
     NdArray::full(rows, cols, value)
 }
 
-fn eye(n: usize) -> NdArray {
+pub fn eye(n: usize) -> NdArray {
     NdArray::eye(n)
 }
 
-fn identity(n: usize) -> NdArray {
+pub fn identity(n: usize) -> NdArray {
     NdArray::eye(n)
 }
 
-fn from_vec(values: Vec<f64>, rows: usize, cols: usize) -> Result<NdArray, String> {
+pub fn from_vec(values: Vec<f64>, rows: usize, cols: usize) -> Result<NdArray, String> {
     NdArray::from_vec(values, rows, cols)
 }
 
-fn from_slice(values: Vec<f64>) -> NdArray {
+pub fn from_slice(values: Vec<f64>) -> NdArray {
     NdArray::from_slice(values)
 }

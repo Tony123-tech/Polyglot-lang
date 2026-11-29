@@ -133,10 +133,7 @@ def check_visibility(items, modules: dict[int, str]) -> None:
             continue
         name, is_pub = declared
         if not is_pub:
-            owner = module_of[id(item)]
-            if owner == "<stdlib>":
-                continue
-            private[name] = (owner, item)
+            private[name] = (module_of[id(item)], item)
     if not private:
         return
     for item in items:

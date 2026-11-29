@@ -4,19 +4,19 @@
 // expressed through arithmetic that behaves identically on both backends.
 // All state transitions use wrapping `u64` arithmetic via `u128` casts.
 
-fn _wadd(a: u64, b: u64) -> u64 {
+pub fn _wadd(a: u64, b: u64) -> u64 {
     ((a as u128) + (b as u128)) as u64
 }
 
-fn _wmul(a: u64, b: u64) -> u64 {
+pub fn _wmul(a: u64, b: u64) -> u64 {
     ((a as u128) * (b as u128)) as u64
 }
 
-fn _xor(a: u64, b: u64) -> u64 {
+pub fn _xor(a: u64, b: u64) -> u64 {
     (a | b) - (a & b)
 }
 
-fn _pow2(n: u64) -> u64 {
+pub fn _pow2(n: u64) -> u64 {
     let mut result = 1u64;
     let mut i = 0u64;
     while i < n {
@@ -26,26 +26,26 @@ fn _pow2(n: u64) -> u64 {
     result
 }
 
-fn _shl(x: u64, n: u64) -> u64 {
+pub fn _shl(x: u64, n: u64) -> u64 {
     _wmul(x, _pow2(n))
 }
 
-fn _shr(x: u64, n: u64) -> u64 {
+pub fn _shr(x: u64, n: u64) -> u64 {
     x / _pow2(n)
 }
 
-fn _rotl(x: u64, n: u64) -> u64 {
+pub fn _rotl(x: u64, n: u64) -> u64 {
     _xor(_shl(x, n), _shr(x, 64u64 - n))
 }
 
-fn _splitmix(value: u64) -> u64 {
+pub fn _splitmix(value: u64) -> u64 {
     let z1 = _wmul(_xor(value, _shr(value, 30u64)), 0xBF58476D1CE4E5B9u64);
     let z2 = _wmul(_xor(z1, _shr(z1, 27u64)), 0x94D049BB133111EBu64);
     _xor(z2, _shr(z2, 31u64))
 }
 
 #[derive(Clone)]
-struct Rng {
+pub struct Rng {
     state: Vec<u64>,
 }
 
@@ -123,6 +123,6 @@ impl Rng {
     }
 }
 
-fn seed_rng(seed: u64) -> Rng {
+pub fn seed_rng(seed: u64) -> Rng {
     Rng::seed(seed)
 }

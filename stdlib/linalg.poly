@@ -2,7 +2,7 @@
 
 include!("std:numpy");
 
-fn _augment(matrix: &NdArray) -> Result<Vec<f64>, String> {
+pub fn _augment(matrix: &NdArray) -> Result<Vec<f64>, String> {
     if matrix.nrows() != matrix.ncols() {
         return Err("inv: matrix is not square".to_string());
     }
@@ -25,7 +25,7 @@ fn _augment(matrix: &NdArray) -> Result<Vec<f64>, String> {
     Ok(data)
 }
 
-fn _invert(mut data: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
+pub fn _invert(mut data: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
     let width = 2 * n;
     let mut col = 0;
     while col < n {
@@ -83,7 +83,7 @@ fn _invert(mut data: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
     Ok(out)
 }
 
-fn _solve_matrix(matrix: &NdArray, rhs: &NdArray) -> Result<Vec<f64>, String> {
+pub fn _solve_matrix(matrix: &NdArray, rhs: &NdArray) -> Result<Vec<f64>, String> {
     if matrix.nrows() != matrix.ncols() {
         return Err("solve: matrix is not square".to_string());
     }
@@ -175,15 +175,15 @@ impl NdArray {
     }
 }
 
-fn inv(matrix: &NdArray) -> Result<NdArray, String> {
+pub fn inv(matrix: &NdArray) -> Result<NdArray, String> {
     matrix.inv()
 }
 
-fn solve(matrix: &NdArray, rhs: &NdArray) -> Result<NdArray, String> {
+pub fn solve(matrix: &NdArray, rhs: &NdArray) -> Result<NdArray, String> {
     matrix.solve(rhs)
 }
 
-fn determinant(matrix: &NdArray) -> Result<f64, String> {
+pub fn determinant(matrix: &NdArray) -> Result<f64, String> {
     if matrix.nrows() != matrix.ncols() {
         return Err("determinant: matrix is not square".to_string());
     }
