@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `Vec::pop()`, `Vec::first()` and `Vec::last()` return `Option<T>`:
+  one generated helper per element instantiation, `None` on an empty vector,
+  `pop` needs a mutable receiver, and `pop` on a borrowed `Vec` is refused by
+  name (SPEC 10.125).
+
 - C99 `Vec::is_empty()` and `Vec::contains(x)` land: one `<vec>_contains`
   helper per element type, `strcmp` for `String` elements, both usable on a
   borrowed receiver (SPEC 10.124).

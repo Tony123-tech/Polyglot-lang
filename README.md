@@ -337,7 +337,8 @@ with compile-time initialisers), generic functions and structs through the share
 monomorphization pass (`max<T>` emits `max_i64` and `max_f64`), `let`/assignment,
 `while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`,
 local `Vec<T>` over scalar elements (`i64`/`bool`/`f64`, plus borrowed
-`Vec<String>` element pointers) with `push`/index/`len`/`is_empty`/`contains`, passed
+`Vec<String>` element pointers) with `push`/index/`len`/`is_empty`/`contains`,
+`pop`/`first`/`last` returning `Option<T>`, passed
 by a borrowed `&Vec<T>` parameter, a mutable `&mut Vec<T>` parameter that may
 `push` and assign elements, or returned as an owned value; structs with scalar
 fields, a borrowed `String` field, or a `Vec` field — the last one gets a
@@ -358,7 +359,7 @@ scalar is captured by value and a scalar the closure assigns to by reference
 (pointer field plus pointer callback parameter), each closure lowering to a
 capture struct plus a static callback, its fat struct instance built at the
 `let` site and invoked through that local. Not lowered: `String` concatenation,
-`Vec` pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/
+`Vec` iteration and `Vec` of non-scalar or generic element types, struct/
 enum/`Option`/`Result` crossing the FFI boundary, a struct field built by moving
 an owned local, a `Vec` field inside a multi-field enum variant,
 struct/non-`i64`-`Vec` enum/Option/Result payloads, reassignment of an owned
@@ -522,7 +523,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3355 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3361 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

@@ -330,3 +330,63 @@ def test_string_vector_contains_runs_natively(tmp_path):
         "}"
     )
     assert _run_standalone(source, tmp_path) == 10
+
+
+def test_pop_and_first_last_get_helpers_after_the_option_typedef():
+    text = emit(
+        _program(
+            "fn f(v: &mut Vec<i64>) -> i64 { v.pop() }\n"
+            "fn g(v: &Vec<i64>) -> i64 { v.first() }"
+        )
+    )
+    option_at = text.index("typedef struct { pg_option_i64_tag tag;")
+    helper_at = text.index("pg_vec_i64_pop(pg_vec_i64 *v)")
+    assert option_at < helper_at
+    assert "pg_vec_i64_pop(a0)" in text
+    assert "pg_vec_i64_first(a0)" in text
+
+
+def test_pop_drains_the_tail_and_first_last_read_the_ends(tmp_path):
+    source = (
+        "fn main() -> i64 {\n"
+        "    let mut xs: Vec<i64> = vec![10, 20, 30];\n"
+        "    let a: Option<i64> = xs.pop();\n"
+        "    let b: Option<i64> = xs.pop();\n"
+        "    let c: Option<i64> = xs.pop();\n"
+        "    let f: Option<i64> = xs.first();\n"
+        "    let l: Option<i64> = xs.last();\n"
+        "    let va: i64 = match a { Some(x) => x, None => 0 };\n"
+        "    let vb: i64 = match b { Some(x) => x, None => 0 };\n"
+        "    let vc: i64 = match c { Some(x) => x, None => 0 };\n"
+        "    let vf: i64 = match f { Some(x) => x, None => 0 };\n"
+        "    let vl: i64 = match l { Some(x) => x, None => 0 };\n"
+        "    va + vb + vc + vf + vl\n"
+        "}"
+    )
+    # exit codes are 8-bit here, so the assertion stays under 255.
+    assert _run_standalone(source, tmp_path) == 30 + 20 + 10
+
+
+def test_pop_on_an_empty_vector_is_none(tmp_path):
+    source = (
+        "fn main() -> i64 {\n"
+        "    let mut v: Vec<i64> = vec![];\n"
+        "    let o: Option<i64> = v.pop();\n"
+        "    match o { Some(x) => x, None => 7 }\n"
+        "}"
+    )
+    assert _run_standalone(source, tmp_path) == 7
+
+
+def test_pop_is_refused_through_a_shared_borrow():
+    with pytest.raises(C99UnsupportedError, match="`pop` on a borrowed `Vec`"):
+        emit(_program("fn f(v: &Vec<i64>) -> i64 { let o: Option<i64> = v.pop(); 0 }"))
+
+
+def test_pop_with_an_argument_is_refused():
+    with pytest.raises(C99UnsupportedError, match="takes no arguments"):
+        emit(
+            _program(
+                "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; let o: Option<i64> = v.pop(1); 0 }"
+            )
+        )

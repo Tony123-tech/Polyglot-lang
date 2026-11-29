@@ -328,6 +328,9 @@ class CCodeGen:
     #: renders a tag enum plus a tagged struct. Payload variants carry one
     #: scalar field only; aggregates and multi-field variants are refused.
     _enums: dict[str, list[_EnumVariant]] = field(default_factory=dict)
+    #: ``(vec_type, method)`` pairs whose helper must be emitted after the
+    #: Option typedefs, because the helper returns a tagged Option struct.
+    _vec_methods: dict[tuple[str, str], str] = field(default_factory=dict)
     #: ``Option<T>`` instances by payload C type, mapped to their struct name.
     #: Only scalar payloads are registered; the tagged struct stays local.
     _options: dict[str, str] = field(default_factory=dict)
@@ -414,6 +417,7 @@ class CCodeGen:
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
         header.extend(self._emit_results())
+        header.extend(self._emit_vec_methods())
         header.extend(self._emit_closure_structs())
         header.extend(self._emit_drop_primitives())
         header.extend(self._emit_drops())
@@ -873,6 +877,38 @@ class CCodeGen:
                 if not var.moved and self._drop_fn_name(var.c_type) is not None:
                     raise C99UnsupportedError("reassignment of an owned value", line)
                 return
+
+    def _emit_vec_methods(self) -> list[str]:
+        """`pop`/`first`/`last` helpers, emitted after the Option typedefs."""
+        lines: list[str] = []
+        for (vec_type, method), opt in sorted(self._vec_methods.items()):
+            elem_ct = next(ct for ct, name in self._vecs.items() if name == vec_type)
+            if method == "pop":
+                lines.extend(
+                    [
+                        f"static inline {opt} {vec_type}_pop({vec_type} *v) {{",
+                        f"    if (v->len == 0) "
+                        f"return ({opt}){{ {opt}_none, {{ 0 }} }};",
+                        f"    {elem_ct} x = v->data[--v->len];",
+                        f"    return ({opt}){{ {opt}_some, {{ .some = x }} }};",
+                        "}",
+                        "",
+                    ]
+                )
+            else:
+                index = "v->data[0]" if method == "first" else "v->data[v->len - 1]"
+                lines.extend(
+                    [
+                        f"static inline {opt} {vec_type}_{method}"
+                        f"(const {vec_type} *v) {{",
+                        f"    if (v->len == 0) "
+                        f"return ({opt}){{ {opt}_none, {{ 0 }} }};",
+                        f"    return ({opt}){{ {opt}_some, {{ .some = {index} }} }};",
+                        "}",
+                        "",
+                    ]
+                )
+        return lines
 
     def _struct_drop_body(self, name: str, fields: list[tuple[str, str]]) -> list[str]:
         """One ``__poly_drop_<Name>`` per struct that owns a buffer.
@@ -2048,6 +2084,36 @@ class CCodeGen:
                     else f"&{receiver}"
                 )
                 return f"{receiver_type}_contains({target}, {self._expr(node.args[0])})"
+            if node.method in ("pop", "first", "last"):
+                elem_ct = next(
+                    ct for ct, name in self._vecs.items() if name == receiver_type
+                )
+                if elem_ct not in _CT_NAME:
+                    raise C99UnsupportedError(
+                        f"`Vec::{node.method}()` over this element type", node.line
+                    )
+                opt = self._options.setdefault(
+                    elem_ct, f"pg_option_{_CT_NAME[elem_ct]}"
+                )
+                self._vec_methods[(receiver_type, node.method)] = opt
+                if node.args:
+                    raise C99UnsupportedError(
+                        f"`Vec::{node.method}()` takes no arguments", node.line
+                    )
+                if node.method == "pop":
+                    kind = self._vec_ref_kind(node.receiver)
+                    if kind == "const":
+                        raise C99UnsupportedError(
+                            "`pop` on a borrowed `Vec`", node.line
+                        )
+                    target = receiver if kind == "mut" else f"&{receiver}"
+                    return f"{receiver_type}_pop({target})"
+                target = (
+                    receiver
+                    if self._vec_ref_kind(node.receiver) is not None
+                    else f"&{receiver}"
+                )
+                return f"{receiver_type}_{node.method}({target})"
             if node.method == "push":
                 raise C99UnsupportedError(
                     "`push` used in expression position", node.line
@@ -2528,6 +2594,17 @@ class CCodeGen:
         if isinstance(node, A.MethodCall):
             if node.method == "len" and not node.args:
                 return C_TYPES["i64"]
+            if node.method == "is_empty" and not node.args:
+                return C_TYPES["bool"]
+            if node.method == "contains" and len(node.args) == 1:
+                return C_TYPES["bool"]
+            if node.method in ("pop", "first", "last") and not node.args:
+                receiver_type = self._infer(node.receiver)
+                if receiver_type in self._vecs.values():
+                    elem_ct = next(
+                        ct for ct, name in self._vecs.items() if name == receiver_type
+                    )
+                    return f"pg_option_{_CT_NAME[elem_ct]}"
             return None
         if isinstance(node, A.ArrayExpr):
             if not node.elems:

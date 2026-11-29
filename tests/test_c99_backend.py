@@ -635,6 +635,19 @@ def test_vec_contains_and_is_empty_agree_with_the_python_backend():
     assert _python(source)["m"]() == 10
 
 
+def test_vec_pop_first_last_agree_with_the_python_backend():
+    source = (
+        "fn m() -> i64 { let mut v: Vec<i64> = vec![10, 20]; "
+        "let a: Option<i64> = v.pop(); "
+        "let f: Option<i64> = v.first(); "
+        "let l: Option<i64> = v.last(); "
+        "match a { Some(x) => x, None => 0 } "
+        "+ match f { Some(x) => x, None => 0 } "
+        "+ match l { Some(x) => x, None => 0 } }"
+    )
+    assert _python(source)["m"]() == 40
+
+
 def test_vec_literal_uses_heap_copy():
     source = "fn f() -> i64 { let v = vec![7, 8, 9]; v[2] }"
     text = emit(_program(source))
@@ -943,7 +956,7 @@ def test_emitted_source_is_plain_c():
         ("fn f(x: i64) -> i64 { 'outer: loop { break 'outer; } }", "labelled loop"),
         ("fn f(s: String) -> i64 { s.foo() }", "method call"),
         (
-            "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v.pop(); v[0] }",
+            "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v.clear(); v[0] }",
             "method call",
         ),
         (
