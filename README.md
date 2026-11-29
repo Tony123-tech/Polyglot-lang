@@ -192,7 +192,7 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
 | `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error. |
 | `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. |
-| `lsp` | Starts the stdio language server (`textDocument/publishDiagnostics` on open/change/save). |
+| `lsp` | Starts the stdio language server: diagnostics on open/change/save, go-to-definition, completion, and code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained. |
 | `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
 | `exec` | Compiles and executes like `run`, prints program output only, and — with `--result-file` — writes JSON with compile/run timings, peak RSS, return value, and structured `E001`–`E009` diagnostics. |
 | `visualizer` (`gui`) | Local dependency-free web UI for the AST, monomorphization diff, error spans, and side-by-side Python/native output. Binds to `127.0.0.1` by default; runs submitted code as trusted local code. |
@@ -460,8 +460,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3050 passed, 92 skipped, 648 deselected (`pytest -q`,
-68s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3058 passed, 92 skipped, 648 deselected (`pytest -q`,
+69s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

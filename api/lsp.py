@@ -10,6 +10,7 @@ third-party LSP dependency so the parser and AST are the only source of truth.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
@@ -242,6 +243,9 @@ def handle_request(
                 "textDocumentSync": 1,
                 "definitionProvider": True,
                 "completionProvider": {"triggerCharacters": [".", ":"]},
+                "codeActionProvider": {
+                    "codeActionKinds": ["quickfix", "refactor.extract"],
+                },
             },
             "serverInfo": {"name": "polyglot-lsp", "version": "0.1.0"},
         }
@@ -297,6 +301,11 @@ def handle_request(
                 return _location(uri, name, node)
         return None
 
+    if method == "textDocument/codeAction":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        return _code_actions(uri, text, params)
+
     if method == "textDocument/completion":
         uri = _text_document_uri(params)
         text = state.documents.get(uri, "")
@@ -310,6 +319,219 @@ def handle_request(
         return items
 
     raise LspError(-32601, f"method not found: {method}")
+
+
+_KEYWORDS = frozenset(
+    {
+        "fn",
+        "let",
+        "mut",
+        "if",
+        "else",
+        "match",
+        "while",
+        "for",
+        "in",
+        "loop",
+        "return",
+        "break",
+        "continue",
+        "struct",
+        "enum",
+        "impl",
+        "trait",
+        "const",
+        "true",
+        "false",
+        "as",
+        "use",
+        "mod",
+        "pub",
+        "ref",
+        "where",
+        "self",
+        "Self",
+        "String",
+        "Vec",
+        "Option",
+        "Result",
+        "i32",
+        "i64",
+        "u8",
+        "u32",
+        "u64",
+        "usize",
+        "isize",
+        "f32",
+        "f64",
+        "bool",
+        "char",
+        "str",
+        "drop",
+    }
+)
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _range_offsets(text: str, text_range: dict[str, Any]) -> tuple[int, int]:
+    return (
+        lsp_position_to_offset(text, text_range.get("start", {})),
+        lsp_position_to_offset(text, text_range.get("end", {})),
+    )
+
+
+def _ranges_overlap(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    def key(position: dict[str, Any]) -> tuple[int, int]:
+        return (int(position.get("line", 0)), int(position.get("character", 0)))
+
+    left_start, left_end = key(left["start"]), key(left["end"])
+    right_start, right_end = key(right["start"]), key(right["end"])
+    return left_start <= right_end and right_start <= left_end
+
+
+def _quickfix_actions(
+    uri: str, text: str, requested: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Quick fixes come from the same `fix_hint` payload the CLI publishes."""
+    actions: list[dict[str, Any]] = []
+    for item in _validate_document(text, uri):
+        fix = item.get("fix")
+        if not isinstance(fix, dict):
+            continue
+        edits = fix.get("edits")
+        if not edits:
+            continue
+        diagnostic_payload = _lsp_diagnostic(text, item)
+        if requested is not None and not _ranges_overlap(
+            diagnostic_payload["range"], requested
+        ):
+            continue
+        actions.append(
+            {
+                "title": f"Fix: {fix.get('message', '')}".strip(),
+                "kind": "quickfix",
+                "diagnostics": [diagnostic_payload],
+                "isPreferred": True,
+                "edit": {"changes": {uri: [dict(edit) for edit in edits]}},
+            }
+        )
+    return actions
+
+
+def _block_declares_everything_it_uses(text: str, block: str) -> bool:
+    """Conservative self-containment check for an extract-function refactor.
+
+    Names declared inside the block are fine. So are keywords, types the
+    grammar spells, macros (``name!``), path segments (``a::b``) and top-level
+    item names. Anything else is a free variable, and the extracted function
+    would not compile; refusing the action is better than shipping a broken
+    edit.
+    """
+    known = set(_KEYWORDS)
+    known.update(re.findall(r"(?m)^\s*(?:fn|struct|enum|const)\s+([A-Za-z_]\w*)", text))
+    for match in re.finditer(r"(?m)^\s*let\s+(?:mut\s+)?([A-Za-z_]\w*)", block):
+        known.add(match.group(1))
+    for match in _IDENTIFIER.finditer(block):
+        word = match.group(0)
+        if word in known:
+            continue
+        end = match.end()
+        if end < len(block) and block[end] == "!":
+            continue  # a macro invocation
+        before = block[max(0, match.start() - 2) : match.start()]
+        if before.endswith("::"):
+            continue  # a path segment
+        return False
+    return True
+
+
+def _extract_action(
+    uri: str, text: str, requested: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Offer extract-function only when the edit is provably safe.
+
+    Conditions: the selection covers whole lines inside a block, the block is
+    self-contained (declares every name it uses), it does not jump out of
+    itself (``return``/``break``/``continue``) and its last line is a
+    statement, so the extracted function can return nothing.
+    """
+    if requested is None:
+        return None
+    lines = text.split("\n")
+    start_line = max(0, int(requested.get("start", {}).get("line", 0)))
+    end_line = min(len(lines) - 1, int(requested.get("end", {}).get("line", 0)))
+    first, last = start_line, end_line
+    while first <= last and not lines[first].strip():
+        first += 1
+    while last >= first and not lines[last].strip():
+        last -= 1
+    if last < first:
+        return None
+
+    block = "\n".join(lines[first : last + 1])
+    if text.count("{", 0, sum(len(line) + 1 for line in lines[:first])) < 1:
+        return None  # not inside a block
+    if re.search(r"\b(return|break|continue)\b", block):
+        return None
+    body = block.rstrip()
+    if not body.endswith((";", "}")):
+        return None
+    if not _block_declares_everything_it_uses(text, block):
+        return None
+    existing = set(re.findall(r"(?m)^\s*fn\s+([A-Za-z_]\w*)", text))
+    name = "extracted"
+    counter = 1
+    while name in existing:
+        name = f"extracted_{counter}"
+        counter += 1
+
+    start_offset = sum(len(line) + 1 for line in lines[:first])
+    end_offset = start_offset + len(block)
+    indent = lines[first][: len(lines[first]) - len(lines[first].lstrip())]
+    call = f"{indent}{name}();"
+    lead = "\n" if text.endswith("\n") else "\n\n"
+    appended = f"{lead}fn {name}() {{\n{block}\n}}\n"
+    edits = [
+        {
+            "range": span_to_lsp_range(text, (start_offset, end_offset)),
+            "newText": call,
+        },
+        {
+            "range": span_to_lsp_range(
+                text,
+                (len(text), len(text)),
+            ),
+            "newText": appended,
+        },
+    ]
+    candidate = text[:start_offset] + call + text[end_offset:] + appended
+    # The edit has to leave a file that still checks. Extracting a `let` that
+    # a later line uses, for instance, would silently break the caller, and
+    # the block being self-contained does not prove the rest of the file is.
+    if _validate_document(candidate, uri):
+        return None
+    return {
+        "title": f"Extract selection into `fn {name}()`",
+        "kind": "refactor.extract",
+        "edit": {"changes": {uri: edits}},
+    }
+
+
+def _code_actions(uri: str, text: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    requested = params.get("range")
+    actions = _quickfix_actions(uri, text, requested)
+    extract = _extract_action(uri, text, requested)
+    if extract is not None:
+        actions.append(extract)
+    only = (params.get("context") or {}).get("only")
+    if isinstance(only, list) and only:
+        actions = [
+            action
+            for action in actions
+            if any(str(action["kind"]).startswith(str(kind)) for kind in only)
+        ]
+    return actions
 
 
 def _position_to_offset(text: str, position: dict[str, Any]) -> int:

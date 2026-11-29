@@ -413,3 +413,157 @@ def test_serve_flushes_publish_diagnostics_notification() -> None:
     assert first is not None
     assert first["method"] == "textDocument/publishDiagnostics"
     assert first["params"]["diagnostics"] == []
+
+
+def _apply_workspace_edit(text: str, edits: list[dict[str, Any]]) -> str:
+    from api.visualizer import lsp_position_to_offset
+
+    def key(edit: dict[str, Any]) -> int:
+        return lsp_position_to_offset(text, edit["range"]["start"])
+
+    result = text
+    for edit in sorted(edits, key=key, reverse=True):
+        start = lsp_position_to_offset(result, edit["range"]["start"])
+        end = lsp_position_to_offset(result, edit["range"]["end"])
+        result = result[:start] + str(edit["newText"]) + result[end:]
+    return result
+
+
+def _lsp_diagnostics(text: str) -> list[dict[str, Any]]:
+    state = _open(text)
+    return drain_notifications(state)[0]["params"]["diagnostics"]
+
+
+def _code_actions(
+    text: str, range_: dict[str, Any], **extra: Any
+) -> list[dict[str, Any]]:
+    state = _open(text)
+    return handle_request(
+        state,
+        "textDocument/codeAction",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "range": range_,
+            **extra,
+        },
+    )
+
+
+def test_initialize_advertises_quickfix_and_extract() -> None:
+    capabilities = handle_request(ServerState(), "initialize", {})["capabilities"]
+    assert capabilities["codeActionProvider"]["codeActionKinds"] == [
+        "quickfix",
+        "refactor.extract",
+    ]
+
+
+def test_e001_quickfix_is_the_published_edit() -> None:
+    actions = _code_actions(
+        E001_SOURCE,
+        {
+            "start": {"line": 1, "character": 17},
+            "end": {"line": 1, "character": 27},
+        },
+    )
+    quickfixes = [action for action in actions if action["kind"] == "quickfix"]
+    assert len(quickfixes) == 1
+    action = quickfixes[0]
+    assert action["diagnostics"][0]["code"] == "E001"
+    edits = action["edit"]["changes"]["file:///main.poly"]
+    assert _apply_workspace_edit(E001_SOURCE, edits) == E001_SOURCE.replace(
+        "1 as usize", "1 as usize as i64"
+    )
+
+
+def test_e009_quickfix_inserts_the_clone() -> None:
+    source = """\
+fn take(s: String) -> i64 { s.len() as i64 }
+fn main() -> i64 {
+    let text = String::from("hi");
+    take(text);
+    println!("{}", text);
+    0
+}
+"""
+    actions = _code_actions(
+        source,
+        {
+            "start": {"line": 4, "character": 19},
+            "end": {"line": 4, "character": 23},
+        },
+    )
+    quickfixes = [action for action in actions if action["kind"] == "quickfix"]
+    assert quickfixes, actions
+    edits = quickfixes[0]["edit"]["changes"]["file:///main.poly"]
+    assert _apply_workspace_edit(source, edits).count("take(text.clone());") == 1
+
+
+def test_quickfix_is_not_offered_away_from_the_diagnostic() -> None:
+    actions = _code_actions(
+        E001_SOURCE,
+        {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 0}},
+    )
+    assert [action for action in actions if action["kind"] == "quickfix"] == []
+
+
+def test_extract_selection_into_a_function() -> None:
+    source = """\
+fn main() -> i64 {
+    let a = 1;
+    println!("{}", a);
+    0
+}
+"""
+    actions = _code_actions(
+        source,
+        {"start": {"line": 1, "character": 0}, "end": {"line": 2, "character": 22}},
+    )
+    extracts = [action for action in actions if action["kind"] == "refactor.extract"]
+    assert len(extracts) == 1
+    edited = _apply_workspace_edit(
+        source, extracts[0]["edit"]["changes"]["file:///main.poly"]
+    )
+    assert "    extracted();" in edited
+    assert "fn extracted() {" in edited
+    assert edited.endswith("}\n")
+    assert _lsp_diagnostics(edited) == []
+
+
+def test_extract_refuses_a_block_that_uses_an_outer_binding() -> None:
+    source = """\
+fn main() -> i64 {
+    let a = 1;
+    let b = a + 1;
+    0
+}
+"""
+    actions = _code_actions(
+        source,
+        {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 18}},
+    )
+    assert [action for action in actions if action["kind"] == "refactor.extract"] == []
+
+
+def test_extract_refuses_a_selection_that_returns() -> None:
+    source = """\
+fn main() -> i64 {
+    if true {
+        return 1;
+    }
+    0
+}
+"""
+    actions = _code_actions(
+        source,
+        {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 13}},
+    )
+    assert [action for action in actions if action["kind"] == "refactor.extract"] == []
+
+
+def test_code_action_kind_filter_is_honoured() -> None:
+    actions = _code_actions(
+        E001_SOURCE,
+        {"start": {"line": 1, "character": 17}, "end": {"line": 1, "character": 27}},
+        context={"only": ["refactor"]},
+    )
+    assert actions == []

@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The language server answers `textDocument/codeAction` from one handler, with
+  `quickfix` (the same edit `polyglot fix` and `--error-format json` carry,
+  offered when the requested range overlaps the diagnostic) and
+  `refactor.extract` (whole self-contained lines, refused unless the edited
+  document still checks clean). `initialize` advertises both kinds and
+  `context.only` filters are honoured.
 - `polyglot explain` gives every code a wrong example and a fixed one, and
   labels the second half `Fixed:` rather than `Right:`. The prose entries
   (`E003`–`E005`) now show the program or command shape they mean. The

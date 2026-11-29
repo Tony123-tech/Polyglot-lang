@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3050 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and the DX batch 1 source-frame tests); slow suite 646 passed, 2 skipped, 3108 deselected.
+**Latest baseline:** 3058 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and the DX batch 1 source-frame tests); slow suite 646 passed, 2 skipped, 3108 deselected.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,20 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**LSP code actions (DX items 3 and 14).** One handler answers
+`textDocument/codeAction` for two kinds. `quickfix` re-uses `fix_hint`: the
+edits are the same LSP `TextEdit` list the CLI puts in `--error-format json`,
+and the action is offered only when the requested range overlaps the diagnostic
+it fixes, which is what an editor asks for when the cursor is on the caret.
+`refactor.extract` is deliberately conservative: whole lines inside a block,
+self-contained (a name the block does not declare is a free variable and the
+action is dropped), no `return`/`break`/`continue`, a last line that ends in
+`;` or `}`, and — the check that closed the remaining hole — the edited
+document must still validate with no diagnostics. Extracting a `let` that a
+later line uses passed the self-containment test and broke the caller; the
+revalidation catches that class outright. The appended function is named
+`extracted`, then `extracted_1`, and so on.
 
 **Source frames (DX item 1).** `api/frames.py` renders one excerpt with a
 gutter and caret runs under a character span, and `api/cli.py` appends it to

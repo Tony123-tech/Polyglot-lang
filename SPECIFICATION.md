@@ -764,6 +764,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.57** The host interpreter floor is 3.10 (9.9) and the CPython path is tested rather than asserted: `core_only` gives 449 passed, 21 skipped on 3.10.12, 3.11, 3.12 and 3.13, and the full fast lane runs on 3.14.8, so the floor is the floor for the front end, not for the whole suite. The CI `compat` job covers 3.11–3.13 on the same `core_only` selection, and the native backend is built per interpreter — its cache key carries the ABI tag, because a PyO3 extension linked against one interpreter fails to import on another (`undefined symbol`).
 - **10.58** Backend parity is a claim about the shared front end, not a guarantee that both backends accept every program the other accepts. Given the same source, the move pass decides `E009` once, before either backend runs (8.16.2), so the two backends cannot disagree about it. Everything a backend decides on its own is outside that claim: `rustc` can reject a program this front end accepted (`E004`/`E007`), and the Python backend can run a program the native backend refuses to compile. A program that passes on one backend is therefore evidence for that backend, not for parity; only the diagnostics of the shared front end are parity-tested.
 - **10.59** The bounded expansion batch in 8.23 is deliberately narrow. Type aliases are lowered structurally and alias generics are parsed but not instantiated. A `use` declaration is one path, an inline `mod` is a same-file item block, and no external module file is resolved. Labelled `break`/`continue` lowers in Python through flags and does not add a new value-carrying form. Only `#[inline]`, `#[cold]`, `#[must_use]` on `Result`-returning functions, and validated `#[repr(transparent)]` are emitted natively; other attributes remain metadata. Native `&Vec<T>` exports take an owned `Vec<T>` at the PyO3 boundary and forward to an internal slice. Literal comparison folding does not propagate constants through bindings, calls, or arithmetic. The unreachable-after-return check is a warning, not a rejection. See 8.23.
+- **10.60** The language server MUST advertise `codeActionProvider` with the kinds `quickfix` and `refactor.extract` and answer `textDocument/codeAction` from one handler. A `quickfix` action MUST carry the same `fix_hint` edits the CLI publishes as `--error-format json`, offered only when the requested range overlaps that diagnostic's own range; a hint without edits is not an action. A `refactor.extract` action MUST be offered only when the selection covers whole lines inside a block, the block declares every name it uses, it contains no `return`/`break`/`continue`, its last line is a statement, and the edited document still validates with no diagnostics; otherwise no action is returned rather than a broken edit. `context.only` prefixes are honoured. See 10.40 and 8.23.3.
 
 
 ## 11. Versioning
@@ -816,7 +817,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3050 passed, 92 skipped, 648 deselected.
+- `pytest -q`: 3058 passed, 92 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
