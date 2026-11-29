@@ -337,7 +337,8 @@ with compile-time initialisers), generic functions and structs through the share
 monomorphization pass (`max<T>` emits `max_i64` and `max_f64`), `let`/assignment,
 `while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`,
 local `Vec<T>` over scalar elements (`i64`/`bool`/`f64`, plus borrowed
-`Vec<String>` element pointers) with `push`/index/`len`, local structs with scalar fields,
+`Vec<String>` element pointers) with `push`/index/`len`, passed by borrowed
+`&Vec<T>` parameter or returned as an owned value, local structs with scalar fields,
 local enums — unit variants lower to a C `typedef enum`, single scalar, `String`,
 or local `Vec<i64>` payload variants to a tagged struct (`tag` + `union`),
 matched by variant path or destructuring bind, built-in `Option<T>` over a
@@ -517,7 +518,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3311 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3316 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

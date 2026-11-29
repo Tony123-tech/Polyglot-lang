@@ -829,6 +829,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.116** A parameter MAY be declared `own name: String`. The callee then takes ownership of that buffer and releases it at every exit; the caller passes an owned value by moving it (the caller must not release it again) and MUST NOT pass a borrowed String such as a literal. Parameters without `own` stay borrowed and transfer nothing.
 
 - **10.117** In the C99 backend a `Vec<T>` local instantiates one `pg_vec_<element>` C struct per element type: `i64`, `bool`, `f64`, and `String`. A `Vec<String>` stores borrowed element pointers, so its buffer is released but the elements are not; `Vec` of aggregates, mixed element types, and `Vec` across the FFI boundary (parameter or return) stay refused by name.
+
+- **10.118** In the C99 backend a `&Vec<T>` parameter is a borrowed `const pg_vec_<element> *`: the callee may read `len` and index elements, but `push`, element assignment, `&mut Vec<T>`, and a temporary passed to the borrowed parameter are refused by name. A `-> Vec<T>` return transfers ownership to the caller: the returned buffer is moved out of the source frame, and the caller drops it when its scope exits. A by-value `Vec` parameter still crosses no FFI boundary.
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.
@@ -895,7 +897,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3311 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3316 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

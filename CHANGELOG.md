@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `&Vec<T>` parameters are borrowed const pointers: `len` and read-only
+  indexing work through the pointer; `push`, element assignment, `&mut` and
+  temporaries are refused by name. A `-> Vec<T>` return transfers ownership to
+  the caller, which drops the vector at scope exit (SPEC 10.118).
 - C99 `Vec<T>` instantiates one `pg_vec_<element>` struct per element type
   (`i64`, `bool`, `f64`, and borrowed `Vec<String>`); `push`, index, `len` and
   scope-exit drops follow that instantiation (SPEC 10.117).

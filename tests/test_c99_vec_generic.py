@@ -9,10 +9,13 @@ pointers, so its buffer is freed but the strings are not.
 from __future__ import annotations
 
 import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from backends.c99 import C99Backend, C99UnsupportedError, emit
+from backends.c99.compiler import find_cc
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -30,6 +33,28 @@ def _program(source: str):
 
 def _c99(source: str) -> dict:
     return C99Backend().compile(_program(source))
+
+
+def _run_standalone(source: str, tmp_path: Path) -> int:
+    """Compile the unit to a standalone executable and run `pg_main`."""
+    body = emit(_program(source))
+    c_path = tmp_path / "vec.c"
+    c_path.write_text(
+        body + "\nint main(void){return (int)pg_main();}\n", encoding="utf-8"
+    )
+    exe = tmp_path / "vec"
+    completed = subprocess.run(
+        [find_cc(), "-std=c11", "-O1", "-g", "-o", str(exe), str(c_path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    run = subprocess.run(
+        [str(exe)], check=False, capture_output=True, text=True, timeout=60
+    )
+    return run.returncode
 
 
 def test_scalar_element_types_get_their_own_structs():
@@ -103,9 +128,9 @@ def test_option_of_scalar_vector_payload_agrees():
     assert _c99(source)["f"](False) == 0
 
 
-def test_vector_elements_run_natively():
+def test_vector_elements_run_natively(tmp_path):
     source = (
-        "fn f() -> i64 {\n"
+        "fn main() -> i64 {\n"
         "    let a: Vec<bool> = vec![true, false, true];\n"
         "    let b: Vec<f64> = vec![1.5, 2.5];\n"
         "    b.push(3.5);\n"
@@ -113,4 +138,89 @@ def test_vector_elements_run_natively():
         "    n + if b[2] > 3.0 { 1 } else { 0 }\n"
         "}"
     )
-    assert _c99(source)["f"]() == 2
+    assert _run_standalone(source, tmp_path) == 2
+
+
+def test_returned_vector_transfers_ownership(tmp_path):
+    source = (
+        "fn build() -> Vec<i64> {\n"
+        "    let v: Vec<i64> = vec![];\n"
+        "    v.push(1);\n"
+        "    v.push(2);\n"
+        "    v\n"
+        "}\n"
+        "fn main() -> i64 { let xs = build(); xs.len() }"
+    )
+    text = emit(_program(source))
+    assert "pg_vec_i64 pg_build(void);" in text
+    assert "pg_vec_i64 v1_xs = pg_build();" in text
+    assert "__poly_drop_vec_i64(&v1_xs);" in text
+    assert _run_standalone(source, tmp_path) == 2
+
+
+def test_returned_vector_with_literal_transfers_ownership(tmp_path):
+    source = (
+        "fn build() -> Vec<i64> { vec![4, 5, 6] }\n"
+        "fn main() -> i64 { let xs = build(); xs[0] + xs[1] + xs[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 15
+
+
+def test_borrowed_vector_parameter_reads_through_a_pointer():
+    text = emit(
+        _program(
+            "fn sum(v: &Vec<i64>) -> i64 {\n"
+            "    let mut total: i64 = 0;\n"
+            "    let mut i: i64 = 0;\n"
+            "    while i < v.len() { total = total + v[i]; i = i + 1; }\n"
+            "    total\n"
+            "}"
+        )
+    )
+    assert "long long pg_sum(const pg_vec_i64 *a0);" in text
+    assert "(a0->len)" in text
+    assert "(a0->data[v2_i])" in text
+
+
+def test_borrowed_vector_parameter_runs_natively(tmp_path):
+    source = (
+        "fn sum(v: &Vec<i64>) -> i64 {\n"
+        "    let mut total: i64 = 0;\n"
+        "    let mut i: i64 = 0;\n"
+        "    while i < v.len() { total = total + v[i]; i = i + 1; }\n"
+        "    total\n"
+        "}\n"
+        "fn main() -> i64 { let xs: Vec<i64> = vec![1, 2, 3]; sum(&xs) + xs.len() }"
+    )
+    assert _run_standalone(source, tmp_path) == 9
+
+
+def test_borrowed_vector_forwards_as_a_pointer():
+    text = emit(
+        _program(
+            "fn inner(v: &Vec<i64>) -> i64 { v.len() }\n"
+            "fn outer(v: &Vec<i64>) -> i64 { inner(v) }"
+        )
+    )
+    assert "pg_inner(a0)" in text
+
+
+def test_borrowed_vector_refusals_are_named():
+    with pytest.raises(C99UnsupportedError, match="`&mut` parameter"):
+        emit(_program("fn s(v: &mut Vec<i64>) -> i64 { 0 }"))
+    with pytest.raises(
+        C99UnsupportedError, match="temporary to the borrowed parameter"
+    ):
+        emit(_program("fn s(v: &Vec<i64>) -> i64 { 0 }\nfn f() -> i64 { s(vec![1]) }"))
+    with pytest.raises(C99UnsupportedError, match="by move to the borrowed parameter"):
+        emit(
+            _program(
+                "fn s(v: &Vec<i64>) -> i64 { 0 }\nfn f() -> i64 { let x: Vec<i64> = vec![1]; s(x) }"
+            )
+        )
+    with pytest.raises(C99UnsupportedError, match="`push` on a borrowed `Vec`"):
+        emit(_program("fn s(v: &Vec<i64>) -> i64 { v.push(1); 0 }"))
+    with pytest.raises(
+        C99UnsupportedError, match="assignment through a borrowed `Vec`"
+    ):
+        emit(_program("fn s(v: &Vec<i64>) -> i64 { v[0] = 1; 0 }"))

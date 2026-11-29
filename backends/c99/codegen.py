@@ -246,6 +246,10 @@ class _Var:
     moved: bool = False
     #: True when this String slot owns the malloc'd result of a concatenation.
     owned_string: bool = False
+    #: True when this slot owns a returned `Vec` transferred across the call.
+    owned_vec: bool = False
+    #: True when the C value is a borrowed pointer (`const pg_vec_* *`).
+    borrowed_ref: bool = False
 
 
 @dataclass
@@ -298,6 +302,10 @@ class _FnSig:
     owned_ret: bool = False
     #: Parameter indexes declared `own`: the callee destroys those Strings.
     owned_params: tuple[int, ...] = ()
+    #: True when the function returns a `Vec` it transfers to the caller.
+    owned_vec: bool = False
+    #: Parameter indexes declared `&Vec<T>`: passed as a borrowed C pointer.
+    ptr_params: tuple[int, ...] = ()
 
 
 @dataclass
@@ -464,7 +472,21 @@ class CCodeGen:
                 raise C99UnsupportedError("async/unsafe function", item.line)
             if item.body is None:
                 raise C99UnsupportedError("function without a body", item.line)
-            params = [self._type_of(param.ty, item.line) for param in item.params]
+            params: list[str] = []
+            ptr_params: list[int] = []
+            for index, param in enumerate(item.params):
+                if isinstance(param.ty, A.TypeRef):
+                    inner = self._type_of(param.ty.inner, item.line)
+                    if param.ty.mutable:
+                        raise C99UnsupportedError("`&mut` parameter", item.line)
+                    if not self._is_vec_type(inner):
+                        raise C99UnsupportedError(
+                            "`&` parameter that is not a `Vec`", item.line
+                        )
+                    params.append(inner)
+                    ptr_params.append(index)
+                else:
+                    params.append(self._type_of(param.ty, item.line))
             owned_params = tuple(
                 index
                 for index, param in enumerate(item.params)
@@ -478,10 +500,13 @@ class CCodeGen:
                 params[index] = "char *"
             ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
             owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
-            if any(self._is_vec_type(p) for p in params):
+            owned_vec = self._is_vec_type(ret)
+            if any(
+                self._is_vec_type(candidate) and index not in ptr_params
+                for index, candidate in enumerate(params)
+            ):
                 raise C99UnsupportedError("`Vec` parameter", item.line)
-            if self._is_vec_type(ret):
-                raise C99UnsupportedError("`Vec` return value", item.line)
+
             if any(self._is_enum_type(p) for p in params):
                 raise C99UnsupportedError("enum parameter", item.line)
             if self._is_enum_type(ret):
@@ -503,7 +528,9 @@ class CCodeGen:
                 param_types=params,
                 ret_type=ret,
                 owned_ret=owned_ret,
+                owned_vec=owned_vec,
                 owned_params=owned_params,
+                ptr_params=tuple(ptr_params),
             )
 
     def _collect_consts(self) -> None:
@@ -744,6 +771,8 @@ class CCodeGen:
             return None
         if var.owned_string:
             return f"__poly_drop_owned_String(&{var.c_name});"
+        if var.owned_vec:
+            return f"{self._drop_fn_name(var.c_type)}(&{var.c_name});"
         fn = self._drop_fn_name(var.c_type)
         return None if fn is None else f"{fn}(&{var.c_name});"
 
@@ -1013,7 +1042,10 @@ class CCodeGen:
         if not sig.param_types:
             return "void"
         return ", ".join(
-            f"{type_} a{index}" for index, type_ in enumerate(sig.param_types)
+            f"const {type_} *a{index}"
+            if index in sig.ptr_params
+            else f"{type_} a{index}"
+            for index, type_ in enumerate(sig.param_types)
         )
 
     def _type_of(self, ty: A.Type | None, line: int) -> str:
@@ -1081,6 +1113,7 @@ class CCodeGen:
                 c_name=f"a{index}",
                 c_type=sig.param_types[index],
                 owned_string=index in sig.owned_params,
+                borrowed_ref=index in sig.ptr_params,
             )
             self._scopes[0][pattern.name] = var
             if var.owned_string:
@@ -1120,6 +1153,21 @@ class CCodeGen:
             for stmt in block.stmts:
                 lines.extend(self._emit_stmt(stmt, indent=indent))
             if block.tail is not None:
+                if isinstance(block.tail, A.Ident):
+                    tail_var = self._lookup_local(block.tail.name)
+                    if (
+                        tail_var is not None
+                        and not tail_var.borrowed_ref
+                        and (
+                            tail_var.owned_string
+                            or tail_var.owned_vec
+                            or self._is_vec_type(tail_var.c_type)
+                        )
+                    ):
+                        tail_var.moved = True
+                        for owned_list in self._owned:
+                            if tail_var in owned_list:
+                                owned_list.remove(tail_var)
                 expr = self._expr(block.tail)
                 if drops_to_params:
                     drops = self._drops_from(0, indent)
@@ -1167,7 +1215,15 @@ class CCodeGen:
             # out of the frame instead of releasing it.
             if isinstance(stmt.value, A.Ident):
                 var = self._lookup_local(stmt.value.name)
-                if var is not None and var.owned_string:
+                if (
+                    var is not None
+                    and not var.borrowed_ref
+                    and (
+                        var.owned_string
+                        or var.owned_vec
+                        or self._is_vec_type(var.c_type)
+                    )
+                ):
                     var.moved = True
                     for owned_list in self._owned:
                         if var in owned_list:
@@ -1242,11 +1298,14 @@ class CCodeGen:
                 and isinstance(stmt.value.right, A.LitStr)
             )
         )
-        owned_call = (
-            isinstance(stmt.value, A.Call)
-            and isinstance(stmt.value.func, A.Ident)
-            and getattr(self._sigs.get(stmt.value.func.name), "owned_ret", False)
+        call_sig = (
+            self._sigs.get(stmt.value.func.name)
+            if isinstance(stmt.value, A.Call) and isinstance(stmt.value.func, A.Ident)
+            else None
         )
+        owned_ret_call = getattr(call_sig, "owned_ret", False)
+        owned_vec_call = getattr(call_sig, "owned_vec", False)
+        owned_call = owned_ret_call or owned_vec_call
         previous_flag = getattr(self, "_allow_concat", False)
         self._allow_concat = concat_string
         self._allow_owned_call = owned_call
@@ -1285,9 +1344,15 @@ class CCodeGen:
                     owned_list.remove(source_var)
         self._counter += 1
         c_name = f"v{self._counter}_{stmt.pattern.name}"
-        owned_string = concat_string or owned_call
+        owned_string = concat_string or owned_ret_call
+        owned_vec = owned_vec_call
         decl_type = "char *" if owned_string else c_type
-        new_var = _Var(c_name=c_name, c_type=c_type, owned_string=owned_string)
+        new_var = _Var(
+            c_name=c_name,
+            c_type=c_type,
+            owned_string=owned_string,
+            owned_vec=owned_vec,
+        )
         self._scopes[-1][stmt.pattern.name] = new_var
         if self._owns_heap_ct(c_type) or owned_string:
             self._owned[-1].append(new_var)
@@ -1304,6 +1369,8 @@ class CCodeGen:
             if self._is_vec_type(vec_type):
                 if len(expr.args) != 1:
                     raise C99UnsupportedError("`push` with one argument", expr.line)
+                if self._vec_is_ref(expr.receiver):
+                    raise C99UnsupportedError("`push` on a borrowed `Vec`", expr.line)
                 receiver = self._expr(expr.receiver)
                 return [
                     f"{indent}{vec_type}_push(&{receiver}, {self._expr(expr.args[0])});"
@@ -1463,6 +1530,10 @@ class CCodeGen:
             return var.c_name
         if isinstance(node, A.Index):
             vec_type = self._infer(node.receiver)
+            if self._vec_is_ref(node.receiver):
+                raise C99UnsupportedError(
+                    "assignment through a borrowed `Vec`", node.line
+                )
             if self._is_vec_type(vec_type):
                 return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
             raise C99UnsupportedError("indexing assignment target", node.line)
@@ -1868,12 +1939,20 @@ class CCodeGen:
                 return f"strlen({receiver})"
         elif self._is_vec_type(receiver_type):
             if node.method == "len" and not node.args:
-                return f"({receiver}.len)"
+                access = "->" if self._vec_is_ref(node.receiver) else "."
+                return f"({receiver}{access}len)"
             if node.method == "push":
                 raise C99UnsupportedError(
                     "`push` used in expression position", node.line
                 )
         raise C99UnsupportedError("method call", node.line)
+
+    def _vec_is_ref(self, receiver: A.Expr) -> bool:
+        """True when the receiver is a borrowed `&Vec<T>` parameter."""
+        if isinstance(receiver, A.Ident):
+            var = self._lookup_local(receiver.name)
+            return var is not None and var.borrowed_ref
+        return False
 
     def _vec_literal(self, node: A.ArrayExpr) -> str:
         if not node.elems:
@@ -1892,7 +1971,8 @@ class CCodeGen:
     def _vec_index(self, node: A.Index) -> str:
         if not self._is_vec_type(self._infer(node.receiver)):
             raise C99UnsupportedError("indexing", node.line)
-        return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
+        access = "->" if self._vec_is_ref(node.receiver) else "."
+        return f"({self._expr(node.receiver)}{access}data[{self._expr(node.index)}])"
 
     def _struct_name(self, c_type: str | None, line: int) -> str:
         if c_type and c_type.startswith("pg_") and not self._is_vec_type(c_type):
@@ -2171,6 +2251,24 @@ class CCodeGen:
 
     def _call_arg(self, name: str, sig: _FnSig, index: int, arg: A.Expr) -> str:
         """Emit one argument; an `own` parameter takes the buffer over."""
+        if index in sig.ptr_params:
+            target = arg.operand if isinstance(arg, A.Unary) and arg.op == "&" else arg
+            if isinstance(target, A.Ident):
+                var = self._lookup_local(target.name)
+                if var is not None and self._is_vec_type(var.c_type):
+                    if var.borrowed_ref:
+                        return var.c_name
+                    if isinstance(arg, A.Unary):
+                        return f"&{var.c_name}"
+                    raise C99UnsupportedError(
+                        f"passing `{target.name}` by move to the borrowed "
+                        f"parameter of `{name}`",
+                        arg.line,
+                    )
+            raise C99UnsupportedError(
+                f"passing a temporary to the borrowed parameter of `{name}`",
+                arg.line,
+            )
         if index not in sig.owned_params:
             return self._expr(arg)
         if isinstance(arg, A.Ident):

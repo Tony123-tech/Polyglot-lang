@@ -299,13 +299,9 @@ def test_vec_index_assignment_agrees():
     assert _c99(source)["f"]() == _python(source)["f"]() == 5
 
 
-def test_vec_is_a_local_only_type_and_crosses_no_boundary():
-    param = "fn f(v: Vec<i64>) -> i64 { 0 }"
-    returning = "fn f() -> Vec<i64> { vec![] }"
+def test_vec_by_value_parameter_crosses_no_boundary():
     with pytest.raises(C99UnsupportedError):
-        emit(_program(param))
-    with pytest.raises(C99UnsupportedError):
-        emit(_program(returning))
+        emit(_program("fn f(v: Vec<i64>) -> i64 { 0 }"))
 
 
 def test_struct_field_access_agrees():
@@ -897,7 +893,6 @@ def test_emitted_source_is_plain_c():
     "source,needle",
     [
         ("fn f(v: Vec<i64>) -> i64 { 0 }", "`Vec` parameter"),
-        ("fn f() -> Vec<i64> { vec![] }", "`Vec` return value"),
         ("struct P { a: i64 }\nfn f(p: P) -> i64 { 0 }", "struct parameter"),
         ("struct P { a: i64 }\nfn f() -> P { P { a: 1 } }", "struct return value"),
         (
