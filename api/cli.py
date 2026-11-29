@@ -1172,6 +1172,23 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "declares it."
         ),
     },
+    "E010": {
+        "title": "lock-order inversion",
+        "meaning": (
+            "Functions and structs can declare `#[lock(rank = N)]`. A function "
+            "may only call functions of the same or a lower rank; calling a "
+            "higher rank while holding a lower one can deadlock."
+        ),
+        "wrong": "#[lock(rank = 1)]\n"
+        "fn outer() -> i64 { inner() }\n"
+        "#[lock(rank = 2)]\n"
+        "fn inner() -> i64 { 1 }",
+        "fixed": "#[lock(rank = 2)]\n"
+        "fn outer() -> i64 { inner() }\n"
+        "#[lock(rank = 1)]\n"
+        "fn inner() -> i64 { 1 }",
+        "tip": "Rank 1 is acquired last; give the callee a lower rank than the caller.",
+    },
     "E012": {
         "title": "ambiguous import",
         "meaning": (

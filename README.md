@@ -424,6 +424,7 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `E008` | `InvalidIntegerParseLiteralError`, `InvalidCastError` | A literal integer could not be parsed, or a literal cannot be represented in the type it is cast to. |
 | `E009` | `MoveError`, `BorrowError` | An ownership violation: an owned value (`String`, `Vec`, struct, enum) is used after it was moved, used or released after `drop(x)`, dropped twice, or moved/assigned while borrowed. The message names the binding and both lines. SPEC 8.16. |
 
+| `E010` | `LockOrderError` | A lower-rank function calls a strictly higher-rank one; the message prints the witness chain. Ranks come from `#[lock(rank = N)]`. SPEC 10.112. |
 | `E011` | `VisibilityError` | A declaration or struct field in an imported `.poly` file was used without `pub`; the message names the declaring file. SPEC 10.106, 10.110. |
 
 | `E012` | `NamespaceError` | Two imported files export the same `pub` name and it is used unqualified; qualify with `file_stem::name`. SPEC 10.107. |Fix hints are local and deterministic (currently an edit only for implicit `as`
@@ -512,7 +513,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3297 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3302 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

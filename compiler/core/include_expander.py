@@ -6,6 +6,7 @@ import difflib
 import warnings
 from pathlib import Path
 
+from compiler.analysis.lock_order import check_lock_order
 from compiler.analysis.namespacing import apply_namespaces
 from compiler.analysis.visibility import check_struct_fields, check_visibility
 from compiler.core.ast_nodes import ImportDecl, IncludeDecl, Item, Program
@@ -402,6 +403,7 @@ def load_program(
     )
     check_visibility(expanded_items, modules)
     check_struct_fields(expanded_items, modules)
+    check_lock_order(expanded_items)
     symbols: dict[str, str] = {}
     if _stack is None:
         expanded_items, modules, symbols = apply_namespaces(
@@ -440,6 +442,7 @@ def expand_includes(
     )
     check_visibility(expanded_items, modules)
     check_struct_fields(expanded_items, modules)
+    check_lock_order(expanded_items)
     expanded_items, modules, symbols = apply_namespaces(
         expanded_items, modules, abs_path
     )
