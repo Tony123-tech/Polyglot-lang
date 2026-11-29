@@ -44,6 +44,13 @@ C_TYPES = {
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
 SCALAR_C_TYPES = {"i64": "long long", "f64": "double", "bool": "int"}
 
+#: Base scalar C type -> its pointer form, used for by-ref closure captures.
+_SCALAR_PTR_TYPES: dict[str, str] = {
+    "long long": "long long *",
+    "double": "double *",
+    "int": "int *",
+}
+
 #: C type -> its short name, used to name a tagged-union instance struct.
 _CT_NAME: dict[str, str] = {**{ct: name for name, ct in SCALAR_C_TYPES.items()}}
 
@@ -300,6 +307,10 @@ class CCodeGen:
     _captures: dict[int, list[_Capture]] = field(default_factory=dict)
     #: Per-closure static callbacks and their capture structs, in encounter order.
     _closure_helpers: list[_ClosureHelper] = field(default_factory=list)
+    #: Specs keyed by closure node id, so repeated visits reuse one registration.
+    _closure_specs: dict[int, _ClosureHelper] = field(default_factory=dict)
+    #: Capture struct type name -> spec, to resolve a closure-valued call.
+    _closure_by_struct: dict[str, _ClosureHelper] = field(default_factory=dict)
     _clo_counter: int = 0
     #: Name of the top-level function currently being emitted, used to name
     #: closure helpers after their enclosing function.
@@ -372,7 +383,15 @@ class CCodeGen:
             f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
             for sig in self._sigs.values()
         ]
-        return "\n".join(header + protos + [""] + body_lines).rstrip() + "\n"
+        closure_protos = [
+            f"static {spec.ret_type} {spec.helper_name}"
+            f"({self._closure_arg_list(spec)});"
+            for spec in self._closure_helpers
+        ]
+        return (
+            "\n".join(header + protos + closure_protos + [""] + body_lines).rstrip()
+            + "\n"
+        )
 
     # ---- signatures --------------------------------------------------------
 
@@ -1311,18 +1330,21 @@ class CCodeGen:
 
     # ---- closure capture analysis (M3k-1) --------------------------------
 
-    def _closure_free_names(self, closure: A.Closure) -> list[str]:
-        """Collect the identifiers referenced by ``closure`` but not bound inside.
+    def _closure_free_vars(self, closure: A.Closure) -> tuple[list[str], set[str]]:
+        """Return ``(free names, mutated free names)`` for ``closure``.
 
         The walk tracks parameters, ``let``/``for``/pattern bindings and match
         arms. A nested closure is skipped: its own free variables are resolved
-        when that nested closure is analysed, not here.
+        when that nested closure is analysed, not here. A free name assigned to
+        (directly or through a compound assignment) is marked mutated, so it is
+        captured by reference rather than by value.
         """
         bound: set[str] = set()
         for pattern, _ty in closure.params:
             bound.update(_pattern_names(pattern))
         free: list[str] = []
         seen: set[str] = set()
+        mutated: set[str] = set()
 
         def visit_field(value: Any, env: set[str]) -> None:
             if isinstance(value, (list, tuple)):
@@ -1341,6 +1363,11 @@ class CCodeGen:
                 return
             if isinstance(node, A.Closure):
                 # Nested closure: its internals are not free in this closure.
+                return
+            if isinstance(node, (A.Assign, A.CompoundAssign)):
+                if isinstance(node.target, A.Ident) and node.target.name not in env:
+                    mutated.add(node.target.name)
+                visit_field(node.value, env)
                 return
             if isinstance(node, A.LetStmt):
                 visit_field(node.value, env)
@@ -1379,7 +1406,7 @@ class CCodeGen:
                 visit_field(getattr(node, f.name, None), env)
 
         visit(closure.body, bound)
-        return free
+        return free, mutated
 
     def _closure_member_ct(self, ty: A.Type | None, label: str, name: str, line: int) -> str:
         """Map a closure parameter/return type to a C type, refusing aggregates."""
@@ -1397,26 +1424,30 @@ class CCodeGen:
     def _analyze_closure(self, node: A.Closure) -> _ClosureHelper:
         """Classify captures and register the closure's static callback spec.
 
-        k1 refuses non-scalar captures by name. k2 resolves the explicit
-        parameter and return types, names the capture struct and static helper,
-        and records the spec; the struct typedef and callback body are emitted
-        by :meth:`_emit_closure_structs` / :meth:`_emit_closure_helper`. The
-        closure value itself (the fat struct instance) is constructed at the
-        call site in M3k-3. By-ref capture arrives in M3k-4.
+        Non-scalar captures are refused by name. A scalar the closure mutates
+        is captured by reference (pointer field + pointer callback parameter);
+        every other scalar is captured by value. Parameters and returns must be
+        scalar/``String``; the struct typedef and callback body are emitted by
+        :meth:`_emit_closure_structs` / :meth:`_emit_closure_helper`, and the
+        fat closure value is constructed where the closure expression is used.
         """
+        if id(node) in self._closure_specs:
+            return self._closure_specs[id(node)]
+
         captures: list[_Capture] = []
-        for name in self._closure_free_names(node):
+        free, mutated = self._closure_free_vars(node)
+        for name in free:
             var = self._lookup_local(name)
             if var is None:
                 continue
-            if var.c_type in SCALAR_C_TYPES.values():
-                captures.append(_Capture(name, var.c_name, var.c_type, "by_value"))
-                continue
-            label = _CT_NAME.get(var.c_type, var.c_type)
-            raise C99UnsupportedError(
-                f"closure captures a non-scalar value of type `{label}` (`{name}`)",
-                node.line,
-            )
+            if var.c_type not in SCALAR_C_TYPES.values():
+                label = _CT_NAME.get(var.c_type, var.c_type)
+                raise C99UnsupportedError(
+                    f"closure captures a non-scalar value of type `{label}` (`{name}`)",
+                    node.line,
+                )
+            kind = "by_ref" if name in mutated else "by_value"
+            captures.append(_Capture(name, var.c_name, var.c_type, kind))
 
         param_names: list[str] = []
         param_types: list[str] = []
@@ -1463,22 +1494,52 @@ class CCodeGen:
         )
         self._captures[id(node)] = captures
         self._closure_helpers.append(spec)
+        self._closure_specs[id(node)] = spec
+        self._closure_by_struct[spec.struct_name] = spec
         return spec
 
     # ---- closure helpers (M3k-2) ------------------------------------------
 
+    @staticmethod
+    def _cap_field_ct(cap: _Capture) -> str:
+        """C type of a capture as stored in the fat struct / callback parameter."""
+        if cap.kind == "by_ref":
+            return _SCALAR_PTR_TYPES[cap.c_type]
+        return cap.c_type
+
+    @staticmethod
+    def _decl(ct: str, name: str) -> str:
+        """Render a declaration, attaching any trailing ``*`` to the name."""
+        if ct.endswith("*"):
+            return f"{ct[:-1].rstrip()} *{name}"
+        return f"{ct} {name}"
+
     def _closure_arg_list(self, spec: _ClosureHelper) -> str:
-        parts = [f"{cap.c_type} cap{i}" for i, cap in enumerate(spec.captures)]
+        parts = [
+            self._decl(self._cap_field_ct(cap), f"cap{i}")
+            for i, cap in enumerate(spec.captures)
+        ]
         parts += [f"{ct} a{i}" for i, ct in enumerate(spec.param_types)]
         return ", ".join(parts) if parts else "void"
+
+    def _closure_initializer(self, spec: _ClosureHelper) -> str:
+        """Fat struct initializer for the closure value at its use site."""
+        fields = [f"&{spec.helper_name}"]
+        for cap in spec.captures:
+            fields.append(f"&{cap.c_name}" if cap.kind == "by_ref" else cap.c_name)
+        return f"({spec.struct_name}){{ {', '.join(fields)} }}"
 
     def _emit_closure_structs(self) -> list[str]:
         lines: list[str] = []
         for spec in self._closure_helpers:
-            arg_cts = [cap.c_type for cap in spec.captures] + spec.param_types
+            arg_cts = [self._cap_field_ct(cap) for cap in spec.captures]
+            arg_cts += spec.param_types
             args = ", ".join(arg_cts) if arg_cts else "void"
             fields = [f"{spec.ret_type} (*fn)({args})"]
-            fields += [f"{cap.c_type} {cap.name}" for cap in spec.captures]
+            fields += [
+                self._decl(self._cap_field_ct(cap), cap.name)
+                for cap in spec.captures
+            ]
             lines.append(
                 f"typedef struct {{ {'; '.join(fields)}; }} {spec.struct_name};"
             )
@@ -1505,8 +1566,14 @@ class CCodeGen:
             self._ret_type = spec.ret_type
             self._in_loop = 0
             for i, cap in enumerate(spec.captures):
+                if cap.kind == "by_ref":
+                    # The callback receives a pointer; reads and writes go
+                    # through the dereference so the outer scalar is updated.
+                    c_name = f"(*cap{i})"
+                else:
+                    c_name = f"cap{i}"
                 self._scopes[0][cap.name] = _Var(
-                    c_name=f"cap{i}", c_type=cap.c_type
+                    c_name=c_name, c_type=cap.c_type
                 )
             for i, name in enumerate(spec.param_names):
                 self._scopes[0][name] = _Var(
@@ -1590,10 +1657,8 @@ class CCodeGen:
         if isinstance(node, A.IfExpr):
             return self._if_value(node)
         if isinstance(node, A.Closure):
-            # k1 analyses and classifies captures; the capture struct, static
-            # helper and fat invocation land in M3k-2/3.
-            self._analyze_closure(node)
-            raise C99UnsupportedError("closure", node.line)
+            spec = self._analyze_closure(node)
+            return self._closure_initializer(spec)
         named = _EXPR_LABELS.get(type(node).__name__)
         if named is not None:
             raise C99UnsupportedError(named, node.line)
@@ -1656,6 +1721,10 @@ class CCodeGen:
 
     def _struct_name(self, c_type: str | None, line: int) -> str:
         if c_type and c_type.startswith("pg_") and c_type != VEC_C_TYPE:
+            if c_type in self._closure_by_struct:
+                # A closure's fields are the capture slots and the callback
+                # pointer; the language has no syntax that reads them directly.
+                raise C99UnsupportedError("field access on a closure value", line)
             return c_type[3:]
         raise C99UnsupportedError("field access on a non-struct", line)
 
@@ -1897,6 +1966,18 @@ class CCodeGen:
         if not isinstance(node.func, A.Ident):
             raise C99UnsupportedError("call to a non-name", node.line)
         name = node.func.name
+        local = self._lookup_local(name)
+        if local is not None and local.c_type in self._closure_by_struct:
+            spec = self._closure_by_struct[local.c_type]
+            if len(node.args) != len(spec.param_types):
+                raise C99UnsupportedError(
+                    f"call to closure `{name}` with {len(node.args)} arguments "
+                    f"(declared with {len(spec.param_types)})",
+                    node.line,
+                )
+            cap_fields = [f"{local.c_name}.{cap.name}" for cap in spec.captures]
+            args = [self._expr(arg) for arg in node.args]
+            return f"{local.c_name}.fn({', '.join(cap_fields + args)})"
         sig = self._sigs.get(name)
         if sig is None:
             raise C99UnsupportedError(
@@ -1960,6 +2041,8 @@ class CCodeGen:
             return C_TYPES["bool"]
         if isinstance(node, A.LitStr):
             return STRING_C_TYPE
+        if isinstance(node, A.Closure):
+            return self._analyze_closure(node).struct_name
         if isinstance(node, A.MethodCall):
             if node.method == "len" and not node.args:
                 return C_TYPES["i64"]
@@ -1982,6 +2065,7 @@ class CCodeGen:
                 receiver_type
                 and receiver_type.startswith("pg_")
                 and (receiver_type != VEC_C_TYPE)
+                and receiver_type not in self._closure_by_struct
             ):
                 fields = dict(self._structs[receiver_type[3:]])
                 return fields.get(node.name)

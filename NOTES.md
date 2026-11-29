@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3008 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3100 deselected.
+**Latest baseline:** 3016 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3108 deselected.
 
 **Local toolchain (VM).** `gcc` 11.4.0; `valgrind` 3.18.1 installed via apt (memcheck catches invalid free/double-free and definite leaks, and sees allocations in a ctypes-loaded `.so` when the Python harness runs under valgrind). ASan/LSan runtime (`libasan.so.6`, `liblsan.so.0`) is present and works on standalone instrumented binaries, but its exit-time leak scan does not fire for a `dlopen`'d `.so` loaded by an uninstrumented Python interpreter, so valgrind is the practical leak tool for the c99 shared-library scenario. Sanitizer probes need `-O0`/`-O1`; `-O1` first masked the double-free interception. A valgrind gate under Python will need suppressions for Python-internal allocations and should attribute definite loss to generated `pg_*` functions only. The automated gate (`tests/test_c99_valgrind.py`, slow lane) avoids the Python-noise problem entirely: it compiles the generated unit to a standalone executable whose `main` calls each emitted function, then runs memcheck on that binary, asserting zero blocks in use at exit and zero errors; it skips itself where no cc or valgrind is present.
 
@@ -2942,3 +2942,70 @@ numbers with no traceback; one that refuses by name produces a work item. Nine
 parity cases against the Python backend keep the supported slice honest, and they
 were written before the emitter was finished precisely so that "it compiles" could
 not be mistaken for "it agrees".
+
+## Closure conversion in C99 — capture struct, static callback, call site
+
+**Symptom:** the c99 backend refused every `Closure` node by the single word
+"closure", so a form the front end parses, checks and the Python backend lowers
+to a lambda had no native lowering at all.
+
+**Cause:** closure conversion is four separate pieces — deciding what the closure
+captures, capturing it, producing a callable value, and calling that value — and
+each piece needs the one before it. Doing them in one commit would have made a
+compile failure unattributable to any of the four.
+
+**Fix:** four slices, each committed green. First a free-variable walk that
+tracks parameters, `let`/`for`/match-arm/`if let`/`while let` bindings and skips
+nested closures. Then a per-closure `pg_<fn>_closure<N>` static callback taking
+the capture scalars as leading parameters, plus a `pg_<fn>_closure<N>_s` capture
+struct holding a matching function pointer and the fields. Then the value: at its
+`let` site a closure becomes `(<struct>){ &<callback>, <captures> }`, and `c(args)`
+on such a local becomes `c.fn(c.<cap0>, ..., args)`, with the argument count
+checked against the spec. Finally by-reference capture: a capture the closure
+assigns to (plain or compound) stores a pointer, the outer local is passed as
+`&outer`, and the callback binds the name to `(*cap<i>)` so reads and writes go
+through the dereference.
+
+Two honest limits, both recorded in the README surface: closures still cannot
+cross the FFI boundary (a closure is neither a parameter nor a return value of a
+top-level function), and inline invocation `(|x| ...)(1)` is refused. By-ref
+cases are asserted against the c99 build alone rather than against the Python
+backend: its translator lowers a block-bodied lambda to the tail expression,
+dropping the statements, so a closure that assigns to a capture computes 0 there.
+That divergence is in the Python backend's slice, not in this one.
+
+### Bug 1 — the static callback was used before it was declared
+
+**Symptom:** `cc` rejected a body that instantiates a capture struct with
+`'pg_f_closure1' undeclared (first use in this function)`.
+
+**Cause:** the capture struct typedef went into the header, so taking the address
+of the callback inside a function body was a use of an identifier declared
+nowhere — the callback *definition* is emitted after every body, which is fine
+for a call but not for an address taken earlier.
+
+**Fix:** emit `static <ret> pg_<fn>_closure<N>(...)` prototypes next to the user
+prototypes, before any body. `static` matches the definition's internal linkage.
+
+**Lesson:** "define the helper after the bodies" is only safe for helpers that are
+*called* there; one whose address is taken needs a declaration that travels with
+the rest of the prototypes.
+
+### Bug 2 — a closure capture struct fell into the user-struct field path
+
+**Symptom:** `let c = |x| x * k; c.k` leaked `KeyError: 'f_closure1_s'` from
+`_infer` — a traceback, not a refusal.
+
+**Cause:** `_struct_name` and the `Field` branch of `_infer` treat "type starts
+with `pg_` and is not `pg_vec_i64`" as "user struct", strip the prefix and look
+the name up in `_structs`. Capture structs share the prefix but were never
+registered there, so the lookup missed.
+
+**Fix:** both paths consult `_closure_by_struct` first and raise ``field access
+on a closure value``.
+
+**Lesson:** three struct families now share the `pg_` prefix — user structs,
+tagged unions and capture structs — so a prefix test is no longer a
+classification. Any lookup keyed by the prefix needs an explicit check per
+family, and the check belongs where the lookup happens rather than at each
+caller.

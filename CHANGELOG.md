@@ -97,11 +97,9 @@ Version history derived from SPECIFICATION.md Section 11.
 - The `c99` backend now analyses closures before refusing them: a free-variable
   walk collects the identifiers a closure references outside its own
   parameters, `let`/`for`/match-arm bindings and nested closures. Scalar locals
-  (`i64`/`f64`/`bool`) are classified as by-value captures and recorded for the
-  later capture-struct lowering; `String`, `Vec`, structs and tagged unions
-  captured by a closure are refused by name. The closure itself is still not
-  lowered (the capture struct, static helper and invocation land in the next
-  slices); by-ref capture is deferred.
+  (`i64`/`f64`/`bool`) are classified as captures and recorded for the
+  capture-struct lowering; `String`, `Vec`, structs and tagged unions
+  captured by a closure are refused by name.
 - Analysed closures now lower to a capture struct plus a static callback: each
   closure gets a `pg_<fn>_closure<N>` function taking its captured scalars as
   leading parameters and then its explicit parameters, and a
@@ -109,8 +107,17 @@ Version history derived from SPECIFICATION.md Section 11.
   captured scalar fields. The callback body is lowered in an isolated scope,
   with captures bound to `cap<i>` and parameters to `a<i>`. Closure parameters
   and returns must be annotated scalar/`String` types; aggregates are refused
-  by name. The closure value (the fat struct instance) and its call site are
-  still not constructed; that lands in M3k-3.
+  by name.
+- That pass now also emits the closure value and its call: a closure expression
+  becomes a fat struct initialiser `(<struct>){ &<callback>, <captures> }` at
+  its `let` site, and `c(args)` on such a local lowers to
+  `c.fn(c.<cap0>, ..., args)`. A capture the closure assigns to — directly or
+  through a compound assignment — is captured by reference instead, so the
+  struct field and callback parameter are pointers, the outer local is passed
+  as `&outer`, and writes inside the callback go through the dereference;
+  read-only scalars stay by value. An argument count that disagrees with the
+  closure's declared parameters, and an inline closure invocation
+  `(|x| ...)(1)`, are refused by name.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

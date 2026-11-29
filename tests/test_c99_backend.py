@@ -121,6 +121,18 @@ PARITY_CASES = [
         [(-4,), (0,), (7,)],
         -1,
     ),
+    (
+        "closure by-value capture",
+        "fn f() -> i64 { let k = 3; let c = |x: i64| -> i64 { x * k }; c(5) }",
+        [],
+        15,
+    ),
+    (
+        "zero-capture closure",
+        "fn f() -> i64 { let c = || -> i64 { 42 }; c() }",
+        [],
+        42,
+    ),
 ]
 
 
@@ -825,6 +837,56 @@ def test_closure_block_body_lowers_in_isolated_scope():
     assert "return (v1_y * cap0);" in text
 
 
+def test_closure_value_is_instantiated_and_called():
+    source = "fn f() -> i64 { let k = 3; let c = |x: i64| -> i64 { x * k }; c(5) }"
+    assert _c99(source)["f"]() == 15
+    text = emit(_program(source))
+    assert "pg_f_closure1_s v2_c = (pg_f_closure1_s){ &pg_f_closure1, v1_k };" in text
+    assert "return v2_c.fn(v2_c.k, 5LL);" in text
+    # The static callback gets a forward prototype so its address is taken
+    # before the helper definition.
+    assert "static long long pg_f_closure1(long long cap0, long long a0);" in text
+
+
+def test_zero_capture_closure_call_takes_no_capture_argument():
+    source = "fn f() -> i64 { let c = || -> i64 { 42 }; c() }"
+    assert _c99(source)["f"]() == 42
+    text = emit(_program(source))
+    assert "v1_c.fn()" in text
+
+
+def test_closure_captures_mutated_scalar_by_reference():
+    source = (
+        "fn f() -> i64 { "
+        "let mut k = 0; "
+        "let c = |x: i64| -> i64 { k = k + x; k }; "
+        "c(10); k }"
+    )
+    assert _c99(source)["f"]() == 10
+    text = emit(_program(source))
+    # The capture slot and callback parameter hold a pointer; the outer scalar
+    # is passed by address and reads/writes go through the dereference.
+    assert "long long *k;" in text
+    assert "static long long pg_f_closure1(long long *cap0, long long a0);" in text
+    assert "&v1_k" in text
+    assert "(*cap0) = ((*cap0) + a0);" in text
+    assert "return (*cap0);" in text
+
+
+def test_closure_mixes_by_value_and_by_reference_captures():
+    source = (
+        "fn f() -> i64 { "
+        "let base = 2; "
+        "let mut acc = 0; "
+        "let c = |x: i64| -> i64 { acc = acc + x; x * base + acc }; "
+        "c(10) }"
+    )
+    assert _c99(source)["f"]() == 30
+    text = emit(_program(source))
+    assert "&v2_acc" in text
+    assert "v1_base" in text
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -903,10 +965,20 @@ def test_emitted_source_is_plain_c():
             "`const` of an aggregate type",
         ),
         ("const A = nope;\nfn f() -> i64 { 0 }", "cannot be inferred"),
-        # M3k-1: closure capture analysis. Scalar captures classify by value but
-        # the closure itself is not lowered until M3k-2/3; owned/heap captures
-        # are refused by name.
-        ("fn f() -> i64 { let k = 3; let c = |x| x * k; 0 }", "closure"),
+        # M3k-1: closure capture analysis. Owned/heap captures are refused by
+        # name; a closure called inline (not through a local) is still refused.
+        (
+            "fn f() -> i64 { (|x: i64| -> i64 { x })(5) }",
+            "call to a non-name",
+        ),
+        (
+            "fn f() -> i64 { let k = 2; let c = |x: i64| -> i64 { x * k }; c.k }",
+            "field access on a closure value",
+        ),
+        (
+            "fn f() -> i64 { let c = |x: i64| -> i64 { x }; c(1, 2) }",
+            "call to closure `c` with 2 arguments",
+        ),
         (
             "fn f() -> i64 { let v = vec![1]; let c = |x| x + v[0]; 0 }",
             "non-scalar value of type `vec_i64` (`v`)",

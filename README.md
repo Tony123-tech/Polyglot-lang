@@ -301,16 +301,19 @@ union with a releasable member gets a generated `__poly_drop_*` function, and
 owned locals are released in reverse declaration order when their scope exits —
 the function tail, nested block ends, and early `return`/`break`/`continue`
 edges — with a binding moved into another `let` skipped,
-exclusive and inclusive range `for`, and integer `match` over literal/wildcard
-arms with optional guards. Not lowered: `String` concatenation, `Vec`
-pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/enum/
-`Option`/`Result` crossing the FFI boundary, multi-field enum variants and
-struct/non-`i64`-`Vec` enum/Option/Result payloads, and reassignment of an
-owned local,
-closures (captures are analysed and scalar by-value captures lower to a
-capture struct plus a static callback; `String`/`Vec`/struct/enum captures and
-aggregate parameters/returns are refused by name, and the closure value and
-its call site are still not lowered),
+exclusive and inclusive range `for`, integer `match` over literal/wildcard
+arms with optional guards, and closures over scalar captures — a read-only
+scalar is captured by value and a scalar the closure assigns to by reference
+(pointer field plus pointer callback parameter), each closure lowering to a
+capture struct plus a static callback, its fat struct instance built at the
+`let` site and invoked through that local. Not lowered: `String` concatenation,
+`Vec` pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/
+enum/`Option`/`Result` crossing the FFI boundary, multi-field enum variants and
+struct/non-`i64`-`Vec` enum/Option/Result payloads, reassignment of an owned
+local,
+closures capturing `String`/`Vec`/struct/enum values or taking/returning
+aggregates, inline closure invocation `(|x| ...)(1)`, closures crossing the
+FFI boundary,
 non-identifier destructuring patterns,
 non-range iterators, and `const` of aggregate types or with a run-time
 initialiser. The artifact is a C translation unit
@@ -449,8 +452,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3008 passed, 92 skipped, 648 deselected (`pytest -q`,
-71s on two cores); 646 passed, 3100 deselected (`pytest -q -m slow`).
+**Current test status:** 3016 passed, 92 skipped, 648 deselected (`pytest -q`,
+71s on two cores); 646 passed, 3108 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
 except one native canary module (`test_native_skeleton`) and one real
