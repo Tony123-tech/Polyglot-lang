@@ -574,6 +574,65 @@ def test_tagged_union_drop_functions_render():
     )
 
 
+def test_option_vec_payload_agrees():
+    source = """
+    fn g() -> i64 {
+        let o: Option<Vec<i64>> = Some(vec![1, 2]);
+        match o { Some(v) => v[1], None => 0 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["g"]() == p["g"]() == 2
+
+
+def test_result_vec_payload_agrees():
+    source = """
+    fn h() -> i64 {
+        let r: Result<Vec<i64>, i64> = Err(7);
+        match r { Ok(v) => v.len(), Err(e) => e }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["h"]() == p["h"]() == 7
+
+
+def test_enum_vec_variant_agrees():
+    source = """
+    enum Wrap { Items(Vec<i64>), Empty }
+    fn m() -> i64 {
+        let w = Wrap::Items(vec![4, 5]);
+        match w { Wrap::Items(v) => v[1], Wrap::Empty => 0 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["m"]() == p["m"]() == 5
+
+
+def test_vec_literal_uses_heap_copy():
+    source = "fn f() -> i64 { let v = vec![7, 8, 9]; v[2] }"
+    text = emit(_program(source))
+    assert "pg_vec_i64_from((long long[]){ 7LL, 8LL, 9LL }, 3)" in text
+
+
+def test_tagged_union_vec_drop_renders():
+    source = """
+    fn g() -> i64 {
+        let o: Option<Vec<i64>> = Some(vec![1, 2]);
+        match o { Some(v) => v[1], None => 0 }
+    }
+    """
+    text = emit(_program(source))
+    assert "static inline void __poly_drop_vec_i64(pg_vec_i64 *v) {" in text
+    assert (
+        "static inline void __poly_drop_pg_option_vec_i64(pg_option_vec_i64 *v) {"
+        in text
+    )
+    assert (
+        "if (v->tag == pg_option_vec_i64_some) { "
+        "__poly_drop_vec_i64(&v->payload.some); }" in text
+    )
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -596,7 +655,7 @@ def test_emitted_source_is_plain_c():
         ),
         ("enum E { Pair(i64, i64) }\nfn f() -> i64 { 0 }", "multi-field enum variant"),
         (
-            "enum E { V(Vec<i64>) }\nfn f() -> i64 { 0 }",
+            "struct S { a: i64 }\nenum E { V(S) }\nfn f() -> i64 { 0 }",
             "enum payload of an aggregate type",
         ),
         (
@@ -606,18 +665,18 @@ def test_emitted_source_is_plain_c():
         ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
         ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
         (
-            "fn f() -> i64 { let o: Option<Vec<i64>> = None; 0 }",
-            "Option payload `Vec<i64>`",
+            "fn f() -> i64 { let o: Option<Vec<f64>> = None; 0 }",
+            "Option payload `Vec<f64>`",
         ),
         ("fn f(o: Option<i64>) -> i64 { 0 }", "Option parameter"),
         ("fn f() -> Option<i64> { Some(1) }", "Option return value"),
         (
-            "fn f() -> i64 { let r: Result<Vec<i64>, i64> = Err(1); 0 }",
-            "Result ok payload `Vec<i64>`",
+            "struct S { a: i64 }\nfn f() -> i64 { let r: Result<S, i64> = Err(1); 0 }",
+            "Result ok payload `S`",
         ),
         (
-            "fn f() -> i64 { let r: Result<i64, Vec<i64>> = Err(vec![]); 0 }",
-            "Result err payload `Vec<i64>`",
+            "fn f() -> i64 { let r: Result<i64, Vec<f64>> = Err(vec![1.0]); 0 }",
+            "Result err payload `Vec<f64>`",
         ),
         ("fn f(r: Result<i64, f64>) -> i64 { 0 }", "Result parameter"),
         ("fn f() -> Result<i64, f64> { Ok(1) }", "Result return value"),

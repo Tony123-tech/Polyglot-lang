@@ -60,8 +60,15 @@ Version history derived from SPECIFICATION.md Section 11.
   `__poly_drop_<struct>(struct *)` that switches on the tag and releases the
   active variant's member. The `String` drop primitive is a no-op (strings are
   borrowed static literals in this slice); scalar members need no call. Drop
-  calls at scope exits are not yet inserted. `Vec`/struct payloads remain
-  refused pending the vector memory-model fix.
+  calls at scope exits are not yet inserted. Struct payloads remain refused.
+- The vector literal memory model is corrected: a non-empty `vec![...]` now
+  copies its elements into a malloc'd buffer via `pg_vec_i64_from(arr, n)`
+  instead of handing the compound array's pointer to `data` (freeing that
+  pointer was undefined behaviour). A local `Vec<i64>` payload is now accepted
+  in enums, `Option<T>` and `Result<T, E>`, backed by a `__poly_drop_vec_i64`
+  primitive that frees `data` and resets `len`/`cap`. Struct and non-`i64`-
+  element vector payloads, and the vector crossing the FFI boundary, remain
+  refused; exit-time drop calls are still not inserted.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

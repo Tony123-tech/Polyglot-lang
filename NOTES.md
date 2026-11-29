@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 2986 passed, 92 skipped, 646 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 644 passed, 3078 deselected.
+**Latest baseline:** 2991 passed, 92 skipped, 646 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 644 passed, 3078 deselected.
 
 **Baseline ledger.** The counts quoted further down are the numbers printed by the
 run that closed each batch, oldest first: 3258 (comprehension pass) → 3340

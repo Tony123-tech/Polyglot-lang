@@ -55,6 +55,7 @@ _CT_NAME[STRING_C_TYPE] = "String"
 #: boundary in this slice; it lives for the duration of one generated function.
 VEC_C_TYPE = "pg_vec_i64"
 VEC_ELEM_C_TYPE = "long long"
+_CT_NAME[VEC_C_TYPE] = "vec_i64"
 
 #: C type -> the slug of its generated ``__poly_drop_<slug>`` primitive. A type
 #: with no entry owns no heap resource and needs no drop call.
@@ -242,6 +243,15 @@ class CCodeGen:
             "typedef struct { long long *data; long long len; long long cap; } "
             "pg_vec_i64;",
             "",
+            "static inline pg_vec_i64 pg_vec_i64_from(const long long *arr, long long n) {",
+            "    pg_vec_i64 v;",
+            "    v.len = n;",
+            "    v.cap = n;",
+            "    v.data = n ? (long long *)malloc((size_t)n * sizeof(long long)) : 0;",
+            "    for (long long i = 0; i < n; i++) v.data[i] = arr[i];",
+            "    return v;",
+            "}",
+            "",
             "static inline void pg_vec_i64_push(pg_vec_i64 *v, long long x) {",
             "    if (v->len == v->cap) {",
             "        long long ncap = v->cap ? v->cap * 2 : 4;",
@@ -299,7 +309,7 @@ class CCodeGen:
                     if len(variant.fields) != 1:
                         raise C99UnsupportedError("multi-field enum variant", item.line)
                     payload_ct = self._type_of(variant.fields[0], item.line)
-                    if payload_ct == VEC_C_TYPE or self._is_struct_type(payload_ct):
+                    if self._is_struct_type(payload_ct):
                         raise C99UnsupportedError(
                             "enum payload of an aggregate type", item.line
                         )
@@ -436,6 +446,13 @@ class CCodeGen:
                 return SCALAR_C_TYPES[ty.name]
             if ty.name == "String":
                 return STRING_C_TYPE
+            if (
+                ty.name == "Vec"
+                and len(ty.args) == 1
+                and isinstance(ty.args[0], A.TypeName)
+                and ty.args[0].name == "i64"
+            ):
+                return VEC_C_TYPE
         raise C99UnsupportedError(f"{label} payload `{_type_label(ty)}`", line)
 
     def _register_option(self, arg_ty: A.Type, line: int) -> str:
@@ -510,6 +527,12 @@ class CCodeGen:
             # A Polyglot String is a borrowed static literal in this slice; it
             # owns no heap, so the primitive is a deliberate no-op.
             "static inline void __poly_drop_String(const char **v) { (void)v; }",
+            "static inline void __poly_drop_vec_i64(pg_vec_i64 *v) {",
+            "    free(v->data);",
+            "    v->data = 0;",
+            "    v->len = 0;",
+            "    v->cap = 0;",
+            "}",
             "",
         ]
 
@@ -1086,10 +1109,7 @@ class CCodeGen:
             return f"({VEC_C_TYPE}){{ 0, 0, 0 }}"
         rendered = ", ".join(self._expr(elem) for elem in node.elems)
         count = len(node.elems)
-        return (
-            f"({VEC_C_TYPE}){{ ({VEC_ELEM_C_TYPE}[]){{ {rendered} }}, "
-            f"{count}, {count} }}"
-        )
+        return f"pg_vec_i64_from(({VEC_ELEM_C_TYPE}[]){{ {rendered} }}, {count})"
 
     def _vec_index(self, node: A.Index) -> str:
         if self._infer(node.receiver) != VEC_C_TYPE:
