@@ -5,7 +5,8 @@ to something a C compiler accepts, and does it compute the same answers as the
 Python backend? It is deliberately small. The supported slice is scalar numerics
 (``i64``, ``f64``, ``bool``), ``String`` (``const char *`` literal, parameter,
 return, equality and ``len``), a local ``Vec<i64>`` (literal, ``push``, indexing
-and ``len``, kept inside one generated function), control flow
+and ``len``, kept inside one generated function), local scalar-field structs
+(literal and field read/write), control flow
 (``if``/``while``/``loop``, ``break``, ``continue``, ``return``), user function
 calls and casts between the two numeric types.
 
@@ -118,10 +119,8 @@ _EXPR_LABELS = {
     "IfLet": "`if let`",
     "WhileLet": "`while let`",
     "MethodCall": "method call",
-    "Field": "field access",
     "TupleExpr": "tuple",
     "RepeatArray": "repeat array literal",
-    "StructLiteral": "struct literal",
     "Closure": "closure",
     "Range": "range expression",
     "MacroCall": "macro call",
@@ -174,6 +173,7 @@ class CCodeGen:
     #: Emitted declarations, in source order.
     declarations: list[str] = field(default_factory=list)
     _sigs: dict[str, _FnSig] = field(default_factory=dict)
+    _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     _scopes: list[dict[str, _Var]] = field(default_factory=list)
     _counter: int = 0
     _lines: list[str] = field(default_factory=list)
@@ -189,6 +189,8 @@ class CCodeGen:
             if isinstance(item, A.FnDecl):
                 body_lines.extend(self._emit_fn(item))
                 body_lines.append("")
+            elif isinstance(item, A.StructDecl):
+                continue
             else:
                 raise C99UnsupportedError(
                     f"item {type(item).__name__} (only `fn` declarations)", item.line
@@ -213,6 +215,10 @@ class CCodeGen:
             "}",
             "",
         ]
+        for name, fields in self._structs.items():
+            members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
+            header.append(f"typedef struct {{ {members}; }} pg_{name};")
+            header.append("")
         protos = [
             f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
             for sig in self._sigs.values()
@@ -231,6 +237,14 @@ class CCodeGen:
 
     def _collect_signatures(self) -> None:
         for item in self.program.items:
+            if isinstance(item, A.StructDecl):
+                if item.generics:
+                    raise C99UnsupportedError("generic struct", item.line)
+                self._structs[item.name] = [
+                    (fname, self._type_of(fty, item.line))
+                    for fname, fty, _pub in item.fields
+                ]
+                continue
             if not isinstance(item, A.FnDecl):
                 continue
             if item.generics:
@@ -245,9 +259,17 @@ class CCodeGen:
                 raise C99UnsupportedError("`Vec<i64>` parameter", item.line)
             if ret == VEC_C_TYPE:
                 raise C99UnsupportedError("`Vec<i64>` return value", item.line)
+            if any(self._is_struct_type(p) for p in params):
+                raise C99UnsupportedError("struct parameter", item.line)
+            if self._is_struct_type(ret):
+                raise C99UnsupportedError("struct return value", item.line)
             self._sigs[item.name] = _FnSig(
                 c_name=f"pg_{item.name}", param_types=params, ret_type=ret
             )
+
+    @staticmethod
+    def _is_struct_type(c_type: str) -> bool:
+        return c_type.startswith("pg_") and c_type != VEC_C_TYPE
 
     @staticmethod
     def _param_list(sig: _FnSig) -> str:
@@ -264,6 +286,8 @@ class CCodeGen:
         if isinstance(ty, A.TypeUnit):
             return "void"
         if isinstance(ty, A.TypeName):
+            if ty.name in self._structs:
+                return f"pg_{ty.name}"
             if not ty.args and ty.name in C_TYPES:
                 return C_TYPES[ty.name]
             if ty.name == "Vec":
@@ -508,6 +532,9 @@ class CCodeGen:
             if self._infer(node.receiver) == VEC_C_TYPE:
                 return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
             raise C99UnsupportedError("indexing assignment target", node.line)
+        if isinstance(node, A.Field):
+            self._struct_name(self._infer(node.receiver), node.line)
+            return f"({self._expr(node.receiver)}.{node.name})"
         raise C99UnsupportedError(
             f"assignment target {type(node).__name__}", getattr(node, "line", 0)
         )
@@ -538,6 +565,10 @@ class CCodeGen:
             return self._vec_literal(node)
         if isinstance(node, A.Index):
             return self._vec_index(node)
+        if isinstance(node, A.StructLiteral):
+            return self._struct_literal(node)
+        if isinstance(node, A.Field):
+            return self._field(node)
         if isinstance(node, A.Ident):
             return self._lookup(node.name, node.line).c_name
         if isinstance(node, A.Paren):
@@ -611,6 +642,31 @@ class CCodeGen:
         if self._infer(node.receiver) != VEC_C_TYPE:
             raise C99UnsupportedError("indexing", node.line)
         return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
+
+    def _struct_name(self, c_type: str | None, line: int) -> str:
+        if c_type and c_type.startswith("pg_") and c_type != VEC_C_TYPE:
+            return c_type[3:]
+        raise C99UnsupportedError("field access on a non-struct", line)
+
+    def _struct_literal(self, node: A.StructLiteral) -> str:
+        fields = self._structs.get(node.path)
+        if fields is None:
+            raise C99UnsupportedError(f"unknown struct `{node.path}`", node.line)
+        known = dict(fields)
+        rendered: list[str] = []
+        for fname, expr in node.fields:
+            if fname not in known:
+                raise C99UnsupportedError(f"field `{node.path}.{fname}`", node.line)
+            rendered.append(f".{fname} = {self._expr(expr)}")
+        return f"(pg_{node.path}){{ {', '.join(rendered)} }}"
+
+    def _field(self, node: A.Field) -> str:
+        receiver_type = self._infer(node.receiver)
+        struct_name = self._struct_name(receiver_type, node.line)
+        fields = dict(self._structs[struct_name])
+        if node.name not in fields:
+            raise C99UnsupportedError(f"field `{struct_name}.{node.name}`", node.line)
+        return f"({self._expr(node.receiver)}.{node.name})"
 
     def _call(self, node: A.Call) -> str:
         if not isinstance(node.func, A.Ident):
@@ -691,6 +747,20 @@ class CCodeGen:
             return None
         if isinstance(node, A.Index):
             return C_TYPES["i64"]
+        if isinstance(node, A.StructLiteral):
+            if node.path in self._structs:
+                return f"pg_{node.path}"
+            return None
+        if isinstance(node, A.Field):
+            receiver_type = self._infer(node.receiver)
+            if (
+                receiver_type
+                and receiver_type.startswith("pg_")
+                and (receiver_type != VEC_C_TYPE)
+            ):
+                fields = dict(self._structs[receiver_type[3:]])
+                return fields.get(node.name)
+            return None
         if isinstance(node, A.Ident):
             for scope in reversed(self._scopes):
                 if node.name in scope:

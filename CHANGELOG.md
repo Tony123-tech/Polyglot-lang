@@ -12,8 +12,10 @@ Version history derived from SPECIFICATION.md Section 11.
   byte-length (`strlen`). A local `Vec<i64>` backs onto a small
   `{data, len, cap}` struct with a doubling `realloc` push, literal
   construction, indexing and `len`; it stays inside one generated function and
-  does not cross the FFI boundary. Anything outside the slice raises a named
-  `C99UnsupportedError` with the source line.
+  does not cross the FFI boundary. Local scalar-field structs lower to a C
+  typedef with designated-initializer literals and member read/write; struct
+  parameters and returns are likewise refused. Anything outside the slice
+  raises a named `C99UnsupportedError` with the source line.
 - The host floor drops from Python 3.14.8 to 3.10 (SPEC 9.9). The source is
   rewritten to 3.10 grammar and linted at `py310`; `_compat.py` supplies
   `tomllib` (via `tomli` below 3.11) and `typing.Self`; every module carries

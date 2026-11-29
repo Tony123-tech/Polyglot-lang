@@ -211,6 +211,38 @@ def test_vec_is_a_local_only_type_and_crosses_no_boundary():
         emit(_program(returning))
 
 
+def test_struct_field_access_agrees():
+    source = """
+struct Point { x: i64, y: i64 }
+fn f() -> i64 { let p = Point { x: 3, y: 4 }; p.x + p.y }
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 7
+
+
+def test_struct_field_mutation_agrees():
+    source = (
+        "struct P { a: i64 }\nfn f() -> i64 { let mut p = P { a: 1 }; p.a = 9; p.a }"
+    )
+    assert _c99(source)["f"]() == _python(source)["f"]() == 9
+
+
+def test_struct_float_fields_agree():
+    source = """
+struct R { a: f64, b: f64 }
+fn f() -> f64 { let r = R { a: 1.5, b: 2.5 }; r.a + r.b }
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 4.0
+
+
+def test_struct_is_a_local_only_type_and_crosses_no_boundary():
+    param = "struct P { a: i64 }\nfn f(p: P) -> i64 { 0 }"
+    returning = "struct P { a: i64 }\nfn f() -> P { P { a: 1 } }"
+    with pytest.raises(C99UnsupportedError):
+        emit(_program(param))
+    with pytest.raises(C99UnsupportedError):
+        emit(_program(returning))
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -225,7 +257,12 @@ def test_emitted_source_is_plain_c():
         ("fn f() -> Vec<i64> { vec![] }", "`Vec<i64>` return value"),
         ("fn f() -> i64 { let v: Vec<String> = vec![]; 0 }", "type `Vec<String>`"),
         ("fn f() -> i64 { let v: Vec<f64> = vec![1.0]; 0 }", "type `Vec<f64>`"),
-        ("struct S { a: i64 }\nfn f() -> i64 { 0 }", "item StructDecl"),
+        ("struct P { a: i64 }\nfn f(p: P) -> i64 { 0 }", "struct parameter"),
+        ("struct P { a: i64 }\nfn f() -> P { P { a: 1 } }", "struct return value"),
+        (
+            "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",
+            "field `P.z`",
+        ),
         ("enum E { A }\nfn f() -> i64 { 0 }", "item EnumDecl"),
         ("fn f() -> i64 { for i in 0..3 { } 0 }", "`for`"),
         ("fn f() -> i64 { let x = missing(1); 0 }", "call to `missing`"),
