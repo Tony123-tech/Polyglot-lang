@@ -65,6 +65,16 @@ VEC_C_TYPE = "pg_vec_i64"
 VEC_ELEM_C_TYPE = "long long"
 _CT_NAME[VEC_C_TYPE] = "vec_i64"
 
+#: Element C type -> the slug suffixing its ``pg_vec_<slug>`` instantiation.
+#: A ``Vec<String>`` stores borrowed element pointers, so its buffer is freed
+#: but the elements are not; the owned element types are the scalar ones.
+VEC_ELEM_SLUGS: dict[str, str] = {
+    "long long": "i64",
+    "int": "bool",
+    "double": "f64",
+    "const char *": "String",
+}
+
 #: C type -> the slug of its generated ``__poly_drop_<slug>`` primitive. A type
 #: with no entry owns no heap resource and needs no drop call.
 _DROP_SLUG: dict[str, str] = {STRING_C_TYPE: "String", VEC_C_TYPE: "vec_i64"}
@@ -298,6 +308,8 @@ class CCodeGen:
     #: Emitted declarations, in source order.
     declarations: list[str] = field(default_factory=list)
     _sigs: dict[str, _FnSig] = field(default_factory=dict)
+    #: Element C type -> the ``pg_vec_<slug>`` struct instantiated for it.
+    _vecs: dict[str, str] = field(default_factory=dict)
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     #: Top-level enums, mapped to their variants in declaration order. A unit
     #: enum renders a plain C ``typedef enum``; an enum with a payload variant
@@ -347,11 +359,15 @@ class CCodeGen:
     _counter: int = 0
     _lines: list[str] = field(default_factory=list)
     _ret_type: str = "void"
+    #: Annotation-driven `Vec` type for an empty `vec![]` in this `let`.
+    _vec_hint: str | None = None
     _in_loop: int = 0
 
     # ---- entry -------------------------------------------------------------
 
     def emit(self) -> str:
+        # `Vec<i64>` instantiates unconditionally: empty literals resolve to it.
+        self._vecs = {VEC_ELEM_C_TYPE: VEC_C_TYPE}
         self._collect_signatures()
         body_lines: list[str] = []
         for item in self.program.items:
@@ -374,28 +390,7 @@ class CCodeGen:
             "#include <stdlib.h>",
             "#include <string.h>",
             "",
-            "typedef struct { long long *data; long long len; long long cap; } "
-            "pg_vec_i64;",
-            "",
-            "static inline pg_vec_i64 pg_vec_i64_from(const long long *arr, long long n) {",
-            "    pg_vec_i64 v;",
-            "    v.len = n;",
-            "    v.cap = n;",
-            "    v.data = n ? (long long *)malloc((size_t)n * sizeof(long long)) : 0;",
-            "    for (long long i = 0; i < n; i++) v.data[i] = arr[i];",
-            "    return v;",
-            "}",
-            "",
-            "static inline void pg_vec_i64_push(pg_vec_i64 *v, long long x) {",
-            "    if (v->len == v->cap) {",
-            "        long long ncap = v->cap ? v->cap * 2 : 4;",
-            "        v->data = (long long *)realloc("
-            "v->data, (size_t)ncap * sizeof(long long));",
-            "        v->cap = ncap;",
-            "    }",
-            "    v->data[v->len++] = x;",
-            "}",
-            "",
+            *self._vec_prelude(),
         ]
         for name, fields in self._structs.items():
             members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
@@ -483,10 +478,10 @@ class CCodeGen:
                 params[index] = "char *"
             ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
             owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
-            if VEC_C_TYPE in params:
-                raise C99UnsupportedError("`Vec<i64>` parameter", item.line)
-            if ret == VEC_C_TYPE:
-                raise C99UnsupportedError("`Vec<i64>` return value", item.line)
+            if any(self._is_vec_type(p) for p in params):
+                raise C99UnsupportedError("`Vec` parameter", item.line)
+            if self._is_vec_type(ret):
+                raise C99UnsupportedError("`Vec` return value", item.line)
             if any(self._is_enum_type(p) for p in params):
                 raise C99UnsupportedError("enum parameter", item.line)
             if self._is_enum_type(ret):
@@ -545,7 +540,11 @@ class CCodeGen:
             unresolved = remaining
 
     def _register_const(self, item: A.ConstDecl, c_type: str) -> None:
-        if c_type in ("void", VEC_C_TYPE) or self._is_struct_type(c_type):
+        if (
+            c_type == "void"
+            or self._is_vec_type(c_type)
+            or self._is_struct_type(c_type)
+        ):
             raise C99UnsupportedError("`const` of an aggregate type", item.line)
         self._consts[item.name] = _Var(c_name=f"pg_const_{item.name}", c_type=c_type)
         self._const_items[item.name] = item
@@ -595,12 +594,11 @@ class CCodeGen:
     def _is_enum_type(self, c_type: str) -> bool:
         return (
             c_type.startswith("pg_")
-            and c_type != VEC_C_TYPE
+            and not self._is_vec_type(c_type)
             and c_type[3:] in self._enums
         )
 
-    @staticmethod
-    def _tagged_payload_ct(ty: A.Type, line: int, label: str) -> str:
+    def _tagged_payload_ct(self, ty: A.Type, line: int, label: str) -> str:
         if isinstance(ty, A.TypeName):
             if ty.name in SCALAR_C_TYPES:
                 return SCALAR_C_TYPES[ty.name]
@@ -610,9 +608,9 @@ class CCodeGen:
                 ty.name == "Vec"
                 and len(ty.args) == 1
                 and isinstance(ty.args[0], A.TypeName)
-                and ty.args[0].name == "i64"
+                and ty.args[0].name in C_TYPES
             ):
-                return VEC_C_TYPE
+                return self._vec_c_type(C_TYPES[ty.args[0].name])
         raise C99UnsupportedError(f"{label} payload `{_type_label(ty)}`", line)
 
     def _register_option(self, arg_ty: A.Type, line: int) -> str:
@@ -688,18 +686,12 @@ class CCodeGen:
             # owns no heap, so the primitive is a deliberate no-op.
             "static inline void __poly_drop_String(const char **v) { (void)v; }",
             "static inline void __poly_drop_owned_String(char **v) { free(*v); *v = 0; }",
-            "static char *pg_string_concat(const char *a, const char *b) {",
+            "static inline char *pg_string_concat(const char *a, const char *b) {",
             "    size_t la = strlen(a), lb = strlen(b);",
             "    char *out = malloc(la + lb + 1);",
             "    memcpy(out, a, la);",
             "    memcpy(out + la, b, lb + 1);",
             "    return out;",
-            "}",
-            "static inline void __poly_drop_vec_i64(pg_vec_i64 *v) {",
-            "    free(v->data);",
-            "    v->data = 0;",
-            "    v->len = 0;",
-            "    v->cap = 0;",
             "}",
             "",
         ]
@@ -710,6 +702,8 @@ class CCodeGen:
         A borrowed ``String`` is a no-op and owns nothing here; scalars and
         pure-scalar tagged unions own nothing either.
         """
+        if self._is_vec_type(ct):
+            return True
         slug = _DROP_SLUG.get(ct)
         if slug is not None:
             return slug != "String"
@@ -731,6 +725,8 @@ class CCodeGen:
 
     def _drop_fn_name(self, ct: str) -> str | None:
         """Name of the generated drop primitive for ``ct``, or ``None``."""
+        if self._is_vec_type(ct):
+            return f"__poly_drop_{ct[3:]}"
         slug = _DROP_SLUG.get(ct)
         if slug is not None:
             return None if slug == "String" else f"__poly_drop_{slug}"
@@ -953,8 +949,64 @@ class CCodeGen:
         )
 
     @staticmethod
-    def _is_struct_type(c_type: str) -> bool:
-        return c_type.startswith("pg_") and c_type != VEC_C_TYPE
+    def _is_vec_type(c_type: str | None) -> bool:
+        return bool(c_type) and c_type.startswith("pg_vec_")
+
+    @classmethod
+    def _is_struct_type(cls, c_type: str) -> bool:
+        return c_type.startswith("pg_") and not cls._is_vec_type(c_type)
+
+    def _vec_c_type(self, elem_ct: str) -> str:
+        """Name the ``pg_vec_<slug>`` instantiation for one element type."""
+        slug = VEC_ELEM_SLUGS.get(elem_ct)
+        if slug is None:
+            raise C99UnsupportedError(f"`Vec` of C type {elem_ct}", 0)
+        name = f"pg_vec_{slug}"
+        _CT_NAME[name] = f"vec_{slug}"
+        self._vecs[elem_ct] = name
+        return name
+
+    def _vec_prelude(self) -> list[str]:
+        """Struct, ``from`` and ``push`` for every instantiated ``Vec``."""
+        lines: list[str] = []
+        for elem_ct, name in sorted(self._vecs.items(), key=lambda kv: kv[1]):
+            arr_const = "" if elem_ct.startswith("const ") else "const "
+            lines.extend(
+                [
+                    f"typedef struct {{ {elem_ct} *data; long long len; "
+                    f"long long cap; }} {name};",
+                    "",
+                    f"static inline {name} {name}_from({arr_const}{elem_ct} *arr, "
+                    "long long n) {",
+                    f"    {name} v;",
+                    "    v.len = n;",
+                    "    v.cap = n;",
+                    f"    v.data = n ? ({elem_ct} *)malloc((size_t)n * "
+                    f"sizeof({elem_ct})) : 0;",
+                    "    for (long long i = 0; i < n; i++) v.data[i] = arr[i];",
+                    "    return v;",
+                    "}",
+                    "",
+                    f"static inline void {name}_push({name} *v, {elem_ct} x) {{",
+                    "    if (v->len == v->cap) {",
+                    "        long long ncap = v->cap ? v->cap * 2 : 4;",
+                    f"        v->data = ({elem_ct} *)realloc(",
+                    f"            v->data, (size_t)ncap * sizeof({elem_ct}));",
+                    "        v->cap = ncap;",
+                    "    }",
+                    "    v->data[v->len++] = x;",
+                    "}",
+                    "",
+                    f"static inline void __poly_drop_{name[3:]}({name} *v) {{",
+                    "    free(v->data);",
+                    "    v->data = 0;",
+                    "    v->len = 0;",
+                    "    v->cap = 0;",
+                    "}",
+                    "",
+                ]
+            )
+        return lines
 
     @staticmethod
     def _param_list(sig: _FnSig) -> str:
@@ -995,9 +1047,9 @@ class CCodeGen:
                 if (
                     len(ty.args) == 1
                     and isinstance(ty.args[0], A.TypeName)
-                    and ty.args[0].name == "i64"
+                    and ty.args[0].name in C_TYPES
                 ):
-                    return VEC_C_TYPE
+                    return self._vec_c_type(C_TYPES[ty.args[0].name])
                 rendered = f"Vec<{', '.join(_type_label(arg) for arg in ty.args)}>"
                 raise C99UnsupportedError(f"type `{rendered}`", ty.line or line)
             rendered = ty.name
@@ -1198,11 +1250,19 @@ class CCodeGen:
         previous_flag = getattr(self, "_allow_concat", False)
         self._allow_concat = concat_string
         self._allow_owned_call = owned_call
+        hint = None
+        if isinstance(stmt.value, A.ArrayExpr) and not stmt.value.elems:
+            annotated = (
+                self._type_of(stmt.ty, stmt.line) if stmt.ty is not None else None
+            )
+            hint = annotated if self._is_vec_type(annotated) else None
+        self._vec_hint = hint
         try:
             value = self._expr(stmt.value) if stmt.value is not None else None
         finally:
             self._allow_concat = previous_flag
             self._allow_owned_call = False
+            self._vec_hint = None
         if c_type is None:
             raise C99UnsupportedError(
                 "`let` without an annotation whose type cannot be inferred", stmt.line
@@ -1239,17 +1299,15 @@ class CCodeGen:
 
     def _emit_expr_stmt(self, stmt: A.ExprStmt, *, indent: str) -> list[str]:
         expr = stmt.expr
-        if (
-            isinstance(expr, A.MethodCall)
-            and expr.method == "push"
-            and self._infer(expr.receiver) == VEC_C_TYPE
-        ):
-            if len(expr.args) != 1:
-                raise C99UnsupportedError("`push` with one argument", expr.line)
-            receiver = self._expr(expr.receiver)
-            return [
-                f"{indent}pg_vec_i64_push(&{receiver}, {self._expr(expr.args[0])});"
-            ]
+        if isinstance(expr, A.MethodCall) and expr.method == "push":
+            vec_type = self._infer(expr.receiver)
+            if self._is_vec_type(vec_type):
+                if len(expr.args) != 1:
+                    raise C99UnsupportedError("`push` with one argument", expr.line)
+                receiver = self._expr(expr.receiver)
+                return [
+                    f"{indent}{vec_type}_push(&{receiver}, {self._expr(expr.args[0])});"
+                ]
         if isinstance(expr, A.IfExpr):
             return self._emit_if(expr, indent=indent, as_value=False)
         if isinstance(expr, A.For):
@@ -1404,7 +1462,8 @@ class CCodeGen:
             var = self._lookup(node.name, node.line)
             return var.c_name
         if isinstance(node, A.Index):
-            if self._infer(node.receiver) == VEC_C_TYPE:
+            vec_type = self._infer(node.receiver)
+            if self._is_vec_type(vec_type):
                 return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
             raise C99UnsupportedError("indexing assignment target", node.line)
         if isinstance(node, A.Field):
@@ -1807,7 +1866,7 @@ class CCodeGen:
         if receiver_type == STRING_C_TYPE:
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
-        elif receiver_type == VEC_C_TYPE:
+        elif self._is_vec_type(receiver_type):
             if node.method == "len" and not node.args:
                 return f"({receiver}.len)"
             if node.method == "push":
@@ -1817,22 +1876,26 @@ class CCodeGen:
         raise C99UnsupportedError("method call", node.line)
 
     def _vec_literal(self, node: A.ArrayExpr) -> str:
-        for elem in node.elems:
-            if self._infer(elem) != C_TYPES["i64"]:
-                raise C99UnsupportedError("`Vec<...>` element", node.line)
         if not node.elems:
-            return f"({VEC_C_TYPE}){{ 0, 0, 0 }}"
+            return f"({self._vec_hint or VEC_C_TYPE}){{ 0, 0, 0 }}"
+        elem_ct = self._infer(node.elems[0])
+        if elem_ct not in VEC_ELEM_SLUGS:
+            raise C99UnsupportedError("`Vec` element", node.line)
+        for elem in node.elems[1:]:
+            if self._infer(elem) != elem_ct:
+                raise C99UnsupportedError("`Vec` element types", node.line)
+        vec_type = self._vec_c_type(elem_ct)
         rendered = ", ".join(self._expr(elem) for elem in node.elems)
         count = len(node.elems)
-        return f"pg_vec_i64_from(({VEC_ELEM_C_TYPE}[]){{ {rendered} }}, {count})"
+        return f"{vec_type}_from(({elem_ct}[]){{ {rendered} }}, {count})"
 
     def _vec_index(self, node: A.Index) -> str:
-        if self._infer(node.receiver) != VEC_C_TYPE:
+        if not self._is_vec_type(self._infer(node.receiver)):
             raise C99UnsupportedError("indexing", node.line)
         return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
 
     def _struct_name(self, c_type: str | None, line: int) -> str:
-        if c_type and c_type.startswith("pg_") and c_type != VEC_C_TYPE:
+        if c_type and c_type.startswith("pg_") and not self._is_vec_type(c_type):
             if c_type in self._closure_by_struct:
                 # A closure's fields are the capture slots and the callback
                 # pointer; the language has no syntax that reads them directly.
@@ -2195,10 +2258,13 @@ class CCodeGen:
                 return C_TYPES["i64"]
             return None
         if isinstance(node, A.ArrayExpr):
-            if not node.elems or all(
-                self._infer(elem) == C_TYPES["i64"] for elem in node.elems
-            ):
+            if not node.elems:
                 return VEC_C_TYPE
+            elem_ct = self._infer(node.elems[0])
+            if elem_ct in VEC_ELEM_SLUGS and all(
+                self._infer(elem) == elem_ct for elem in node.elems
+            ):
+                return self._vec_c_type(elem_ct)
             return None
         if isinstance(node, A.Index):
             return C_TYPES["i64"]
@@ -2211,7 +2277,7 @@ class CCodeGen:
             if (
                 receiver_type
                 and receiver_type.startswith("pg_")
-                and (receiver_type != VEC_C_TYPE)
+                and not self._is_vec_type(receiver_type)
                 and receiver_type not in self._closure_by_struct
             ):
                 fields = dict(self._structs[receiver_type[3:]])

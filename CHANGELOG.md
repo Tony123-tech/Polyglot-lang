@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `Vec<T>` instantiates one `pg_vec_<element>` struct per element type
+  (`i64`, `bool`, `f64`, and borrowed `Vec<String>`); `push`, index, `len` and
+  scope-exit drops follow that instantiation (SPEC 10.117).
 - C99 `own s: String` parameters take ownership: the callee frees the buffer
   at every exit, and the caller moves an owned value in (SPEC 10.116). Borrowed
   arguments such as literals are refused by name.

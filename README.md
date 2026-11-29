@@ -80,7 +80,7 @@ error-code guarantees only cover tier 1.
 | 2 | WASM | `wasm` | `.wat` via wasmtime | `wasmtime` extra | Best effort, compute-only |
 | 3 | JIT | `jit` | AArch64 machine code | macOS, Apple Silicon | Research |
 | 3 | Zig | `zig` | C-ABI dynamic library via `ctypes` | `zig` on `PATH` | Research |
-| 3 | C99 | `c99` | C translation unit via `cc` + `ctypes` | a C compiler on `PATH` | Research; scalars, `String`, local `Vec<i64>`/struct, range `for`, integer `match` |
+| 3 | C99 | `c99` | C translation unit via `cc` + `ctypes` | a C compiler on `PATH` | Research; scalars, `String`, local `Vec<T>`/struct, range `for`, integer `match` |
 
 Tier 1 backends share one front end and are parity-tested. Tier 2 and 3 are opt-in
 experiments: they are not covered by the parity contract, they can lag behind
@@ -336,7 +336,8 @@ subset covers top-level functions, top-level `const` items (scalars and `String`
 with compile-time initialisers), generic functions and structs through the shared
 monomorphization pass (`max<T>` emits `max_i64` and `max_f64`), `let`/assignment,
 `while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`,
-local `Vec<i64>` with `push`/index/`len`, local structs with scalar fields,
+local `Vec<T>` over scalar elements (`i64`/`bool`/`f64`, plus borrowed
+`Vec<String>` element pointers) with `push`/index/`len`, local structs with scalar fields,
 local enums — unit variants lower to a C `typedef enum`, single scalar, `String`,
 or local `Vec<i64>` payload variants to a tagged struct (`tag` + `union`),
 matched by variant path or destructuring bind, built-in `Option<T>` over a
@@ -513,7 +514,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3308 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3311 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

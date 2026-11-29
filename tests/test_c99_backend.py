@@ -896,10 +896,8 @@ def test_emitted_source_is_plain_c():
 @pytest.mark.parametrize(
     "source,needle",
     [
-        ("fn f(v: Vec<i64>) -> i64 { 0 }", "`Vec<i64>` parameter"),
-        ("fn f() -> Vec<i64> { vec![] }", "`Vec<i64>` return value"),
-        ("fn f() -> i64 { let v: Vec<String> = vec![]; 0 }", "type `Vec<String>`"),
-        ("fn f() -> i64 { let v: Vec<f64> = vec![1.0]; 0 }", "type `Vec<f64>`"),
+        ("fn f(v: Vec<i64>) -> i64 { 0 }", "`Vec` parameter"),
+        ("fn f() -> Vec<i64> { vec![] }", "`Vec` return value"),
         ("struct P { a: i64 }\nfn f(p: P) -> i64 { 0 }", "struct parameter"),
         ("struct P { a: i64 }\nfn f() -> P { P { a: 1 } }", "struct return value"),
         (
@@ -917,19 +915,11 @@ def test_emitted_source_is_plain_c():
         ),
         ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
         ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
-        (
-            "fn f() -> i64 { let o: Option<Vec<f64>> = None; 0 }",
-            "Option payload `Vec<f64>`",
-        ),
         ("fn f(o: Option<i64>) -> i64 { 0 }", "Option parameter"),
         ("fn f() -> Option<i64> { Some(1) }", "Option return value"),
         (
             "struct S { a: i64 }\nfn f() -> i64 { let r: Result<S, i64> = Err(1); 0 }",
             "Result ok payload `S`",
-        ),
-        (
-            "fn f() -> i64 { let r: Result<i64, Vec<f64>> = Err(vec![1.0]); 0 }",
-            "Result err payload `Vec<f64>`",
         ),
         ("fn f(r: Result<i64, f64>) -> i64 { 0 }", "Result parameter"),
         ("fn f() -> Result<i64, f64> { Ok(1) }", "Result return value"),

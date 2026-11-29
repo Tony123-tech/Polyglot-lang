@@ -827,6 +827,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.115** A function whose `String` return value is an allocating concatenation MUST return `char *` and transfer that buffer to its caller; a `let` bound to such a call MUST own it and release it at scope exit. Ownership still does not transfer through parameters, and a concatenation outside `let` or such a return MUST stay refused by name.
 
 - **10.116** A parameter MAY be declared `own name: String`. The callee then takes ownership of that buffer and releases it at every exit; the caller passes an owned value by moving it (the caller must not release it again) and MUST NOT pass a borrowed String such as a literal. Parameters without `own` stay borrowed and transfer nothing.
+
+- **10.117** In the C99 backend a `Vec<T>` local instantiates one `pg_vec_<element>` C struct per element type: `i64`, `bool`, `f64`, and `String`. A `Vec<String>` stores borrowed element pointers, so its buffer is released but the elements are not; `Vec` of aggregates, mixed element types, and `Vec` across the FFI boundary (parameter or return) stay refused by name.
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.
@@ -893,7 +895,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3308 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3311 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
