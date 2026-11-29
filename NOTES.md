@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3019 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3108 deselected.
+**Latest baseline:** 3031 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and the DX batch 1 source-frame tests); slow suite 646 passed, 2 skipped, 3108 deselected.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,21 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**Source frames (DX item 1).** `api/frames.py` renders one excerpt with a
+gutter and caret runs under a character span, and `api/cli.py` appends it to
+the five-line block on stderr after the `at:` line. The frame never rewrites
+the five lines: `tests/test_f1_cli.py::test_five_line_text_block_is_unchanged`
+asserts the block byte-for-byte and treats the rest as a frame. Positions are
+character offsets, not bytes, because the lexer already counts characters; a
+span past the end of its line, or one whose slice is not the binding name it
+claims to underline, draws nothing rather than a caret under the wrong
+characters. `E009` uses both spans (`move_span` and `span`): they share an
+excerpt when the lines are within `2 * context + 1`, and are printed with `...`
+between them otherwise. The double-drop error points at the whole `drop(s)`
+call, which is right for the `at:` column but wrong to underline, so the
+caret is moved onto the binding inside the parentheses. `drop(s)` records the
+argument's span rather than the call's, for the same reason.
 
 **Local toolchain (VM).** `gcc` 11.4.0; `valgrind` 3.18.1 installed via apt (memcheck catches invalid free/double-free and definite leaks, and sees allocations in a ctypes-loaded `.so` when the Python harness runs under valgrind). ASan/LSan runtime (`libasan.so.6`, `liblsan.so.0`) is present and works on standalone instrumented binaries, but its exit-time leak scan does not fire for a `dlopen`'d `.so` loaded by an uninstrumented Python interpreter, so valgrind is the practical leak tool for the c99 shared-library scenario. Sanitizer probes need `-O0`/`-O1`; `-O1` first masked the double-free interception. A valgrind gate under Python will need suppressions for Python-internal allocations and should attribute definite loss to generated `pg_*` functions only. The automated gate (`tests/test_c99_valgrind.py`, slow lane) avoids the Python-noise problem entirely: it compiles the generated unit to a standalone executable whose `main` calls each emitted function, then runs memcheck on that binary, asserting zero blocks in use at exit and zero errors; it skips itself where no cc or valgrind is present.
 

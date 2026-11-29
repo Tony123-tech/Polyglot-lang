@@ -326,6 +326,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 name=n,
                 moved_at=released,
                 headline=f"cannot drop `{n}` twice",
+                move_span=state_span.get(n),
             )
         readable(n, node)
         live = live_borrows(n, node.line)
@@ -346,7 +347,17 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         if n in owned:
             states[n] = "dropped" if act == "drop" else "moved"
             state_at[n] = node.line
-            span = getattr(node, "span", None)
+            # Point at the identifier, not the whole `drop(x)` call: the frame
+            # underlines the binding, and the fix hint inserts after it.
+            span_node: Any = node
+            if (
+                act == "drop"
+                and isinstance(node, Call)
+                and len(node.args) == 1
+                and isinstance(node.args[0], Ident)
+            ):
+                span_node = node.args[0]
+            span = getattr(span_node, "span", None)
             state_span[n] = (int(span[0]), int(span[1])) if span else None
 
     def v_expr(e: Any) -> None:

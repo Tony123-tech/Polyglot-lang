@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Text diagnostics gained a source frame. After the five-line block, `check`
+  and `run` print the offending line inside a gutter with a caret run under the
+  span, and `E009` prints the ownership path: `moved here` at the move and
+  `used after move` at the use, or `released here` for a `drop`, merged into
+  one excerpt when the lines are close and split with `...` when they are not.
+  The five lines themselves are unchanged, byte for byte; `--error-format json`
+  carries no frame.
 - `E009` now says what to do, not only what went wrong. A use-after-move names
   the line that moved the value and the line that uses it again, then offers
   the two rewrites that keep both uses working: `x.clone()` at the move site,

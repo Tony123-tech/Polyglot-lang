@@ -197,7 +197,13 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `telemetry`/`timings`/`cache`/`hotpatch` | Print compile-phase timings, cache hit rates, monomorphization counts, and hot-patch status. `--save-as NAME` and `--compare NAME` persist and diff baselines outside the workspace. |
 
 Errors use the toolchain five-line format (six lines when a span is available);
-pass `--verbose` for a full traceback. `--error-format text|json` is supported
+pass `--verbose` for a full traceback. After that block, `check` and `run`
+print a source frame: the offending lines with a caret run under the span, and
+for `E009` the whole ownership path — `moved here` at the move and
+`used after move` at the use, or `released here` for a `drop`, in one excerpt
+when the lines are close and two separated ones when they are not. A frame is
+never drawn from offsets that do not address the text being compiled, so an
+error that came from an included file still prints the five lines alone. `--error-format text|json` is supported
 on `run`, `build`, `check`, `compile`, and `exec`; JSON emits one object with
 `code`, `message`, `line`, `col`, `span`, and `source`.
 
@@ -452,8 +458,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3019 passed, 92 skipped, 648 deselected (`pytest -q`,
-59s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3031 passed, 92 skipped, 648 deselected (`pytest -q`,
+61s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

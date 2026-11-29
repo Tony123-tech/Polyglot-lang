@@ -389,4 +389,4 @@ def test_cli_check_reports_e009_for_a_dropped_value(tmp_path: Path):
     ]
     assert lines[0].startswith("error[E009]")
     assert "drop" in lines[0]
-    assert lines[-1].startswith("at: line 4")
+    assert any(line.startswith("at: line 4") for line in lines)

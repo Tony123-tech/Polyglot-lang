@@ -26,6 +26,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from api.frames import code_frame, ownership_frames
 from api.visualizer import fix_hint
 from backends import UntrustedCompileError, get_backend
 from compiler.analysis.termination import TerminationError
@@ -169,6 +170,26 @@ def _error_payload(error: Exception, source_text: str | None = None) -> dict[str
     }
 
 
+def _error_frames(error: Exception, source: str) -> str:
+    """Source frames for the text format: one caret, or the ownership path.
+
+    The frame is an addition, never a replacement: the five lines keep their
+    shape so the pinned formats and `polyglot explain` stay stable, and a frame
+    is only drawn when the offsets actually address the text in hand.
+    """
+    if not source:
+        return ""
+    if getattr(error, "code", None) == "E009":
+        return ownership_frames(error, source)
+    span = getattr(error, "span", None)
+    if not isinstance(span, (tuple, list)) or len(span) != 2:
+        return ""
+    start, end = span
+    if not isinstance(start, int) or not isinstance(end, int):
+        return ""
+    return code_frame(source, start, end)
+
+
 def _print_error(
     error: Exception, *, verbose: bool, error_format: str = "text"
 ) -> None:
@@ -179,6 +200,9 @@ def _print_error(
         print(json.dumps(_error_payload(error)), file=sys.stderr)
         return
     print(_format_five_line(error), file=sys.stderr)
+    frames = _error_frames(error, _LAST_SOURCE)
+    if frames:
+        print(frames, file=sys.stderr)
 
 
 def _run_main(namespace: dict[str, Any]) -> Any:
