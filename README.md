@@ -180,6 +180,10 @@ polyglot lint <file>                   [--no-inline] [--inline-only]
 polyglot hoist <file>                  [--apply] [--check]
 polyglot why <file>
 polyglot rename <old> <new>            [--root <dir>] [--check] [--force]
+polyglot profile <file>                [--limit N]
+polyglot diff <before> <after>
+polyglot test <file>                   --generate
+polyglot migrate <file>                [--from V] [--to V] [--rule ID] [--list] [--dry-run] [--check]
 polyglot repl
 polyglot doctor
 polyglot bench                        [--rounds N]
@@ -207,6 +211,10 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `hoist` | Finds `let` declarations in a loop body's first level whose value cannot change across iterations and prints where they would move. `--apply` rewrites the file, `--check` exits 1 when there is work. Calls are never hoisted because they may have side effects, and neither is a value that reads the loop variable or a name assigned in the loop. |
 | `why` | Prints the normal diagnostic, then for `E001` a three-step explanation: what the annotation asks for, what shape the initialiser has, and why the two types do not unify. The output says the checker records no unification steps — it is reconstructed from the diagnostic and the AST, not a recorded trace. Other codes get the diagnostic alone. |
 | `rename` | Lexical cross-file rename over every `.poly` file under `--root`. Token positions from the lexer mean comments and strings are never rewritten. Refuses a keyword, an invalid new name, or a `new` that already occurs in the file (unless `--force`); `--check` reports the count and writes nothing. Same-named bindings in unrelated scopes move together. |
+| `profile` | Compiles outside the measurement, then profiles `main()` and its callees with `cProfile`. Rows are labelled `program` (functions from the file) or `runtime` (the helpers the translator injects). Self time excludes callees; the output says instrumentation overhead is included and the numbers are not a benchmark. |
+| `diff` | Compares two files by declaration shape: parameter and return types, modifiers, attributes, struct fields, enum variants, constant values, impl trait, and body structure. Comments, whitespace and line numbers are never reported. A body change is a node-count delta or an equal count with a different structure — the tool does not claim to describe the new behaviour. |
+| `test` | With `--generate`, derives boundary-value cases from each signature (zero, one, minus one, integer extremes, empty and one-character strings), varying one parameter at a time. It checks that the call returns, returns the declared type, and repeats; it does not check correctness, because the file has no oracle. Loops and self-recursion are skipped rather than timed. Exit 1 on a failing case. |
+| `migrate` | Applies versioned rewrite rules selected by `--from`/`--to`, re-checking each result with the translator and dropping a rewrite that does not compile. `--check` exits 1 when work is pending, `--dry-run` prints without writing, `--list` shows the set. The 0.4 to 0.5 set has one rule: `mut` on a binding the function never assigns. |
 | `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
 | `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
 | `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
@@ -480,8 +488,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3132 passed, 92 skipped, 648 deselected (`pytest -q`,
-95s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3160 passed, 92 skipped, 648 deselected (`pytest -q`,
+106s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

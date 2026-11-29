@@ -429,6 +429,67 @@ def cmd_rename(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_profile(args: argparse.Namespace) -> int:
+    from api.profile import profile, render
+
+    program = load_program(args.file)
+    backend = get_backend("python", trusted=True)
+    run = profile(program, backend)
+    for line in render(run, limit=args.limit):
+        print(line)
+    return 0
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    from api.astdiff import diff_programs, render
+
+    before = load_program(args.before)
+    after = load_program(args.after)
+    for line in render(
+        diff_programs(before, after), Path(args.before).name, Path(args.after).name
+    ):
+        print(line)
+    return 0
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    from api.proptest import generate, render
+
+    if not args.generate:
+        print(
+            "error: only the generated mode exists; pass --generate",
+            file=sys.stderr,
+        )
+        return 2
+    program = load_program(args.file)
+    backend = get_backend("python", trusted=True)
+    namespace = backend.compile(program)
+    report = generate(program, namespace)
+    for line in render(report):
+        print(line)
+    return 1 if report.failed else 0
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    from api.migrate import migrate, render, render_rules
+
+    if args.list:
+        for line in render_rules():
+            print(line)
+        return 0
+    source = _read_source(args.file)
+    migration = migrate(source, args.from_version, args.to_version, args.rule)
+    wrote = False
+    if migration.total and not (args.dry_run or args.check):
+        Path(args.file).write_text(migration.changed_source, encoding="utf-8")
+        wrote = True
+    for line in render(migration, args.file, wrote=wrote):
+        print(line)
+    if args.check and migration.total:
+        return 1
+    return 0
+
+
 def cmd_docs(args: argparse.Namespace) -> int:
     from api.docs_server import index_lines, serve
 
@@ -1213,6 +1274,72 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true", help="Allow the new name to already exist"
     )
     rename_p.set_defaults(func=cmd_rename)
+
+    profile_p = sub.add_parser(
+        "profile",
+        help="cProfile the Python backend and print a per-function table",
+        description=(
+            "Profiles main() and everything it calls after compilation, so the "
+            "fixed translation cost is not part of the measurement."
+        ),
+    )
+    profile_p.add_argument("file")
+    profile_p.add_argument(
+        "--limit", type=int, default=12, help="Rows to print (default: 12)"
+    )
+    profile_p.set_defaults(func=cmd_profile)
+
+    diff_p = sub.add_parser(
+        "diff",
+        help="Structural diff between two files (signatures and types, not lines)",
+        description=(
+            "Compares declarations by shape: parameter and return types, "
+            "modifiers, struct fields, enum variants, constant values, and body "
+            "size. Comments and formatting are not compared."
+        ),
+    )
+    diff_p.add_argument("before")
+    diff_p.add_argument("after")
+    diff_p.set_defaults(func=cmd_diff)
+
+    test_p = sub.add_parser(
+        "test",
+        help="Generate boundary-value cases from function signatures",
+        description=(
+            "No oracle: the cases check termination, the declared return type, "
+            "and that a default call repeats. Loops and recursion are skipped."
+        ),
+    )
+    test_p.add_argument("file")
+    test_p.add_argument(
+        "--generate",
+        action="store_true",
+        help="Generate the property cases (the only mode implemented)",
+    )
+    test_p.set_defaults(func=cmd_test)
+
+    migrate_p = sub.add_parser(
+        "migrate",
+        help="Apply versioned AST rewrite rules to a file",
+        description=(
+            "Rules are selected by --from/--to and applied in order; each rewrite "
+            "is re-checked with the translator and dropped if it does not compile."
+        ),
+    )
+    migrate_p.add_argument("file", nargs="?")
+    migrate_p.add_argument(
+        "--from", dest="from_version", default="0.4", metavar="VERSION"
+    )
+    migrate_p.add_argument("--to", dest="to_version", default="0.5", metavar="VERSION")
+    migrate_p.add_argument("--rule", default=None, help="Apply one rule by id")
+    migrate_p.add_argument("--list", action="store_true", help="List the rule set")
+    migrate_p.add_argument(
+        "--dry-run", action="store_true", help="Print without writing"
+    )
+    migrate_p.add_argument(
+        "--check", action="store_true", help="Exit 1 when changes are pending"
+    )
+    migrate_p.set_defaults(func=cmd_migrate)
 
     docs_p = sub.add_parser(
         "docs",

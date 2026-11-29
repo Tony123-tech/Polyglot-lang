@@ -4,6 +4,22 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot profile` compiles outside the measurement and then runs `main()` under
+  `cProfile`, labelling the file's own functions apart from the runtime helpers
+  the translator injects. Self and inclusive times are both shown; the output
+  states that instrumentation overhead is included.
+- `polyglot diff <before> <after>` compares declarations by shape: signatures,
+  modifiers, attributes, struct fields, enum variants, constant values, impl
+  trait, and body structure. A body change is reported as a node-count delta,
+  or as an equal count with a different structure — never as a line diff.
+- `polyglot test --generate` derives boundary-value cases from each signature,
+  varying one parameter at a time, and checks termination, the declared return
+  type and repeatability. It does not check correctness; there is no oracle,
+  and the output says so. Loops and recursion are skipped, not timed.
+- `polyglot migrate` applies versioned rewrite rules, re-checking each result
+  with the translator and dropping an edit that does not compile. The 0.4 to
+  0.5 set contains one rule — `mut` on a binding the function never assigns —
+  because that is the only difference the repository can prove.
 - `polyglot rename <old> <new>` rewrites one identifier across every `.poly`
   file under `--root`, using the lexer's token positions so comments and string
   contents are never touched. It refuses a keyword, an invalid new name, or a

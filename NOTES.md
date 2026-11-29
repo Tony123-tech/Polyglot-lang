@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3132 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches and the code-intelligence batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 95s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3160 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch and the analysis batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 106s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,45 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**DX analysis batch, and one item deliberately not built.** `profile` keeps
+compilation outside the measurement because translation is a fixed per-file cost
+that would otherwise dominate every row. The useful detail is that translated
+functions run with the filename `<polyglot>`, which is how the table separates
+the program's functions from the helpers the translator injects into every module;
+filtering by name would have been guesswork.
+
+`diff` compares declarations by shape, and its first version compared bodies by
+node count, which reported `1` -> `2` as no change because both bodies hold one
+literal. The fix is a position-free structural key (`_shape`) that ignores
+`line`, `col`, `span` and `source_lines`; equal-size edits now compare unequal
+and the message says "same count, different structure" instead of pretending a
+count is a summary.
+
+`test --generate` has no oracle, and that is the whole design constraint. It
+checks what a signature can prove on its own: the call returns, the value has
+the declared type, and the default call repeats. Looping and self-recursive
+functions are skipped by name because a wall-clock timeout would be a hang
+waiting to happen; the skip reason is printed rather than hidden. Boundary values
+vary one parameter at a time so a two-parameter function does not explode into
+dozens of cases.
+
+`migrate` ships a framework and one rule. The rule set is small on purpose: v0.5
+has not changed syntax in a way this repository can point at, and inventing a
+rewrite to fill the list would be a bug with a version number. The one rule
+removes `mut` from a binding the enclosing function never assigns; the rewrite is
+token-driven, then re-parsed and re-checked, and dropped if it does not compile,
+which is what makes it safe to run without a human reading the diff.
+
+**Not built: the interactive drag editor (item 27).** The existing visualizer
+serves static HTML with read-only spans; dragging nodes needs a node-to-source
+range for every node, a mutation model that survives a drag, and a live
+regeneration loop, which is a rewrite of the visualizer rather than a slice of
+it. Moving a node in an AST also changes meaning in ways no drag gesture can
+express — lifting a statement out of a branch, reordering arguments — so the feature
+would need a semantic editor, not a canvas. Reported as skipped under the project
+rule for rewrites. Item 39 (diff animation) is a smaller question and is still
+open.
 
 **DX code intelligence: lint, hoist, why, rename.** Four commands over one
 shared walker (`api/ast_walk.py`), because every one of them needed to visit
