@@ -71,10 +71,14 @@ def code_of(error: Exception) -> str | None:
     return None
 
 
-def explain(error: Exception) -> list[str]:
+def explain(error: Exception, lang: str = "en") -> list[str]:
     """Return plain-language lines for a diagnostic, or an honest fallback."""
     code = code_of(error)
     text = PLAIN.get(code or "", "")
+    if lang not in ("en", "", None):
+        from api.i18n import plain as translated_plain
+
+        text = translated_plain(code or "", lang, text)
     if code == "E002" and "termination" in str(error).lower():
         text = (
             "The compiler could not prove that this recursive function stops. It "

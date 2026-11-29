@@ -1,0 +1,103 @@
+"""Message catalogs for `--lang` (item 38).
+
+The catalogs live in ``i18n/*.yaml`` as flat, JSON-quoted key/value pairs. That
+is valid YAML for any parser, and it is also readable by this module without
+PyYAML: the runtime dependency list has no YAML library and adding one to
+translate nine error codes would be a poor trade.
+
+What the catalog covers: the `explain` metadata (title, meaning, tip) and the
+plain-language paragraph per code. What it does not cover: the compiler's inline
+diagnostics, which are assembled from live values (types, spans, path names) at
+the raise site. Those stay English, and `polyglot explain` says so rather than
+implying a full translation.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+CATALOG_DIR = Path(__file__).resolve().parent.parent / "i18n"
+
+
+class I18nError(Exception):
+    """An unknown language, or a catalog that cannot be read."""
+
+
+def _parse_catalog(text: str, path: Path) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    meta: dict[str, str] = {}
+    in_messages = False
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" ") and line.endswith(":"):
+            in_messages = line.strip() == "messages:"
+            continue
+        if not in_messages:
+            if ":" in line:
+                key, value = line.split(":", 1)
+                meta[key.strip()] = value.strip()
+            continue
+        stripped = line.strip()
+        if not stripped.startswith('"'):
+            raise I18nError(
+                f"{path.name}: expected a quoted key, got {stripped[:40]!r}"
+            )
+        key_text, _, rest = stripped.partition(":")
+        try:
+            key = json.loads(key_text)
+            value = json.loads(rest.strip())
+        except json.JSONDecodeError as error:
+            raise I18nError(f"{path.name}: {error}") from None
+        entries[key] = value
+    entries.setdefault("lang", meta.get("lang", path.stem))
+    entries.setdefault("name", meta.get("name", path.stem))
+    return entries
+
+
+def available() -> dict[str, str]:
+    """Language code to display name, read from the catalog headers."""
+    out: dict[str, str] = {}
+    for path in sorted(CATALOG_DIR.glob("*.yaml")):
+        text = path.read_text(encoding="utf-8")
+        header = {}
+        for line in text.splitlines():
+            if line.startswith(("lang:", "name:")):
+                key, value = line.split(":", 1)
+                header[key] = value.strip()
+        out[header.get("lang", path.stem)] = header.get("name", path.stem)
+    return out
+
+
+def load(lang: str) -> dict[str, str]:
+    path = CATALOG_DIR / f"{lang}.yaml"
+    if not path.exists():
+        known = ", ".join(sorted(available()))
+        raise I18nError(f"unknown language {lang!r}; available: {known}")
+    return _parse_catalog(path.read_text(encoding="utf-8"), path)
+
+
+def message(lang: str, key: str, default: str = "") -> str:
+    """Return the translated string, falling back to ``default``."""
+    if lang in (None, "", "en"):
+        return default
+    return load(lang).get(key, default)
+
+
+def translated_explainer(lang: str, code: str, entry: dict[str, str]) -> dict[str, str]:
+    """Return an explainer with translated prose and unchanged code samples."""
+    if lang in (None, "", "en"):
+        return entry
+    catalog = load(lang)
+    out = dict(entry)
+    for field, prefix in (("title", "title"), ("meaning", "meaning"), ("tip", "tip")):
+        out[field] = catalog.get(f"code.{code}.{prefix}", entry[field])
+    return out
+
+
+def plain(code: str, lang: str, default: str) -> str:
+    if lang in (None, "", "en"):
+        return default
+    return message(lang, f"plain.{code}", default)

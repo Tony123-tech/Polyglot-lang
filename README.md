@@ -204,17 +204,17 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | Command | What it does |
 |---------|--------------|
 | `new` | Creates a directory with a runnable `main.poly` and a short README; refuses to overwrite a non-empty directory. `--tutorial` also writes `TUTORIAL.md` and `exercises/cast.poly`, a file broken on purpose on line 5 so the walkthrough can show `check`, the source frame, and `fix` on a real error. |
-| `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. |
+| `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. `--lang <code>` serves translated prose from `i18n/*.yaml` and states that the code samples stay English; `--wiki --out FILE` writes the static error-code page (`docs/error-codes.html`). |
 | `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. `--watch` re-runs on every save, printing the diagnostic of a broken edit and staying up; Ctrl-C exits 0. |
 | `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
-| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error; `--beginner` appends a plain-language paragraph after each diagnostic without removing the technical block. |
+| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error; `--beginner` appends a plain-language paragraph after each diagnostic without removing the technical block, and `--lang` selects the language of that paragraph. |
 | `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. |
 | `lint` | Reports dead code and inline suggestions: a `let` whose name is never read in its function, a function never called from another function (`main`, `pub`, `#[no_mangle]`, and `_`-prefixed bindings are exempt), and a function at or below 20 AST nodes that two other call sites use — the last one suggests `#[inline]`. Warnings go to stderr, exit code stays 0. `--no-inline` and `--inline-only` select the halves. A use inside a macro token counts as unused, and a function passed as a value counts as uncalled; both are limits of a name-level scan, not a resolver. |
 | `hoist` | Finds `let` declarations in a loop body's first level whose value cannot change across iterations and prints where they would move. `--apply` rewrites the file, `--check` exits 1 when there is work. Calls are never hoisted because they may have side effects, and neither is a value that reads the loop variable or a name assigned in the loop. |
 | `why` | Prints the normal diagnostic, then for `E001` a three-step explanation: what the annotation asks for, what shape the initialiser has, and why the two types do not unify. The output says the checker records no unification steps — it is reconstructed from the diagnostic and the AST, not a recorded trace. Other codes get the diagnostic alone. |
 | `rename` | Lexical cross-file rename over every `.poly` file under `--root`. Token positions from the lexer mean comments and strings are never rewritten. Refuses a keyword, an invalid new name, or a `new` that already occurs in the file (unless `--force`); `--check` reports the count and writes nothing. Same-named bindings in unrelated scopes move together. |
 | `profile` | Compiles outside the measurement, then profiles `main()` and its callees with `cProfile`. Rows are labelled `program` (functions from the file) or `runtime` (the helpers the translator injects). Self time excludes callees; the output says instrumentation overhead is included and the numbers are not a benchmark. |
-| `diff` | Compares two files by declaration shape: parameter and return types, modifiers, attributes, struct fields, enum variants, constant values, impl trait, and body structure. Comments, whitespace and line numbers are never reported. A body change is a node-count delta or an equal count with a different structure — the tool does not claim to describe the new behaviour. |
+| `diff` | Compares two files by declaration shape: parameter and return types, modifiers, attributes, struct fields, enum variants, constant values, impl trait, and body structure. Comments, whitespace and line numbers are never reported. A body change is a node-count delta or an equal count with a different structure — the tool does not claim to describe the new behaviour. `--animate --out FILE` writes a self-contained HTML page that marks changed and removed declarations and steps through them. |
 | `test` | With `--generate`, derives boundary-value cases from each signature (zero, one, minus one, integer extremes, empty and one-character strings), varying one parameter at a time. It checks that the call returns, returns the declared type, and repeats; it does not check correctness, because the file has no oracle. Loops and self-recursion are skipped rather than timed. Exit 1 on a failing case. |
 | `migrate` | Applies versioned rewrite rules selected by `--from`/`--to`, re-checking each result with the translator and dropping a rewrite that does not compile. `--check` exits 1 when work is pending, `--dry-run` prints without writing, `--list` shows the set. The 0.4 to 0.5 set has one rule: `mut` on a binding the function never assigns. |
 | `parity` | Runs the file on the Python and native backends and compares stdout, exit status, error code and `main()`'s value. A missing toolchain exits 2 as unavailable, not as a mismatch; a one-sided error code is explained as a coverage limit; equal codes with different output are called a parity bug. |
@@ -222,7 +222,7 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
 | `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
 | `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
-| `docs` | Lists `docs/*.md`; with `--serve`, serves that directory over loopback `http.server` (`--port 0` picks a free port and the chosen URL is printed). It never leaves the docs directory. |
+| `docs` | Lists `docs/*.md`; `--generate PATH --out FILE` builds a Markdown API reference from `///` blocks (a blank line ends a block, as in rustdoc) and lists undocumented public items; with `--serve`, serves that directory over loopback `http.server` (`--port 0` picks a free port and the chosen URL is printed). It never leaves the docs directory. |
 | `upgrade` | Reads the version from `pyproject.toml`, asks the package index once with a timeout, and prints the exact `pip install -U` line — or an offline message. It never installs anything. |
 | `lsp` | Starts the stdio language server: diagnostics on open/change/save, completion, code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained — hover, go-to-definition, document symbols, and semantic tokens. Hover, definition and symbols share one index over items, fields, variants, methods, parameters and `let` bindings; semantic tokens declare nine types and emit keyword, function, type, variable, property, string, number and comment — `operator` is declared but not emitted yet. Cross-function scope resolution is not attempted. |
 | `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
@@ -400,7 +400,11 @@ fast suite.
 
 ## Error codes (E001–E009)
 
-Every diagnostic carries a stable code:
+Every diagnostic carries a stable code. The same table is also a static page,
+[docs/error-codes.html](docs/error-codes.html), generated by
+`polyglot explain --wiki` from the metadata `polyglot explain` prints; it is
+regenerated rather than edited, and `--lang` serves translated prose from
+`i18n/` (English and traditional Chinese at present, prose only).
 
 | Code | Raised by | Meaning |
 |------|-----------|---------|
@@ -486,14 +490,22 @@ pytest -q tests/test_mojo_bridge.py
 - `python tools/three_way_parity.py --seed 2026 --json` runs a 12-case matrix
   on Python, Rust-PyO3, and WASM with per-case isolated caches. Seeds `1`, `42`,
   `9999`, `2026` are release-gate checks.
+- `python tools/perf_regression.py --check` compares `fib(18) + sum_loop(20000)`
+  against `tools/perf-baseline.json` (median of five runs) and fails past a 1.35
+  ratio; `--record` rewrites the baseline, `--show` prints both numbers. It
+  measures one machine — the tolerance is a tripwire for accidental slowdowns,
+  not a speed claim.
+- `python tools/extract_i18n.py` regenerates `i18n/en.yaml` from the explainer
+  table and the plain-language text; `zh-Hant.yaml` is translated by hand and a
+  test checks that every code has a title, meaning and tip in both catalogs.
 - `python tools/release_gate.py --quick` (or `--full`, `--jobs N`) runs the
   unified 14-stage release gate (lint, drift, pytest, hard-frames-parity,
   research-frames, fuzz, cargo checks, docs, distribution, benchmarks) and emits
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3186 passed, 93 skipped, 648 deselected (`pytest -q`,
-113s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3212 passed, 93 skipped, 648 deselected (`pytest -q`,
+114s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

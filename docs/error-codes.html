@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Polyglot error codes</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; margin: 2rem auto; max-width: 52rem; line-height: 1.5; color: #1b1b1b; }
+  h1 { font-size: 1.6rem; margin-bottom: .25rem; }
+  .lede { color: #555; margin-bottom: 2rem; }
+  nav { margin-bottom: 2rem; font-size: .9rem; }
+  nav a { margin-right: .75rem; }
+  section { border-top: 1px solid #ddd; padding-top: 1.25rem; margin-top: 2rem; }
+  h2 { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.15rem; }
+  .meaning { margin: .5rem 0 1rem; }
+  pre { background: #f6f6f6; padding: .75rem; overflow-x: auto; font-size: .85rem; }
+  .label { font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: #555; }
+  .tip, .plain { margin-top: .75rem; }
+  footer { margin-top: 3rem; color: #666; font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>Polyglot error codes</h1>
+<p class="lede">Generated from <code>polyglot explain</code>'s metadata. Each entry has what the code means,
+a wrong line, a fixed line, and the move that usually helps.</p>
+
+<nav><a href="#E001">E001</a> <a href="#E002">E002</a> <a href="#E003">E003</a> <a href="#E004">E004</a> <a href="#E005">E005</a> <a href="#E006">E006</a> <a href="#E007">E007</a> <a href="#E008">E008</a> <a href="#E009">E009</a></nav>
+
+<section id="E001">
+<h2>E001 — type mismatch</h2>
+<p class="meaning">Two integer types met, such as usize and i64. Polyglot never converts between integer types implicitly.</p>
+<p class="label">Wrong</p>
+<pre><code>xs.len()</code></pre>
+<p class="label">Fixed</p>
+<pre><code>xs.len() as i64</code></pre>
+<p class="tip"><strong>Tip:</strong> The diagnostic already prints the cast to add after `as`.</p>
+<p class="plain"><strong>In plain words:</strong> Two types met where one was expected. Polyglot converts whole numbers of different widths only when you write `as`, so either add the cast the help line names or change the annotation.</p>
+</section>
+
+<section id="E002">
+<h2>E002 — termination could not be proved</h2>
+<p class="meaning">A #[terminates] function calls itself with an argument that does not decrease, so the checker cannot prove it stops.</p>
+<p class="label">Wrong</p>
+<pre><code>fn f(n: i64) -&gt; i64 { if n &gt; 0 { f(n + 1) } else { 0 } }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>fn f(n: i64) -&gt; i64 { if n &gt; 0 { f(n - 1) } else { 0 } }</code></pre>
+<p class="tip"><strong>Tip:</strong> Drop the attribute if the function is not meant to be proved.</p>
+<p class="plain"><strong>In plain words:</strong> A safety check failed. Either the compiler could not prove that a `#[terminates]` function stops, or a check failed while the program ran (division by zero, a bad index, a failed assert).</p>
+</section>
+
+<section id="E003">
+<h2>E003 — translation error (unsupported construct)</h2>
+<p class="meaning">The construct is valid Polyglot but has no lowering for this backend.</p>
+<p class="label">Wrong</p>
+<pre><code>polyglot run demo.poly --backend zig   # demo.poly declares a struct</code></pre>
+<p class="label">Fixed</p>
+<pre><code>polyglot run demo.poly --backend python</code></pre>
+<p class="tip"><strong>Tip:</strong> Zig lowering covers a small subset; see docs/advanced.md.</p>
+<p class="plain"><strong>In plain words:</strong> The compiler does not support this construct yet. The message names the construct; rewrite it in a form the message can accept, or leave it out of this file.</p>
+</section>
+
+<section id="E004">
+<h2>E004 — generated Rust failed to compile</h2>
+<p class="meaning">The native backend produced Rust that rustc rejected. This is a compiler bug, not a problem in your program.</p>
+<p class="label">Wrong</p>
+<pre><code>polyglot build broken.poly --backend native   # rustc rejects the output</code></pre>
+<p class="label">Fixed</p>
+<pre><code>polyglot check broken.poly   # confirm the front end accepts it, then report</code></pre>
+<p class="tip"><strong>Tip:</strong> Include the source and the rustc message when filing the issue.</p>
+<p class="plain"><strong>In plain words:</strong> The generated Rust did not compile. This is a backend problem, not a mistake in the .poly file: report the Rust error text with the source that produced it.</p>
+</section>
+
+<section id="E005">
+<h2>E005 — cyclic include</h2>
+<p class="meaning">A file includes itself through a chain of include! calls.</p>
+<p class="label">Wrong</p>
+<pre><code>a.poly: include!(&quot;b.poly&quot;);
+b.poly: include!(&quot;a.poly&quot;);</code></pre>
+<p class="label">Fixed</p>
+<pre><code>a.poly: include!(&quot;shared.poly&quot;);
+b.poly: include!(&quot;shared.poly&quot;);   // keep the graph one-directional</code></pre>
+<p class="tip"><strong>Tip:</strong> Includes are spliced at item position and are not de-duplicated.</p>
+<p class="plain"><strong>In plain words:</strong> Two files include each other, directly or through a chain. Includes are expanded, so a cycle cannot be expanded. Break one edge of the cycle.</p>
+</section>
+
+<section id="E006">
+<h2>E006 — missing include file</h2>
+<p class="meaning">The path in include! does not resolve from the including file.</p>
+<p class="label">Wrong</p>
+<pre><code>include!(&quot;maths.poly&quot;);  // file is maths/ops.poly</code></pre>
+<p class="label">Fixed</p>
+<pre><code>include!(&quot;maths/ops.poly&quot;);</code></pre>
+<p class="tip"><strong>Tip:</strong> Paths are relative to the file that contains the include!.</p>
+<p class="plain"><strong>In plain words:</strong> An included file is not there. The path is resolved relative to the file that writes the `include`, so check the spelling and the directory.</p>
+</section>
+
+<section id="E007">
+<h2>E007 — unsupported native pattern</h2>
+<p class="meaning">The native backend cannot lower this pattern, for example a Box pattern in a match arm.</p>
+<p class="label">Wrong</p>
+<pre><code>match x { Box(v) =&gt; v, _ =&gt; 0 }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>match x { Some(v) =&gt; v, None =&gt; 0 }</code></pre>
+<p class="tip"><strong>Tip:</strong> Rewrite the pattern, or use the Python backend for that program.</p>
+<p class="plain"><strong>In plain words:</strong> The native backend cannot express this pattern. A binding, a literal, or a wildcard is accepted where an arbitrary pattern is not; split the pattern into plain bindings.</p>
+</section>
+
+<section id="E008">
+<h2>E008 — invalid integer literal</h2>
+<p class="meaning">The literal has a malformed digit, separator or suffix.</p>
+<p class="label">Wrong</p>
+<pre><code>let x = 1__000;</code></pre>
+<p class="label">Fixed</p>
+<pre><code>let x = 1_000;</code></pre>
+<p class="tip"><strong>Tip:</strong> Separators go between digits, never next to each other.</p>
+<p class="plain"><strong>In plain words:</strong> A number literal does not fit the type written next to it. Either widen the type or change the literal.</p>
+</section>
+
+<section id="E009">
+<h2>E009 — ownership violation</h2>
+<p class="meaning">An owned value (String, Vec, struct or enum) was moved, dropped, or borrowed: it is used after a move, used or released after drop(x), dropped twice, or moved/assigned while a borrow on it is still live. Integers, floats, bool, char and references are copied, so this never applies to them.</p>
+<p class="label">Wrong</p>
+<pre><code>fn take(s: String) -&gt; i64 { s.len() as i64 }
+fn main() -&gt; i64 {
+    let text = String::from(&quot;hi&quot;);
+    take(text);
+    println!(&quot;{}&quot;, text);
+    0
+}</code></pre>
+<p class="label">Fixed</p>
+<pre><code>fn take(s: String) -&gt; i64 { s.len() as i64 }
+fn main() -&gt; i64 {
+    let text = String::from(&quot;hi&quot;);
+    take(text.clone());
+    println!(&quot;{}&quot;, text);
+    0
+}</code></pre>
+<p class="tip"><strong>Tip:</strong> The message prints both lines: where the value moved, was dropped, or got borrowed, and where it was used again.</p>
+<p class="plain"><strong>In plain words:</strong> A value was used after it was moved, dropped, or while it was borrowed. Clone it before the move, or finish the borrow before moving it.</p>
+</section>
+
+<footer>Generated by <code>tools/build_error_wiki.py</code> from <code>api/cli.py::_ERROR_EXPLAINERS</code> and <code>api/beginner.py</code>. Do not edit by hand.</footer>
+</body>
+</html>

@@ -445,6 +445,19 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
     before = load_program(args.before)
     after = load_program(args.after)
+    if getattr(args, "animate", False):
+        from api.astdiff_html import write
+
+        out = Path(args.out or "ast-diff.html")
+        write(
+            out,
+            _read_source(args.before),
+            _read_source(args.after),
+            Path(args.before).name,
+            Path(args.after).name,
+        )
+        print(f"wrote {out}")
+        return 0
     for line in render(
         diff_programs(before, after), Path(args.before).name, Path(args.after).name
     ):
@@ -519,6 +532,15 @@ def cmd_debug(args: argparse.Namespace) -> int:
 
 
 def cmd_docs(args: argparse.Namespace) -> int:
+    if getattr(args, "generate", None):
+        from api.apidoc import build
+
+        out = Path(args.out or "docs/api.md")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(build(Path(args.generate), args.title), encoding="utf-8")
+        print(f"wrote {out}")
+        return 0
+
     from api.docs_server import index_lines, serve
 
     if not getattr(args, "serve", False):
@@ -627,7 +649,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 if beginner:
                     from api.beginner import explain
 
-                    for line in explain(error):
+                    for line in explain(error, _lang_of(args)):
                         print(line, file=sys.stderr)
             return 1
     else:
@@ -648,7 +670,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             verbose=getattr(args, "verbose", False),
             error_format=getattr(args, "error_format", "text"),
         )
-        for line in explain(error):
+        for line in explain(error, _lang_of(args)):
             print(line, file=sys.stderr)
         return 1
     return 0
@@ -1016,8 +1038,19 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
 }
 
 
+def _lang_of(args: argparse.Namespace) -> str:
+    return getattr(args, "lang", None) or "en"
+
+
 def cmd_explain(args: argparse.Namespace) -> int:
     """Print a short fix-oriented explanation for an error code."""
+    if getattr(args, "wiki", False):
+        from api.error_wiki import write as write_wiki
+
+        out = Path(args.out or "docs/error-codes.html")
+        write_wiki(out, _ERROR_EXPLAINERS)
+        print(f"wrote {out}")
+        return 0
     code = args.code.upper() if args.code else None
     if code is None:
         print("Polyglot error codes:")
@@ -1027,6 +1060,15 @@ def cmd_explain(args: argparse.Namespace) -> int:
         print("Run `polyglot explain E001` for a wrong/right example.")
         return 0
     entry = _ERROR_EXPLAINERS.get(code)
+    lang = _lang_of(args)
+    if entry is not None and lang != "en":
+        from api.i18n import I18nError, translated_explainer
+
+        try:
+            entry = translated_explainer(lang, code, entry)
+        except I18nError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
     if entry is None:
         print(f"error: unknown code '{code}'", file=sys.stderr)
         print("known codes: " + ", ".join(_ERROR_EXPLAINERS), file=sys.stderr)
@@ -1043,6 +1085,11 @@ def cmd_explain(args: argparse.Namespace) -> int:
         print(f"    {line}")
     print()
     print(f"  Tip: {entry['tip']}")
+    if lang != "en":
+        print()
+        print(
+            "  Translated prose; the code samples and inline compiler messages stay English."
+        )
     return 0
 
 
@@ -1155,6 +1202,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Error code such as E001 (omit to list all codes)",
     )
+    explain_p.add_argument(
+        "--lang", default=None, help="Message language (see i18n/*.yaml; default en)"
+    )
+    explain_p.add_argument(
+        "--wiki", action="store_true", help="Write the static error-code page"
+    )
+    explain_p.add_argument("--out", default=None, metavar="FILE")
     explain_p.set_defaults(func=cmd_explain)
 
     build_p = sub.add_parser(
@@ -1216,6 +1270,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     check_p.add_argument("file", help="Path to the .poly file")
+    check_p.add_argument(
+        "--lang", default=None, help="Language for --beginner text (default en)"
+    )
     check_p.add_argument(
         "--beginner",
         action="store_true",
@@ -1353,6 +1410,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     diff_p.add_argument("before")
     diff_p.add_argument("after")
+    diff_p.add_argument(
+        "--animate", action="store_true", help="Write the AST diff animation page"
+    )
+    diff_p.add_argument("--out", default=None, metavar="FILE")
     diff_p.set_defaults(func=cmd_diff)
 
     test_p = sub.add_parser(
@@ -1427,6 +1488,14 @@ def build_parser() -> argparse.ArgumentParser:
             "library http.server on 127.0.0.1 and never leaves the docs directory."
         ),
     )
+    docs_p.add_argument(
+        "--generate",
+        default=None,
+        metavar="PATH",
+        help="Build the API reference from /// comments",
+    )
+    docs_p.add_argument("--out", default=None, metavar="FILE")
+    docs_p.add_argument("--title", default="Polyglot API")
     docs_p.add_argument(
         "--serve",
         action="store_true",

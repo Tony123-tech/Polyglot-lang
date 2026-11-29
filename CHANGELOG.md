@@ -4,6 +4,25 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot docs --generate PATH --out FILE` builds a Markdown API reference from
+  `///` blocks, pairing each block with the declaration directly below it and
+  ending it at a blank line. Signatures are rebuilt from the AST, and public
+  items without a block are listed under "Missing docs" rather than omitted.
+- `tools/perf_regression.py` compares the median of five runs of a fixed workload
+  against `tools/perf-baseline.json` and fails past a 1.35 ratio. `--record`
+  rewrites the baseline with the host and version; the tool is a tripwire for
+  accidental slowdowns, not a cross-machine benchmark.
+- Diagnostic prose is extracted into `i18n/en.yaml` and `i18n/zh-Hant.yaml`;
+  `polyglot explain --lang` and `polyglot check --beginner --lang` read them and
+  state that code samples and inline compiler messages stay English. An unknown
+  language exits 2 with the list of available ones. The catalogs are a flat
+  key/value YAML subset, so no new runtime dependency was added.
+- `polyglot diff --animate --out FILE` writes a self-contained page that marks
+  changed and removed declarations and steps through them. It says in its footer
+  that it highlights declarations rather than re-laying out the tree.
+- `polyglot explain --wiki --out FILE` generates `docs/error-codes.html` from the
+  same explainer table the CLI prints, with one anchored section per code and
+  every field HTML-escaped.
 - `polyglot parity <file>` runs the same file on the Python and native backends
   and compares stdout, exit status, error code and `main()`'s value. A missing
   toolchain is reported as unavailable (exit 2), a one-sided code is explained

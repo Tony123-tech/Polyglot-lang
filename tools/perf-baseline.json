@@ -1,0 +1,6 @@
+{
+  "workload": "fib(18) + sum_loop(20000)",
+  "median_seconds": 0.016589,
+  "recorded_on": "Linux x86_64 / Python 3.14.8",
+  "version": "0.4.0"
+}
