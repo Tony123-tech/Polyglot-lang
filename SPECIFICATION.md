@@ -1,4 +1,4 @@
-# polyglot-lang Specification v0.4.0
+# polyglot-lang Specification v0.5.0
 
 ## 0. Conventions
 
@@ -798,9 +798,15 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.97** `polyglot game [--level N]` MUST be a plain-text terminal level with no window and no new dependency. A level MUST show the failing source, two candidate edits, and MUST verify the chosen edit with the same `check` path the compiler uses; the output MUST state whether the compiler agrees. `--list` MUST work without a terminal. See 10.40.
 - **10.98** `polyglot parity --report --out FILE` MUST write the same comparison the text mode prints as a standalone HTML page, MUST escape every captured field, and MUST distinguish "agree", "differs" and "unavailable" rather than reporting an unavailable backend as a failure. See 10.79.
 
+- **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
+- **10.100** An irrefutable `let` with a tuple or struct pattern MUST bind each name once, on both backends, instead of raising `E003`. A destructuring let without a value MUST remain `E003`, because there is nothing to destructure. See 6.4.
+- **10.101** `while let Some(x) = it.next()` MUST drain a `Vec` iterator and stop on exhaustion, on both backends. The Python backend MUST model `.iter()` as the host iterator and `.next()` as a helper that converts `StopIteration` into `None`; an expression cannot catch it. See 10.33.
+- **10.102** `Result::and_then` and `Result::or_else` MUST keep the error value across the chain, so a later `match` still sees the original message. This is a regression contract rather than a new feature: both runtimes already provide the combinators. See 10.36.
+- **10.103** A constant pattern MUST compare against the declared constant on both backends, and the `box` pattern MUST match in Python. Native `box` patterns are a documented exemption (see Platform-defined exemptions): the language has no owning `Box<T>` type, so the native backend reports `E007` rather than pretending to unwrap one.
+
 ### Platform-defined exemptions
 
-Rule 6 asks for Python/native parity except where the item is platform-specific. The following have no Python equivalent by design and are exempt from parity tests and from per-item justification in later sections: item 13 (native async timer and file I/O primitives), item 16 (distributed actor migration), item 17 (shared-memory mmap arena), item 20 (Apple Silicon `MAP_JIT` trace compilation). Their tests assert the documented limitation or model boundary instead of a cross-backend result.
+Rule 6 asks for Python/native parity except where the item is platform-specific. The following have no Python equivalent by design and are exempt from parity tests and from per-item justification in later sections: item 13 (native async timer and file I/O primitives), item 16 (distributed actor migration), item 17 (shared-memory mmap arena), item 20 (Apple Silicon `MAP_JIT` trace compilation), and the `box` pattern of item 5 (the language has no owning `Box<T>` type, so there is nothing for the native pattern to unwrap). Their tests assert the documented limitation or model boundary instead of a cross-backend result.
 
 - **10.65** Hover, `textDocument/definition`, and `textDocument/documentSymbol` MUST answer from one index pass over the parsed program, covering functions, `impl` methods, parameters, `let` bindings, struct fields, enum variants, constants, and type aliases with each name's own line and column. Definition MUST prefer the nearest declaration on an earlier line, so a shadowed `let` resolves to the binding its use sees, and MUST return `null` when the reference is ambiguous rather than a plausible wrong answer. Document symbols MUST nest fields and variants under the type and methods under the `impl`, not return a flat list. The index is not a scope resolver, and 10.65 MUST NOT be read as claiming name resolution across functions. See 10.40 and 10.60.
 - **10.66** Semantic tokens MUST use LSP delta encoding: five integers per token, relative to the previous token, with the first token relative to line 0, character 0. The legend MUST list only types the implementation distinguishes, and every declared type MUST either be emitted or be documented in the README as not yet emitted. Comments MUST be found by a scan that skips string literals, because the lexer discards them, and a declaration identifier MUST carry the `declaration` modifier. See 10.65.
@@ -860,7 +866,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3256 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3268 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

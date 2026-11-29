@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3256 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 126s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3268 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 125s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -99,6 +99,34 @@ sentence "the checker records no unification steps". The first version called
 is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
+
+**Group A, first five items (mutual termination, destructuring, iterator
+while-let, Result chains, patterns).** The termination checker now accepts a
+cycle when every call inside it keeps each integer parameter non-increasing and
+decreases at least one; the sum of the parameters is then a ranking, so the
+proof is a real measure rather than a promise. The rule is narrower than a
+size-change analysis: a cycle that decreases different arguments on different
+edges without a common measure is still rejected. The old test that asserted
+"mutual recursion is outside the supported proof" was itself the counterexample
+— both edges decreased — so it now uses a cycle that genuinely fails, and a
+positive test pins the accepted shape.
+
+`let (a, b) = pair` and `let Point { x, y } = p` were `E003` on the Python
+backend only; native already emitted the Rust pattern. Python now reuses the
+match machinery's binding extraction and drops the test, because `let` has no
+failing branch. A destructuring let without a value stays `E003`.
+
+`while let Some(x) = it.next()` needed three pieces: `.iter()` on a `Vec`
+becomes the host iterator, `.next()` becomes `_iter_next`, and the helper turns
+`StopIteration` into `None` because an expression cannot catch it. Iterator-ness
+is tracked as a binding kind so `let it = xs.iter(); it.next()` resolves;
+without it the receiver looked like an ordinary `Option`.
+
+`Result::and_then`/`or_else` already worked on both backends, so item 4 is a
+regression contract: the error message survives the chain and a later `match`
+still reads it. `PatConst` runs on both backends. `box` patterns match in
+Python; native has no `Box<T>` type to unwrap, so it reports `E007` and the
+exemption is recorded in SPEC 10.103 instead of being papered over.
 
 **Group B, second five-item batch (incremental plan, project lint,
 refactor suggestions, terminal level, parity report).** Incremental checking is

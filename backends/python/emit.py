@@ -84,6 +84,7 @@ _HELPER_NAMES: Final[frozenset[str]] = frozenset(
     {
         "_Option",
         "_Result",
+        "_iter_next",
         "_assert",
         "_assert_eq",
         "_panic",

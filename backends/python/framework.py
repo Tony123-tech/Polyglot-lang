@@ -88,6 +88,7 @@ _CORE_HELPERS: tuple[str, ...] = (
     "_ResultErrSentinel",
     "_assert",
     "_assert_eq",
+    "_iter_next",
     "_assert_ne",
     "_panic",
     "_runtime_non_exhaustive_match",

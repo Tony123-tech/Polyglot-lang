@@ -119,7 +119,7 @@ def test_docs_command_lists_files_without_a_server():
 
 
 def test_current_version_comes_from_pyproject():
-    assert current_version() == "0.4.0"
+    assert current_version() == "0.5.0"
 
 
 def test_offline_report_prints_the_command_but_claims_no_version():

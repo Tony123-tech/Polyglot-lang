@@ -2,7 +2,7 @@
 
 ## Two separate distributions
 
-The root project (`polyglot-lang`, currently 0.4.0) is a **pure-Python**
+The root project (`polyglot-lang`, currently 0.5.0) is a **pure-Python**
 setuptools build: `pyproject.toml` at the repository root uses
 `setuptools.build_meta` and ships Python modules/packages only. Installing that
 wheel does **not** compile or bundle the PyO3 backend.

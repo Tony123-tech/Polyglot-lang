@@ -374,6 +374,19 @@ class _Option:
         return self._value if self._is_some else f()
 
 
+def _iter_next(it):
+    """Advance an iterator and report exhaustion as ``Option``.
+
+    ``Iterator::next`` returns ``None`` in the source language, so the Python
+    backend has to convert ``StopIteration`` at the one place where it can be
+    caught: a helper, not an expression.
+    """
+    try:
+        return _Option.some(next(it))
+    except StopIteration:
+        return _Option.none()
+
+
 def btreemap_entry(m, k):
     return _BTreeEntry(m, k)
 

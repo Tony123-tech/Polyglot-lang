@@ -48,6 +48,7 @@ from backends.errors import TranslateError, check_host_call_arity, reject_patter
 from backends.python.runtime import (
     HOST_TARGET_WIDTH,
     _iflet_match,
+    _iter_next,
     btreemap_contains,
     btreemap_entry,
     btreemap_first_key_value,
@@ -2261,6 +2262,7 @@ class Translator:
         ns["_rust_len"] = _runtime_rust_len
         ns["_rust_slice"] = _runtime_rust_slice
         ns["_Option"] = _Option
+        ns["_iter_next"] = _iter_next
         ns["_OptionTypes"] = (_Option, _RuntimeOption)
         ns["_iflet_match"] = _iflet_match
         ns["_Result"] = _Result
@@ -2914,6 +2916,8 @@ class Translator:
         if isinstance(s, LetStmt):
             if s.else_branch is not None:
                 return self._translate_let_else(s)
+            if isinstance(s.pattern, (PatTuple, PatStruct)):
+                return self._translate_destructuring_let(s)
             if isinstance(s.value, MethodCall):
                 mutation = self._string_mutation_call(s.value)
                 if mutation is not None and mutation[2]:
@@ -3273,6 +3277,12 @@ class Translator:
             if isinstance(s.ty, TypeName)
             else self._expr_variant_type(s.value)
         )
+        if (
+            binding_type is None
+            and s.value is not None
+            and self._is_iterator_expr(s.value)
+        ):
+            binding_type = "Iterator"
         if binding_type is None and s.value is not None:
             # `let s = Stack::new();` has no annotation, but knowing the struct
             # type lets later method calls resolve as user methods instead of
@@ -3292,6 +3302,45 @@ class Translator:
         else:
             self._slot_bindings.discard(s.pattern.name)
         return ast.Assign(targets=[target], value=value)
+
+    def _translate_destructuring_let(self, s: LetStmt) -> list[ast.stmt]:
+        """Lower an irrefutable ``let`` destructuring into one binding per name.
+
+        The pattern test of the match machinery is dropped because ``let`` has
+        no failing branch: a value of the wrong shape raises at the temporary
+        binding instead of selecting an arm.
+        """
+        if s.value is None:
+            raise TranslateError(
+                "a destructuring let requires a value",
+                s.line,
+                s.col,
+            )
+        self._validate_pattern_bindings(s.pattern)
+        temp_name = f"_polyglot_destructure_{self._temp_counter}"
+        self._temp_counter += 1
+        subject = ast.Name(id=temp_name, ctx=ast.Load())
+        _, bindings = self._pattern_test_bindings(
+            s.pattern,
+            subject,
+            self._option_result_type(s.value),
+        )
+        statements: list[ast.stmt] = [
+            ast.Assign(
+                targets=[ast.Name(id=temp_name, ctx=ast.Store())],
+                value=self.translate_expr(s.value),
+            )
+        ]
+        for name, value in bindings.items():
+            statements.append(
+                ast.Assign(
+                    targets=[ast.Name(id=name, ctx=ast.Store())],
+                    value=value,
+                )
+            )
+            self._immutable_bindings.discard(name)
+            self._numeric_types.pop(name, None)
+        return statements
 
     def _translate_let_else(self, s: LetStmt) -> list[ast.stmt]:
         """Lower ``let PAT = value else { diverge };`` to a guarded binding."""
@@ -7091,6 +7140,18 @@ class Translator:
             recv = self.translate_expr(e.receiver)
             if e.method == "into_iter" and not e.args:
                 return recv
+            if e.method == "next" and not e.args and self._is_iterator_expr(e.receiver):
+                return ast.Call(
+                    func=ast.Name(id="_iter_next", ctx=ast.Load()),
+                    args=[recv],
+                    keywords=[],
+                )
+            if e.method == "iter" and not e.args and self._is_vec_expr(e.receiver):
+                return ast.Call(
+                    func=ast.Name(id="iter", ctx=ast.Load()),
+                    args=[recv],
+                    keywords=[],
+                )
             if (
                 e.method == "or_default"
                 and not e.args
@@ -7478,6 +7539,17 @@ class Translator:
         if isinstance(match.scrutinee, Ident):
             return self._binding_types.get(match.scrutinee.name)
         return self._expr_variant_type(match.scrutinee)
+
+    def _is_iterator_expr(self, expr: Expr) -> bool:
+        """True when the expression is a collection iterator, not an Option."""
+        expr = expr.inner if isinstance(expr, Paren) else expr
+        if isinstance(expr, Ident):
+            return self._binding_types.get(expr.name) == "Iterator"
+        if isinstance(expr, MethodCall):
+            return expr.method in {"iter", "iter_mut", "into_iter"}
+        if isinstance(expr, Call) and isinstance(expr.func, Ident):
+            return expr.func.name == "iter"
+        return False
 
     def _option_result_type(self, expr: Expr) -> str | None:
         """Return ``"Option"``/``"Result"`` when the receiver kind is known."""

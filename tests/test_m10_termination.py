@@ -231,12 +231,12 @@ fn m10_bad(n: i64, m: i64) -> i64 {
     "mutual_recursion": """
 #[terminates]
 fn m10_bad(n: i64) -> i64 {
-    if n > 0 { m10_other(n - 1) } else { 0 }
+    if n > 0 { m10_other(n) } else { 0 }
 }
 
 #[terminates]
 fn m10_other(n: i64) -> i64 {
-    if n > 0 { m10_bad(n - 1) } else { 0 }
+    m10_bad(n - 1)
 }
 """,
     "mutated_parameter_with_multiple_calls": """
@@ -339,6 +339,24 @@ def test_multi_call_error_message_is_backend_identical(name: str):
         NativeBackend().compile(parse(lex(source)))
     assert native_error.value.format() == python_error.value.format()
     assert str(native_error.value) == str(python_error.value)
+
+
+def test_mutual_recursion_with_common_measure_is_accepted():
+    from compiler.analysis.termination import check_program
+
+    source = """
+#[terminates]
+fn m10_even(n: i64) -> bool {
+    if n > 0 { m10_odd(n - 1) } else { true }
+}
+
+#[terminates]
+fn m10_odd(n: i64) -> bool {
+    if n > 0 { m10_even(n - 1) } else { false }
+}
+"""
+    program = parse(lex(source))
+    assert check_program(program) == {"m10_even", "m10_odd"}
 
 
 def test_mutated_parameter_with_multiple_calls_reports_shadowing_reason():

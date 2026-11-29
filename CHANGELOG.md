@@ -4,6 +4,20 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+### Language
+
+- `#[terminates]` accepts mutual recursion when every call in the cycle keeps
+  each integer parameter non-increasing and decreases at least one; cycles
+  without a common measure still report `E002`.
+- `let` tuple and struct destructuring bind on both backends instead of `E003`
+  on Python.
+- `while let Some(x) = it.next()` drains `Vec::iter()` on both backends;
+  `Iterator::next` exhaustion becomes `None`.
+- Constant patterns are covered by parity tests on both backends. `box` patterns
+  remain Python-only: the language has no `Box<T>` type, recorded as an
+  exemption (SPEC 10.103).
+- Version 0.5.0.
+
 - Function-level change plans hash each function's shape and expand changed
   functions through callers; the language server skips re-publishing diagnostics
   when the hashes are unchanged. Checking itself remains whole-program and the

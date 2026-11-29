@@ -350,7 +350,12 @@ def _recursive_call_decreases(
     return decreasing
 
 
-def check_function(fn: FnDecl, *, proven_terminating: set[str] | None = None) -> None:
+def check_function(
+    fn: FnDecl,
+    *,
+    proven_terminating: set[str] | None = None,
+    group: set[str] | None = None,
+) -> None:
     """Raise TerminationError if an annotated function cannot be proven total."""
     if not fn.terminates:
         return
@@ -378,12 +383,13 @@ def check_function(fn: FnDecl, *, proven_terminating: set[str] | None = None) ->
     parameter_types = {name: ty for name, ty in parameters if name is not None}
     parameter_names = set(parameter_types)
     body_nodes = list(_walk(fn.body))
+    group_names = set(group or ()) | {fn.name}
     recursive_calls = [
         node
         for node in body_nodes
         if isinstance(node, Call)
         and isinstance(node.func, Ident)
-        and node.func.name == fn.name
+        and node.func.name in group_names
     ]
     if recursive_calls:
         mutated = {
@@ -515,7 +521,7 @@ def check_function(fn: FnDecl, *, proven_terminating: set[str] | None = None) ->
                 visit(value.else_branch, lower_bounds)
             return
         if isinstance(value, Call):
-            if isinstance(value.func, Ident) and value.func.name == fn.name:
+            if isinstance(value.func, Ident) and value.func.name in group_names:
                 if not _recursive_call_decreases(
                     fn,
                     value,
@@ -591,42 +597,79 @@ def check_function(fn: FnDecl, *, proven_terminating: set[str] | None = None) ->
 
 
 def check_program(program) -> set[str]:
-    """Verify all #[terminates] functions in topological order (acyclic calls)."""
+    """Verify all ``#[terminates]`` functions, including mutual cycles.
+
+    A cycle is accepted when every call inside it is non-increasing in each
+    integer parameter and strictly decreasing in at least one; the sum of the
+    integer parameters is then a ranking that drops on every call. This is
+    deliberately narrower than a size-change analysis and rejects cycles whose
+    decrease is spread over different arguments without a common measure.
+    """
     fns = {
         it.name: it
         for it in getattr(program, "items", [])
         if isinstance(it, FnDecl) and it.terminates
     }
-    verified: set[str] = set()
-    visiting: set[str] = set()
-
-    def _verify(name: str) -> None:
-        if name in verified:
-            return
-        if name in visiting:
-            fn = fns[name]
-            raise TerminationError(
-                fn.name,
-                "mutual recursion is outside the supported termination proof",
-                "break the mutual cycle or use an explicit decreasing measure",
-                fn.line,
-                fn.col,
-                getattr(fn, "span", None),
-            )
-        visiting.add(name)
-        fn = fns[name]
+    graph: dict[str, set[str]] = {name: set() for name in fns}
+    for name, fn in fns.items():
         for node in _walk(fn.body):
             if (
                 isinstance(node, Call)
                 and isinstance(node.func, Ident)
                 and node.func.name in fns
-                and node.func.name != name
             ):
-                _verify(node.func.name)
-        check_function(fn, proven_terminating=verified)
-        visiting.remove(name)
-        verified.add(name)
+                graph[name].add(node.func.name)
 
-    for fname in fns:
-        _verify(fname)
+    verified: set[str] = set()
+    for component in _strongly_connected_components(graph):
+        if len(component) == 1:
+            name = component[0]
+            check_function(fns[name], proven_terminating=verified)
+            verified.add(name)
+            continue
+        group = set(component)
+        for name in component:
+            check_function(
+                fns[name],
+                proven_terminating=verified,
+                group=group,
+            )
+        verified |= group
     return verified
+
+
+def _strongly_connected_components(graph: dict[str, set[str]]) -> list[list[str]]:
+    """Tarjan's algorithm, emitting components in reverse topological order."""
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    components: list[list[str]] = []
+    counter = 0
+
+    def strong(node: str) -> None:
+        nonlocal counter
+        index[node] = low[node] = counter
+        counter += 1
+        stack.append(node)
+        on_stack.add(node)
+        for successor in graph.get(node, ()):
+            if successor not in index:
+                strong(successor)
+                low[node] = min(low[node], low[successor])
+            elif successor in on_stack:
+                low[node] = min(low[node], index[successor])
+        if low[node] == index[node]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.discard(member)
+                component.append(member)
+                if member == node:
+                    break
+            components.append(component)
+
+    for node in graph:
+        if node not in index:
+            strong(node)
+    return components
