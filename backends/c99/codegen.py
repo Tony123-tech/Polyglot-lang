@@ -174,6 +174,9 @@ class CCodeGen:
     declarations: list[str] = field(default_factory=list)
     _sigs: dict[str, _FnSig] = field(default_factory=dict)
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    #: Top-level unit enums, mapped to their variant names in declaration order.
+    #: Payload variants are refused by name; tagged unions land in a later slice.
+    _enums: dict[str, list[str]] = field(default_factory=dict)
     #: Top-level `const` items, in declaration order. They become file-scope
     #: objects so a function body can read them without a parameter.
     _consts: dict[str, _Var] = field(default_factory=dict)
@@ -197,11 +200,11 @@ class CCodeGen:
             if isinstance(item, A.FnDecl):
                 body_lines.extend(self._emit_fn(item))
                 body_lines.append("")
-            elif isinstance(item, (A.StructDecl, A.ConstDecl)):
+            elif isinstance(item, (A.StructDecl, A.ConstDecl, A.EnumDecl)):
                 continue
             else:
                 raise C99UnsupportedError(
-                    f"item {type(item).__name__} (only `fn`, `struct` and `const`)",
+                    f"item {type(item).__name__} (only `fn`, `struct`, `const` and `enum`)",
                     item.line,
                 )
         header = [
@@ -228,6 +231,7 @@ class CCodeGen:
             members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
             header.append(f"typedef struct {{ {members}; }} pg_{name};")
             header.append("")
+        header.extend(self._emit_enums())
         header.extend(self._emit_consts())
         protos = [
             f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
@@ -254,6 +258,13 @@ class CCodeGen:
                     (fname, self._type_of(fty, item.line))
                     for fname, fty, _pub in item.fields
                 ]
+            elif isinstance(item, A.EnumDecl):
+                if item.generics:
+                    raise C99UnsupportedError("generic enum", item.line)
+                for variant in item.variants:
+                    if variant.fields is not None:
+                        raise C99UnsupportedError("payload enum", item.line)
+                self._enums[item.name] = [variant.name for variant in item.variants]
         self._collect_consts()
         for item in self.program.items:
             if not isinstance(item, A.FnDecl):
@@ -270,6 +281,10 @@ class CCodeGen:
                 raise C99UnsupportedError("`Vec<i64>` parameter", item.line)
             if ret == VEC_C_TYPE:
                 raise C99UnsupportedError("`Vec<i64>` return value", item.line)
+            if any(self._is_enum_type(p) for p in params):
+                raise C99UnsupportedError("enum parameter", item.line)
+            if self._is_enum_type(ret):
+                raise C99UnsupportedError("enum return value", item.line)
             if any(self._is_struct_type(p) for p in params):
                 raise C99UnsupportedError("struct parameter", item.line)
             if self._is_struct_type(ret):
@@ -317,6 +332,31 @@ class CCodeGen:
         self._consts[item.name] = _Var(c_name=f"pg_const_{item.name}", c_type=c_type)
         self._const_items[item.name] = item
         self._const_order.append(item.name)
+
+    def _emit_enums(self) -> list[str]:
+        """Render each unit enum as a C ``typedef enum`` in declaration order."""
+        lines: list[str] = []
+        for name, variants in self._enums.items():
+            members = ", ".join(f"pg_{name}_{variant}" for variant in variants)
+            lines.append(f"typedef enum {{ {members} }} pg_{name};")
+            lines.append("")
+        return lines
+
+    def _enum_variant(self, segments: list[str], line: int) -> str:
+        if (
+            len(segments) == 2
+            and segments[0] in self._enums
+            and segments[1] in self._enums[segments[0]]
+        ):
+            return f"pg_{segments[0]}_{segments[1]}"
+        raise C99UnsupportedError(f"unknown enum variant `{'::'.join(segments)}`", line)
+
+    def _is_enum_type(self, c_type: str) -> bool:
+        return (
+            c_type.startswith("pg_")
+            and c_type != VEC_C_TYPE
+            and c_type[3:] in self._enums
+        )
 
     def _emit_consts(self) -> list[str]:
         """Render every constant as a file-scope object, in declaration order."""
@@ -428,6 +468,8 @@ class CCodeGen:
             return "void"
         if isinstance(ty, A.TypeName):
             if ty.name in self._structs:
+                return f"pg_{ty.name}"
+            if ty.name in self._enums:
                 return f"pg_{ty.name}"
             if not ty.args and ty.name in C_TYPES:
                 return C_TYPES[ty.name]
@@ -750,6 +792,8 @@ class CCodeGen:
             return self._field(node)
         if isinstance(node, A.Ident):
             return self._lookup(node.name, node.line).c_name
+        if isinstance(node, A.Path):
+            return self._enum_variant(node.segments, node.line)
         if isinstance(node, A.Paren):
             return f"({self._expr(node.inner)})"
         if isinstance(node, A.Unary):
@@ -857,15 +901,27 @@ class CCodeGen:
             return None
         if isinstance(pat, A.PatLiteral) and isinstance(pat.value, A.LitInt):
             return f"{scrut} == {self._expr(pat.value)}"
+        if isinstance(pat, A.PatPath):
+            constant = self._enum_variant(pat.path.split("::"), line)
+            return f"{scrut} == {constant}"
         raise C99UnsupportedError("`match` pattern", line)
 
     def _match_expr(self, node: A.MatchExpr) -> str:
         scrut = self._expr(node.scrutinee)
+        scrut_type = self._infer(node.scrutinee)
+        enum_variants: set[str] | None = None
+        if scrut_type is not None and self._is_enum_type(scrut_type):
+            enum_variants = set(self._enums[scrut_type[3:]])
+        covered: set[str] = set()
         branches: list[tuple[str, str]] = []
         fallback: str | None = None
         for arm in node.arms:
             pattern_test = self._match_pattern(arm.pattern, scrut, node.line)
             guard = self._expr(arm.guard) if arm.guard is not None else None
+            if isinstance(arm.pattern, A.PatPath):
+                segments = arm.pattern.path.split("::")
+                if len(segments) == 2:
+                    covered.add(segments[1])
             if pattern_test is not None and guard is not None:
                 condition = f"({pattern_test} && {guard})"
             elif pattern_test is not None:
@@ -882,8 +938,13 @@ class CCodeGen:
             else:
                 branches.append((condition, body))
         if fallback is None:
-            raise C99UnsupportedError("non-exhaustive `match`", node.line)
-        result = fallback
+            if enum_variants is not None and covered == enum_variants:
+                result = branches[-1][1]
+                branches = branches[:-1]
+            else:
+                raise C99UnsupportedError("non-exhaustive `match`", node.line)
+        else:
+            result = fallback
         for condition, body in reversed(branches):
             result = f"({condition} ? {body} : {result})"
         return result
@@ -987,6 +1048,10 @@ class CCodeGen:
                     return scope[node.name].c_type
             if node.name in self._consts:
                 return self._consts[node.name].c_type
+            return None
+        if isinstance(node, A.Path):
+            if len(node.segments) == 2 and node.segments[0] in self._enums:
+                return f"pg_{node.segments[0]}"
             return None
         if isinstance(node, A.Paren):
             return self._infer(node.inner)

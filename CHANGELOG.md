@@ -26,6 +26,13 @@ Version history derived from SPECIFICATION.md Section 11.
 - The `c99` backend now runs the front-end monomorphization pass before emitting,
   so generic functions and generic structs reach it as concrete declarations: `max<T>` becomes `max_i64` and `max_f64`, `Box<T>` becomes `Box_i64` and
   `Box_f64`. A struct that crosses the FFI boundary is still refused.
+- The `c99` backend lowers unit enums to a C `typedef enum`: `enum Choice { A, B }`
+  renders `typedef enum { pg_Choice_A, pg_Choice_B } pg_Choice;`, a `Choice::B`
+  constructor becomes the `pg_Choice_B` constant, and a `Choice::A` match arm
+  tests `scrut == pg_Choice_A`. A match over an enum is exhaustive once every
+  variant is covered, without a wildcard arm. Payload variants, enum parameters
+  and enum return values stay refused; tagged-union payloads land in a later
+  slice.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

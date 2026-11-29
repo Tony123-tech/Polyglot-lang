@@ -364,6 +364,29 @@ def test_match_guarded_arms_agree():
         assert c99w["g"](value) == pythonw["g"](value) == expected
 
 
+def test_unit_enum_match_arms_agree():
+    source = """
+    enum Choice { A, B }
+    fn f() -> i64 {
+        let c = Choice::B;
+        match c { Choice::A => 1, Choice::B => 2 }
+    }
+    fn g() -> i64 {
+        let c = Choice::A;
+        match c { Choice::A => 10, Choice::B => 20 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 2
+    assert c99["g"]() == p["g"]() == 10
+
+
+def test_unit_enum_typedef_renders_in_declaration_order():
+    source = "enum Choice { A, B }\nfn f() -> i64 { let c = Choice::B; 0 }"
+    text = emit(_program(source))
+    assert "typedef enum { pg_Choice_A, pg_Choice_B } pg_Choice;" in text
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -384,7 +407,9 @@ def test_emitted_source_is_plain_c():
             "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",
             "field `P.z`",
         ),
-        ("enum E { A }\nfn f() -> i64 { 0 }", "item EnumDecl"),
+        ("enum E { Some(i64), None }\nfn f() -> i64 { 0 }", "payload enum"),
+        ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
+        ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
         ("fn f(x: i64) -> i64 { match x { 1 => 1 } }", "non-exhaustive `match`"),
         (
             "fn f(x: i64) -> i64 { match x { _ if x > 0 => 1 } }",
