@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A CLI command writing to a closed pipe (`polyglot explain E001 | head`) exits
+  141 quietly instead of printing a `BrokenPipeError` traceback (SPEC 10.128).
+
 - C99 `Vec::get(i)` returns `Option<T>` with a bounds test: a negative index
   and an index at or past `len` are `None`, and the helper is generated per
   element instantiation (SPEC 10.127).

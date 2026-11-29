@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -2046,6 +2047,16 @@ def main(argv: list[str] | None = None) -> int:
             error_format=getattr(args, "error_format", "text"),
         )
         return 2 if args.command == "compile" else 1
+    except BrokenPipeError:
+        # `polyglot ... | head` closes the pipe while output is still being
+        # written. The work is already done, so report the shell convention
+        # (141) and keep the interpreter from printing a shutdown traceback.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except (OSError, AttributeError):
+            pass
+        return 141
     except Exception as error:
         _print_error(
             error,
