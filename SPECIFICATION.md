@@ -819,6 +819,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.111** The LSP MUST resolve go-to-definition across `import`: when the document's own index cannot resolve a name, it MUST use the program symbol table, and a unique `file::name` (qualified or unqualified) MUST jump to the declaring file and the span of the declaration's name. An ambiguous name MUST return null rather than a guess.
 
 - **10.112** A function or struct MAY be marked `#[lock(rank = N)]`; struct rank applies to the methods in its `impl` blocks that do not carry their own rank. Calling a function of a strictly higher rank from one of a lower rank MUST be reported as `E010`, and the message MUST show the witness chain from the outer function to the higher-rank callee. Ranks are static: unranked functions are unchecked and no runtime support is required. Same-rank and descending-rank calls are allowed.
+
+- **10.113** In the C99 backend a `String` is a borrowed `const char *`, so `a + b` MUST be refused unless both operands are string literals, in which case the concatenation MUST be folded at compile time into one literal. An allocation-backed concatenation is out of scope until the backend owns its strings (M3l).
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.
@@ -885,7 +887,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3302 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3303 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

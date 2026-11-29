@@ -1677,6 +1677,12 @@ class CCodeGen:
             if node.op in ("<", "<=", ">", ">="):
                 relation = {"<": "< 0", "<=": "<= 0", ">": "> 0", ">=": ">= 0"}[node.op]
                 return f"({cmp} {relation})"
+            if node.op == "+":
+                if isinstance(node.left, A.LitStr) and isinstance(node.right, A.LitStr):
+                    return _c_string_literal(node.left.value + node.right.value)
+                raise C99UnsupportedError(
+                    "string concatenation that needs allocation", node.line
+                )
             raise C99UnsupportedError("string concatenation", node.line)
         c_op = BINARY_OPS.get(node.op)
         if c_op is None:

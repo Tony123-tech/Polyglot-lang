@@ -4,6 +4,8 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 folds adjacent string literals (`"foo" + "bar"`) at compile time;
+  variable concatenation is still refused by name (SPEC 10.113).
 - `#[lock(rank = N)]` on functions and structs is enforced statically: a
   lower-rank call to a higher rank is `E010` with a witness chain (SPEC 10.112).
 - Struct fields must be `pub` to be constructed or destructured from another

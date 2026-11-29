@@ -1006,6 +1006,14 @@ def test_unsupported_constructs_are_refused_by_name(source, needle):
     assert needle in str(raised.value), str(raised.value)
 
 
+def test_adjacent_string_literals_fold_at_compile_time():
+    text = emit(
+        _program('fn f() -> i64 { if "foo" + "bar" == "foobar" { 1 } else { 0 } }')
+    )
+    assert '"foobar"' in text
+    assert '"foo"' not in text.replace('"foobar"', "")
+
+
 def test_untrusted_input_is_refused_before_building():
     with pytest.raises(UntrustedCompileError):
         C99Backend(trusted=False).compile(_program("fn f() -> i64 { 1 }"))
