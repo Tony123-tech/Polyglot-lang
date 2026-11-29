@@ -327,13 +327,13 @@ fn f() -> f64 { let r = R { a: 1.5, b: 2.5 }; r.a + r.b }
     assert _c99(source)["f"]() == _python(source)["f"]() == 4.0
 
 
-def test_struct_parameter_crosses_by_value_while_return_stays_local():
+def test_struct_values_cross_both_param_and_return():
     param = "struct P { a: i64 }\nfn f(p: P) -> i64 { p.a }"
     returning = "struct P { a: i64 }\nfn f() -> P { P { a: 1 } }"
     text = emit(_program(param))
     assert "long long pg_f(pg_P a0);" in text
-    with pytest.raises(C99UnsupportedError):
-        emit(_program(returning))
+    back = emit(_program(returning))
+    assert "pg_P pg_f(void);" in back
 
 
 def test_for_range_loop_accumulates_agree():
@@ -897,7 +897,7 @@ def test_emitted_source_is_plain_c():
             "struct B { v: Vec<i64> }\nstruct Q { b: B }\nfn f(q: Q) -> i64 { 0 }",
             "owning field",
         ),
-        ("struct P { a: i64 }\nfn f() -> P { P { a: 1 } }", "struct return value"),
+        ("enum E { A }\nfn f(e: E) -> i64 { 0 }", "enum parameter"),
         (
             "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",
             "field `P.z`",

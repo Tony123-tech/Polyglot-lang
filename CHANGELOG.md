@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 struct returns transfer ownership: a struct with a `Vec` field gets a
+  generated `__poly_drop_<Name>`, the callee moves the returned local out of
+  its frame, the caller drops the result, and building a field from an
+  existing owned local is refused by name (SPEC 10.122).
 - C99 struct parameters whose fields own no buffer cross by value as the
   `pg_<Name>` typedef; a `Vec` field is refused by name because a copy would
   duplicate the buffer pointer (SPEC 10.121).

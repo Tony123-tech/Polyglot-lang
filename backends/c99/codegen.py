@@ -408,6 +408,9 @@ class CCodeGen:
             members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
             header.append(f"typedef struct {{ {members}; }} pg_{name};")
             header.append("")
+            if self._struct_owns_heap(f"pg_{name}", 0):
+                header.extend(self._struct_drop_body(name, fields))
+                header.append("")
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
         header.extend(self._emit_results())
@@ -534,8 +537,7 @@ class CCodeGen:
                     raise C99UnsupportedError(
                         "struct parameter with an owning field", item.line
                     )
-            if self._is_struct_type(ret):
-                raise C99UnsupportedError("struct return value", item.line)
+
             self._sigs[item.name] = _FnSig(
                 c_name=f"pg_{item.name}",
                 param_types=params,
@@ -777,6 +779,8 @@ class CCodeGen:
             or (ct.startswith("pg_") and ct[3:] in self._enums)
         ):
             return f"__poly_drop_{ct}" if self._owns_heap_ct(ct) else None
+        if ct.startswith("pg_") and ct[3:] in self._structs:
+            return f"__poly_drop_{ct[3:]}" if self._struct_owns_heap(ct, 0) else None
         return None
 
     def _drop_call(self, var: _Var) -> str | None:
@@ -852,6 +856,25 @@ class CCodeGen:
                 if not var.moved and self._drop_fn_name(var.c_type) is not None:
                     raise C99UnsupportedError("reassignment of an owned value", line)
                 return
+
+    def _struct_drop_body(self, name: str, fields: list[tuple[str, str]]) -> list[str]:
+        """One ``__poly_drop_<Name>`` per struct that owns a buffer.
+
+        The value owns its fields, so releasing them in field order is the
+        whole job; a borrowed `String` field needs no call and is skipped.
+        """
+        lines = [f"static inline void __poly_drop_{name}(pg_{name} *v) {{"]
+        released = False
+        for fname, ctype in fields:
+            fn = self._drop_fn_name(ctype)
+            if fn is None:
+                continue
+            lines.append(f"    {fn}(&v->{fname});")
+            released = True
+        if not released:
+            lines.append("    (void)v;")
+        lines.append("}")
+        return lines
 
     def _emit_drops(self) -> list[str]:
         """Render one ``__poly_drop_<struct>`` per tagged union with a heap member.
@@ -1180,6 +1203,7 @@ class CCodeGen:
                             tail_var.owned_string
                             or tail_var.owned_vec
                             or self._is_vec_type(tail_var.c_type)
+                            or self._drop_fn_name(tail_var.c_type) is not None
                         )
                     ):
                         tail_var.moved = True
@@ -1241,6 +1265,7 @@ class CCodeGen:
                         var.owned_string
                         or var.owned_vec
                         or self._is_vec_type(var.c_type)
+                        or self._drop_fn_name(var.c_type) is not None
                     )
                 ):
                     var.moved = True
@@ -1373,7 +1398,11 @@ class CCodeGen:
             owned_vec=owned_vec,
         )
         self._scopes[-1][stmt.pattern.name] = new_var
-        if self._owns_heap_ct(c_type) or owned_string:
+        if (
+            self._owns_heap_ct(c_type)
+            or owned_string
+            or self._drop_fn_name(c_type) is not None
+        ):
             self._owned[-1].append(new_var)
         if value is None:
             # C has no uninitialised-but-declared form worth relying on; `= 0`
@@ -2045,6 +2074,14 @@ class CCodeGen:
         for fname, expr in node.fields:
             if fname not in known:
                 raise C99UnsupportedError(f"field `{node.path}.{fname}`", node.line)
+            if isinstance(expr, A.Ident):
+                source = self._lookup_local(expr.name)
+                if source is not None and self._drop_fn_name(source.c_type) is not None:
+                    raise C99UnsupportedError(
+                        f"moving `{expr.name}` into the field `{fname}` of "
+                        f"`{node.path}` (build the field in place instead)",
+                        node.line,
+                    )
             rendered.append(f".{fname} = {self._expr(expr)}")
         return f"(pg_{node.path}){{ {', '.join(rendered)} }}"
 
