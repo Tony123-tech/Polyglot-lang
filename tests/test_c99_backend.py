@@ -254,6 +254,17 @@ fn f() -> i64 {
     assert _c99(source)["f"]() == _python(source)["f"]() == 3
 
 
+def test_for_inclusive_range_loop_accumulates_agree():
+    source = """
+fn f() -> i64 {
+    let mut s: i64 = 0;
+    for i in 0..=3 { s += i; }
+    s
+}
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 6
+
+
 def test_match_integer_arms_agree():
     source = "fn f(x: i64) -> i64 { match x { 1 => 10, 2 => 20, _ => 0 } }"
     c99 = _c99(source)
@@ -283,7 +294,6 @@ def test_emitted_source_is_plain_c():
             "field `P.z`",
         ),
         ("enum E { A }\nfn f() -> i64 { 0 }", "item EnumDecl"),
-        ("fn f() -> i64 { for i in 0..=3 { } 0 }", "inclusive `..=` range"),
         (
             "fn f(x: i64) -> i64 { match x { 1 if x > 0 => 1, _ => 0 } }",
             "`match` guard",

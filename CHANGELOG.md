@@ -2,6 +2,13 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
+## Unreleased
+
+- The experimental `c99` backend now lowers inclusive `for i in start..=end`
+  ranges to a C loop with a `<= end` condition, matching the Python backend's
+  `range(start, end + 1)`. Exclusive ranges and the existing rejection surface
+  are unchanged.
+
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
 - The experimental `c99` backend turns the AST into one C translation unit,

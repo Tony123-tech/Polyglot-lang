@@ -288,12 +288,13 @@ Opt-in (`--backend c99` on `run`, `build`, `exec`, `compile`, or
 `get_backend("c99")`); outside the Python/native parity contract. The tested
 subset covers top-level functions, `let`/assignment, `while`, scalar
 `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/`len`, local
-`Vec<i64>` with `push`/index/`len`, local structs with scalar fields, range
-`for`, and integer `match` over literal/wildcard arms. Not lowered: `String`
-concatenation, `Vec` pop/iteration/non-`i64` elements, struct/`String`/`Vec`
-crossing the FFI boundary, match guards, non-literal patterns, inclusive and
-non-range iterators. The artifact is a C translation unit compiled with `cc`
-and loaded over `ctypes`; sources cache under `~/.cache/polyglot-c99`.
+`Vec<i64>` with `push`/index/`len`, local structs with scalar fields, exclusive
+and inclusive range `for`, and integer `match` over literal/wildcard arms. Not
+lowered: `String` concatenation, `Vec` pop/iteration/non-`i64` elements,
+struct/`String`/`Vec` crossing the FFI boundary, match guards, non-literal
+patterns, and non-range iterators. The artifact is a C translation unit
+compiled with `cc` and loaded over `ctypes`; sources cache under
+`~/.cache/polyglot-c99`.
 
 `python tools/bench_backends.py` runs an in-process Python-vs-C99 comparison on
 the scalar workloads both backends emit (recursive `fib`, bounded accumulation).

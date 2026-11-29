@@ -528,19 +528,18 @@ class CCodeGen:
         if not isinstance(node.iter, A.Range):
             raise C99UnsupportedError("`for` over a non-range iterator", node.line)
         rng = node.iter
-        if rng.inclusive:
-            raise C99UnsupportedError("inclusive `..=` range", node.line)
         if rng.start is None or rng.end is None:
             raise C99UnsupportedError("open range", node.line)
         start = self._expr(rng.start)
         end = self._expr(rng.end)
+        cmp = "<=" if rng.inclusive else "<"
         self._counter += 1
         c_name = f"v{self._counter}_{node.pattern.name}"
         self._scopes.append({node.pattern.name: _Var(c_name, C_TYPES["i64"])})
         self._in_loop += 1
         lines = [
             f"{indent}for (long long {c_name} = {start}; "
-            f"{c_name} < {end}; {c_name} += 1) {{"
+            f"{c_name} {cmp} {end}; {c_name} += 1) {{"
         ]
         try:
             lines.extend(
