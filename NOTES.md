@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3160 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch and the analysis batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 106s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3186 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch and the parity/debug batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 113s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,44 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**DX parity and debug batch.** `parity` compares four things — stdout, exit
+status, error code, `main()`'s value — and deliberately not the help text, which
+differs by design between a Python translation and a Rust binary. The report
+distinguishes three cases instead of collapsing them into "differs": a missing
+toolchain is exit 2 and nothing was compared; a one-sided code is a documented
+native coverage limit; equal codes with different output is a parity bug.
+
+`codeLens` needed a decision about clickability. A lens with a title but no
+command is a sign, so the server returns data-only lenses, declares
+`resolveProvider`, and fills in the title on `codeLens/resolve`. There is no
+`workspace/executeCommand` handler and the lens therefore carries an empty
+command — clicking does nothing, which is honest for a lens that only reports a
+count. Counting is name-level, like the index: self-recursion is not a caller,
+and two same-named methods in different impls share a count.
+
+`assert_type` is the only item in this batch that touches the translator. The
+parser already produced `Path(segments=["assert_type"], generic_args=[T])` from
+the turbofish, so the check is one branch in the call translator: infer the
+argument with `_known_expr_type`, compare, raise a new `TypeAssertionError`
+(code `E001`) or emit `None`. It needed its own error class because the existing
+`TypeErrorForBoundary` says "write `as i64` here", which is the wrong advice for
+a failed assertion. `assert_type(x)` without a type argument is caught rather
+than lowered into a call to an undefined function.
+
+`--beginner` keeps the technical block and appends a paragraph, because
+simplifying by deletion teaches dependence on the simplification. The texts
+describe the kind of mistake and list the plausible moves without asserting one
+"— the E001 text says the cast may be wrong, and the E002 text distinguishes a
+failed termination proof from a runtime guard.
+
+`debug` is the item where the platform won. The translator emits Python with no
+source line information, so a line breakpoint would stop somewhere plausible but
+wrong; the debugger therefore breaks on function entry and says so in its banner.
+Inspection is `print <name>` and `locals`, not `eval` of an expression, because
+evaluating arbitrary host Python inside a live frame is a sandbox escape dressed
+up as convenience. `step` means "stop at the next Polyglot function call", which
+is the smallest honest unit available.
 
 **DX analysis batch, and one item deliberately not built.** `profile` keeps
 compilation outside the measurement because translation is a fixed per-file cost

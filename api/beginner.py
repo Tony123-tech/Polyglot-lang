@@ -1,0 +1,94 @@
+"""`polyglot check --beginner`: the same diagnostic, said plainly.
+
+Nothing is hidden or replaced. The technical block still prints first — the
+found/expected types, the span, the help line — and this module adds a short
+paragraph after it. A beginner mode that removes the machine-readable part
+teaches the reader to depend on the simplification instead of the message.
+
+The plain texts name the *kind* of mistake, not the fix: `as` may be wrong, a
+guard may be the wrong guard, and a missing include may be a typo in the path.
+"""
+
+from __future__ import annotations
+
+PLAIN: dict[str, str] = {
+    "E001": (
+        "Two types met where one was expected. Polyglot converts whole numbers of "
+        "different widths only when you write `as`, so either add the cast the help "
+        "line names or change the annotation."
+    ),
+    "E002": (
+        "A safety check failed. Either the compiler could not prove that a "
+        "`#[terminates]` function stops, or a check failed while the program ran "
+        "(division by zero, a bad index, a failed assert)."
+    ),
+    "E003": (
+        "The compiler does not support this construct yet. The message names the "
+        "construct; rewrite it in a form the message can accept, or leave it out of "
+        "this file."
+    ),
+    "E004": (
+        "The generated Rust did not compile. This is a backend problem, not a mistake "
+        "in the .poly file: report the Rust error text with the source that produced it."
+    ),
+    "E005": (
+        "Two files include each other, directly or through a chain. Includes are "
+        "expanded, so a cycle cannot be expanded. Break one edge of the cycle."
+    ),
+    "E006": (
+        "An included file is not there. The path is resolved relative to the file that "
+        "writes the `include`, so check the spelling and the directory."
+    ),
+    "E007": (
+        "The native backend cannot express this pattern. A binding, a literal, or a "
+        "wildcard is accepted where an arbitrary pattern is not; split the pattern into "
+        "plain bindings."
+    ),
+    "E008": (
+        "A number literal does not fit the type written next to it. Either widen the "
+        "type or change the literal."
+    ),
+    "E009": (
+        "A value was used after it was moved, dropped, or while it was borrowed. "
+        "Clone it before the move, or finish the borrow before moving it."
+    ),
+}
+
+ORDER = tuple(sorted(PLAIN))
+
+
+def code_of(error: Exception) -> str | None:
+    code = getattr(error, "code", None)
+    if isinstance(code, str):
+        return code
+    text = str(error)
+    marker = "error["
+    if marker in text:
+        start = text.index(marker) + len(marker)
+        end = text.find("]", start)
+        if end > start:
+            return text[start:end]
+    return None
+
+
+def explain(error: Exception) -> list[str]:
+    """Return plain-language lines for a diagnostic, or an honest fallback."""
+    code = code_of(error)
+    text = PLAIN.get(code or "", "")
+    if code == "E002" and "termination" in str(error).lower():
+        text = (
+            "The compiler could not prove that this recursive function stops. It "
+            "wants a guard that makes the argument get smaller and stay above a "
+            "known floor, such as `n > 0` before the recursive call."
+        )
+    if not text:
+        return [
+            "plain: no plain-language text exists for this message yet. The technical",
+            "block above is the complete description; the code list is in `polyglot explain`.",
+        ]
+    lines = [f"plain: {text}"]
+    found = getattr(error, "source_type", None)
+    expected = getattr(error, "expected_type", None)
+    if found is not None and expected is not None:
+        lines.append(f"       this one: {found} where {expected} was expected")
+    return lines

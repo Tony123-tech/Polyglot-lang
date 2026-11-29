@@ -256,6 +256,43 @@ def _sandbox_builtins() -> dict:
 # ---------------------------------------------------------------------------
 
 
+class TypeAssertionError(Exception):
+    """Raised when `assert_type::<T>(expr)` finds a different compile-time type."""
+
+    code = "E001"
+
+    def __init__(
+        self,
+        source_type: str,
+        expected_type: str,
+        line: int,
+        col: int,
+        span: tuple[int, int] | None = None,
+    ) -> None:
+        self.source_type = source_type
+        self.expected_type = expected_type
+        self.line = line
+        self.col = col
+        self.span = span
+        super().__init__(self.format())
+
+    def format(self) -> str:
+        at = f"at: line {self.line}, column {self.col}"
+        if self.span is not None:
+            at += f" (span {self.span[0]}..{self.span[1]})"
+        return (
+            f"error[{self.code}]: type assertion failed at line {self.line}, column {self.col}\n"
+            f"  found:    {self.source_type}\n"
+            f"  expected: {self.expected_type}\n"
+            "  help: change the assertion, or make the expression produce the asserted type\n"
+            "  note: `assert_type` is checked at compile time and produces no runtime value\n"
+            f"  {at}"
+        )
+
+    def __str__(self) -> str:
+        return self.format()
+
+
 class TypeErrorForBoundary(Exception):
     """Raised when an integer crosses a pointer-width boundary implicitly."""
 
@@ -6857,6 +6894,43 @@ class Translator:
             ctx=ast.Load(),
         )
 
+    def _translate_type_assertion(self, e: Call) -> ast.expr:
+        """`assert_type::<T>(expr)`: check the inferred type, then produce `None`.
+
+        The check is compile-time and the node becomes a constant, so the
+        assertion has no runtime cost and no runtime effect.
+        """
+        func = e.func
+        assert isinstance(func, Path)
+        if len(func.generic_args) != 1 or len(e.args) != 1:
+            raise TypeAssertionError(
+                "assert_type takes one type argument and one expression",
+                "assert_type::<T>(expr)",
+                e.line,
+                e.col,
+                getattr(e, "span", None),
+            )
+        expected = func.generic_args[0]
+        expected_name = self._type_name_of(expected)
+        found = self._known_expr_type(e.args[0])
+        if found is None:
+            raise TypeAssertionError(
+                "unknown (the type checker could not infer this expression)",
+                expected_name or "?",
+                e.line,
+                e.col,
+                getattr(e, "span", None),
+            )
+        if found != expected_name:
+            raise TypeAssertionError(
+                found,
+                expected_name or "?",
+                e.line,
+                e.col,
+                getattr(e, "span", None),
+            )
+        return ast.Constant(value=None)
+
     def translate_expr(self, e: Expr) -> ast.expr:
         if isinstance(e, LitInt):
             return ast.Constant(value=e.value)
@@ -6960,6 +7034,20 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if isinstance(e.func, Ident) and e.func.name == "assert_type":
+                raise TypeAssertionError(
+                    "assert_type needs a type argument",
+                    "assert_type::<T>(expr)",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments[-1:] == ["assert_type"]
+                and e.func.generic_args
+            ):
+                return self._translate_type_assertion(e)
             if (
                 isinstance(e.func, Path)
                 and e.func.segments == ["String", "from"]

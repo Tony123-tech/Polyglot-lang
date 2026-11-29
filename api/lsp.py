@@ -512,6 +512,7 @@ def handle_request(
                 "definitionProvider": True,
                 "hoverProvider": True,
                 "documentSymbolProvider": True,
+                "codeLensProvider": {"resolveProvider": True},
                 "semanticTokensProvider": {
                     "legend": {
                         "tokenTypes": list(_TOKEN_TYPES),
@@ -579,6 +580,18 @@ def handle_request(
     if method == "textDocument/documentSymbol":
         uri = _text_document_uri(params)
         return _document_symbols(uri, state.documents.get(uri, ""))
+
+    if method == "textDocument/codeLens":
+        uri = _text_document_uri(params)
+        from api.codelens import lenses
+
+        return lenses(state.documents.get(uri, ""))
+
+    if method == "codeLens/resolve":
+        from api.codelens import resolve_lens
+
+        lens = params.get("codeLens") if "codeLens" in params else params
+        return resolve_lens(lens if isinstance(lens, dict) else {})
 
     if method == "textDocument/semanticTokens/full":
         return _semantic_tokens(state.documents.get(_text_document_uri(params), ""))

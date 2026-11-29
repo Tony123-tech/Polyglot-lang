@@ -4,6 +4,25 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot parity <file>` runs the same file on the Python and native backends
+  and compares stdout, exit status, error code and `main()`'s value. A missing
+  toolchain is reported as unavailable (exit 2), a one-sided code is explained
+  as a coverage limit, and equal codes with different output are called a parity
+  bug.
+- The language server answers `textDocument/codeLens` with caller and test counts
+  above every function and `impl` method, resolved through `codeLens/resolve`.
+  The lenses are read-only: there is no `workspace/executeCommand` handler and
+  the server does not pretend otherwise.
+- `assert_type::<T>(expr)` is checked at compile time against the inferred type,
+  fails with `E001` naming found and expected, and produces no runtime value. It
+  gets its own diagnostic text because a cast is not the fix for a wrong assertion.
+- `polyglot check --beginner` keeps the standard block and adds a plain-language
+  paragraph that names the kind of mistake. It never presents a cast or a guard
+  as the fix, and it says so when a code has no plain text.
+- `polyglot debug <file>` is a REPL debugger with function-level breakpoints,
+  `step`, `continue`, `locals`, `print <name>`, `where`, and `quit`. Breakpoints
+  are function-level because generated code carries no source lines; inspection
+  is by name rather than by evaluating an expression in the live frame.
 - `polyglot profile` compiles outside the measurement and then runs `main()` under
   `cProfile`, labelling the file's own functions apart from the runtime helpers
   the translator injects. Self and inclusive times are both shown; the output

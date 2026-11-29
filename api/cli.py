@@ -490,6 +490,34 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_parity(args: argparse.Namespace) -> int:
+    from api.parity import compare, render, run_native, run_python
+
+    program = load_program(args.file)
+    report = compare(run_python(program), run_native(program))
+    for line in render(report):
+        print(line)
+    if not report.comparable:
+        return 2
+    return 0 if report.ok else 1
+
+
+def cmd_debug(args: argparse.Namespace) -> int:
+    from api.debugger import Debugger
+
+    program = load_program(args.file)
+    backend = get_backend("python", trusted=True)
+    namespace = backend.compile(program)
+    if args.commands:
+        commands = Path(args.commands).read_text(encoding="utf-8").splitlines()
+    else:
+        commands = sys.stdin.read().splitlines()
+    debugger = Debugger(
+        namespace, commands, sys.stdout, breakpoints=args.breakpoint or []
+    )
+    return debugger.run()
+
+
 def cmd_docs(args: argparse.Namespace) -> int:
     from api.docs_server import index_lines, serve
 
@@ -589,12 +617,18 @@ def cmd_visualizer(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    beginner = getattr(args, "beginner", False)
     if getattr(args, "all_errors", False):
         source = _read_source(args.file)
         program, errors = parse_recovering(lex(source))
         if errors:
             for error in errors:
                 print(_format_five_line(error), file=sys.stderr)
+                if beginner:
+                    from api.beginner import explain
+
+                    for line in explain(error):
+                        print(line, file=sys.stderr)
             return 1
     else:
         program = load_program(args.file)
@@ -602,7 +636,21 @@ def cmd_check(args: argparse.Namespace) -> int:
     # Translation/codegen runs termination checks for #[terminates] functions.
     from backends.python.translator import Translator
 
-    Translator().translate_program(program)
+    try:
+        Translator().translate_program(program)
+    except Exception as error:
+        if not beginner:
+            raise
+        from api.beginner import explain
+
+        _print_error(
+            error,
+            verbose=getattr(args, "verbose", False),
+            error_format=getattr(args, "error_format", "text"),
+        )
+        for line in explain(error):
+            print(line, file=sys.stderr)
+        return 1
     return 0
 
 
@@ -1169,6 +1217,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check_p.add_argument("file", help="Path to the .poly file")
     check_p.add_argument(
+        "--beginner",
+        action="store_true",
+        help="Add a plain-language paragraph after each diagnostic",
+    )
+    check_p.add_argument(
         "--verbose", action="store_true", help="Print full tracebacks on error"
     )
     check_p.add_argument(
@@ -1340,6 +1393,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--check", action="store_true", help="Exit 1 when changes are pending"
     )
     migrate_p.set_defaults(func=cmd_migrate)
+
+    parity_p = sub.add_parser(
+        "parity",
+        help="Run a file on the Python and native backends and compare outputs",
+        description=(
+            "Compares stdout, exit status, error code and main() value. A missing "
+            "toolchain is reported as unavailable with exit 2, not as a mismatch."
+        ),
+    )
+    parity_p.add_argument("file")
+    parity_p.set_defaults(func=cmd_parity)
+
+    debug_p = sub.add_parser(
+        "debug",
+        help="Start a REPL debugger with function-level breakpoints",
+        description=(
+            "Breakpoints are function-level because generated code carries no source "
+            "lines. Inspection is by name: `locals` and `print <name>`; arbitrary "
+            "expressions are not evaluated."
+        ),
+    )
+    debug_p.add_argument("file")
+    debug_p.add_argument("--break", dest="breakpoint", action="append", metavar="FN")
+    debug_p.add_argument("--commands", default=None, metavar="FILE")
+    debug_p.set_defaults(func=cmd_debug)
 
     docs_p = sub.add_parser(
         "docs",

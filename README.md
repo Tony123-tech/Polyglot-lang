@@ -174,7 +174,7 @@ polyglot new <dir>                    [--tutorial] create a starter project
 polyglot explain [E001]               explain an error code (omit to list all)
 polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--watch [--interval S]] [--error-format text|json] [--verbose]
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
-polyglot check <file>                  [--all-errors] [--error-format text|json] [--verbose]
+polyglot check <file>                  [--all-errors] [--beginner] [--error-format text|json] [--verbose]
 polyglot fix <file>                    [--check] [--verbose]
 polyglot lint <file>                   [--no-inline] [--inline-only]
 polyglot hoist <file>                  [--apply] [--check]
@@ -184,6 +184,8 @@ polyglot profile <file>                [--limit N]
 polyglot diff <before> <after>
 polyglot test <file>                   --generate
 polyglot migrate <file>                [--from V] [--to V] [--rule ID] [--list] [--dry-run] [--check]
+polyglot parity <file>
+polyglot debug <file>                  [--break FN] [--commands FILE]
 polyglot repl
 polyglot doctor
 polyglot bench                        [--rounds N]
@@ -205,7 +207,7 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. |
 | `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. `--watch` re-runs on every save, printing the diagnostic of a broken edit and staying up; Ctrl-C exits 0. |
 | `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
-| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error. |
+| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error; `--beginner` appends a plain-language paragraph after each diagnostic without removing the technical block. |
 | `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. |
 | `lint` | Reports dead code and inline suggestions: a `let` whose name is never read in its function, a function never called from another function (`main`, `pub`, `#[no_mangle]`, and `_`-prefixed bindings are exempt), and a function at or below 20 AST nodes that two other call sites use — the last one suggests `#[inline]`. Warnings go to stderr, exit code stays 0. `--no-inline` and `--inline-only` select the halves. A use inside a macro token counts as unused, and a function passed as a value counts as uncalled; both are limits of a name-level scan, not a resolver. |
 | `hoist` | Finds `let` declarations in a loop body's first level whose value cannot change across iterations and prints where they would move. `--apply` rewrites the file, `--check` exits 1 when there is work. Calls are never hoisted because they may have side effects, and neither is a value that reads the loop variable or a name assigned in the loop. |
@@ -215,6 +217,8 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `diff` | Compares two files by declaration shape: parameter and return types, modifiers, attributes, struct fields, enum variants, constant values, impl trait, and body structure. Comments, whitespace and line numbers are never reported. A body change is a node-count delta or an equal count with a different structure — the tool does not claim to describe the new behaviour. |
 | `test` | With `--generate`, derives boundary-value cases from each signature (zero, one, minus one, integer extremes, empty and one-character strings), varying one parameter at a time. It checks that the call returns, returns the declared type, and repeats; it does not check correctness, because the file has no oracle. Loops and self-recursion are skipped rather than timed. Exit 1 on a failing case. |
 | `migrate` | Applies versioned rewrite rules selected by `--from`/`--to`, re-checking each result with the translator and dropping a rewrite that does not compile. `--check` exits 1 when work is pending, `--dry-run` prints without writing, `--list` shows the set. The 0.4 to 0.5 set has one rule: `mut` on a binding the function never assigns. |
+| `parity` | Runs the file on the Python and native backends and compares stdout, exit status, error code and `main()`'s value. A missing toolchain exits 2 as unavailable, not as a mismatch; a one-sided error code is explained as a coverage limit; equal codes with different output are called a parity bug. |
+| `debug` | A REPL debugger with function-level breakpoints (`break`, `delete`), `step`, `continue`, `locals`, `print <name>`, `where`, `quit`. Breakpoints are function-level because generated code carries no source lines; inspection is by name, never by evaluating an expression in the live frame. |
 | `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
 | `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
 | `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
@@ -488,8 +492,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3160 passed, 92 skipped, 648 deselected (`pytest -q`,
-106s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3186 passed, 93 skipped, 648 deselected (`pytest -q`,
+113s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
