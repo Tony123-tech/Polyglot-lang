@@ -633,6 +633,64 @@ def test_tagged_union_vec_drop_renders():
     )
 
 
+def test_owned_locals_are_dropped_at_function_tail():
+    source = """
+    fn f() -> i64 {
+        let v = vec![7, 8, 9];
+        let o: Option<Vec<i64>> = Some(vec![1, 2]);
+        match o { Some(x) => x[1], None => 0 } + v[2]
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 11
+    text = emit(_program(source))
+    option_drop = "__poly_drop_pg_option_vec_i64(&v2_o);"
+    vec_drop = "__poly_drop_vec_i64(&v1_v);"
+    assert option_drop in text
+    assert vec_drop in text
+    # RAII releases newest-first, after the tail has been evaluated.
+    assert text.index(option_drop) < text.index(vec_drop)
+
+
+def test_moved_local_is_not_dropped_again():
+    source = "fn h() -> i64 { let x = vec![4, 5, 6]; let y = x; y[2] }"
+    c99, p = _c99(source), _python(source)
+    assert c99["h"]() == p["h"]() == 6
+    text = emit(_program(source))
+    assert "__poly_drop_vec_i64(&v2_y);" in text
+    assert "__poly_drop_vec_i64(&v1_x);" not in text
+
+
+def test_block_local_is_dropped_at_block_exit():
+    source = """
+    fn k() -> i64 {
+        let outer = vec![1, 2];
+        if outer.len() > 1 {
+            let inner = vec![9, 9];
+            inner[0]
+        } else { 0 }
+        outer[0]
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["k"]() == p["k"]() == 1
+    text = emit(_program(source))
+    assert "__poly_drop_vec_i64(&v2_inner);" in text
+    assert "__poly_drop_vec_i64(&v1_outer);" in text
+
+
+def test_owned_value_on_an_early_exit_is_refused():
+    early_return = "fn f() -> i64 { let v = vec![1]; return v[0]; }"
+    with pytest.raises(C99UnsupportedError, match="early return/break/continue"):
+        C99Backend().compile(_program(early_return))
+    brk = "fn f() -> i64 { let v = vec![1]; loop { break; } 0 }"
+    with pytest.raises(C99UnsupportedError, match="early return/break/continue"):
+        C99Backend().compile(_program(brk))
+    reassigned = "fn f() -> i64 { let mut v = vec![1]; v = vec![2]; v[0] }"
+    with pytest.raises(C99UnsupportedError, match="reassignment of an owned value"):
+        C99Backend().compile(_program(reassigned))
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source

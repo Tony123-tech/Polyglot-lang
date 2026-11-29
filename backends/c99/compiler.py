@@ -181,6 +181,12 @@ class C99Backend(BackendBase):
 
     def compile(self, program: Program) -> dict:
         self._check_trust()
+        # Ownership is a language rule, not a backend rule: run the shared
+        # move/borrow check here so the c99 backend reports the same E009 as
+        # the Python and Rust backends before any C is generated.
+        from backends.move_check import check_moves
+
+        check_moves(program)
         codegen = CCodeGen(program=monomorphize(program))
         source = codegen.emit()
         signatures = codegen.signatures()

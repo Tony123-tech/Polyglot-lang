@@ -168,6 +168,9 @@ class C99UnsupportedError(NotImplementedError):
 class _Var:
     c_name: str
     c_type: str
+    #: True when the value was moved into another binding, so this slot no
+    #: longer owns its heap resource and must not be dropped at scope exit.
+    moved: bool = False
 
 
 @dataclass
@@ -213,6 +216,10 @@ class CCodeGen:
     #: forward reference is refused here rather than by the C compiler.
     _visible_consts: set[str] = field(default_factory=set)
     _scopes: list[dict[str, _Var]] = field(default_factory=list)
+    #: Owned locals introduced in each scope, in declaration order. Parallel
+    #: to :attr:`_scopes`; a scope with no heap-owning binding keeps an empty
+    #: list. Locals that were moved out are skipped when the scope exits.
+    _owned: list[list[_Var]] = field(default_factory=list)
     _counter: int = 0
     _lines: list[str] = field(default_factory=list)
     _ret_type: str = "void"
@@ -536,6 +543,86 @@ class CCodeGen:
             "",
         ]
 
+    def _owns_heap_ct(self, ct: str) -> bool:
+        """True when a value of ``ct`` owns a heap resource a drop releases.
+
+        A borrowed ``String`` is a no-op and owns nothing here; scalars and
+        pure-scalar tagged unions own nothing either.
+        """
+        slug = _DROP_SLUG.get(ct)
+        if slug is not None:
+            return slug != "String"
+
+        def releases(payload_ct: str) -> bool:
+            member_slug = _DROP_SLUG.get(payload_ct)
+            return member_slug is not None and member_slug != "String"
+
+        if ct in self._options.values():
+            return releases(self._option_payload_ct(ct))
+        if ct in self._results:
+            ok_ct, err_ct = self._results[ct]
+            return releases(ok_ct) or releases(err_ct)
+        if ct.startswith("pg_") and ct[3:] in self._enums:
+            return any(
+                v.payload and releases(v.payload[0]) for v in self._enums[ct[3:]]
+            )
+        return False
+
+    def _drop_fn_name(self, ct: str) -> str | None:
+        """Name of the generated drop primitive for ``ct``, or ``None``."""
+        slug = _DROP_SLUG.get(ct)
+        if slug is not None:
+            return None if slug == "String" else f"__poly_drop_{slug}"
+        if (
+            ct in self._options.values()
+            or ct in self._results
+            or (ct.startswith("pg_") and ct[3:] in self._enums)
+        ):
+            return f"__poly_drop_{ct}" if self._owns_heap_ct(ct) else None
+        return None
+
+    def _drop_call(self, var: _Var) -> str | None:
+        """One drop statement for ``var`` at scope exit, or ``None`` to skip."""
+        if var.moved:
+            return None
+        fn = self._drop_fn_name(var.c_type)
+        return None if fn is None else f"{fn}(&{var.c_name});"
+
+    def _drop_scope(self, indent: str) -> list[str]:
+        """Release the owned locals of the current scope, newest first."""
+        lines: list[str] = []
+        for var in reversed(self._owned[-1]):
+            call = self._drop_call(var)
+            if call is not None:
+                lines.append(f"{indent}{call}")
+        return lines
+
+    def _refuse_owned_reassign(self, target: A.Expr, line: int) -> None:
+        if not isinstance(target, A.Ident):
+            return
+        for scope in reversed(self._scopes):
+            if target.name in scope:
+                var = scope[target.name]
+                if not var.moved and self._drop_fn_name(var.c_type) is not None:
+                    raise C99UnsupportedError("reassignment of an owned value", line)
+                return
+
+    def _refuse_owned_on_early_exit(self, line: int) -> None:
+        """Refuse an early exit while an owned local is still in scope.
+
+        Dropping locals on ``return``/``break``/``continue`` edges lands in a
+        later slice (2d-2b); until then such a path would leak the owned heap,
+        so it is refused by name rather than emitted.
+        """
+        for scope in self._scopes:
+            for var in scope.values():
+                if not var.moved and self._drop_fn_name(var.c_type) is not None:
+                    raise C99UnsupportedError(
+                        "owned value reaches an early return/break/continue "
+                        "(exit-time drop is not yet inserted)",
+                        line,
+                    )
+
     def _emit_drops(self) -> list[str]:
         """Render one ``__poly_drop_<struct>`` per tagged union with a heap member.
 
@@ -736,6 +823,7 @@ class CCodeGen:
         sig = self._sigs[fn.name]
         self._ret_type = sig.ret_type
         self._scopes = [{}]
+        self._owned = [[]]
         self._counter = 0
         for index, param in enumerate(fn.params):
             pattern = param.pattern
@@ -757,16 +845,34 @@ class CCodeGen:
     def _emit_block(
         self, block: A.Block, *, indent: str, as_void_tail: bool
     ) -> list[str]:
+        self._scopes.append({})
+        self._owned.append([])
         lines: list[str] = []
-        for stmt in block.stmts:
-            lines.extend(self._emit_stmt(stmt, indent=indent))
-        if block.tail is not None:
-            expr = self._expr(block.tail)
-            if as_void_tail or self._ret_type == "void":
-                lines.append(f"{indent}(void)({expr});")
+        try:
+            for stmt in block.stmts:
+                lines.extend(self._emit_stmt(stmt, indent=indent))
+            if block.tail is not None:
+                expr = self._expr(block.tail)
+                drops = self._drop_scope(indent)
+                if as_void_tail or self._ret_type == "void":
+                    lines.append(f"{indent}(void)({expr});")
+                    lines.extend(drops)
+                elif drops:
+                    # Evaluate the tail (which may borrow an owned local) into a
+                    # temp, release the owned locals, then return the temp.
+                    self._counter += 1
+                    tmp = f"v{self._counter}_ret"
+                    lines.append(f"{indent}{self._ret_type} {tmp} = {expr};")
+                    lines.extend(drops)
+                    lines.append(f"{indent}return {tmp};")
+                else:
+                    lines.append(f"{indent}return {expr};")
             else:
-                lines.append(f"{indent}return {expr};")
-        return lines
+                lines.extend(self._drop_scope(indent))
+            return lines
+        finally:
+            self._scopes.pop()
+            self._owned.pop()
 
     def _emit_stmt(self, stmt: A.Stmt, *, indent: str) -> list[str]:
         if isinstance(stmt, A.LetStmt):
@@ -774,15 +880,18 @@ class CCodeGen:
         if isinstance(stmt, A.ExprStmt):
             return self._emit_expr_stmt(stmt, indent=indent)
         if isinstance(stmt, A.Assign):
+            self._refuse_owned_reassign(stmt.target, stmt.line)
             return [f"{indent}{self._lvalue(stmt.target)} = {self._expr(stmt.value)};"]
         if isinstance(stmt, A.CompoundAssign):
             op = stmt.op[:-1]
             if op not in {"+", "-", "*", "/", "%"}:
                 raise C99UnsupportedError(f"compound assignment `{stmt.op}`", stmt.line)
+            self._refuse_owned_reassign(stmt.target, stmt.line)
             return [
                 f"{indent}{self._lvalue(stmt.target)} {op}= {self._expr(stmt.value)};"
             ]
         if isinstance(stmt, A.Return):
+            self._refuse_owned_on_early_exit(stmt.line)
             if stmt.value is None:
                 return [f"{indent}return;"]
             if self._ret_type == "void":
@@ -791,6 +900,7 @@ class CCodeGen:
                 )
             return [f"{indent}return {self._expr(stmt.value)};"]
         if isinstance(stmt, A.Break):
+            self._refuse_owned_on_early_exit(stmt.line)
             if stmt.label is not None:
                 raise C99UnsupportedError("labelled break", stmt.line)
             if stmt.value is not None:
@@ -799,6 +909,7 @@ class CCodeGen:
                 raise C99UnsupportedError("`break` outside a loop", stmt.line)
             return [f"{indent}break;"]
         if isinstance(stmt, A.Continue):
+            self._refuse_owned_on_early_exit(stmt.line)
             if stmt.label is not None:
                 raise C99UnsupportedError("labelled continue", stmt.line)
             if not self._in_loop:
@@ -830,9 +941,26 @@ class CCodeGen:
             )
         if c_type == "void":
             raise C99UnsupportedError("`let` bound to a unit value", stmt.line)
+        # `let y = x` moves an owned value: the source slot no longer owns the
+        # heap, so it must not be dropped when its scope exits. The shared
+        # move checker has already ruled out a later use of `x`.
+        source_var = None
+        if isinstance(stmt.value, A.Ident):
+            for scope in reversed(self._scopes):
+                if stmt.value.name in scope:
+                    source_var = scope[stmt.value.name]
+                    break
+        if source_var is not None and self._drop_fn_name(source_var.c_type) is not None:
+            source_var.moved = True
+            for owned_list in self._owned:
+                if source_var in owned_list:
+                    owned_list.remove(source_var)
         self._counter += 1
         c_name = f"v{self._counter}_{stmt.pattern.name}"
-        self._scopes[-1][stmt.pattern.name] = _Var(c_name=c_name, c_type=c_type)
+        new_var = _Var(c_name=c_name, c_type=c_type)
+        self._scopes[-1][stmt.pattern.name] = new_var
+        if self._owns_heap_ct(c_type):
+            self._owned[-1].append(new_var)
         if value is None:
             # C has no uninitialised-but-declared form worth relying on; `= 0`
             # keeps the emitted code deterministic under -O2 and under valgrind.
@@ -875,11 +1003,13 @@ class CCodeGen:
         if isinstance(expr, A.Return):
             return self._emit_stmt(expr, indent=indent)
         if isinstance(expr, A.Assign):
+            self._refuse_owned_reassign(expr.target, expr.line)
             return [f"{indent}{self._lvalue(expr.target)} = {self._expr(expr.value)};"]
         if isinstance(expr, A.CompoundAssign):
             op = expr.op[:-1]
             if op not in {"+", "-", "*", "/", "%"}:
                 raise C99UnsupportedError(f"compound assignment `{expr.op}`", expr.line)
+            self._refuse_owned_reassign(expr.target, expr.line)
             return [
                 f"{indent}{self._lvalue(expr.target)} {op}= {self._expr(expr.value)};"
             ]
@@ -960,6 +1090,7 @@ class CCodeGen:
         self._counter += 1
         c_name = f"v{self._counter}_{node.pattern.name}"
         self._scopes.append({node.pattern.name: _Var(c_name, C_TYPES["i64"])})
+        self._owned.append([])
         self._in_loop += 1
         lines = [
             f"{indent}for (long long {c_name} = {start}; "
@@ -972,6 +1103,7 @@ class CCodeGen:
         finally:
             self._in_loop -= 1
             self._scopes.pop()
+            self._owned.pop()
         lines.append(f"{indent}}}")
         return lines
 
@@ -1246,6 +1378,9 @@ class CCodeGen:
                     if len(segments) == 2:
                         covered.add(segments[1])
             self._scopes.append(dict(bindings))
+            # Match bindings alias the scrutinee's members; they own no storage
+            # of their own, so this scope keeps an empty owned list.
+            self._owned.append([])
             try:
                 guard = self._expr(arm.guard) if arm.guard is not None else None
                 if pattern_test is not None and guard is not None:
@@ -1261,6 +1396,7 @@ class CCodeGen:
                 body = self._expr(arm.body)
             finally:
                 self._scopes.pop()
+                self._owned.pop()
             if condition is None:
                 fallback = body
             else:

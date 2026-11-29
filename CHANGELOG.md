@@ -69,6 +69,16 @@ Version history derived from SPECIFICATION.md Section 11.
   primitive that frees `data` and resets `len`/`cap`. Struct and non-`i64`-
   element vector payloads, and the vector crossing the FFI boundary, remain
   refused; exit-time drop calls are still not inserted.
+- The `c99` backend now runs the shared move/borrow check (`E009`) before
+  emitting, matching the Python and Rust backends. It also inserts drop calls
+  on the straight-line and block-exit paths: owned locals (`Vec<i64>` and the
+  tagged unions wrapping one) are released in reverse declaration order when
+  their block ends — the function tail evaluates into a temp first, then drops
+  before returning — and a binding moved into another `let` is skipped so the
+  heap is released exactly once. A value moved out by `let y = x` marks the
+  source slot non-owned. An owned value reaching an early `return`/`break`/
+  `continue`, and reassignment of an owned local, are refused by name until
+  those control-flow exit edges get their own drop pass.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
