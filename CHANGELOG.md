@@ -87,6 +87,13 @@ Version history derived from SPECIFICATION.md Section 11.
   alive. Scopes are released inner-to-outer, newest-first, matching the
   straight-line and block-exit order. Reassignment of an owned local remains
   refused by name.
+- The `c99` backend's RAII paths are now covered by a slow-lane memcheck gate
+  (`tests/test_c99_valgrind.py`): the generated unit is compiled to a standalone
+  executable whose `main` calls each emitted function and is run under valgrind,
+  asserting zero blocks still in use at exit and zero memcheck errors. A
+  standalone target avoids the interpreter allocation noise that stops LSan's
+  exit-time scan from firing on a ctypes-loaded `.so`; the gate skips itself
+  where no C compiler or valgrind is on PATH.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
