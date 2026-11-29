@@ -11,6 +11,10 @@ Version history derived from SPECIFICATION.md Section 11.
 - It also lowers integer `match` guards: an arm `pat if guard => body` combines
   the pattern test and the guard with `&&`, and a guarded wildcard is a branch
   rather than the fallback. Non-literal patterns remain rejected.
+- The release gate now re-enables the slow marker filter for the WASM framework
+  suite the same way it already did for the cross-backend parity suite; its
+  tests are demoted to `slow` by the conftest, so running the suite standalone
+  previously collected nothing and exited 5.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

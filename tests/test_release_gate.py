@@ -256,7 +256,7 @@ def test_gate_stage_order_is_exact(
     assert pytest_commands == [
         (
             ("python", "-m", "pytest", "-q", suite, "-m", "slow")
-            if suite == "tests/test_cross_backend_parity.py"
+            if suite in release_gate.SLOW_DESELECTED_SUITES
             else ("python", "-m", "pytest", "-q", suite)
         )
         for suite in (*CORE_SUITES, *HARD_FRAME_SUITES, *RESEARCH_FRAME_SUITES)

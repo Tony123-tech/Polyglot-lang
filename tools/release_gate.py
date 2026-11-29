@@ -107,6 +107,16 @@ HARD_FRAME_SUITES: tuple[str, ...] = (
     "tests/test_hard_frames.py",
     "tests/test_three_way_parity.py",
 )
+# Suites whose tests the conftest (or a module-level marker) demote to
+# ``slow``.  pyproject's default marker filter deselects ``slow`` tests, so
+# running such a suite standalone would collect nothing and pytest would exit
+# 5; the runner below re-enables the slow lane for these suites only.
+SLOW_DESELECTED_SUITES: frozenset[str] = frozenset(
+    {
+        "tests/test_cross_backend_parity.py",
+        "tests/test_wasm_framework.py",
+    }
+)
 HARD_FRAME_PARITY_SEEDS: tuple[int, ...] = (1, 42, 9999, 2026)
 HARD_FRAME_PARITY_COMMAND: tuple[str, ...] = ("in-process:three_way_parity",)
 RESEARCH_FRAME_SUITES: tuple[str, ...] = (
@@ -763,13 +773,17 @@ def _run_gate_detailed(
     outcomes.append(record(scaffold_check))
 
     # Stage 3: core pytest parity suites (plus full pytest in --full mode).
-    # The cross-backend parity module is marked ``slow`` at module level, so
-    # pyproject's default ``-m 'not slow ...'`` would collect zero tests and
-    # pytest would exit 5.  Override the marker filter for that suite only.
+    # Suites in ``SLOW_DESELECTED_SUITES`` are demoted to ``slow`` by the
+    # conftest or a module-level marker, so pyproject's default
+    # ``-m 'not slow ...'`` would collect zero tests and pytest would exit 5.
+    # Override the marker filter for those suites only.
     def pytest_runner(args: tuple[str, ...], cwd: Path):
         # ``python -m pytest`` always contains ``-m`` for the module flag, so
         # check for the marker value rather than the flag itself.
-        if "tests/test_cross_backend_parity.py" in args and "slow" not in args:
+        if (
+            any(suite in args for suite in SLOW_DESELECTED_SUITES)
+            and "slow" not in args
+        ):
             args = (*args, "-m", "slow")
         return command_runner(args, cwd)
 
