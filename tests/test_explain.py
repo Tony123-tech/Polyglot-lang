@@ -19,6 +19,7 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     if env.get("PYTHONPATH"):
         pythonpath = pythonpath + os.pathsep + env["PYTHONPATH"]
     env["PYTHONPATH"] = pythonpath
+    env.pop("POLYGLOT_LANG", None)
     return subprocess.run(
         [sys.executable, "-m", "api.cli", *args],
         cwd=str(ROOT),
@@ -47,7 +48,7 @@ def test_every_public_code_has_a_wrong_and_a_fixed_example():
 
 def test_explain_names_both_halves_and_never_says_right():
     for code in [f"E{index:03d}" for index in range(1, 10)]:
-        result = _run("explain", code)
+        result = _run("explain", code, "--lang", "en")
         assert result.returncode == 0
         assert "  Wrong:" in result.stdout, code
         assert "  Fixed:" in result.stdout, code

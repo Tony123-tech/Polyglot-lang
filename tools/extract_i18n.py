@@ -23,6 +23,7 @@ def build() -> dict[str, str]:
     sys.path.insert(0, str(ROOT))
     from api.beginner import PLAIN
     from api.cli import _ERROR_EXPLAINERS
+    from api.i18n import LABELS
 
     messages: dict[str, str] = {}
     for code, entry in _ERROR_EXPLAINERS.items():
@@ -31,6 +32,8 @@ def build() -> dict[str, str]:
         messages[f"code.{code}.tip"] = entry["tip"]
         if code in PLAIN:
             messages[f"plain.{code}"] = PLAIN[code]
+    for name, text in LABELS.items():
+        messages[f"label.{name}"] = text
     return messages
 
 

@@ -738,6 +738,13 @@ def cmd_visualizer(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    from api.i18n import I18nError
+
+    try:
+        lang = _lang_of(args)
+    except I18nError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     beginner = getattr(args, "beginner", False)
     if getattr(args, "all_errors", False):
         source = _read_source(args.file)
@@ -748,7 +755,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 if beginner:
                     from api.beginner import explain
 
-                    for line in explain(error, _lang_of(args)):
+                    for line in explain(error, lang):
                         print(line, file=sys.stderr)
             return 1
     else:
@@ -769,7 +776,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             verbose=getattr(args, "verbose", False),
             error_format=getattr(args, "error_format", "text"),
         )
-        for line in explain(error, _lang_of(args)):
+        for line in explain(error, lang):
             print(line, file=sys.stderr)
         return 1
     return 0
@@ -1220,7 +1227,14 @@ def cmd_symbols(args: argparse.Namespace) -> int:
 
 
 def _lang_of(args: argparse.Namespace) -> str:
-    return getattr(args, "lang", None) or "en"
+    """Resolve `--lang`, then POLYGLOT_LANG, then the shipped default.
+
+    An unknown name raises :class:`api.i18n.I18nError`; the command that owns
+    the flag turns that into exit 2 with the available catalogs listed.
+    """
+    from api.i18n import resolve_lang
+
+    return resolve_lang(getattr(args, "lang", None))
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -1233,17 +1247,27 @@ def cmd_explain(args: argparse.Namespace) -> int:
         print(f"wrote {out}")
         return 0
     code = args.code.upper() if args.code else None
+    from api.i18n import I18nError, is_english, label, translated_explainer
+
+    try:
+        lang = _lang_of(args)
+    except I18nError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
     if code is None:
-        print("Polyglot error codes:")
+        print(label(lang, "codes"))
         for key, entry in _ERROR_EXPLAINERS.items():
-            print(f"  {key}  {entry['title']}")
+            title = entry["title"]
+            if not is_english(lang):
+                title = translated_explainer(lang, key, entry)["title"]
+            print(f"  {key}  {title}")
         print()
-        print("Run `polyglot explain E001` for a wrong/right example.")
+        print(f"  {label(lang, 'hint')}")
         return 0
     entry = _ERROR_EXPLAINERS.get(code)
-    lang = _lang_of(args)
-    if entry is not None and lang != "en":
-        from api.i18n import I18nError, translated_explainer
+    if entry is not None and not is_english(lang):
+        from api.i18n import I18nError
 
         try:
             entry = translated_explainer(lang, code, entry)
@@ -1256,21 +1280,19 @@ def cmd_explain(args: argparse.Namespace) -> int:
         return 1
     print(f"{code}: {entry['title']}")
     print()
-    print(f"  Meaning: {entry['meaning']}")
+    print(f"  {label(lang, 'meaning')} {entry['meaning']}")
     print()
-    print("  Wrong:")
+    print(f"  {label(lang, 'wrong')}")
     for line in entry["wrong"].splitlines():
         print(f"    {line}")
-    print("  Fixed:")
+    print(f"  {label(lang, 'fixed')}")
     for line in entry["fixed"].splitlines():
         print(f"    {line}")
     print()
-    print(f"  Tip: {entry['tip']}")
-    if lang != "en":
+    print(f"  {label(lang, 'tip')} {entry['tip']}")
+    if not is_english(lang):
         print()
-        print(
-            "  Translated prose; the code samples and inline compiler messages stay English."
-        )
+        print(f"  {label(lang, 'partial')}")
     return 0
 
 
@@ -1384,7 +1406,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Error code such as E001 (omit to list all codes)",
     )
     explain_p.add_argument(
-        "--lang", default=None, help="Message language (see i18n/*.yaml; default en)"
+        "--lang",
+        default=None,
+        help=(
+            "Message language (see i18n/*.yaml; default zh-Hant, "
+            "override with POLYGLOT_LANG or --lang en)"
+        ),
     )
     explain_p.add_argument(
         "--wiki", action="store_true", help="Write the static error-code page"
@@ -1466,7 +1493,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check_p.add_argument("file", help="Path to the .poly file")
     check_p.add_argument(
-        "--lang", default=None, help="Language for --beginner text (default en)"
+        "--lang",
+        default=None,
+        help=(
+            "Language for --beginner text (see i18n/*.yaml; default zh-Hant, "
+            "override with POLYGLOT_LANG or --lang en)"
+        ),
     )
     check_p.add_argument(
         "--beginner",

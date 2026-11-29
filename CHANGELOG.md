@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Traditional Chinese is the default message language: `--lang`, then
+  `POLYGLOT_LANG`, then `zh-Hant`; `--lang en` still serves the generated
+  English catalog, and the explainer labels are translated (SPEC 10.120).
 - C99 `&mut Vec<T>` parameters borrow a non-const pointer: `push`, element
   assignment and `len` work through it, an existing `&mut` parameter forwards,
   and borrow-kind or temporary misuse is refused by name (SPEC 10.119).

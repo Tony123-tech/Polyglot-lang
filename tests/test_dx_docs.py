@@ -160,7 +160,9 @@ def test_explain_translates_prose_and_says_what_stays_english():
     result = _run_cli("explain", "E001", "--lang", "zh-Hant")
     assert result.returncode == 0
     assert "型別不符" in result.stdout
-    assert "stay English" in result.stdout
+    assert "意思：" in result.stdout
+    assert "仍然係英文" in result.stdout
+    assert "Meaning:" not in result.stdout
 
 
 def test_beginner_text_is_translated(tmp_path: Path):

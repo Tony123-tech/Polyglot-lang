@@ -86,10 +86,9 @@ def explain(error: Exception, lang: str = "en") -> list[str]:
             "known floor, such as `n > 0` before the recursive call."
         )
     if not text:
-        return [
-            "plain: no plain-language text exists for this message yet. The technical",
-            "block above is the complete description; the code list is in `polyglot explain`.",
-        ]
+        from api.i18n import label
+
+        return [label(lang, "no_plain")]
     lines = [f"plain: {text}"]
     found = getattr(error, "source_type", None)
     expected = getattr(error, "expected_type", None)

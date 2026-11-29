@@ -15,9 +15,47 @@ implying a full translation.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 CATALOG_DIR = Path(__file__).resolve().parent.parent / "i18n"
+
+#: Catalog served when no flag or environment override names one.
+DEFAULT_LANG = "zh-Hant"
+#: Environment override, checked after ``--lang`` and before the default.
+ENV_VAR = "POLYGLOT_LANG"
+
+#: Input spellings accepted on the command line, mapped to catalog stems.
+ALIASES = {
+    "en-us": "en",
+    "en-gb": "en",
+    "english": "en",
+    "zh": "zh-Hant",
+    "zh-tw": "zh-Hant",
+    "zh-hk": "zh-Hant",
+    "zh-hant-tw": "zh-Hant",
+    "zhtw": "zh-Hant",
+    "tc": "zh-Hant",
+    "traditional": "zh-Hant",
+    "繁體": "zh-Hant",
+    "繁體中文": "zh-Hant",
+}
+
+#: Labels printed around an explainer. Translated with the catalog when it has
+#: the key; the English text below is what `i18n/en.yaml` carries.
+LABELS = {
+    "codes": "Polyglot error codes:",
+    "hint": "Run `polyglot explain E001` for a wrong/right example.",
+    "meaning": "Meaning:",
+    "wrong": "Wrong:",
+    "fixed": "Fixed:",
+    "tip": "Tip:",
+    "partial": "Translated prose; the code samples and inline compiler messages stay English.",
+    "no_plain": (
+        "plain: no plain-language text exists for this message yet. The technical "
+        "block above is the complete description; the code list is in `polyglot explain`."
+    ),
+}
 
 
 class I18nError(Exception):
@@ -57,6 +95,36 @@ def _parse_catalog(text: str, path: Path) -> dict[str, str]:
     return entries
 
 
+def default_lang() -> str:
+    """The catalog used when nothing on the command line names one."""
+    env = os.environ.get(ENV_VAR, "").strip()
+    return env or DEFAULT_LANG
+
+
+def resolve_lang(requested: str | None) -> str:
+    """Flag, then ``POLYGLOT_LANG``, then :data:`DEFAULT_LANG`.
+
+    Unknown spellings raise :class:`I18nError` naming the catalogs that exist,
+    so the caller can turn that into exit 2 instead of silently falling back.
+    """
+    pick = (requested or "").strip()
+    if not pick:
+        pick = default_lang()
+    pick = ALIASES.get(pick.lower(), pick)
+    load(pick)
+    return pick
+
+
+def is_english(lang: str | None) -> bool:
+    """True when no translation is wanted (the catalog mirrors the source)."""
+    return lang in (None, "", "en")
+
+
+def label(lang: str, key: str) -> str:
+    """The printed label around an explainer, translated when available."""
+    return message(lang, f"label.{key}", LABELS[key])
+
+
 def available() -> dict[str, str]:
     """Language code to display name, read from the catalog headers."""
     out: dict[str, str] = {}
@@ -81,14 +149,14 @@ def load(lang: str) -> dict[str, str]:
 
 def message(lang: str, key: str, default: str = "") -> str:
     """Return the translated string, falling back to ``default``."""
-    if lang in (None, "", "en"):
+    if is_english(lang):
         return default
     return load(lang).get(key, default)
 
 
 def translated_explainer(lang: str, code: str, entry: dict[str, str]) -> dict[str, str]:
     """Return an explainer with translated prose and unchanged code samples."""
-    if lang in (None, "", "en"):
+    if is_english(lang):
         return entry
     catalog = load(lang)
     out = dict(entry)
@@ -98,6 +166,6 @@ def translated_explainer(lang: str, code: str, entry: dict[str, str]) -> dict[st
 
 
 def plain(code: str, lang: str, default: str) -> str:
-    if lang in (None, "", "en"):
+    if is_english(lang):
         return default
     return message(lang, f"plain.{code}", default)
