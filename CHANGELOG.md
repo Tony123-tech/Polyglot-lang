@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `Vec::is_empty()` and `Vec::contains(x)` land: one `<vec>_contains`
+  helper per element type, `strcmp` for `String` elements, both usable on a
+  borrowed receiver (SPEC 10.124).
 - C99 enum variants may carry several scalar payload fields: the union member
   becomes an anonymous `struct { f0, f1, ... }`, construction and destructuring
   take one argument per field, arity mismatches are refused by name, and drop

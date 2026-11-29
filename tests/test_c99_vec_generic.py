@@ -283,3 +283,50 @@ def test_borrowed_vector_refusals_are_named():
                 "fn f() -> i64 { let x: Vec<i64> = vec![1]; s(&mut x) }"
             )
         )
+
+
+def test_is_empty_lowers_to_a_length_comparison():
+    text = emit(
+        _program(
+            "fn f(v: &Vec<i64>) -> bool { v.is_empty() }\n"
+            "fn g() -> bool { let v: Vec<i64> = vec![]; v.is_empty() }"
+        )
+    )
+    assert "(a0->len == 0)" in text
+    assert "(v1_v.len == 0)" in text
+
+
+def test_contains_gets_one_helper_per_element_type():
+    text = emit(_program("fn f(v: &Vec<i64>) -> bool { v.contains(2) }"))
+    assert "static inline int pg_vec_i64_contains(" in text
+    assert "pg_vec_i64_contains(a0, 2LL)" in text
+
+
+def test_string_contains_compares_with_strcmp():
+    text = emit(_program('fn f(v: &Vec<String>) -> bool { v.contains("b") }'))
+    assert "strcmp(v->data[i], x) == 0" in text
+
+
+def test_is_empty_and_contains_run_natively(tmp_path):
+    source = (
+        "fn main() -> i64 {\n"
+        "    let xs: Vec<i64> = vec![1, 2];\n"
+        "    let hit: bool = xs.contains(2);\n"
+        "    let miss: bool = xs.contains(9);\n"
+        "    let empty: bool = xs.is_empty();\n"
+        "    let none: Vec<i64> = vec![];\n"
+        "    let void: bool = none.is_empty();\n"
+        "    (hit as i64) * 10 + (miss as i64) * 10 + (empty as i64) * 10 + (void as i64)\n"
+        "}"
+    )
+    assert _run_standalone(source, tmp_path) == 10 + 0 + 0 + 1
+
+
+def test_string_vector_contains_runs_natively(tmp_path):
+    source = (
+        "fn main() -> i64 {\n"
+        '    let ss: Vec<String> = vec!["a", "b"];\n'
+        '    (ss.contains("b") as i64) * 10 + (ss.contains("z") as i64)\n'
+        "}"
+    )
+    assert _run_standalone(source, tmp_path) == 10

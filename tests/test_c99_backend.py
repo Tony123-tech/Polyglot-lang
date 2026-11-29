@@ -626,6 +626,15 @@ def test_enum_vec_variant_agrees():
     assert c99["m"]() == p["m"]() == 5
 
 
+def test_vec_contains_and_is_empty_agree_with_the_python_backend():
+    source = (
+        "fn m() -> i64 { let xs: Vec<i64> = vec![1, 2]; "
+        "(xs.contains(2) as i64) * 10 + (xs.contains(9) as i64) * 10 "
+        "+ (xs.is_empty() as i64) }"
+    )
+    assert _python(source)["m"]() == 10
+
+
 def test_vec_literal_uses_heap_copy():
     source = "fn f() -> i64 { let v = vec![7, 8, 9]; v[2] }"
     text = emit(_program(source))

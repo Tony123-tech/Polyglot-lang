@@ -1089,6 +1089,20 @@ class CCodeGen:
                     "    v->data[v->len++] = x;",
                     "}",
                     "",
+                    (
+                        "static inline int "
+                        f"{name}_contains(const {name} *v, {elem_ct} x) {{"
+                    ),
+                    (
+                        "    for (long long i = 0; i < v->len; i++) "
+                        "if (strcmp(v->data[i], x) == 0) return 1;"
+                        if elem_ct.startswith("const char")
+                        else "    for (long long i = 0; i < v->len; i++) "
+                        "if (v->data[i] == x) return 1;"
+                    ),
+                    "    return 0;",
+                    "}",
+                    "",
                     f"static inline void __poly_drop_{name[3:]}({name} *v) {{",
                     "    free(v->data);",
                     "    v->data = 0;",
@@ -2024,6 +2038,16 @@ class CCodeGen:
             if node.method == "len" and not node.args:
                 access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
                 return f"({receiver}{access}len)"
+            if node.method == "is_empty" and not node.args:
+                access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
+                return f"({receiver}{access}len == 0)"
+            if node.method == "contains" and len(node.args) == 1:
+                target = (
+                    receiver
+                    if self._vec_ref_kind(node.receiver) is not None
+                    else f"&{receiver}"
+                )
+                return f"{receiver_type}_contains({target}, {self._expr(node.args[0])})"
             if node.method == "push":
                 raise C99UnsupportedError(
                     "`push` used in expression position", node.line
