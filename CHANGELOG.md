@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A String-returning function whose result is an allocating concatenation now
+  returns `char *` and transfers ownership; a `let` bound to that call frees it
+  at scope exit (SPEC 10.115).
 - C99 `let`-bound String concatenation is owned: `pg_string_concat`, `char *`
   binding and `__poly_drop_owned_String` at every scope exit; other positions
   are still refused by name (SPEC 10.114).

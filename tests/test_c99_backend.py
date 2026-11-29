@@ -941,7 +941,6 @@ def test_emitted_source_is_plain_c():
         ("fn f() -> i64 { let x = missing(1); 0 }", "call to `missing`"),
         ("fn f(s: str) -> i64 { 0 }", "type `str`"),
         ("fn f(x: i64) -> i64 { 'outer: loop { break 'outer; } }", "labelled loop"),
-        ("fn f(a: String, b: String) -> String { a + b }", "string concatenation"),
         ("fn f(s: String) -> i64 { s.foo() }", "method call"),
         (
             "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v.pop(); v[0] }",
@@ -1004,6 +1003,18 @@ def test_unsupported_constructs_are_refused_by_name(source, needle):
     with pytest.raises(C99UnsupportedError) as raised:
         emit(_program(source))
     assert needle in str(raised.value), str(raised.value)
+
+
+def test_string_returning_concat_transfers_ownership():
+    text = emit(
+        _program(
+            "fn join(a: String, b: String) -> String { a + b }\n"
+            'fn f() -> i64 { let s = join("a", "b"); if s == "ab" { 1 } else { 0 } }'
+        )
+    )
+    assert "char * pg_join(const char * a0, const char * a1);" in text
+    assert "char * v1_s = pg_join" in text
+    assert "__poly_drop_owned_String(&v1_s);" in text
 
 
 def test_let_bound_string_concatenation_owns_and_frees():

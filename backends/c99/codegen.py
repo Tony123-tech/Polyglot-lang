@@ -138,6 +138,29 @@ def _pattern_names(pat: A.Pattern) -> list[str]:
     return names
 
 
+def _is_allocating_concat(node) -> bool:
+    import compiler.core.ast_nodes as A
+
+    return (
+        isinstance(node, A.Binary)
+        and node.op == "+"
+        and not (isinstance(node.left, A.LitStr) and isinstance(node.right, A.LitStr))
+    )
+
+
+def _returns_allocated_string(body) -> bool:
+    import compiler.core.ast_nodes as A
+
+    if body is None:
+        return False
+    if body.tail is not None and _is_allocating_concat(body.tail):
+        return True
+    for stmt in body.stmts:
+        if isinstance(stmt, A.Return) and _is_allocating_concat(stmt.value):
+            return True
+    return False
+
+
 def _c_string_literal(value: str) -> str:
     """Render ``value`` as a C99 string literal with escaped C metacharacters.
 
@@ -261,6 +284,8 @@ class _FnSig:
     c_name: str
     param_types: list[str]
     ret_type: str
+    #: True when the function returns a String it allocated and transfers out.
+    owned_ret: bool = False
 
 
 @dataclass
@@ -382,7 +407,8 @@ class CCodeGen:
         header.extend(self._emit_drops())
         header.extend(self._emit_consts())
         protos = [
-            f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
+            f"{'char *' if sig.owned_ret else sig.ret_type} "
+            f"{sig.c_name}({self._param_list(sig)});"
             for sig in self._sigs.values()
         ]
         closure_protos = [
@@ -443,6 +469,7 @@ class CCodeGen:
                 raise C99UnsupportedError("function without a body", item.line)
             params = [self._type_of(param.ty, item.line) for param in item.params]
             ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
+            owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
             if VEC_C_TYPE in params:
                 raise C99UnsupportedError("`Vec<i64>` parameter", item.line)
             if ret == VEC_C_TYPE:
@@ -464,7 +491,10 @@ class CCodeGen:
             if self._is_struct_type(ret):
                 raise C99UnsupportedError("struct return value", item.line)
             self._sigs[item.name] = _FnSig(
-                c_name=f"pg_{item.name}", param_types=params, ret_type=ret
+                c_name=f"pg_{item.name}",
+                param_types=params,
+                ret_type=ret,
+                owned_ret=owned_ret,
             )
 
     def _collect_consts(self) -> None:
@@ -969,7 +999,7 @@ class CCodeGen:
     def _emit_fn(self, fn: A.FnDecl) -> list[str]:
         sig = self._sigs[fn.name]
         self._current_fn = fn.name
-        self._ret_type = sig.ret_type
+        self._ret_type = "char *" if sig.owned_ret else sig.ret_type
         self._scopes = [{}]
         self._owned = [[]]
         self._scope_kinds = ["param"]
@@ -986,9 +1016,15 @@ class CCodeGen:
             )
         assert fn.body is not None
         lines = [
-            f"{sig.ret_type} {sig.c_name}({self._param_list(sig)}) {{",
+            f"{'char *' if sig.owned_ret else sig.ret_type} "
+            f"{sig.c_name}({self._param_list(sig)}) {{",
         ]
-        lines.extend(self._emit_block(fn.body, indent="    ", as_void_tail=False))
+        allowed_concat = getattr(self, "_allow_concat", False)
+        self._allow_concat = sig.owned_ret
+        try:
+            lines.extend(self._emit_block(fn.body, indent="    ", as_void_tail=False))
+        finally:
+            self._allow_concat = allowed_concat
         lines.append("}")
         return lines
 
@@ -1116,12 +1152,19 @@ class CCodeGen:
                 and isinstance(stmt.value.right, A.LitStr)
             )
         )
+        owned_call = (
+            isinstance(stmt.value, A.Call)
+            and isinstance(stmt.value.func, A.Ident)
+            and getattr(self._sigs.get(stmt.value.func.name), "owned_ret", False)
+        )
         previous_flag = getattr(self, "_allow_concat", False)
         self._allow_concat = concat_string
+        self._allow_owned_call = owned_call
         try:
             value = self._expr(stmt.value) if stmt.value is not None else None
         finally:
             self._allow_concat = previous_flag
+            self._allow_owned_call = False
         if c_type is None:
             raise C99UnsupportedError(
                 "`let` without an annotation whose type cannot be inferred", stmt.line
@@ -1144,11 +1187,12 @@ class CCodeGen:
                     owned_list.remove(source_var)
         self._counter += 1
         c_name = f"v{self._counter}_{stmt.pattern.name}"
-        new_var = _Var(c_name=c_name, c_type=c_type, owned_string=concat_string)
+        owned_string = concat_string or owned_call
+        decl_type = "char *" if owned_string else c_type
+        new_var = _Var(c_name=c_name, c_type=c_type, owned_string=owned_string)
         self._scopes[-1][stmt.pattern.name] = new_var
-        if self._owns_heap_ct(c_type) or concat_string:
+        if self._owns_heap_ct(c_type) or owned_string:
             self._owned[-1].append(new_var)
-        decl_type = "char *" if concat_string else c_type
         if value is None:
             # C has no uninitialised-but-declared form worth relying on; `= 0`
             # keeps the emitted code deterministic under -O2 and under valgrind.

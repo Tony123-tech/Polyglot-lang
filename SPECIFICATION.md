@@ -823,6 +823,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.113** In the C99 backend a `String` is a borrowed `const char *`, so `a + b` MUST be refused unless both operands are string literals, in which case the concatenation MUST be folded at compile time into one literal. An allocation-backed concatenation is out of scope until the backend owns its strings (M3l).
 
 - **10.114** In the C99 backend a concatenation bound by `let` (both operands non-literal Strings) MUST allocate through `pg_string_concat` and the binding MUST own that buffer: it is declared `char *` and released by `__poly_drop_owned_String` at every scope exit, including `return`, `break` and `continue`. A concatenation outside a `let` binding MUST be refused by name until ownership transfer (parameters, returns, assignment) is specified; that boundary is the remaining part of M3l, and 0-leak verification needs the valgrind CI gate.
+
+- **10.115** A function whose `String` return value is an allocating concatenation MUST return `char *` and transfer that buffer to its caller; a `let` bound to such a call MUST own it and release it at scope exit. Ownership still does not transfer through parameters, and a concatenation outside `let` or such a return MUST stay refused by name.
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.

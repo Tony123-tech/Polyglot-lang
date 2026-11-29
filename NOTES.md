@@ -104,7 +104,7 @@ checker, not with a stricter toy inference.
 `pg_string_concat`, the binding is `char *`, and `__poly_drop_owned_String`
 frees it at every scope exit. Everything else still treats a String as
 borrowed, and a concatenation outside `let` is refused by name — transferring
-ownership through parameters and returns is the rest of M3l, together with the
+ownership through parameters is the rest of M3l, together with the
 valgrind CI gate that can prove 0-leak.
 
 **Lock ranks (10.112).** `#[lock(rank = N)]` was already readable as a generic
