@@ -59,10 +59,19 @@ def _read_stdin_source() -> str:
     return _LAST_SOURCE
 
 
+_LAST_SYMBOLS: dict[str, str] = {}
+
+
+def _remember_symbols(program: Program) -> Program:
+    global _LAST_SYMBOLS
+    _LAST_SYMBOLS = dict(getattr(program, "symbols", {}) or {})
+    return program
+
+
 def _parse_program(source: str, path: str | None = None) -> Program:
     program = parse(lex(source))
     if path is not None:
-        program = expand_includes(program, path)
+        program = _remember_symbols(expand_includes(program, path))
     return program
 
 
@@ -72,7 +81,7 @@ def _load_program(path: str) -> Program:
     ``load_program`` keeps the established E005/E006 behaviour for missing or
     cyclic includes; the extra read only feeds the structured fix-hint payload.
     """
-    program = load_program(path)
+    program = _remember_symbols(load_program(path))
     _read_source(path)
     return program
 
@@ -195,7 +204,12 @@ def _print_error(
     error: Exception, *, verbose: bool, error_format: str = "text"
 ) -> None:
     if verbose:
-        traceback.print_exception(type(error), error, error.__traceback__)
+        from compiler.analysis.symbols import demangle
+
+        text = "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        )
+        print(demangle(text, _LAST_SYMBOLS), file=sys.stderr, end="")
         return
     if error_format == "json":
         print(json.dumps(_error_payload(error)), file=sys.stderr)
@@ -1173,6 +1187,21 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
 }
 
 
+def cmd_symbols(args: argparse.Namespace) -> int:
+    """Print the mangled-name table for imported modules."""
+    program = _load_program(args.path)
+    table = getattr(program, "symbols", {}) or {}
+    if getattr(args, "json", False):
+        print(json.dumps(table, indent=2, sort_keys=True))
+        return 0
+    if not table:
+        print("no imported symbols")
+        return 0
+    for mangled in sorted(table):
+        print(f"{mangled} -> {table[mangled]}")
+    return 0
+
+
 def _lang_of(args: argparse.Namespace) -> str:
     return getattr(args, "lang", None) or "en"
 
@@ -1345,6 +1374,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     explain_p.add_argument("--out", default=None, metavar="FILE")
     explain_p.set_defaults(func=cmd_explain)
+
+    symbols_p = sub.add_parser(
+        "symbols",
+        help="List mangled import symbols and the names they came from",
+        description=(
+            "Show the name space of every imported file: the mangled identifier "
+            "the compiler uses and the `file::name` form the author wrote."
+        ),
+        epilog="Examples:\n  polyglot symbols main.poly",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    symbols_p.add_argument("path", help="Entry .poly file")
+    symbols_p.add_argument("--json", action="store_true", help="Emit JSON")
+    symbols_p.set_defaults(func=cmd_symbols)
 
     build_p = sub.add_parser(
         "build",

@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Mangled import names now have a symbol table: `Program.symbols` maps them
+  back to `file::name`, `polyglot symbols` prints it, and verbose tracebacks
+  and diagnostics demangle before printing (SPEC 10.108).
 - `import` now creates a name space: imported declarations are mangled with the
   file stem, unqualified uses resolve when exactly one file exports the name,
   and `file::name` disambiguates. Two files exporting the same name unqualified

@@ -405,8 +405,11 @@ def load_program(
         modules,
     )
     check_visibility(expanded_items, modules)
+    symbols: dict[str, str] = {}
     if _stack is None:
-        expanded_items, modules = apply_namespaces(expanded_items, modules, abs_path)
+        expanded_items, modules, symbols = apply_namespaces(
+            expanded_items, modules, abs_path
+        )
 
     return Program(
         program.line,
@@ -414,6 +417,7 @@ def load_program(
         expanded_items,
         merged_lines,
         modules,
+        symbols,
         span=program.span,
     )
 
@@ -438,12 +442,15 @@ def expand_includes(
         modules,
     )
     check_visibility(expanded_items, modules)
-    expanded_items, modules = apply_namespaces(expanded_items, modules, abs_path)
+    expanded_items, modules, symbols = apply_namespaces(
+        expanded_items, modules, abs_path
+    )
     return Program(
         program.line,
         program.col,
         expanded_items,
         merged_lines,
         modules,
+        symbols,
         span=program.span,
     )

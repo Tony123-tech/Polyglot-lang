@@ -114,6 +114,10 @@ class _Table:
             count = used.get(stem, 0)
             used[stem] = count + 1
             self.prefix[origin] = f"{stem}__" if count == 0 else f"{stem}{count}__"
+        self.display: dict[str, str] = {}
+        for origin in self.prefix:
+            self.display[origin] = Path(origin).stem
+        self.symbols: dict[str, str] = {}
         self.alias = {
             _sanitize(Path(origin).stem): origin
             for origin in self.origins
@@ -132,7 +136,11 @@ class _Table:
 
     def mangle(self, origin: str, name: str) -> str:
         prefix = self.prefix.get(origin)
-        return name if prefix is None else prefix + name
+        if prefix is None:
+            return name
+        mangled = prefix + name
+        self.symbols[mangled] = f"{self.display[origin]}::{name}"
+        return mangled
 
     def candidates(self, name: str, origin: str) -> list[str]:
         return [
@@ -235,13 +243,13 @@ def _rewrite_children(node, table: _Table, origin: str, local: set[str]):
 
 
 def apply_namespaces(items, modules: dict[int, str], entry_path: str | Path):
-    """Return (items, modules) with imported declarations mangled."""
+    """Return (items, modules, symbols) with imported declarations mangled."""
     entry = Path(entry_path).expanduser().resolve()
     if not any(origin != "<stdlib>" for origin in modules.values()):
-        return items, modules
+        return items, modules, {}
     table = _Table(items, modules, entry)
     if not table.prefix:
-        return items, modules
+        return items, modules, {}
     rebuilt = []
     new_modules: dict[int, str] = {}
     for item in items:
@@ -256,4 +264,4 @@ def apply_namespaces(items, modules: dict[int, str], entry_path: str | Path):
         new_item = _rewrite(new_item, table, origin, local)
         rebuilt.append(new_item)
         new_modules[id(new_item)] = origin
-    return rebuilt, new_modules
+    return rebuilt, new_modules, table.symbols

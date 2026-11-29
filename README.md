@@ -53,7 +53,7 @@ this month.
   WASM backend is called compute-only, and 10.58 states exactly where backend
   parity stops.
 - Types are checked at compile time; bindings are immutable unless you write
-  `let mut`. Stable codes `E001`–`E009` carry fix hints (`polyglot explain E001`),
+  `let mut`. Stable codes `E001`–`E012` carry fix hints (`polyglot explain E001`),
   and the LSP publishes the same diagnostics.
 
 > **Honest limits, up front**
@@ -172,6 +172,7 @@ the editor — every snippet in it is run by the test suite.
 ```sh
 polyglot new <dir>                    [--tutorial] create a starter project
 polyglot explain [E001]               explain an error code (omit to list all)
+polyglot symbols <file>               [--json] list import symbols and their source names
 polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--watch [--interval S]] [--error-format text|json] [--verbose]
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
 polyglot check <file>                  [--all-errors] [--beginner] [--error-format text|json] [--verbose]
@@ -511,7 +512,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3287 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3290 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

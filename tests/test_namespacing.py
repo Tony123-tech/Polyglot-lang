@@ -66,3 +66,34 @@ def test_qualified_private_call_is_rejected(tmp_path):
 def test_program_without_imports_is_left_alone(tmp_path):
     main = _write(tmp_path / "main.poly", "fn main() -> i64 { 0 }\n")
     assert _names(load_program(main)) == {"main"}
+
+
+def test_symbol_table_maps_back_to_the_authored_name(tmp_path):
+    _write(tmp_path / "utils.poly", "pub fn parse(x: i64) -> i64 { x + 1 }\n")
+    main = _write(
+        tmp_path / "main.poly",
+        "import utils;\nfn main() -> i64 { parse(2) }\n",
+    )
+    program = load_program(main)
+    assert program.symbols == {"utils__parse": "utils::parse"}
+
+
+def test_symbols_command_prints_the_table(tmp_path, capsys):
+    from api.cli import main
+
+    _write(tmp_path / "utils.poly", "pub fn parse(x: i64) -> i64 { x + 1 }\n")
+    entry = _write(
+        tmp_path / "main.poly",
+        "import utils;\nfn main() -> i64 { parse(2) }\n",
+    )
+    assert main(["symbols", str(entry)]) == 0
+    assert "utils__parse -> utils::parse" in capsys.readouterr().out
+
+
+def test_demangle_rewrites_only_whole_identifiers():
+    from compiler.analysis.symbols import demangle
+
+    text = "in utils__parse; utils__parser is different"
+    assert demangle(text, {"utils__parse": "utils::parse"}) == (
+        "in utils::parse; utils__parser is different"
+    )
