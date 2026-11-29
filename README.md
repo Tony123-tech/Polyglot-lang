@@ -173,6 +173,7 @@ polyglot explain [E001]               explain an error code (omit to list all)
 polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--error-format text|json] [--verbose]
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
 polyglot check <file>                  [--all-errors] [--error-format text|json] [--verbose]
+polyglot fix <file>                    [--check] [--verbose]
 polyglot lsp
 polyglot compile --backend python|native|wasm|jit|zig|c99 (--file <path> | --stdin) [--trusted] [--error-format text|json] [--verbose]
 polyglot exec (<file> | --stdin)       [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--result-file <path>] [--error-format text|json] [--verbose]
@@ -186,10 +187,11 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | Command | What it does |
 |---------|--------------|
 | `new` | Creates a directory with a runnable `main.poly` and a short README; refuses to overwrite a non-empty directory. |
-| `explain` | Prints what an error code means plus a wrong/right example; omit the code to list every code. |
+| `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. |
 | `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. |
 | `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
 | `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error. |
+| `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. |
 | `lsp` | Starts the stdio language server (`textDocument/publishDiagnostics` on open/change/save). |
 | `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
 | `exec` | Compiles and executes like `run`, prints program output only, and — with `--result-file` — writes JSON with compile/run timings, peak RSS, return value, and structured `E001`–`E009` diagnostics. |
@@ -458,8 +460,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3031 passed, 92 skipped, 648 deselected (`pytest -q`,
-61s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3050 passed, 92 skipped, 648 deselected (`pytest -q`,
+68s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

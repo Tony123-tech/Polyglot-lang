@@ -26,6 +26,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from api.fix import FixRefused, apply_edits, resolve_edits
 from api.frames import code_frame, ownership_frames
 from api.visualizer import fix_hint
 from backends import UntrustedCompileError, get_backend
@@ -405,6 +406,75 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_only(path: str) -> Exception | None:
+    """Run the `check` pipeline and return the first error, or None."""
+    try:
+        program = load_program(path)
+        from backends.python.translator import Translator
+
+        Translator().translate_program(program)
+    except Exception as error:
+        return error
+    return None
+
+
+def cmd_fix(args: argparse.Namespace) -> int:
+    """Apply the edits the compiler produced for the first error in a file."""
+    path = args.file
+    source = _read_source(path)
+    error = _check_only(path)
+    if error is None:
+        print(f"{path}: nothing to fix, the file checks clean")
+        return 0
+
+    hint = fix_hint(error, source)
+    edits = list(hint.edits) if hint is not None else []
+    if not edits:
+        _print_error(error, verbose=getattr(args, "verbose", False))
+        print(
+            f"{path}: no safe edit for this error; the message above is the suggestion",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        fixed = apply_edits(source, edits)
+    except FixRefused as refusal:
+        _print_error(error, verbose=getattr(args, "verbose", False))
+        print(f"{path}: refusing to rewrite the file ({refusal})", file=sys.stderr)
+        return 1
+
+    if args.check:
+        _print_error(error, verbose=getattr(args, "verbose", False))
+        for edit in resolve_edits(source, edits):
+            print(f"{path}: would {edit.describe(source)}")
+        return 1
+
+    # A replacement that no longer parses is a bad edit, not a fixed file: keep
+    # the original bytes and say so.
+    try:
+        parse(lex(fixed))
+    except Exception as parse_error:
+        _print_error(error, verbose=getattr(args, "verbose", False))
+        print(
+            f"{path}: refusing to rewrite the file, the edit would not parse: "
+            f"{parse_error}",
+            file=sys.stderr,
+        )
+        return 1
+
+    Path(path).write_text(fixed, encoding="utf-8")
+    for edit in resolve_edits(source, edits):
+        print(f"{path}: fixed {edit.describe(source)}")
+
+    remaining = _check_only(path)
+    if remaining is not None:
+        print(f"{path}: still failing after the fix", file=sys.stderr)
+        _print_error(remaining, verbose=getattr(args, "verbose", False))
+        return 1
+    return 0
+
+
 def cmd_compile(args: argparse.Namespace) -> int:
     """Compatibility command used by api.executor and existing tooling."""
     if args.stdin:
@@ -536,7 +606,7 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "converts between integer types implicitly."
         ),
         "wrong": "xs.len()",
-        "right": "xs.len() as i64",
+        "fixed": "xs.len() as i64",
         "tip": "The diagnostic already prints the cast to add after `as`.",
     },
     "E002": {
@@ -546,14 +616,14 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "not decrease, so the checker cannot prove it stops."
         ),
         "wrong": "fn f(n: i64) -> i64 { if n > 0 { f(n + 1) } else { 0 } }",
-        "right": "fn f(n: i64) -> i64 { if n > 0 { f(n - 1) } else { 0 } }",
+        "fixed": "fn f(n: i64) -> i64 { if n > 0 { f(n - 1) } else { 0 } }",
         "tip": "Drop the attribute if the function is not meant to be proved.",
     },
     "E003": {
         "title": "translation error (unsupported construct)",
         "meaning": "The construct is valid Polyglot but has no lowering for this backend.",
-        "wrong": "a struct, match, Vec or Option used on the Zig backend",
-        "right": "run the same program with --backend python or --backend native",
+        "wrong": "polyglot run demo.poly --backend zig   # demo.poly declares a struct",
+        "fixed": "polyglot run demo.poly --backend python",
         "tip": "Zig lowering covers a small subset; see docs/advanced.md.",
     },
     "E004": {
@@ -562,22 +632,24 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "The native backend produced Rust that rustc rejected. This is a "
             "compiler bug, not a problem in your program."
         ),
-        "wrong": "polyglot build broken.poly --backend native",
-        "right": "reduce the program to the smallest failing case and report it",
+        "wrong": "polyglot build broken.poly --backend native   # rustc rejects the output",
+        "fixed": "polyglot check broken.poly   # confirm the front end accepts it, then report",
         "tip": "Include the source and the rustc message when filing the issue.",
     },
     "E005": {
         "title": "cyclic include",
         "meaning": "A file includes itself through a chain of include! calls.",
-        "wrong": "a.poly includes b.poly, and b.poly includes a.poly",
-        "right": "keep the graph one-directional: move shared items to c.poly",
+        "wrong": 'a.poly: include!("b.poly");\n'
+        'b.poly: include!("a.poly");',
+        "fixed": 'a.poly: include!("shared.poly");\n'
+        "b.poly: include!(\"shared.poly\");   // keep the graph one-directional",
         "tip": "Includes are spliced at item position and are not de-duplicated.",
     },
     "E006": {
         "title": "missing include file",
         "meaning": "The path in include! does not resolve from the including file.",
         "wrong": 'include!("maths.poly");  // file is maths/ops.poly',
-        "right": 'include!("maths/ops.poly");',
+        "fixed": 'include!("maths/ops.poly");',
         "tip": "Paths are relative to the file that contains the include!.",
     },
     "E007": {
@@ -587,14 +659,14 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "pattern in a match arm."
         ),
         "wrong": "match x { Box(v) => v, _ => 0 }",
-        "right": "match x { Some(v) => v, None => 0 }",
+        "fixed": "match x { Some(v) => v, None => 0 }",
         "tip": "Rewrite the pattern, or use the Python backend for that program.",
     },
     "E008": {
         "title": "invalid integer literal",
         "meaning": "The literal has a malformed digit, separator or suffix.",
         "wrong": "let x = 1__000;",
-        "right": "let x = 1_000;",
+        "fixed": "let x = 1_000;",
         "tip": "Separators go between digits, never next to each other.",
     },
     "E009": {
@@ -607,10 +679,19 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "never applies to them."
         ),
         "wrong": "fn take(s: String) -> i64 { s.len() as i64 }\n"
-        'let text = String::from("hi");\n'
-        "take(text);\n"
-        'println!("{}", text);',
-        "right": "take(text.clone());  // or: take(text); and never use text again",
+        "fn main() -> i64 {\n"
+        '    let text = String::from("hi");\n'
+        "    take(text);\n"
+        '    println!("{}", text);\n'
+        "    0\n"
+        "}",
+        "fixed": "fn take(s: String) -> i64 { s.len() as i64 }\n"
+        "fn main() -> i64 {\n"
+        '    let text = String::from("hi");\n'
+        "    take(text.clone());\n"
+        '    println!("{}", text);\n'
+        "    0\n"
+        "}",
         "tip": (
             "The message prints both lines: where the value moved, was dropped, "
             "or got borrowed, and where it was used again."
@@ -641,8 +722,8 @@ def cmd_explain(args: argparse.Namespace) -> int:
     print("  Wrong:")
     for line in entry["wrong"].splitlines():
         print(f"    {line}")
-    print("  Right:")
-    for line in entry["right"].splitlines():
+    print("  Fixed:")
+    for line in entry["fixed"].splitlines():
         print(f"    {line}")
     print()
     print(f"  Tip: {entry['tip']}")
@@ -808,6 +889,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_error_format(check_p)
     check_p.set_defaults(func=cmd_check)
+
+    fix_p = sub.add_parser(
+        "fix",
+        help="Apply the compiler's fix hint to a file",
+        description=(
+            "Run the checks, take the first diagnostic's fix hint, and apply "
+            "the edits it carries. Only edits the compiler produced are written; "
+            "an error without an edit is reported and left alone."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  polyglot fix hello.poly\n"
+            "  polyglot fix hello.poly --check"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    fix_p.add_argument("file", help="Path to the .poly file to fix in place")
+    fix_p.add_argument(
+        "--check",
+        action="store_true",
+        help="Report the edit that would be applied without writing the file",
+    )
+    fix_p.add_argument(
+        "--verbose", action="store_true", help="Print full tracebacks on error"
+    )
+    fix_p.set_defaults(func=cmd_fix)
 
     lsp_p = sub.add_parser(
         "lsp",

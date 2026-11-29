@@ -4,6 +4,19 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot explain` gives every code a wrong example and a fixed one, and
+  labels the second half `Fixed:` rather than `Right:`. The prose entries
+  (`E003`–`E005`) now show the program or command shape they mean. The
+  `E001`, `E002` and `E009` examples are compiled by
+  `tests/test_explain.py`: the wrong one must produce the code it documents,
+  and the fixed one must check clean.
+- `polyglot fix <file>` applies the fix hint the compiler already produced for
+  the first diagnostic: the `E001` explicit cast, the `E009` `.clone()`, in
+  place, through the same LSP `TextEdit` payload `--error-format json` and the
+  language server carry. `--check` reports the edit without writing. A clean
+  file is a no-op, a hint that is only prose is printed and the file left
+  untouched, and an edit that would not parse is refused rather than written.
+  Overlapping edits are refused instead of reordered.
 - Text diagnostics gained a source frame. After the five-line block, `check`
   and `run` print the offending line inside a gutter with a caret run under the
   span, and `E009` prints the ownership path: `moved here` at the move and

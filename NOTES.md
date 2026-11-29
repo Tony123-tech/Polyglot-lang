@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3031 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and the DX batch 1 source-frame tests); slow suite 646 passed, 2 skipped, 3108 deselected.
+**Latest baseline:** 3050 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and the DX batch 1 source-frame tests); slow suite 646 passed, 2 skipped, 3108 deselected.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
