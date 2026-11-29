@@ -28,6 +28,7 @@ Two things make the emission less obvious than it looks:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
@@ -96,6 +97,38 @@ def _type_label(ty: A.Type) -> str:
     if isinstance(ty, A.TypeUnit):
         return "()"
     return type(ty).__name__
+
+
+def _pattern_names(pat: A.Pattern) -> list[str]:
+    """Collect the identifiers a pattern binds, in pattern order."""
+    names: list[str] = []
+
+    def walk(p: A.Pattern) -> None:
+        if isinstance(p, A.PatIdent):
+            names.append(p.name)
+        elif isinstance(p, A.PatBinding):
+            names.append(p.name)
+            walk(p.inner)
+        elif isinstance(p, A.PatRef):
+            walk(p.inner)
+        elif isinstance(p, A.PatTuple):
+            for elem in p.elems:
+                walk(elem)
+        elif isinstance(p, A.PatStruct):
+            for _, field_pat in p.fields:
+                walk(field_pat)
+        elif isinstance(p, A.PatEnum):
+            for arg in p.args:
+                walk(arg)
+        elif isinstance(p, A.PatOr):
+            for alt in p.alts:
+                walk(alt)
+        elif isinstance(p, A.PatSlice):
+            for elem in p.elems:
+                walk(elem)
+
+    walk(pat)
+    return names
 
 
 def _c_string_literal(value: str) -> str:
@@ -174,6 +207,21 @@ class _Var:
 
 
 @dataclass
+class _Capture:
+    """One value a closure references from its enclosing scope.
+
+    k1 only classifies the capture; the capture struct, static helper and
+    invocation land in M3k-2/3. ``kind`` is ``"by_value"`` for a scalar the
+    closure copies in; by-ref captures are classified in M3k-4.
+    """
+
+    name: str
+    c_name: str
+    c_type: str
+    kind: str = "by_value"
+
+
+@dataclass
 class _EnumVariant:
     name: str
     #: C payload types per field; empty means a unit variant.
@@ -228,6 +276,9 @@ class CCodeGen:
     #: :attr:`_scopes`; ``continue`` does not set this, because the loop body
     #: re-enters on the next iteration and its normal-end drop still matters.
     _terminated: list[bool] = field(default_factory=list)
+    #: Analysed captures per closure node, keyed by node id. k1 only records
+    #: the classification; the capture struct and helper are emitted in M3k-2.
+    _captures: dict[int, list[_Capture]] = field(default_factory=dict)
     _counter: int = 0
     _lines: list[str] = field(default_factory=list)
     _ret_type: str = "void"
@@ -1217,6 +1268,113 @@ class CCodeGen:
             )
         raise C99UnsupportedError(f"unknown name `{name}`", line)
 
+    def _lookup_local(self, name: str) -> _Var | None:
+        """Resolve a name against locals only; consts and functions are skipped.
+
+        A closure does not need a slot for a top-level ``const`` (a file-scope
+        object the helper can read directly) or a referenced function name.
+        """
+        for scope in reversed(self._scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    # ---- closure capture analysis (M3k-1) --------------------------------
+
+    def _closure_free_names(self, closure: A.Closure) -> list[str]:
+        """Collect the identifiers referenced by ``closure`` but not bound inside.
+
+        The walk tracks parameters, ``let``/``for``/pattern bindings and match
+        arms. A nested closure is skipped: its own free variables are resolved
+        when that nested closure is analysed, not here.
+        """
+        bound: set[str] = set()
+        for pattern, _ty in closure.params:
+            bound.update(_pattern_names(pattern))
+        free: list[str] = []
+        seen: set[str] = set()
+
+        def visit_field(value: Any, env: set[str]) -> None:
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    visit_field(item, env)
+            elif isinstance(value, A.Node):
+                visit(value, env)
+
+        def visit(node: Any, env: set[str]) -> None:
+            if node is None:
+                return
+            if isinstance(node, A.Ident):
+                if node.name not in env and node.name not in seen:
+                    seen.add(node.name)
+                    free.append(node.name)
+                return
+            if isinstance(node, A.Closure):
+                # Nested closure: its internals are not free in this closure.
+                return
+            if isinstance(node, A.LetStmt):
+                visit_field(node.value, env)
+                if node.else_branch is not None:
+                    visit(node.else_branch, env)
+                return
+            if isinstance(node, A.Block):
+                cur = env
+                for stmt in node.stmts:
+                    visit(stmt, cur)
+                    if isinstance(stmt, A.LetStmt):
+                        cur = cur | set(_pattern_names(stmt.pattern))
+                visit_field(node.tail, cur)
+                return
+            if isinstance(node, A.For):
+                visit_field(node.iter, env)
+                visit(node.body, env | set(_pattern_names(node.pattern)))
+                return
+            if isinstance(node, A.MatchExpr):
+                visit(node.scrutinee, env)
+                for arm in node.arms:
+                    arm_env = env | set(_pattern_names(arm.pattern))
+                    visit(arm.guard, arm_env)
+                    visit(arm.body, arm_env)
+                return
+            if isinstance(node, A.IfLet):
+                visit(node.value, env)
+                visit(node.then_block, env | set(_pattern_names(node.pattern)))
+                visit(node.else_branch, env)
+                return
+            if isinstance(node, A.WhileLet):
+                visit(node.value, env)
+                visit(node.body, env | set(_pattern_names(node.pattern)))
+                return
+            for f in node.__dataclass_fields__.values():
+                visit_field(getattr(node, f.name, None), env)
+
+        visit(closure.body, bound)
+        return free
+
+    def _analyze_closure(self, node: A.Closure) -> list[_Capture]:
+        """Classify the closure's free locals; refuse non-scalar captures.
+
+        k1 records the plan for M3k-2 (capture struct + helper) but does not
+        lower the closure yet. Only scalar locals may be captured by value in
+        this slice; String, Vec, structs and tagged unions are refused by name.
+        By-ref capture arrives in M3k-4.
+        """
+        captures: list[_Capture] = []
+        for name in self._closure_free_names(node):
+            var = self._lookup_local(name)
+            if var is None:
+                continue
+            if var.c_type in SCALAR_C_TYPES.values():
+                captures.append(_Capture(name, var.c_name, var.c_type, "by_value"))
+                continue
+            label = _CT_NAME.get(var.c_type, var.c_type)
+            raise C99UnsupportedError(
+                f"closure captures a non-scalar value of type `{label}` (`{name}`)",
+                node.line,
+            )
+        self._captures[id(node)] = captures
+        return captures
+
     def _expr(self, node: A.Expr) -> str:
         if isinstance(node, A.LitInt):
             return f"{node.value}LL"
@@ -1263,6 +1421,11 @@ class CCodeGen:
             return self._match_expr(node)
         if isinstance(node, A.IfExpr):
             return self._if_value(node)
+        if isinstance(node, A.Closure):
+            # k1 analyses and classifies captures; the capture struct, static
+            # helper and fat invocation land in M3k-2/3.
+            self._analyze_closure(node)
+            raise C99UnsupportedError("closure", node.line)
         named = _EXPR_LABELS.get(type(node).__name__)
         if named is not None:
             raise C99UnsupportedError(named, node.line)

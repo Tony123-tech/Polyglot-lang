@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 2999 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3091 deselected.
+**Latest baseline:** 3002 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3094 deselected.
 
 **Local toolchain (VM).** `gcc` 11.4.0; `valgrind` 3.18.1 installed via apt (memcheck catches invalid free/double-free and definite leaks, and sees allocations in a ctypes-loaded `.so` when the Python harness runs under valgrind). ASan/LSan runtime (`libasan.so.6`, `liblsan.so.0`) is present and works on standalone instrumented binaries, but its exit-time leak scan does not fire for a `dlopen`'d `.so` loaded by an uninstrumented Python interpreter, so valgrind is the practical leak tool for the c99 shared-library scenario. Sanitizer probes need `-O0`/`-O1`; `-O1` first masked the double-free interception. A valgrind gate under Python will need suppressions for Python-internal allocations and should attribute definite loss to generated `pg_*` functions only. The automated gate (`tests/test_c99_valgrind.py`, slow lane) avoids the Python-noise problem entirely: it compiles the generated unit to a standalone executable whose `main` calls each emitted function, then runs memcheck on that binary, asserting zero blocks in use at exit and zero errors; it skips itself where no cc or valgrind is present.
 

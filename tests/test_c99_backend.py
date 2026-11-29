@@ -820,6 +820,18 @@ def test_emitted_source_is_plain_c():
             "`const` of an aggregate type",
         ),
         ("const A = nope;\nfn f() -> i64 { 0 }", "cannot be inferred"),
+        # M3k-1: closure capture analysis. Scalar captures classify by value but
+        # the closure itself is not lowered until M3k-2/3; owned/heap captures
+        # are refused by name.
+        ("fn f() -> i64 { let k = 3; let c = |x| x * k; 0 }", "closure"),
+        (
+            "fn f() -> i64 { let v = vec![1]; let c = |x| x + v[0]; 0 }",
+            "non-scalar value of type `vec_i64` (`v`)",
+        ),
+        (
+            "fn f() -> i64 { let s = \"hi\"; let c = |x| s; 0 }",
+            "non-scalar value of type `String` (`s`)",
+        ),
     ],
 )
 def test_unsupported_constructs_are_refused_by_name(source, needle):

@@ -307,6 +307,9 @@ pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/enum/
 `Option`/`Result` crossing the FFI boundary, multi-field enum variants and
 struct/non-`i64`-`Vec` enum/Option/Result payloads, and reassignment of an
 owned local,
+closures (free-variable capture analysis only; scalar captures are classified
+by value, `String`/`Vec`/struct/enum captures are refused by name, and the
+closure itself is still not lowered),
 non-identifier destructuring patterns,
 non-range iterators, and `const` of aggregate types or with a run-time
 initialiser. The artifact is a C translation unit
@@ -445,8 +448,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2999 passed, 92 skipped, 648 deselected (`pytest -q`,
-71s on two cores); 646 passed, 3091 deselected (`pytest -q -m slow`).
+**Current test status:** 3002 passed, 92 skipped, 648 deselected (`pytest -q`,
+71s on two cores); 646 passed, 3094 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
 except one native canary module (`test_native_skeleton`) and one real

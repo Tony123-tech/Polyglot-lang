@@ -94,6 +94,14 @@ Version history derived from SPECIFICATION.md Section 11.
   standalone target avoids the interpreter allocation noise that stops LSan's
   exit-time scan from firing on a ctypes-loaded `.so`; the gate skips itself
   where no C compiler or valgrind is on PATH.
+- The `c99` backend now analyses closures before refusing them: a free-variable
+  walk collects the identifiers a closure references outside its own
+  parameters, `let`/`for`/match-arm bindings and nested closures. Scalar locals
+  (`i64`/`f64`/`bool`) are classified as by-value captures and recorded for the
+  later capture-struct lowering; `String`, `Vec`, structs and tagged unions
+  captured by a closure are refused by name. The closure itself is still not
+  lowered (the capture struct, static helper and invocation land in the next
+  slices); by-ref capture is deferred.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
