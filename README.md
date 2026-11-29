@@ -492,7 +492,10 @@ pytest -q tests/test_mojo_bridge.py
 ```
 
 - `pytest -q` deselects slow tests by default. `make check` runs ruff, the
-  docs-sync check, and the fast suite.
+  docs-sync check, and the fast suite. The slow c99 leak gate
+  (`pytest -q -m slow tests/test_c99_valgrind.py`) needs `valgrind`; CI runs it
+  in the `c99-leak-gate` job on `ubuntu-latest`, while the fast job's macOS
+  runner skips it.
 - `python tools/diff_fuzz.py --seed 42 --case-count 8 --json` runs a
   deterministic differential fuzzer across the Python and native backends under
   isolated cache scopes, shrinking mismatches and writing artifacts only on a

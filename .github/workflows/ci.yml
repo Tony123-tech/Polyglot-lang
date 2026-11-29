@@ -78,6 +78,33 @@ jobs:
           name: pytest-cache
           path: .pytest_cache
 
+  c99-leak-gate:
+    # `macos-latest` carries no memcheck, so the c99 drop paths are proven
+    # 0-leak on Linux only. The gate compiles the generated unit to a standalone
+    # executable and runs valgrind on it, away from Python heap noise.
+    runs-on: ubuntu-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install valgrind
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Prove the c99 drop paths leak-free
+        timeout-minutes: 10
+        run: pytest -q -m slow tests/test_c99_valgrind.py
+
   # The interpreter floor is being lowered to 3.10. This job is the ratchet:
   # it runs the toolchain-free modules (`-m core_only`) on every supported
   # interpreter, so a change that quietly depends on 3.11+ syntax fails here
