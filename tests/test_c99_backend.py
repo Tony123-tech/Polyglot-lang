@@ -829,8 +829,7 @@ def test_zero_capture_closure_helper_takes_void():
 
 def test_closure_block_body_lowers_in_isolated_scope():
     source = (
-        "fn f(k: i64) -> i64 { "
-        "let c = |x: i64| -> i64 { let y = x + 1; y * k }; 0 }"
+        "fn f(k: i64) -> i64 { let c = |x: i64| -> i64 { let y = x + 1; y * k }; 0 }"
     )
     _, _, text = _closure_helper(source)
     assert "long long v1_y = (a0 + 1LL);" in text
@@ -984,7 +983,7 @@ def test_emitted_source_is_plain_c():
             "non-scalar value of type `vec_i64` (`v`)",
         ),
         (
-            "fn f() -> i64 { let s = \"hi\"; let c = |x| s; 0 }",
+            'fn f() -> i64 { let s = "hi"; let c = |x| s; 0 }',
             "non-scalar value of type `String` (`s`)",
         ),
         (

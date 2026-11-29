@@ -1408,7 +1408,9 @@ class CCodeGen:
         visit(closure.body, bound)
         return free, mutated
 
-    def _closure_member_ct(self, ty: A.Type | None, label: str, name: str, line: int) -> str:
+    def _closure_member_ct(
+        self, ty: A.Type | None, label: str, name: str, line: int
+    ) -> str:
         """Map a closure parameter/return type to a C type, refusing aggregates."""
         ct = self._type_of(ty, line)
         return self._closure_member_ct_ct(ct, label, name, line)
@@ -1473,9 +1475,7 @@ class CCodeGen:
         else:
             inferred = self._infer(node.body)
             if inferred is None:
-                raise C99UnsupportedError(
-                    "closure return type annotation", node.line
-                )
+                raise C99UnsupportedError("closure return type annotation", node.line)
             ret_type = self._closure_member_ct_ct(
                 inferred, "return value", "<return>", node.line
             )
@@ -1537,8 +1537,7 @@ class CCodeGen:
             args = ", ".join(arg_cts) if arg_cts else "void"
             fields = [f"{spec.ret_type} (*fn)({args})"]
             fields += [
-                self._decl(self._cap_field_ct(cap), cap.name)
-                for cap in spec.captures
+                self._decl(self._cap_field_ct(cap), cap.name) for cap in spec.captures
             ]
             lines.append(
                 f"typedef struct {{ {'; '.join(fields)}; }} {spec.struct_name};"
@@ -1572,13 +1571,9 @@ class CCodeGen:
                     c_name = f"(*cap{i})"
                 else:
                     c_name = f"cap{i}"
-                self._scopes[0][cap.name] = _Var(
-                    c_name=c_name, c_type=cap.c_type
-                )
+                self._scopes[0][cap.name] = _Var(c_name=c_name, c_type=cap.c_type)
             for i, name in enumerate(spec.param_names):
-                self._scopes[0][name] = _Var(
-                    c_name=f"a{i}", c_type=spec.param_types[i]
-                )
+                self._scopes[0][name] = _Var(c_name=f"a{i}", c_type=spec.param_types[i])
             lines = [
                 f"static {spec.ret_type} {spec.helper_name}("
                 f"{self._closure_arg_list(spec)}) {{"
@@ -1608,7 +1603,6 @@ class CCodeGen:
                 self._ret_type,
                 self._in_loop,
             ) = saved
-
 
     def _expr(self, node: A.Expr) -> str:
         if isinstance(node, A.LitInt):
