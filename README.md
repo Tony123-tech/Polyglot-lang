@@ -80,7 +80,7 @@ error-code guarantees only cover tier 1.
 | 2 | WASM | `wasm` | `.wat` via wasmtime | `wasmtime` extra | Best effort, compute-only |
 | 3 | JIT | `jit` | AArch64 machine code | macOS, Apple Silicon | Research |
 | 3 | Zig | `zig` | C-ABI dynamic library via `ctypes` | `zig` on `PATH` | Research |
-| 3 | C99 | `c99` | C translation unit via `cc` + `ctypes` | a C compiler on `PATH` | Research, scalars only |
+| 3 | C99 | `c99` | C translation unit via `cc` + `ctypes` | a C compiler on `PATH` | Research; scalars, `String`, local `Vec<i64>`/struct, range `for`, integer `match` |
 
 Tier 1 backends share one front end and are parity-tested. Tier 2 and 3 are opt-in
 experiments: they are not covered by the parity contract, they can lag behind
@@ -281,6 +281,26 @@ polyglot run sat.poly --backend zig   # prints 255
 Zig caches generated Zig and its dynamic library under `~/.cache/polyglot-zig`,
 keyed by a hash of the generated source. `polyglot build --backend zig` copies
 the cached library next to the source (`.so` on macOS).
+
+### Experimental C99 backend
+
+Opt-in (`--backend c99` on `run`, `build`, `exec`, `compile`, or
+`get_backend("c99")`); outside the Python/native parity contract. The tested
+subset covers top-level functions, `let`/assignment, `while`, scalar
+`i64`/`f64`/`bool`, `String` literals with `==`/`!=`/`len`, local
+`Vec<i64>` with `push`/index/`len`, local structs with scalar fields, range
+`for`, and integer `match` over literal/wildcard arms. Not lowered: `String`
+concatenation, `Vec` pop/iteration/non-`i64` elements, struct/`String`/`Vec`
+crossing the FFI boundary, match guards, non-literal patterns, inclusive and
+non-range iterators. The artifact is a C translation unit compiled with `cc`
+and loaded over `ctypes`; sources cache under `~/.cache/polyglot-c99`.
+
+`python tools/bench_backends.py` runs an in-process Python-vs-C99 comparison on
+the scalar workloads both backends emit (recursive `fib`, bounded accumulation).
+On a 2-core x86_64 Linux VM (Python 3.14.8): `fib(20)` ≈ 11.5 ms/call on the
+Python backend vs ≈ 0.014 ms/call on C99; `sum_to(2000)` ≈ 2.07 ms vs
+≈ 0.002 ms. These are diagnostic relative numbers on this machine, not CPython
+comparisons; the `benchmarks/` harness remains the CPython/parity reference.
 
 ### Experimental language & runtime models
 
