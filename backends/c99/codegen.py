@@ -527,8 +527,13 @@ class CCodeGen:
                 raise C99UnsupportedError("Result parameter", item.line)
             if self._is_result_type(ret):
                 raise C99UnsupportedError("Result return value", item.line)
-            if any(self._is_struct_type(p) for p in params):
-                raise C99UnsupportedError("struct parameter", item.line)
+            for candidate in params:
+                if self._is_struct_type(candidate) and self._struct_owns_heap(
+                    candidate, item.line
+                ):
+                    raise C99UnsupportedError(
+                        "struct parameter with an owning field", item.line
+                    )
             if self._is_struct_type(ret):
                 raise C99UnsupportedError("struct return value", item.line)
             self._sigs[item.name] = _FnSig(
@@ -2000,6 +2005,27 @@ class CCodeGen:
             raise C99UnsupportedError("indexing", node.line)
         access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
         return f"({self._expr(node.receiver)}{access}data[{self._expr(node.index)}])"
+
+    def _struct_owns_heap(self, c_type: str, line: int, seen=None) -> bool:
+        """True when a struct field owns a buffer that must be released.
+
+        Nested structs are walked, so `struct Q { b: B }` reports true when
+        `B` holds a `Vec`. ``seen`` stops a malformed recursive definition from
+        looping; a struct cannot contain itself in this language.
+        """
+        name = self._struct_name(c_type, line)
+        seen = set() if seen is None else seen
+        if name in seen:
+            return False
+        seen.add(name)
+        for _fname, field_type in self._structs.get(name, ()):
+            if self._is_vec_type(field_type) or self._owns_heap_ct(field_type):
+                return True
+            if self._is_struct_type(field_type) and self._struct_owns_heap(
+                field_type, line, seen
+            ):
+                return True
+        return False
 
     def _struct_name(self, c_type: str | None, line: int) -> str:
         if c_type and c_type.startswith("pg_") and not self._is_vec_type(c_type):

@@ -327,11 +327,11 @@ fn f() -> f64 { let r = R { a: 1.5, b: 2.5 }; r.a + r.b }
     assert _c99(source)["f"]() == _python(source)["f"]() == 4.0
 
 
-def test_struct_is_a_local_only_type_and_crosses_no_boundary():
-    param = "struct P { a: i64 }\nfn f(p: P) -> i64 { 0 }"
+def test_struct_parameter_crosses_by_value_while_return_stays_local():
+    param = "struct P { a: i64 }\nfn f(p: P) -> i64 { p.a }"
     returning = "struct P { a: i64 }\nfn f() -> P { P { a: 1 } }"
-    with pytest.raises(C99UnsupportedError):
-        emit(_program(param))
+    text = emit(_program(param))
+    assert "long long pg_f(pg_P a0);" in text
     with pytest.raises(C99UnsupportedError):
         emit(_program(returning))
 
@@ -893,7 +893,10 @@ def test_emitted_source_is_plain_c():
     "source,needle",
     [
         ("fn f(v: Vec<i64>) -> i64 { 0 }", "`Vec` parameter"),
-        ("struct P { a: i64 }\nfn f(p: P) -> i64 { 0 }", "struct parameter"),
+        (
+            "struct B { v: Vec<i64> }\nstruct Q { b: B }\nfn f(q: Q) -> i64 { 0 }",
+            "owning field",
+        ),
         ("struct P { a: i64 }\nfn f() -> P { P { a: 1 } }", "struct return value"),
         (
             "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",

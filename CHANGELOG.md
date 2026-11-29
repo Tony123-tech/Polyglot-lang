@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 struct parameters whose fields own no buffer cross by value as the
+  `pg_<Name>` typedef; a `Vec` field is refused by name because a copy would
+  duplicate the buffer pointer (SPEC 10.121).
 - Traditional Chinese is the default message language: `--lang`, then
   `POLYGLOT_LANG`, then `zh-Hant`; `--lang en` still serves the generated
   English catalog, and the explainer labels are translated (SPEC 10.120).
