@@ -168,6 +168,49 @@ def test_string_signature_is_exposed_as_char_pointer():
     assert "#include <string.h>" in source
 
 
+def test_vec_literal_length_and_index_agree():
+    source = "fn f() -> i64 { let v: Vec<i64> = vec![7, 8, 9]; v[2] }"
+    assert _c99(source)["f"]() == _python(source)["f"]() == 9
+    length = "fn n() -> i64 { vec![1, 2, 3].len() as i64 }"
+    assert _c99(length)["n"]() == _python(length)["n"]() == 3
+
+
+def test_vec_push_grows_and_indexes_agree():
+    source = """
+fn f() -> i64 {
+    let mut v: Vec<i64> = vec![];
+    v.push(10); v.push(20); v.push(30);
+    v[1]
+}
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 20
+
+
+def test_vec_push_reallocates_past_the_initial_capacity():
+    source = """
+fn f() -> i64 {
+    let mut v: Vec<i64> = vec![];
+    v.push(0); v.push(1); v.push(2); v.push(3); v.push(4); v.push(5);
+    v[5] + v[0]
+}
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 5
+
+
+def test_vec_index_assignment_agrees():
+    source = "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v[0] = 5; v[0] }"
+    assert _c99(source)["f"]() == _python(source)["f"]() == 5
+
+
+def test_vec_is_a_local_only_type_and_crosses_no_boundary():
+    param = "fn f(v: Vec<i64>) -> i64 { 0 }"
+    returning = "fn f() -> Vec<i64> { vec![] }"
+    with pytest.raises(C99UnsupportedError):
+        emit(_program(param))
+    with pytest.raises(C99UnsupportedError):
+        emit(_program(returning))
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -178,16 +221,22 @@ def test_emitted_source_is_plain_c():
 @pytest.mark.parametrize(
     "source,needle",
     [
-        ("fn f(v: Vec<i64>) -> i64 { 0 }", "type `Vec<i64>`"),
+        ("fn f(v: Vec<i64>) -> i64 { 0 }", "`Vec<i64>` parameter"),
+        ("fn f() -> Vec<i64> { vec![] }", "`Vec<i64>` return value"),
+        ("fn f() -> i64 { let v: Vec<String> = vec![]; 0 }", "type `Vec<String>`"),
+        ("fn f() -> i64 { let v: Vec<f64> = vec![1.0]; 0 }", "type `Vec<f64>`"),
         ("struct S { a: i64 }\nfn f() -> i64 { 0 }", "item StructDecl"),
         ("enum E { A }\nfn f() -> i64 { 0 }", "item EnumDecl"),
-        ("fn f(x: i64) -> i64 { let v: Vec<i64> = x; 0 }", "type `Vec<i64>`"),
         ("fn f() -> i64 { for i in 0..3 { } 0 }", "`for`"),
         ("fn f() -> i64 { let x = missing(1); 0 }", "call to `missing`"),
         ("fn f(s: str) -> i64 { 0 }", "type `str`"),
         ("fn f(x: i64) -> i64 { 'outer: loop { break 'outer; } }", "labelled loop"),
         ("fn f(a: String, b: String) -> String { a + b }", "string concatenation"),
         ("fn f(s: String) -> i64 { s.foo() }", "method call"),
+        (
+            "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v.pop(); v[0] }",
+            "method call",
+        ),
     ],
 )
 def test_unsupported_constructs_are_refused_by_name(source, needle):

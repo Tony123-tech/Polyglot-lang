@@ -9,7 +9,10 @@ Version history derived from SPECIFICATION.md Section 11.
   first slice covers `i64`/`f64`/`bool` scalars, `if`/`while`/`loop`,
   `break`/`continue`/`return`, user calls and numeric casts; `String` then
   lands as a `const char *` ABI with literal, parameter, return, equality and
-  byte-length (`strlen`). Anything outside the slice raises a named
+  byte-length (`strlen`). A local `Vec<i64>` backs onto a small
+  `{data, len, cap}` struct with a doubling `realloc` push, literal
+  construction, indexing and `len`; it stays inside one generated function and
+  does not cross the FFI boundary. Anything outside the slice raises a named
   `C99UnsupportedError` with the source line.
 - The host floor drops from Python 3.14.8 to 3.10 (SPEC 9.9). The source is
   rewritten to 3.10 grammar and linted at `py310`; `_compat.py` supplies
