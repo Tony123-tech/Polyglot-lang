@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3238 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 120s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3256 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 126s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -99,6 +99,35 @@ sentence "the checker records no unification steps". The first version called
 is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
+
+**Group B, second five-item batch (incremental plan, project lint,
+refactor suggestions, terminal level, parity report).** Incremental checking is
+the item where the architecture says no. The plan hashes each function's
+normalised shape and expands the changed set through callers, and the server
+uses it to skip re-publishing diagnostics when nothing changed. What it does not
+do is re-typecheck only those functions: the translator and checker take a whole
+`Program`, and splitting them into independently checkable units is the rewrite.
+Every output line says the plan is advisory, so a reader cannot mistake it for a
+speedup.
+
+Project lint changes the question rather than repeating it: "uncalled" is
+decided over the union of calls in every file, so a helper used only from
+another module is no longer dead. A file that does not parse is listed as
+skipped; the scan does not abort.
+
+`refactor` is analysis only. Detecting the index loop is shape matching on
+`while i < …` plus a trailing `i = i + 1` plus an index with `i`; extraction
+candidates are repeated statement shapes in one block. Writing the extracted
+function needs free variables and a splice that preserves indentation, so the
+command prints locations and says nothing was rewritten.
+
+`game` is plain text on purpose. The chosen edit is written to a temporary file
+and run through `check`, so the lesson cannot drift from the compiler; when the
+"expected" edit stops compiling, the level says so instead of declaring victory.
+
+`parity --report` writes the same `ParityReport` the text mode prints. Escaping
+is tested with stdout containing a tag, and an unavailable backend gets its own
+status rather than being counted as a mismatch.
 
 **Docs and i18n batch.** `docs --generate` pairs a `///` block with the
 declaration directly below it and ends the block at a blank line, which is

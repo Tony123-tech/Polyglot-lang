@@ -4,6 +4,18 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Function-level change plans hash each function's shape and expand changed
+  functions through callers; the language server skips re-publishing diagnostics
+  when the hashes are unchanged. Checking itself remains whole-program and the
+  plan says so.
+- `polyglot lint --cross-file ROOT` decides uncalled functions over every file
+  under the root and lists unparseable files as skipped.
+- `polyglot refactor` suggests loop-to-for rewrites and extract-function
+  candidates without editing anything.
+- `polyglot game` is one plain-text level: an `E001` width mismatch, two edits,
+  and the chosen edit checked by the compiler.
+- `polyglot parity --report --out FILE` writes the comparison as a standalone
+  HTML page with agree/differ/unavailable status.
 - `polyglot fix --cross-backend` runs a file on both backends and, when Python
   accepts it and native rejects it, prints the native code with one verified
   next move. A missing toolchain is exit 2 (unavailable), never a mismatch.

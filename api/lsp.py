@@ -54,6 +54,7 @@ class LspError(Exception):
 @dataclass
 class ServerState:
     documents: dict[str, str] = field(default_factory=dict)
+    published_hashes: dict[str, dict[str, str]] = field(default_factory=dict)
     notifications: list[dict[str, Any]] = field(default_factory=list)
     shutting_down: bool = False
     exited: bool = False
@@ -554,6 +555,9 @@ def handle_request(
         uri = str(document["uri"])
         text = str(document.get("text", ""))
         state.documents[uri] = text
+        from api.incremental import hashes
+
+        state.published_hashes[uri] = hashes(_parse_document(text))
         state.notifications.append(_publish_diagnostics(uri, text))
         return None
     if method == "textDocument/didChange":
@@ -565,7 +569,12 @@ def handle_request(
             else:
                 text = _apply_incremental_change(text, change)
         state.documents[uri] = text
-        state.notifications.append(_publish_diagnostics(uri, text))
+        from api.incremental import hashes
+
+        current = hashes(_parse_document(text))
+        if state.published_hashes.get(uri) != current:
+            state.published_hashes[uri] = current
+            state.notifications.append(_publish_diagnostics(uri, text))
         return None
     if method == "textDocument/didSave":
         uri = _text_document_uri(params)

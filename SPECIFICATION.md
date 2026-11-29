@@ -792,6 +792,11 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.91** `polyglot test --stub` MUST emit one `#[test]` per modelled signature, skip `main`, existing `#[test]` functions and generic functions, and MUST choose a body that has the declared return type (`0`, `false`, `0.0`, `""`, or empty for unit). A signature whose return type has no literal stub MUST be listed as skipped rather than given a wrong body. `--out FILE` writes the stubs. See 10.78.
 - **10.92** `polyglot graph <file>` MUST extract calls between declarations and MUST report repeated calls as one edge with a count. `--out FILE` MUST write a dependency-free SVG with one box per declaration and one line per edge; layout MUST place functions by distance from a root and MUST terminate on a cycle. Calls to names that are not declared MUST be listed as external rather than drawn as nodes. See 10.91.
 - **10.93** `polyglot why --file PATH` MUST report, for every typed binding, the declared type, the reconstructed expression type and the rule that produced it, and MUST state that the walk is reconstructed because the checker records no unification steps. A literal that adapts to the annotation MUST be marked as adapting, not as a conflict. The positional `why <file>` diagnostic mode MUST keep its behaviour. See 10.84.
+- **10.94** Change plans MUST hash the normalised shape of every function, MUST report the changed functions and MUST expand the set through callers transitively. The language server MUST NOT re-publish diagnostics for a document whose function hashes are unchanged. The plan MUST describe itself as advisory: checking still runs over the whole program, because the checker has no per-function entry point. See 10.23.
+- **10.95** `polyglot lint --cross-file ROOT` MUST decide "uncalled" from the union of calls over every `.poly` file under the root, MUST still report unused bindings and inline hints per file, MUST print `path:line:col`, and MUST list a file that does not parse as skipped instead of aborting the scan. See 10.81.
+- **10.96** `polyglot refactor <file>` MUST be read-only and MUST suggest (a) a `for` rewrite for a `while i < …` whose body increments `i` once at the end and indexes with `i`, and (b) an extract-function candidate for two identical statement sequences of at least two statements in one block. It MUST say that nothing was rewritten, because extraction requires free-variable analysis and a scope-aware splice. See 10.92.
+- **10.97** `polyglot game [--level N]` MUST be a plain-text terminal level with no window and no new dependency. A level MUST show the failing source, two candidate edits, and MUST verify the chosen edit with the same `check` path the compiler uses; the output MUST state whether the compiler agrees. `--list` MUST work without a terminal. See 10.40.
+- **10.98** `polyglot parity --report --out FILE` MUST write the same comparison the text mode prints as a standalone HTML page, MUST escape every captured field, and MUST distinguish "agree", "differs" and "unavailable" rather than reporting an unavailable backend as a failure. See 10.79.
 
 ### Platform-defined exemptions
 
@@ -855,7 +860,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3238 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3256 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

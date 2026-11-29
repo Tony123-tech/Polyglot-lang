@@ -350,6 +350,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_lint(args: argparse.Namespace) -> int:
+    if getattr(args, "cross_file", False):
+        from api.lint_project import render as render_project
+        from api.lint_project import scan
+
+        report = scan(Path(args.file))
+        for line in render_project(report):
+            print(line, file=sys.stderr)
+        return 0
+
     from api.lint import lint, render
 
     program = load_program(args.file)
@@ -548,11 +557,42 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_refactor(args: argparse.Namespace) -> int:
+    from api.refactor_suggest import render, suggest
+
+    program = load_program(args.file)
+    for line in render(suggest(program)):
+        print(line)
+    return 0
+
+
+def cmd_game(args: argparse.Namespace) -> int:
+    from api.game import find, levels, play
+
+    if args.list:
+        for level in levels():
+            print(f"{level.number}. {level.title}")
+        return 0
+    try:
+        level = find(args.level)
+    except KeyError:
+        print(f"error: no level {args.level}; try --list", file=sys.stderr)
+        return 2
+    return 0 if play(level, iter(lambda: input("> "), "")) else 1
+
+
 def cmd_parity(args: argparse.Namespace) -> int:
     from api.parity import compare, render, run_native, run_python
 
     program = load_program(args.file)
     report = compare(run_python(program), run_native(program))
+    if getattr(args, "report", False):
+        from api.parity_report import write
+
+        out = Path(args.out or "parity-report.html")
+        write(out, report, Path(args.file).name)
+        print(f"wrote {out}")
+        return 0 if report.ok else 1
     for line in render(report):
         print(line)
     if not report.comparable:
@@ -1394,6 +1434,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lint_p.add_argument("file")
     lint_p.add_argument(
+        "--cross-file",
+        action="store_true",
+        help="Treat the argument as a root and decide uncalled functions over every file",
+    )
+    lint_p.add_argument(
         "--no-inline",
         action="store_true",
         help="Skip the #[inline] suggestions",
@@ -1472,6 +1517,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=int, default=12, help="Rows to print (default: 12)"
     )
     profile_p.set_defaults(func=cmd_profile)
+
+    refactor_p = sub.add_parser(
+        "refactor",
+        help="Read-only refactoring suggestions",
+        description=(
+            "Suggests loop-to-for rewrites and repeated statement sequences worth extracting. "
+            "Nothing is rewritten: extraction needs free-variable analysis and a scope-aware splice."
+        ),
+    )
+    refactor_p.add_argument("file")
+    refactor_p.set_defaults(func=cmd_refactor)
+
+    game_p = sub.add_parser(
+        "game",
+        help="Terminal learning levels",
+        description="Plain-text levels; level 1 asks for the fix to an E001 width mismatch.",
+    )
+    game_p.add_argument("--level", type=int, default=1)
+    game_p.add_argument("--list", action="store_true")
+    game_p.set_defaults(func=cmd_game)
 
     graph_p = sub.add_parser(
         "graph",
@@ -1552,6 +1617,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parity_p.add_argument("file")
+    parity_p.add_argument(
+        "--report",
+        action="store_true",
+        help="Write a standalone HTML report instead of text",
+    )
+    parity_p.add_argument("--out", default=None, metavar="FILE")
     parity_p.set_defaults(func=cmd_parity)
 
     debug_p = sub.add_parser(
