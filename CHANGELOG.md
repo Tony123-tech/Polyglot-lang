@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The stdlib now uses the same per-file name spaces as any import: `math::abs_i64`
+  resolves, `include!`-spliced prelude copies stay in the includer's scope
+  (SPEC 10.109).
 - Mangled import names now have a symbol table: `Program.symbols` maps them
   back to `file::name`, `polyglot symbols` prints it, and verbose tracebacks
   and diagnostics demangle before printing (SPEC 10.108).

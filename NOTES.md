@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3290 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3291 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -100,6 +100,14 @@ is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
 
+**Stdlib name spaces (10.109).** The last special case is gone: a stdlib file
+is an ordinary origin, so `import math` mangles its 91 declarations with the
+`math__` prefix and `math::abs_i64` resolves through the stem. The stdlib has
+no duplicate declaration names, which is why unqualified resolution never trips
+`E012`; stems are unique too. The prelude stays textual, so a spliced copy lives
+in the includer's scope — that is the only reason programs that never import a
+stdlib file still see the flat names.
+
 **Symbol table (10.108).** Mangling is an implementation detail, so the
 program carries `symbols` (`utils__parse` → `utils::parse`), `polyglot symbols`
 prints it, and verbose tracebacks are demangled before they hit stderr. Only
@@ -118,7 +126,8 @@ The mangling lives in one AST pass, so both backends see ordinary names and
 neither needed a change. `include!` stays textual and keeps the includer's
 origin, which is why the stdlib is spliced rather than imported. Its 91 top-level
 declarations are now `pub`, so the visibility check no longer needs a stdlib
-exemption. Stack traces and `--file` output show the mangled name
+exemption, and the stdlib is namespaced like any other imported file while
+`include!`-spliced copies stay in the includer's scope. Stack traces and `--file` output show the mangled name
 after expansion, which is the honest cost of not having a symbol table yet.
 
 **`pub` visibility (E011).** Names still live in one flat program, so a

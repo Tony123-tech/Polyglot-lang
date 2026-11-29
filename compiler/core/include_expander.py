@@ -244,12 +244,8 @@ def _resolve_include_path(item: IncludeDecl, abs_path: Path) -> tuple[Path, bool
 
 
 def _module_origin(path: Path) -> str:
-    """Stdlib files are one vendored library, so they share a single origin."""
-    try:
-        path.relative_to(STDLIB_DIR)
-    except ValueError:
-        return str(path)
-    return "<stdlib>"
+    """Every file is its own module, stdlib included."""
+    return str(path)
 
 
 def _expand_items(

@@ -97,3 +97,12 @@ def test_demangle_rewrites_only_whole_identifiers():
     assert demangle(text, {"utils__parse": "utils::parse"}) == (
         "in utils::parse; utils__parser is different"
     )
+
+
+def test_stdlib_modules_use_their_own_name_space(tmp_path):
+    main = _write(
+        tmp_path / "main.poly",
+        "import math;\nfn main() -> i64 { math::abs_i64(-3) }\n",
+    )
+    program = load_program(main)
+    assert program.symbols.get("math__abs_i64") == "math::abs_i64"

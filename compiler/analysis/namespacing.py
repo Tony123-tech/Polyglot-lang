@@ -7,8 +7,8 @@ imported module (file stem + `__`), rewrites the references that point at them,
 and reports `E012` when an unqualified name is exported by more than one
 module. `utils::parse` resolves through the alias and bypasses the ambiguity.
 
-The shipped stdlib is left flat: it predates `pub` and every program's prelude
-still relies on the single shared scope (SPEC 10.106).
+The shipped stdlib is namespaced like any other module: its declarations are
+`pub` and its stems are unique, so nothing needs a special case (SPEC 10.109).
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ class _Table:
         self.prefix: dict[str, str] = {}
         used: dict[str, int] = {}
         for origin in sorted(self.origins):
-            if origin == self.entry or origin == "<stdlib>":
+            if origin == self.entry:
                 continue
             stem = _sanitize(Path(origin).stem)
             count = used.get(stem, 0)
@@ -121,7 +121,7 @@ class _Table:
         self.alias = {
             _sanitize(Path(origin).stem): origin
             for origin in self.origins
-            if origin != self.entry and origin != "<stdlib>"
+            if origin != self.entry
         }
         self.declared: dict[str, dict[str, object]] = {}
         self.exported: dict[str, list[str]] = {}
@@ -130,7 +130,7 @@ class _Table:
             for item in group:
                 if isinstance(item, _DECLS):
                     names[item.name] = item
-                    if getattr(item, "is_pub", False) and origin != "<stdlib>":
+                    if getattr(item, "is_pub", False):
                         self.exported.setdefault(item.name, []).append(origin)
             self.declared[origin] = names
 
@@ -245,7 +245,7 @@ def _rewrite_children(node, table: _Table, origin: str, local: set[str]):
 def apply_namespaces(items, modules: dict[int, str], entry_path: str | Path):
     """Return (items, modules, symbols) with imported declarations mangled."""
     entry = Path(entry_path).expanduser().resolve()
-    if not any(origin != "<stdlib>" for origin in modules.values()):
+    if len(set(modules.values())) < 2:
         return items, modules, {}
     table = _Table(items, modules, entry)
     if not table.prefix:

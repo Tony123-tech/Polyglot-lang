@@ -91,4 +91,7 @@ def test_stdlib_exports_are_pub(tmp_path):
         "import math;\nfn main() -> i64 { abs_i64(-3) }\n",
     )
     program = load_program(main)
-    assert any(getattr(item, "name", "") == "abs_i64" for item in program.items)
+    assert any(
+        getattr(item, "name", "") in {"abs_i64", "math__abs_i64"}
+        for item in program.items
+    )

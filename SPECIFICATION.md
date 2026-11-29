@@ -812,6 +812,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.107** An `import` MUST establish a name space: declarations of an imported file MUST be mangled with its file stem (`file_stem__name`), and references to them MUST resolve to the mangled name, whether unqualified (when exactly one imported file exports that name) or qualified (`file_stem::name`). An unqualified use exported by two imported files MUST be `E012`, naming the aliases. A qualified use of a non-`pub` declaration MUST be `E011`. `include!` MUST stay textual and inherit the includer's name space, and the shipped stdlib MUST stay flat (10.106).
 
 - **10.108** The expansion MUST keep a symbol table mapping each mangled identifier to the authored `file_stem::name`, expose it on the program and print it with `polyglot symbols <file> [--json]`. Diagnostic and verbose-traceback text MUST demangle mangled identifiers before printing, so authors never see `utils__parse` in output.
+
+- **10.109** The shipped stdlib MUST use the same name space as any imported file: each stdlib file is its own origin, its declarations are mangled with its stem, and user code may use `stem::name`. `include!` remains textual and keeps the includer's origin, so a prelude-spliced copy stays in the includer's scope. Stdlib stems MUST stay unique so unqualified resolution is never ambiguous.
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.
@@ -878,7 +880,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3290 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3291 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
