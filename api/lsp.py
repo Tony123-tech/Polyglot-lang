@@ -17,6 +17,7 @@ from typing import Any, BinaryIO
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
+from api.symbols import Symbol, hover_markdown, index_program, resolve
 from api.visualizer import diagnostic, lsp_position_to_offset, span_to_lsp_range
 from compiler.core.ast_nodes import (
     ConstDecl,
@@ -32,7 +33,7 @@ from compiler.core.include_expander import (
     IncludeNotFoundError,
     expand_includes,
 )
-from compiler.core.lexer import LexError, lex
+from compiler.core.lexer import LexError, Token, TokenType, lex
 from compiler.core.parser import ParseError, parse_recovering
 
 COMPLETION_FUNCTION = 3
@@ -207,19 +208,286 @@ def _item_symbols(program: Program) -> list[tuple[str, int, Any]]:
     return symbols
 
 
-def _location(uri: str, name: str, node: Any) -> dict[str, Any]:
-    # No source text is available here, so node columns are the only precise
-    # source position we have; the identifier is ASCII by grammar, hence UTF-16
-    # width equals its Python length.
-    line = max(0, int(getattr(node, "line", 1)) - 1)
-    character = max(0, int(getattr(node, "col", 1)) - 1)
+_KEYWORD_TOKEN_TYPES = frozenset(
+    {
+        "IF",
+        "ELSE",
+        "WHILE",
+        "FOR",
+        "IN",
+        "RETURN",
+        "LET",
+        "MUT",
+        "FN",
+        "MATCH",
+        "LOOP",
+        "BREAK",
+        "CONTINUE",
+        "TRUE",
+        "FALSE",
+        "STRUCT",
+        "ENUM",
+        "IMPL",
+        "TRAIT",
+        "MOD",
+        "USE",
+        "PUB",
+        "CONST",
+        "STATIC",
+        "TYPE",
+        "AS",
+        "WHERE",
+        "SELF",
+        "UNSAFE",
+        "ASYNC",
+        "AWAIT",
+        "DEFER",
+        "ERRDEFER",
+    }
+)
+
+_SYMBOL_KINDS = {
+    "function": 12,  # Function
+    "method": 12,
+    "struct": 23,  # Struct
+    "enum": 10,  # Enum
+    "constant": 14,  # Constant
+    "type": 26,  # TypeParameter
+    "field": 8,  # Field
+    "variant": 22,  # EnumMember
+}
+
+_TOKEN_TYPES = [
+    "keyword",
+    "function",
+    "type",
+    "variable",
+    "property",
+    "string",
+    "number",
+    "comment",
+    "operator",
+]
+
+_TOKEN_TYPE_INDEX = {name: index for index, name in enumerate(_TOKEN_TYPES)}
+
+
+def _line_offset(text: str, line: int) -> int:
+    """Character offset of the start of a 0-based line."""
+    if line <= 0:
+        return 0
+    newlines = 0
+    for index, char in enumerate(text):
+        if char == "\n":
+            newlines += 1
+            if newlines == line:
+                return index + 1
+    return len(text)
+
+
+def _declaration_range(symbol: Symbol) -> dict[str, Any]:
     return {
-        "uri": uri,
-        "range": {
-            "start": {"line": line, "character": character},
-            "end": {"line": line, "character": character + len(name)},
+        "start": {"line": symbol.line - 1, "character": symbol.col - 1},
+        "end": {
+            "line": symbol.line - 1,
+            "character": symbol.col - 1 + len(symbol.name),
         },
     }
+
+
+def _declaration_location(uri: str, symbol: Symbol) -> dict[str, Any]:
+    return {"uri": uri, "range": _declaration_range(symbol)}
+
+
+def _token_at(text: str, position: dict[str, Any]) -> tuple[str, int, int] | None:
+    """The word under the cursor plus its 1-based line and 0-based column."""
+    offset = _position_to_offset(text, position)
+    line = int(position.get("line", 0))
+    line_start = _line_offset(text, line)
+
+    def is_word_char(index: int) -> bool:
+        return 0 <= index < len(text) and (text[index].isalnum() or text[index] == "_")
+
+    if not is_word_char(offset) and is_word_char(offset - 1):
+        offset -= 1
+    if not is_word_char(offset):
+        return None
+    start = offset
+    while is_word_char(start - 1):
+        start -= 1
+    stop = offset + 1
+    while is_word_char(stop):
+        stop += 1
+    return text[start:stop], line + 1, start - line_start
+
+
+def _word_range_at(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
+    found = _token_at(text, position)
+    if found is None:
+        return None
+    word, line, col = found
+    return {
+        "start": {"line": line - 1, "character": col},
+        "end": {"line": line - 1, "character": col + len(word)},
+    }
+
+
+def _resolve_at(
+    text: str, position: dict[str, Any]
+) -> tuple[Symbol, dict[str, Any]] | None:
+    found = _token_at(text, position)
+    if found is None:
+        return None
+    word, line, col = found
+    symbol = resolve(index_program(_parse_document(text)), word, line, col + 1)
+    if symbol is None:
+        return None
+    return symbol, _word_range_at(text, position) or _declaration_range(symbol)
+
+
+def _symbol_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
+    resolved = _resolve_at(text, position)
+    if resolved is None:
+        return None
+    symbol, word_range = resolved
+    return {
+        "contents": {"kind": "markdown", "value": hover_markdown(symbol)},
+        "range": word_range,
+    }
+
+
+def _document_symbols(uri: str, text: str) -> list[dict[str, Any]]:
+    symbols = index_program(_parse_document(text))
+    parents = [
+        symbol
+        for symbol in symbols
+        if symbol.owner is None and symbol.kind in _SYMBOL_KINDS
+    ]
+    children_by_owner: dict[str, list[Symbol]] = {}
+    for symbol in symbols:
+        if symbol.owner is None and symbol.kind not in {"field", "variant", "method"}:
+            continue
+        if symbol.kind in {"field", "variant", "method"}:
+            children_by_owner.setdefault(symbol.owner or "", []).append(symbol)
+    lines = text.split("\n")
+
+    def line_length(line: int) -> int:
+        return len(lines[line]) if 0 <= line < len(lines) else 0
+
+    out: list[dict[str, Any]] = []
+    for parent in parents:
+        entry: dict[str, Any] = {
+            "name": parent.name,
+            "kind": _SYMBOL_KINDS[parent.kind],
+            "detail": parent.detail,
+            "range": {
+                "start": {"line": parent.line - 1, "character": parent.col - 1},
+                "end": {
+                    "line": max(parent.line, parent.end_line) - 1,
+                    "character": line_length(max(parent.line, parent.end_line) - 1),
+                },
+            },
+            "selectionRange": _declaration_range(parent),
+        }
+        children = children_by_owner.get(parent.name, [])
+        if children:
+            entry["children"] = [
+                {
+                    "name": child.name,
+                    "kind": _SYMBOL_KINDS[child.kind],
+                    "detail": child.detail,
+                    "range": _declaration_range(child),
+                    "selectionRange": _declaration_range(child),
+                }
+                for child in children
+            ]
+        out.append(entry)
+    return out
+
+
+def _line_comments(text: str) -> list[tuple[int, int, int]]:
+    """(line, col, length) for every `//` comment, skipping string literals."""
+    found: list[tuple[int, int, int]] = []
+    for number, line_text in enumerate(text.split("\n")):
+        in_string = False
+        escaped = False
+        for index, char in enumerate(line_text):
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+                continue
+            if line_text.startswith("//", index):
+                found.append((number, index, len(line_text) - index))
+                break
+    return found
+
+
+def _token_class(token: Token, symbols: list[Symbol]) -> str | None:
+    positions = {(symbol.line - 1, symbol.col - 1): symbol for symbol in symbols}
+    declared = positions.get((token.line - 1, token.col - 1))
+    candidates = [symbol for symbol in symbols if symbol.name == token.value]
+    target = declared if declared is not None and declared.name == token.value else None
+    if target is None and len(candidates) == 1:
+        target = candidates[0]
+    if token.type is TokenType.IDENT:
+        if target is None:
+            return None
+        if target.kind in {"function", "method"}:
+            return "function"
+        if target.kind in {"struct", "enum", "type"}:
+            return "type"
+        if target.kind == "field":
+            return "property"
+        return "variable"
+    if token.value in _KEYWORDS or token.type.name in _KEYWORD_TOKEN_TYPES:
+        return "keyword"
+    if token.type in {TokenType.STRING, TokenType.CHAR}:
+        return "string"
+    if token.type is TokenType.NUMBER:
+        return "number"
+    return None
+
+
+def _semantic_tokens(text: str) -> dict[str, Any]:
+    symbols = index_program(_parse_document(text))
+    raw: list[tuple[int, int, int, int, int]] = []
+    for token in lex(text):
+        kind = _token_class(token, symbols)
+        if kind is None:
+            continue
+        is_declaration = any(
+            symbol.name == token.value
+            and (symbol.line, symbol.col) == (token.line, token.col)
+            for symbol in symbols
+        )
+        raw.append(
+            (
+                token.line - 1,
+                token.col - 1,
+                len(token.value),
+                _TOKEN_TYPE_INDEX[kind],
+                1 if is_declaration else 0,
+            )
+        )
+    for line, col, length in _line_comments(text):
+        raw.append((line, col, length, _TOKEN_TYPE_INDEX["comment"], 0))
+    raw.sort(key=lambda item: (item[0], item[1]))
+    data: list[int] = []
+    previous_line = 0
+    previous_col = 0
+    for line, col, length, type_index, modifiers in raw:
+        delta_line = line - previous_line
+        delta_col = col - previous_col if delta_line == 0 else col
+        data.extend([delta_line, delta_col, length, type_index, modifiers])
+        previous_line, previous_col = line, col
+    return {"data": data}
 
 
 def _text_document_uri(params: dict[str, Any]) -> str:
@@ -242,6 +510,15 @@ def handle_request(
             "capabilities": {
                 "textDocumentSync": 1,
                 "definitionProvider": True,
+                "hoverProvider": True,
+                "documentSymbolProvider": True,
+                "semanticTokensProvider": {
+                    "legend": {
+                        "tokenTypes": list(_TOKEN_TYPES),
+                        "tokenModifiers": ["declaration"],
+                    },
+                    "full": True,
+                },
                 "completionProvider": {"triggerCharacters": [".", ":"]},
                 "codeActionProvider": {
                     "codeActionKinds": ["quickfix", "refactor.extract"],
@@ -292,14 +569,19 @@ def handle_request(
 
     if method == "textDocument/definition":
         uri = _text_document_uri(params)
-        text = state.documents.get(uri, "")
-        word = _word_at(text, params.get("position", {}))
-        if word is None:
-            return None
-        for name, _kind, node in _item_symbols(_parse_document(text)):
-            if name == word:
-                return _location(uri, name, node)
-        return None
+        resolved = _resolve_at(state.documents.get(uri, ""), params.get("position", {}))
+        return _declaration_location(uri, resolved[0]) if resolved else None
+
+    if method == "textDocument/hover":
+        uri = _text_document_uri(params)
+        return _symbol_hover(state.documents.get(uri, ""), params.get("position", {}))
+
+    if method == "textDocument/documentSymbol":
+        uri = _text_document_uri(params)
+        return _document_symbols(uri, state.documents.get(uri, ""))
+
+    if method == "textDocument/semanticTokens/full":
+        return _semantic_tokens(state.documents.get(_text_document_uri(params), ""))
 
     if method == "textDocument/codeAction":
         uri = _text_document_uri(params)

@@ -4,6 +4,24 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Hover, go-to-definition, and document symbols answer from one index
+  (`api/symbols.py`): items, struct fields, enum variants, `impl` methods,
+  parameters, and `let` bindings, each with the name's own line and column.
+  Hover shows the declared type and the declaration site; definition resolves
+  functions, methods, parameters, and bindings, preferring the nearest earlier
+  declaration so a shadowed `let` resolves to the binding the use actually
+  sees. Document symbols nest fields and methods under the struct or `impl`,
+  rather than returning a flat list. The index is not a scope resolver, and the
+  module says so: a name used in a branch of a different function is not
+  resolved unless it is the only declaration of that name.
+- The language server emits semantic tokens with delta encoding over nine
+  declared types. Identifiers are classified from the same index, so a
+  declaration is marked with the `declaration` modifier and a use is coloured by
+  what it resolves to. Comments are scanned separately (the lexer drops them)
+  and skipped inside string literals. Strings, numbers, and keywords are
+  emitted; `operator` is declared in the legend but not emitted, and the
+  README says so rather than leaving an editor to guess.
+
 - `polyglot repl` is a line-at-a-time session on the Python backend: bindings
   persist, a bare expression prints its value, and each line goes through the
   same front end as a file, with the diagnostic rebased onto the line the user

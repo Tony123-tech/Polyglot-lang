@@ -198,7 +198,7 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
 | `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
 | `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
-| `lsp` | Starts the stdio language server: diagnostics on open/change/save, go-to-definition, completion, and code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained. |
+| `lsp` | Starts the stdio language server: diagnostics on open/change/save, completion, code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained — hover, go-to-definition, document symbols, and semantic tokens. Hover, definition and symbols share one index over items, fields, variants, methods, parameters and `let` bindings; semantic tokens declare nine types and emit keyword, function, type, variable, property, string, number and comment — `operator` is declared but not emitted yet. Cross-function scope resolution is not attempted. |
 | `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
 | `exec` | Compiles and executes like `run`, prints program output only, and — with `--result-file` — writes JSON with compile/run timings, peak RSS, return value, and structured `E001`–`E009` diagnostics. |
 | `visualizer` (`gui`) | Local dependency-free web UI for the AST, monomorphization diff, error spans, and side-by-side Python/native output. Binds to `127.0.0.1` by default; runs submitted code as trusted local code. |
@@ -466,8 +466,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3079 passed, 92 skipped, 648 deselected (`pytest -q`,
-79s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3089 passed, 92 skipped, 648 deselected (`pytest -q`,
+78s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

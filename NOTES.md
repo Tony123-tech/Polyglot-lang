@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3079 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and DX batch 2); slow suite 646 passed, 2 skipped, 3108 deselected. The 79s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3089 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and DX batches 2–3); slow suite 646 passed, 2 skipped, 3108 deselected. The 78s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,33 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**DX batch 3: one symbol index behind hover, definition, and symbols.**
+`api/symbols.py` walks the parsed program once and records every name it can
+point at: items, struct fields, enum variants, `impl` methods, parameters, and
+`let` bindings with the pattern's own line and column. Hover renders the
+declared type and the declaration site; definition returns that declaration;
+document symbols nest fields and variants under the type and methods under the
+`impl`. The interesting part is the resolution rule, because there is no scope
+engine behind it. `let x = x + 1` rebinds, and the `x` on the right-hand side is
+the previous binding, so a declaration on the same line must lose to any
+declaration on an earlier line. Getting that wrong made the definition land on
+the `let` being written rather than the one being read — the shadowing test is
+the one that caught it, and it is now the rule `_before` states in prose.
+
+Two smaller corrections: hover originally returned the declaration's range
+instead of the hovered word's range, which an editor draws as a jump; and the
+definition handler passed a 0-based column into a table that stores 1-based
+columns, so every exact self-match missed and the resolver fell through to a
+guess. Both are fixed and both are asserted.
+
+Semantic tokens are a second consumer of the same index: an identifier is
+classified by what it resolves to, and the declaration modifier comes from a
+position match against the index. Comments need their own scan because the lexer
+discards them; the scan tracks string literals so a `//` inside `"..."` is not a
+comment. Numbers, strings and keywords are emitted; `operator` is declared in
+the legend but not emitted, and the README says that instead of leaving the
+gap implicit.
 
 **DX batch 2: a session, a probe, a stopwatch, and a watch loop.** Four
 additions that share one property — none of them needs a toolchain the Python
