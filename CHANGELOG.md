@@ -55,6 +55,13 @@ Version history derived from SPECIFICATION.md Section 11.
   non-identifier destructuring, and a bare `Ok`/`Err` whose `Result<ok, err>`
   type cannot be resolved from a registered instance remain refused; annotate
   the binding with its `Result` type instead.
+- The `c99` backend now accepts a `String` payload in enums, `Option<T>` and
+  `Result<T, E>` alongside scalars, and generates a per-instance
+  `__poly_drop_<struct>(struct *)` that switches on the tag and releases the
+  active variant's member. The `String` drop primitive is a no-op (strings are
+  borrowed static literals in this slice); scalar members need no call. Drop
+  calls at scope exits are not yet inserted. `Vec`/struct payloads remain
+  refused pending the vector memory-model fix.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

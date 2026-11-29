@@ -515,6 +515,65 @@ def test_result_tagged_struct_renders():
     )
 
 
+def test_option_string_payload_agrees():
+    source = """
+    fn g() -> i64 {
+        let o: Option<String> = Some("hi");
+        match o { Some(n) => n.len(), None => 0 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["g"]() == p["g"]() == 2
+
+
+def test_result_string_payload_agrees():
+    source = """
+    fn h() -> i64 {
+        let r: Result<String, i64> = Err(7);
+        match r { Ok(n) => n.len(), Err(e) => e }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["h"]() == p["h"]() == 7
+
+
+def test_enum_string_variant_agrees():
+    source = """
+    enum Msg { Text(String), Num(i64) }
+    fn m() -> i64 {
+        let msg = Msg::Text("yo");
+        match msg { Msg::Text(t) => t.len(), Msg::Num(n) => n }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["m"]() == p["m"]() == 2
+
+
+def test_tagged_union_drop_functions_render():
+    source = """
+    enum Msg { Text(String), Num(i64) }
+    fn m() -> i64 {
+        let msg = Msg::Text("yo");
+        match msg { Msg::Text(t) => t.len(), Msg::Num(n) => n }
+    }
+    fn g() -> i64 {
+        let o: Option<String> = Some("hi");
+        match o { Some(n) => n.len(), None => 0 }
+    }
+    """
+    text = emit(_program(source))
+    assert "static inline void __poly_drop_String(const char **v) { (void)v; }" in text
+    assert "static inline void __poly_drop_pg_Msg(pg_Msg *v) {" in text
+    assert (
+        "if (v->tag == pg_Msg_Text) { __poly_drop_String(&v->payload.Text); }" in text
+    )
+    msg_drop = text.split("__poly_drop_pg_Msg")[1].split("}")[0]
+    assert "pg_Msg_Num" not in msg_drop
+    assert (
+        "static inline void __poly_drop_pg_option_String(pg_option_String *v) {" in text
+    )
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -537,7 +596,7 @@ def test_emitted_source_is_plain_c():
         ),
         ("enum E { Pair(i64, i64) }\nfn f() -> i64 { 0 }", "multi-field enum variant"),
         (
-            "enum E { S(String) }\nfn f() -> i64 { 0 }",
+            "enum E { V(Vec<i64>) }\nfn f() -> i64 { 0 }",
             "enum payload of an aggregate type",
         ),
         (
@@ -547,18 +606,18 @@ def test_emitted_source_is_plain_c():
         ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
         ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
         (
-            'fn f() -> i64 { let o: Option<String> = Some("x"); 0 }',
-            "Option payload `String`",
+            "fn f() -> i64 { let o: Option<Vec<i64>> = None; 0 }",
+            "Option payload `Vec<i64>`",
         ),
         ("fn f(o: Option<i64>) -> i64 { 0 }", "Option parameter"),
         ("fn f() -> Option<i64> { Some(1) }", "Option return value"),
         (
-            'fn f() -> i64 { let r: Result<String, i64> = Ok("x"); 0 }',
-            "Result ok payload `String`",
+            "fn f() -> i64 { let r: Result<Vec<i64>, i64> = Err(1); 0 }",
+            "Result ok payload `Vec<i64>`",
         ),
         (
-            'fn f() -> i64 { let r: Result<i64, String> = Err("x"); 0 }',
-            "Result err payload `String`",
+            "fn f() -> i64 { let r: Result<i64, Vec<i64>> = Err(vec![]); 0 }",
+            "Result err payload `Vec<i64>`",
         ),
         ("fn f(r: Result<i64, f64>) -> i64 { 0 }", "Result parameter"),
         ("fn f() -> Result<i64, f64> { Ok(1) }", "Result return value"),

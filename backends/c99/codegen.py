@@ -41,18 +41,24 @@ C_TYPES = {
 }
 
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
-#: Aggregates (`String`, `Vec`, structs) stay refused in this slice.
 SCALAR_C_TYPES = {"i64": "long long", "f64": "double", "bool": "int"}
-_C_TYPE_SLUG = {ct: slug for slug, ct in SCALAR_C_TYPES.items()}
+
+#: C type -> its short name, used to name a tagged-union instance struct.
+_CT_NAME: dict[str, str] = {**{ct: name for name, ct in SCALAR_C_TYPES.items()}}
 
 #: The C representation of a Polyglot ``String``. Kept separate so the emitter
 #: can tell pointer-backed strings apart from the plain scalar types above.
 STRING_C_TYPE = C_TYPES["String"]
+_CT_NAME[STRING_C_TYPE] = "String"
 
 #: The C struct backing a ``Vec<i64>`` local. The vector never crosses the FFI
 #: boundary in this slice; it lives for the duration of one generated function.
 VEC_C_TYPE = "pg_vec_i64"
 VEC_ELEM_C_TYPE = "long long"
+
+#: C type -> the slug of its generated ``__poly_drop_<slug>`` primitive. A type
+#: with no entry owns no heap resource and needs no drop call.
+_DROP_SLUG: dict[str, str] = {STRING_C_TYPE: "String", VEC_C_TYPE: "vec_i64"}
 
 #: Binary operators that map onto the same C operator with the same semantics.
 BINARY_OPS = {
@@ -254,6 +260,8 @@ class CCodeGen:
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
         header.extend(self._emit_results())
+        header.extend(self._emit_drop_primitives())
+        header.extend(self._emit_drops())
         header.extend(self._emit_consts())
         protos = [
             f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
@@ -291,11 +299,7 @@ class CCodeGen:
                     if len(variant.fields) != 1:
                         raise C99UnsupportedError("multi-field enum variant", item.line)
                     payload_ct = self._type_of(variant.fields[0], item.line)
-                    if (
-                        payload_ct == STRING_C_TYPE
-                        or payload_ct == VEC_C_TYPE
-                        or self._is_struct_type(payload_ct)
-                    ):
+                    if payload_ct == VEC_C_TYPE or self._is_struct_type(payload_ct):
                         raise C99UnsupportedError(
                             "enum payload of an aggregate type", item.line
                         )
@@ -425,22 +429,29 @@ class CCodeGen:
             and c_type[3:] in self._enums
         )
 
+    @staticmethod
+    def _tagged_payload_ct(ty: A.Type, line: int, label: str) -> str:
+        if isinstance(ty, A.TypeName):
+            if ty.name in SCALAR_C_TYPES:
+                return SCALAR_C_TYPES[ty.name]
+            if ty.name == "String":
+                return STRING_C_TYPE
+        raise C99UnsupportedError(f"{label} payload `{_type_label(ty)}`", line)
+
     def _register_option(self, arg_ty: A.Type, line: int) -> str:
-        if not isinstance(arg_ty, A.TypeName) or arg_ty.name not in SCALAR_C_TYPES:
-            rendered = _type_label(arg_ty)
-            raise C99UnsupportedError(f"Option payload `{rendered}`", line)
-        payload_ct = SCALAR_C_TYPES[arg_ty.name]
-        struct = f"pg_option_{arg_ty.name}"
+        payload_ct = self._tagged_payload_ct(arg_ty, line, "Option")
+        struct = f"pg_option_{_CT_NAME[payload_ct]}"
         self._options.setdefault(payload_ct, struct)
         return struct
 
     def _is_option_type(self, c_type: str) -> bool:
         return c_type in self._options.values()
 
-    @staticmethod
-    def _option_payload_ct(struct: str) -> str:
-        slug = struct[len("pg_option_") :]
-        return SCALAR_C_TYPES[slug]
+    def _option_payload_ct(self, struct: str) -> str:
+        for payload_ct, name in self._options.items():
+            if name == struct:
+                return payload_ct
+        raise KeyError(struct)
 
     def _emit_options(self) -> list[str]:
         lines: list[str] = []
@@ -456,16 +467,10 @@ class CCodeGen:
         return lines
 
     def _register_result(self, ok_ty: A.Type, err_ty: A.Type, line: int) -> str:
-        if not isinstance(ok_ty, A.TypeName) or ok_ty.name not in SCALAR_C_TYPES:
-            raise C99UnsupportedError(f"Result ok payload `{_type_label(ok_ty)}`", line)
-        if not isinstance(err_ty, A.TypeName) or err_ty.name not in SCALAR_C_TYPES:
-            raise C99UnsupportedError(
-                f"Result err payload `{_type_label(err_ty)}`", line
-            )
-        struct = f"pg_result_{ok_ty.name}_{err_ty.name}"
-        self._results.setdefault(
-            struct, (SCALAR_C_TYPES[ok_ty.name], SCALAR_C_TYPES[err_ty.name])
-        )
+        ok_ct = self._tagged_payload_ct(ok_ty, line, "Result ok")
+        err_ct = self._tagged_payload_ct(err_ty, line, "Result err")
+        struct = f"pg_result_{_CT_NAME[ok_ct]}_{_CT_NAME[err_ct]}"
+        self._results.setdefault(struct, (ok_ct, err_ct))
         return struct
 
     def _is_result_type(self, c_type: str) -> bool:
@@ -495,6 +500,64 @@ class CCodeGen:
                 f"typedef struct {{ {struct}_tag tag; union {{ {ok_ct} ok; {err_ct} err; }} "
                 f"payload; }} {struct};"
             )
+            lines.append("")
+        return lines
+
+    @staticmethod
+    def _emit_drop_primitives() -> list[str]:
+        """Per-type drop primitives, emitted before any tagged-union drop."""
+        return [
+            # A Polyglot String is a borrowed static literal in this slice; it
+            # owns no heap, so the primitive is a deliberate no-op.
+            "static inline void __poly_drop_String(const char **v) { (void)v; }",
+            "",
+        ]
+
+    def _emit_drops(self) -> list[str]:
+        """Render one ``__poly_drop_<struct>`` per tagged union with a heap member.
+
+        The drop switches on the tag and releases only the active variant's
+        member; scalar members need no call. This slice generates the drop
+        functions but does not yet insert calls at scope exits (2d-2).
+        """
+        drops: list[tuple[str, list[tuple[str, str, str]]]] = []
+        for name, variants in self._enums.items():
+            struct = f"pg_{name}"
+            arms = [
+                (f"pg_{name}_{variant.name}", variant.name, variant.payload[0])
+                for variant in variants
+                if variant.payload
+            ]
+            drops.append((struct, arms))
+        for payload_ct, struct in self._options.items():
+            drops.append((struct, [(f"{struct}_some", "some", payload_ct)]))
+        for struct, (ok_ct, err_ct) in self._results.items():
+            drops.append(
+                (
+                    struct,
+                    [
+                        (f"{struct}_ok", "ok", ok_ct),
+                        (f"{struct}_err", "err", err_ct),
+                    ],
+                )
+            )
+
+        lines: list[str] = []
+        for struct, arms in drops:
+            calls: list[str] = []
+            for tag, member, ct in arms:
+                slug = _DROP_SLUG.get(ct)
+                if slug is None:
+                    continue
+                calls.append(
+                    f"    if (v->tag == {tag}) {{ "
+                    f"__poly_drop_{slug}(&v->payload.{member}); }}"
+                )
+            if not calls:
+                continue
+            lines.append(f"static inline void __poly_drop_{struct}({struct} *v) {{")
+            lines.extend(calls)
+            lines.append("}")
             lines.append("")
         return lines
 
@@ -1196,11 +1259,11 @@ class CCodeGen:
 
     def _option_some(self, node: A.OptionSome) -> str:
         ct = self._infer(node.value)
-        if ct not in _C_TYPE_SLUG:
+        if ct not in _CT_NAME:
             raise C99UnsupportedError(
                 "Option payload of an unsupported type", node.line
             )
-        struct = self._options.setdefault(ct, f"pg_option_{_C_TYPE_SLUG[ct]}")
+        struct = self._options.setdefault(ct, f"pg_option_{_CT_NAME[ct]}")
         arg = self._expr(node.value)
         return f"({struct}){{ {struct}_some, {{ .some = {arg} }} }}"
 
@@ -1214,7 +1277,7 @@ class CCodeGen:
 
     def _result_ok(self, node: A.ResultOk) -> str:
         ct = self._infer(node.value)
-        if ct not in _C_TYPE_SLUG:
+        if ct not in _CT_NAME:
             raise C99UnsupportedError(
                 "Result ok payload of an unsupported type", node.line
             )
@@ -1224,7 +1287,7 @@ class CCodeGen:
 
     def _result_err(self, node: A.ResultErr) -> str:
         ct = self._infer(node.value)
-        if ct not in _C_TYPE_SLUG:
+        if ct not in _CT_NAME:
             raise C99UnsupportedError(
                 "Result err payload of an unsupported type", node.line
             )
@@ -1375,8 +1438,8 @@ class CCodeGen:
             return None
         if isinstance(node, A.OptionSome):
             ct = self._infer(node.value)
-            if ct in _C_TYPE_SLUG:
-                struct = f"pg_option_{_C_TYPE_SLUG[ct]}"
+            if ct in _CT_NAME:
+                struct = f"pg_option_{_CT_NAME[ct]}"
                 self._options.setdefault(ct, struct)
                 return struct
             return None
