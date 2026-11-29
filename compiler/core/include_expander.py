@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import difflib
+import warnings
 from pathlib import Path
 
-from compiler.core.ast_nodes import IncludeDecl, Item, Program
+from compiler.core.ast_nodes import ImportDecl, IncludeDecl, Item, Program
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -124,6 +126,89 @@ def resolve_std_include(raw: str) -> Path:
     return candidate
 
 
+INSTALLED_LIB_DIR = Path.home() / ".polyglot" / "lib"
+
+
+def _module_files(name: str) -> list[Path]:
+    """Candidate files for a bare module name."""
+    return [Path(f"{name}.poly"), Path(name) / "index.poly"]
+
+
+def _search_roots(importer_dir: Path) -> list[Path]:
+    """Local project first, then installed libraries, then the bundled stdlib."""
+    return [importer_dir, INSTALLED_LIB_DIR, STDLIB_DIR]
+
+
+def _available_module_names(root: Path) -> set[str]:
+    names: set[str] = set()
+    if not root.is_dir():
+        return names
+    for entry in root.iterdir():
+        if entry.is_file() and entry.suffix == ".poly":
+            names.add(entry.stem)
+        elif entry.is_dir() and (entry / "index.poly").is_file():
+            names.add(entry.name)
+    return names
+
+
+def _suggest_module(name: str, importer_dir: Path) -> list[str]:
+    available: set[str] = set()
+    for root in _search_roots(importer_dir):
+        available |= _available_module_names(root)
+    return difflib.get_close_matches(name, sorted(available), n=3, cutoff=0.6)
+
+
+def resolve_import(name: str, explicit_file: bool, importer_dir: Path) -> Path:
+    """Resolve an ``import`` target, favouring the importing project.
+
+    A bare name looks for ``name.poly`` and ``name/index.poly``; an explicit
+    ``name.poly`` is looked up as that file first. The first root that has a
+    candidate wins; if a later root also has the same module, a shadow warning
+    names both, because "which one am I using" is the question a reader asks.
+    """
+    roots = _search_roots(importer_dir)
+    candidates = [Path(f"{name}.poly")] if explicit_file else _module_files(name)
+    chosen: Path | None = None
+    shadowed: tuple[Path, Path] | None = None
+    for root in roots:
+        for candidate in candidates:
+            path = root / candidate
+            if not path.is_file():
+                continue
+            if chosen is None:
+                chosen = path
+            elif path.resolve() != chosen.resolve():
+                shadowed = (path, root)
+            break
+    if chosen is None:
+        suggestions = _suggest_module(Path(name).stem, importer_dir)
+        hint = (
+            f"did you mean `{suggestions[0]}`?"
+            if suggestions
+            else "check the module name or add the file to the project"
+        )
+        raise ImportNotFoundError(
+            f"import not found: {name}",
+            f"no module named {name} in the project, installed libraries, or stdlib",
+            hint,
+            "searched: project directory, ~/.polyglot/lib, stdlib",
+            1,
+            1,
+            importer_dir,
+        )
+    if shadowed is not None:
+        warnings.warn(
+            f"import `{name}` resolves to {chosen} and shadows {shadowed[0]}",
+            UserWarning,
+            stacklevel=3,
+        )
+    return chosen
+
+
+class ImportNotFoundError(IncludeNotFoundError):
+    """E006 raised when an ``import`` name resolves nowhere."""
+
+
 def _read_source(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -154,6 +239,83 @@ def _resolve_include_path(item: IncludeDecl, abs_path: Path) -> tuple[Path, bool
     if not include_path.is_absolute():
         include_path = abs_path.parent / include_path
     return include_path, False
+
+
+def _expand_items(
+    items: list[Item],
+    abs_path: Path,
+    stack: list[Path],
+    std_included: set[Path],
+    merged_lines: dict,
+) -> list[Item]:
+    """Expand includes and imports in item order, sharing the cycle stack."""
+    expanded: list[Item] = []
+    for item in items:
+        if isinstance(item, IncludeDecl):
+            try:
+                include_path, is_std = _resolve_include_path(item, abs_path)
+            except IncludeNotFoundError as e:
+                raise _wrap_include_error(e, item, abs_path) from e
+            if is_std and include_path in std_included:
+                continue
+            try:
+                included = load_program(
+                    include_path,
+                    _stack=stack,
+                    _std_included=std_included,
+                )
+            except IncludeCycleError as e:
+                if (
+                    e.line == 1
+                    and e.col == 1
+                    and e.source_path
+                    in (
+                        None,
+                        abs_path,
+                        Path(include_path).resolve(),
+                    )
+                ):
+                    raise _wrap_include_error(e, item, abs_path) from e
+                raise
+            except IncludeNotFoundError as e:
+                raise _wrap_include_error(e, item, abs_path) from e
+            if is_std:
+                std_included.add(include_path)
+            expanded.extend(included.items)
+            merged_lines.update(included.source_lines)
+            continue
+        if isinstance(item, ImportDecl):
+            imported_path = resolve_import(
+                item.name,
+                item.explicit_file,
+                abs_path.parent,
+            )
+            try:
+                imported = load_program(
+                    imported_path,
+                    _stack=stack,
+                    _std_included=std_included,
+                )
+            except IncludeCycleError as e:
+                if (
+                    e.line == 1
+                    and e.col == 1
+                    and e.source_path
+                    in (
+                        None,
+                        abs_path,
+                        Path(imported_path).resolve(),
+                    )
+                ):
+                    raise _wrap_include_error(e, item, abs_path) from e
+                raise
+            except IncludeNotFoundError as e:
+                raise _wrap_include_error(e, item, abs_path) from e
+            expanded.extend(imported.items)
+            merged_lines.update(imported.source_lines)
+            continue
+        expanded.append(item)
+    return expanded
 
 
 def load_program(
@@ -213,41 +375,15 @@ def load_program(
             parent,
         ) from error
     program = parse(lex(source))
-    expanded_items: list[Item] = []
     merged_lines = dict(program.source_lines)
     next_stack = stack + [abs_path]
-
-    for item in program.items:
-        if isinstance(item, IncludeDecl):
-            try:
-                include_path, is_std = _resolve_include_path(item, abs_path)
-            except IncludeNotFoundError as e:
-                raise _wrap_include_error(e, item, abs_path) from e
-            if is_std and include_path in std_included:
-                continue
-            try:
-                included = load_program(
-                    include_path,
-                    _stack=next_stack,
-                    _std_included=std_included,
-                )
-            except IncludeCycleError as e:
-                # Ensure location/chain includes the include site if needed.
-                if (
-                    e.line == 1
-                    and e.col == 1
-                    and e.source_path in (None, abs_path, Path(include_path).resolve())
-                ):
-                    raise _wrap_include_error(e, item, abs_path) from e
-                raise
-            except IncludeNotFoundError as e:
-                raise _wrap_include_error(e, item, abs_path) from e
-            if is_std:
-                std_included.add(include_path)
-            expanded_items.extend(included.items)
-            merged_lines.update(included.source_lines)
-        else:
-            expanded_items.append(item)
+    expanded_items = _expand_items(
+        program.items,
+        abs_path,
+        next_stack,
+        std_included,
+        merged_lines,
+    )
 
     return Program(
         program.line, program.col, expanded_items, merged_lines, span=program.span
@@ -262,34 +398,15 @@ def expand_includes(
 ) -> Program:
     """Expand IncludeDecl items in an already-parsed program."""
     abs_path = Path(source_path).expanduser().resolve()
-    expanded_items: list[Item] = []
     merged_lines = dict(program.source_lines)
-    stack = [abs_path]
     std_included = set() if _std_included is None else _std_included
-    for item in program.items:
-        if isinstance(item, IncludeDecl):
-            try:
-                include_path, is_std = _resolve_include_path(item, abs_path)
-            except IncludeNotFoundError as e:
-                raise _wrap_include_error(e, item, abs_path) from e
-            if is_std and include_path in std_included:
-                continue
-            try:
-                included = load_program(
-                    include_path,
-                    _stack=stack,
-                    _std_included=std_included,
-                )
-            except IncludeCycleError as e:
-                raise _wrap_include_error(e, item, abs_path) from e
-            except IncludeNotFoundError as e:
-                raise _wrap_include_error(e, item, abs_path) from e
-            if is_std:
-                std_included.add(include_path)
-            expanded_items.extend(included.items)
-            merged_lines.update(included.source_lines)
-        else:
-            expanded_items.append(item)
+    expanded_items = _expand_items(
+        program.items,
+        abs_path,
+        [abs_path],
+        std_included,
+        merged_lines,
+    )
     return Program(
         program.line, program.col, expanded_items, merged_lines, span=program.span
     )

@@ -41,6 +41,7 @@ __all__ = [
     "IfExpr",
     "IfLet",
     "ImplBlock",
+    "ImportDecl",
     "IncludeDecl",
     "Index",
     "Item",
@@ -851,6 +852,14 @@ class IncludeDecl(Node):
 
 
 @dataclass
+class ImportDecl(Node):
+    """``import name`` or ``import name.poly`` without quotation marks."""
+
+    name: str
+    explicit_file: bool = False
+
+
+@dataclass
 class GenericParam(Node):
     name: str
     bounds: list[TypeName] = field(default_factory=list)
@@ -875,4 +884,5 @@ Item = (
     | ConstDecl
     | TypeAlias
     | IncludeDecl
+    | ImportDecl
 )

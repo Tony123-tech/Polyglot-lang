@@ -263,6 +263,7 @@ documented subset:
 | `vec![...]`, `String::from(...)`, lazy `unwrap_or_else` | ✅ | ✅ |
 | `if let` (`Some`/`None`/`Ok`/`Err`), statement & expression position | ✅ | ✅ |
 | `while let` (including `Vec::iter()` drains), `let else`, struct update `rest`, type aliases | ✅ | ✅ |
+| Unquoted `import name;` / `import name.poly;`, local-first resolution, shadow warning, typo suggestions | ✅ | ✅ |
 | `let` tuple/struct destructuring, constant patterns | ✅ | ✅ |
 | Simple `use`, inline `mod`, labelled `break`/`continue` | ✅ | ✅ |
 | Extended Vec/String/BTreeMap/HashSet methods | ✅ | ✅ |
@@ -508,8 +509,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3268 passed, 93 skipped, 648 deselected (`pytest -q`,
-125s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3275 passed, 93 skipped, 648 deselected (`pytest -q`,
+117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

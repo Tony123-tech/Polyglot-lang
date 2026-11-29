@@ -391,6 +391,8 @@ class Parser:
             and self.peek(1).type in (TokenType.BANG, TokenType.LPAREN)
         ):
             return self.parse_include_item()
+        if tok.type == TokenType.IDENT and tok.value == "import":
+            return self.parse_import_item()
 
         self.error(f"expected item, got {tok.type.name} {tok.value!r}")
         raise AssertionError("unreachable")
@@ -641,6 +643,35 @@ class Parser:
         ty = self.parse_type()
         self.expect(TokenType.SEMI)
         return TypeAlias(tok.line, tok.col, name, ty, generics, is_pub)
+
+    def parse_import_item(self):
+        """Parse ``import name;`` / ``import name.poly;`` without quotes."""
+        from compiler.core.ast_nodes import ImportDecl
+
+        tok = self.expect(TokenType.IDENT, "import")
+        parts = [self.expect(TokenType.IDENT, "module name").value]
+        while self.eat(TokenType.DOT):
+            parts.append(self.expect(TokenType.IDENT, "module name").value)
+        semi = self.expect(TokenType.SEMI)
+        explicit_file = len(parts) > 1 and parts[-1] == "poly"
+        if explicit_file and len(parts) != 2:
+            self.error(
+                "an explicit import must name one file, such as `import utils.poly;`"
+            )
+        if not explicit_file and len(parts) != 1:
+            self.error(
+                "dotted module paths are not supported yet; "
+                "import one module name or a .poly file"
+            )
+        name = parts[0]
+        end = semi.pos
+        return ImportDecl(
+            tok.line,
+            tok.col,
+            name,
+            explicit_file,
+            span=(tok.pos, end),
+        )
 
     def parse_include_item(self):
         from compiler.core.ast_nodes import IncludeDecl

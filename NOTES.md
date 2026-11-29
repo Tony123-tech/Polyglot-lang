@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3268 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 125s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3275 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -99,6 +99,21 @@ sentence "the checker records no unification steps". The first version called
 is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
+
+**Unquoted imports (module resolution slice).** `import utils;` and
+`import utils.poly;` parse without quotes. Everything else is resolution:
+the importing file's directory first, then `~/.polyglot/lib`, then the bundled
+stdlib, with `name.poly` and `name/index.poly` as the bare-name candidates.
+The local-first order is the point — a library written in the project is
+usable without publishing it — and the failure mode is explicit: a later root
+that also holds the module produces a warning naming both paths instead of a
+silent choice. A missing import lists near-miss names from the same roots, so a
+typo suggests `utils` rather than only "not found".
+
+The honest boundary is visibility. Imported items still expand into one flat
+program; `pub`, `mylib::foo`, and per-module privacy need a module scope that
+the current single-`Program` pipeline does not have, so SPEC 10.105 records the
+limitation instead of implying a namespace that is not there.
 
 **Group A, first five items (mutual termination, destructuring, iterator
 while-let, Result chains, patterns).** The termination checker now accepts a

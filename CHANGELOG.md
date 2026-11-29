@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `import name;` / `import name.poly;` without quotation marks, resolved
+  local-first (`name.poly`, `name/index.poly`), then `~/.polyglot/lib`, then
+  stdlib. A same-named module in a later root produces a shadow warning; a
+  missing import suggests near-miss module names (E006). Visibility and
+  namespacing are still flat — see SPEC 10.105.
+
 ### Language
 
 - `#[terminates]` accepts mutual recursion when every call in the cycle keeps
