@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased — Bounded syntax, diagnostics, and codegen expansion
 
+- The experimental `c99` backend turns the AST into one C translation unit,
+  compiled with `cc -std=c99 -O2 -fPIC -shared` and bound through `ctypes`. Its
+  first slice covers `i64`/`f64`/`bool` scalars, `if`/`while`/`loop`,
+  `break`/`continue`/`return`, user calls and numeric casts; `String` then
+  lands as a `const char *` ABI with literal, parameter, return, equality and
+  byte-length (`strlen`). Anything outside the slice raises a named
+  `C99UnsupportedError` with the source line.
 - The host floor drops from Python 3.14.8 to 3.10 (SPEC 9.9). The source is
   rewritten to 3.10 grammar and linted at `py310`; `_compat.py` supplies
   `tomllib` (via `tomli` below 3.11) and `typing.Self`; every module carries

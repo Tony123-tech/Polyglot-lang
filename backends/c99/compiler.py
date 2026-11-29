@@ -25,7 +25,12 @@ import subprocess
 from pathlib import Path
 
 from backends.base import BackendBase
-from backends.c99.codegen import C99UnsupportedError, CCodeGen, emit
+from backends.c99.codegen import (
+    STRING_C_TYPE,
+    C99UnsupportedError,
+    CCodeGen,
+    emit,
+)
 from compiler.core.ast_nodes import Program
 
 __all__ = [
@@ -42,6 +47,7 @@ _CTYPES = {
     "long long": ctypes.c_longlong,
     "double": ctypes.c_double,
     "int": ctypes.c_int,
+    "const char *": ctypes.c_char_p,
     "void": None,
 }
 
@@ -131,13 +137,21 @@ def _wrap(artifact: Path, c_name: str, param_types: list[str], ret_type: str):
     function.restype = _CTYPES[ret_type]
     is_bool = ret_type == "int"
     is_unit = ret_type == "void"
+    is_string = ret_type == STRING_C_TYPE
+    str_args = [type_ == STRING_C_TYPE for type_ in param_types]
 
     def call(*args):
-        result = function(*args)
+        converted = tuple(
+            arg.encode("utf-8") if flag and isinstance(arg, str) else arg
+            for arg, flag in zip(args, str_args)
+        )
+        result = function(*converted)
         if is_unit:
             return None
         if is_bool:
             return bool(result)
+        if is_string:
+            return result.decode("utf-8") if result is not None else ""
         return result
 
     call.__name__ = c_name.removeprefix("pg_")

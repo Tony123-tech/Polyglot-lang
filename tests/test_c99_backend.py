@@ -135,6 +135,39 @@ def test_bool_results_come_back_as_bools():
     assert ns["even"](5) is False
 
 
+def test_string_literal_returns_the_same_text():
+    source = 'fn f() -> String { "hello" }'
+    assert _c99(source)["f"]() == _python(source)["f"]() == "hello"
+
+
+def test_string_round_trips_through_the_abi():
+    source = "fn g(s: String) -> String { s }"
+    c99 = _c99(source)
+    python = _python(source)
+    for value in ["", "hi", "héllo", "日本語", "a\nb", 'quote "x" and \\ back']:
+        assert c99["g"](value) == python["g"](value) == value
+
+
+def test_string_equality_and_byte_length_agree():
+    eq = "fn eq(a: String, b: String) -> bool { a == b }"
+    ne = "fn ne(a: String, b: String) -> bool { a != b }"
+    length = "fn n(s: String) -> i64 { s.len() as i64 }"
+    c_eq, p_eq = _c99(eq), _python(eq)
+    c_ne, p_ne = _c99(ne), _python(ne)
+    c_n, p_n = _c99(length), _python(length)
+    assert c_eq["eq"]("a", "a") == p_eq["eq"]("a", "a") is True
+    assert c_eq["eq"]("a", "b") == p_eq["eq"]("a", "b") is False
+    assert c_ne["ne"]("a", "b") == p_ne["ne"]("a", "b") is True
+    for value in ["hello", "héllo", "日本語", "a🐶b"]:
+        assert c_n["n"](value) == p_n["n"](value)
+
+
+def test_string_signature_is_exposed_as_char_pointer():
+    source = emit(_program("fn g(s: String) -> String { s }"))
+    assert "const char * pg_g(const char * a0)" in source
+    assert "#include <string.h>" in source
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -145,7 +178,6 @@ def test_emitted_source_is_plain_c():
 @pytest.mark.parametrize(
     "source,needle",
     [
-        ("fn f(s: String) -> i64 { 0 }", "type `String`"),
         ("fn f(v: Vec<i64>) -> i64 { 0 }", "type `Vec<i64>`"),
         ("struct S { a: i64 }\nfn f() -> i64 { 0 }", "item StructDecl"),
         ("enum E { A }\nfn f() -> i64 { 0 }", "item EnumDecl"),
@@ -154,7 +186,8 @@ def test_emitted_source_is_plain_c():
         ("fn f() -> i64 { let x = missing(1); 0 }", "call to `missing`"),
         ("fn f(s: str) -> i64 { 0 }", "type `str`"),
         ("fn f(x: i64) -> i64 { 'outer: loop { break 'outer; } }", "labelled loop"),
-        ("fn f(x: i64) -> i64 { let v: Vec<i64> = x; 0 }", "type `Vec<"),
+        ("fn f(a: String, b: String) -> String { a + b }", "string concatenation"),
+        ("fn f(s: String) -> i64 { s.foo() }", "method call"),
     ],
 )
 def test_unsupported_constructs_are_refused_by_name(source, needle):
