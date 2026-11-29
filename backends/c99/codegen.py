@@ -632,9 +632,12 @@ class CCodeGen:
         left_ty = self._infer(node.left)
         right_ty = self._infer(node.right)
         if STRING_C_TYPE in (left_ty, right_ty):
+            cmp = f"strcmp({self._expr(node.left)}, {self._expr(node.right)})"
             if node.op in ("==", "!="):
-                cmp = f"strcmp({self._expr(node.left)}, {self._expr(node.right)})"
                 return f"({cmp}{' == 0' if node.op == '==' else ' != 0'})"
+            if node.op in ("<", "<=", ">", ">="):
+                relation = {"<": "< 0", "<=": "<= 0", ">": "> 0", ">=": ">= 0"}[node.op]
+                return f"({cmp} {relation})"
             raise C99UnsupportedError("string concatenation", node.line)
         c_op = BINARY_OPS.get(node.op)
         if c_op is None:

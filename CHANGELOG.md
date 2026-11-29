@@ -15,6 +15,9 @@ Version history derived from SPECIFICATION.md Section 11.
   suite the same way it already did for the cross-backend parity suite; its
   tests are demoted to `slow` by the conftest, so running the suite standalone
   previously collected nothing and exited 5.
+- The experimental `c99` backend lowers String ordering (`<`, `<=`, `>`, `>=`)
+  onto `strcmp` comparisons, matching the Python backend's code-point order;
+  equality and `len` are unchanged, and concatenation is still refused.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

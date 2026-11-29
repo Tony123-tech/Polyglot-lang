@@ -162,6 +162,21 @@ def test_string_equality_and_byte_length_agree():
         assert c_n["n"](value) == p_n["n"](value)
 
 
+def test_string_ordering_agrees():
+    cases = {
+        "<": lambda a, b: a < b,
+        "<=": lambda a, b: a <= b,
+        ">": lambda a, b: a > b,
+        ">=": lambda a, b: a >= b,
+    }
+    pairs = [("abc", "abd"), ("abd", "abc"), ("abc", "abc"), ("日本", "日本語")]
+    for op, py_op in cases.items():
+        source = f"fn f(a: String, b: String) -> bool {{ a {op} b }}"
+        c99, p = _c99(source), _python(source)
+        for a, b in pairs:
+            assert c99["f"](a, b) == p["f"](a, b) == py_op(a, b), (op, a, b)
+
+
 def test_string_signature_is_exposed_as_char_pointer():
     source = emit(_program("fn g(s: String) -> String { s }"))
     assert "const char * pg_g(const char * a0)" in source
