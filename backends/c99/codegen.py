@@ -460,14 +460,20 @@ class CCodeGen:
                     if variant.fields is None:
                         variants.append(_EnumVariant(variant.name))
                         continue
-                    if len(variant.fields) != 1:
-                        raise C99UnsupportedError("multi-field enum variant", item.line)
-                    payload_ct = self._type_of(variant.fields[0], item.line)
-                    if self._is_struct_type(payload_ct):
-                        raise C99UnsupportedError(
-                            "enum payload of an aggregate type", item.line
-                        )
-                    variants.append(_EnumVariant(variant.name, [payload_ct]))
+                    payload_cts = [
+                        self._type_of(field, item.line) for field in variant.fields
+                    ]
+                    for payload_ct in payload_cts:
+                        if self._is_struct_type(payload_ct):
+                            raise C99UnsupportedError(
+                                "enum payload of an aggregate type", item.line
+                            )
+                        if len(payload_cts) > 1 and self._is_vec_type(payload_ct):
+                            raise C99UnsupportedError(
+                                "`Vec` field in a multi-field enum variant",
+                                item.line,
+                            )
+                    variants.append(_EnumVariant(variant.name, payload_cts))
                 self._enums[item.name] = variants
         self._collect_consts()
         for item in self.program.items:
@@ -617,7 +623,17 @@ class CCodeGen:
             else:
                 lines.append(f"typedef enum {{ {constants} }} pg_{name}_tag;")
                 payloads = " ".join(
-                    f"{v.payload[0]} {v.name};" for v in variants if v.payload
+                    (
+                        f"{v.payload[0]} {v.name};"
+                        if len(v.payload) == 1
+                        else "struct { "
+                        + " ".join(
+                            f"{ct} f{index};" for index, ct in enumerate(v.payload)
+                        )
+                        + f" }} {v.name};"
+                    )
+                    for v in variants
+                    if v.payload
                 )
                 lines.append(
                     f"typedef struct {{ pg_{name}_tag tag; "
@@ -762,7 +778,8 @@ class CCodeGen:
             return releases(ok_ct) or releases(err_ct)
         if ct.startswith("pg_") and ct[3:] in self._enums:
             return any(
-                v.payload and releases(v.payload[0]) for v in self._enums[ct[3:]]
+                v.payload and any(releases(ct) for ct in v.payload)
+                for v in self._enums[ct[3:]]
             )
         return False
 
@@ -887,9 +904,18 @@ class CCodeGen:
         for name, variants in self._enums.items():
             struct = f"pg_{name}"
             arms = [
-                (f"pg_{name}_{variant.name}", variant.name, variant.payload[0])
+                (
+                    f"pg_{name}_{variant.name}",
+                    (
+                        variant.name
+                        if len(variant.payload) == 1
+                        else f"{variant.name}.f{index}"
+                    ),
+                    ct,
+                )
                 for variant in variants
                 if variant.payload
+                for index, ct in enumerate(variant.payload)
             ]
             drops.append((struct, arms))
         for payload_ct, struct in self._options.items():
@@ -2114,14 +2140,17 @@ class CCodeGen:
         variant = self._variant(segments[0], segments[1], line)
         bindings: list[tuple[str, _Var]] = []
         if variant.payload:
-            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+            if len(pat.args) != len(variant.payload):
                 raise C99UnsupportedError("enum destructuring pattern", line)
-            bindings.append(
-                (
-                    pat.args[0].name,
-                    _Var(f"{scrut}.payload.{variant.name}", variant.payload[0]),
+            for index, arg in enumerate(pat.args):
+                if not isinstance(arg, A.PatIdent):
+                    raise C99UnsupportedError("enum destructuring pattern", line)
+                member = (
+                    f"{scrut}.payload.{variant.name}"
+                    if len(variant.payload) == 1
+                    else f"{scrut}.payload.{variant.name}.f{index}"
                 )
-            )
+                bindings.append((arg.name, _Var(member, variant.payload[index])))
         elif pat.args:
             raise C99UnsupportedError("unit variant matched with arguments", line)
         return f"{scrut}.tag == {constant}", bindings
@@ -2300,10 +2329,19 @@ class CCodeGen:
             if self._is_unit_enum(enum_name):
                 return constant
             return f"(pg_{enum_name}){{ {constant}, {{ 0 }} }}"
-        if len(node.args) != 1:
-            raise C99UnsupportedError("payload variant expects one argument", node.line)
-        arg = self._expr(node.args[0])
-        return f"(pg_{enum_name}){{ {constant}, {{ .{variant_name} = {arg} }} }}"
+        if len(node.args) != len(variant.payload):
+            raise C99UnsupportedError(
+                f"payload variant expects {len(variant.payload)} argument(s)", node.line
+            )
+        args = [self._expr(arg) for arg in node.args]
+        if len(args) == 1:
+            return (
+                f"(pg_{enum_name}){{ {constant}, {{ .{variant_name} = {args[0]} }} }}"
+            )
+        members = ", ".join(f".f{index} = {arg}" for index, arg in enumerate(args))
+        return (
+            f"(pg_{enum_name}){{ {constant}, {{ .{variant_name} = {{ {members} }} }} }}"
+        )
 
     def _call(self, node: A.Call) -> str:
         if isinstance(node.func, A.Path):

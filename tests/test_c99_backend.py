@@ -902,7 +902,10 @@ def test_emitted_source_is_plain_c():
             "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",
             "field `P.z`",
         ),
-        ("enum E { Pair(i64, i64) }\nfn f() -> i64 { 0 }", "multi-field enum variant"),
+        (
+            "enum E { V(Vec<i64>, i64) }\nfn f() -> i64 { 0 }",
+            "multi-field enum variant",
+        ),
         (
             "struct S { a: i64 }\nenum E { V(S) }\nfn f() -> i64 { 0 }",
             "enum payload of an aggregate type",

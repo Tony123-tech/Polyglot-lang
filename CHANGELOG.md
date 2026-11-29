@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 enum variants may carry several scalar payload fields: the union member
+  becomes an anonymous `struct { f0, f1, ... }`, construction and destructuring
+  take one argument per field, arity mismatches are refused by name, and drop
+  arms cover each owning field (SPEC 10.123).
 - C99 struct returns transfer ownership: a struct with a `Vec` field gets a
   generated `__poly_drop_<Name>`, the callee moves the returned local out of
   its frame, the caller drops the result, and building a field from an
