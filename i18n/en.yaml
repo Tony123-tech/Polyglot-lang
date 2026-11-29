@@ -38,3 +38,7 @@ messages:
   "code.E009.meaning": "An owned value (String, Vec, struct or enum) was moved, dropped, or borrowed: it is used after a move, used or released after drop(x), dropped twice, or moved/assigned while a borrow on it is still live. Integers, floats, bool, char and references are copied, so this never applies to them."
   "code.E009.tip": "The message prints both lines: where the value moved, was dropped, or got borrowed, and where it was used again."
   "plain.E009": "A value was used after it was moved, dropped, or while it was borrowed. Clone it before the move, or finish the borrow before moving it."
+  "code.E011.title": "private across an import"
+  "code.E011.meaning": "A declaration in another `.poly` file was used without `pub`. Visibility is checked at the import boundary; inside its own file a private function is callable as usual."
+  "code.E011.tip": "Mark the declaration `pub`, or call it from inside the file that declares it."
+  "plain.E011": "A name from another file is private. Add `pub` where it is declared, or keep the call inside that file."

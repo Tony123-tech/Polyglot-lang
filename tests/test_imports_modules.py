@@ -21,7 +21,7 @@ def _write(path, text):
 
 
 def test_bare_import_resolves_from_the_project(tmp_path):
-    _write(tmp_path / "utils.poly", "fn triple(x: i64) -> i64 { x * 3 }\n")
+    _write(tmp_path / "utils.poly", "pub fn triple(x: i64) -> i64 { x * 3 }\n")
     main = _write(
         tmp_path / "main.poly",
         "import utils;\nfn main() -> i64 { triple(2) }\n",
@@ -32,7 +32,7 @@ def test_bare_import_resolves_from_the_project(tmp_path):
 
 
 def test_explicit_poly_file_import(tmp_path):
-    _write(tmp_path / "utils.poly", "fn triple(x: i64) -> i64 { x * 3 }\n")
+    _write(tmp_path / "utils.poly", "pub fn triple(x: i64) -> i64 { x * 3 }\n")
     main = _write(
         tmp_path / "main.poly",
         "import utils.poly;\nfn main() -> i64 { triple(4) }\n",
@@ -43,9 +43,9 @@ def test_explicit_poly_file_import(tmp_path):
 
 def test_local_module_shadows_an_installed_one(tmp_path, monkeypatch):
     installed = tmp_path / "installed"
-    _write(installed / "utils.poly", "fn triple(x: i64) -> i64 { x * 3 }\n")
+    _write(installed / "utils.poly", "pub fn triple(x: i64) -> i64 { x * 3 }\n")
     monkeypatch.setattr(include_expander, "INSTALLED_LIB_DIR", installed)
-    local = _write(tmp_path / "utils.poly", "fn triple(x: i64) -> i64 { x * 4 }\n")
+    local = _write(tmp_path / "utils.poly", "pub fn triple(x: i64) -> i64 { x * 4 }\n")
     _write(
         tmp_path / "main.poly",
         "import utils;\nfn main() -> i64 { triple(2) }\n",
@@ -56,7 +56,7 @@ def test_local_module_shadows_an_installed_one(tmp_path, monkeypatch):
 
 
 def test_missing_import_suggests_the_nearest_module(tmp_path):
-    _write(tmp_path / "utils.poly", "fn triple(x: i64) -> i64 { x * 3 }\n")
+    _write(tmp_path / "utils.poly", "pub fn triple(x: i64) -> i64 { x * 3 }\n")
     main = _write(
         tmp_path / "main.poly",
         "import utlis;\nfn main() -> i64 { 0 }\n",
@@ -67,7 +67,7 @@ def test_missing_import_suggests_the_nearest_module(tmp_path):
 
 
 def test_import_chain_is_expanded_transitively(tmp_path):
-    _write(tmp_path / "base.poly", "fn one() -> i64 { 1 }\n")
+    _write(tmp_path / "base.poly", "pub fn one() -> i64 { 1 }\n")
     _write(
         tmp_path / "utils.poly",
         "import base;\nfn triple(x: i64) -> i64 { x * 3 + one() }\n",

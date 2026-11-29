@@ -423,6 +423,7 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `E008` | `InvalidIntegerParseLiteralError`, `InvalidCastError` | A literal integer could not be parsed, or a literal cannot be represented in the type it is cast to. |
 | `E009` | `MoveError`, `BorrowError` | An ownership violation: an owned value (`String`, `Vec`, struct, enum) is used after it was moved, used or released after `drop(x)`, dropped twice, or moved/assigned while borrowed. The message names the binding and both lines. SPEC 8.16. |
 
+| `E011` | `VisibilityError` | A declaration in an imported `.poly` file was used without `pub`. The message names the declaring file. SPEC 10.106. |
 Fix hints are local and deterministic (currently an edit only for implicit `as`
 casts under `E001`). The language server publishes every syntax error recovered
 from one document together with the front-end check diagnostics, and converts
@@ -509,7 +510,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3275 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3282 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

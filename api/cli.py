@@ -1142,6 +1142,22 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "or got borrowed, and where it was used again."
         ),
     },
+    "E011": {
+        "title": "private across an import",
+        "meaning": (
+            "A declaration in another `.poly` file was used without `pub`. "
+            "Visibility is checked at the import boundary; inside its own file "
+            "a private function is callable as usual."
+        ),
+        "wrong": "// utils.poly\nfn secret() -> i64 { 1 }\n"
+        "// main.poly\nimport utils;\nfn main() -> i64 { secret() }",
+        "fixed": "// utils.poly\npub fn secret() -> i64 { 1 }\n"
+        "// main.poly\nimport utils;\nfn main() -> i64 { secret() }",
+        "tip": (
+            "Mark the declaration `pub`, or call it from inside the file that "
+            "declares it."
+        ),
+    },
 }
 
 

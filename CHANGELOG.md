@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `pub` is enforced across imports: using a non-`pub` declaration from
+  another `.poly` file raises `E011`, naming the declaring file. Private items
+  remain callable inside their own module; namespacing is still flat
+  (SPEC 10.106).
+
 - `import name;` / `import name.poly;` without quotation marks, resolved
   local-first (`name.poly`, `name/index.poly`), then `~/.polyglot/lib`, then
   stdlib. A same-named module in a later root produces a shadow warning; a

@@ -131,6 +131,7 @@ class Node:
 class Program(Node):
     items: list[Item]
     source_lines: dict[int, str] = field(default_factory=dict)
+    modules: dict[int, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

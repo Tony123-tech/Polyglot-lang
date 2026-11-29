@@ -6,6 +6,7 @@ import difflib
 import warnings
 from pathlib import Path
 
+from compiler.analysis.visibility import check_visibility
 from compiler.core.ast_nodes import ImportDecl, IncludeDecl, Item, Program
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
@@ -241,12 +242,22 @@ def _resolve_include_path(item: IncludeDecl, abs_path: Path) -> tuple[Path, bool
     return include_path, False
 
 
+def _module_origin(path: Path) -> str:
+    """Stdlib files are one vendored library, so they share a single origin."""
+    try:
+        path.relative_to(STDLIB_DIR)
+    except ValueError:
+        return str(path)
+    return "<stdlib>"
+
+
 def _expand_items(
     items: list[Item],
     abs_path: Path,
     stack: list[Path],
     std_included: set[Path],
     merged_lines: dict,
+    modules: dict[int, str],
 ) -> list[Item]:
     """Expand includes and imports in item order, sharing the cycle stack."""
     expanded: list[Item] = []
@@ -282,6 +293,10 @@ def _expand_items(
             if is_std:
                 std_included.add(include_path)
             expanded.extend(included.items)
+            modules.update(included.modules)
+            # include! is textual splicing: its items keep the includer's origin.
+            for spliced in included.items:
+                modules[id(spliced)] = _module_origin(abs_path)
             merged_lines.update(included.source_lines)
             continue
         if isinstance(item, ImportDecl):
@@ -312,8 +327,10 @@ def _expand_items(
             except IncludeNotFoundError as e:
                 raise _wrap_include_error(e, item, abs_path) from e
             expanded.extend(imported.items)
+            modules.update(imported.modules)
             merged_lines.update(imported.source_lines)
             continue
+        modules[id(item)] = _module_origin(abs_path)
         expanded.append(item)
     return expanded
 
@@ -377,16 +394,24 @@ def load_program(
     program = parse(lex(source))
     merged_lines = dict(program.source_lines)
     next_stack = stack + [abs_path]
+    modules: dict[int, str] = {}
     expanded_items = _expand_items(
         program.items,
         abs_path,
         next_stack,
         std_included,
         merged_lines,
+        modules,
     )
+    check_visibility(expanded_items, modules)
 
     return Program(
-        program.line, program.col, expanded_items, merged_lines, span=program.span
+        program.line,
+        program.col,
+        expanded_items,
+        merged_lines,
+        modules,
+        span=program.span,
     )
 
 
@@ -400,13 +425,21 @@ def expand_includes(
     abs_path = Path(source_path).expanduser().resolve()
     merged_lines = dict(program.source_lines)
     std_included = set() if _std_included is None else _std_included
+    modules: dict[int, str] = {}
     expanded_items = _expand_items(
         program.items,
         abs_path,
         [abs_path],
         std_included,
         merged_lines,
+        modules,
     )
+    check_visibility(expanded_items, modules)
     return Program(
-        program.line, program.col, expanded_items, merged_lines, span=program.span
+        program.line,
+        program.col,
+        expanded_items,
+        merged_lines,
+        modules,
+        span=program.span,
     )
