@@ -287,14 +287,15 @@ the cached library next to the source (`.so` on macOS).
 Opt-in (`--backend c99` on `run`, `build`, `exec`, `compile`, or
 `get_backend("c99")`); outside the Python/native parity contract. The tested
 subset covers top-level functions, top-level `const` items (scalars and `String`
-with compile-time initialisers), `let`/assignment, `while`, scalar
-`i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`, local
-`Vec<i64>` with `push`/index/`len`, local structs with scalar fields, exclusive
-and inclusive range `for`, and integer `match` over literal/wildcard arms with
-optional guards. Not lowered: `String` concatenation, `Vec` pop/iteration/non-
-`i64` elements, struct/`String`/`Vec` crossing the FFI boundary, non-literal
-patterns, non-range iterators, and `const` of aggregate types or with a
-run-time initialiser. The artifact is a C translation unit
+with compile-time initialisers), generic functions and structs through the shared
+monomorphization pass (`max<T>` emits `max_i64` and `max_f64`), `let`/assignment,
+`while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`,
+local `Vec<i64>` with `push`/index/`len`, local structs with scalar fields,
+exclusive and inclusive range `for`, and integer `match` over literal/wildcard
+arms with optional guards. Not lowered: `String` concatenation, `Vec`
+pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec` crossing
+the FFI boundary, non-literal patterns, non-range iterators, and `const` of
+aggregate types or with a run-time initialiser. The artifact is a C translation unit
 compiled with `cc` and loaded over `ctypes`; sources cache under
 `~/.cache/polyglot-c99`.
 
@@ -430,7 +431,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2957 passed, 92 skipped, 646 deselected (`pytest -q`,
+**Current test status:** 2960 passed, 92 skipped, 646 deselected (`pytest -q`,
 67s on two cores); 644 passed, 3041 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

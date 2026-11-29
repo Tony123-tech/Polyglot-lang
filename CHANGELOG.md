@@ -23,6 +23,9 @@ Version history derived from SPECIFICATION.md Section 11.
   compile-time forms (literals, earlier constants, `-`/`!`, arithmetic and
   comparison, casts); a forward reference, a call, an aggregate type, or an
   assignment to a constant is refused by name.
+- The `c99` backend now runs the front-end monomorphization pass before emitting,
+  so generic functions and generic structs reach it as concrete declarations: `max<T>` becomes `max_i64` and `max_f64`, `Box<T>` becomes `Box_i64` and
+  `Box_f64`. A struct that crosses the FFI boundary is still refused.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

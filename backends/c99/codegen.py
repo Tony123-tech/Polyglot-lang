@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
 
 #: Scalar types this backend can emit. Everything else is refused by name.
@@ -1034,8 +1035,13 @@ class CCodeGen:
 
 
 def emit(program: A.Program) -> str:
-    """Return the C translation unit for ``program``."""
-    return CCodeGen(program=program).emit()
+    """Return the C translation unit for ``program``.
+
+    Generic functions and structs are monomorphized first, so the emitter only
+    ever sees concrete declarations: ``max<T>`` reaches it as ``max_i64`` and
+    ``max_f64`` rather than as a type parameter it cannot represent.
+    """
+    return CCodeGen(program=monomorphize(program)).emit()
 
 
 __all__ = ["BINARY_OPS", "C_TYPES", "C99UnsupportedError", "CCodeGen", "emit"]

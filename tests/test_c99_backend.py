@@ -206,6 +206,43 @@ fn j() -> bool { SMALL }
     assert c99["j"]() == p["j"]() is True
 
 
+def test_generic_functions_are_monomorphized_and_agree():
+    source = """
+fn max<T>(a: T, b: T) -> T { if a > b { a } else { b } }
+fn pick<T>(a: T, b: T) -> T { max(a, b) }
+fn f() -> i64 { pick(3, 9) }
+fn g() -> f64 { pick(1.5, 0.5) }
+"""
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 9
+    assert c99["g"]() == p["g"]() == 1.5
+    assert {"max_i64", "max_f64", "pick_i64", "pick_f64"} <= set(c99)
+    assert c99["max_i64"](2, 7) == p["max_i64"](2, 7) == 7
+    assert c99["max_f64"](2.5, 7.5) == p["max_f64"](2.5, 7.5) == 7.5
+
+
+def test_generic_struct_instantiations_are_monomorphized():
+    # A struct return is still refused across the FFI boundary, so the case
+    # keeps the instantiated struct local and reads a field instead.
+    source = """
+struct Box<T> { value: T }
+fn f() -> i64 { let b: Box<i64> = Box { value: 7 }; b.value }
+fn g() -> f64 { let b: Box<f64> = Box { value: 2.5 }; b.value }
+"""
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 7
+    assert c99["g"]() == p["g"]() == 2.5
+    text = emit(_program(source))
+    assert "typedef struct { long long value; } pg_Box_i64;" in text
+    assert "typedef struct { double value; } pg_Box_f64;" in text
+
+
+def test_generic_instantiation_names_appear_in_the_translation_unit():
+    text = emit(_program("fn id<T>(x: T) -> T { x }\nfn f() -> i64 { id(1) }"))
+    assert "long long pg_id_i64(long long a0)" in text
+    assert "pg_id(" not in text
+
+
 def test_vec_literal_length_and_index_agree():
     source = "fn f() -> i64 { let v: Vec<i64> = vec![7, 8, 9]; v[2] }"
     assert _c99(source)["f"]() == _python(source)["f"]() == 9

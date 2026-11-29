@@ -31,6 +31,7 @@ from backends.c99.codegen import (
     CCodeGen,
     emit,
 )
+from compiler.analysis.monomorph import monomorphize
 from compiler.core.ast_nodes import Program
 
 __all__ = [
@@ -180,7 +181,7 @@ class C99Backend(BackendBase):
 
     def compile(self, program: Program) -> dict:
         self._check_trust()
-        codegen = CCodeGen(program=program)
+        codegen = CCodeGen(program=monomorphize(program))
         source = codegen.emit()
         signatures = codegen.signatures()
         artifact = build_c_source(source, cache_dir=self.cache_dir, cc=self.cc)
