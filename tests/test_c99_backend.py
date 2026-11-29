@@ -243,6 +243,25 @@ def test_struct_is_a_local_only_type_and_crosses_no_boundary():
         emit(_program(returning))
 
 
+def test_for_range_loop_accumulates_agree():
+    source = """
+fn f() -> i64 {
+    let mut s: i64 = 0;
+    for i in 0..3 { s += i; }
+    s
+}
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 3
+
+
+def test_match_integer_arms_agree():
+    source = "fn f(x: i64) -> i64 { match x { 1 => 10, 2 => 20, _ => 0 } }"
+    c99 = _c99(source)
+    python = _python(source)
+    for value, expected in [(1, 10), (2, 20), (9, 0)]:
+        assert c99["f"](value) == python["f"](value) == expected
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -264,7 +283,12 @@ def test_emitted_source_is_plain_c():
             "field `P.z`",
         ),
         ("enum E { A }\nfn f() -> i64 { 0 }", "item EnumDecl"),
-        ("fn f() -> i64 { for i in 0..3 { } 0 }", "`for`"),
+        ("fn f() -> i64 { for i in 0..=3 { } 0 }", "inclusive `..=` range"),
+        (
+            "fn f(x: i64) -> i64 { match x { 1 if x > 0 => 1, _ => 0 } }",
+            "`match` guard",
+        ),
+        ("fn f(x: i64) -> i64 { match x { 1 => 1 } }", "non-exhaustive `match`"),
         ("fn f() -> i64 { let x = missing(1); 0 }", "call to `missing`"),
         ("fn f(s: str) -> i64 { 0 }", "type `str`"),
         ("fn f(x: i64) -> i64 { 'outer: loop { break 'outer; } }", "labelled loop"),

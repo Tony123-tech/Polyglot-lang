@@ -7,8 +7,9 @@ Python backend? It is deliberately small. The supported slice is scalar numerics
 return, equality and ``len``), a local ``Vec<i64>`` (literal, ``push``, indexing
 and ``len``, kept inside one generated function), local scalar-field structs
 (literal and field read/write), control flow
-(``if``/``while``/``loop``, ``break``, ``continue``, ``return``), user function
-calls and casts between the two numeric types.
+(``if``/``while``/``loop``/``for`` over a range, ``match`` on integers,
+``break``/``continue``/``return``), user function calls and casts between the
+two numeric types.
 
 Anything outside that slice is refused by name, with the line it came from, rather
 than emitted as something that compiles but means a different thing. A refusal is
@@ -114,8 +115,6 @@ def _c_string_literal(value: str) -> str:
 
 #: Constructs whose node class name is not the word a reader would use.
 _EXPR_LABELS = {
-    "For": "`for` loop",
-    "MatchExpr": "`match`",
     "IfLet": "`if let`",
     "WhileLet": "`while let`",
     "MethodCall": "method call",
@@ -432,13 +431,12 @@ class CCodeGen:
         if isinstance(expr, A.IfExpr):
             return self._emit_if(expr, indent=indent, as_value=False)
         if isinstance(expr, A.For):
-            raise C99UnsupportedError("`for` loop", expr.line)
-        if isinstance(expr, (A.WhileLet, A.IfLet, A.MatchExpr)):
+            return self._emit_for(expr, indent=indent)
+        if isinstance(expr, (A.WhileLet, A.IfLet)):
             raise C99UnsupportedError(
                 {
                     "WhileLet": "`while let`",
                     "IfLet": "`if let`",
-                    "MatchExpr": "`match`",
                 }[type(expr).__name__],
                 expr.line,
             )
@@ -522,6 +520,38 @@ class CCodeGen:
         lines.append(f"{indent}}}")
         return lines
 
+    def _emit_for(self, node: A.For, *, indent: str) -> list[str]:
+        if node.label is not None:
+            raise C99UnsupportedError("labelled loop", node.line)
+        if not isinstance(node.pattern, A.PatIdent):
+            raise C99UnsupportedError("destructuring loop pattern", node.line)
+        if not isinstance(node.iter, A.Range):
+            raise C99UnsupportedError("`for` over a non-range iterator", node.line)
+        rng = node.iter
+        if rng.inclusive:
+            raise C99UnsupportedError("inclusive `..=` range", node.line)
+        if rng.start is None or rng.end is None:
+            raise C99UnsupportedError("open range", node.line)
+        start = self._expr(rng.start)
+        end = self._expr(rng.end)
+        self._counter += 1
+        c_name = f"v{self._counter}_{node.pattern.name}"
+        self._scopes.append({node.pattern.name: _Var(c_name, C_TYPES["i64"])})
+        self._in_loop += 1
+        lines = [
+            f"{indent}for (long long {c_name} = {start}; "
+            f"{c_name} < {end}; {c_name} += 1) {{"
+        ]
+        try:
+            lines.extend(
+                self._emit_block(node.body, indent=indent + "    ", as_void_tail=True)
+            )
+        finally:
+            self._in_loop -= 1
+            self._scopes.pop()
+        lines.append(f"{indent}}}")
+        return lines
+
     # ---- expressions -------------------------------------------------------
 
     def _lvalue(self, node: A.Expr) -> str:
@@ -581,6 +611,8 @@ class CCodeGen:
             return self._call(node)
         if isinstance(node, A.Cast):
             return self._cast(node)
+        if isinstance(node, A.MatchExpr):
+            return self._match_expr(node)
         if isinstance(node, A.IfExpr):
             return self._if_value(node)
         named = _EXPR_LABELS.get(type(node).__name__)
@@ -667,6 +699,33 @@ class CCodeGen:
         if node.name not in fields:
             raise C99UnsupportedError(f"field `{struct_name}.{node.name}`", node.line)
         return f"({self._expr(node.receiver)}.{node.name})"
+
+    def _match_pattern(self, pat: A.Pattern, scrut: str, line: int) -> str | None:
+        if isinstance(pat, A.PatWildcard):
+            return None
+        if isinstance(pat, A.PatLiteral) and isinstance(pat.value, A.LitInt):
+            return f"{scrut} == {self._expr(pat.value)}"
+        raise C99UnsupportedError("`match` pattern", line)
+
+    def _match_expr(self, node: A.MatchExpr) -> str:
+        scrut = self._expr(node.scrutinee)
+        branches: list[tuple[str, str]] = []
+        fallback: str | None = None
+        for arm in node.arms:
+            if arm.guard is not None:
+                raise C99UnsupportedError("`match` guard", node.line)
+            condition = self._match_pattern(arm.pattern, scrut, node.line)
+            body = self._expr(arm.body)
+            if condition is None:
+                fallback = body
+            else:
+                branches.append((condition, body))
+        if fallback is None:
+            raise C99UnsupportedError("non-exhaustive `match`", node.line)
+        result = fallback
+        for condition, body in reversed(branches):
+            result = f"({condition} ? {body} : {result})"
+        return result
 
     def _call(self, node: A.Call) -> str:
         if not isinstance(node.func, A.Ident):

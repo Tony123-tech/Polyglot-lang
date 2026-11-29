@@ -4,7 +4,8 @@ Supported today, and nothing else: ``i64``/``f64``/``bool``/``String`` parameter
 and returns, a local ``Vec<i64>`` (literal, ``push``, indexing, ``len``), local
 scalar-field structs (literal and field read/write), ``let``
 (annotated or inferable), assignment and compound assignment,
-``if``/``while``/``loop`` with ``break``/``continue``/``return``, user function
+``if``/``while``/``loop``/``for`` and integer ``match`` with
+``break``/``continue``/``return``, user function
 calls, and casts between the numeric types. Everything else raises
 :class:`C99UnsupportedError` naming the construct and the line, because a
 half-supported backend that emits plausible C is worse than one that refuses.
