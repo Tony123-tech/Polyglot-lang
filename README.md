@@ -337,10 +337,13 @@ with compile-time initialisers), generic functions and structs through the share
 monomorphization pass (`max<T>` emits `max_i64` and `max_f64`), `let`/assignment,
 `while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`,
 local `Vec<T>` over scalar elements (`i64`/`bool`/`f64`, plus borrowed
-`Vec<String>` element pointers) with `push`/index/`len`, passed by borrowed
-`&Vec<T>` parameter or returned as an owned value, local structs with scalar fields,
-local enums — unit variants lower to a C `typedef enum`, single scalar, `String`,
-or local `Vec<i64>` payload variants to a tagged struct (`tag` + `union`),
+`Vec<String>` element pointers) with `push`/index/`len`/`is_empty`/`contains`, passed
+by a borrowed `&Vec<T>` parameter, a mutable `&mut Vec<T>` parameter that may
+`push` and assign elements, or returned as an owned value; structs with scalar
+fields, a borrowed `String` field, or a `Vec` field — the last one gets a
+generated `__poly_drop_<Name>` and may be returned by value; local enums — unit variants lower to a C `typedef enum`, single scalar, `String`,
+or local `Vec<i64>` payload variants, and several scalar payload fields as
+an anonymous struct member, to a tagged struct (`tag` + `union`),
 matched by variant path or destructuring bind, built-in `Option<T>` over a
 scalar, `String`, or local `Vec<i64>` payload to a tagged struct matched by
 `Some`/`None`, built-in `Result<T, E>` over scalar, `String`, or local
@@ -356,7 +359,8 @@ scalar is captured by value and a scalar the closure assigns to by reference
 capture struct plus a static callback, its fat struct instance built at the
 `let` site and invoked through that local. Not lowered: `String` concatenation,
 `Vec` pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/
-enum/`Option`/`Result` crossing the FFI boundary, multi-field enum variants and
+enum/`Option`/`Result` crossing the FFI boundary, a struct field built by moving
+an owned local, a `Vec` field inside a multi-field enum variant,
 struct/non-`i64`-`Vec` enum/Option/Result payloads, reassignment of an owned
 local,
 closures capturing `String`/`Vec`/struct/enum values or taking/returning
