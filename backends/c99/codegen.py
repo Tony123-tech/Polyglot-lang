@@ -40,6 +40,11 @@ C_TYPES = {
     "String": "const char *",
 }
 
+#: Scalar payload types accepted inside an ``Option``/``Result`` instance.
+#: Aggregates (`String`, `Vec`, structs) stay refused in this slice.
+SCALAR_C_TYPES = {"i64": "long long", "f64": "double", "bool": "int"}
+_C_TYPE_SLUG = {ct: slug for slug, ct in SCALAR_C_TYPES.items()}
+
 #: The C representation of a Polyglot ``String``. Kept separate so the emitter
 #: can tell pointer-backed strings apart from the plain scalar types above.
 STRING_C_TYPE = C_TYPES["String"]
@@ -186,6 +191,9 @@ class CCodeGen:
     #: renders a tag enum plus a tagged struct. Payload variants carry one
     #: scalar field only; aggregates and multi-field variants are refused.
     _enums: dict[str, list[_EnumVariant]] = field(default_factory=dict)
+    #: ``Option<T>`` instances by payload C type, mapped to their struct name.
+    #: Only scalar payloads are registered; the tagged struct stays local.
+    _options: dict[str, str] = field(default_factory=dict)
     #: Top-level `const` items, in declaration order. They become file-scope
     #: objects so a function body can read them without a parameter.
     _consts: dict[str, _Var] = field(default_factory=dict)
@@ -241,6 +249,7 @@ class CCodeGen:
             header.append(f"typedef struct {{ {members}; }} pg_{name};")
             header.append("")
         header.extend(self._emit_enums())
+        header.extend(self._emit_options())
         header.extend(self._emit_consts())
         protos = [
             f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
@@ -308,6 +317,10 @@ class CCodeGen:
                 raise C99UnsupportedError("enum parameter", item.line)
             if self._is_enum_type(ret):
                 raise C99UnsupportedError("enum return value", item.line)
+            if any(self._is_option_type(p) for p in params):
+                raise C99UnsupportedError("Option parameter", item.line)
+            if self._is_option_type(ret):
+                raise C99UnsupportedError("Option return value", item.line)
             if any(self._is_struct_type(p) for p in params):
                 raise C99UnsupportedError("struct parameter", item.line)
             if self._is_struct_type(ret):
@@ -403,6 +416,36 @@ class CCodeGen:
             and c_type != VEC_C_TYPE
             and c_type[3:] in self._enums
         )
+
+    def _register_option(self, arg_ty: A.Type, line: int) -> str:
+        if not isinstance(arg_ty, A.TypeName) or arg_ty.name not in SCALAR_C_TYPES:
+            rendered = _type_label(arg_ty)
+            raise C99UnsupportedError(f"Option payload `{rendered}`", line)
+        payload_ct = SCALAR_C_TYPES[arg_ty.name]
+        struct = f"pg_option_{arg_ty.name}"
+        self._options.setdefault(payload_ct, struct)
+        return struct
+
+    def _is_option_type(self, c_type: str) -> bool:
+        return c_type in self._options.values()
+
+    @staticmethod
+    def _option_payload_ct(struct: str) -> str:
+        slug = struct[len("pg_option_") :]
+        return SCALAR_C_TYPES[slug]
+
+    def _emit_options(self) -> list[str]:
+        lines: list[str] = []
+        for payload_ct, struct in self._options.items():
+            lines.append(
+                f"typedef enum {{ {struct}_some, {struct}_none }} {struct}_tag;"
+            )
+            lines.append(
+                f"typedef struct {{ {struct}_tag tag; union {{ {payload_ct} some; }} payload; }} "
+                f"{struct};"
+            )
+            lines.append("")
+        return lines
 
     def _emit_consts(self) -> list[str]:
         """Render every constant as a file-scope object, in declaration order."""
@@ -517,6 +560,13 @@ class CCodeGen:
                 return f"pg_{ty.name}"
             if ty.name in self._enums:
                 return f"pg_{ty.name}"
+            if ty.name == "Option":
+                if len(ty.args) != 1:
+                    raise C99UnsupportedError(
+                        f"type `Option<{', '.join(_type_label(a) for a in ty.args)}>`",
+                        ty.line or line,
+                    )
+                return self._register_option(ty.args[0], ty.line or line)
             if not ty.args and ty.name in C_TYPES:
                 return C_TYPES[ty.name]
             if ty.name == "Vec":
@@ -840,6 +890,10 @@ class CCodeGen:
             return self._lookup(node.name, node.line).c_name
         if isinstance(node, A.Path):
             return self._enum_path_value(node)
+        if isinstance(node, A.OptionSome):
+            return self._option_some(node)
+        if isinstance(node, A.OptionNone):
+            return self._option_none(node)
         if isinstance(node, A.Paren):
             return f"({self._expr(node.inner)})"
         if isinstance(node, A.Unary):
@@ -975,18 +1029,38 @@ class CCodeGen:
             raise C99UnsupportedError("unit variant matched with arguments", line)
         return f"{scrut}.tag == {constant}", bindings
 
+    def _match_option_pattern(
+        self, pat: A.Pattern, scrut: str, struct: str, line: int
+    ) -> tuple[str, list[tuple[str, _Var]]]:
+        payload_ct = self._option_payload_ct(struct)
+        if isinstance(pat, A.PatEnum) and pat.path == "Some":
+            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+                raise C99UnsupportedError("Option destructuring pattern", line)
+            bindings = [(pat.args[0].name, _Var(f"{scrut}.payload.some", payload_ct))]
+            return f"{scrut}.tag == {struct}_some", bindings
+        if isinstance(pat, A.PatPath) and pat.path == "None":
+            return f"{scrut}.tag == {struct}_none", []
+        raise C99UnsupportedError("`match` pattern", line)
+
     def _match_expr(self, node: A.MatchExpr) -> str:
         scrut = self._expr(node.scrutinee)
         scrut_type = self._infer(node.scrutinee)
-        enum_variants: set[str] | None = None
+        exhaustive_variants: set[str] | None = None
         if scrut_type is not None and self._is_enum_type(scrut_type):
-            enum_variants = {v.name for v in self._enums[scrut_type[3:]]}
+            exhaustive_variants = {v.name for v in self._enums[scrut_type[3:]]}
+        elif scrut_type is not None and self._is_option_type(scrut_type):
+            exhaustive_variants = {"some", "none"}
         covered: set[str] = set()
         branches: list[tuple[str, str]] = []
         fallback: str | None = None
         for arm in node.arms:
             bindings: list[tuple[str, _Var]] = []
-            if isinstance(arm.pattern, A.PatEnum):
+            if scrut_type is not None and self._is_option_type(scrut_type):
+                pattern_test, bindings = self._match_option_pattern(
+                    arm.pattern, scrut, scrut_type, node.line
+                )
+                covered.add("some" if isinstance(arm.pattern, A.PatEnum) else "none")
+            elif isinstance(arm.pattern, A.PatEnum):
                 pattern_test, bindings = self._match_enum_pattern(
                     arm.pattern, scrut, node.line
                 )
@@ -1020,7 +1094,7 @@ class CCodeGen:
             else:
                 branches.append((condition, body))
         if fallback is None:
-            if enum_variants is not None and covered == enum_variants:
+            if exhaustive_variants is not None and covered == exhaustive_variants:
                 result = branches[-1][1]
                 branches = branches[:-1]
             else:
@@ -1030,6 +1104,24 @@ class CCodeGen:
         for condition, body in reversed(branches):
             result = f"({condition} ? {body} : {result})"
         return result
+
+    def _option_some(self, node: A.OptionSome) -> str:
+        ct = self._infer(node.value)
+        if ct not in _C_TYPE_SLUG:
+            raise C99UnsupportedError(
+                "Option payload of an unsupported type", node.line
+            )
+        struct = self._options.setdefault(ct, f"pg_option_{_C_TYPE_SLUG[ct]}")
+        arg = self._expr(node.value)
+        return f"({struct}){{ {struct}_some, {{ .some = {arg} }} }}"
+
+    def _option_none(self, node: A.OptionNone) -> str:
+        if len(self._options) != 1:
+            raise C99UnsupportedError(
+                "annotate the `None` constructor with its Option type", node.line
+            )
+        struct = next(iter(self._options.values()))
+        return f"({struct}){{ {struct}_none, {{ 0 }} }}"
 
     def _enum_path_value(self, node: A.Path) -> str:
         segments = node.segments
@@ -1171,6 +1263,15 @@ class CCodeGen:
         if isinstance(node, A.Path):
             if len(node.segments) == 2 and node.segments[0] in self._enums:
                 return f"pg_{node.segments[0]}"
+            return None
+        if isinstance(node, A.OptionSome):
+            ct = self._infer(node.value)
+            if ct in _C_TYPE_SLUG:
+                struct = f"pg_option_{_C_TYPE_SLUG[ct]}"
+                self._options.setdefault(ct, struct)
+                return struct
+            return None
+        if isinstance(node, A.OptionNone):
             return None
         if isinstance(node, A.Paren):
             return self._infer(node.inner)

@@ -430,6 +430,51 @@ def test_payload_enum_tagged_struct_renders():
     )
 
 
+def test_option_some_none_match_agrees():
+    source = """
+    fn f(x: i64) -> i64 {
+        let o = Some(x);
+        match o { Some(n) => n, None => 0 }
+    }
+    fn g() -> i64 {
+        let o: Option<i64> = None;
+        match o { Some(n) => n, None => 42 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["f"](7) == p["f"](7) == 7
+    assert c99["g"]() == p["g"]() == 42
+
+
+def test_option_float_and_bool_payload_agree():
+    source = """
+    fn h(x: f64) -> f64 {
+        let o = Some(x);
+        match o { Some(n) => n, None => 0.0 }
+    }
+    fn b() -> bool {
+        let o = Some(true);
+        match o { Some(v) => v, None => false }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["h"](2.5) == p["h"](2.5) == 2.5
+    assert c99["b"]() == p["b"]() is True
+
+
+def test_option_tagged_struct_renders():
+    source = "fn f() -> i64 { let o = Some(1); 0 }"
+    text = emit(_program(source))
+    assert (
+        "typedef enum { pg_option_i64_some, pg_option_i64_none } pg_option_i64_tag;"
+        in text
+    )
+    assert (
+        "typedef struct { pg_option_i64_tag tag; union { long long some; } payload; } "
+        "pg_option_i64;" in text
+    )
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -461,6 +506,12 @@ def test_emitted_source_is_plain_c():
         ),
         ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
         ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
+        (
+            'fn f() -> i64 { let o: Option<String> = Some("x"); 0 }',
+            "Option payload `String`",
+        ),
+        ("fn f(o: Option<i64>) -> i64 { 0 }", "Option parameter"),
+        ("fn f() -> Option<i64> { Some(1) }", "Option return value"),
         ("fn f(x: i64) -> i64 { match x { 1 => 1 } }", "non-exhaustive `match`"),
         (
             "fn f(x: i64) -> i64 { match x { _ if x > 0 => 1 } }",

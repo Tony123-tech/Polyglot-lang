@@ -40,6 +40,13 @@ Version history derived from SPECIFICATION.md Section 11.
   sees the binding too. Multi-field and aggregate (`String`/`Vec`/struct)
   payloads, non-identifier destructuring, and the enum crossing the FFI boundary
   remain refused.
+- The `c99` backend also lowers built-in `Option<T>` over a scalar payload
+  (`i64`/`f64`/`bool`) to a tagged struct: `Some(x)`/`None` and `Some(n)`/`None`
+  match arms lower to a per-instance tag enum plus a `tag` + `union` struct, with
+  the binding on the `some` member. Aggregate payloads (`String`/`Vec`/struct/
+  `usize`), the `Option` crossing the FFI boundary, non-identifier destructuring,
+  and an ambiguous bare `None` across multiple registered instances remain
+  refused; annotate the `None` constructor with its `Option` type instead.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
