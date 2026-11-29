@@ -211,6 +211,8 @@ class _Var:
     #: True when the value was moved into another binding, so this slot no
     #: longer owns its heap resource and must not be dropped at scope exit.
     moved: bool = False
+    #: True when this String slot owns the malloc'd result of a concatenation.
+    owned_string: bool = False
 
 
 @dataclass
@@ -641,6 +643,14 @@ class CCodeGen:
             # A Polyglot String is a borrowed static literal in this slice; it
             # owns no heap, so the primitive is a deliberate no-op.
             "static inline void __poly_drop_String(const char **v) { (void)v; }",
+            "static inline void __poly_drop_owned_String(char **v) { free(*v); *v = 0; }",
+            "static char *pg_string_concat(const char *a, const char *b) {",
+            "    size_t la = strlen(a), lb = strlen(b);",
+            "    char *out = malloc(la + lb + 1);",
+            "    memcpy(out, a, la);",
+            "    memcpy(out + la, b, lb + 1);",
+            "    return out;",
+            "}",
             "static inline void __poly_drop_vec_i64(pg_vec_i64 *v) {",
             "    free(v->data);",
             "    v->data = 0;",
@@ -692,6 +702,8 @@ class CCodeGen:
         """One drop statement for ``var`` at scope exit, or ``None`` to skip."""
         if var.moved:
             return None
+        if var.owned_string:
+            return f"__poly_drop_owned_String(&{var.c_name});"
         fn = self._drop_fn_name(var.c_type)
         return None if fn is None else f"{fn}(&{var.c_name});"
 
@@ -1095,7 +1107,21 @@ class CCodeGen:
             c_type = self._infer(stmt.value)
         else:
             c_type = None
-        value = self._expr(stmt.value) if stmt.value is not None else None
+        concat_string = (
+            c_type == STRING_C_TYPE
+            and isinstance(stmt.value, A.Binary)
+            and stmt.value.op == "+"
+            and not (
+                isinstance(stmt.value.left, A.LitStr)
+                and isinstance(stmt.value.right, A.LitStr)
+            )
+        )
+        previous_flag = getattr(self, "_allow_concat", False)
+        self._allow_concat = concat_string
+        try:
+            value = self._expr(stmt.value) if stmt.value is not None else None
+        finally:
+            self._allow_concat = previous_flag
         if c_type is None:
             raise C99UnsupportedError(
                 "`let` without an annotation whose type cannot be inferred", stmt.line
@@ -1118,15 +1144,16 @@ class CCodeGen:
                     owned_list.remove(source_var)
         self._counter += 1
         c_name = f"v{self._counter}_{stmt.pattern.name}"
-        new_var = _Var(c_name=c_name, c_type=c_type)
+        new_var = _Var(c_name=c_name, c_type=c_type, owned_string=concat_string)
         self._scopes[-1][stmt.pattern.name] = new_var
-        if self._owns_heap_ct(c_type):
+        if self._owns_heap_ct(c_type) or concat_string:
             self._owned[-1].append(new_var)
+        decl_type = "char *" if concat_string else c_type
         if value is None:
             # C has no uninitialised-but-declared form worth relying on; `= 0`
             # keeps the emitted code deterministic under -O2 and under valgrind.
-            return [f"{indent}{c_type} {c_name} = 0;"]
-        return [f"{indent}{c_type} {c_name} = {value};"]
+            return [f"{indent}{decl_type} {c_name} = 0;"]
+        return [f"{indent}{decl_type} {c_name} = {value};"]
 
     def _emit_expr_stmt(self, stmt: A.ExprStmt, *, indent: str) -> list[str]:
         expr = stmt.expr
@@ -1680,8 +1707,11 @@ class CCodeGen:
             if node.op == "+":
                 if isinstance(node.left, A.LitStr) and isinstance(node.right, A.LitStr):
                     return _c_string_literal(node.left.value + node.right.value)
+                if getattr(self, "_allow_concat", False):
+                    return f"pg_string_concat({self._expr(node.left)}, {self._expr(node.right)})"
                 raise C99UnsupportedError(
-                    "string concatenation that needs allocation", node.line
+                    "string concatenation outside `let` needs ownership rules",
+                    node.line,
                 )
             raise C99UnsupportedError("string concatenation", node.line)
         c_op = BINARY_OPS.get(node.op)
@@ -2126,6 +2156,8 @@ class CCodeGen:
             right = self._infer(node.right)
             if left is None or right is None:
                 return None
+            if node.op == "+" and STRING_C_TYPE in (left, right):
+                return STRING_C_TYPE
             if left == C_TYPES["f64"] or right == C_TYPES["f64"]:
                 if node.op in BITWISE_OPS:
                     return None

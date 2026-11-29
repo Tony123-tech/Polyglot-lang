@@ -821,6 +821,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.112** A function or struct MAY be marked `#[lock(rank = N)]`; struct rank applies to the methods in its `impl` blocks that do not carry their own rank. Calling a function of a strictly higher rank from one of a lower rank MUST be reported as `E010`, and the message MUST show the witness chain from the outer function to the higher-rank callee. Ranks are static: unranked functions are unchecked and no runtime support is required. Same-rank and descending-rank calls are allowed.
 
 - **10.113** In the C99 backend a `String` is a borrowed `const char *`, so `a + b` MUST be refused unless both operands are string literals, in which case the concatenation MUST be folded at compile time into one literal. An allocation-backed concatenation is out of scope until the backend owns its strings (M3l).
+
+- **10.114** In the C99 backend a concatenation bound by `let` (both operands non-literal Strings) MUST allocate through `pg_string_concat` and the binding MUST own that buffer: it is declared `char *` and released by `__poly_drop_owned_String` at every scope exit, including `return`, `break` and `continue`. A concatenation outside a `let` binding MUST be refused by name until ownership transfer (parameters, returns, assignment) is specified; that boundary is the remaining part of M3l, and 0-leak verification needs the valgrind CI gate.
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.
@@ -887,7 +889,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3303 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3304 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

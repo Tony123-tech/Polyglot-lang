@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `let`-bound String concatenation is owned: `pg_string_concat`, `char *`
+  binding and `__poly_drop_owned_String` at every scope exit; other positions
+  are still refused by name (SPEC 10.114).
 - C99 folds adjacent string literals (`"foo" + "bar"`) at compile time;
   variable concatenation is still refused by name (SPEC 10.113).
 - `#[lock(rank = N)]` on functions and structs is enforced statically: a

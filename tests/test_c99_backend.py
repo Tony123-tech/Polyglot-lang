@@ -1006,6 +1006,17 @@ def test_unsupported_constructs_are_refused_by_name(source, needle):
     assert needle in str(raised.value), str(raised.value)
 
 
+def test_let_bound_string_concatenation_owns_and_frees():
+    text = emit(
+        _program(
+            'fn f(a: String, b: String) -> i64 { let s = a + b; if s == "x" { 1 } else { 0 } }'
+        )
+    )
+    assert "pg_string_concat(a0, a1)" in text
+    assert "char * v1_s = pg_string_concat" in text
+    assert "__poly_drop_owned_String(&v1_s);" in text
+
+
 def test_adjacent_string_literals_fold_at_compile_time():
     text = emit(
         _program('fn f() -> i64 { if "foo" + "bar" == "foobar" { 1 } else { 0 } }')

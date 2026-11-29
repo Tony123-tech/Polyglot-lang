@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3303 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3304 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -100,7 +100,12 @@ is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
 
-**C99 literal concatenation (10.113).** The C99 `String` is borrowed (`const char *`), and that decision predates M3l. `"foo" + "bar"` now folds into one literal at compile time, which needs no ownership and no `free`; `a + b` with variables is still refused by name, and the message says the case that needs allocation. Making the backend own strings would turn every literal into a `strdup`, change drop from a no-op to `free`, and rewrite every return path — that stays behind M3l.
+**C99 literal concatenation (10.113).** The C99 `String` is borrowed (`const char *`), and that decision predates M3l. `"foo" + "bar"` now folds into one literal at compile time, which needs no ownership and no `free`; `a + b` with variables is still refused by name, and the message says the case that needs allocation. The first owned case now exists: a `let`-bound concatenation allocates through
+`pg_string_concat`, the binding is `char *`, and `__poly_drop_owned_String`
+frees it at every scope exit. Everything else still treats a String as
+borrowed, and a concatenation outside `let` is refused by name — transferring
+ownership through parameters and returns is the rest of M3l, together with the
+valgrind CI gate that can prove 0-leak.
 
 **Lock ranks (10.112).** `#[lock(rank = N)]` was already readable as a generic
 attribute, so E010 needed no parser work: a pass reads ranks from functions and
