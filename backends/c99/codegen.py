@@ -286,6 +286,8 @@ class _FnSig:
     ret_type: str
     #: True when the function returns a String it allocated and transfers out.
     owned_ret: bool = False
+    #: Parameter indexes declared `own`: the callee destroys those Strings.
+    owned_params: tuple[int, ...] = ()
 
 
 @dataclass
@@ -468,6 +470,17 @@ class CCodeGen:
             if item.body is None:
                 raise C99UnsupportedError("function without a body", item.line)
             params = [self._type_of(param.ty, item.line) for param in item.params]
+            owned_params = tuple(
+                index
+                for index, param in enumerate(item.params)
+                if getattr(param, "is_owned", False)
+            )
+            for index in owned_params:
+                if params[index] != STRING_C_TYPE:
+                    raise C99UnsupportedError(
+                        "`own` parameter that is not a String", item.line
+                    )
+                params[index] = "char *"
             ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
             owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
             if VEC_C_TYPE in params:
@@ -495,6 +508,7 @@ class CCodeGen:
                 param_types=params,
                 ret_type=ret,
                 owned_ret=owned_ret,
+                owned_params=owned_params,
             )
 
     def _collect_consts(self) -> None:
@@ -1011,9 +1025,14 @@ class CCodeGen:
                 raise C99UnsupportedError(
                     "destructuring parameter", param.line or fn.line
                 )
-            self._scopes[0][pattern.name] = _Var(
-                c_name=f"a{index}", c_type=sig.param_types[index]
+            var = _Var(
+                c_name=f"a{index}",
+                c_type=sig.param_types[index],
+                owned_string=index in sig.owned_params,
             )
+            self._scopes[0][pattern.name] = var
+            if var.owned_string:
+                self._owned[0].append(var)
         assert fn.body is not None
         lines = [
             f"{'char *' if sig.owned_ret else sig.ret_type} "
@@ -1022,7 +1041,13 @@ class CCodeGen:
         allowed_concat = getattr(self, "_allow_concat", False)
         self._allow_concat = sig.owned_ret
         try:
-            lines.extend(self._emit_block(fn.body, indent="    ", as_void_tail=False))
+            lines.extend(
+                self._emit_block(
+                    fn.body, indent="    ", as_void_tail=False, drops_to_params=True
+                )
+            )
+            if not self._terminated[0]:
+                lines.extend(self._drops_in_scope(0, "    "))
         finally:
             self._allow_concat = allowed_concat
         lines.append("}")
@@ -1035,6 +1060,7 @@ class CCodeGen:
         indent: str,
         as_void_tail: bool,
         scope_kind: str = "block",
+        drops_to_params: bool = False,
     ) -> list[str]:
         self._push_scope(scope_kind)
         lines: list[str] = []
@@ -1043,7 +1069,11 @@ class CCodeGen:
                 lines.extend(self._emit_stmt(stmt, indent=indent))
             if block.tail is not None:
                 expr = self._expr(block.tail)
-                drops = self._drop_scope(indent)
+                if drops_to_params:
+                    drops = self._drops_from(0, indent)
+                    self._mark_terminated(0)
+                else:
+                    drops = self._drop_scope(indent)
                 if as_void_tail or self._ret_type == "void":
                     lines.append(f"{indent}(void)({expr});")
                     lines.extend(drops)
@@ -1080,10 +1110,18 @@ class CCodeGen:
                 f"{indent}{self._lvalue(stmt.target)} {op}= {self._expr(stmt.value)};"
             ]
         if isinstance(stmt, A.Return):
-            # Release every owned local still in scope (parameters own nothing),
-            # evaluating the returned value first when one is present.
-            drops = self._drops_from(1, indent)
-            self._mark_terminated(1)
+            # Release every owned local still in scope, evaluating the returned
+            # value first when one is present. Returning an owned name moves it
+            # out of the frame instead of releasing it.
+            if isinstance(stmt.value, A.Ident):
+                var = self._lookup_local(stmt.value.name)
+                if var is not None and var.owned_string:
+                    var.moved = True
+                    for owned_list in self._owned:
+                        if var in owned_list:
+                            owned_list.remove(var)
+            drops = self._drops_from(0, indent)
+            self._mark_terminated(0)
             if stmt.value is None:
                 return [*drops, f"{indent}return;"]
             if self._ret_type == "void":
@@ -2063,7 +2101,42 @@ class CCodeGen:
                 f"(declared with {len(sig.param_types)})",
                 node.line,
             )
-        return f"{sig.c_name}({', '.join(self._expr(arg) for arg in node.args)})"
+        args = [
+            self._call_arg(name, sig, index, arg) for index, arg in enumerate(node.args)
+        ]
+        return f"{sig.c_name}({', '.join(args)})"
+
+    def _call_arg(self, name: str, sig: _FnSig, index: int, arg: A.Expr) -> str:
+        """Emit one argument; an `own` parameter takes the buffer over."""
+        if index not in sig.owned_params:
+            return self._expr(arg)
+        if isinstance(arg, A.Ident):
+            var = self._lookup_local(arg.name)
+            if var is not None and var.owned_string and not var.moved:
+                var.moved = True
+                for owned_list in self._owned:
+                    if var in owned_list:
+                        owned_list.remove(var)
+                return var.c_name
+            raise C99UnsupportedError(
+                f"passing a borrowed String to the `own` parameter of `{name}`",
+                arg.line,
+            )
+        if (
+            isinstance(arg, A.Call)
+            and isinstance(arg.func, A.Ident)
+            and getattr(self._sigs.get(arg.func.name), "owned_ret", False)
+        ):
+            allowed = getattr(self, "_allow_owned_call", False)
+            self._allow_owned_call = True
+            try:
+                return self._expr(arg)
+            finally:
+                self._allow_owned_call = allowed
+        raise C99UnsupportedError(
+            f"passing a borrowed String to the `own` parameter of `{name}`",
+            arg.line,
+        )
 
     def _cast(self, node: A.Cast) -> str:
         target = self._type_of(node.ty, node.line)

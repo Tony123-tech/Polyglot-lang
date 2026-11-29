@@ -755,6 +755,8 @@ Stmt = LetStmt | ExprStmt | ItemStmt | ErrDeferStmt | DeferStmt
 class FnParam(Node):
     pattern: Pattern
     ty: Type | None
+    #: True for `own s: String`: the callee takes ownership and destroys it.
+    is_owned: bool = False
 
 
 @dataclass

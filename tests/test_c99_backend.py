@@ -1005,6 +1005,44 @@ def test_unsupported_constructs_are_refused_by_name(source, needle):
     assert needle in str(raised.value), str(raised.value)
 
 
+def test_own_parameter_destroys_its_argument_at_tail_exit():
+    text = emit(
+        _program(
+            "fn mk(a: String, b: String) -> String { a + b }\n"
+            'fn take(own s: String) -> i64 { if s == "xy" { 1 } else { 0 } }\n'
+            'fn f() -> i64 { let s = mk("x", "y"); take(s) }'
+        )
+    )
+    body = text.split("long long pg_take(char * a0) {", 1)[1].split("\n}", 1)[0]
+    assert "__poly_drop_owned_String(&a0);" in body
+    assert body.index("__poly_drop_owned_String") < body.index("return v")
+    # The caller moved `s` into the callee, so it must not drop it again.
+    assert "__poly_drop_owned_String(&v1_s)" not in text
+
+
+def test_own_parameter_frees_before_early_return():
+    text = emit(
+        _program("fn take(own s: String) -> i64 { return 7; }\nfn f() -> i64 { 0 }")
+    )
+    body = text.split("long long pg_take(char * a0) {", 1)[1].split("\n}", 1)[0]
+    assert "__poly_drop_owned_String(&a0);" in body
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (
+            'fn take(own s: String) -> i64 { 0 }\nfn f() -> i64 { take("lit") }',
+            "passing a borrowed String to the `own` parameter",
+        ),
+        ("fn f(own n: i64) -> i64 { n }\nfn g() -> i64 { 0 }", "not a String"),
+    ],
+)
+def test_own_parameters_are_refused_by_name(source, reason):
+    with pytest.raises(C99UnsupportedError, match=reason):
+        emit(_program(source))
+
+
 def test_string_returning_concat_transfers_ownership():
     text = emit(
         _program(

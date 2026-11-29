@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `own s: String` parameters take ownership: the callee frees the buffer
+  at every exit, and the caller moves an owned value in (SPEC 10.116). Borrowed
+  arguments such as literals are refused by name.
 - A String-returning function whose result is an allocating concatenation now
   returns `char *` and transfers ownership; a `let` bound to that call frees it
   at scope exit (SPEC 10.115).

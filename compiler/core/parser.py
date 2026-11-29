@@ -446,6 +446,16 @@ class Parser:
 
     def parse_fn_param(self) -> FnParam:
         tok = self.peek()
+        is_owned = False
+        if (
+            self.check(TokenType.IDENT)
+            and tok.value == "own"
+            and self.tokens[self.i + 1].type == TokenType.IDENT
+            and self.tokens[self.i + 1].value != "self"
+        ):
+            self.advance()
+            is_owned = True
+            tok = self.peek()
         pattern = self.parse_pattern()
 
         # Method receiver: &self, &mut, self, self - no `: type` follows.
@@ -454,7 +464,7 @@ class Parser:
 
         self.expect(TokenType.COLON)
         ty = self.parse_type()
-        return FnParam(tok.line, tok.col, pattern, ty)
+        return FnParam(tok.line, tok.col, pattern, ty, is_owned)
 
     def _is_self_pattern(self, pattern: Pattern) -> bool:
         """True if the pattern is `self`, `&self, or `&mut self."""
