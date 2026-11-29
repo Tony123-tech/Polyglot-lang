@@ -26,6 +26,18 @@
 
 **Latest baseline:** 3016 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3108 deselected.
 
+**Baseline after the E009 hint slice — not yet re-measured.** Three tests were
+added to `tests/test_m7_diagnostics.py` (`test_error_format_json_e009_fix_can_be_applied_verbatim`,
+`test_error_format_json_e009_drop_hint_is_text_only`,
+`test_e009_text_hint_names_the_rewrite`), so the fast count on the machine that
+owns the 3016 number is 3019. It is not written here because the VM this slice
+was finished on has `gcc` and `zig` but no `cargo`, and the five
+`test_m3_collections` Rust-backend cases fail there on
+`FileNotFoundError: cargo` rather than skip. Re-measure on a machine with the
+full toolchain and update the three sites together (`README.md` ~line 452,
+`SPECIFICATION.md` §12.1, this line); a count quoted from a different machine
+fails `tools/check_docs_sync.py`.
+
 **Local toolchain (VM).** `gcc` 11.4.0; `valgrind` 3.18.1 installed via apt (memcheck catches invalid free/double-free and definite leaks, and sees allocations in a ctypes-loaded `.so` when the Python harness runs under valgrind). ASan/LSan runtime (`libasan.so.6`, `liblsan.so.0`) is present and works on standalone instrumented binaries, but its exit-time leak scan does not fire for a `dlopen`'d `.so` loaded by an uninstrumented Python interpreter, so valgrind is the practical leak tool for the c99 shared-library scenario. Sanitizer probes need `-O0`/`-O1`; `-O1` first masked the double-free interception. A valgrind gate under Python will need suppressions for Python-internal allocations and should attribute definite loss to generated `pg_*` functions only. The automated gate (`tests/test_c99_valgrind.py`, slow lane) avoids the Python-noise problem entirely: it compiles the generated unit to a standalone executable whose `main` calls each emitted function, then runs memcheck on that binary, asserting zero blocks in use at exit and zero errors; it skips itself where no cc or valgrind is present.
 
 **Baseline ledger.** The counts quoted further down are the numbers printed by the
@@ -298,8 +310,15 @@ in the rest of the project: the headline is the message, the `note:` carries
 the context.
 
 **Fix:** the headline is the reason (`error[E009]: use of dropped value: \`s\``),
-and the function name moved to `note: ownership and borrow rules enforced in
-\`main\` before lowering`.
+and the context moved to `note: ownership rules enforced before lowering`.
+
+**Note on the note.** It used to name the function
+(`ownership and borrow rules enforced in \`main\``). The move pass cannot
+produce that text -- `MoveError` never learns which function it is in -- so
+the same program printed one note or the other depending on which of the two
+ownership passes caught it first. The note is now the same string on both
+sides; a differing `note:` line for the same violation is an implementation
+detail leaking into the user's view.
 
 **Lesson:** a shared error formatter is a contract. Reusing `E009` while
 inventing a new headline shape extends the surface that every CLI test has to
@@ -3009,3 +3028,43 @@ tagged unions and capture structs — so a prefix test is no longer a
 classification. Any lookup keyed by the prefix needs an explicit check per
 family, and the check belongs where the lookup happens rather than at each
 caller.
+
+## Concrete fix hints for E009 — what the compiler now knows
+
+The five-line format was already honest: it named the value, the line that moved
+it and the line that used it again. It was not *actionable* — a beginner could
+read it and still not know what to type. The slice that added the guidance
+changed no analysis; it moved facts the passes already had into the sentence the
+user reads, and gave the JSON payload one safe edit.
+
+**Fields that had to be added.** `_Local.moved_span` (move pass) and
+`state_span` (borrow pass) record the character span of the identifier that did
+the move. Without them the message could describe the rewrite but no mechanical
+edit could be produced, because the fix payload only had the *use* span. `_merge`
+keeps the span of whichever branch moved first, and an assignment that clears
+`moved_at` clears the span too — a stale span would point at a `let` that has
+since been re-initialised.
+
+**One edit, not a rewrite.** `_e009_fix_hint` only inserts `.clone()` after the
+moved identifier, which is exactly the first rewrite the message offers. The
+borrow alternative (`&x`) replaces a token and depends on the callee's
+signature, so it stays prose. An empty edit list is the correct output when the
+span came from an included file: applying it would edit the wrong file.
+
+**Two under-reports found while wiring this.** Macro arguments were never read
+by the borrow pass (`println!("{}", s)` did not count as a use of `s`), and an
+unannotated `let s = String::from("hi")` was never owned: `not _is_copy(None)`
+is `True`, so the guard `not _is_copy(s.ty) and (s.ty is not None or ...)` was
+false for every unannotated binding and the `or` branch was dead. Both are
+diagnostic losses, not false positives, and both now report. The second one is
+why "use of dropped value" previously fired only for annotated bindings.
+
+**Loop re-entry is not a duplicate diagnostic.** The borrow pass runs a loop
+body twice to reach a header fixpoint. When the second pass re-enters at the
+statement that did the move, the join at the loop header already carries the
+move to the later use, and the move pass reports that pair; raising there would
+report the same violation with a worse line pair and break
+`test_move_parity.py`'s identical-five-lines contract. The second-pass report is
+therefore suppressed only for `kind == "moved"` at the same line. A `drop`
+inside a loop body keeps its second-pass diagnosis: the second release really is
+the illegal one, and `test_ownership_drop.py` pins it.

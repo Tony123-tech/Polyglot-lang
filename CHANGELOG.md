@@ -4,6 +4,27 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `E009` now says what to do, not only what went wrong. A use-after-move names
+  the line that moved the value and the line that uses it again, then offers
+  the two rewrites that keep both uses working: `x.clone()` at the move site,
+  or lending the value (`&x`) when the callee takes a reference. Use-after-drop
+  names the `drop(x)` line and asks for the use to be deleted or the release
+  moved later; a double drop names the second `drop(x)`; a move or drop of a
+  borrowed value names the borrower and its last use line.
+- `--error-format json` grows a `fix` edit for `E009`: the `.clone()` insertion
+  at the move site, in the same LSP `TextEdit` shape `E001` already used. No
+  edit is produced when the move span came from an included file, and
+  `BorrowError` gained `headline`/`move_span` so the borrow/drop pass reports
+  the same payload as the move pass.
+- Both ownership passes print the same `note: ownership rules enforced before
+  lowering`; the borrow pass used to name the function, so the same violation
+  said two different things depending on which pass caught it first.
+- Two under-reports fixed in `backends/borrow_checker.py`: arguments of a macro
+  (`println!("{}", s)`) are now read, so a use after `drop(s)` is reported; and
+  an unannotated `let s = String::from("hi")` is now tracked as owned (the old
+  `not _is_copy(None) and (... or ...)` was dead code for every unannotated
+  binding, so `drop(s)` there was a no-op).
+
 - The experimental `c99` backend now lowers inclusive `for i in start..=end`
   ranges to a C loop with a `<= end` condition, matching the Python backend's
   `range(start, end + 1)`. Exclusive ranges and the existing rejection surface

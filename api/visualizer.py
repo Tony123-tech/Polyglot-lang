@@ -271,11 +271,55 @@ def _detail_field(detail: str, name: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _e009_fix_hint(error: BaseException, source: str) -> FixHint | None:
+    """An ownership hint, with a `.clone()` edit when the move site is known.
+
+    The ownership errors already carry the line that moved the value, and now
+    also the character span of the moved identifier. That is enough for one
+    *safe* edit: insert `.clone()` after the identifier at the move site, which
+    is exactly the rewrite the message offers. The borrow alternative (`&x`)
+    rewrites the token instead of appending to it and depends on the callee's
+    signature, so it stays in the message rather than becoming an edit.
+    """
+    help_text = getattr(error, "help_text", None)
+    message = help_text.strip() if isinstance(help_text, str) else ""
+    if not message:
+        return None
+    move_span = getattr(error, "move_span", None)
+    name = getattr(error, "name", "")
+    edits: list[dict[str, Any]] = []
+    if (
+        name
+        and isinstance(move_span, (tuple, list))
+        and len(move_span) == 2
+        and getattr(error, "kind", "") in {"moved", "field", "index"}
+    ):
+        try:
+            start, end = int(move_span[0]), int(move_span[1])
+        except (TypeError, ValueError):
+            start, end = -1, -1
+        # Only edit when the span really addresses this text; a span from an
+        # included file must not become an edit in another file.
+        if 0 <= start <= end <= len(source):
+            move_range = span_to_lsp_range(source, (start, end))
+            caret = dict(move_range["end"])
+            edits.append(
+                {
+                    "range": {"start": dict(caret), "end": dict(caret)},
+                    "newText": ".clone()",
+                }
+            )
+    return FixHint(message=message, edits=edits)
+
+
 def fix_hint(error: BaseException, source: str) -> FixHint | None:
     """Return an actionable hint for a known compiler diagnostic, else None."""
     code = _extract_code(error)
     if code not in _FIXABLE_CODES:
         return None
+
+    if code == "E009":
+        return _e009_fix_hint(error, source)
 
     start, end = _error_span(error, source)
     line = getattr(error, "line", None)

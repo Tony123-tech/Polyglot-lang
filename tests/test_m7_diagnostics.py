@@ -311,6 +311,84 @@ def test_error_format_json_e002_fix_uses_checker_suggestion():
     )
 
 
+MOVE_THEN_USE = """\
+fn take(s: String) -> i64 { s.len() as i64 }
+fn main() -> i64 {
+    let text = String::from("hi");
+    take(text);
+    println!("{}", text);
+    0
+}
+"""
+
+
+def test_error_format_json_e009_fix_can_be_applied_verbatim():
+    """The E009 hint must carry a rewrite, not just a restatement.
+
+    The suggested `.clone()` insertion is applied to the source here and the
+    result must be the program the message describes: the move site keeps its
+    use of the value and the later use still type-checks.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "t.poly"
+        p.write_text(MOVE_THEN_USE, "utf-8")
+        payload = _json_error(["check", str(p)])
+    assert payload["code"] == "E009"
+    fix = payload["fix"]
+    assert "line 4" in fix["message"]
+    assert "text.clone()" in fix["message"]
+    edit = fix["edits"][0]
+    assert edit["newText"] == ".clone()"
+    assert edit["range"]["start"] == {"line": 3, "character": 13}
+    assert edit["range"]["end"] == {"line": 3, "character": 13}
+
+    lines = MOVE_THEN_USE.splitlines(keepends=True)
+    row, col = edit["range"]["start"]["line"], edit["range"]["start"]["character"]
+    patched = (
+        "".join(lines[:row])
+        + lines[row][:col]
+        + edit["newText"]
+        + lines[row][col:]
+        + "".join(lines[row + 1 :])
+    )
+    assert "take(text.clone());" in patched
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "t.poly"
+        p.write_text(patched, "utf-8")
+        assert _run_cli("check", str(p)).returncode == 0
+
+
+def test_error_format_json_e009_drop_hint_is_text_only():
+    """A dropped value has no safe mechanical edit, so the hint stays prose."""
+    source = """\
+fn main() -> i64 {
+    let s = String::from("hi");
+    drop(s);
+    println!("{}", s);
+    0
+}
+"""
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "t.poly"
+        p.write_text(source, "utf-8")
+        payload = _json_error(["check", str(p)])
+    assert payload["code"] == "E009"
+    assert payload["message"] == "use of dropped value: `s`"
+    fix = payload["fix"]
+    assert fix["message"].startswith("delete the use at line 4")
+    assert fix["edits"] == []
+
+
+def test_e009_text_hint_names_the_rewrite():
+    r = _run_source_cli(MOVE_THEN_USE)
+    assert r.returncode == 1
+    lines = r.stderr.splitlines()
+    assert lines[0] == "error[E009]: use of moved value: `text`"
+    assert lines[1].startswith("  reason: `text` was moved at line 4")
+    assert "write `text.clone()`" in lines[2]
+    assert lines[3] == "  note: ownership rules enforced before lowering"
+
+
 def test_public_codes_include_e009():
     from runtime.diagnostics import ERROR_CODES
 

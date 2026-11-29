@@ -168,6 +168,7 @@ class MoveError(Exception):
         col: int = 0,
         span: tuple[int, int] | None = None,
         kind: str = "moved",
+        move_span: tuple[int, int] | None = None,
     ):
         self.name = name
         self.moved_at = moved_at
@@ -175,48 +176,70 @@ class MoveError(Exception):
         self.col = col
         self.span = span
         self.kind = kind
+        # Character span of the identifier that did the move, when known. It
+        # gives the JSON `fix` payload a safe place to insert `.clone()`.
+        self.move_span = move_span
+        self.headline, self.reason, self.help_text = self._explain()
         super().__init__(self.format())
 
-    def format(self) -> str:
+    def _explain(self) -> tuple[str, str, str]:
+        """Return ``(headline, reason, help)`` with a concrete rewrite offered.
+
+        The hint names the binding, the line that moved it and the line that
+        uses it again, then gives the two rewrites that keep both uses working:
+        clone at the move site, or lend the value instead. Which of the two is
+        right depends on the callee, so both are offered rather than guessed.
+        """
         if self.kind == "index":
-            headline = f"cannot move out of index of `{self.name}`"
-            reason = (
-                "indexing returns a place, not a value; the element is owned "
-                "(String, Vec or a struct), so reading it by value would take "
-                "it out of the container"
+            return (
+                f"cannot move out of index of `{self.name}`",
+                (
+                    "indexing returns a place, not a value; the element is owned "
+                    "(String, Vec or a struct), so reading it by value would take "
+                    "it out of the container"
+                ),
+                (
+                    f"clone the element where it is read — "
+                    f"`{self.name}[i].clone()` — or read it through a reference "
+                    f"(`&{self.name}[i]`)"
+                ),
             )
-            help_text = (
-                f"call `.clone()` on the element, or take a reference "
-                f"(`&{self.name}[i]`)"
+        if self.kind == "field":
+            return (
+                f"use of partially moved value: `{self.name}`",
+                (
+                    f"a field of `{self.name}` was moved at line "
+                    f"{self.moved_at}, so the binding is no longer a complete value"
+                ),
+                (
+                    f"clone the field where it is moved — "
+                    f"`{self.name}.<field>.clone()` — or move the whole "
+                    f"`{self.name}` once instead"
+                ),
             )
-        elif self.kind == "field":
-            headline = f"use of partially moved value: `{self.name}`"
-            reason = (
-                f"a field of `{self.name}` was moved at line {self.moved_at}, "
-                "so the binding is no longer a complete value"
-            )
-            help_text = (
-                "move the whole struct once, or clone the field you need "
-                "instead of moving it out"
-            )
-        else:
-            headline = f"use of moved value: `{self.name}`"
-            reason = (
+        return (
+            f"use of moved value: `{self.name}`",
+            (
                 f"`{self.name}` was moved at line {self.moved_at} and is used "
                 f"again at line {self.line}"
-            )
-            help_text = (
-                "call `.clone()` before one of the two uses, pass a reference "
-                f"(`&{self.name}`), or restructure so the value is moved once"
-            )
+            ),
+            (
+                f"at line {self.moved_at} write `{self.name}.clone()` to keep the "
+                f"use at line {self.line}, or lend the value instead (`&"
+                f"{self.name}`) if the callee takes a reference; otherwise move "
+                f"`{self.name}` once and remove the later use"
+            ),
+        )
+
+    def format(self) -> str:
         at = f"at: line {self.line}, column {self.col}"
         if self.span is not None:
             at += f" (span {self.span[0]}..{self.span[1]})"
         return (
-            f"error[{CODE}]: {headline}\n"
-            f"  reason: {reason}\n"
-            f"  help: {help_text}\n"
-            f"  note: MoveError\n"
+            f"error[{CODE}]: {self.headline}\n"
+            f"  reason: {self.reason}\n"
+            f"  help: {self.help_text}\n"
+            f"  note: ownership rules enforced before lowering\n"
             f"  {at}"
         )
 
@@ -341,9 +364,19 @@ class _Local:
     moved_at: int | None = None
     moved_fields: set[str] = field(default_factory=set)
     partial_at: int | None = None
+    # Character span of the identifier that did the move. It is carried to
+    # `MoveError` so the JSON `fix` payload can insert `.clone()` at the exact
+    # move site instead of guessing one.
+    moved_span: tuple[int, int] | None = None
 
     def clone(self) -> _Local:
-        return _Local(self.ty, self.moved_at, set(self.moved_fields), self.partial_at)
+        return _Local(
+            self.ty,
+            self.moved_at,
+            set(self.moved_fields),
+            self.partial_at,
+            self.moved_span,
+        )
 
 
 @dataclass
@@ -473,7 +506,12 @@ class MoveChecker:
             return None
         if info.moved_at is not None:
             raise MoveError(
-                node.name, info.moved_at, node.line, node.col, span=node.span
+                node.name,
+                info.moved_at,
+                node.line,
+                node.col,
+                span=node.span,
+                move_span=info.moved_span,
             )
         if whole and info.moved_fields:
             raise MoveError(
@@ -499,6 +537,7 @@ class MoveChecker:
                 span=node.span,
             )
         info.moved_at = node.line
+        info.moved_span = (int(node.span[0]), int(node.span[1])) if node.span else None
 
     # -- statements --------------------------------------------------------
 
@@ -695,6 +734,7 @@ class MoveChecker:
             info.moved_at = None
             info.moved_fields.clear()
             info.partial_at = None
+            info.moved_span = None
             if value_ty is not None:
                 info.ty = None if is_copy(value_ty) else value_ty
             return
@@ -982,11 +1022,19 @@ def _merge(
                 if partial_at is None
                 else min(partial_at, right.partial_at)
             )
+        # Keep the span of whichever side moved first, so the hint points at a
+        # real site in the source rather than at the merge point.
+        moved_span = left.moved_span
+        if right.moved_at is not None and (
+            left.moved_at is None or right.moved_at < left.moved_at
+        ):
+            moved_span = right.moved_span
         merged[name] = _Local(
             left.ty if left.ty == right.ty else None,
             moved_at,
             left.moved_fields | right.moved_fields,
             partial_at,
+            moved_span if moved_at is not None else None,
         )
     return merged
 

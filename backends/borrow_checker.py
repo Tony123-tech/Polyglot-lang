@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import fields, is_dataclass
 from typing import Any
 
-from backends.move_check import MoveError
+from backends.move_check import BORROWING_MACROS, MoveError
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -19,11 +19,13 @@ from compiler.core.ast_nodes import (
     LetStmt,
     LitStr,
     Loop,
+    MacroCall,
     MethodCall,
     Node,
     OptionSome,
     Paren,
     PatBinding,
+    Path,
     PatIdent,
     PatRef,
     Program,
@@ -71,6 +73,11 @@ class BorrowError(MoveError):
     carries the same fields as ``backends.move_check.MoveError``: ``name``,
     ``moved_at`` (the line that moved or dropped the value), ``line``/``col``
     of the use, and ``kind`` in {"drop", "double-drop", "moved", "borrow"}.
+
+    ``headline`` is the one-line summary shown after the code. The reason
+    repeats the detail (what happened, at which line); printing the reason in
+    both slots made the first line and the second line say the same thing,
+    which is neither compact nor useful.
     """
 
     code = "E009"
@@ -87,6 +94,8 @@ class BorrowError(MoveError):
         kind: str = "borrow",
         name: str = "",
         moved_at: int = 0,
+        headline: str | None = None,
+        move_span: tuple[int, int] | None = None,
     ) -> None:
         self.fn_name, self.reason, self.help_text, self.line, self.col, self.span = (
             fn_name,
@@ -96,20 +105,23 @@ class BorrowError(MoveError):
             col,
             span,
         )
+        self.headline = headline or reason
         self.kind = kind
         self.name = name
         self.moved_at = moved_at
+        # Character span of the identifier that did the move/drop. It lets the
+        # JSON `fix` payload insert `.clone()` at that spot, the same way
+        # `MoveError.move_span` does for the move pass.
+        self.move_span = move_span
         Exception.__init__(self, self.format())
 
     def format(self) -> str:
         at = f"at: line {self.line}, column {self.col}" + (
             f" (span {self.span[0]}..{self.span[1]})" if self.span else ""
         )
-        note = (
-            f"ownership and borrow rules enforced in `{self.fn_name}` before lowering"
-        )
+        note = "ownership rules enforced before lowering"
         return (
-            f"error[{self.code}]: {self.reason}\n"
+            f"error[{self.code}]: {self.headline}\n"
             f"  reason: {self.reason}\n"
             f"  help: {self.help_text}\n"
             f"  note: {note}\n"
@@ -162,6 +174,15 @@ def _is_owned(expr: Any, owned: set[str], ret_types: dict[str, Any]) -> bool:
                 return False
             if expr.func.name in ret_types:
                 return not _is_copy(ret_types[expr.func.name])
+        if isinstance(expr.func, Path):
+            # `String::from`, `String::new`, `Vec::new` and friends build an
+            # owned value; without this the pass did not track an unannotated
+            # `let s = String::from("hi")` at all, so `drop(s)` followed by a
+            # use of `s` was silently accepted here while the move pass
+            # (which does know `String::from`) rejected the same program.
+            segments = expr.func.segments
+            if len(segments) == 2 and segments[0] in {"String", "Vec", "HashMap"}:
+                return segments[1] in {"from", "new", "with_capacity"}
         return False
     return isinstance(expr, MethodCall) and expr.method in {
         "to_string",
@@ -200,10 +221,12 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
     ret_types = ret_types or {}
     states: dict[str, str] = {}
     state_at: dict[str, int] = {}
+    state_span: dict[str, tuple[int, int]] = {}
     owned: set[str] = set()
     borrows: dict[str, list[str]] = {}
     holder_of: dict[str, str] = {}
     last_use: dict[str, int] = {}
+    loop_reentry = False
     _last_use_lines(fn.body, last_use)
     for p in fn.params:
         if isinstance(p.pattern, PatRef):
@@ -222,7 +245,18 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         kind: str = "borrow",
         name: str = "",
         moved_at: int = 0,
+        headline: str | None = None,
+        move_span: tuple[int, int] | None = None,
     ) -> None:
+        if loop_reentry and kind == "moved" and moved_at and moved_at == node.line:
+            # Second pass over a loop body, re-entering at the very statement
+            # that did the move: the join at the loop header already carries
+            # the move to whatever uses the value afterwards, and the move
+            # pass reports that pair. Raising here would blame the loop body
+            # instead and break the identical-five-lines parity contract.
+            # A `drop` in a loop body is kept (see test_ownership_drop): there
+            # the second release really is the illegal one.
+            return
         raise BorrowError(
             fn.name,
             r,
@@ -233,6 +267,8 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             kind=kind,
             name=name,
             moved_at=moved_at,
+            headline=headline,
+            move_span=move_span,
         )
 
     def live_borrows(n: str, at: int) -> list[str]:
@@ -248,52 +284,73 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
 
     def readable(n: str, node: Node) -> None:
         state = states.get(n)
+        moved_line = state_at.get(n, 0)
         if state == "dropped":
             fail(
-                f"use of dropped value: `{n}`",
-                f"do not access `{n}` after `drop({n})`",
+                f"`{n}` was released by `drop({n})` at line {moved_line} and is "
+                f"used again at line {node.line}",
+                f"delete the use at line {node.line}, or move `drop({n})` after "
+                f"the last line that still needs `{n}`",
                 node,
                 kind="drop",
                 name=n,
-                moved_at=state_at.get(n, 0),
+                moved_at=moved_line,
+                headline=f"use of dropped value: `{n}`",
+                move_span=state_span.get(n),
             )
         if state == "moved":
             fail(
-                f"use of moved value: `{n}`",
-                f"clone `{n}` or borrow `&{n}`",
+                f"`{n}` was moved at line {moved_line} and is used again at "
+                f"line {node.line}",
+                f"at line {moved_line} write `{n}.clone()` to keep the use at "
+                f"line {node.line}, or lend the value instead (`&{n}`) if the "
+                f"callee takes a reference",
                 node,
                 kind="moved",
                 name=n,
-                moved_at=state_at.get(n, 0),
+                moved_at=moved_line,
+                headline=f"use of moved value: `{n}`",
+                move_span=state_span.get(n),
             )
 
     def consume(n: str, act: str, node: Node) -> None:
         if act == "drop" and states.get(n) == "dropped":
+            released = state_at.get(n, 0)
             fail(
-                f"cannot drop `{n}` twice",
-                f"`{n}` was already released by `drop({n})` at line "
-                f"{state_at.get(n, 0)}",
+                f"`{n}` was already released by `drop({n})` at line {released}, "
+                f"and line {node.line} drops it again",
+                f"delete the second `drop({n})` at line {node.line}; one release "
+                f"is enough",
                 node,
                 kind="double-drop",
                 name=n,
-                moved_at=state_at.get(n, 0),
+                moved_at=released,
+                headline=f"cannot drop `{n}` twice",
             )
         readable(n, node)
         live = live_borrows(n, node.line)
         if live:
+            holder = live[0]
+            until = last_use.get(holder, 0)
             fail(
-                f"cannot {act} `{n}` because it is borrowed by `{live[0]}`",
-                "stop borrowing it, or end the borrow before moving",
+                f"`{n}` is borrowed by `{holder}`, which is still live here "
+                f"(last use at line {until})",
+                f"move or drop `{n}` after line {until}, or stop using "
+                f"`{holder}` before it",
                 node,
                 kind="borrow",
                 name=n,
                 moved_at=node.line,
+                headline=f"cannot {act} `{n}` while it is borrowed by `{holder}`",
             )
         if n in owned:
             states[n] = "dropped" if act == "drop" else "moved"
             state_at[n] = node.line
+            span = getattr(node, "span", None)
+            state_span[n] = (int(span[0]), int(span[1])) if span else None
 
     def v_expr(e: Any) -> None:
+        nonlocal loop_reentry
         if not isinstance(e, Node):
             return
         if isinstance(e, Paren):
@@ -323,6 +380,18 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 else:
                     v_expr(a)
             return
+        if isinstance(e, MacroCall):
+            if isinstance(e.args, str):
+                return
+            borrow = e.path.split("::")[-1] in BORROWING_MACROS
+            for a in e.args:
+                if isinstance(a, Unary) and a.op in {"&", "&mut"}:
+                    v_expr(a)
+                elif isinstance(a, Ident) and a.name in owned and not borrow:
+                    consume(a.name, "move", a)
+                else:
+                    v_expr(a)
+            return
         if isinstance(e, MethodCall):
             readable(e.receiver.name, e.receiver) if isinstance(
                 e.receiver, Ident
@@ -344,12 +413,19 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             v_expr(e.value)
             if isinstance(e.target, Ident):
                 n = e.target.name
-                if live_borrows(n, e.line):
+                live = live_borrows(n, e.line)
+                if live:
+                    holder = live[0]
+                    until = last_use.get(holder, 0)
                     fail(
-                        f"cannot assign to `{n}` while borrowed by "
-                        f"`{live_borrows(n, e.line)[0]}`",
-                        "release borrow first",
+                        f"`{n}` is borrowed by `{holder}`, which is still live "
+                        f"here (last use at line {until})",
+                        f"assign to `{n}` after line {until}, once `{holder}` is "
+                        f"no longer used",
                         e,
+                        name=n,
+                        moved_at=e.line,
+                        headline=f"cannot assign to `{n}` while it is borrowed",
                     )
                 release(n)
                 if n in states:
@@ -406,7 +482,11 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 )
             states.clear()
             states.update(header)
-            v_blk(e.body)
+            loop_reentry = True
+            try:
+                v_blk(e.body)
+            finally:
+                loop_reentry = False
             return
         if isinstance(e, Block):
             return v_blk(e)
@@ -449,9 +529,19 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 if n:
                     release(n)
                     states[n] = "alive"
-                    if not _is_copy(s.ty) and (
-                        s.ty is not None or _is_owned(v, owned, ret_types)
-                    ):
+                    # `_is_copy(None)` is True, so the old
+                    # `not _is_copy(s.ty) and (s.ty is not None or ...)` form was
+                    # never true for an unannotated `let`, which left
+                    # `let s = String::from("hi")` untracked: `drop(s)` was a
+                    # no-op here and `println!("{}", s)` passed. An annotated
+                    # binding is owned exactly when its type is not `Copy`; an
+                    # unannotated one is owned exactly when its initialiser
+                    # definitely produces an owned value.
+                    if s.ty is None:
+                        is_owned = _is_owned(v, owned, ret_types)
+                    else:
+                        is_owned = not _is_copy(s.ty)
+                    if is_owned:
                         owned.add(n)
                     else:
                         owned.discard(n)
