@@ -68,6 +68,7 @@ BENCHMARK_BASELINE_FILENAME = "benchmark-baseline.json"
 
 _MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]\n]*\]\(([^()\n]+)\)")
 _MARKDOWN_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 
 _PRUNE_LOCK_NAME = ".prune.lock"
 _STALE_LOCK_SECONDS = 300.0
@@ -861,11 +862,12 @@ def ci_verify_doc_links(
 ) -> CheckResult:
     """Check relative Markdown links in the tracked top-level docs and docs/*.md.
 
-    Anchors, external schemes, absolute paths, ``<placeholder>`` targets, and
-    fenced code blocks are ignored.  A single synthesized ``doc-links`` result
-    lists up to ten broken targets; links are resolved relative to the file
-    that contains them.  ``runner`` and ``python_executable`` are accepted for
-    a uniform verifier interface, but this check performs no subprocess work.
+    Anchors, external schemes, absolute paths, ``<placeholder>`` targets, fenced
+    code blocks, and backtick-delimited inline code are ignored.  A single
+    synthesized ``doc-links`` result lists up to ten broken targets; links are
+    resolved relative to the file that contains them.  ``runner`` and
+    ``python_executable`` are accepted for a uniform verifier interface, but
+    this check performs no subprocess work.
     """
     del runner, python_executable
     root_path = _resolve_root(root)
@@ -893,7 +895,8 @@ def ci_verify_doc_links(
                 continue
             if in_fence:
                 continue
-            for match in _MARKDOWN_LINK_RE.finditer(line):
+            line_scan = _INLINE_CODE_RE.sub("", line)
+            for match in _MARKDOWN_LINK_RE.finditer(line_scan):
                 raw_target = match.group(1).strip()
                 if not raw_target:
                     continue

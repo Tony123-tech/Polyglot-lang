@@ -791,7 +791,8 @@ def test_ci_verify_doc_links_pass_and_fail(tmp_path: Path) -> None:
         "[overview](docs/overview.md#intro)\n"
         "[external](https://example.com)\n"
         "[placeholder](<path/to/doc>)\n"
-        "```\n[fenced](missing-fenced.md)\n```\n",
+        "```\n[fenced](missing-fenced.md)\n```\n"
+        "Inline code `def f[T](...)` must not read as a link.\n",
         encoding="utf-8",
     )
     passed = ci_framework.ci_verify_doc_links(root=root)
