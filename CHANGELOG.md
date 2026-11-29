@@ -30,9 +30,16 @@ Version history derived from SPECIFICATION.md Section 11.
   renders `typedef enum { pg_Choice_A, pg_Choice_B } pg_Choice;`, a `Choice::B`
   constructor becomes the `pg_Choice_B` constant, and a `Choice::A` match arm
   tests `scrut == pg_Choice_A`. A match over an enum is exhaustive once every
-  variant is covered, without a wildcard arm. Payload variants, enum parameters
-  and enum return values stay refused; tagged-union payloads land in a later
-  slice.
+  variant is covered, without a wildcard arm. Enum parameters and return values
+  stay refused.
+- It also lowers single-scalar payload variants to a tagged struct:
+  `enum Maybe { Some(i64), None }` renders a `pg_Maybe_tag` tag enum plus
+  `typedef struct { pg_Maybe_tag tag; union { long long Some; } payload; }
+  pg_Maybe;`. A `Maybe::Some(7)` constructor builds the tagged struct, and a
+  `Maybe::Some(number)` arm binds `number` to `scrut.payload.Some`; the arm guard
+  sees the binding too. Multi-field and aggregate (`String`/`Vec`/struct)
+  payloads, non-identifier destructuring, and the enum crossing the FFI boundary
+  remain refused.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

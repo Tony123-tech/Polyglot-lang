@@ -387,6 +387,49 @@ def test_unit_enum_typedef_renders_in_declaration_order():
     assert "typedef enum { pg_Choice_A, pg_Choice_B } pg_Choice;" in text
 
 
+def test_payload_enum_destructuring_agrees():
+    source = """
+    enum Maybe { Some(i64), None }
+    fn f() -> i64 {
+        let m = Maybe::Some(7);
+        match m { Maybe::Some(number) => number, Maybe::None => 0 }
+    }
+    fn g() -> i64 {
+        let m = Maybe::None;
+        match m { Maybe::Some(number) => number, Maybe::None => 42 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 7
+    assert c99["g"]() == p["g"]() == 42
+
+
+def test_payload_enum_mixed_variants_agree():
+    source = """
+    enum Num { Int(i64), Float(f64) }
+    fn f() -> f64 {
+        let a = Num::Int(3);
+        let b = Num::Float(2.5);
+        match a { Num::Int(n) => n as f64, Num::Float(x) => x }
+        + match b { Num::Int(n) => n as f64, Num::Float(x) => x }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 5.5
+
+
+def test_payload_enum_tagged_struct_renders():
+    source = (
+        "enum Maybe { Some(i64), None }\nfn f() -> i64 { let m = Maybe::Some(1); 0 }"
+    )
+    text = emit(_program(source))
+    assert "typedef enum { pg_Maybe_Some, pg_Maybe_None } pg_Maybe_tag;" in text
+    assert (
+        "typedef struct { pg_Maybe_tag tag; union { long long Some; } payload; } pg_Maybe;"
+        in text
+    )
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -407,7 +450,15 @@ def test_emitted_source_is_plain_c():
             "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",
             "field `P.z`",
         ),
-        ("enum E { Some(i64), None }\nfn f() -> i64 { 0 }", "payload enum"),
+        ("enum E { Pair(i64, i64) }\nfn f() -> i64 { 0 }", "multi-field enum variant"),
+        (
+            "enum E { S(String) }\nfn f() -> i64 { 0 }",
+            "enum payload of an aggregate type",
+        ),
+        (
+            "enum E { V(i64) }\nfn f() -> i64 { match E::V(1) { E::V([x, ..]) => x, _ => 0 } }",
+            "enum destructuring pattern",
+        ),
         ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
         ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
         ("fn f(x: i64) -> i64 { match x { 1 => 1 } }", "non-exhaustive `match`"),

@@ -159,6 +159,13 @@ class _Var:
 
 
 @dataclass
+class _EnumVariant:
+    name: str
+    #: C payload types per field; empty means a unit variant.
+    payload: list[str] = field(default_factory=list)
+
+
+@dataclass
 class _FnSig:
     c_name: str
     param_types: list[str]
@@ -174,9 +181,11 @@ class CCodeGen:
     declarations: list[str] = field(default_factory=list)
     _sigs: dict[str, _FnSig] = field(default_factory=dict)
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
-    #: Top-level unit enums, mapped to their variant names in declaration order.
-    #: Payload variants are refused by name; tagged unions land in a later slice.
-    _enums: dict[str, list[str]] = field(default_factory=dict)
+    #: Top-level enums, mapped to their variants in declaration order. A unit
+    #: enum renders a plain C ``typedef enum``; an enum with a payload variant
+    #: renders a tag enum plus a tagged struct. Payload variants carry one
+    #: scalar field only; aggregates and multi-field variants are refused.
+    _enums: dict[str, list[_EnumVariant]] = field(default_factory=dict)
     #: Top-level `const` items, in declaration order. They become file-scope
     #: objects so a function body can read them without a parameter.
     _consts: dict[str, _Var] = field(default_factory=dict)
@@ -261,10 +270,24 @@ class CCodeGen:
             elif isinstance(item, A.EnumDecl):
                 if item.generics:
                     raise C99UnsupportedError("generic enum", item.line)
+                variants: list[_EnumVariant] = []
                 for variant in item.variants:
-                    if variant.fields is not None:
-                        raise C99UnsupportedError("payload enum", item.line)
-                self._enums[item.name] = [variant.name for variant in item.variants]
+                    if variant.fields is None:
+                        variants.append(_EnumVariant(variant.name))
+                        continue
+                    if len(variant.fields) != 1:
+                        raise C99UnsupportedError("multi-field enum variant", item.line)
+                    payload_ct = self._type_of(variant.fields[0], item.line)
+                    if (
+                        payload_ct == STRING_C_TYPE
+                        or payload_ct == VEC_C_TYPE
+                        or self._is_struct_type(payload_ct)
+                    ):
+                        raise C99UnsupportedError(
+                            "enum payload of an aggregate type", item.line
+                        )
+                    variants.append(_EnumVariant(variant.name, [payload_ct]))
+                self._enums[item.name] = variants
         self._collect_consts()
         for item in self.program.items:
             if not isinstance(item, A.FnDecl):
@@ -333,23 +356,46 @@ class CCodeGen:
         self._const_items[item.name] = item
         self._const_order.append(item.name)
 
+    def _is_unit_enum(self, enum_name: str) -> bool:
+        variants = self._enums.get(enum_name)
+        return variants is not None and all(not v.payload for v in variants)
+
+    def _variant(self, enum_name: str, variant_name: str, line: int) -> _EnumVariant:
+        variants = self._enums.get(enum_name)
+        if variants is not None:
+            for variant in variants:
+                if variant.name == variant_name:
+                    return variant
+        raise C99UnsupportedError(
+            f"unknown enum variant `{enum_name}::{variant_name}`", line
+        )
+
     def _emit_enums(self) -> list[str]:
-        """Render each unit enum as a C ``typedef enum`` in declaration order."""
+        """Render each enum: a plain tag enum, or a tag enum plus tagged struct."""
         lines: list[str] = []
         for name, variants in self._enums.items():
-            members = ", ".join(f"pg_{name}_{variant}" for variant in variants)
-            lines.append(f"typedef enum {{ {members} }} pg_{name};")
+            constants = ", ".join(f"pg_{name}_{v.name}" for v in variants)
+            if self._is_unit_enum(name):
+                lines.append(f"typedef enum {{ {constants} }} pg_{name};")
+            else:
+                lines.append(f"typedef enum {{ {constants} }} pg_{name}_tag;")
+                payloads = " ".join(
+                    f"{v.payload[0]} {v.name};" for v in variants if v.payload
+                )
+                lines.append(
+                    f"typedef struct {{ pg_{name}_tag tag; "
+                    f"union {{ {payloads} }} payload; }} pg_{name};"
+                )
             lines.append("")
         return lines
 
     def _enum_variant(self, segments: list[str], line: int) -> str:
-        if (
-            len(segments) == 2
-            and segments[0] in self._enums
-            and segments[1] in self._enums[segments[0]]
-        ):
-            return f"pg_{segments[0]}_{segments[1]}"
-        raise C99UnsupportedError(f"unknown enum variant `{'::'.join(segments)}`", line)
+        if len(segments) != 2:
+            raise C99UnsupportedError(
+                f"unknown enum variant `{'::'.join(segments)}`", line
+            )
+        self._variant(segments[0], segments[1], line)
+        return f"pg_{segments[0]}_{segments[1]}"
 
     def _is_enum_type(self, c_type: str) -> bool:
         return (
@@ -793,7 +839,7 @@ class CCodeGen:
         if isinstance(node, A.Ident):
             return self._lookup(node.name, node.line).c_name
         if isinstance(node, A.Path):
-            return self._enum_variant(node.segments, node.line)
+            return self._enum_path_value(node)
         if isinstance(node, A.Paren):
             return f"({self._expr(node.inner)})"
         if isinstance(node, A.Unary):
@@ -902,37 +948,73 @@ class CCodeGen:
         if isinstance(pat, A.PatLiteral) and isinstance(pat.value, A.LitInt):
             return f"{scrut} == {self._expr(pat.value)}"
         if isinstance(pat, A.PatPath):
-            constant = self._enum_variant(pat.path.split("::"), line)
+            segments = pat.path.split("::")
+            constant = self._enum_variant(segments, line)
+            if len(segments) == 2 and not self._is_unit_enum(segments[0]):
+                return f"{scrut}.tag == {constant}"
             return f"{scrut} == {constant}"
         raise C99UnsupportedError("`match` pattern", line)
+
+    def _match_enum_pattern(
+        self, pat: A.PatEnum, scrut: str, line: int
+    ) -> tuple[str, list[tuple[str, _Var]]]:
+        segments = pat.path.split("::")
+        constant = self._enum_variant(segments, line)
+        variant = self._variant(segments[0], segments[1], line)
+        bindings: list[tuple[str, _Var]] = []
+        if variant.payload:
+            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+                raise C99UnsupportedError("enum destructuring pattern", line)
+            bindings.append(
+                (
+                    pat.args[0].name,
+                    _Var(f"{scrut}.payload.{variant.name}", variant.payload[0]),
+                )
+            )
+        elif pat.args:
+            raise C99UnsupportedError("unit variant matched with arguments", line)
+        return f"{scrut}.tag == {constant}", bindings
 
     def _match_expr(self, node: A.MatchExpr) -> str:
         scrut = self._expr(node.scrutinee)
         scrut_type = self._infer(node.scrutinee)
         enum_variants: set[str] | None = None
         if scrut_type is not None and self._is_enum_type(scrut_type):
-            enum_variants = set(self._enums[scrut_type[3:]])
+            enum_variants = {v.name for v in self._enums[scrut_type[3:]]}
         covered: set[str] = set()
         branches: list[tuple[str, str]] = []
         fallback: str | None = None
         for arm in node.arms:
-            pattern_test = self._match_pattern(arm.pattern, scrut, node.line)
-            guard = self._expr(arm.guard) if arm.guard is not None else None
-            if isinstance(arm.pattern, A.PatPath):
+            bindings: list[tuple[str, _Var]] = []
+            if isinstance(arm.pattern, A.PatEnum):
+                pattern_test, bindings = self._match_enum_pattern(
+                    arm.pattern, scrut, node.line
+                )
                 segments = arm.pattern.path.split("::")
                 if len(segments) == 2:
                     covered.add(segments[1])
-            if pattern_test is not None and guard is not None:
-                condition = f"({pattern_test} && {guard})"
-            elif pattern_test is not None:
-                condition = pattern_test
-            elif guard is not None:
-                # A guarded wildcard can fail its guard, so it is a branch
-                # rather than the unconditional fallback.
-                condition = guard
             else:
-                condition = None
-            body = self._expr(arm.body)
+                pattern_test = self._match_pattern(arm.pattern, scrut, node.line)
+                if isinstance(arm.pattern, A.PatPath):
+                    segments = arm.pattern.path.split("::")
+                    if len(segments) == 2:
+                        covered.add(segments[1])
+            self._scopes.append(dict(bindings))
+            try:
+                guard = self._expr(arm.guard) if arm.guard is not None else None
+                if pattern_test is not None and guard is not None:
+                    condition = f"({pattern_test} && {guard})"
+                elif pattern_test is not None:
+                    condition = pattern_test
+                elif guard is not None:
+                    # A guarded wildcard can fail its guard, so it is a branch
+                    # rather than the unconditional fallback.
+                    condition = guard
+                else:
+                    condition = None
+                body = self._expr(arm.body)
+            finally:
+                self._scopes.pop()
             if condition is None:
                 fallback = body
             else:
@@ -949,7 +1031,44 @@ class CCodeGen:
             result = f"({condition} ? {body} : {result})"
         return result
 
+    def _enum_path_value(self, node: A.Path) -> str:
+        segments = node.segments
+        if len(segments) != 2 or segments[0] not in self._enums:
+            raise C99UnsupportedError(
+                f"unknown enum variant `{'::'.join(segments)}`", node.line
+            )
+        enum_name, variant_name = segments
+        variant = self._variant(enum_name, variant_name, node.line)
+        constant = f"pg_{enum_name}_{variant_name}"
+        if not variant.payload and self._is_unit_enum(enum_name):
+            return constant
+        return f"(pg_{enum_name}){{ {constant}, {{ 0 }} }}"
+
+    def _enum_ctor(self, node: A.Call) -> str:
+        segments = node.func.segments
+        if len(segments) != 2:
+            raise C99UnsupportedError(
+                f"unknown enum variant `{'::'.join(segments)}`", node.line
+            )
+        enum_name, variant_name = segments
+        variant = self._variant(enum_name, variant_name, node.line)
+        constant = f"pg_{enum_name}_{variant_name}"
+        if not variant.payload:
+            if node.args:
+                raise C99UnsupportedError(
+                    "unit variant called with arguments", node.line
+                )
+            if self._is_unit_enum(enum_name):
+                return constant
+            return f"(pg_{enum_name}){{ {constant}, {{ 0 }} }}"
+        if len(node.args) != 1:
+            raise C99UnsupportedError("payload variant expects one argument", node.line)
+        arg = self._expr(node.args[0])
+        return f"(pg_{enum_name}){{ {constant}, {{ .{variant_name} = {arg} }} }}"
+
     def _call(self, node: A.Call) -> str:
+        if isinstance(node.func, A.Path):
+            return self._enum_ctor(node)
         if not isinstance(node.func, A.Ident):
             raise C99UnsupportedError("call to a non-name", node.line)
         name = node.func.name
@@ -1061,6 +1180,10 @@ class CCodeGen:
             except C99UnsupportedError:
                 return None
         if isinstance(node, A.Call):
+            if isinstance(node.func, A.Path) and len(node.func.segments) == 2:
+                enum_name = node.func.segments[0]
+                if enum_name in self._enums:
+                    return f"pg_{enum_name}"
             if isinstance(node.func, A.Ident) and node.func.name in self._sigs:
                 return self._sigs[node.func.name].ret_type
             return None
