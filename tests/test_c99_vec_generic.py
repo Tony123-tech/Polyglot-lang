@@ -346,6 +346,38 @@ def test_pop_and_first_last_get_helpers_after_the_option_typedef():
     assert "pg_vec_i64_first(a0)" in text
 
 
+def test_get_helper_is_bounded_on_both_ends():
+    text = emit(
+        _program(
+            "fn m() -> i64 { let xs: Vec<i64> = vec![7]; "
+            "let a: Option<i64> = xs.get(0); "
+            "match a { Some(x) => x, None => 0 } }"
+        )
+    )
+    assert (
+        "static inline pg_option_i64 pg_vec_i64_get(const pg_vec_i64 *v, long long i)"
+        in text
+    )
+    assert "i < 0LL" in text
+    assert "(unsigned long long)i >= (unsigned long long)v->len" in text
+
+
+def test_get_reports_both_out_of_range_ends_natively(tmp_path):
+    source = (
+        "fn main() -> i64 {\n"
+        "    let xs: Vec<i64> = vec![7, 8, 9];\n"
+        "    let a: Option<i64> = xs.get(1);\n"
+        "    let b: Option<i64> = xs.get(9);\n"
+        "    let c: Option<i64> = xs.get(-1);\n"
+        "    let va: i64 = match a { Some(x) => x, None => 0 };\n"
+        "    let vb: i64 = match b { Some(x) => x, None => 5 };\n"
+        "    let vc: i64 = match c { Some(x) => x, None => 6 };\n"
+        "    va * 10 + vb + vc\n"
+        "}\n"
+    )
+    assert _run_standalone(source, tmp_path) == 91
+
+
 def test_option_wildcard_pattern_discards_the_payload(tmp_path):
     source = (
         "fn main() -> i64 {\n"

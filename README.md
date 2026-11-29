@@ -338,7 +338,7 @@ monomorphization pass (`max<T>` emits `max_i64` and `max_f64`), `let`/assignment
 `while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/ordering/`len`,
 local `Vec<T>` over scalar elements (`i64`/`bool`/`f64`, plus borrowed
 `Vec<String>` element pointers) with `push`/index/`len`/`is_empty`/`contains`,
-`pop`/`first`/`last` returning `Option<T>`, passed
+`pop`/`first`/`last`/`get` returning `Option<T>`, passed
 by a borrowed `&Vec<T>` parameter, a mutable `&mut Vec<T>` parameter that may
 `push` and assign elements, or returned as an owned value; structs with scalar
 fields, a borrowed `String` field, or a `Vec` field — the last one gets a
@@ -523,7 +523,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3364 passed, 93 skipped, 648 deselected (`pytest -q`,
+**Current test status:** 3367 passed, 93 skipped, 648 deselected (`pytest -q`,
 117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 

@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `Vec::get(i)` returns `Option<T>` with a bounds test: a negative index
+  and an index at or past `len` are `None`, and the helper is generated per
+  element instantiation (SPEC 10.127).
+
 - C99 `match` accepts `_` in a payload slot: `Some(_)`, `Ok(_)`, `Err(_)` and
   `Shape::Pair(_, b)` test the tag and bind nothing, so `Vec<String>::pop`
   results are consumable (SPEC 10.126).

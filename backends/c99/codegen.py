@@ -895,6 +895,19 @@ class CCodeGen:
                         "",
                     ]
                 )
+            elif method == "get":
+                lines.extend(
+                    [
+                        f"static inline {opt} {vec_type}_get"
+                        f"(const {vec_type} *v, long long i) {{",
+                        f"    if (i < 0LL || (unsigned long long)i >= "
+                        f"(unsigned long long)v->len) "
+                        f"return ({opt}){{ {opt}_none, {{ 0 }} }};",
+                        f"    return ({opt}){{ {opt}_some, {{ .some = v->data[i] }} }};",
+                        "}",
+                        "",
+                    ]
+                )
             else:
                 index = "v->data[0]" if method == "first" else "v->data[v->len - 1]"
                 lines.extend(
@@ -2084,6 +2097,26 @@ class CCodeGen:
                     else f"&{receiver}"
                 )
                 return f"{receiver_type}_contains({target}, {self._expr(node.args[0])})"
+            if node.method == "get":
+                elem_ct = next(
+                    ct for ct, name in self._vecs.items() if name == receiver_type
+                )
+                if elem_ct not in _CT_NAME:
+                    raise C99UnsupportedError(
+                        "`Vec::get()` over this element type", node.line
+                    )
+                if len(node.args) != 1:
+                    raise C99UnsupportedError("`Vec::get()` takes one index", node.line)
+                opt = self._options.setdefault(
+                    elem_ct, f"pg_option_{_CT_NAME[elem_ct]}"
+                )
+                self._vec_methods[(receiver_type, "get")] = opt
+                target = (
+                    receiver
+                    if self._vec_ref_kind(node.receiver) is not None
+                    else f"&{receiver}"
+                )
+                return f"{receiver_type}_get({target}, {self._expr(node.args[0])})"
             if node.method in ("pop", "first", "last"):
                 elem_ct = next(
                     ct for ct, name in self._vecs.items() if name == receiver_type
@@ -2616,7 +2649,9 @@ class CCodeGen:
                 return C_TYPES["bool"]
             if node.method == "contains" and len(node.args) == 1:
                 return C_TYPES["bool"]
-            if node.method in ("pop", "first", "last") and not node.args:
+            if node.method in ("pop", "first", "last", "get") and (
+                not node.args if node.method != "get" else len(node.args) == 1
+            ):
                 receiver_type = self._infer(node.receiver)
                 if receiver_type in self._vecs.values():
                     elem_ct = next(

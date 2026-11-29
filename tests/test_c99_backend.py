@@ -660,6 +660,17 @@ def test_vec_pop_first_last_agree_with_the_python_backend():
     assert _python(source)["m"]() == 40
 
 
+def test_vec_get_agrees_with_the_python_backend():
+    source = (
+        "fn m() -> i64 { let xs: Vec<i64> = vec![7, 8]; "
+        "let a: Option<i64> = xs.get(1); "
+        "let b: Option<i64> = xs.get(9); "
+        "match a { Some(x) => x, None => 0 } * 10 "
+        "+ match b { Some(x) => x, None => 3 } }"
+    )
+    assert _python(source)["m"]() == 83
+
+
 def test_vec_literal_uses_heap_copy():
     source = "fn f() -> i64 { let v = vec![7, 8, 9]; v[2] }"
     text = emit(_program(source))

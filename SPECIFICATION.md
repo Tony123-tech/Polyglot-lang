@@ -792,6 +792,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.124** In the C99 backend `Vec::is_empty()` lowers to a length comparison on the receiver (pointer or value, as the borrow kind dictates), and `Vec::contains(x)` calls one generated `<vec>_contains` helper per element instantiation: `==` for `i64`, `bool` and `f64`, `strcmp` for a borrowed `String` element. Both work on a borrowed receiver. Methods without a lowering stay refused by name; `pop`, `first` and `last` are claimed in 10.125. See 10.117.
 - **10.125** `Vec::pop()`, `Vec::first()` and `Vec::last()` return `Option<T>`: `pop` removes the last element through a mutable receiver, `first` and `last` read the ends through a const receiver without removing anything, and an empty vector yields `None` on all three. Each instantiation generates one `<vec>_pop`, `<vec>_first` and `<vec>_last` helper after the `Option` typedefs, the calls take no arguments, `pop` on a borrowed `Vec` is refused by name, and an element type with no `Option` payload mapping is refused rather than guessed. See 10.117.
 - **10.126** A `Some(_)`, `Ok(_)`, `Err(_)` or enum-variant `(_)` payload pattern MUST match without binding a name: the tag test is the same as the named form, the payload slot is not read, and the unnamed payload keeps whatever ownership the discriminant already carries. A payload pattern that is neither a name nor `_` stays refused by name on this backend. See 10.123 and 10.125.
+- **10.127** `Vec::get(i)` returns `Option<T>` and never reads outside the buffer: an index below zero or at or past `len` yields `None`, a hit yields `Some(element)`. The helper is generated per element instantiation next to the `pop`/`first`/`last` helpers and accepts a borrowed receiver; more or fewer than one argument is refused by name. See 10.125.
 - **10.87** `polyglot diff --animate --out FILE` MUST write one self-contained HTML page (no network assets) that marks changed, added and removed declarations and steps through the changed ones one at a time. It MUST NOT claim to re-layout the tree or to show the new behaviour; the footer MUST say what is and is not compared. See 10.77.
 - **10.88** `polyglot explain --wiki --out FILE` MUST build a static HTML page from the explain metadata with one anchored section per code, and MUST HTML-escape every field. The page is generated from the same table `explain` prints, so a new code appears without a second edit. See 10.84.
 - **10.89** `polyglot fix --cross-backend` MUST run the file on the Python backend and then attempt the native backend. When Python accepts and native rejects, it MUST print the native code and exactly one suggested next move drawn from an explicit table; when both accept it MUST say there is no difference; a missing toolchain MUST exit 2 as unavailable and MUST NOT be reported as a rejection. Advice that has not been verified against the native translator MUST NOT be added to the table. See 10.79.
@@ -906,7 +907,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3364 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3367 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
