@@ -6,6 +6,7 @@ import difflib
 import warnings
 from pathlib import Path
 
+from compiler.analysis.namespacing import apply_namespaces
 from compiler.analysis.visibility import check_visibility
 from compiler.core.ast_nodes import ImportDecl, IncludeDecl, Item, Program
 from compiler.core.lexer import lex
@@ -404,6 +405,8 @@ def load_program(
         modules,
     )
     check_visibility(expanded_items, modules)
+    if _stack is None:
+        expanded_items, modules = apply_namespaces(expanded_items, modules, abs_path)
 
     return Program(
         program.line,
@@ -435,6 +438,7 @@ def expand_includes(
         modules,
     )
     check_visibility(expanded_items, modules)
+    expanded_items, modules = apply_namespaces(expanded_items, modules, abs_path)
     return Program(
         program.line,
         program.col,

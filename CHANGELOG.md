@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `import` now creates a name space: imported declarations are mangled with the
+  file stem, unqualified uses resolve when exactly one file exports the name,
+  and `file::name` disambiguates. Two files exporting the same name unqualified
+  raise `E012` (SPEC 10.107). `include!` and the stdlib stay flat.
 - `pub` is enforced across imports: using a non-`pub` declaration from
   another `.poly` file raises `E011`, naming the declaring file. Private items
   remain callable inside their own module; namespacing is still flat

@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3282 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3287 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -99,6 +99,19 @@ sentence "the checker records no unification steps". The first version called
 is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
+
+**Name spaces for `import` (E012).** Visibility alone does not stop two files
+inventing the same `parse`. `import` is now a real boundary: every declaration
+of an imported file is mangled (`utils__parse`), and references resolve to that
+name. An unqualified use that two files export is `E012` with both aliases and
+`utils::parse` as the suggested fix; the qualified form resolves through the
+stem and still obeys `pub`.
+
+The mangling lives in one AST pass, so both backends see ordinary names and
+neither needed a change. `include!` stays textual and keeps the includer's
+origin, which is why the whole stdlib still works untouched: it is spliced
+rather than imported. Stack traces and `--file` output show the mangled name
+after expansion, which is the honest cost of not having a symbol table yet.
 
 **`pub` visibility (E011).** Names still live in one flat program, so a
 visibility pass can only reject misuse, not hide a name. What it can do is the

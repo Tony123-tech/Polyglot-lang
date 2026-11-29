@@ -29,7 +29,7 @@ def test_pub_function_crosses_the_import_boundary(tmp_path):
         "import utils;\nfn main() -> i64 { add(1) }\n",
     )
     program = load_program(main)
-    assert any(getattr(item, "name", "") == "add" for item in program.items)
+    assert any(getattr(item, "name", "") == "utils__add" for item in program.items)
 
 
 def test_private_function_is_rejected_from_another_module(tmp_path):
@@ -53,7 +53,7 @@ def test_private_helper_called_inside_its_own_module_is_allowed(tmp_path):
         "import utils;\nfn main() -> i64 { add(1) }\n",
     )
     program = load_program(main)
-    assert {"secret", "add", "main"} <= {
+    assert {"utils__secret", "utils__add", "main"} <= {
         getattr(item, "name", "") for item in program.items
     }
 

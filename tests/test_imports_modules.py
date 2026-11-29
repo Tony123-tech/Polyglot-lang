@@ -28,7 +28,7 @@ def test_bare_import_resolves_from_the_project(tmp_path):
     )
     program = expand_includes(parse(lex(main.read_text())), main)
     names = [item.name for item in program.items if hasattr(item, "name")]
-    assert "triple" in names
+    assert "utils__triple" in names
 
 
 def test_explicit_poly_file_import(tmp_path):
@@ -38,7 +38,7 @@ def test_explicit_poly_file_import(tmp_path):
         "import utils.poly;\nfn main() -> i64 { triple(4) }\n",
     )
     program = load_program(main)
-    assert any(getattr(item, "name", "") == "triple" for item in program.items)
+    assert any(getattr(item, "name", "") == "utils__triple" for item in program.items)
 
 
 def test_local_module_shadows_an_installed_one(tmp_path, monkeypatch):
@@ -75,7 +75,7 @@ def test_import_chain_is_expanded_transitively(tmp_path):
     main = _write(tmp_path / "main.poly", "import utils;\nfn main() -> i64 { 0 }\n")
     program = load_program(main)
     names = {getattr(item, "name", "") for item in program.items}
-    assert {"one", "triple"} <= names
+    assert {"base__one", "utils__triple"} <= names
 
 
 def test_dotted_module_paths_are_rejected_until_scopes_exist():

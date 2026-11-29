@@ -42,3 +42,7 @@ messages:
   "code.E011.meaning": "A declaration in another `.poly` file was used without `pub`. Visibility is checked at the import boundary; inside its own file a private function is callable as usual."
   "code.E011.tip": "Mark the declaration `pub`, or call it from inside the file that declares it."
   "plain.E011": "A name from another file is private. Add `pub` where it is declared, or keep the call inside that file."
+  "code.E012.title": "ambiguous import"
+  "code.E012.meaning": "Two imported files both export the same `pub` name, so an unqualified use cannot pick one. Each imported file has its own name space."
+  "code.E012.tip": "Qualify the call with the file stem: `a::parse`."
+  "plain.E012": "Two files export the same name. Write `file::name` to say which one you mean."

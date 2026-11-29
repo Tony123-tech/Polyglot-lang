@@ -808,6 +808,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.105** A missing import MUST fail as `E006` and MUST suggest up to three near-miss module names gathered from the same roots. Imported items MUST be expanded in place, in item order, and MUST share the include cycle stack, so a cycle across `import` is rejected rather than looping. Visibility (`pub`) and per-module namespacing are NOT enforced yet: an imported module's items join the importing program as one flat program, and this limitation MUST stay documented until a module scope exists. See 10.104.
 
 - **10.106** A name declared in an imported module MUST NOT be used from another module unless it is `pub`; the violation MUST be `E011` and MUST name the declaring file and the referrer. A private declaration MUST remain usable inside its own file, and a local binding with the same name MUST suppress the check rather than produce a false error. Because items still share one flat scope, this pass rejects misuse but cannot hide the name; namespacing remains the later step described in 10.105. The shipped stdlib
+
+- **10.107** An `import` MUST establish a name space: declarations of an imported file MUST be mangled with its file stem (`file_stem__name`), and references to them MUST resolve to the mangled name, whether unqualified (when exactly one imported file exports that name) or qualified (`file_stem::name`). An unqualified use exported by two imported files MUST be `E012`, naming the aliases. A qualified use of a non-`pub` declaration MUST be `E011`. `include!` MUST stay textual and inherit the includer's name space, and the shipped stdlib MUST stay flat (10.106).
   predates `pub`, so stdlib declarations are exempt until they are annotated;
   the check applies between user modules, local project files and installed
   libraries.
@@ -874,7 +876,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3282 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3287 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

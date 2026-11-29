@@ -1158,6 +1158,18 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
             "declares it."
         ),
     },
+    "E012": {
+        "title": "ambiguous import",
+        "meaning": (
+            "Two imported files both export the same `pub` name, so an unqualified "
+            "use cannot pick one. Each imported file has its own name space."
+        ),
+        "wrong": "// a.poly: pub fn parse() -> i64 { 1 }\n"
+        "// b.poly: pub fn parse() -> i64 { 2 }\n"
+        "import a;\nimport b;\nfn main() -> i64 { parse() }",
+        "fixed": "import a;\nimport b;\nfn main() -> i64 { a::parse() }",
+        "tip": "Qualify the call with the file stem: `a::parse`.",
+    },
 }
 
 
