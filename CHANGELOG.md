@@ -2,7 +2,7 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
-## Unreleased — Bounded syntax, diagnostics, and codegen expansion
+## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
 - The experimental `c99` backend turns the AST into one C translation unit,
   compiled with `cc -std=c99 -O2 -fPIC -shared` and bound through `ctypes`. Its
@@ -54,7 +54,7 @@ Version history derived from SPECIFICATION.md Section 11.
   `pytest -q -m slow` reports 31 passed, 3601 deselected. README and SPEC
   baselines match those results.
 
-## Unreleased — Contributor experience: a gate that runs without a toolchain
+### Contributor experience: a gate that runs without a toolchain
 
 - `pytest -m core_only` (also `make core`) runs the lexer, parser, AST utilities,
   spans, parser recovery, type/enum checking, monomorph planning, the move and
@@ -87,7 +87,7 @@ Version history derived from SPECIFICATION.md Section 11.
   speed promise, and the limits box links the glossary and the compatibility
   note.
 
-## Unreleased — `make check` passes on a clean clone, and the baseline stops moving
+### `make check` passes on a clean clone, and the baseline stops moving
 
 - `make check` could not pass on `main`: `ruff check .` reported 52 unsorted or
   redundant imports (49 `I001`, 3 `PLR0402`) and `ruff format --check .` wanted
@@ -103,7 +103,7 @@ Version history derived from SPECIFICATION.md Section 11.
   has the script or does not. The recorded baseline is 3512 passed, 5 skipped,
   31 deselected; the slow suite is unchanged at 31 passed, 3517 deselected.
 
-## Unreleased — Repository root cleanup: compiler stages move into `compiler/`
+### Repository root cleanup: compiler stages move into `compiler/`
 
 - The five front-end stages (`lexer`, `parser`, `ast_nodes`, `include_expander`,
   `inline_lang`) moved from the repository root to `compiler/core/`, and the four
@@ -135,7 +135,7 @@ Version history derived from SPECIFICATION.md Section 11.
   run tripped the known `-n auto` native flake
   (`test_hashset_insert_contains_remove_len_iter_native`, passes serially).
 
-## Unreleased — Host interpreter floor is enforced, not just declared
+### Host interpreter floor is enforced, not just declared
 
 - `diagnostics/host.py` turns SPEC 9.9 from a sentence into a check:
   `MIN_VERSION = (3, 14, 8)`, `UnsupportedInterpreterError` carrying both versions
@@ -159,7 +159,7 @@ Version history derived from SPECIFICATION.md Section 11.
   stderr shape, and the README/SPEC/GUIDE text.
 - Fast baseline moves to 3511.
 
-## Unreleased — Rust ergonomics plans: traits, borrow splitting, async boundaries
+### Rust ergonomics plans: traits, borrow splitting, async boundaries
 
 - `backends/rust/traits_ext` plans coherent extension (`rste_impl_plan`: orphan
   rule, duplicate impls, blanket-versus-concrete overlap with an explicit
@@ -188,7 +188,7 @@ Version history derived from SPECIFICATION.md Section 11.
   documents each plan.
 - Fast baseline moves to 3498.
 
-## Unreleased — Explicit `drop`, borrow conflicts, and a loop fixpoint
+### Explicit `drop`, borrow conflicts, and a loop fixpoint
 
 - `drop(x)` is now a checked language operation rather than a name that did not
   exist. It releases an owned value early, is a no-op on `Copy` values, literals,
@@ -218,7 +218,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - `tests/test_ownership_drop.py` adds 21 cases; fast baseline moves to 3411.
   The model's limits are recorded in SPEC 10.55.
 
-## Unreleased — Runtime failures carry a code, a position, and a fix hint
+### Runtime failures carry a code, a position, and a fix hint
 
 - Runtime guards now report `error[E002]: <message>` with `note: runtime failure`
   and `at: line N, column M` instead of leaking the host exception's name and
@@ -235,7 +235,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Adds `tests/test_runtime_failures.py` (16 cases) and SPEC 10.54 for what the
   guards deliberately do not cover. Fast baseline: 3390 passed.
 
-## Unreleased — Zig overflow reports, rotations, conversions, byte buffers
+### Zig overflow reports, rotations, conversions, byte buffers
 
 - Added `add_with_overflow!` / `mul_with_overflow!` (yielding the `i64` flag) and
   `wrapping_add!` / `wrapping_mul!` (yielding the wrapped value at the operand
@@ -265,7 +265,7 @@ Version history derived from SPECIFICATION.md Section 11.
   rotate counts trap on `@intCast`, conversions are unchecked, `memcpy_bytes!`
   does not detect overlap, and `offsetof!` is deliberately absent.
 
-## Unreleased — Zig-exclusive intrinsics, packed structs, unchecked bodies
+### Zig-exclusive intrinsics, packed structs, unchecked bodies
 
 - Added `zig/intrinsics.py`, the single authority table for the Zig-only
   surface: operand widths (`uN`/`iN` plus `usize`/`isize` as 64-bit), the five
@@ -292,7 +292,7 @@ Version history derived from SPECIFICATION.md Section 11.
   diagnostic codes. The width model and the rounded `sizeof!` result are
   recorded in SPEC 10.52, and 8.12.9 now lists the expanded subset.
 
-## Unreleased — expansion frontier (cluster, DST, macros, IPC, bootstrap)
+### expansion frontier (cluster, DST, macros, IPC, bootstrap)
 
 - Added `distributed/frontier.py`: `cluster_discover_and_heartbeat`,
   `cluster_route_session_typed_rpc`, and `cluster_handle_partition_and_split_brain`.
@@ -338,7 +338,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Fixed two lint findings left in `benchmarks/run_benchmarks.py` (missing
   `check=False` on `subprocess.run`, non-executable shebang).
 
-## Unreleased — comprehension pass, CLI commands, native cache fix
+### comprehension pass, CLI commands, native cache fix
 
 - Split `GUIDE.md` into a beginner path and `docs/advanced.md`; the guide now
   stops at Option/Result and the native backend, while Zig, SIMD, `#[parallel]`,
@@ -379,7 +379,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Verified baseline: 3258 passed, 6 skipped, 31 deselected (`pytest -q`);
   31 passed, 3264 deselected (`pytest -q -m slow`).
 
-## Unreleased — Zig 0.17.1 codegen and language/runtime models
+### Zig 0.17.1 codegen and language/runtime models
 
 - Upgraded the Zig backend for Zig 0.17.1: signed `/` and `%` now lower to
   `@divTrunc` and `@rem` (truncate toward zero, C semantics) because Zig
@@ -421,7 +421,7 @@ Version history derived from SPECIFICATION.md Section 11.
   3146 passed, 6 skipped, 24 deselected (`pytest -q`) and 24 passed, 3152
   deselected (`pytest -q -m slow`).
 
-## Unreleased — research frames H–K
+### research frames H–K
 
 - Added Frame H (`compiler.formal`): bounded symbolic execution, bounded
   relational refinement with injected backend runners, and minimized
@@ -446,7 +446,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Added 42 focused tests across the four research frames and release-gate
   coverage for stage ordering, oracle failures, and malformed reports.
 
-## Unreleased — hard frames and three-way parity
+### hard frames and three-way parity
 
 - Added compile-time WASM aggregate specialization (`backends.wasm.aggregates`):
   generic programs are monomorphized, then struct literals, vectors, enum
@@ -466,7 +466,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Documented the WASM aggregate boundary, the three-way CI parity stage, and the
   verified test baseline in README, SPECIFICATION, and the guides.
 
-## Unreleased — expansion batch
+### expansion batch
 
 - Expanded the differential fuzzer corpus with Option/Result, string/float,
   collection, async-shaped, stdlib-include, and hotpatch-state templates; closed
@@ -484,7 +484,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Added a read-only third-party audit report for `dfmacro`, `PyFrameRestart`,
   and the external terminal UI, with explicit scope decisions.
 
-## Unreleased — Zig backend feature expansion
+### Zig backend feature expansion
 
 - Expanded the experimental Zig backend into a documented opt-in execution
   mode, selected with `--backend zig` on `run`, `build`, `exec`, and `compile`
@@ -516,7 +516,7 @@ Version history derived from SPECIFICATION.md Section 11.
   rather than an importable extension, and truncates Python-boundary integers
   to 64 bits.
 
-## Unreleased — verification, telemetry, and release readiness
+### verification, telemetry, and release readiness
 
 - Added `tools/diff_fuzz.py`, a deterministic seed-reproducible differential
   fuzzer that compares Python and native backends under isolated cache scopes,
@@ -535,7 +535,7 @@ Version history derived from SPECIFICATION.md Section 11.
   `tests/regression_harness.py` is now a compatibility re-export. Added Cargo
   package metadata and isolated cache/build tests.
 
-## Unreleased — 100 framework functions
+### 100 framework functions
 
 - Added `framework_functions`, a stable registry for 100 numbered compiler,
   runtime, diagnostics, CI, docs, and regression-harness functions across ten
@@ -548,7 +548,7 @@ Version history derived from SPECIFICATION.md Section 11.
 - Documented the canonical list and naming notes in `docs/framework_functions.md`
   and added SPEC 9.12 for the registry contract.
 
-## Unreleased — Priority language and tooling features (v0.3.9)
+### Priority language and tooling features (v0.4.0)
 
 - Lowered `vec![...]` in the parser to the shared `ArrayExpr`/`RepeatArray`
   AST, covering `vec![a, b]`, `vec![value; count]`, and nested `vec!` in both
@@ -578,10 +578,10 @@ Version history derived from SPECIFICATION.md Section 11.
 - Added cross-backend parity and edge tests in
   `tests/test_priority_features_parity.py` and `tests/test_stdlib_fs.py`, and
   extended termination, CLI, LSP, diagnostics, stdlib, and visualizer tests.
-- Synced SPEC v0.3.9 (Sections 5, 7, 8, 9, 10, 11, 12), README, GUIDE, NOTES,
+- Synced SPEC v0.4.0 (Sections 5, 7, 8, 9, 10, 11, 12), README, GUIDE, NOTES,
   and the recorded test baseline.
 
-## Unreleased — Quantum hot-patching subsystem
+### Quantum hot-patching subsystem
 
 - Added the opt-in `runtime/hotpatch` package with five concrete mechanisms:
   atomic GOT/PLT cell swaps plus owned-page AArch64/x86-64 jump sleds, CPython

@@ -34,7 +34,7 @@ Python 3.10 or later is required.
 | [quantum_hotpatch.md](quantum_hotpatch.md) | Opt-in `runtime/hotpatch/` primitives, native PyO3 crate, and honesty boundaries |
 | [distributed.md](distributed.md) | Opt-in distributed actors, live migration, anchored connections, leases, and failure recovery |
 | [unified_pillars.md](unified_pillars.md) | 10-pillar / 100-function capability registry, dual-backend parity rules, and the PyO3 binding scaffold |
-| [CHANGELOG](../CHANGELOG.md) | Version history from v0.3.0 through the current unreleased work |
+| [CHANGELOG](../CHANGELOG.md) | Version history from v0.3.0 through v0.4.0 |
 
 ## The backends
 

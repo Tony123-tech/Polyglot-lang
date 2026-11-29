@@ -62,9 +62,9 @@ try:  # pragma: no cover - depends on installation metadata
     try:
         VERSION = _package_version("polyglot-lang")
     except PackageNotFoundError:
-        VERSION = "0.3.8"
+        VERSION = "0.4.0"
 except Exception:  # pragma: no cover - defensive
-    VERSION = "0.3.8"
+    VERSION = "0.4.0"
 
 
 class BadRequest(ValueError):
