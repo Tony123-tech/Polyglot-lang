@@ -346,6 +346,22 @@ def test_pop_and_first_last_get_helpers_after_the_option_typedef():
     assert "pg_vec_i64_first(a0)" in text
 
 
+def test_option_wildcard_pattern_discards_the_payload(tmp_path):
+    source = (
+        "fn main() -> i64 {\n"
+        '    let mut xs: Vec<String> = vec!["a", "b"];\n'
+        "    let a: Option<String> = xs.pop();\n"
+        "    let b: Option<String> = xs.pop();\n"
+        "    let c: Option<String> = xs.pop();\n"
+        "    let f: i64 = match a { Some(_) => 1, None => 0 };\n"
+        "    let g: i64 = match b { Some(_) => 1, None => 0 };\n"
+        "    let h: i64 = match c { Some(_) => 1, None => 0 };\n"
+        "    f * 100 + g * 10 + h\n"
+        "}\n"
+    )
+    assert _run_standalone(source, tmp_path) == 110
+
+
 def test_pop_drains_the_tail_and_first_last_read_the_ends(tmp_path):
     source = (
         "fn main() -> i64 {\n"

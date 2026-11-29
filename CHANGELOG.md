@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `match` accepts `_` in a payload slot: `Some(_)`, `Ok(_)`, `Err(_)` and
+  `Shape::Pair(_, b)` test the tag and bind nothing, so `Vec<String>::pop`
+  results are consumable (SPEC 10.126).
+
 - C99 `Vec::pop()`, `Vec::first()` and `Vec::last()` return `Option<T>`:
   one generated helper per element instantiation, `None` on an empty vector,
   `pop` needs a mutable receiver, and `pop` on a borrowed `Vec` is refused by

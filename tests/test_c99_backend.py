@@ -635,6 +635,18 @@ def test_vec_contains_and_is_empty_agree_with_the_python_backend():
     assert _python(source)["m"]() == 10
 
 
+def test_result_wildcard_patterns_match_without_binding():
+    text = emit(
+        parse(
+            lex(
+                "fn f() -> i64 { let r: Result<i64, String> = Ok(1); "
+                "match r { Ok(_) => 1, Err(_) => 0 } }"
+            )
+        )
+    )
+    assert "(v1_r.tag == pg_result_i64_String_ok ? 1LL : 0LL)" in text
+
+
 def test_vec_pop_first_last_agree_with_the_python_backend():
     source = (
         "fn m() -> i64 { let mut v: Vec<i64> = vec![10, 20]; "

@@ -2233,6 +2233,8 @@ class CCodeGen:
             if len(pat.args) != len(variant.payload):
                 raise C99UnsupportedError("enum destructuring pattern", line)
             for index, arg in enumerate(pat.args):
+                if isinstance(arg, A.PatWildcard):
+                    continue
                 if not isinstance(arg, A.PatIdent):
                     raise C99UnsupportedError("enum destructuring pattern", line)
                 member = (
@@ -2250,9 +2252,15 @@ class CCodeGen:
     ) -> tuple[str, list[tuple[str, _Var]]]:
         payload_ct = self._option_payload_ct(struct)
         if isinstance(pat, A.PatEnum) and pat.path == "Some":
-            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+            if len(pat.args) != 1 or not isinstance(
+                pat.args[0], (A.PatIdent, A.PatWildcard)
+            ):
                 raise C99UnsupportedError("Option destructuring pattern", line)
-            bindings = [(pat.args[0].name, _Var(f"{scrut}.payload.some", payload_ct))]
+            bindings = []
+            if isinstance(pat.args[0], A.PatIdent):
+                bindings.append(
+                    (pat.args[0].name, _Var(f"{scrut}.payload.some", payload_ct))
+                )
             return f"{scrut}.tag == {struct}_some", bindings
         if isinstance(pat, A.PatPath) and pat.path == "None":
             return f"{scrut}.tag == {struct}_none", []
@@ -2263,14 +2271,24 @@ class CCodeGen:
     ) -> tuple[str, list[tuple[str, _Var]]]:
         ok_ct, err_ct = self._result_member_cts(struct)
         if isinstance(pat, A.PatEnum) and pat.path == "Ok":
-            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+            if len(pat.args) != 1 or not isinstance(
+                pat.args[0], (A.PatIdent, A.PatWildcard)
+            ):
                 raise C99UnsupportedError("Result destructuring pattern", line)
-            bindings = [(pat.args[0].name, _Var(f"{scrut}.payload.ok", ok_ct))]
+            bindings = []
+            if isinstance(pat.args[0], A.PatIdent):
+                bindings.append((pat.args[0].name, _Var(f"{scrut}.payload.ok", ok_ct)))
             return f"{scrut}.tag == {struct}_ok", bindings
         if isinstance(pat, A.PatEnum) and pat.path == "Err":
-            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+            if len(pat.args) != 1 or not isinstance(
+                pat.args[0], (A.PatIdent, A.PatWildcard)
+            ):
                 raise C99UnsupportedError("Result destructuring pattern", line)
-            bindings = [(pat.args[0].name, _Var(f"{scrut}.payload.err", err_ct))]
+            bindings = []
+            if isinstance(pat.args[0], A.PatIdent):
+                bindings.append(
+                    (pat.args[0].name, _Var(f"{scrut}.payload.err", err_ct))
+                )
             return f"{scrut}.tag == {struct}_err", bindings
         raise C99UnsupportedError("`match` pattern", line)
 

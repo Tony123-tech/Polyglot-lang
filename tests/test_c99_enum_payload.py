@@ -67,6 +67,13 @@ def test_multi_field_variant_is_an_anonymous_struct_member():
     assert ".Pair = { .f0 = 3LL, .f1 = 4LL }" in text
 
 
+def test_wildcard_fields_bind_nothing_but_still_match(tmp_path):
+    source = PAIR.replace("Pair(a, b) => a * b", "Pair(_, b) => b")
+    text = emit(_program(source))
+    assert "payload.Pair.f1" in text
+    assert _run_standalone(source, tmp_path) == 4
+
+
 def test_multi_field_variant_runs_natively(tmp_path):
     assert _run_standalone(PAIR, tmp_path) == 12
 
