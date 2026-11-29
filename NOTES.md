@@ -24,19 +24,15 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3016 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3108 deselected.
+**Latest baseline:** 3019 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer); slow suite 646 passed, 2 skipped, 3108 deselected.
 
-**Baseline after the E009 hint slice — not yet re-measured.** Three tests were
-added to `tests/test_m7_diagnostics.py` (`test_error_format_json_e009_fix_can_be_applied_verbatim`,
-`test_error_format_json_e009_drop_hint_is_text_only`,
-`test_e009_text_hint_names_the_rewrite`), so the fast count on the machine that
-owns the 3016 number is 3019. It is not written here because the VM this slice
-was finished on has `gcc` and `zig` but no `cargo`, and the five
-`test_m3_collections` Rust-backend cases fail there on
-`FileNotFoundError: cargo` rather than skip. Re-measure on a machine with the
-full toolchain and update the three sites together (`README.md` ~line 452,
-`SPECIFICATION.md` §12.1, this line); a count quoted from a different machine
-fails `tools/check_docs_sync.py`.
+**Baseline after the E009 hint slice.** Three tests were added to
+`tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
+648 deselected. The first full run said 2998 passed with five
+`test_m3_collections` failures; they were `FileNotFoundError: cargo` because
+`~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
+rustup shims on `PATH` the suite is green and the three baseline sites were
+updated together.
 
 **Local toolchain (VM).** `gcc` 11.4.0; `valgrind` 3.18.1 installed via apt (memcheck catches invalid free/double-free and definite leaks, and sees allocations in a ctypes-loaded `.so` when the Python harness runs under valgrind). ASan/LSan runtime (`libasan.so.6`, `liblsan.so.0`) is present and works on standalone instrumented binaries, but its exit-time leak scan does not fire for a `dlopen`'d `.so` loaded by an uninstrumented Python interpreter, so valgrind is the practical leak tool for the c99 shared-library scenario. Sanitizer probes need `-O0`/`-O1`; `-O1` first masked the double-free interception. A valgrind gate under Python will need suppressions for Python-internal allocations and should attribute definite loss to generated `pg_*` functions only. The automated gate (`tests/test_c99_valgrind.py`, slow lane) avoids the Python-noise problem entirely: it compiles the generated unit to a standalone executable whose `main` calls each emitted function, then runs memcheck on that binary, asserting zero blocks in use at exit and zero errors; it skips itself where no cc or valgrind is present.
 
