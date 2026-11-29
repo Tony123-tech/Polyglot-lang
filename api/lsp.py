@@ -490,6 +490,19 @@ def _semantic_tokens(text: str) -> dict[str, Any]:
     return {"data": data}
 
 
+def _word_prefix(text: str, position: dict[str, Any]) -> str:
+    line_index = int(position.get("line", 0))
+    character = int(position.get("character", 0))
+    lines = text.splitlines()
+    if line_index >= len(lines):
+        return ""
+    line = lines[line_index][:character]
+    start = len(line)
+    while start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_"):
+        start -= 1
+    return line[start:]
+
+
 def _text_document_uri(params: dict[str, Any]) -> str:
     return str(params["textDocument"]["uri"])
 
@@ -602,6 +615,8 @@ def handle_request(
         return _code_actions(uri, text, params)
 
     if method == "textDocument/completion":
+        from api.snippets import snippets
+
         uri = _text_document_uri(params)
         text = state.documents.get(uri, "")
         seen: set[str] = set()
@@ -611,6 +626,11 @@ def handle_request(
                 continue
             seen.add(name)
             items.append({"label": name, "kind": kind})
+        position = params.get("position")
+        if isinstance(position, dict):
+            prefix = _word_prefix(text, position)
+            for snippet in snippets(_parse_document(text), prefix):
+                items.append(snippet.as_lsp())
         return items
 
     raise LspError(-32601, f"method not found: {method}")

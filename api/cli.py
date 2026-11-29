@@ -389,6 +389,25 @@ def cmd_hoist(args: argparse.Namespace) -> int:
 def cmd_why(args: argparse.Namespace) -> int:
     from api.why import build_trace, render
 
+    if getattr(args, "inference", None):
+        from api.inference import render as render_inference
+
+        program = load_program(args.inference)
+        for line in render_inference(program, args.inference):
+            print(line)
+        return (
+            1
+            if any(
+                "conflict" in line for line in render_inference(program, args.inference)
+            )
+            else 0
+        )
+    if not args.file:
+        print(
+            "error: pass a file, or --file <path> for the inference walk",
+            file=sys.stderr,
+        )
+        return 2
     error = _check_only(args.file)
     if error is None:
         print(f"{args.file}: no diagnostic")
@@ -440,6 +459,20 @@ def cmd_profile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_graph(args: argparse.Namespace) -> int:
+    from api.callgraph import build, render_text, write
+
+    program = load_program(args.file)
+    graph = build(program)
+    if args.out:
+        write(Path(args.out), graph, Path(args.file).name)
+        print(f"wrote {args.out}")
+        return 0
+    for line in render_text(graph):
+        print(line)
+    return 0
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     from api.astdiff import diff_programs, render
 
@@ -468,6 +501,18 @@ def cmd_diff(args: argparse.Namespace) -> int:
 def cmd_test(args: argparse.Namespace) -> int:
     from api.proptest import generate, render
 
+    if getattr(args, "stub", False):
+        from api.stubs import render as render_stubs
+
+        program = load_program(args.file)
+        lines = render_stubs(program)
+        if args.out:
+            Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            for line in lines:
+                print(line)
+        return 0
     if not args.generate:
         print(
             "error: only the generated mode exists; pass --generate",
@@ -690,6 +735,28 @@ def _check_only(path: str) -> Exception | None:
 
 def cmd_fix(args: argparse.Namespace) -> int:
     """Apply the edits the compiler produced for the first error in a file."""
+    if getattr(args, "cross_backend", False):
+        from api.crossbackend import probe, render
+
+        program = load_program(args.file)
+
+        def run_python(program) -> None:
+            namespace: dict[str, Any] = get_backend("python", trusted=True).compile(
+                program
+            )
+            entry = namespace.get("main")
+            if callable(entry):
+                entry()
+
+        def compile_native(program) -> None:
+            get_backend("native", trusted=True).compile(program)
+
+        result = probe(program, run_python, compile_native)
+        for line in render(result):
+            print(line)
+        if result.unavailable:
+            return 2
+        return 1 if result.differs or not result.python_ok else 0
     path = args.file
     source = _read_source(path)
     error = _check_only(path)
@@ -1361,7 +1428,14 @@ def build_parser() -> argparse.ArgumentParser:
             "diagnostic and the AST; other codes print the standard block."
         ),
     )
-    why_p.add_argument("file")
+    why_p.add_argument("file", nargs="?")
+    why_p.add_argument(
+        "--file",
+        dest="inference",
+        default=None,
+        metavar="PATH",
+        help="Print the reconstructed inference walk for every typed binding",
+    )
     why_p.set_defaults(func=cmd_why)
 
     rename_p = sub.add_parser(
@@ -1399,6 +1473,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     profile_p.set_defaults(func=cmd_profile)
 
+    graph_p = sub.add_parser(
+        "graph",
+        help="Print the call graph, or write it as SVG",
+        description=(
+            "Extracts calls between declarations and lays functions out in columns by "
+            "distance from a root. With --out, writes a dependency-free SVG."
+        ),
+    )
+    graph_p.add_argument("file")
+    graph_p.add_argument("--out", default=None, metavar="FILE")
+    graph_p.set_defaults(func=cmd_graph)
+
     diff_p = sub.add_parser(
         "diff",
         help="Structural diff between two files (signatures and types, not lines)",
@@ -1428,8 +1514,10 @@ def build_parser() -> argparse.ArgumentParser:
     test_p.add_argument(
         "--generate",
         action="store_true",
-        help="Generate the property cases (the only mode implemented)",
+        help="Generate the property cases",
     )
+    test_p.add_argument("--stub", action="store_true", help="Emit empty #[test] stubs")
+    test_p.add_argument("--out", default=None, metavar="FILE")
     test_p.set_defaults(func=cmd_test)
 
     migrate_p = sub.add_parser(
@@ -1546,6 +1634,11 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     fix_p.add_argument("file", help="Path to the .poly file to fix in place")
+    fix_p.add_argument(
+        "--cross-backend",
+        action="store_true",
+        help="Report when Python accepts the file but native rejects it",
+    )
     fix_p.add_argument(
         "--check",
         action="store_true",

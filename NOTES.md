@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3212 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 114s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3238 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 120s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -71,6 +71,34 @@ Inspection is `print <name>` and `locals`, not `eval` of an expression, because
 evaluating arbitrary host Python inside a live frame is a sandbox escape dressed
 up as convenience. `step` means "stop at the next Polyglot function call", which
 is the smallest honest unit available.
+
+**Group B, first five-item batch (cross-backend, snippets, stubs, graph,
+`why --file`).** Cross-backend advice is a table of verified moves, not a
+generator: `E007` suggests `if let` arms, `E004` says the fault is in the
+lowering rather than the source, and an unrecognised code says there is no
+verified rewrite. A missing `cargo` is exit 2 and nothing is compared, so an
+absent toolchain cannot be mistaken for a difference. The probe takes its two
+runners as arguments, which is why the classifier is tested without building
+anything.
+
+Snippet completion reads types from `let` annotations and `vec![...]`
+initialisers in the same document. A receiver whose type is not visible gets no
+snippet: `v.push($1)` on an unknown `v` would be an edit the checker rejects,
+and that is worse than no completion.
+
+Stubs return a literal that has the declared type and assert nothing; the
+output says so. A return type with no literal stub is listed as skipped rather
+than given a body that would not compile.
+
+The call graph breaks cycles at the first repeated node. That is the smallest
+layout that terminates; it is not a layered drawing.
+
+`why --file` reconstructs the derivation for each typed binding and prints the
+sentence "the checker records no unification steps". The first version called
+`let x: f64 = 1` a conflict; the checker accepts an integer literal where `f64`
+is annotated, so a literal adapting to the annotation is now marked as
+adapting. That difference is the reason the mode exists: it must agree with the
+checker, not with a stricter toy inference.
 
 **Docs and i18n batch.** `docs --generate` pairs a `///` block with the
 declaration directly below it and ends the block at a blank line, which is

@@ -4,6 +4,18 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot fix --cross-backend` runs a file on both backends and, when Python
+  accepts it and native rejects it, prints the native code with one verified
+  next move. A missing toolchain is exit 2 (unavailable), never a mismatch.
+- LSP completion appends type-aware snippets: `vpush` on a `Vec<i64>` receiver
+  expands to `v.push($1)`; an invisible receiver gets nothing.
+- `polyglot test --stub` emits one empty `#[test]` per modelled signature, with a
+  body that has the declared return type, and lists signatures it cannot stub.
+- `polyglot graph <file> --out deps.svg` writes a dependency-free SVG call graph,
+  laid out by distance from a root and terminating on cycles.
+- `polyglot why --file` reports declared vs reconstructed types for every typed
+  binding, marks literal adaptation separately from conflicts, and says the walk
+  is reconstructed because the checker records no unification steps.
 - `polyglot docs --generate PATH --out FILE` builds a Markdown API reference from
   `///` blocks, pairing each block with the declaration directly below it and
   ending it at a blank line. Signatures are rebuilt from the AST, and public
