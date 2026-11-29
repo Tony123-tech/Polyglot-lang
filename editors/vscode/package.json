@@ -1,0 +1,42 @@
+{
+  "name": "polyglot-lang",
+  "displayName": "Polyglot",
+  "description": "Syntax highlighting, snippets and line comments for Polyglot (.poly)",
+  "version": "0.1.0",
+  "publisher": "polyglot-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.70.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "polyglot",
+        "aliases": [
+          "Polyglot",
+          "polyglot"
+        ],
+        "extensions": [
+          ".poly"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "polyglot",
+        "scopeName": "source.polyglot",
+        "path": "./syntaxes/polyglot.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "polyglot",
+        "path": "./snippets/polyglot.json"
+      }
+    ]
+  }
+}

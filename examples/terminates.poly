@@ -1,9 +1,14 @@
 // Demonstrates #[terminates] with a decreasing while loop.
+//
+// The checker follows `n` through the loop and sees it shrink by one on every
+// pass, with the guard `n > 0` bounding the iterations. Without the attribute
+// the same program runs identically; the attribute asks for the proof.
 #[terminates]
 fn countdown(mut n: i64) -> i64 {
     while n > 0 {
         n = n - 1;
     }
+    // `n` reaches 0, so this returns 0.
     n
 }
 

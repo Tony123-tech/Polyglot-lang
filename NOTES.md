@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3089 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and DX batches 2–3); slow suite 646 passed, 2 skipped, 3108 deselected. The 78s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3110 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and all four DX batches); slow suite 646 passed, 2 skipped, 3108 deselected. The 86s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,32 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**DX batch 4: documentation, examples, a local server, an upgrade check, and
+an editor skeleton.** The cheatsheet is the interesting one, because writing it
+found two wrong claims immediately. `#[terminates]` on
+`if n == 0 { 0 } else { countdown(n - 1) }` is *not* provable — the checker wants
+a positive lower-bound guard, so the sheet now says `n > 0`. And there is no
+`String::parse_i64`, so the `Result` example was rewritten around a local
+`checked_add` that returns `Err` and a `?` call that forwards it. Both were
+found by running every block, which is what the test does and what the sheet
+claims.
+
+The `upgrade` command was first exercised on this VM with no route to PyPI: the
+offline path printed the bare command and then nothing else, and the test
+caught that it stopped short of saying "this command never installs anything".
+That sentence is now in both branches.
+
+`docs --serve` is `ThreadingHTTPServer` around a `SimpleHTTPRequestHandler`
+bound to the docs directory. Traversal is refused by `http.server` itself
+(`/../README.md` and `/%2e%2e/README.md` both 404); the tests assert rather than
+assume it.
+
+`editors/vscode` is declarative only. The README says plainly that the language
+server is not wired: doing so needs a `vscode-languageclient` dependency, which
+would end "no build step". The grammar covers keywords, builtin types,
+attributes, macros, strings with `{}` placeholders, numbers and operators;
+snippets have unique prefixes, which the test checks.
 
 **DX batch 3: one symbol index behind hover, definition, and symbols.**
 `api/symbols.py` walks the parsed program once and records every name it can

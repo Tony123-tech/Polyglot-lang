@@ -349,6 +349,30 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor_main()
 
 
+def cmd_docs(args: argparse.Namespace) -> int:
+    from api.docs_server import index_lines, serve
+
+    if not getattr(args, "serve", False):
+        print("docs/")
+        for line in index_lines():
+            print(line)
+        print("serve them with: polyglot docs --serve")
+        return 0
+    return serve(port=args.port, host=args.host)
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    from api.upgrade import current_version, latest_version, report
+
+    lines = report(
+        current_version(),
+        latest_version("polyglot-lang", timeout=args.timeout),
+    )
+    for line in lines:
+        print(line)
+    return 0
+
+
 def cmd_bench(args: argparse.Namespace) -> int:
     from api.bench import measure, report
 
@@ -1041,6 +1065,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="Runs per measurement; the median is printed (default: 5)",
     )
     bench_p.set_defaults(func=cmd_bench)
+
+    docs_p = sub.add_parser(
+        "docs",
+        help="List the documentation, or serve it on loopback",
+        description=(
+            "Without --serve, lists docs/*.md. With --serve, starts the standard "
+            "library http.server on 127.0.0.1 and never leaves the docs directory."
+        ),
+    )
+    docs_p.add_argument(
+        "--serve",
+        action="store_true",
+        help="Start the local HTTP server (Ctrl-C to stop)",
+    )
+    docs_p.add_argument(
+        "--port",
+        type=int,
+        default=8766,
+        metavar="N",
+        help="Port to bind; 0 chooses a free one (default: 8766)",
+    )
+    docs_p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Interface to bind (default: 127.0.0.1; loopback only)",
+    )
+    docs_p.set_defaults(func=cmd_docs)
+
+    upgrade_p = sub.add_parser(
+        "upgrade",
+        help="Check the package index and print the upgrade command",
+        description=(
+            "Reads the version in pyproject.toml, asks the index once with a "
+            "timeout, and prints the pip command. It never installs anything."
+        ),
+    )
+    upgrade_p.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="Index request timeout (default: 5)",
+    )
+    upgrade_p.set_defaults(func=cmd_upgrade)
 
     fix_p = sub.add_parser(
         "fix",

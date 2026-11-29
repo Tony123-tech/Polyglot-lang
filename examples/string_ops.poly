@@ -1,8 +1,12 @@
 // Demonstrates String split, join, and replace operations.
+//
+// Strings are immutable values: each method returns a new string or a new
+// vector, and nothing is changed in place. `main` returns a tuple, which
+// `polyglot run` prints as a tuple.
 fn main() -> (i64, String, String) {
     let s = "a,b,c".to_string();
-    let parts = s.split(",");
-    let joined = parts.join("-");
-    let replaced = joined.replace("b", "x");
+    let parts = s.split(",");          // Vec<String>: ["a", "b", "c"]
+    let joined = parts.join("-");       // "a-b-c"
+    let replaced = joined.replace("b", "x");  // "a-x-c"
     (replaced.len() as i64, joined, replaced)
 }

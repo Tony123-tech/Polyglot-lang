@@ -1,8 +1,11 @@
 // Demonstrates a simple function call and returning a value from main.
+//
+// Every type is written out, and no binding is mutable unless declared so.
 fn add(a: i64, b: i64) -> i64 {
     a + b
 }
 
 fn main() -> i64 {
+    // `polyglot run` prints this return value: 5.
     add(2, 3)
 }

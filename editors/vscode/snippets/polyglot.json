@@ -1,0 +1,82 @@
+{
+  "Main function": {
+    "prefix": "main",
+    "body": [
+      "fn main() -> i64 {",
+      "    $0",
+      "    0",
+      "}"
+    ],
+    "description": "Entry point returning i64"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": ["fn ${1:name}(${2:a: i64}) -> ${3:i64} {", "    $0", "}"],
+    "description": "Function with explicit parameter and return types"
+  },
+  "Terminating function": {
+    "prefix": "fnterminates",
+    "body": [
+      "#[terminates]",
+      "fn ${1:name}(${2:n: i64}) -> ${3:i64} {",
+      "    if ${2:n} > 0 { ${1:name}(${2:n} - 1) } else { 0 }",
+      "}"
+    ],
+    "description": "Recursive function with a decreasing argument the checker can prove"
+  },
+  "Immutable binding": {
+    "prefix": "let",
+    "body": ["let ${1:name}: ${2:i64} = ${3:0};"],
+    "description": "Binding; add `mut` to make it mutable"
+  },
+  "Mutable binding": {
+    "prefix": "letmut",
+    "body": ["let mut ${1:name}: ${2:i64} = ${3:0};"],
+    "description": "Binding that can be reassigned"
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": ["for ${1:i} in 0..${2:5} {", "    $0", "}"],
+    "description": "Exclusive range loop"
+  },
+  "While loop": {
+    "prefix": "while",
+    "body": ["while ${1:condition} {", "    $0", "}"],
+    "description": "While loop"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": ["match ${1:value} {", "    ${2:Pattern} => ${3:result},", "    _ => ${4:fallback},", "}"],
+    "description": "Exhaustive match expression"
+  },
+  "If let": {
+    "prefix": "iflet",
+    "body": ["if let ${1:Some(x)} = ${2:value} {", "    $0", "}"],
+    "description": "Bind a payload when the pattern matches"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": ["struct ${1:Name} {", "    ${2:field}: ${3:i64},", "}"],
+    "description": "Struct declaration"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Name} {", "    ${2:Unit},", "    ${3:Tuple(i64)},", "}"],
+    "description": "Enum with unit and tuple variants"
+  },
+  "Impl block": {
+    "prefix": "impl",
+    "body": ["impl ${1:Type} {", "    fn ${2:method}(self) -> ${3:i64} {", "        $0", "    }", "}"],
+    "description": "Methods on a type"
+  },
+  "Print": {
+    "prefix": "println",
+    "body": ["println!(\"${1:{}}\", ${2:value});"],
+    "description": "Print a value; `{}` is the placeholder"
+  },
+  "Test": {
+    "prefix": "test",
+    "body": ["fn ${1:name}() -> i64 {", "    $0", "    0", "}"],
+    "description": "A plain function that returns 0; the suite is the .poly files"
+  }
+}

@@ -1,9 +1,13 @@
 // Demonstrates HashMap insertion, lookup, and iteration.
+//
+// Keys and values are explicit in the type annotation: the map stores `i64`
+// values under `String` keys, and every inserted key owns its own string.
 fn main() -> i64 {
     let mut map: HashMap<String, i64> = HashMap::new();
     map.insert("a".to_string(), 1);
     map.insert("b".to_string(), 2);
     let mut total: i64 = 0;
+    // Iteration order is not specified; summing makes it irrelevant.
     for (_key, value) in map.iter() {
         total = total + value;
     }

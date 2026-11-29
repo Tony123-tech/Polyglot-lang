@@ -1,6 +1,12 @@
 // Demonstrates a recursive #[terminates] function with a decreasing argument.
+//
+// The attribute is a request, not a decoration: the checker proves that every
+// recursive call passes a strictly smaller `n`, which is why the guard is
+// `n > 0` and the recursive call is `n - 1`. Change either one and `check`
+// reports E002 with the call site underlined.
 #[terminates]
 fn countdown_sum(n: i64) -> i64 {
+    // No `else` branch means 0 for the base case.
     if n > 0 {
         n + countdown_sum(n - 1)
     } else {
@@ -9,5 +15,6 @@ fn countdown_sum(n: i64) -> i64 {
 }
 
 fn main() -> i64 {
+    // main's return value is printed by `polyglot run`, so 55 appears once.
     countdown_sum(10)
 }

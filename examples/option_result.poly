@@ -1,4 +1,8 @@
 // Demonstrates Option, Result, ?, and if let.
+//
+// `maybe_value` returns `Option` because absence is ordinary, not an error.
+// `add_one` returns `Result` because the input is rejected, and `?` is what
+// turns a rejected input into an early `Err` return.
 fn maybe_value(flag: bool) -> Option<i64> {
     if flag {
         Some(4)
@@ -8,17 +12,21 @@ fn maybe_value(flag: bool) -> Option<i64> {
 }
 
 fn add_one(x: i64) -> Result<i64, i64> {
+    // `?` returns early only on Err; on Ok the payload is bound to `y`.
     let y = if x > 0 { Ok(x) } else { Err(0) }?;
     Ok(y + 1)
 }
 
 fn main() -> i64 {
+    // `if let` binds the payload in the success arm and does nothing in the
+    // other one, which is why `a` is declared mutable first.
     let mut a: i64 = 0;
     if let Some(v) = maybe_value(true) {
         a = v;
     } else {
         a = 0;
     }
+    // `unwrap` is fine here: the input is known positive.
     let b = add_one(a).unwrap();
     a + b
 }

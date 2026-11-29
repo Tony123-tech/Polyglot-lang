@@ -1,0 +1,120 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Polyglot",
+  "scopeName": "source.polyglot",
+  "fileTypes": ["poly"],
+  "patterns": [
+    { "include": "#attribute" },
+    { "include": "#macro" },
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#char" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#type" },
+    { "include": "#function-definition" },
+    { "include": "#function-call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "attribute": {
+      "patterns": [
+        {
+          "match": "(#!?\\[)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.definition.attribute.begin.polyglot" },
+            "2": { "name": "entity.name.function.decorator.polyglot" }
+          }
+        }
+      ]
+    },
+    "macro": {
+      "patterns": [
+        {
+          "match": "([A-Za-z_][A-Za-z0-9_]*)!(?=[([{])",
+          "name": "entity.name.function.macro.polyglot"
+        }
+      ]
+    },
+    "comment": {
+      "patterns": [
+        {
+          "match": "//.*$",
+          "name": "comment.line.double-slash.polyglot"
+        }
+      ]
+    },
+    "string": {
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.polyglot",
+          "patterns": [
+            { "match": "\\\\.", "name": "constant.character.escape.polyglot" },
+            { "match": "\\{\\}", "name": "constant.character.escape.polyglot" }
+          ]
+        }
+      ]
+    },
+    "char": {
+      "patterns": [
+        {
+          "match": "'(\\\\.|[^\\\\'])'",
+          "name": "string.quoted.single.polyglot"
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        {
+          "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|0o[0-7_]+|(?:[0-9][0-9_]*)(?:\\.(?:[0-9][0-9_]*))?(?:[eE][+-]?[0-9]+)?)(?:u(?:8|16|32|64|128|size)|i(?:8|16|32|64|128|size)|f(?:32|64))?\\b",
+          "name": "constant.numeric.polyglot"
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "match": "\\b(fn|let|mut|if|else|while|for|in|loop|break|continue|return|match|struct|enum|impl|trait|mod|use|pub|const|static|type|as|where|self|Self|unsafe|async|await|move|defer|errdefer|true|false)\\b",
+          "name": "keyword.control.polyglot"
+        }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "match": "\\b(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|String|str|Vec|HashMap|BTreeMap|HashSet|Option|Result|Box|Simd|Simd4|Simd8)\\b",
+          "name": "support.type.polyglot"
+        }
+      ]
+    },
+    "function-definition": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.polyglot" },
+            "2": { "name": "entity.name.function.polyglot" }
+          }
+        }
+      ]
+    },
+    "function-call": {
+      "patterns": [
+        {
+          "match": "([A-Za-z_][A-Za-z0-9_]*)!?(?=\\s*\\()",
+          "name": "variable.function.polyglot"
+        }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        {
+          "match": "==|!=|<=|>=|&&|\\|\\||\\+\\||-\\||\\*\\||\\+=|-=|\\*=|/=|=>|->|::|\\.\\.=?|\\?",
+          "name": "keyword.operator.polyglot"
+        }
+      ]
+    }
+  }
+}

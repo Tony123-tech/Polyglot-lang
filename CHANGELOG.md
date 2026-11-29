@@ -4,6 +4,28 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `docs/cheatsheet.md` is one page: bindings, functions, control flow, structs,
+  enums, `Option`/`Result`, collections, strings, ownership, includes, and the
+  nine error codes with the first thing to try. Every block is a whole file and
+  the test suite runs it through `polyglot run`; the one block that needs a
+  second file says so in its own comment instead of pretending to stand alone.
+- Every example carries comments that explain what it demonstrates and why the
+  form was chosen — the `#[terminates]` guard, the move-then-clone, the
+  saturating add. Comments only: the example runner still compiles and runs each
+  file, and `hello.poly` still prints exactly `5`.
+- `polyglot docs` lists the documentation; `polyglot docs --serve` serves it
+  from `127.0.0.1` with the standard library `http.server`, prints the URL, and
+  accepts `--port 0` so tests bind a free port. Requests cannot leave the docs
+  directory: `..` is refused with 404, and the tests assert it.
+- `polyglot upgrade` reads the version from `pyproject.toml`, asks the package
+  index once with a timeout, and prints the exact `pip install -U` line or an
+  offline message. It never installs anything, and the offline path exits 0.
+- `editors/vscode` is a declarative extension skeleton: manifest, language
+  configuration with `//` comments, a TextMate grammar for keywords, builtin
+  types, attributes, macros and strings, and snippets with unique prefixes. No
+  build step, no `node_modules`, no compiled artefact; the language server is
+  documented as the piece this skeleton deliberately does not wire up.
+
 - Hover, go-to-definition, and document symbols answer from one index
   (`api/symbols.py`): items, struct fields, enum variants, `impl` methods,
   parameters, and `let` bindings, each with the name's own line and column.

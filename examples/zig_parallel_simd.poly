@@ -1,5 +1,11 @@
+// Demonstrates #[parallel] range splitting and Simd4<f64> arithmetic (Zig mode).
+//
+// `#[parallel]` asks the Zig backend to split the range loop across threads;
+// `Simd::load`/`store` move four lanes at a time. This file is Zig-only, which
+// is why the example runner skips it on the Python backend.
 #[parallel]
 fn simd_scale_add(out: &mut [f64], inp: &[f64], scale: f64, bias: f64, chunks: usize) {
+    // Scale and bias are broadcast to all four lanes once, outside the loop.
     let v_scale: Simd4<f64> = Simd::splat(scale);
     let v_bias: Simd4<f64> = Simd::splat(bias);
     for c in 0..chunks {
@@ -10,6 +16,7 @@ fn simd_scale_add(out: &mut [f64], inp: &[f64], scale: f64, bias: f64, chunks: u
     }
 }
 
+// A four-lane dot product: multiply lane-wise, then reduce to one scalar.
 fn simd_dot4(a: &[f64], b: &[f64]) -> f64 {
     let va: Simd4<f64> = Simd::load(a, 0, 4);
     let vb: Simd4<f64> = Simd::load(b, 0, 4);
@@ -17,5 +24,6 @@ fn simd_dot4(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn main() -> i64 {
+    // `+|` is saturating addition: 250 + 20 saturates at 255, not 14.
     (250 as u8 +| 20 as u8) as i64
 }
