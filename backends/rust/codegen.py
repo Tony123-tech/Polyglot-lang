@@ -1086,6 +1086,26 @@ fn await_with_timeout(
 """
 
 
+def _iterator_receiver_names(root: object) -> set[str]:
+    """Names bound to an iterator: `it.next()` needs a mutable receiver."""
+    names: set[str] = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if (
+            isinstance(node, MethodCall)
+            and node.method in {"next", "next_back"}
+            and isinstance(node.receiver, Ident)
+        ):
+            names.add(node.receiver.name)
+        if is_dataclass(node):
+            for field_info in dataclass_fields(node):
+                stack.append(getattr(node, field_info.name))
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    return names
+
+
 class RustCodegen:
     """Generate Rust source (with PyO3) from a Polyglot Program."""
 
@@ -1211,6 +1231,7 @@ class RustCodegen:
         self.pyclass_names = set()
         self.generic_struct_names = set()
         self.generic_type_names = set()
+        self.iterator_bindings = _iterator_receiver_names(program)
         self.string_bindings = set()
         self.vec_bindings = set()
         self.slice_bindings = set()
@@ -2186,7 +2207,9 @@ class RustCodegen:
             )
 
     def emit_let(self, stmt: LetStmt) -> None:
-        mut = "mut " if stmt.mutable else ""
+        bound = stmt.pattern.name if isinstance(stmt.pattern, PatIdent) else None
+        needs_mut = stmt.mutable or bound in self.iterator_bindings
+        mut = "mut " if needs_mut else ""
         pat = self.pattern_to_rust(stmt.pattern)
         ty = f": {self.type_to_rust(stmt.ty)}" if stmt.ty else ""
         inferred_type = self._expr_type(stmt.value) if stmt.value is not None else None
