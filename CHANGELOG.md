@@ -79,6 +79,14 @@ Version history derived from SPECIFICATION.md Section 11.
   source slot non-owned. An owned value reaching an early `return`/`break`/
   `continue`, and reassignment of an owned local, are refused by name until
   those control-flow exit edges get their own drop pass.
+- The `c99` backend now inserts drop calls on the control-flow exit edges that
+  the previous slice left refused. An early `return` releases every owned local
+  still in scope (the returned value is evaluated into a temp first, then the
+  locals drop, then the temp returns); `break` and `continue` release only the
+  locals declared in the current loop iteration, leaving outer-scope locals
+  alive. Scopes are released inner-to-outer, newest-first, matching the
+  straight-line and block-exit order. Reassignment of an owned local remains
+  refused by name.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

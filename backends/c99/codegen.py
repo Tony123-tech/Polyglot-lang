@@ -220,6 +220,14 @@ class CCodeGen:
     #: to :attr:`_scopes`; a scope with no heap-owning binding keeps an empty
     #: list. Locals that were moved out are skipped when the scope exits.
     _owned: list[list[_Var]] = field(default_factory=list)
+    #: Kind of each scope, parallel to :attr:`_scopes`, so an early exit can
+    #: tell how far up the stack it must release owned locals.
+    _scope_kinds: list[str] = field(default_factory=list)
+    #: Whether a scope's normal-exit drop has been made unreachable by a
+    #: ``return``/``break`` that already released its locals. Parallel to
+    #: :attr:`_scopes`; ``continue`` does not set this, because the loop body
+    #: re-enters on the next iteration and its normal-end drop still matters.
+    _terminated: list[bool] = field(default_factory=list)
     _counter: int = 0
     _lines: list[str] = field(default_factory=list)
     _ret_type: str = "void"
@@ -588,14 +596,58 @@ class CCodeGen:
         fn = self._drop_fn_name(var.c_type)
         return None if fn is None else f"{fn}(&{var.c_name});"
 
-    def _drop_scope(self, indent: str) -> list[str]:
-        """Release the owned locals of the current scope, newest first."""
+    def _push_scope(self, kind: str) -> None:
+        self._scopes.append({})
+        self._owned.append([])
+        self._scope_kinds.append(kind)
+        self._terminated.append(False)
+
+    def _pop_scope(self) -> None:
+        self._scopes.pop()
+        self._owned.pop()
+        self._scope_kinds.pop()
+        self._terminated.pop()
+
+    def _drops_in_scope(self, index: int, indent: str) -> list[str]:
+        """Release the owned locals of one scope, newest first."""
+        if self._terminated[index]:
+            return []
         lines: list[str] = []
-        for var in reversed(self._owned[-1]):
+        for var in reversed(self._owned[index]):
             call = self._drop_call(var)
             if call is not None:
                 lines.append(f"{indent}{call}")
         return lines
+
+    def _mark_terminated(self, upto: int) -> None:
+        """Flag scopes ``upto..top`` as exited, so their normal-exit drops skip.
+
+        Used after a ``return``/``break`` has already released those locals;
+        the trailing drop at the normal exit of those scopes is unreachable.
+        """
+        for index in range(len(self._scopes) - 1, upto - 1, -1):
+            self._terminated[index] = True
+
+    def _drop_scope(self, indent: str) -> list[str]:
+        """Release the owned locals of the current scope, newest first."""
+        return self._drops_in_scope(len(self._scopes) - 1, indent)
+
+    def _drops_from(self, upto: int, indent: str) -> list[str]:
+        """Drop owned locals from the innermost scope down to ``upto`` inclusive.
+
+        Scopes are released inner-to-outer, mirroring C++/Rust RAII order.
+        """
+        lines: list[str] = []
+        for index in range(len(self._scopes) - 1, upto - 1, -1):
+            lines.extend(self._drops_in_scope(index, indent))
+        return lines
+
+    def _innermost_loop_body(self) -> int:
+        """Stack index of the innermost loop-body scope, or ``-1``."""
+        for index in range(len(self._scope_kinds) - 1, -1, -1):
+            if self._scope_kinds[index] == "loop_body":
+                return index
+        return -1
 
     def _refuse_owned_reassign(self, target: A.Expr, line: int) -> None:
         if not isinstance(target, A.Ident):
@@ -606,22 +658,6 @@ class CCodeGen:
                 if not var.moved and self._drop_fn_name(var.c_type) is not None:
                     raise C99UnsupportedError("reassignment of an owned value", line)
                 return
-
-    def _refuse_owned_on_early_exit(self, line: int) -> None:
-        """Refuse an early exit while an owned local is still in scope.
-
-        Dropping locals on ``return``/``break``/``continue`` edges lands in a
-        later slice (2d-2b); until then such a path would leak the owned heap,
-        so it is refused by name rather than emitted.
-        """
-        for scope in self._scopes:
-            for var in scope.values():
-                if not var.moved and self._drop_fn_name(var.c_type) is not None:
-                    raise C99UnsupportedError(
-                        "owned value reaches an early return/break/continue "
-                        "(exit-time drop is not yet inserted)",
-                        line,
-                    )
 
     def _emit_drops(self) -> list[str]:
         """Render one ``__poly_drop_<struct>`` per tagged union with a heap member.
@@ -824,6 +860,8 @@ class CCodeGen:
         self._ret_type = sig.ret_type
         self._scopes = [{}]
         self._owned = [[]]
+        self._scope_kinds = ["param"]
+        self._terminated = [False]
         self._counter = 0
         for index, param in enumerate(fn.params):
             pattern = param.pattern
@@ -843,10 +881,14 @@ class CCodeGen:
         return lines
 
     def _emit_block(
-        self, block: A.Block, *, indent: str, as_void_tail: bool
+        self,
+        block: A.Block,
+        *,
+        indent: str,
+        as_void_tail: bool,
+        scope_kind: str = "block",
     ) -> list[str]:
-        self._scopes.append({})
-        self._owned.append([])
+        self._push_scope(scope_kind)
         lines: list[str] = []
         try:
             for stmt in block.stmts:
@@ -871,8 +913,7 @@ class CCodeGen:
                 lines.extend(self._drop_scope(indent))
             return lines
         finally:
-            self._scopes.pop()
-            self._owned.pop()
+            self._pop_scope()
 
     def _emit_stmt(self, stmt: A.Stmt, *, indent: str) -> list[str]:
         if isinstance(stmt, A.LetStmt):
@@ -891,30 +932,50 @@ class CCodeGen:
                 f"{indent}{self._lvalue(stmt.target)} {op}= {self._expr(stmt.value)};"
             ]
         if isinstance(stmt, A.Return):
-            self._refuse_owned_on_early_exit(stmt.line)
+            # Release every owned local still in scope (parameters own nothing),
+            # evaluating the returned value first when one is present.
+            drops = self._drops_from(1, indent)
+            self._mark_terminated(1)
             if stmt.value is None:
-                return [f"{indent}return;"]
+                return [*drops, f"{indent}return;"]
             if self._ret_type == "void":
                 raise C99UnsupportedError(
                     "`return value` in a unit function", stmt.line
                 )
-            return [f"{indent}return {self._expr(stmt.value)};"]
+            expr = self._expr(stmt.value)
+            if drops:
+                self._counter += 1
+                tmp = f"v{self._counter}_ret"
+                return [
+                    f"{indent}{self._ret_type} {tmp} = {expr};",
+                    *drops,
+                    f"{indent}return {tmp};",
+                ]
+            return [f"{indent}return {expr};"]
         if isinstance(stmt, A.Break):
-            self._refuse_owned_on_early_exit(stmt.line)
             if stmt.label is not None:
                 raise C99UnsupportedError("labelled break", stmt.line)
             if stmt.value is not None:
                 raise C99UnsupportedError("`break` with a value", stmt.line)
             if not self._in_loop:
                 raise C99UnsupportedError("`break` outside a loop", stmt.line)
-            return [f"{indent}break;"]
+            loop_body = self._innermost_loop_body()
+            drops = self._drops_from(loop_body, indent) if loop_body >= 0 else []
+            if loop_body >= 0:
+                self._mark_terminated(loop_body)
+            return [*drops, f"{indent}break;"]
         if isinstance(stmt, A.Continue):
-            self._refuse_owned_on_early_exit(stmt.line)
             if stmt.label is not None:
                 raise C99UnsupportedError("labelled continue", stmt.line)
             if not self._in_loop:
                 raise C99UnsupportedError("`continue` outside a loop", stmt.line)
-            return [f"{indent}continue;"]
+            loop_body = self._innermost_loop_body()
+            drops = self._drops_from(loop_body, indent) if loop_body >= 0 else []
+            # Nested blocks entered this iteration are exited too, but the loop
+            # body re-enters next iteration, so its normal-end drop stays live.
+            if loop_body >= 0:
+                self._mark_terminated(loop_body + 1)
+            return [*drops, f"{indent}continue;"]
         if isinstance(stmt, A.ItemStmt):
             raise C99UnsupportedError(
                 f"nested item {type(stmt.item).__name__}", stmt.line
@@ -1053,7 +1114,12 @@ class CCodeGen:
         self._in_loop += 1
         try:
             lines.extend(
-                self._emit_block(node.body, indent=indent + "    ", as_void_tail=True)
+                self._emit_block(
+                    node.body,
+                    indent=indent + "    ",
+                    as_void_tail=True,
+                    scope_kind="loop_body",
+                )
             )
         finally:
             self._in_loop -= 1
@@ -1067,7 +1133,12 @@ class CCodeGen:
         self._in_loop += 1
         try:
             lines.extend(
-                self._emit_block(node.body, indent=indent + "    ", as_void_tail=True)
+                self._emit_block(
+                    node.body,
+                    indent=indent + "    ",
+                    as_void_tail=True,
+                    scope_kind="loop_body",
+                )
             )
         finally:
             self._in_loop -= 1
@@ -1089,8 +1160,8 @@ class CCodeGen:
         cmp = "<=" if rng.inclusive else "<"
         self._counter += 1
         c_name = f"v{self._counter}_{node.pattern.name}"
-        self._scopes.append({node.pattern.name: _Var(c_name, C_TYPES["i64"])})
-        self._owned.append([])
+        self._push_scope("loop_var")
+        self._scopes[-1][node.pattern.name] = _Var(c_name, C_TYPES["i64"])
         self._in_loop += 1
         lines = [
             f"{indent}for (long long {c_name} = {start}; "
@@ -1098,12 +1169,16 @@ class CCodeGen:
         ]
         try:
             lines.extend(
-                self._emit_block(node.body, indent=indent + "    ", as_void_tail=True)
+                self._emit_block(
+                    node.body,
+                    indent=indent + "    ",
+                    as_void_tail=True,
+                    scope_kind="loop_body",
+                )
             )
         finally:
             self._in_loop -= 1
-            self._scopes.pop()
-            self._owned.pop()
+            self._pop_scope()
         lines.append(f"{indent}}}")
         return lines
 
@@ -1377,10 +1452,10 @@ class CCodeGen:
                     segments = arm.pattern.path.split("::")
                     if len(segments) == 2:
                         covered.add(segments[1])
-            self._scopes.append(dict(bindings))
+            self._push_scope("arm")
             # Match bindings alias the scrutinee's members; they own no storage
             # of their own, so this scope keeps an empty owned list.
-            self._owned.append([])
+            self._scopes[-1].update(bindings)
             try:
                 guard = self._expr(arm.guard) if arm.guard is not None else None
                 if pattern_test is not None and guard is not None:
@@ -1395,8 +1470,7 @@ class CCodeGen:
                     condition = None
                 body = self._expr(arm.body)
             finally:
-                self._scopes.pop()
-                self._owned.pop()
+                self._pop_scope()
             if condition is None:
                 fallback = body
             else:

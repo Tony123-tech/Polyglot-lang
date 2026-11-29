@@ -298,16 +298,15 @@ scalar, `String`, or local `Vec<i64>` payload to a tagged struct matched by
 `Some`/`None`, built-in `Result<T, E>` over scalar, `String`, or local
 `Vec<i64>` ok/err payloads to a tagged struct matched by `Ok`/`Err`; each tagged
 union with a releasable member gets a generated `__poly_drop_*` function, and
-owned locals are released in reverse declaration order when their block exits
-(the function tail and nested block ends), with a binding moved into another
-`let` skipped; drop calls on early `return`/`break`/`continue` edges are not
-yet inserted,
+owned locals are released in reverse declaration order when their scope exits —
+the function tail, nested block ends, and early `return`/`break`/`continue`
+edges — with a binding moved into another `let` skipped,
 exclusive and inclusive range `for`, and integer `match` over literal/wildcard
 arms with optional guards. Not lowered: `String` concatenation, `Vec`
 pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/enum/
 `Option`/`Result` crossing the FFI boundary, multi-field enum variants and
-struct/non-`i64`-`Vec` enum/Option/Result payloads, an owned value reaching an
-early return/break/continue, and reassignment of an owned local,
+struct/non-`i64`-`Vec` enum/Option/Result payloads, and reassignment of an
+owned local,
 non-identifier destructuring patterns,
 non-range iterators, and `const` of aggregate types or with a run-time
 initialiser. The artifact is a C translation unit
@@ -446,8 +445,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2995 passed, 92 skipped, 646 deselected (`pytest -q`,
-67s on two cores); 644 passed, 3078 deselected (`pytest -q -m slow`).
+**Current test status:** 2999 passed, 92 skipped, 646 deselected (`pytest -q`,
+71s on two cores); 644 passed, 3091 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
 except one native canary module (`test_native_skeleton`) and one real

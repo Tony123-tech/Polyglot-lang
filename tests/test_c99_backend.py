@@ -679,13 +679,64 @@ def test_block_local_is_dropped_at_block_exit():
     assert "__poly_drop_vec_i64(&v1_outer);" in text
 
 
-def test_owned_value_on_an_early_exit_is_refused():
-    early_return = "fn f() -> i64 { let v = vec![1]; return v[0]; }"
-    with pytest.raises(C99UnsupportedError, match="early return/break/continue"):
-        C99Backend().compile(_program(early_return))
-    brk = "fn f() -> i64 { let v = vec![1]; loop { break; } 0 }"
-    with pytest.raises(C99UnsupportedError, match="early return/break/continue"):
-        C99Backend().compile(_program(brk))
+def test_owned_value_is_dropped_on_early_return():
+    source = "fn f() -> i64 { let v = vec![1, 2]; return v[0]; }"
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 1
+    text = emit(_program(source))
+    drop = "__poly_drop_vec_i64(&v1_v);"
+    # The returned value is evaluated into a temp first, the owned local is
+    # released, then the temp is returned; the local is dropped exactly once.
+    assert text.count(drop) == 1
+    ret = "long long v2_ret = (v1_v.data[0LL]);"
+    assert text.index(ret) < text.index(drop) < text.index("return v2_ret;")
+
+
+def test_multiple_owned_locals_dropped_on_return_newest_first():
+    source = "fn f() -> i64 { let a = vec![1]; let b = vec![2]; return b[0]; }"
+    c99, p = _c99(source), _python(source)
+    assert c99["f"]() == p["f"]() == 2
+    text = emit(_program(source))
+    drop_b = "__poly_drop_vec_i64(&v2_b);"
+    drop_a = "__poly_drop_vec_i64(&v1_a);"
+    assert drop_b in text and drop_a in text
+    # RAII releases newest-first before the return.
+    assert text.index(drop_b) < text.index(drop_a)
+
+
+def test_owned_loop_local_is_dropped_on_break():
+    source = (
+        "fn g() -> i64 { let v = vec![1, 2]; "
+        "loop { let inner = vec![9]; break; } v[0] }"
+    )
+    c99, p = _c99(source), _python(source)
+    assert c99["g"]() == p["g"]() == 1
+    text = emit(_program(source))
+    inner_drop = "__poly_drop_vec_i64(&v2_inner);"
+    outer_drop = "__poly_drop_vec_i64(&v1_v);"
+    # The loop-local is released on the break edge; the outer local outlives
+    # the loop and is released at the function tail.
+    assert text.index(inner_drop) < text.index("break;")
+    assert text.index("break;") < text.index(outer_drop)
+
+
+def test_owned_loop_local_is_dropped_on_continue():
+    source = (
+        "fn h() -> i64 { let v = vec![1, 2]; let mut acc = 0; "
+        "for i in 0..3 { let inner = vec![7, i]; "
+        "if i == 1 { continue; } acc = acc + inner[0]; } acc + v[0] }"
+    )
+    c99, p = _c99(source), _python(source)
+    assert c99["h"]() == p["h"]() == 15
+    text = emit(_program(source))
+    inner_drop = "__poly_drop_vec_i64(&v4_inner);"
+    # The continue edge releases the local declared earlier in this iteration;
+    # the normal loop exit still releases it on the non-continue iterations.
+    assert text.count(inner_drop) == 2
+    assert text.index(inner_drop) < text.index("continue;")
+
+
+def test_owned_reassignment_is_refused():
     reassigned = "fn f() -> i64 { let mut v = vec![1]; v = vec![2]; v[0] }"
     with pytest.raises(C99UnsupportedError, match="reassignment of an owned value"):
         C99Backend().compile(_program(reassigned))
