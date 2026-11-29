@@ -319,13 +319,42 @@ def cmd_exec(args: argparse.Namespace) -> int:
     return exit_code
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def _run_file(args: argparse.Namespace) -> None:
     program = _load_program(args.file)
     backend = get_backend(args.backend, trusted=True, target_width=args.target_width)
     namespace = backend.compile(program)
     result = _run_main(namespace)
     if result is not None:
         print(result)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    if getattr(args, "watch", False):
+        from api.watch import watch_loop
+
+        def run_once() -> None:
+            try:
+                _run_file(args)
+            except Exception as error:
+                _print_error(error, verbose=getattr(args, "verbose", False))
+
+        return watch_loop(args.file, run_once, interval=args.interval)
+    _run_file(args)
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from api.doctor import main as doctor_main
+
+    return doctor_main()
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    from api.bench import measure, report
+
+    samples = measure(rounds=args.rounds)
+    for line in report(samples, rounds=args.rounds):
+        print(line)
     return 0
 
 
@@ -369,6 +398,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     shutil.copy2(extension, dest)
     print(str(dest))
     return 0
+
+
+def cmd_repl(args: argparse.Namespace) -> int:
+    from api.repl import repl_loop
+
+    return repl_loop()
 
 
 def cmd_lsp(args: argparse.Namespace) -> int:
@@ -576,6 +611,66 @@ polyglot run main.poly
 - Read `GUIDE.md` in the repository for a full beginner walkthrough.
 """
 
+_STARTER_TUTORIAL = """# {name} — tutorial
+
+Four short steps. Each one is a command you can run as written, from this
+directory.
+
+## 1. Run the program
+
+```sh
+polyglot run main.poly
+```
+
+It prints `hello, world` and then `0`, the value `main` returns.
+
+## 2. Change it
+
+Open `main.poly` and change `greet` or the argument. Bindings are immutable
+unless you write `let mut`, and every value's type is explicit.
+
+## 3. Read one error, then fix it
+
+`exercises/cast.poly` is broken **on purpose**: line 5 declares `x: i64` but
+initialises it with `1 as usize` (the two comment lines above it are fine).
+Nothing else in that file is wrong.
+
+```sh
+polyglot check exercises/cast.poly   # error[E001] with a source frame
+polyglot fix   exercises/cast.poly   # inserts ` as i64`, then checks again
+```
+
+`polyglot fix` only writes an edit the compiler produced; the message itself
+is the explanation, and `polyglot explain E001` repeats it with a wrong and a
+fixed example.
+
+## 4. Try an idea without saving a file
+
+```sh
+polyglot repl
+```
+
+One statement per line; bindings from one line are visible on the next.
+
+## 5. Keep it running while you edit
+
+```sh
+polyglot run main.poly --watch
+```
+
+The file is re-checked and re-run on every save. A broken edit prints its
+diagnostic and the loop keeps going; Ctrl-C leaves cleanly.
+"""
+
+_STARTER_EXERCISE = """// This file is broken on purpose. Line 5 says `i64` but initialises with
+// `1 as usize`. Run `polyglot check exercises/cast.poly` to see E001, then
+// `polyglot fix exercises/cast.poly` to apply the cast the message offers.
+fn main() -> i64 {
+    let x: i64 = 1 as usize;
+    x
+}
+"""
+
 
 def cmd_new(args: argparse.Namespace) -> int:
     """Create a starter project directory with a runnable main.poly."""
@@ -591,10 +686,19 @@ def cmd_new(args: argparse.Namespace) -> int:
     (target / "README.md").write_text(
         _STARTER_README.replace("{name}", name), encoding="utf-8"
     )
+    if getattr(args, "tutorial", False):
+        (target / "TUTORIAL.md").write_text(
+            _STARTER_TUTORIAL.replace("{name}", name), encoding="utf-8"
+        )
+        exercises = target / "exercises"
+        exercises.mkdir(exist_ok=True)
+        (exercises / "cast.poly").write_text(_STARTER_EXERCISE, encoding="utf-8")
     print(f"Created {target}")
     print("Next:")
     print(f"  cd {target}")
     print("  polyglot run main.poly")
+    if getattr(args, "tutorial", False):
+        print("  open TUTORIAL.md for the guided tour")
     return 0
 
 
@@ -639,10 +743,9 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
     "E005": {
         "title": "cyclic include",
         "meaning": "A file includes itself through a chain of include! calls.",
-        "wrong": 'a.poly: include!("b.poly");\n'
-        'b.poly: include!("a.poly");',
+        "wrong": 'a.poly: include!("b.poly");\nb.poly: include!("a.poly");',
         "fixed": 'a.poly: include!("shared.poly");\n'
-        "b.poly: include!(\"shared.poly\");   // keep the graph one-directional",
+        'b.poly: include!("shared.poly");   // keep the graph one-directional',
         "tip": "Includes are spliced at item position and are not de-duplicated.",
     },
     "E006": {
@@ -785,6 +888,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose", action="store_true", help="Print full tracebacks on error"
     )
     _add_error_format(run_p)
+    run_p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Re-run the program whenever the file changes (Ctrl-C to stop)",
+    )
+    run_p.add_argument(
+        "--interval",
+        type=float,
+        default=0.25,
+        metavar="SECONDS",
+        help="Polling interval for --watch (default: 0.25)",
+    )
     run_p.set_defaults(func=cmd_run)
 
     new_p = sub.add_parser(
@@ -800,6 +915,15 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     new_p.add_argument("name", help="Directory to create for the new project")
+    new_p.add_argument(
+        "--tutorial",
+        action="store_true",
+        help=(
+            "Also write TUTORIAL.md and exercises/cast.poly. main.poly stays "
+            "runnable; the exercise is broken on purpose and the tutorial says "
+            "which line and what to do."
+        ),
+    )
     new_p.set_defaults(func=cmd_new)
 
     explain_p = sub.add_parser(
@@ -890,6 +1014,34 @@ def build_parser() -> argparse.ArgumentParser:
     _add_error_format(check_p)
     check_p.set_defaults(func=cmd_check)
 
+    doctor_p = sub.add_parser(
+        "doctor",
+        help="Report which tools this machine has",
+        description=(
+            "Probe the interpreter and the optional toolchains, print what was "
+            "found, and exit 0 when the Python lane works — the other lanes are "
+            "optional."
+        ),
+    )
+    doctor_p.set_defaults(func=cmd_doctor)
+
+    bench_p = sub.add_parser(
+        "bench",
+        help="Measure the pipeline on this machine",
+        description=(
+            "Time lex, parse, translation, and compile+run over a small sample. "
+            "The numbers are informational: no CI gate compares wall-clock ratios."
+        ),
+    )
+    bench_p.add_argument(
+        "--rounds",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Runs per measurement; the median is printed (default: 5)",
+    )
+    bench_p.set_defaults(func=cmd_bench)
+
     fix_p = sub.add_parser(
         "fix",
         help="Apply the compiler's fix hint to a file",
@@ -899,9 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
             "an error without an edit is reported and left alone."
         ),
         epilog=(
-            "Examples:\n"
-            "  polyglot fix hello.poly\n"
-            "  polyglot fix hello.poly --check"
+            "Examples:\n  polyglot fix hello.poly\n  polyglot fix hello.poly --check"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -915,6 +1065,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose", action="store_true", help="Print full tracebacks on error"
     )
     fix_p.set_defaults(func=cmd_fix)
+
+    repl_p = sub.add_parser(
+        "repl",
+        help="Start an interactive session",
+        description=(
+            "Read one statement per line, compile it with the same front end as "
+            "`check`, and run it in a namespace that keeps its bindings. A line "
+            "that fails to compile prints a diagnostic and the session continues. "
+            "Ctrl-D ends the session."
+        ),
+        epilog=("Examples:\n  polyglot repl\n  echo 'let x = 1;' | polyglot repl"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    repl_p.set_defaults(func=cmd_repl)
 
     lsp_p = sub.add_parser(
         "lsp",

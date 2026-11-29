@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3058 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and the DX batch 1 source-frame tests); slow suite 646 passed, 2 skipped, 3108 deselected.
+**Latest baseline:** 3079 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and DX batch 2); slow suite 646 passed, 2 skipped, 3108 deselected. The 79s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,51 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**DX batch 2: a session, a probe, a stopwatch, and a watch loop.** Four
+additions that share one property — none of them needs a toolchain the Python
+lane already has.
+
+`api/repl.py` wraps one line at a time in `fn __repl() -> i64 { <line> 0 }`,
+translates it, strips the trailing `Return`, and executes it in a namespace
+built once by `compile_rust`, so `_cast` and the runtime helpers exist. Two
+things made it honest rather than merely working. First, positions: the
+wrapper shifts every span down one line and right by 21 characters, so `_rebase`
+subtracts the shift, recomputes line/column from the character span (the front
+end's own column is usually the statement start), and rewrites the `at: L:C`
+text embedded in the message with a regex. Second, escalation: the translator
+passes unknown calls through, so `__import__("os")` and `eval("1+1")` really did
+run Python. `_refused_name` now rejects a line that names a dunder identifier or
+one of a closed list of host escapes. The limit is stated in the module and in
+10.61: checking is per line, so a later line that indexes `v[7]` fails at run
+time with `RuntimeFailure` because the wrapper never learned `v`'s type.
+
+`api/doctor.py` is a table and `shutil.which`: seven tools, a 10-second timeout
+per probe, the first line of `--version` as the value. Exit 0 is tied to the
+Python lane alone, which is the same claim the README makes about `polyglot run`
+working without Rust. On this VM it finds python 3.14.8, zig 0.17.1, cc 11.4.0,
+and reports cargo/rustc/wasmtime/valgrind missing.
+
+`api/bench.py` measures four stages over one 21-line program and prints
+medians. It has no threshold on purpose. The first numbers it produced were
+misleading: at `--rounds 2`, `compile+run` came out *below* `translate`, which
+cannot be true because `compile_rust` calls `translate_program`. At
+`--rounds 7` the order settles (0.48 / 1.20 / 1.59 ms) — the two-round result
+was warm-up and scheduler noise, and the median over more runs is what makes
+the output usable. Recorded here rather than tuned away.
+
+`api/watch.py` polls `(st_mtime_ns, st_size)` with injected `sleep` and `stop`
+so tests drive the loop without waiting. `run_once` exceptions do not stop the
+loop: `watch_loop` catches them, prints, flushes, and continues, because the
+normal case while editing is a file that does not compile.
+
+`polyglot new --tutorial` keeps the guarantee that the scaffold runs. The
+deliberate `E001` lives in `exercises/cast.poly`, and the tutorial text and the
+file's own header both say "line 5" — the comment lines above the function
+shifted the broken statement from line 2, and the first draft said the wrong
+number until the test compared the claim with the diagnostic. `test_dx_tools.py`
+checks that pairing: `main.poly` runs, the exercise reports `E001` at line 5,
+`fix` repairs it, `check` is clean after.
 
 **LSP code actions (DX items 3 and 14).** One handler answers
 `textDocument/codeAction` for two kinds. `quickfix` re-uses `fix_hint`: the

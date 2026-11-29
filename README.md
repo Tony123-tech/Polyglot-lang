@@ -168,12 +168,15 @@ New to Rust-like syntax? See [GUIDE.md](GUIDE.md) for a step-by-step tutorial.
 ## CLI reference
 
 ```sh
-polyglot new <dir>                    create a starter project
+polyglot new <dir>                    [--tutorial] create a starter project
 polyglot explain [E001]               explain an error code (omit to list all)
-polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--error-format text|json] [--verbose]
+polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--watch [--interval S]] [--error-format text|json] [--verbose]
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
 polyglot check <file>                  [--all-errors] [--error-format text|json] [--verbose]
 polyglot fix <file>                    [--check] [--verbose]
+polyglot repl
+polyglot doctor
+polyglot bench                        [--rounds N]
 polyglot lsp
 polyglot compile --backend python|native|wasm|jit|zig|c99 (--file <path> | --stdin) [--trusted] [--error-format text|json] [--verbose]
 polyglot exec (<file> | --stdin)       [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--result-file <path>] [--error-format text|json] [--verbose]
@@ -186,12 +189,15 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 
 | Command | What it does |
 |---------|--------------|
-| `new` | Creates a directory with a runnable `main.poly` and a short README; refuses to overwrite a non-empty directory. |
+| `new` | Creates a directory with a runnable `main.poly` and a short README; refuses to overwrite a non-empty directory. `--tutorial` also writes `TUTORIAL.md` and `exercises/cast.poly`, a file broken on purpose on line 5 so the walkthrough can show `check`, the source frame, and `fix` on a real error. |
 | `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. |
-| `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. |
+| `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. `--watch` re-runs on every save, printing the diagnostic of a broken edit and staying up; Ctrl-C exits 0. |
 | `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
 | `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error. |
 | `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. |
+| `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
+| `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
+| `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
 | `lsp` | Starts the stdio language server: diagnostics on open/change/save, go-to-definition, completion, and code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained. |
 | `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
 | `exec` | Compiles and executes like `run`, prints program output only, and — with `--result-file` — writes JSON with compile/run timings, peak RSS, return value, and structured `E001`–`E009` diagnostics. |
@@ -460,8 +466,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3058 passed, 92 skipped, 648 deselected (`pytest -q`,
-69s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3079 passed, 92 skipped, 648 deselected (`pytest -q`,
+79s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

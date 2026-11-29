@@ -4,6 +4,30 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot repl` is a line-at-a-time session on the Python backend: bindings
+  persist, a bare expression prints its value, and each line goes through the
+  same front end as a file, with the diagnostic rebased onto the line the user
+  typed. A line that would reach the host interpreter (`eval`, `exec`, `open`,
+  dunder attributes, and the rest of the closed list) is refused with a message
+  instead of executed. Cross-line inference is explicitly not attempted: the
+  unit of checking is one line, and a value whose type the wrapper cannot see
+  fails on a later line.
+- `polyglot doctor` reports the interpreter and the optional toolchains
+  (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) with the version each
+  prints, or `not found`, and exits 0 when the Python lane works. A missing tool
+  disables that backend, not the language.
+- `polyglot bench` times lex, parse, translation, and compile+run over a 21-line
+  sample and prints the median of `--rounds` runs. Informational by design: no
+  threshold, no CI gate, and the output says so.
+- `polyglot run <file> --watch` (`--interval`, default 0.25s) re-runs on every
+  save using only the standard library — `st_mtime_ns` plus `st_size`. A broken
+  edit prints the same diagnostic a one-shot run prints and the loop keeps
+  going; Ctrl-C exits 0.
+- `polyglot new <dir> --tutorial` adds `TUTORIAL.md` and
+  `exercises/cast.poly`. `main.poly` stays runnable; the exercise is broken on
+  purpose on line 5, the tutorial names that line, and `polyglot fix` repairs it
+  in one step.
+
 - The language server answers `textDocument/codeAction` from one handler, with
   `quickfix` (the same edit `polyglot fix` and `--error-format json` carry,
   offered when the requested range overlaps the diagnostic) and
