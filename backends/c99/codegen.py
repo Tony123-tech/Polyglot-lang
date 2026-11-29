@@ -194,6 +194,9 @@ class CCodeGen:
     #: ``Option<T>`` instances by payload C type, mapped to their struct name.
     #: Only scalar payloads are registered; the tagged struct stays local.
     _options: dict[str, str] = field(default_factory=dict)
+    #: ``Result<T, E>`` instances mapped to their struct name and ``(ok, err)``
+    #: C member types. Both sides are scalar; the tagged struct stays local.
+    _results: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: Top-level `const` items, in declaration order. They become file-scope
     #: objects so a function body can read them without a parameter.
     _consts: dict[str, _Var] = field(default_factory=dict)
@@ -250,6 +253,7 @@ class CCodeGen:
             header.append("")
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
+        header.extend(self._emit_results())
         header.extend(self._emit_consts())
         protos = [
             f"{sig.ret_type} {sig.c_name}({self._param_list(sig)});"
@@ -321,6 +325,10 @@ class CCodeGen:
                 raise C99UnsupportedError("Option parameter", item.line)
             if self._is_option_type(ret):
                 raise C99UnsupportedError("Option return value", item.line)
+            if any(self._is_result_type(p) for p in params):
+                raise C99UnsupportedError("Result parameter", item.line)
+            if self._is_result_type(ret):
+                raise C99UnsupportedError("Result return value", item.line)
             if any(self._is_struct_type(p) for p in params):
                 raise C99UnsupportedError("struct parameter", item.line)
             if self._is_struct_type(ret):
@@ -447,6 +455,49 @@ class CCodeGen:
             lines.append("")
         return lines
 
+    def _register_result(self, ok_ty: A.Type, err_ty: A.Type, line: int) -> str:
+        if not isinstance(ok_ty, A.TypeName) or ok_ty.name not in SCALAR_C_TYPES:
+            raise C99UnsupportedError(f"Result ok payload `{_type_label(ok_ty)}`", line)
+        if not isinstance(err_ty, A.TypeName) or err_ty.name not in SCALAR_C_TYPES:
+            raise C99UnsupportedError(
+                f"Result err payload `{_type_label(err_ty)}`", line
+            )
+        struct = f"pg_result_{ok_ty.name}_{err_ty.name}"
+        self._results.setdefault(
+            struct, (SCALAR_C_TYPES[ok_ty.name], SCALAR_C_TYPES[err_ty.name])
+        )
+        return struct
+
+    def _is_result_type(self, c_type: str) -> bool:
+        return c_type in self._results
+
+    def _result_member_cts(self, struct: str) -> tuple[str, str]:
+        return self._results[struct]
+
+    def _result_struct_for(self, ct: str, side: str, line: int) -> str:
+        matches = [
+            struct
+            for struct, (ok_ct, err_ct) in self._results.items()
+            if (ok_ct if side == "ok" else err_ct) == ct
+        ]
+        if len(matches) != 1:
+            raise C99UnsupportedError(
+                "annotate the Result constructor with its `Result<ok, err>` type",
+                line,
+            )
+        return matches[0]
+
+    def _emit_results(self) -> list[str]:
+        lines: list[str] = []
+        for struct, (ok_ct, err_ct) in self._results.items():
+            lines.append(f"typedef enum {{ {struct}_ok, {struct}_err }} {struct}_tag;")
+            lines.append(
+                f"typedef struct {{ {struct}_tag tag; union {{ {ok_ct} ok; {err_ct} err; }} "
+                f"payload; }} {struct};"
+            )
+            lines.append("")
+        return lines
+
     def _emit_consts(self) -> list[str]:
         """Render every constant as a file-scope object, in declaration order."""
         lines: list[str] = []
@@ -567,6 +618,13 @@ class CCodeGen:
                         ty.line or line,
                     )
                 return self._register_option(ty.args[0], ty.line or line)
+            if ty.name == "Result":
+                if len(ty.args) != 2:
+                    raise C99UnsupportedError(
+                        f"type `Result<{', '.join(_type_label(a) for a in ty.args)}>`",
+                        ty.line or line,
+                    )
+                return self._register_result(ty.args[0], ty.args[1], ty.line or line)
             if not ty.args and ty.name in C_TYPES:
                 return C_TYPES[ty.name]
             if ty.name == "Vec":
@@ -894,6 +952,10 @@ class CCodeGen:
             return self._option_some(node)
         if isinstance(node, A.OptionNone):
             return self._option_none(node)
+        if isinstance(node, A.ResultOk):
+            return self._result_ok(node)
+        if isinstance(node, A.ResultErr):
+            return self._result_err(node)
         if isinstance(node, A.Paren):
             return f"({self._expr(node.inner)})"
         if isinstance(node, A.Unary):
@@ -1042,6 +1104,22 @@ class CCodeGen:
             return f"{scrut}.tag == {struct}_none", []
         raise C99UnsupportedError("`match` pattern", line)
 
+    def _match_result_pattern(
+        self, pat: A.Pattern, scrut: str, struct: str, line: int
+    ) -> tuple[str, list[tuple[str, _Var]]]:
+        ok_ct, err_ct = self._result_member_cts(struct)
+        if isinstance(pat, A.PatEnum) and pat.path == "Ok":
+            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+                raise C99UnsupportedError("Result destructuring pattern", line)
+            bindings = [(pat.args[0].name, _Var(f"{scrut}.payload.ok", ok_ct))]
+            return f"{scrut}.tag == {struct}_ok", bindings
+        if isinstance(pat, A.PatEnum) and pat.path == "Err":
+            if len(pat.args) != 1 or not isinstance(pat.args[0], A.PatIdent):
+                raise C99UnsupportedError("Result destructuring pattern", line)
+            bindings = [(pat.args[0].name, _Var(f"{scrut}.payload.err", err_ct))]
+            return f"{scrut}.tag == {struct}_err", bindings
+        raise C99UnsupportedError("`match` pattern", line)
+
     def _match_expr(self, node: A.MatchExpr) -> str:
         scrut = self._expr(node.scrutinee)
         scrut_type = self._infer(node.scrutinee)
@@ -1050,6 +1128,8 @@ class CCodeGen:
             exhaustive_variants = {v.name for v in self._enums[scrut_type[3:]]}
         elif scrut_type is not None and self._is_option_type(scrut_type):
             exhaustive_variants = {"some", "none"}
+        elif scrut_type is not None and self._is_result_type(scrut_type):
+            exhaustive_variants = {"ok", "err"}
         covered: set[str] = set()
         branches: list[tuple[str, str]] = []
         fallback: str | None = None
@@ -1060,6 +1140,15 @@ class CCodeGen:
                     arm.pattern, scrut, scrut_type, node.line
                 )
                 covered.add("some" if isinstance(arm.pattern, A.PatEnum) else "none")
+            elif scrut_type is not None and self._is_result_type(scrut_type):
+                pattern_test, bindings = self._match_result_pattern(
+                    arm.pattern, scrut, scrut_type, node.line
+                )
+                covered.add(
+                    "ok"
+                    if isinstance(arm.pattern, A.PatEnum) and arm.pattern.path == "Ok"
+                    else "err"
+                )
             elif isinstance(arm.pattern, A.PatEnum):
                 pattern_test, bindings = self._match_enum_pattern(
                     arm.pattern, scrut, node.line
@@ -1122,6 +1211,26 @@ class CCodeGen:
             )
         struct = next(iter(self._options.values()))
         return f"({struct}){{ {struct}_none, {{ 0 }} }}"
+
+    def _result_ok(self, node: A.ResultOk) -> str:
+        ct = self._infer(node.value)
+        if ct not in _C_TYPE_SLUG:
+            raise C99UnsupportedError(
+                "Result ok payload of an unsupported type", node.line
+            )
+        struct = self._result_struct_for(ct, "ok", node.line)
+        arg = self._expr(node.value)
+        return f"({struct}){{ {struct}_ok, {{ .ok = {arg} }} }}"
+
+    def _result_err(self, node: A.ResultErr) -> str:
+        ct = self._infer(node.value)
+        if ct not in _C_TYPE_SLUG:
+            raise C99UnsupportedError(
+                "Result err payload of an unsupported type", node.line
+            )
+        struct = self._result_struct_for(ct, "err", node.line)
+        arg = self._expr(node.value)
+        return f"({struct}){{ {struct}_err, {{ .err = {arg} }} }}"
 
     def _enum_path_value(self, node: A.Path) -> str:
         segments = node.segments
@@ -1273,6 +1382,14 @@ class CCodeGen:
             return None
         if isinstance(node, A.OptionNone):
             return None
+        if isinstance(node, A.ResultOk):
+            ct = self._infer(node.value)
+            matches = [s for s, (ok_ct, _) in self._results.items() if ok_ct == ct]
+            return matches[0] if len(matches) == 1 else None
+        if isinstance(node, A.ResultErr):
+            ct = self._infer(node.value)
+            matches = [s for s, (_, err_ct) in self._results.items() if err_ct == ct]
+            return matches[0] if len(matches) == 1 else None
         if isinstance(node, A.Paren):
             return self._infer(node.inner)
         if isinstance(node, A.Cast):

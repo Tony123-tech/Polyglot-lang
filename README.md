@@ -294,12 +294,13 @@ local `Vec<i64>` with `push`/index/`len`, local structs with scalar fields,
 local enums — unit variants lower to a C `typedef enum`, single-scalar payload
 variants to a tagged struct (`tag` + `union`), matched by variant path or
 destructuring bind, built-in `Option<T>` over a scalar payload (`i64`/`f64`/`bool`)
-to a tagged struct matched by `Some`/`None`,
+to a tagged struct matched by `Some`/`None`, built-in `Result<T, E>` over scalar
+ok/err payloads to a tagged struct matched by `Ok`/`Err`,
 exclusive and inclusive range `for`, and integer `match` over literal/wildcard
 arms with optional guards. Not lowered: `String` concatenation, `Vec`
 pop/iteration/non-`i64` and generic element types, struct/`String`/`Vec`/enum/
-`Option` crossing the FFI boundary, multi-field and aggregate enum payloads and
-aggregate `Option` payloads,
+`Option`/`Result` crossing the FFI boundary, multi-field and aggregate enum
+payloads and aggregate `Option`/`Result` payloads,
 non-identifier destructuring patterns,
 non-range iterators, and `const` of aggregate types or with a run-time
 initialiser. The artifact is a C translation unit
@@ -438,8 +439,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2975 passed, 92 skipped, 646 deselected (`pytest -q`,
-67s on two cores); 644 passed, 3067 deselected (`pytest -q -m slow`).
+**Current test status:** 2982 passed, 92 skipped, 646 deselected (`pytest -q`,
+67s on two cores); 644 passed, 3074 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
 except one native canary module (`test_native_skeleton`) and one real

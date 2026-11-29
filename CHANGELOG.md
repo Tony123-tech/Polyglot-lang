@@ -47,6 +47,14 @@ Version history derived from SPECIFICATION.md Section 11.
   `usize`), the `Option` crossing the FFI boundary, non-identifier destructuring,
   and an ambiguous bare `None` across multiple registered instances remain
   refused; annotate the `None` constructor with its `Option` type instead.
+- The `c99` backend also lowers built-in `Result<T, E>` over scalar ok/err
+  payloads (`i64`/`f64`/`bool`) to a tagged struct: `Ok(x)`/`Err(x)` and
+  `Ok(n)`/`Err(e)` match arms lower to a per-instance tag enum plus a `tag` +
+  `union` struct with `ok`/`err` members, binding to the matching member.
+  Aggregate ok/err payloads, the `Result` crossing the FFI boundary,
+  non-identifier destructuring, and a bare `Ok`/`Err` whose `Result<ok, err>`
+  type cannot be resolved from a registered instance remain refused; annotate
+  the binding with its `Result` type instead.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

@@ -475,6 +475,46 @@ def test_option_tagged_struct_renders():
     )
 
 
+def test_result_ok_err_match_agrees():
+    source = """
+    fn g() -> i64 {
+        let r: Result<i64, f64> = Ok(7);
+        match r { Ok(n) => n, Err(e) => 0 }
+    }
+    fn h() -> f64 {
+        let r: Result<i64, f64> = Err(2.5);
+        match r { Ok(n) => n as f64, Err(e) => e }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["g"]() == p["g"]() == 7
+    assert c99["h"]() == p["h"]() == 2.5
+
+
+def test_result_swapped_type_order_agrees():
+    source = """
+    fn k() -> f64 {
+        let r: Result<f64, i64> = Ok(1.5);
+        match r { Ok(n) => n, Err(e) => e as f64 }
+    }
+    """
+    c99, p = _c99(source), _python(source)
+    assert c99["k"]() == p["k"]() == 1.5
+
+
+def test_result_tagged_struct_renders():
+    source = "fn f() -> i64 { let r: Result<i64, f64> = Ok(1); 0 }"
+    text = emit(_program(source))
+    assert (
+        "typedef enum { pg_result_i64_f64_ok, pg_result_i64_f64_err } "
+        "pg_result_i64_f64_tag;" in text
+    )
+    assert (
+        "typedef struct { pg_result_i64_f64_tag tag; union { long long ok; double err; } "
+        "payload; } pg_result_i64_f64;" in text
+    )
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -512,6 +552,16 @@ def test_emitted_source_is_plain_c():
         ),
         ("fn f(o: Option<i64>) -> i64 { 0 }", "Option parameter"),
         ("fn f() -> Option<i64> { Some(1) }", "Option return value"),
+        (
+            'fn f() -> i64 { let r: Result<String, i64> = Ok("x"); 0 }',
+            "Result ok payload `String`",
+        ),
+        (
+            'fn f() -> i64 { let r: Result<i64, String> = Err("x"); 0 }',
+            "Result err payload `String`",
+        ),
+        ("fn f(r: Result<i64, f64>) -> i64 { 0 }", "Result parameter"),
+        ("fn f() -> Result<i64, f64> { Ok(1) }", "Result return value"),
         ("fn f(x: i64) -> i64 { match x { 1 => 1 } }", "non-exhaustive `match`"),
         (
             "fn f(x: i64) -> i64 { match x { _ if x > 0 => 1 } }",
