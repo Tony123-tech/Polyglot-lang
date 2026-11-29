@@ -13,6 +13,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
@@ -32,6 +33,7 @@ from compiler.core.include_expander import (
     IncludeCycleError,
     IncludeNotFoundError,
     expand_includes,
+    load_program,
 )
 from compiler.core.lexer import LexError, Token, TokenType, lex
 from compiler.core.parser import ParseError, parse_recovering
@@ -346,6 +348,63 @@ def _resolve_at(
     return symbol, _word_range_at(text, position) or _declaration_range(symbol)
 
 
+_QUALIFIER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*::\s*", re.DOTALL)
+
+
+def _qualifier_before(text: str, offset: int) -> str | None:
+    match = _QUALIFIER.search(text[:offset])
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _imported_definition(
+    uri: str, text: str, position: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Jump into an imported file using the program's symbol table."""
+    if not uri.startswith("file://"):
+        return None
+    path = _uri_to_path(uri)
+    found = _token_at(text, position)
+    if found is None:
+        return None
+    word, _line, _col = found
+    offset = _position_to_offset(text, position)
+    qualifier = _qualifier_before(text, offset)
+    try:
+        program = load_program(path)
+    except Exception:
+        return None
+    candidates = [
+        mangled
+        for mangled, display in program.symbols.items()
+        if display.split("::")[-1] == word
+        and (qualifier is None or display.startswith(f"{qualifier}::"))
+    ]
+    if len(candidates) != 1:
+        return None
+    target = candidates[0]
+    for item in program.items:
+        if getattr(item, "name", None) != target:
+            continue
+        origin = program.modules.get(id(item))
+        if origin is None:
+            return None
+        display = program.symbols[target].split("::")[-1]
+        line_text = program.source_lines.get(item.line, "")
+        start_char = line_text.find(display)
+        if start_char < 0:
+            start_char = item.col - 1
+        return {
+            "uri": Path(origin).as_uri(),
+            "range": {
+                "start": {"line": item.line - 1, "character": start_char},
+                "end": {"line": item.line - 1, "character": start_char + len(display)},
+            },
+        }
+    return None
+
+
 def _symbol_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
     resolved = _resolve_at(text, position)
     if resolved is None:
@@ -592,8 +651,12 @@ def handle_request(
 
     if method == "textDocument/definition":
         uri = _text_document_uri(params)
-        resolved = _resolve_at(state.documents.get(uri, ""), params.get("position", {}))
-        return _declaration_location(uri, resolved[0]) if resolved else None
+        text = state.documents.get(uri, "")
+        position = params.get("position", {})
+        resolved = _resolve_at(text, position)
+        if resolved:
+            return _declaration_location(uri, resolved[0])
+        return _imported_definition(uri, text, position)
 
     if method == "textDocument/hover":
         uri = _text_document_uri(params)

@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3291 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3297 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -99,6 +99,17 @@ sentence "the checker records no unification steps". The first version called
 is annotated, so a literal adapting to the annotation is now marked as
 adapting. That difference is the reason the mode exists: it must agree with the
 checker, not with a stricter toy inference.
+
+**Field-level `pub` (10.110) and cross-file LSP (10.111).** Struct fields were
+already parsed with a `pub` flag but nothing read it. The checker now looks only
+where the struct name is written: `StructLiteral` and `PatStruct` from another
+module must name `pub` fields, while `value.field` is left alone because field
+types need inference and a guess would produce false errors.
+
+On the editor side, go-to-definition first tries the document's own index, then
+the program symbol table: `utils::triple` and a unique bare `triple` both jump
+into `utils.poly` at the name span. More than one candidate returns null — the
+LSP keeps its rule of never guessing.
 
 **Stdlib name spaces (10.109).** The last special case is gone: a stdlib file
 is an ordinary origin, so `import math` mangles its 91 declarations with the

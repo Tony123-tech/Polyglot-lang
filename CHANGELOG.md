@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Struct fields must be `pub` to be constructed or destructured from another
+  module (`E011`); `value.field` stays out of scope (SPEC 10.110).
+- LSP go-to-definition now jumps across `import` using the symbol table
+  (SPEC 10.111).
 - The stdlib now uses the same per-file name spaces as any import: `math::abs_i64`
   resolves, `include!`-spliced prelude copies stay in the includer's scope
   (SPEC 10.109).

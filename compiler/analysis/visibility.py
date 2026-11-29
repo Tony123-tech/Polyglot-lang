@@ -9,6 +9,7 @@ another file fails with a message that names the declaring module.
 from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
+from pathlib import Path as FsPath
 
 from compiler.core.ast_nodes import (
     ConstDecl,
@@ -19,7 +20,9 @@ from compiler.core.ast_nodes import (
     Node,
     Path,
     PatIdent,
+    PatStruct,
     StructDecl,
+    StructLiteral,
     TraitDecl,
     TypeAlias,
     TypeName,
@@ -39,6 +42,7 @@ class VisibilityError(Exception):
         line: int,
         col: int,
         span: tuple[int, int] | None = None,
+        field: bool = False,
     ) -> None:
         self.name = name
         self.module = module
@@ -46,6 +50,7 @@ class VisibilityError(Exception):
         self.line = line
         self.col = col
         self.span = span
+        self.field = field
         super().__init__(self.format())
 
     def format(self) -> str:
@@ -56,8 +61,8 @@ class VisibilityError(Exception):
             f"error[{self.code}]: `{self.name}` is private to `{self.module}`\n"
             f"  reason: `{self.referrer}` uses a declaration its module did not "
             f"export\n"
-            f"  help: mark the declaration `pub` in `{self.module}` or call it "
-            f"from inside that module\n"
+            f"  help: mark the {'field' if self.field else 'declaration'} `pub` "
+            f"in `{self.module}` or use it from inside that module\n"
             f"  note: visibility is enforced across imports, not namespaced\n"
             f"  {loc}"
         )
@@ -149,3 +154,67 @@ def check_visibility(items, modules: dict[int, str]) -> None:
             if owner is None or owner[0] == origin:
                 continue
             raise VisibilityError(name, owner[0], origin, line, col, span)
+
+
+def _struct_target(items, modules, path: str, origin: str):
+    """Find the struct a literal or pattern names, if it lives elsewhere."""
+    if "::" in path:
+        alias, name = path.split("::", 1)[0], path.split("::")[-1]
+        for other_origin in {modules.get(id(item), "<program>") for item in items}:
+            if FsPath(other_origin).stem != alias:
+                continue
+            for item in items:
+                if (
+                    isinstance(item, StructDecl)
+                    and item.name == name
+                    and modules.get(id(item)) == other_origin
+                ):
+                    return item, other_origin
+        return None
+    matches = [
+        (item, modules.get(id(item)))
+        for item in items
+        if isinstance(item, StructDecl)
+        and item.name == path
+        and modules.get(id(item)) != origin
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def check_struct_fields(items, modules: dict[int, str]) -> None:
+    """Reject cross-module construction of a private struct or field (E011).
+
+    Scope: only `StructLiteral` and `PatStruct`, where the struct name is written
+    in the source. Field access on a value needs inference and is not checked.
+    """
+    if len({modules.get(id(item), "<program>") for item in items}) < 2:
+        return
+    for item in items:
+        origin = modules.get(id(item), "<program>")
+        for node in _walk(item):
+            if isinstance(node, (StructLiteral, PatStruct)):
+                path = node.path
+                fields = [name for name, _ in node.fields]
+            else:
+                continue
+            target = _struct_target(items, modules, path, origin)
+            if target is None:
+                continue
+            decl, owner = target
+            if owner == origin:
+                continue
+            if not decl.is_pub:
+                raise VisibilityError(decl.name, owner, origin, node.line, node.col)
+            allowed = {name for name, _ty, is_pub in decl.fields if is_pub}
+            for field in fields:
+                if field not in allowed:
+                    raise VisibilityError(
+                        f"{decl.name}.{field}",
+                        owner,
+                        origin,
+                        node.line,
+                        node.col,
+                        field=True,
+                    )

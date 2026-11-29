@@ -7,7 +7,7 @@ import warnings
 from pathlib import Path
 
 from compiler.analysis.namespacing import apply_namespaces
-from compiler.analysis.visibility import check_visibility
+from compiler.analysis.visibility import check_struct_fields, check_visibility
 from compiler.core.ast_nodes import ImportDecl, IncludeDecl, Item, Program
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
@@ -401,6 +401,7 @@ def load_program(
         modules,
     )
     check_visibility(expanded_items, modules)
+    check_struct_fields(expanded_items, modules)
     symbols: dict[str, str] = {}
     if _stack is None:
         expanded_items, modules, symbols = apply_namespaces(
@@ -438,6 +439,7 @@ def expand_includes(
         modules,
     )
     check_visibility(expanded_items, modules)
+    check_struct_fields(expanded_items, modules)
     expanded_items, modules, symbols = apply_namespaces(
         expanded_items, modules, abs_path
     )
