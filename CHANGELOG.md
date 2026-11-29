@@ -102,6 +102,15 @@ Version history derived from SPECIFICATION.md Section 11.
   captured by a closure are refused by name. The closure itself is still not
   lowered (the capture struct, static helper and invocation land in the next
   slices); by-ref capture is deferred.
+- Analysed closures now lower to a capture struct plus a static callback: each
+  closure gets a `pg_<fn>_closure<N>` function taking its captured scalars as
+  leading parameters and then its explicit parameters, and a
+  `pg_<fn>_closure<N>_s` struct holding a matching function pointer and the
+  captured scalar fields. The callback body is lowered in an isolated scope,
+  with captures bound to `cap<i>` and parameters to `a<i>`. Closure parameters
+  and returns must be annotated scalar/`String` types; aggregates are refused
+  by name. The closure value (the fat struct instance) and its call site are
+  still not constructed; that lands in M3k-3.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

@@ -15,14 +15,24 @@ none rather than pretending to pass.
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
 
 import pytest
 
 from backends.base import UntrustedCompileError
-from backends.c99 import C99Backend, C99ToolchainError, C99UnsupportedError, emit
+from backends.c99 import (
+    C99Backend,
+    C99ToolchainError,
+    C99UnsupportedError,
+    CCodeGen,
+    emit,
+)
+from backends.c99.codegen import _Var
 from backends.c99.compiler import find_cc
 from backends.registry import get_backend
+from compiler.analysis.monomorph import monomorphize
+from compiler.core import ast_nodes as A
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -742,6 +752,79 @@ def test_owned_reassignment_is_refused():
         C99Backend().compile(_program(reassigned))
 
 
+def _closure_helper(source: str):
+    """Lower the closure in ``source`` through the internal emitter.
+
+    The closure value itself is still not wired into a call site (M3k-3); this
+    seeds the enclosing function's parameter scope the way ``_emit_fn`` does,
+    runs capture analysis, and returns the generated capture struct + helper.
+    """
+    prog = monomorphize(_program(source))
+    g = CCodeGen(program=prog)
+    g._collect_signatures()
+    fn = next(item for item in prog.items if isinstance(item, A.FnDecl))
+    sig = g._sigs[fn.name]
+    g._current_fn = fn.name
+    g._ret_type = sig.ret_type
+    g._scopes = [{}]
+    g._owned = [[]]
+    g._scope_kinds = ["param"]
+    g._terminated = [False]
+    g._counter = 0
+    for index, param in enumerate(fn.params):
+        g._scopes[0][param.pattern.name] = _Var(
+            c_name=f"a{index}", c_type=sig.param_types[index]
+        )
+
+    closures: list[A.Closure] = []
+
+    def walk(node: object) -> None:
+        if dataclasses.is_dataclass(node):
+            if isinstance(node, A.Closure):
+                closures.append(node)
+            for field in dataclasses.fields(node):
+                value = getattr(node, field.name, None)
+                if isinstance(value, list):
+                    for item in value:
+                        walk(item)
+                elif dataclasses.is_dataclass(value):
+                    walk(value)
+
+    walk(prog)
+    spec = g._analyze_closure(closures[0])
+    text = "\n".join(g._emit_closure_structs() + g._emit_closure_helper(spec))
+    return g, spec, text
+
+
+def test_closure_capture_struct_and_helper_are_emitted():
+    source = "fn f(k: i64) -> i64 { let c = |x: i64| -> i64 { x * k }; 0 }"
+    _, _, text = _closure_helper(source)
+    assert (
+        "typedef struct { long long (*fn)(long long, long long); long long k; } "
+        "pg_f_closure1_s;"
+    ) in text
+    assert "static long long pg_f_closure1(long long cap0, long long a0)" in text
+    assert "return (a0 * cap0);" in text
+
+
+def test_zero_capture_closure_helper_takes_void():
+    source = "fn f() -> i64 { let c = || -> i64 { 42 }; 0 }"
+    _, _, text = _closure_helper(source)
+    assert "long long (*fn)(void)" in text
+    assert "static long long pg_f_closure1(void)" in text
+    assert "return 42LL;" in text
+
+
+def test_closure_block_body_lowers_in_isolated_scope():
+    source = (
+        "fn f(k: i64) -> i64 { "
+        "let c = |x: i64| -> i64 { let y = x + 1; y * k }; 0 }"
+    )
+    _, _, text = _closure_helper(source)
+    assert "long long v1_y = (a0 + 1LL);" in text
+    assert "return (v1_y * cap0);" in text
+
+
 def test_emitted_source_is_plain_c():
     source = emit(_program("fn add(a: i64, b: i64) -> i64 { a + b }"))
     assert "long long pg_add(long long a0, long long a1)" in source
@@ -831,6 +914,18 @@ def test_emitted_source_is_plain_c():
         (
             "fn f() -> i64 { let s = \"hi\"; let c = |x| s; 0 }",
             "non-scalar value of type `String` (`s`)",
+        ),
+        (
+            "fn f(k: i64) -> i64 { let c = |x| x * k; 0 }",
+            "closure parameter `x` needs a type annotation",
+        ),
+        (
+            "fn f(k: i64) -> i64 { let c = |x: Vec<i64>| x[0]; 0 }",
+            "closure parameter of an unsupported type `vec_i64` (`x`)",
+        ),
+        (
+            "fn f(k: i64) -> i64 { let c = |x: i64| -> Vec<i64> { vec![1] }; 0 }",
+            "closure return value of an unsupported type `vec_i64`",
         ),
     ],
 )
