@@ -3522,3 +3522,29 @@ report the same violation with a worse line pair and break
 therefore suppressed only for `kind == "moved"` at the same line. A `drop`
 inside a loop body keeps its second-pass diagnosis: the second release really is
 the illegal one, and `test_ownership_drop.py` pins it.
+
+## C99 boundary round 2 — the Vec method tail
+
+Three slices closed the read side of `Vec` after the borrow/return work: `pop`,
+`first`, `last` (SPEC 10.125), wildcard payload patterns (10.126) and `get`
+(10.127). All four helpers share one `Option` struct per element type, which is
+why the emission order matters: `_emit_options()` has to run before
+`_emit_vec_methods()`, and a helper is registered lazily from `_method_call`
+because the function bodies are emitted before the header is assembled.
+
+**Empty versus out of range.** `pop` checks `len == 0`; `first`/`last` reuse the
+same empty test; `get` has to reject both ends, so the test is
+`i < 0 || (unsigned long long)i >= (unsigned long long)v->len` — the casts are
+there to avoid the signed/unsigned comparison warning and to keep a negative
+index from wrapping into a valid one.
+
+**Wildcards are not bindings.** `Some(_)` used to be refused even though the
+tag test was already correct. Allowing `_` only skips pushing a name into the
+branch scope; the ownership of the payload slot is unchanged, so a
+`Vec<String>::pop` result can be consumed without inventing a binding the
+backend cannot move.
+
+**Standalone exit codes are 8-bit.** A native assertion comparing
+`va * 100 + vb * 10 + vc` to 3210 saw 138: `main`'s return value wraps modulo
+256. Every standalone expectation now stays under 255, or asserts the wrapped
+value on purpose.
