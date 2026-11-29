@@ -176,6 +176,10 @@ polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
 polyglot check <file>                  [--all-errors] [--error-format text|json] [--verbose]
 polyglot fix <file>                    [--check] [--verbose]
+polyglot lint <file>                   [--no-inline] [--inline-only]
+polyglot hoist <file>                  [--apply] [--check]
+polyglot why <file>
+polyglot rename <old> <new>            [--root <dir>] [--check] [--force]
 polyglot repl
 polyglot doctor
 polyglot bench                        [--rounds N]
@@ -199,6 +203,10 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
 | `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error. |
 | `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. |
+| `lint` | Reports dead code and inline suggestions: a `let` whose name is never read in its function, a function never called from another function (`main`, `pub`, `#[no_mangle]`, and `_`-prefixed bindings are exempt), and a function at or below 20 AST nodes that two other call sites use — the last one suggests `#[inline]`. Warnings go to stderr, exit code stays 0. `--no-inline` and `--inline-only` select the halves. A use inside a macro token counts as unused, and a function passed as a value counts as uncalled; both are limits of a name-level scan, not a resolver. |
+| `hoist` | Finds `let` declarations in a loop body's first level whose value cannot change across iterations and prints where they would move. `--apply` rewrites the file, `--check` exits 1 when there is work. Calls are never hoisted because they may have side effects, and neither is a value that reads the loop variable or a name assigned in the loop. |
+| `why` | Prints the normal diagnostic, then for `E001` a three-step explanation: what the annotation asks for, what shape the initialiser has, and why the two types do not unify. The output says the checker records no unification steps — it is reconstructed from the diagnostic and the AST, not a recorded trace. Other codes get the diagnostic alone. |
+| `rename` | Lexical cross-file rename over every `.poly` file under `--root`. Token positions from the lexer mean comments and strings are never rewritten. Refuses a keyword, an invalid new name, or a `new` that already occurs in the file (unless `--force`); `--check` reports the count and writes nothing. Same-named bindings in unrelated scopes move together. |
 | `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
 | `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
 | `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
@@ -472,8 +480,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3110 passed, 92 skipped, 648 deselected (`pytest -q`,
-86s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3132 passed, 92 skipped, 648 deselected (`pytest -q`,
+95s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

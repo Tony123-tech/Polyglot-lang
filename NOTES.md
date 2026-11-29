@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3110 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer and all four DX batches); slow suite 646 passed, 2 skipped, 3108 deselected. The 86s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3132 passed, 92 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches and the code-intelligence batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 95s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -33,6 +33,43 @@
 `~/.cargo/bin` was not on `PATH` in that shell, not a regression. With the
 rustup shims on `PATH` the suite is green and the three baseline sites were
 updated together.
+
+**DX code intelligence: lint, hoist, why, rename.** Four commands over one
+shared walker (`api/ast_walk.py`), because every one of them needed to visit
+every node without knowing each node's field names. `children()` reflects over
+a dataclass's fields and skips strings and scalars; that is enough for the whole
+AST and it means the walker cannot silently miss a new node type.
+
+`lint` merges dead code and inline hints into one command, since both are
+warnings and two commands for two warning classes would be noise. Unused binding
+means the `PatIdent` name appears nowhere as an `Ident` in the same function;
+uncalled function means no `Call` in *another* function names it — self-recursion
+must not count as a caller, so the helper excludes the function itself. Cost is
+node count, and the module says so, because a node count is not an instruction
+count and nobody should read it as one.
+
+`hoist` only accepts the loop body's first level, only a single-line `let`, and
+only a value built from literals, names, field/index reads, and pure arithmetic.
+A call is never hoisted: it may have a side effect or a cost per site. The
+rewrite is textual (move the line, re-indent it), and the test runs the rewritten
+file to confirm the result is the same. `_assigned_names` walks through `Field`
+and `Index` to the base name because `acc.field = x` assigns `acc` too.
+
+`why` does not pretend. The CLI path uses the translator's `E001`, which carries
+`source_type` and `expected_type` but not the unification steps, so the trace is
+reconstructed: the annotation on the enclosing `let`, the shape of the
+initialiser, and the rule that integer types convert only through `as`. The
+renderer prints that caveat above the steps rather than after them. Adding real
+unification recording would mean changing the checker's error type, which the
+CLI does not read; `compiler/types/framework.py` is a separate 100-function
+model and adding a field there would not have reached this path.
+
+`rename` is deliberately lexical, not scope-aware. Token positions from `lex()`
+make comments and strings untouchable, which removes the worst false positives
+without a resolver; the cost is that two unrelated `let x` in different
+functions rename together. It refuses a keyword, a non-identifier, and a
+collision inside the target file, and `--check` reports the count so a dry run
+is one flag away. Two of the k.
 
 **DX batch 4: documentation, examples, a local server, an upgrade check, and
 an editor skeleton.** The cheatsheet is the interesting one, because writing it

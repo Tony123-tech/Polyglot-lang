@@ -4,6 +4,28 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot rename <old> <new>` rewrites one identifier across every `.poly`
+  file under `--root`, using the lexer's token positions so comments and string
+  contents are never touched. It refuses a keyword, an invalid new name, or a
+  name that already occurs in the target file (unless `--force`), and `--check`
+  reports the occurrence count without writing. Lexical by design: same-named
+  bindings in unrelated scopes move together.
+- `polyglot lint` reports unused `let` bindings and functions never called from
+  another function, exempting `main`, `pub`, `#[no_mangle]`, and `_`-prefixed
+  names, and suggests `#[inline]` for a function at or below 20 AST nodes with
+  two or more call sites. Warnings go to stderr, exit 0; `--no-inline` and
+  `--inline-only` split the halves. A macro-token use reads as unused — a name
+  scan, not a resolver.
+- `polyglot hoist` finds loop-body `let`s whose value cannot vary across
+  iterations and prints where they belong; `--apply` moves them above the loop
+  header and `--check` exits 1 when there is work. Calls are not hoisted, and
+  neither is a value that reads the loop variable or a name assigned inside the
+  loop.
+- `polyglot why` prints the five-line diagnostic and then, for `E001` only, a
+  three-step reconstruction of how the two types met: the annotation, the shape
+  of the initialiser, and the no-implicit-integer-conversion rule. The output
+  states that the checker records no unification steps, so this is an
+  explanation, not a trace.
 - `docs/cheatsheet.md` is one page: bindings, functions, control flow, structs,
   enums, `Option`/`Result`, collections, strings, ownership, includes, and the
   nine error codes with the first thing to try. Every block is a whole file and

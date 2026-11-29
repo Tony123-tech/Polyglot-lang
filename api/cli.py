@@ -349,6 +349,86 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor_main()
 
 
+def cmd_lint(args: argparse.Namespace) -> int:
+    from api.lint import lint, render
+
+    program = load_program(args.file)
+    warnings = lint(
+        program,
+        dead_code=not getattr(args, "inline_only", False),
+        inline=not getattr(args, "no_inline", False),
+    )
+    for line in render(warnings):
+        print(line, file=sys.stderr)
+    if not warnings:
+        print("no warnings", file=sys.stderr)
+    return 0
+
+
+def cmd_hoist(args: argparse.Namespace) -> int:
+    from api.hoist import apply_hoists, find_hoists
+
+    source = _read_source(args.file)
+    program = load_program(args.file)
+    hoists = find_hoists(program, source)
+    if not hoists:
+        print("nothing to hoist", file=sys.stderr)
+        return 1 if getattr(args, "check", False) else 0
+    for hoist in hoists:
+        print(
+            f"{args.file}:{hoist.loop_line}: `{hoist.name}` does not depend on the "
+            f"loop; move it above the loop (declared at line {hoist.line})",
+            file=sys.stderr,
+        )
+    if getattr(args, "apply", False):
+        Path(args.file).write_text(apply_hoists(source, hoists), encoding="utf-8")
+        print(f"{args.file}: hoisted {len(hoists)} binding(s)", file=sys.stderr)
+    return 1 if getattr(args, "check", False) else 0
+
+
+def cmd_why(args: argparse.Namespace) -> int:
+    from api.why import build_trace, render
+
+    error = _check_only(args.file)
+    if error is None:
+        print(f"{args.file}: no diagnostic")
+        return 0
+    print(_format_five_line(error), file=sys.stderr)
+    if getattr(error, "code", None) != "E001":
+        print(
+            f"trace: only E001 has a reconstructed type trace ({getattr(error, 'code', '?')})",
+            file=sys.stderr,
+        )
+        return 1
+    program = load_program(args.file)
+    for line in render(build_trace(program, error)):
+        print(line)
+    return 1
+
+
+def cmd_rename(args: argparse.Namespace) -> int:
+    from api.refactor import RenameRefused, rename_project
+
+    try:
+        result = rename_project(
+            Path(args.root),
+            args.old,
+            args.new,
+            force=args.force,
+            dry_run=args.check,
+        )
+    except RenameRefused as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    for path, count in result.files.items():
+        print(f"{path}: {count} occurrence(s)")
+    print(
+        f"{'would rename' if args.check else 'renamed'} {result.total} occurrence(s)"
+        f" of `{args.old}` to `{args.new}`"
+    )
+    return 0
+
+
 def cmd_docs(args: argparse.Namespace) -> int:
     from api.docs_server import index_lines, serve
 
@@ -1065,6 +1145,74 @@ def build_parser() -> argparse.ArgumentParser:
         help="Runs per measurement; the median is printed (default: 5)",
     )
     bench_p.set_defaults(func=cmd_bench)
+
+    lint_p = sub.add_parser(
+        "lint",
+        help="Static warnings: unused bindings, uncalled functions, inline hints",
+        description=(
+            "Warnings only; the exit code stays 0. Each check is a bounded AST "
+            "reading and the limits are documented in api/lint.py."
+        ),
+    )
+    lint_p.add_argument("file")
+    lint_p.add_argument(
+        "--no-inline",
+        action="store_true",
+        help="Skip the #[inline] suggestions",
+    )
+    lint_p.add_argument(
+        "--inline-only",
+        action="store_true",
+        help="Only the #[inline] suggestions",
+    )
+    lint_p.set_defaults(func=cmd_lint)
+
+    hoist_p = sub.add_parser(
+        "hoist",
+        help="Find loop-invariant bindings and move them above the loop",
+        description=(
+            "Prints what it would hoist; --apply rewrites the file in place, "
+            "--check exits 1 when anything could be hoisted."
+        ),
+    )
+    hoist_p.add_argument("file")
+    hoist_p.add_argument("--apply", action="store_true", help="Rewrite the file")
+    hoist_p.add_argument(
+        "--check", action="store_true", help="Exit 1 when a hoist is available"
+    )
+    hoist_p.set_defaults(func=cmd_hoist)
+
+    why_p = sub.add_parser(
+        "why",
+        help="Explain how the first diagnostic was reached",
+        description=(
+            "For E001, reconstructs the shortest honest explanation from the "
+            "diagnostic and the AST; other codes print the standard block."
+        ),
+    )
+    why_p.add_argument("file")
+    why_p.set_defaults(func=cmd_why)
+
+    rename_p = sub.add_parser(
+        "rename",
+        help="Rename an identifier across the project",
+        description=(
+            "Token-driven rename over every .poly file under --root. Refuses "
+            "keywords, invalid names, and collisions unless --force is given."
+        ),
+    )
+    rename_p.add_argument("old")
+    rename_p.add_argument("new")
+    rename_p.add_argument(
+        "--root", default=".", help="Directory to search (default: .)"
+    )
+    rename_p.add_argument(
+        "--check", action="store_true", help="Report occurrences without writing"
+    )
+    rename_p.add_argument(
+        "--force", action="store_true", help="Allow the new name to already exist"
+    )
+    rename_p.set_defaults(func=cmd_rename)
 
     docs_p = sub.add_parser(
         "docs",
