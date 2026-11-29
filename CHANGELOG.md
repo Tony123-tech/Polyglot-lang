@@ -8,6 +8,9 @@ Version history derived from SPECIFICATION.md Section 11.
   ranges to a C loop with a `<= end` condition, matching the Python backend's
   `range(start, end + 1)`. Exclusive ranges and the existing rejection surface
   are unchanged.
+- It also lowers integer `match` guards: an arm `pat if guard => body` combines
+  the pattern test and the guard with `&&`, and a guarded wildcard is a branch
+  rather than the fallback. Non-literal patterns remain rejected.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

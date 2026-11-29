@@ -7,9 +7,9 @@ Python backend? It is deliberately small. The supported slice is scalar numerics
 return, equality and ``len``), a local ``Vec<i64>`` (literal, ``push``, indexing
 and ``len``, kept inside one generated function), local scalar-field structs
 (literal and field read/write), control flow
-(``if``/``while``/``loop``/``for`` over a range, ``match`` on integers,
-``break``/``continue``/``return``), user function calls and casts between the
-two numeric types.
+(``if``/``while``/``loop``/``for`` over a range, ``match`` on integers with
+optional guards, ``break``/``continue``/``return``), user function calls and
+casts between the two numeric types.
 
 Anything outside that slice is refused by name, with the line it came from, rather
 than emitted as something that compiles but means a different thing. A refusal is
@@ -711,9 +711,18 @@ class CCodeGen:
         branches: list[tuple[str, str]] = []
         fallback: str | None = None
         for arm in node.arms:
-            if arm.guard is not None:
-                raise C99UnsupportedError("`match` guard", node.line)
-            condition = self._match_pattern(arm.pattern, scrut, node.line)
+            pattern_test = self._match_pattern(arm.pattern, scrut, node.line)
+            guard = self._expr(arm.guard) if arm.guard is not None else None
+            if pattern_test is not None and guard is not None:
+                condition = f"({pattern_test} && {guard})"
+            elif pattern_test is not None:
+                condition = pattern_test
+            elif guard is not None:
+                # A guarded wildcard can fail its guard, so it is a branch
+                # rather than the unconditional fallback.
+                condition = guard
+            else:
+                condition = None
             body = self._expr(arm.body)
             if condition is None:
                 fallback = body

@@ -289,9 +289,9 @@ Opt-in (`--backend c99` on `run`, `build`, `exec`, `compile`, or
 subset covers top-level functions, `let`/assignment, `while`, scalar
 `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/`len`, local
 `Vec<i64>` with `push`/index/`len`, local structs with scalar fields, exclusive
-and inclusive range `for`, and integer `match` over literal/wildcard arms. Not
-lowered: `String` concatenation, `Vec` pop/iteration/non-`i64` elements,
-struct/`String`/`Vec` crossing the FFI boundary, match guards, non-literal
+and inclusive range `for`, and integer `match` over literal/wildcard arms with
+optional guards. Not lowered: `String` concatenation, `Vec` pop/iteration/non-
+`i64` elements, struct/`String`/`Vec` crossing the FFI boundary, non-literal
 patterns, and non-range iterators. The artifact is a C translation unit
 compiled with `cc` and loaded over `ctypes`; sources cache under
 `~/.cache/polyglot-c99`.
@@ -428,7 +428,7 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 2949 passed, 92 skipped, 646 deselected (`pytest -q`,
+**Current test status:** 2950 passed, 92 skipped, 646 deselected (`pytest -q`,
 67s on two cores); 644 passed, 3041 deselected (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
