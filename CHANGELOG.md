@@ -18,6 +18,11 @@ Version history derived from SPECIFICATION.md Section 11.
 - The experimental `c99` backend lowers String ordering (`<`, `<=`, `>`, `>=`)
   onto `strcmp` comparisons, matching the Python backend's code-point order;
   equality and `len` are unchanged, and concatenation is still refused.
+- Top-level `const` items are now lowered as file-scope `static const` objects,
+  so a function body reads them without a parameter. Initialisers are limited to
+  compile-time forms (literals, earlier constants, `-`/`!`, arithmetic and
+  comparison, casts); a forward reference, a call, an aggregate type, or an
+  assignment to a constant is refused by name.
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

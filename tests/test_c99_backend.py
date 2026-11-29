@@ -183,6 +183,29 @@ def test_string_signature_is_exposed_as_char_pointer():
     assert "#include <string.h>" in source
 
 
+def test_const_items_are_file_scope_and_agree():
+    source = """
+const LIMIT: i64 = 10;
+const DOUBLE: i64 = LIMIT * 2;
+const NAME: String = "poly";
+const RATIO = 1.5;
+const NEG: i64 = -4;
+const SMALL: bool = LIMIT < 100;
+fn f(n: i64) -> i64 { if n > LIMIT { DOUBLE } else { 0 } }
+fn g() -> String { NAME }
+fn h() -> f64 { RATIO * 2.0 }
+fn i() -> i64 { NEG }
+fn j() -> bool { SMALL }
+"""
+    c99, p = _c99(source), _python(source)
+    for n in (3, 20):
+        assert c99["f"](n) == p["f"](n)
+    assert c99["g"]() == p["g"]() == "poly"
+    assert c99["h"]() == p["h"]() == 3.0
+    assert c99["i"]() == p["i"]() == -4
+    assert c99["j"]() == p["j"]() is True
+
+
 def test_vec_literal_length_and_index_agree():
     source = "fn f() -> i64 { let v: Vec<i64> = vec![7, 8, 9]; v[2] }"
     assert _c99(source)["f"]() == _python(source)["f"]() == 9
@@ -339,6 +362,23 @@ def test_emitted_source_is_plain_c():
             "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v.pop(); v[0] }",
             "method call",
         ),
+        (
+            "const B: i64 = A;\nconst A: i64 = 2;\nfn f() -> i64 { B }",
+            "referenced before its declaration",
+        ),
+        (
+            "fn g() -> i64 { 1 }\nconst A: i64 = g();\nfn f() -> i64 { A }",
+            "not a compile-time expression",
+        ),
+        (
+            "const A: i64 = 1;\nfn f() -> i64 { A = 2; 0 }",
+            "assignment to `const` `A`",
+        ),
+        (
+            "const V: Vec<i64> = vec![1];\nfn f() -> i64 { 0 }",
+            "`const` of an aggregate type",
+        ),
+        ("const A = nope;\nfn f() -> i64 { 0 }", "cannot be inferred"),
     ],
 )
 def test_unsupported_constructs_are_refused_by_name(source, needle):
