@@ -205,9 +205,42 @@ def test_borrowed_vector_forwards_as_a_pointer():
     assert "pg_inner(a0)" in text
 
 
+def test_mutable_vector_parameter_writes_through_a_pointer():
+    text = emit(
+        _program("fn bump(v: &mut Vec<i64>) -> i64 { v.push(7); v[0] = 42; v.len() }")
+    )
+    assert "long long pg_bump(pg_vec_i64 *a0);" in text
+    assert "pg_vec_i64_push(a0, 7LL);" in text
+    assert "(a0->data[0LL]) = 42LL;" in text
+    assert "(a0->len)" in text
+
+
+def test_mutable_vector_parameter_runs_natively(tmp_path):
+    source = (
+        "fn bump(v: &mut Vec<i64>) -> i64 { v.push(7); v[0] = 42; v.len() }\n"
+        "fn main() -> i64 {\n"
+        "    let xs: Vec<i64> = vec![1];\n"
+        "    let n: i64 = bump(&mut xs);\n"
+        "    n + xs.len() + xs[0]\n"
+        "}"
+    )
+    assert _run_standalone(source, tmp_path) == 2 + 2 + 42
+
+
+def test_mutable_and_shared_borrows_can_be_forwarded(tmp_path):
+    source = (
+        "fn push2(v: &mut Vec<i64>) -> i64 { v.push(2); v.len() }\n"
+        "fn outer(v: &mut Vec<i64>) -> i64 { push2(v) }\n"
+        "fn count(v: &Vec<i64>) -> i64 { v.len() }\n"
+        "fn main() -> i64 {\n"
+        "    let xs: Vec<i64> = vec![1];\n"
+        "    outer(&mut xs) + count(&xs)\n"
+        "}"
+    )
+    assert _run_standalone(source, tmp_path) == 2 + 2
+
+
 def test_borrowed_vector_refusals_are_named():
-    with pytest.raises(C99UnsupportedError, match="`&mut` parameter"):
-        emit(_program("fn s(v: &mut Vec<i64>) -> i64 { 0 }"))
     with pytest.raises(
         C99UnsupportedError, match="temporary to the borrowed parameter"
     ):
@@ -224,3 +257,29 @@ def test_borrowed_vector_refusals_are_named():
         C99UnsupportedError, match="assignment through a borrowed `Vec`"
     ):
         emit(_program("fn s(v: &Vec<i64>) -> i64 { v[0] = 1; 0 }"))
+    with pytest.raises(
+        C99UnsupportedError, match="temporary to the borrowed parameter"
+    ):
+        emit(
+            _program(
+                "fn s(v: &mut Vec<i64>) -> i64 { 0 }\nfn f() -> i64 { s(&mut vec![1]) }"
+            )
+        )
+    with pytest.raises(
+        C99UnsupportedError, match="immutable borrow to the `&mut` parameter"
+    ):
+        emit(
+            _program(
+                "fn s(v: &mut Vec<i64>) -> i64 { 0 }\n"
+                "fn f() -> i64 { let x: Vec<i64> = vec![1]; s(&x) }"
+            )
+        )
+    with pytest.raises(
+        C99UnsupportedError, match="mutable borrow to the `&` parameter"
+    ):
+        emit(
+            _program(
+                "fn s(v: &Vec<i64>) -> i64 { 0 }\n"
+                "fn f() -> i64 { let x: Vec<i64> = vec![1]; s(&mut x) }"
+            )
+        )

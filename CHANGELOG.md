@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `&mut Vec<T>` parameters borrow a non-const pointer: `push`, element
+  assignment and `len` work through it, an existing `&mut` parameter forwards,
+  and borrow-kind or temporary misuse is refused by name (SPEC 10.119).
+
 - C99 `&Vec<T>` parameters are borrowed const pointers: `len` and read-only
   indexing work through the pointer; `push`, element assignment, `&mut` and
   temporaries are refused by name. A `-> Vec<T>` return transfers ownership to

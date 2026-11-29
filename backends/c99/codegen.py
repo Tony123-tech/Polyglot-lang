@@ -250,6 +250,8 @@ class _Var:
     owned_vec: bool = False
     #: True when the C value is a borrowed pointer (`const pg_vec_* *`).
     borrowed_ref: bool = False
+    #: True when the C value is a mutable pointer (`pg_vec_* *`).
+    mut_ref: bool = False
 
 
 @dataclass
@@ -306,6 +308,8 @@ class _FnSig:
     owned_vec: bool = False
     #: Parameter indexes declared `&Vec<T>`: passed as a borrowed C pointer.
     ptr_params: tuple[int, ...] = ()
+    #: Parameter indexes declared `&mut Vec<T>`: non-const C pointer.
+    mut_ptr_params: tuple[int, ...] = ()
 
 
 @dataclass
@@ -474,17 +478,19 @@ class CCodeGen:
                 raise C99UnsupportedError("function without a body", item.line)
             params: list[str] = []
             ptr_params: list[int] = []
+            mut_ptr: list[int] = []
             for index, param in enumerate(item.params):
                 if isinstance(param.ty, A.TypeRef):
                     inner = self._type_of(param.ty.inner, item.line)
-                    if param.ty.mutable:
-                        raise C99UnsupportedError("`&mut` parameter", item.line)
                     if not self._is_vec_type(inner):
                         raise C99UnsupportedError(
                             "`&` parameter that is not a `Vec`", item.line
                         )
                     params.append(inner)
-                    ptr_params.append(index)
+                    if param.ty.mutable:
+                        mut_ptr.append(index)
+                    else:
+                        ptr_params.append(index)
                 else:
                     params.append(self._type_of(param.ty, item.line))
             owned_params = tuple(
@@ -502,7 +508,9 @@ class CCodeGen:
             owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
             owned_vec = self._is_vec_type(ret)
             if any(
-                self._is_vec_type(candidate) and index not in ptr_params
+                self._is_vec_type(candidate)
+                and index not in ptr_params
+                and index not in mut_ptr
                 for index, candidate in enumerate(params)
             ):
                 raise C99UnsupportedError("`Vec` parameter", item.line)
@@ -531,6 +539,7 @@ class CCodeGen:
                 owned_vec=owned_vec,
                 owned_params=owned_params,
                 ptr_params=tuple(ptr_params),
+                mut_ptr_params=tuple(mut_ptr),
             )
 
     def _collect_consts(self) -> None:
@@ -1044,6 +1053,8 @@ class CCodeGen:
         return ", ".join(
             f"const {type_} *a{index}"
             if index in sig.ptr_params
+            else f"{type_} *a{index}"
+            if index in sig.mut_ptr_params
             else f"{type_} a{index}"
             for index, type_ in enumerate(sig.param_types)
         )
@@ -1114,6 +1125,7 @@ class CCodeGen:
                 c_type=sig.param_types[index],
                 owned_string=index in sig.owned_params,
                 borrowed_ref=index in sig.ptr_params,
+                mut_ref=index in sig.mut_ptr_params,
             )
             self._scopes[0][pattern.name] = var
             if var.owned_string:
@@ -1158,6 +1170,7 @@ class CCodeGen:
                     if (
                         tail_var is not None
                         and not tail_var.borrowed_ref
+                        and not tail_var.mut_ref
                         and (
                             tail_var.owned_string
                             or tail_var.owned_vec
@@ -1218,6 +1231,7 @@ class CCodeGen:
                 if (
                     var is not None
                     and not var.borrowed_ref
+                    and not var.mut_ref
                     and (
                         var.owned_string
                         or var.owned_vec
@@ -1369,11 +1383,16 @@ class CCodeGen:
             if self._is_vec_type(vec_type):
                 if len(expr.args) != 1:
                     raise C99UnsupportedError("`push` with one argument", expr.line)
-                if self._vec_is_ref(expr.receiver):
+                if self._vec_ref_kind(expr.receiver) == "const":
                     raise C99UnsupportedError("`push` on a borrowed `Vec`", expr.line)
                 receiver = self._expr(expr.receiver)
+                target = (
+                    receiver
+                    if self._vec_ref_kind(expr.receiver) is not None
+                    else f"&{receiver}"
+                )
                 return [
-                    f"{indent}{vec_type}_push(&{receiver}, {self._expr(expr.args[0])});"
+                    f"{indent}{vec_type}_push({target}, {self._expr(expr.args[0])});"
                 ]
         if isinstance(expr, A.IfExpr):
             return self._emit_if(expr, indent=indent, as_value=False)
@@ -1530,12 +1549,16 @@ class CCodeGen:
             return var.c_name
         if isinstance(node, A.Index):
             vec_type = self._infer(node.receiver)
-            if self._vec_is_ref(node.receiver):
+            if self._vec_ref_kind(node.receiver) == "const":
                 raise C99UnsupportedError(
                     "assignment through a borrowed `Vec`", node.line
                 )
             if self._is_vec_type(vec_type):
-                return f"({self._expr(node.receiver)}.data[{self._expr(node.index)}])"
+                access = "->" if self._vec_ref_kind(node.receiver) else "."
+                return (
+                    f"({self._expr(node.receiver)}{access}"
+                    f"data[{self._expr(node.index)}])"
+                )
             raise C99UnsupportedError("indexing assignment target", node.line)
         if isinstance(node, A.Field):
             self._struct_name(self._infer(node.receiver), node.line)
@@ -1939,7 +1962,7 @@ class CCodeGen:
                 return f"strlen({receiver})"
         elif self._is_vec_type(receiver_type):
             if node.method == "len" and not node.args:
-                access = "->" if self._vec_is_ref(node.receiver) else "."
+                access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
                 return f"({receiver}{access}len)"
             if node.method == "push":
                 raise C99UnsupportedError(
@@ -1947,12 +1970,16 @@ class CCodeGen:
                 )
         raise C99UnsupportedError("method call", node.line)
 
-    def _vec_is_ref(self, receiver: A.Expr) -> bool:
-        """True when the receiver is a borrowed `&Vec<T>` parameter."""
+    def _vec_ref_kind(self, receiver: A.Expr) -> str | None:
+        """`const`/`mut` when the receiver is a Vec reference parameter."""
         if isinstance(receiver, A.Ident):
             var = self._lookup_local(receiver.name)
-            return var is not None and var.borrowed_ref
-        return False
+            if var is not None:
+                if var.mut_ref:
+                    return "mut"
+                if var.borrowed_ref:
+                    return "const"
+        return None
 
     def _vec_literal(self, node: A.ArrayExpr) -> str:
         if not node.elems:
@@ -1971,7 +1998,7 @@ class CCodeGen:
     def _vec_index(self, node: A.Index) -> str:
         if not self._is_vec_type(self._infer(node.receiver)):
             raise C99UnsupportedError("indexing", node.line)
-        access = "->" if self._vec_is_ref(node.receiver) else "."
+        access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
         return f"({self._expr(node.receiver)}{access}data[{self._expr(node.index)}])"
 
     def _struct_name(self, c_type: str | None, line: int) -> str:
@@ -2251,12 +2278,34 @@ class CCodeGen:
 
     def _call_arg(self, name: str, sig: _FnSig, index: int, arg: A.Expr) -> str:
         """Emit one argument; an `own` parameter takes the buffer over."""
-        if index in sig.ptr_params:
-            target = arg.operand if isinstance(arg, A.Unary) and arg.op == "&" else arg
+        if index in sig.ptr_params or index in sig.mut_ptr_params:
+            if (
+                isinstance(arg, A.Unary)
+                and arg.op == "&"
+                and index in sig.mut_ptr_params
+            ):
+                raise C99UnsupportedError(
+                    f"passing an immutable borrow to the `&mut` parameter of `{name}`",
+                    arg.line,
+                )
+            if (
+                isinstance(arg, A.Unary)
+                and arg.op == "&mut"
+                and index in sig.ptr_params
+            ):
+                raise C99UnsupportedError(
+                    f"passing a mutable borrow to the `&` parameter of `{name}`",
+                    arg.line,
+                )
+            target = (
+                arg.operand
+                if isinstance(arg, A.Unary) and arg.op in ("&", "&mut")
+                else arg
+            )
             if isinstance(target, A.Ident):
                 var = self._lookup_local(target.name)
                 if var is not None and self._is_vec_type(var.c_type):
-                    if var.borrowed_ref:
+                    if var.mut_ref or var.borrowed_ref:
                         return var.c_name
                     if isinstance(arg, A.Unary):
                         return f"&{var.c_name}"
