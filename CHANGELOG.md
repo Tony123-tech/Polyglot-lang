@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The LSP answers `textDocument/foldingRange`: one region per brace block
+  and one per consecutive comment run, from a conservative line scan
+  (SPEC 10.130).
+
 - C99 `let Pt { x, y } = p;` copies scalar and borrowed-`String` fields out
   of a temporary; an owning field or a nested pattern is refused by name, and
   tuple destructuring stays a documented C99 exemption (SPEC 10.129).

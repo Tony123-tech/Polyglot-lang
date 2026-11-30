@@ -416,6 +416,44 @@ def _symbol_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _folding_ranges(text: str) -> list[dict[str, Any]]:
+    """Line-based fold regions: brace-delimited blocks and comment runs.
+
+    The scan counts braces and `//` prefixes without a second parser pass; it
+    is conservative, so a brace inside a string literal can mis-group, but the
+    result never claims a fold the editor cannot open.
+    """
+    lines = text.splitlines()
+    ranges: list[dict[str, Any]] = []
+    stack: list[int] = []
+    for index, line in enumerate(lines):
+        for char in line:
+            if char == "{":
+                stack.append(index)
+            elif char == "}" and stack:
+                start = stack.pop()
+                if index > start:
+                    ranges.append(
+                        {"startLine": start, "endLine": index, "kind": "region"}
+                    )
+    run_start: int | None = None
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("//"):
+            if run_start is None:
+                run_start = index
+        elif run_start is not None:
+            if index - 1 > run_start:
+                ranges.append(
+                    {"startLine": run_start, "endLine": index - 1, "kind": "comment"}
+                )
+            run_start = None
+    if run_start is not None and len(lines) - 1 > run_start:
+        ranges.append(
+            {"startLine": run_start, "endLine": len(lines) - 1, "kind": "comment"}
+        )
+    return ranges
+
+
 def _document_symbols(uri: str, text: str) -> list[dict[str, Any]]:
     symbols = index_program(_parse_document(text))
     parents = [
@@ -597,6 +635,7 @@ def handle_request(
                 "codeActionProvider": {
                     "codeActionKinds": ["quickfix", "refactor.extract"],
                 },
+                "foldingRangeProvider": True,
             },
             "serverInfo": {"name": "polyglot-lsp", "version": "0.1.0"},
         }
@@ -665,6 +704,10 @@ def handle_request(
     if method == "textDocument/documentSymbol":
         uri = _text_document_uri(params)
         return _document_symbols(uri, state.documents.get(uri, ""))
+
+    if method == "textDocument/foldingRange":
+        uri = _text_document_uri(params)
+        return _folding_ranges(state.documents.get(uri, ""))
 
     if method == "textDocument/codeLens":
         uri = _text_document_uri(params)

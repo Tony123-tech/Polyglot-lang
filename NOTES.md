@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3374 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3375 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3557,3 +3557,19 @@ box/const patterns (`test_native_n2a_patterns`), enum payload fields, the
 `refactor` suggestions, the terminal learning levels, profile hotspot sorting,
 the parity HTML report, and hover/definition/semantic tokens. No code change was
 needed in this pass; the cluster runs 225 passed, 4 skipped.
+
+## Batch 3 audit pass
+
+`textDocument/foldingRange` landed (SPEC 10.130). The other batch-3 LSP
+methods are deferred rather than half-wired: rename needs a cross-scope
+reference model the index does not record yet, signature help needs parameter
+type data the symbol index does not carry, and inlay hints need inferred types
+for unannotated bindings; formatting needs a real formatter pass, which this
+backend does not have.
+
+Core audit: non-generic `type Alias = T` resolves in the Python backend, but
+generic `type Pair<T> = ...` is parsed and not substituted into a later type
+position, so generic aliases are a partial slice. Nested Vec slice patterns
+and an explicit infinite-iteration cap on `while let` stay on the documented
+native/Python limitations list; the while-let loop still stops on
+`StopIteration`/`None`, it does not detect a never-exhausting iterator.

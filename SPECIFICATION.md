@@ -795,6 +795,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.127** `Vec::get(i)` returns `Option<T>` and never reads outside the buffer: an index below zero or at or past `len` yields `None`, a hit yields `Some(element)`. The helper is generated per element instantiation next to the `pop`/`first`/`last` helpers and accepts a borrowed receiver; more or fewer than one argument is refused by name. See 10.125.
 - **10.128** When a CLI command's standard output is closed early (for example `polyglot explain E001 | head`), the process MUST exit 141 without printing a traceback or a failure message, because the command completed and the reader stopped reading; a real error raised elsewhere MUST still go through the normal error path and its exit status.
 - **10.129** A `let` struct pattern (`let Pt { x, y, .. } = p;`) in the C99 backend materialises the value into one temporary and copies each bound scalar or borrowed-`String` field into its own local. A field that owns a buffer is refused by name because the shallow copy would duplicate the pointer; nested patterns are refused. Tuple patterns stay a C99 platform exemption: the backend lowers no tuple value, so a tuple destructuring let reports the existing unsupported-construct message. See 10.100 and 10.121.
+- **10.130** `textDocument/foldingRange` MUST return one region per brace-delimited block and one per consecutive `//` comment run, computed by a line scan over the parsed document. The ranges are conservative: a brace inside a string literal may mis-group, but no fold may claim a block that does not close. Other LSP editing features (rename, signature help, formatting, inlay hints) stay outside this contract until their resolution rules are specified.
 - **10.87** `polyglot diff --animate --out FILE` MUST write one self-contained HTML page (no network assets) that marks changed, added and removed declarations and steps through the changed ones one at a time. It MUST NOT claim to re-layout the tree or to show the new behaviour; the footer MUST say what is and is not compared. See 10.77.
 - **10.88** `polyglot explain --wiki --out FILE` MUST build a static HTML page from the explain metadata with one anchored section per code, and MUST HTML-escape every field. The page is generated from the same table `explain` prints, so a new code appears without a second edit. See 10.84.
 - **10.89** `polyglot fix --cross-backend` MUST run the file on the Python backend and then attempt the native backend. When Python accepts and native rejects, it MUST print the native code and exactly one suggested next move drawn from an explicit table; when both accept it MUST say there is no difference; a missing toolchain MUST exit 2 as unavailable and MUST NOT be reported as a rejection. Advice that has not been verified against the native translator MUST NOT be added to the table. See 10.79.
@@ -909,7 +910,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3374 passed, 93 skipped, 648 deselected.
+- `pytest -q`: 3375 passed, 93 skipped, 648 deselected.
 - `pytest -q -m slow`: 646 passed, 3108 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

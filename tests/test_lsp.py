@@ -22,6 +22,15 @@ fn add(a: i64, b: i64) -> i64 { a + b }
 fn main() -> i64 { add(1, 2) }
 """
 
+FOLD_SOURCE = """\
+// first comment
+// second comment
+fn main() -> i64 {
+    let x: i64 = 1;
+    x
+}
+"""
+
 E001_SOURCE = """\
 fn main() -> i64 {
     let x: i64 = 1 as usize;
@@ -567,3 +576,14 @@ def test_code_action_kind_filter_is_honoured() -> None:
         context={"only": ["refactor"]},
     )
     assert actions == []
+
+
+def test_folding_ranges_group_blocks_and_comment_runs() -> None:
+    state = _open(FOLD_SOURCE)
+    result = handle_request(
+        state,
+        "textDocument/foldingRange",
+        {"textDocument": {"uri": "file:///main.poly"}},
+    )
+    assert {"startLine": 2, "endLine": 5, "kind": "region"} in result
+    assert {"startLine": 0, "endLine": 1, "kind": "comment"} in result
