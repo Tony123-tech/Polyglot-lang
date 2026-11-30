@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Telemetry redaction now covers macOS's resolved `/private/tmp` prefix. pytest
+  basetemp arrives as `/private/tmp/...` because `/tmp` is a symlink, and the
+  scrubber matched only `/tmp`, so a snapshot could carry the real temp path.
+
 - Slice patterns now match through a `Vec` at the position where the slice
   lives: a struct field, an enum payload and a `Vec<Vec<i64>>` element all lower
   to the right slice view on the native backend, so the previously skipped

@@ -1121,8 +1121,8 @@ def diag_redact_sensitive_paths(
     patterns.append(
         (
             re.compile(
-                r"(?<![A-Za-z0-9_])(?:/private/var/folders|/var/folders|/tmp|"
-                r"[A-Za-z]:\\?Temp)(?=[/\\]|$)",
+                r"(?<![A-Za-z0-9_])(?:/private/var/folders|/var/folders|"
+                r"/private/tmp|/tmp|[A-Za-z]:\\?Temp)(?=[/\\]|$)",
                 re.IGNORECASE,
             ),
             labels["tmp"],

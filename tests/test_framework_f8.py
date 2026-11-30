@@ -234,13 +234,17 @@ def test_redaction_normalizes_home_workspace_windows_and_nested_payloads():
     }
     text = (
         "read /Users/alice/project/src/main.pg and /Users/alice/notes.txt "
-        r"from C:\Users\bob\secret.txt plus /private/var/folders/ab/cache/out.o"
+        r"from C:\Users\bob\secret.txt plus /private/var/folders/ab/cache/out.o "
+        "and /private/tmp/polyglot-pytest-0/cache.poly"
     )
     redacted = diag_redact_sensitive_paths(text, **options)
     assert "PROJECT/src/main.pg" in redacted
     assert "USER/notes.txt" in redacted
     assert r"USER\secret.txt" in redacted
     assert "TEMP/ab/cache/out.o" in redacted
+    # macOS resolves /tmp to /private/tmp, so pytest's basetemp arrives with
+    # that prefix. Matching only /tmp left the resolved form unredacted.
+    assert "TEMP/polyglot-pytest-0/cache.poly" in redacted
     assert "alice" not in redacted and "bob" not in redacted
 
     nested = diag_redact_sensitive_paths(
