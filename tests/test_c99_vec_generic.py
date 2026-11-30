@@ -438,3 +438,37 @@ def test_pop_with_an_argument_is_refused():
                 "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; let o: Option<i64> = v.pop(1); 0 }"
             )
         )
+
+
+def test_vec_swap_exchanges_two_elements(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2, 3]; v.swap(0, 2); "
+        "v[0] * 10 + v[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 31
+
+
+def test_vec_swap_takes_a_mutable_borrow(tmp_path: Path) -> None:
+    source = (
+        "fn f(v: &mut Vec<i64>) { v.swap(0, 1); } "
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![4, 5]; f(&mut v); "
+        "v[0] * 10 + v[1] }"
+    )
+    assert _run_standalone(source, tmp_path) == 54
+
+
+def test_vec_swap_keeps_string_pointers_intact(tmp_path: Path) -> None:
+    source = (
+        'fn main() -> i64 { let mut v: Vec<String> = vec!["a", "b"]; '
+        "v.swap(0, 1); v.len() }"
+    )
+    assert _run_standalone(source, tmp_path) == 2
+
+
+def test_vec_swap_rejects_a_borrowed_vec_and_a_short_argument_list() -> None:
+    borrowed = "fn f(v: &Vec<i64>) { v.swap(0, 1); } fn main() -> i64 { 1 }"
+    with pytest.raises(C99UnsupportedError, match="borrowed `Vec`"):
+        emit(_program(borrowed))
+    short = "fn main() -> i64 { let mut v: Vec<i64> = vec![1]; v.swap(0); 1 }"
+    with pytest.raises(C99UnsupportedError, match="`swap` with two arguments"):
+        emit(_program(short))

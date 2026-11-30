@@ -1152,6 +1152,17 @@ class CCodeGen:
                     "    return 0;",
                     "}",
                     "",
+                    f"static inline void {name}_swap({name} *v, long long i, "
+                    "long long j) {",
+                    "    if (i < 0LL || (unsigned long long)i >= "
+                    "(unsigned long long)v->len || j < 0LL || "
+                    "(unsigned long long)j >= (unsigned long long)v->len) "
+                    "abort();",
+                    f"    {elem_ct} t = v->data[i];",
+                    "    v->data[i] = v->data[j];",
+                    "    v->data[j] = t;",
+                    "}",
+                    "",
                     f"static inline void __poly_drop_{name[3:]}({name} *v) {{",
                     "    free(v->data);",
                     "    v->data = 0;",
@@ -1555,6 +1566,23 @@ class CCodeGen:
                 )
                 return [
                     f"{indent}{vec_type}_push({target}, {self._expr(expr.args[0])});"
+                ]
+        if isinstance(expr, A.MethodCall) and expr.method == "swap":
+            vec_type = self._infer(expr.receiver)
+            if self._is_vec_type(vec_type):
+                if len(expr.args) != 2:
+                    raise C99UnsupportedError("`swap` with two arguments", expr.line)
+                if self._vec_ref_kind(expr.receiver) == "const":
+                    raise C99UnsupportedError("`swap` on a borrowed `Vec`", expr.line)
+                receiver = self._expr(expr.receiver)
+                target = (
+                    receiver
+                    if self._vec_ref_kind(expr.receiver) is not None
+                    else f"&{receiver}"
+                )
+                return [
+                    f"{indent}{vec_type}_swap({target}, {self._expr(expr.args[0])}, "
+                    f"{self._expr(expr.args[1])});"
                 ]
         if isinstance(expr, A.IfExpr):
             return self._emit_if(expr, indent=indent, as_value=False)
@@ -2186,9 +2214,9 @@ class CCodeGen:
                     else f"&{receiver}"
                 )
                 return f"{receiver_type}_{node.method}({target})"
-            if node.method == "push":
+            if node.method in ("push", "swap"):
                 raise C99UnsupportedError(
-                    "`push` used in expression position", node.line
+                    f"`{node.method}` used in expression position", node.line
                 )
         elif self._is_option_type(receiver_type):
             if node.method == "is_some" and not node.args:

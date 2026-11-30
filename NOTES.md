@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3379 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3383 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3582,6 +3582,13 @@ methods (SPEC 10.131): `is_some`, `is_none`, `is_ok`, `is_err`, plus
 `tag` and a payload union, so a predicate is a C comparison against the variant
 constant and `unwrap_or` is a ternary over the tag. The `_infer` split mirrors
 the same method so the payload C type is known where the value flows on.
+
+**`swap` is a statement, not a value.** `Vec::swap` returns `()`, so the C99
+emitter only accepts it where `push` is accepted. The helper carries a bounds
+test on both indices and aborts when one is outside `len`; aborting is the
+closest honest analogue of the native panic, since the C99 backend has no
+located runtime-failure channel to print through. A shared receiver
+(`&Vec<i64>`) is refused because the helper rewrites slots in place.
 
 **What was left out.** `map` and `unwrap_or_else` call a closure over the
 payload; the C99 closure path only captures scalars and was not exercised for a

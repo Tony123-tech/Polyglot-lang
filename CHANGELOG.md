@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `v.swap(i, j)` exchanges two Vec slots through a per-element helper
+  that aborts on an out-of-range index; a shared `&Vec` and a wrong
+  argument count are refused (SPEC 10.132).
+
 - The C99 backend lowers `Option`/`Result` tag predicates and fallbacks:
   `is_some`, `is_none`, `is_ok`, `is_err` compare the variant tag, and
   `unwrap_or` selects the success payload or the supplied default; closure
