@@ -3573,3 +3573,12 @@ position, so generic aliases are a partial slice. Nested Vec slice patterns
 and an explicit infinite-iteration cap on `while let` stay on the documented
 native/Python limitations list; the while-let loop still stops on
 `StopIteration`/`None`, it does not detect a never-exhausting iterator.
+
+## 10-batch audit matrix
+
+`docs/batch_audit.md` records the status of all 100 planned items against this
+tree: DONE (implemented and in the green suite), PARTIAL (gap named), or SKIP
+(rule-3 architectural prerequisite). The skipped cores group into the missing
+trait/lifetime type model, module/value model gaps, the Experimental async
+surface, research pillars, and LSP protocol depth; each group's prerequisite
+is listed at the foot of the matrix.
