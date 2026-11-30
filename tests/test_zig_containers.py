@@ -1,0 +1,256 @@
+"""Container, enum-payload and string coverage for the Zig backend.
+
+Every test compiles the program with the real Zig toolchain and runs the
+resulting C-ABI library through ``ctypes``; none of them inspect emitted text.
+"""
+
+import shutil
+
+import pytest
+
+from compiler.core.lexer import lex
+from compiler.core.parser import parse
+from zig import compile_zig
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("zig") is None, reason="zig toolchain not installed"
+)
+
+
+def _run(src: str):
+    return compile_zig(parse(lex(src)))
+
+
+def test_zig_vec_push_len_and_index():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(10);
+        v.push(20);
+        let mut i: i64 = 0;
+        let mut s: i64 = 0;
+        while i < v.len() {
+            s += v[i];
+            i += 1;
+        }
+        s
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 30
+
+
+def test_zig_vec_grows_past_initial_capacity():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        let mut i: i64 = 0;
+        while i < 100 {
+            v.push(i);
+            i += 1;
+        }
+        let mut total: i64 = 0;
+        for x in v {
+            total += x;
+        }
+        total
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == sum(range(100))
+    assert ns["main"]() == 4950
+
+
+def test_zig_vec_structural_methods():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(5); v.push(3); v.push(9);
+        v.sort();
+        let a = v[0];
+        v.insert(1, 7);
+        let b = v[1];
+        let c = v.remove(0);
+        v.swap(0, 1);
+        let d = v[0];
+        v.rotate_left(1);
+        let e = v[0];
+        let f = v.len();
+        a * 1000 + b * 100 + c * 10 + d + e + f
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 3745
+
+
+def test_zig_vec_pop_first_last_return_optionals():
+    src = """
+    fn pick(o: Option<i64>) -> i64 {
+        match o { Some(x) => x, None => 0 }
+    }
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(4);
+        v.push(8);
+        let p = v.pop();
+        let f = v.first();
+        let l = v.last();
+        pick(p) + pick(f) + pick(l)
+    }
+    """
+    ns = _run(src)
+    # pop removes 8, leaving [4]: first and last are both 4.
+    assert ns["main"]() == 16
+
+
+def test_zig_vec_contains_clear_truncate():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(1); v.push(2);
+        let has = if v.contains(2) { 1 } else { 0 };
+        v.truncate(1);
+        let kept = v.len();
+        v.clear();
+        has * 100 + kept * 10 + v.len()
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 110
+
+
+def test_zig_vec_index_assignment_writes_through():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(1); v.push(2);
+        v[0] = 10;
+        v[0] + v[1]
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 12
+
+
+def test_zig_vec_of_structs():
+    src = """
+    struct P { x: i64 }
+    fn main() -> i64 {
+        let mut v: Vec<P> = Vec::new();
+        v.push(P { x: 5 });
+        v.push(P { x: 7 });
+        v[0].x + v[1].x
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 12
+
+
+def test_zig_nested_vec_indexes():
+    src = """
+    fn main() -> i64 {
+        let mut outer: Vec<Vec<i64>> = Vec::new();
+        let mut a: Vec<i64> = Vec::new();
+        a.push(1); a.push(2);
+        outer.push(a);
+        outer[0][1]
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 2
+
+
+def test_zig_vec_local_scope_runs_deinit_per_iteration():
+    src = """
+    fn main() -> i64 {
+        let mut total: i64 = 0;
+        let mut k: i64 = 0;
+        while k < 3 {
+            let mut v: Vec<i64> = Vec::new();
+            v.push(k);
+            total += v[0];
+            k += 1;
+        }
+        total
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 3
+
+
+def test_zig_vec_returned_from_function_is_not_destroyed():
+    src = """
+    fn build() -> Vec<i64> {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(1);
+        v.push(2);
+        v
+    }
+    fn main() -> i64 {
+        let v = build();
+        v[0] + v[1]
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 3
+
+
+def test_zig_enum_payload_single_and_multi_field():
+    src = """
+    enum Shape { Square(i64), Rect(i64, i64), Empty }
+    fn area(s: Shape) -> i64 {
+        match s {
+            Shape::Square(a) => a * a,
+            Shape::Rect(w, h) => w * h,
+            Shape::Empty => 0,
+        }
+    }
+    fn main() -> i64 { area(Shape::Rect(3, 4)) + area(Shape::Square(5)) + area(Shape::Empty) }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 37
+
+
+def test_zig_enum_payload_inside_vec():
+    src = """
+    enum Op { Add(i64), Mul(i64) }
+    fn apply(op: Op, seed: i64) -> i64 {
+        match op {
+            Op::Add(v) => seed + v,
+            Op::Mul(v) => seed * v,
+        }
+    }
+    fn main() -> i64 {
+        let mut ops: Vec<Op> = Vec::new();
+        ops.push(Op::Add(3));
+        ops.push(Op::Mul(2));
+        apply(ops[0], 5) + apply(ops[1], 5)
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 18
+
+
+def test_zig_string_concat_and_compare():
+    src = """
+    fn main() -> i64 {
+        let a = "ab";
+        let b = "cd";
+        let c = a + b;
+        let equal = if c == "abcd" { 1 } else { 0 };
+        let shorter = if a < c { 1 } else { 0 };
+        equal * 10 + shorter
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 11
+
+
+def test_zig_generic_function_gets_type_arguments():
+    src = """
+    fn id<T>(x: T) -> T { x }
+    fn twice<T>(x: T) -> T { id(x) + id(x) }
+    fn main() -> i64 { twice(5) }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 10
