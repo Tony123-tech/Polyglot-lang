@@ -415,7 +415,7 @@ models are documented in [docs/advanced.md](docs/advanced.md).
 ## 9. Error codes
 
 Polyglot uses stable error codes. When you see an error, look it up
-in the [README's error code table](README.md#error-codes):
+in the [error code table](docs/error-codes.md):
 
 - `E001`: type mismatch (e.g. `usize` vs `i64`). Add an `as` cast.
 - `E002`: a `#[terminates]` function could not be proven to terminate, or a
@@ -505,7 +505,8 @@ duplicate definitions.
 
 ## 12. Next steps
 
-- Read the [README](README.md) for the full feature list.
+- Read [docs/backends.md](docs/backends.md) for the parity table and backend
+  limits, and [docs/cli.md](docs/cli.md) for every command and flag.
 - Read the [SPECIFICATION](SPECIFICATION.md) if you want to know
   exactly what the language guarantees.
 - See [docs/native_distribution.md](docs/native_distribution.md) for how native

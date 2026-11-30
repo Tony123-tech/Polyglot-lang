@@ -584,7 +584,8 @@ already-installed package, a source checkout, or a `python -m` run never hits it
 `help:` line naming PEP 649 and the README section. SPEC 9.9.1 states the reason and
 the condition for lowering it (a compatibility layer plus a recorded host-version
 matrix); 9.9.2 states the refusal contract, including that it may not surface as a
-traceback. README has a `Host interpreter` section above Quick Start. 10.57 states
+traceback. README had a `Host interpreter` section above Quick Start; that
+section now lives in `docs/backends.md` as "Host interpreter". 10.57 states
 what is *not* claimed: no 3.11–3.13 run is recorded, and the refusal is the only part
 that a test proves.
 

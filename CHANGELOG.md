@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- README split into layers: the front page keeps the intro, Quick Start,
+  positioning and test status under 80 lines; the CLI reference and verification
+  commands move to `docs/cli.md`, the tier/parity/Zig/C99/boundary material to
+  `docs/backends.md`, and the E001-E012 table to `docs/error-codes.md`. Text is
+  moved, not rewritten, and the cross-references in README, GUIDE, SPEC and
+  NOTES follow the new homes.
+
 - Zig: `Vec<T>` is a value type with the structural methods, `Vec` indexing,
   indexed assignment and `for` iteration lower to it, and a local vector is
   released only when an escape scan proves the buffer stays in the function

@@ -17,7 +17,10 @@ Python 3.10 or later is required.
 
 | Document | Use it for |
 | -------- | ---------- |
-| [README](../README.md) | Install, Quick Start, CLI, features, support matrix, error codes |
+| [README](../README.md) | Install, Quick Start, positioning, test status |
+| [cli.md](cli.md) | Every command, flag, verification command |
+| [backends.md](backends.md) | Backend tiers, parity table, Zig/C99 subsets, boundaries, limitations |
+| [error-codes.md](error-codes.md) | E001-E012 table and fix hints |
 | [GUIDE](../GUIDE.md) | Step-by-step tutorial for Python developers |
 | [SPECIFICATION](../SPECIFICATION.md) | Normative language rules, platform differences, conformance status |
 | [NOTES](../NOTES.md) | Design journal: symptoms, causes, fixes, lessons, test baselines |

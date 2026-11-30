@@ -78,7 +78,7 @@ class UnsupportedInterpreterError(Exception):
         )
         self.help_text = (
             f"{REASON}. Run it on {MIN_LABEL} or later, or use a different "
-            "interpreter (see README, 'Host interpreter')"
+            "interpreter (see docs/backends.md, 'Host interpreter')"
         )
         super().__init__(self.message)
 

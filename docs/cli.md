@@ -1,0 +1,188 @@
+# CLI reference
+
+Every command, its flags and what it does. Error format and backend
+requirements sit at the end of the reference; verification commands
+follow below.
+
+## First file, no project
+
+```rust
+```rust
+fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+
+fn main() -> i64 {
+    let mut words: Vec<String> = vec![String::from("hello"), String::from("polyglot")];
+    println!("{} / {} words / fib(20) = {}", words[0].clone(), words.len(), fib(20));
+    0
+}
+```
+
+Prefer a single file with no directory? Create `hello.poly` by hand:
+
+```polyglot
+fn add(a: i64, b: i64) -> i64 { a + b }
+fn main() -> i64 { add(2, 3) }
+```
+
+Run it with the Python backend (no build step):
+
+```sh
+polyglot run hello.poly
+```
+
+Output:
+
+```text
+5
+```
+
+Build a native extension (requires a Rust toolchain):
+
+```sh
+polyglot build hello.poly
+python -c "import hello; print(hello.add(2, 3))"
+```
+
+The first native build takes about two minutes; warm cached builds take seconds.
+The Python backend has no build step. If you lack a Rust toolchain, skip the
+native build — `polyglot run` works without it.
+
+New to Rust-like syntax? See [GUIDE.md](../GUIDE.md) for a step-by-step tutorial,
+or [docs/cheatsheet.md](cheatsheet.md) for one page you can keep beside
+the editor — every snippet in it is run by the test suite.
+
+## Commands
+
+```sh
+polyglot new <dir>                    [--tutorial] create a starter project
+polyglot explain [E001]               explain an error code (omit to list all)
+polyglot symbols <file>               [--json] list import symbols and their source names
+polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--watch [--interval S]] [--error-format text|json] [--verbose]
+polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
+polyglot check <file>                  [--all-errors] [--beginner] [--error-format text|json] [--verbose]
+polyglot fix <file>                    [--check] [--verbose]
+polyglot lint <file>                   [--no-inline] [--inline-only]
+polyglot hoist <file>                  [--apply] [--check]
+polyglot why <file>
+polyglot rename <old> <new>            [--root <dir>] [--check] [--force]
+polyglot profile <file>                [--limit N]
+polyglot diff <before> <after>
+polyglot test <file>                   --generate
+polyglot migrate <file>                [--from V] [--to V] [--rule ID] [--list] [--dry-run] [--check]
+polyglot parity <file>
+polyglot debug <file>                  [--break FN] [--commands FILE]
+polyglot repl
+polyglot doctor
+polyglot bench                        [--rounds N]
+polyglot docs                         [--serve [--port N] [--host ADDR]]
+polyglot upgrade                      [--timeout SECONDS]
+polyglot lsp
+polyglot compile --backend python|native|wasm|jit|zig|c99 (--file <path> | --stdin) [--trusted] [--error-format text|json] [--verbose]
+polyglot exec (<file> | --stdin)       [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--result-file <path>] [--error-format text|json] [--verbose]
+polyglot visualizer [--host 127.0.0.1] [--port 8765] [--no-open] [--verbose]   (alias: gui)
+polyglot telemetry [--section all|telemetry|cache|hotpatch] [--json] [--color] [--save-as NAME] [--compare NAME]
+polyglot timings [--json] [--color] [--save-as NAME] [--compare NAME]
+polyglot cache   [--json] [--color] [--save-as NAME] [--compare NAME]
+polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
+```
+
+| Command | What it does |
+|---------|--------------|
+| `new` | Creates a directory with a runnable `main.poly` and a short README; refuses to overwrite a non-empty directory. `--tutorial` also writes `TUTORIAL.md` and `exercises/cast.poly`, a file broken on purpose on line 5 so the walkthrough can show `check`, the source frame, and `fix` on a real error. |
+| `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. `--lang <code>` serves translated prose from `i18n/*.yaml` (default `zh-Hant`; `--lang en` or `POLYGLOT_LANG=en` switches back) and states that the code samples stay English; `--wiki --out FILE` writes the static error-code page (`docs/error-codes.html`). |
+| `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. `--watch` re-runs on every save, printing the diagnostic of a broken edit and staying up; Ctrl-C exits 0. |
+| `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
+| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error; `--beginner` appends a plain-language paragraph after each diagnostic without removing the technical block, and `--lang` selects the language of that paragraph. |
+| `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. `--cross-backend` instead runs the file on both backends and, when Python accepts it and native rejects it, prints the native code and one verified next move; a missing toolchain exits 2 as unavailable. |
+| `lint` | Reports dead code and inline suggestions: a `let` whose name is never read in its function, a function never called from another function (`main`, `pub`, `#[no_mangle]`, and `_`-prefixed bindings are exempt), and a function at or below 20 AST nodes that two other call sites use — the last one suggests `#[inline]`. Warnings go to stderr, exit code stays 0. `--cross-file ROOT` decides uncalled functions from the union of calls over every `.poly` file under the root and prints `path:line:col`. `--no-inline` and `--inline-only` select the halves. A use inside a macro token counts as unused, and a function passed as a value counts as uncalled; both are limits of a name-level scan, not a resolver. |
+| `hoist` | Finds `let` declarations in a loop body's first level whose value cannot change across iterations and prints where they would move. `--apply` rewrites the file, `--check` exits 1 when there is work. Calls are never hoisted because they may have side effects, and neither is a value that reads the loop variable or a name assigned in the loop. |
+| `why` | With a file, prints the normal diagnostic, then for `E001` a three-step explanation: what the annotation asks for, what shape the initialiser has, and why the two types do not unify. The output says the checker records no unification steps — it is reconstructed from the diagnostic and the AST, not a recorded trace. Other codes get the diagnostic alone. `--file PATH` instead walks every typed binding and reports declared vs inferred type with the rule that produced it; literals that adapt to the annotation are marked as such, not as conflicts, and the output states that the walk is reconstructed because the checker records no unification steps. |
+| `rename` | Lexical cross-file rename over every `.poly` file under `--root`. Token positions from the lexer mean comments and strings are never rewritten. Refuses a keyword, an invalid new name, or a `new` that already occurs in the file (unless `--force`); `--check` reports the count and writes nothing. Same-named bindings in unrelated scopes move together. |
+| `graph` | Extracts calls between declarations and prints the call graph, or writes a dependency-free SVG with `--out`. Functions sit in columns by distance from a root; a recursive edge is drawn once rather than looped. External calls are listed separately. |
+| `profile` | Compiles outside the measurement, then profiles `main()` and its callees with `cProfile`. Rows are labelled `program` (functions from the file) or `runtime` (the helpers the translator injects). Self time excludes callees; the output says instrumentation overhead is included and the numbers are not a benchmark. |
+| `diff` | Compares two files by declaration shape: parameter and return types, modifiers, attributes, struct fields, enum variants, constant values, impl trait, and body structure. Comments, whitespace and line numbers are never reported. A body change is a node-count delta or an equal count with a different structure — the tool does not claim to describe the new behaviour. `--animate --out FILE` writes a self-contained HTML page that marks changed and removed declarations and steps through them. |
+| `test` | With `--generate`, derives boundary-value cases from each signature (zero, one, minus one, integer extremes, empty and one-character strings), varying one parameter at a time. It checks that the call returns, returns the declared type, and repeats; it does not check correctness, because the file has no oracle. Loops and self-recursion are skipped rather than timed. Exit 1 on a failing case. `--stub` instead emits one empty `#[test]` per modelled signature (skipping `main`, existing tests and generic functions); `--out FILE` writes it. |
+| `refactor` | Read-only suggestions: a `while i < …` that increments `i` once at the end and indexes with it becomes a `for` over a range; two identical statement sequences in one block become an extract-function candidate. Nothing is rewritten, because extraction needs free-variable analysis and a scope-aware splice. |
+| `game` | One terminal learning level, plain text, no window and no new dependency. Level 1 shows an `E001` width mismatch, two candidate edits and asks for the compiler's suggested fix; the chosen edit is run through `check`, so the lesson and the compiler have to agree. |
+| `migrate` | Applies versioned rewrite rules selected by `--from`/`--to`, re-checking each result with the translator and dropping a rewrite that does not compile. `--check` exits 1 when work is pending, `--dry-run` prints without writing, `--list` shows the set. The 0.4 to 0.5 set has one rule: `mut` on a binding the function never assigns. |
+| `parity` | Runs the file on the Python and native backends and compares stdout, exit status, error code and `main()`'s value. A missing toolchain exits 2 as unavailable, not as a mismatch; a one-sided error code is explained as a coverage limit; equal codes with different output are called a parity bug. `--report --out FILE` writes the same comparison as a standalone HTML page. |
+| `debug` | A REPL debugger with function-level breakpoints (`break`, `delete`), `step`, `continue`, `locals`, `print <name>`, `where`, `quit`. Breakpoints are function-level because generated code carries no source lines; inspection is by name, never by evaluating an expression in the live frame. |
+| `repl` | A line-at-a-time session over the Python backend: one statement per line, bindings persist, a bare expression prints its value. Each line is checked as it is entered. Names that would reach the host interpreter (`eval`, `exec`, `open`, dunder attributes, …) are refused with a message rather than executed. Cross-line type inference is not attempted, so a value whose type the wrapper cannot see fails on a later line. |
+| `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
+| `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
+| `docs` | Lists `docs/*.md`; `--generate PATH --out FILE` builds a Markdown API reference from `///` blocks (a blank line ends a block, as in rustdoc) and lists undocumented public items; with `--serve`, serves that directory over loopback `http.server` (`--port 0` picks a free port and the chosen URL is printed). It never leaves the docs directory. |
+| `upgrade` | Reads the version from `pyproject.toml`, asks the package index once with a timeout, and prints the exact `pip install -U` line — or an offline message. It never installs anything. |
+| `lsp` | Starts the stdio language server: diagnostics on open/change/save, completion, code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained — hover, go-to-definition, document symbols, and semantic tokens. Completion lists symbols and appends type-aware snippets: `vpush` on a `Vec<i64>` receiver becomes `v.push($1)`, and a receiver whose type is not visible in the same function gets nothing. Hover, definition and symbols share one index over items, fields, variants, methods, parameters and `let` bindings; semantic tokens declare nine types and emit keyword, function, type, variable, property, string, number and comment — `operator` is declared but not emitted yet. Cross-function scope resolution is not attempted. |
+| `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
+| `exec` | Compiles and executes like `run`, prints program output only, and — with `--result-file` — writes JSON with compile/run timings, peak RSS, return value, and structured `E001`–`E009` diagnostics. |
+| `visualizer` (`gui`) | Local dependency-free web UI for the AST, monomorphization diff, error spans, and side-by-side Python/native output. Binds to `127.0.0.1` by default; runs submitted code as trusted local code. |
+| `telemetry`/`timings`/`cache`/`hotpatch` | Print compile-phase timings, cache hit rates, monomorphization counts, and hot-patch status. `--save-as NAME` and `--compare NAME` persist and diff baselines outside the workspace. |
+
+Errors use the toolchain five-line format (six lines when a span is available);
+pass `--verbose` for a full traceback. After that block, `check` and `run`
+print a source frame: the offending lines with a caret run under the span, and
+for `E009` the whole ownership path — `moved here` at the move and
+`used after move` at the use, or `released here` for a `drop`, in one excerpt
+when the lines are close and two separated ones when they are not. A frame is
+never drawn from offsets that do not address the text being compiled, so an
+error that came from an included file still prints the five lines alone. `--error-format text|json` is supported
+on `run`, `build`, `check`, `compile`, and `exec`; JSON emits one object with
+`code`, `message`, `line`, `col`, `span`, and `source`.
+
+Backend requirements: Python — none; native — Rust toolchain (`cargo`, `rustc`)
+and PyO3-compatible build tooling; WASM — optional `wasm` extra (`wasmtime`);
+JIT — Apple Silicon (`MAP_JIT`); Zig — `zig` on `PATH` (`zig version`).
+
+## Verification & reporting
+
+```sh
+pytest -q
+pytest -q -m slow
+pytest -q tests/test_zig_backend.py     # requires zig on PATH
+pytest -q tests/test_zig_special.py     # Zig-exclusive intrinsics
+pytest -q tests/test_gleam_style.py
+pytest -q tests/test_actor_otp.py
+pytest -q tests/test_mojo_bridge.py
+```
+
+- `pytest -q` deselects slow tests by default. `make check` runs ruff, the
+  docs-sync check, and the fast suite. The slow c99 leak gate
+  (`pytest -q -m slow tests/test_c99_valgrind.py`) needs `valgrind`; CI runs it
+  in the `c99-leak-gate` job on `ubuntu-latest`, while the fast job's macOS
+  runner skips it.
+- `python tools/diff_fuzz.py --seed 42 --case-count 8 --json` runs a
+  deterministic differential fuzzer across the Python and native backends under
+  isolated cache scopes, shrinking mismatches and writing artifacts only on a
+  real mismatch.
+- `python tools/three_way_parity.py --seed 2026 --json` runs a 12-case matrix
+  on Python, Rust-PyO3, and WASM with per-case isolated caches. Seeds `1`, `42`,
+  `9999`, `2026` are release-gate checks.
+- `python tools/perf_regression.py --check` compares `fib(18) + sum_loop(20000)`
+  against `tools/perf-baseline.json` (median of five runs) and fails past a 1.35
+  ratio; `--record` rewrites the baseline, `--show` prints both numbers. It
+  measures one machine — the tolerance is a tripwire for accidental slowdowns,
+  not a speed claim.
+- `python tools/extract_i18n.py` regenerates `i18n/en.yaml` from the explainer
+  table and the plain-language text; `zh-Hant.yaml` is translated by hand and a
+  test checks that every code has a title, meaning and tip in both catalogs.
+- `python tools/release_gate.py --quick` (or `--full`, `--jobs N`) runs the
+  unified 14-stage release gate (lint, drift, pytest, hard-frames-parity,
+  research-frames, fuzz, cargo checks, docs, distribution, benchmarks) and emits
+  one pass/fail report; the research runner is injectable so verification never
+  spawns native or JIT code.
+
+**Current test status:** 3477 passed, 90 skipped, 659 deselected (`pytest -q`,
+143s on two cores with `cargo` on `PATH`); 658 passed, 3564 deselected
+(`pytest -q -m slow`; four C99 valgrind cases skip on a host without `valgrind`).
+
+The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
+except one native canary module (`test_native_skeleton`) and one real
+`subprocess` CLI call, so a broken lowering still fails the inner loop; the
+toolchain itself is verified in the slow lane. CLI tests call `api.cli.main()`
+in-process instead of spawning an interpreter per assertion.
+
+The Zig backend was upgraded for Zig 0.17.1 (signed `/`/`%` to `@divTrunc`/`@rem`,
+unchecked slice indexing, labeled-block `break <value>`, and
+`Result<T, PillarError>` → `PillarError!T`), and three pure-Python language/
+runtime models were added: `compiler/gleam_style/`, `runtime/actor_otp/`, and
+`compiler/mojo_bridge/`.

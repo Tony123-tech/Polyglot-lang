@@ -60,7 +60,7 @@ def test_refusal_names_the_reason():
     assert "from __future__ import annotations" in raised.value.help_text
     assert "PEP 649" in raised.value.help_text
     assert MIN_LABEL in raised.value.help_text
-    assert "README" in raised.value.help_text
+    assert "Host interpreter" in raised.value.help_text
 
 
 def test_pyproject_requires_python_matches_the_floor():
@@ -96,10 +96,11 @@ def test_spec_states_the_floor():
     assert "**9.9.3**" in spec
 
 
-def test_readme_states_the_floor_and_the_reason():
+def test_readme_states_the_floor_and_the_docs_state_the_reason():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    backends = (ROOT / "docs" / "backends.md").read_text(encoding="utf-8")
     assert "Python 3.10" in readme
-    assert "from __future__ import annotations" in readme
+    assert "from __future__ import annotations" in backends
 
 
 def test_guide_states_the_floor():

@@ -12,7 +12,7 @@ share one front end and are parity-tested. **Tier 2** is the experimental
 compute-only WebAssembly backend (`i64`/`bool` only). **Tier 3** is research:
 the JIT backend and the Zig backend. Tier 2 and 3 are opt-in, can lag behind
 language changes, and are not covered by the parity contract. Table:
-`README.md` → "Backends by tier".
+`docs/backends.md` → "Backends by tier".
 
 **Parity (對等).** Two Tier 1 backends agreeing about a program. It is narrower
 than "the same program works everywhere": SPEC 8.16.2 promises that when both
