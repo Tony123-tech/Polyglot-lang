@@ -3548,3 +3548,12 @@ backend cannot move.
 `va * 100 + vb * 10 + vc` to 3210 saw 138: `main`'s return value wraps modulo
 256. Every standalone expectation now stays under 255, or asserts the wrapped
 value on purpose.
+
+## Batch 2 re-verification (10-batch audit pass)
+
+The batch-2 surface was already implemented and is covered by the existing
+suite: mutual-recursion termination with a common measure (`test_m10_termination`),
+box/const patterns (`test_native_n2a_patterns`), enum payload fields, the
+`refactor` suggestions, the terminal learning levels, profile hotspot sorting,
+the parity HTML report, and hover/definition/semantic tokens. No code change was
+needed in this pass; the cluster runs 225 passed, 4 skipped.
