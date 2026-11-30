@@ -3480,6 +3480,10 @@ class RustCodegen:
                 and isinstance(pat.args[0], PatSlice)
             ):
                 carriers.append((index, "payload", None, pat.args[0]))
+            elif isinstance(pat, PatEnum) and len(pat.args) > 1:
+                for arg_index, arg in enumerate(pat.args):
+                    if isinstance(arg, PatSlice):
+                        carriers.append((index, "payload_arg", str(arg_index), arg))
         if not carriers:
             return None
         if len(carriers) > 1:
@@ -3540,6 +3544,23 @@ class RustCodegen:
             view = f"({scrutinee}).{field_name}.as_slice()"
             return f"match {view} {{ {inner_pattern} => {body}, _ => {fallback} }}"
         assert isinstance(arm.pattern, PatEnum)
+        if kind == "payload_arg":
+            # A payload with sibling bindings: the slice argument gets a
+            # temporary name so the remaining arguments keep their own bindings
+            # in the arm that feeds the nested match.
+            temp = "__poly_payload_0"
+            arg_index = int(field_name)
+            args_text = ", ".join(
+                temp if position == arg_index else self.pattern_to_rust(arg)
+                for position, arg in enumerate(arm.pattern.args)
+            )
+            variant = f"{arm.pattern.path}({args_text})"
+            return (
+                f"match {scrutinee} {{ {variant} => "
+                f"match {temp}.as_slice() "
+                f"{{ {inner_pattern} => {body}, _ => {fallback} }}, "
+                f"_ => {fallback} }}"
+            )
         variant = f"{arm.pattern.path}(__poly_payload)"
         return (
             f"match {scrutinee} {{ {variant} => "

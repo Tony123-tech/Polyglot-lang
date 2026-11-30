@@ -1262,6 +1262,17 @@ def test_pattern_slice_enum_payload_nested():
     assert namespace["f"](rows.Values([[1], [2, 3]])) == 0
 
 
+def test_python_pattern_slice_payload_with_sibling():
+    source = """
+enum Mixed { Tuple(Vec<i64>, i64), Empty }
+fn mixed(a: i64, b: i64, c: i64) -> i64 {
+    match Mixed::Tuple(vec![a, b], c) { Mixed::Tuple([x, y], z) => x + y + z, _ => 0 }
+}
+"""
+    namespace = compile_rust(parse(lex(source)))
+    assert namespace["mixed"](1, 2, 3) == 6
+
+
 def test_pattern_slice_struct_context():
     source = "\n".join(PYTHON_ONLY_SOURCES.values())
     namespace = compile_rust(parse(lex(source)))
@@ -1283,6 +1294,7 @@ def test_pattern_slice_nested():
 NATIVE_SLICE_PROGRAM = """
 struct SliceGrid { coords: Vec<i64> }
 enum SliceMaybeGrid { Values(Vec<i64>), Empty }
+enum SliceMixed { Tuple(Vec<i64>, i64), Empty }
 
 fn slice_struct_two(a: i64, b: i64) -> i64 {
     let grid = SliceGrid { coords: vec![a, b] };
@@ -1311,6 +1323,26 @@ fn slice_nested_two(a: i64, b: i64) -> i64 {
 fn slice_nested_ragged(a: i64, b: i64) -> i64 {
     let values: Vec<Vec<i64>> = vec![vec![a, 9], vec![b]];
     match values { [[x], [y]] => x + y, _ => 0 }
+}
+fn slice_struct_head_tail(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let grid = SliceGrid { coords: vec![a, b, c, d] };
+    match grid { SliceGrid { coords: [first, .., last] } => first * 10 + last, _ => 0 }
+}
+fn slice_nested_pairs(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let values: Vec<Vec<i64>> = vec![vec![a, b], vec![c, d]];
+    match values { [[x, y], [z, w]] => x + y * 10 + z * 100 + w * 1000, _ => 0 }
+}
+fn slice_nested_pairs_ragged(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let values: Vec<Vec<i64>> = vec![vec![a, b, 9], vec![c, d]];
+    match values { [[x, y], [z, w]] => x + y * 10 + z * 100 + w * 1000, _ => 0 }
+}
+fn slice_payload_with_sibling(a: i64, b: i64, c: i64) -> i64 {
+    let value = SliceMixed::Tuple(vec![a, b], c);
+    match value { SliceMixed::Tuple([x, y], z) => x + y + z, _ => 0 }
+}
+fn slice_payload_with_sibling_ragged(a: i64, b: i64, c: i64) -> i64 {
+    let value = SliceMixed::Tuple(vec![a, b, 9], c);
+    match value { SliceMixed::Tuple([x, y], z) => x + y + z, _ => 0 }
 }
 """
 
@@ -1341,6 +1373,23 @@ def test_native_pattern_slice_struct_context(nested_slice_ns):
 def test_native_pattern_slice_nested(nested_slice_ns):
     assert nested_slice_ns["slice_nested_two"](1, 2) == 3
     assert nested_slice_ns["slice_nested_ragged"](1, 2) == 0
+
+
+@pytest.mark.native
+def test_native_pattern_slice_struct_head_tail(nested_slice_ns):
+    assert nested_slice_ns["slice_struct_head_tail"](1, 2, 3, 4) == 14
+
+
+@pytest.mark.native
+def test_native_pattern_slice_nested_pairs(nested_slice_ns):
+    assert nested_slice_ns["slice_nested_pairs"](1, 2, 3, 4) == 4321
+    assert nested_slice_ns["slice_nested_pairs_ragged"](1, 2, 3, 4) == 0
+
+
+@pytest.mark.native
+def test_native_pattern_slice_payload_with_sibling(nested_slice_ns):
+    assert nested_slice_ns["slice_payload_with_sibling"](1, 2, 3) == 6
+    assert nested_slice_ns["slice_payload_with_sibling_ragged"](1, 2, 3) == 0
 
 
 @pytest.mark.native

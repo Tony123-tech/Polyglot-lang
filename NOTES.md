@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3476 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 655 passed, 4 skipped, 3566 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3477 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3564 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3773,3 +3773,82 @@ type system: the obligations, the impl records and the diagnostics already
 live in `compiler/types/traits.py`. What was missing was the join between the
 AST carry and the backend emit. That is the pattern for the rest of the
 list — wire the existing pass, do not rebuild it.
+
+## Native slice pattern on a Vec-valued struct field
+
+**Symptom:** `match grid { SliceGrid { coords: [x, y] } => ... }` was skipped with
+"Native matching cannot apply slice patterns to Vec-valued struct fields yet";
+rustc answers `E0529` because `coords` is a `Vec<i64>`, not a slice.
+
+**Cause:** the native lowering emitted the pattern at the struct position
+unchanged, so the field pattern was tested against a `Vec` type. A slice pattern
+only type-checks against a slice, and the field is the place that owns the view.
+
+**Fix:** the seam builds the view at the field position only —
+`(grid).coords.as_slice()` — and rewrites that one position to a nested `match`;
+the rest of the arm is emitted as before. A rest segment (`[first, .., last]`)
+rides on the same length test, so `slice_struct_head_tail` passes without another
+branch.
+
+**Lesson:** a pattern is checked against the type at its own position. When a
+container value sits under a pattern, the fix belongs at that position, not at
+the match as a whole.
+
+## Nested enum payload slices
+
+**Symptom:** `Rows::Values([[a], [b]])` was skipped in the Python lane with
+"Nested enum payload slices are not represented by the Python enum runtime yet",
+and the native lane refused `E::Tuple([a, b], c)` with `E004: expected an array
+or slice, found Vec<i64>`.
+
+**Cause:** two different causes behind one skipped test. The Python enum runtime
+only represented a single flat field, so a payload containing a list of lists
+had nowhere to live. The native seam handled a payload only when the payload
+was exactly one argument, so a payload with a sibling binding fell back to
+`payload.as_slice()` on the whole tuple.
+
+**Fix:** the Python enum runtime gained nested payload values, so the existing
+`compile_rust` path runs the nested test unchanged. The native seam now binds
+the sliced argument to a temporary (`E::Tuple(__poly_payload_0, c)`), matches
+`__poly_payload_0.as_slice()` inside the arm, and leaves the sibling bindings
+visible to the body. `slice_payload_with_sibling` and its ragged variant cover
+both outcomes.
+
+**Lesson:** "one slice arm" describes the arm count, not the payload width. A
+payload with several fields is still one carrier; treating the arity as the
+shape refused a case the seam could already express.
+
+## Nested Vec slice patterns
+
+**Symptom:** `match values { [[x], [y]] => ... }` was skipped with "Nested Vec
+slice patterns require native nested slice lowering".
+
+**Cause:** each element of `Vec<Vec<i64>>` is itself a `Vec`, so a nested slice
+pattern needs a `&[&[i64]]` view. Building that view per arm would allocate and
+borrow inside the match, which the emitter did not model.
+
+**Fix:** the seam emits one view before the match —
+`iter().map(|row| row.as_slice()).collect::<Vec<_>>().as_slice()` — and matches
+the rewritten pattern against it. The temporary lives for the arm, so no second
+borrow escapes; a ragged row fails the length test and falls to the wildcard, as
+`slice_nested_ragged` and `slice_nested_pairs_ragged` assert.
+
+**Lesson:** a nested pattern needs a view, and a view needs an owner that
+outlives the match. Building the view once before the match is cheaper and
+safer than rebuilding it per arm.
+
+## What the three skips had in common
+
+**Symptom:** three skipped tests, three different skip reasons, two different
+backends named.
+
+**Cause:** one seam. All three needed the same thing: a slice at the position
+where the pattern sits. The differences were only where that position is and how
+many siblings share it.
+
+**Fix:** one seam, extended rather than duplicated. The tests are unskipped and
+carry the wider shapes (`[first, .., last]`, `E::Tuple([a, b], c)`, `[[x, y],
+[z, w]]`), so the seam is exercised instead of the narrow case alone.
+
+**Lesson:** when several skips name several backends, check whether they share
+one missing abstraction before writing one branch per skip.

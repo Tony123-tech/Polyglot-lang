@@ -523,8 +523,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3476 passed, 90 skipped, 659 deselected (`pytest -q`,
-186s on two cores with `cargo` on `PATH`); 655 passed, 3566 deselected
+**Current test status:** 3477 passed, 90 skipped, 659 deselected (`pytest -q`,
+143s on two cores with `cargo` on `PATH`); 658 passed, 3564 deselected
 (`pytest -q -m slow`; four C99 valgrind cases skip on a host without `valgrind`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`
@@ -560,9 +560,11 @@ Select a backend with `get_backend("python")`, `get_backend("native")`,
 - Language-level async timer/I/O primitives are out of scope.
   `polyglot_sleep_ms`, `polyglot_readable`, and `await_with_timeout` are
   runtime/test helpers only (SPEC 8.2, 10.34).
-- Box patterns, enum payload slices, and nested Vec slice patterns are
-  Python-only; `is_ok`/`is_err`/`map_err`/`ok_or`/`and_then`/`or_else` are
-  Python-only inside let-bindings.
+- Box patterns are Python-only. Enum payload slices (including a payload that
+  carries sibling fields) and nested `Vec<Vec<T>>` slice patterns lower on
+  both backends, within the one-carrier-plus-wildcard seam in SPEC 10.146;
+  `is_ok`/`is_err`/`map_err`/`ok_or`/`and_then`/`or_else` are Python-only
+  inside let-bindings.
 - The Python backend executes async functions synchronously; native futures
   work with `asyncio` but expose no language-level timer/I/O primitives.
 - WASM is compute-only (`i64`/`bool`, no strings, aggregates, or host imports).
