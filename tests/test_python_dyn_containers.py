@@ -112,3 +112,17 @@ fn main(n: i64) -> i64 {
 """
     with pytest.raises(NotImplementedError, match="Shape::area"):
         _python(source)["main"](0)
+
+
+def test_element_assignment_boxes_the_new_value():
+    source = (
+        SHAPES
+        + """
+fn main(n: i64) -> i64 {
+    let mut v: Vec<Box<dyn Shape>> = vec![Box::new(Sq { s: 2 })];
+    v[0] = Box::new(Rect { w: 3, h: 3 });
+    v[0].area()
+}
+"""
+    )
+    assert _python(source)["main"](0) == 9

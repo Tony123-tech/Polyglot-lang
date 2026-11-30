@@ -3325,6 +3325,17 @@ class Translator:
                 self._numeric_types[e.target.name],
             )
         if isinstance(e.target, Index) and not isinstance(e.target.index, Range):
+            trait = (
+                self._vec_dyn_bindings.get(e.target.receiver.name)
+                if isinstance(e.target.receiver, Ident)
+                else None
+            )
+            inner = self._box_new_value(e.value) if trait else None
+            if trait and inner is not None:
+                # `v[0] = Box::new(x)` on a Vec<Box<dyn T>> builds the table
+                # here too, so a written slot is the same kind of object as a
+                # read one (SPEC 10.142).
+                value = self._box_dyn(inner, trait)
             self._check_type_boundary(
                 self._known_expr_type(e.target.index),
                 "usize",
