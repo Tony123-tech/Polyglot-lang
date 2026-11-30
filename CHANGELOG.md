@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Slice patterns now match through a `Vec` at the position where the slice
+  lives: a struct field, an enum payload and a `Vec<Vec<i64>>` element all lower
+  to the right slice view on the native backend, so the previously skipped
+  payload, field and nested cases run on both backends. One slice arm plus a
+  wildcard fallback is supported; a second slice arm or a guard is refused
+  (SPEC 8.4, 10.4, 10.146).
+
 - C99: `Box<dyn Trait>` lowers to a malloc'd value plus a generated vtable. A
   trait impl becomes receiver-first functions plus one vtable slot per method,
   both derived from the same body; boxed values are freed by the existing

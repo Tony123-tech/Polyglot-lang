@@ -1233,29 +1233,33 @@ def test_python_pattern_macro_raises_translate_error():
     assert error.value.code == "E007"
 
 
-@pytest.mark.skip(
-    reason="Nested enum payload slices are not represented by the Python enum runtime yet",
-)
 def test_pattern_slice_enum_context():
-    # TODO: add payload-carrying enum values to the Python backend runtime.
-    program = parse(lex(PYTHON_ONLY_SOURCES["pattern_slice_enum_context"]))
-    compile_rust(program)
+    namespace = compile_rust(
+        parse(lex(PYTHON_ONLY_SOURCES["pattern_slice_enum_context"]))
+    )
+    maybe_grid = namespace["MaybeGrid"]
+    assert namespace["pattern_slice_enum_context"](maybe_grid.Values([1, 2])) == 3
+    assert namespace["pattern_slice_enum_context"](maybe_grid.Values([1])) == 0
+    assert namespace["pattern_slice_enum_context"](maybe_grid.Empty) == 0
 
 
-@pytest.mark.skip(
-    reason="Native matching cannot apply slice patterns to Vec-valued struct fields yet",
-)
-def test_native_pattern_slice_struct_context():
-    # TODO: lower nested Vec field patterns through field-to-slice matching.
-    pass
-
-
-@pytest.mark.skip(
-    reason="Nested Vec slice patterns require native nested slice lowering",
-)
-def test_native_pattern_slice_nested():
-    # TODO: lower each nested Vec to a slice before matching.
-    pass
+def test_pattern_slice_enum_payload_nested():
+    namespace = compile_rust(
+        parse(
+            lex(
+                "enum Rows { Values(Vec<Vec<i64>>), Empty }\n"
+                "fn f(value: Rows) -> i64 {\n"
+                "    match value {\n"
+                "        Rows::Values([[a], [b]]) => a + b,\n"
+                "        _ => 0,\n"
+                "    }\n"
+                "}\n"
+            )
+        )
+    )
+    rows = namespace["Rows"]
+    assert namespace["f"](rows.Values([[1], [2]])) == 3
+    assert namespace["f"](rows.Values([[1], [2, 3]])) == 0
 
 
 def test_pattern_slice_struct_context():
@@ -1274,6 +1278,83 @@ def test_pattern_slice_nested():
     namespace = compile_rust(program)
     assert namespace["pattern_slice_nested"]([[1], [2]]) == 3
     assert namespace["pattern_slice_nested"]([[1], [2, 3]]) == 0
+
+
+NATIVE_SLICE_PROGRAM = """
+struct SliceGrid { coords: Vec<i64> }
+enum SliceMaybeGrid { Values(Vec<i64>), Empty }
+
+fn slice_struct_two(a: i64, b: i64) -> i64 {
+    let grid = SliceGrid { coords: vec![a, b] };
+    match grid { SliceGrid { coords: [x, y] } => x + y, _ => 0 }
+}
+fn slice_struct_three(a: i64, b: i64, c: i64) -> i64 {
+    let grid = SliceGrid { coords: vec![a, b, c] };
+    match grid { SliceGrid { coords: [x, y] } => x + y, _ => 0 }
+}
+fn slice_payload_two(a: i64, b: i64) -> i64 {
+    let value = SliceMaybeGrid::Values(vec![a, b]);
+    match value { SliceMaybeGrid::Values([x, y]) => x + y, _ => 0 }
+}
+fn slice_payload_one(a: i64) -> i64 {
+    let value = SliceMaybeGrid::Values(vec![a]);
+    match value { SliceMaybeGrid::Values([x, y]) => x + y, _ => 0 }
+}
+fn slice_payload_empty() -> i64 {
+    let value = SliceMaybeGrid::Empty;
+    match value { SliceMaybeGrid::Values([x, y]) => x + y, _ => 0 }
+}
+fn slice_nested_two(a: i64, b: i64) -> i64 {
+    let values: Vec<Vec<i64>> = vec![vec![a], vec![b]];
+    match values { [[x], [y]] => x + y, _ => 0 }
+}
+fn slice_nested_ragged(a: i64, b: i64) -> i64 {
+    let values: Vec<Vec<i64>> = vec![vec![a, 9], vec![b]];
+    match values { [[x], [y]] => x + y, _ => 0 }
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def nested_slice_ns(native_backend):
+    return native_backend.compile(
+        parse(lex(NATIVE_SLICE_PROGRAM)),
+        incremental=True,
+        cache_scope="native-nested-slices",
+    )
+
+
+@pytest.mark.native
+def test_native_pattern_slice_enum_context(nested_slice_ns):
+    assert nested_slice_ns["slice_payload_two"](1, 2) == 3
+    assert nested_slice_ns["slice_payload_one"](1) == 0
+    assert nested_slice_ns["slice_payload_empty"]() == 0
+
+
+@pytest.mark.native
+def test_native_pattern_slice_struct_context(nested_slice_ns):
+    assert nested_slice_ns["slice_struct_two"](3, 4) == 7
+    assert nested_slice_ns["slice_struct_three"](3, 4, 5) == 0
+
+
+@pytest.mark.native
+def test_native_pattern_slice_nested(nested_slice_ns):
+    assert nested_slice_ns["slice_nested_two"](1, 2) == 3
+    assert nested_slice_ns["slice_nested_ragged"](1, 2) == 0
+
+
+@pytest.mark.native
+def test_error_second_nested_slice_arm(native_backend):
+    source = """
+struct Pair { a: Vec<i64>, b: Vec<i64> }
+fn f(pair: Pair) -> i64 {
+    match pair { Pair { a: [x], b: [y] } => x + y, _ => 0 }
+}
+"""
+    with pytest.raises(
+        UnsupportedNativePatternError, match="more than one nested slice"
+    ):
+        native_backend.compile(parse(lex(source)))
 
 
 @pytest.mark.native

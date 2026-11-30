@@ -360,13 +360,15 @@ This section defines the platform differences permitted by this specification. E
 
 ### 8.4 Payload enum slices
 
-- **8.4.1** Payload enum slices MUST be supported only by the Python backend until PyO3 exposes payload enums.
+- **8.4.1** Payload enum slices MUST be supported by both backends. The frame that a slice pattern needs is a slice, not the `Vec` a variant carries, so the native backend lowers the pattern to a nested match over `payload.as_slice()` rather than changing the enum representation.
 - **8.4.2** Native payload enums MUST remain internal and MUST NOT be exposed as Python classes.
+- **8.4.3** The native lowering MUST handle one slice arm plus a wildcard fallback. A second slice arm, a guard on the slice arm, or a missing wildcard fallback MUST be refused with `E007` naming the pattern, because a nested match cannot fall back to an outer arm.
 
 **Acceptance criteria**
 
-- A Python payload slice test exists.
-- A native limitation test exists.
+- A Python payload slice test exists, and it asserts a hit, a wrong-length miss, an empty variant and a nested `Vec<Vec<i64>>` payload.
+- A native payload slice test exists and asserts the same hit and miss shapes.
+- A native refusal test exists for a second slice arm.
 
 ### 8.5 Result representation
 
@@ -705,8 +707,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 
 - **10.1** Integer overflow differs across backends. See 8.1.4.
 - **10.2** Async is Experimental. Native futures are Send-aware and may be awaited across threads when their captured values are Send; non-Send captures are rejected at Rust compile time. See 8.2.3.
-- **10.3** Box patterns are supported only by the Python backend. See 8.3.
-- **10.4** Payload enum slices are supported only by the Python backend; native payload enums are internal. See 8.4.
+- **10.3** Box patterns are supported only by the Python backend; the native backend refuses them before invoking the compiler (8.3.2). See 8.3.
+- **10.4** Payload enum slices are supported by both backends; native lowers one slice arm with a wildcard fallback and refuses a second slice arm or a guard on that arm (8.4.3). Native payload enums remain internal. See 8.4.
 - **10.5** Native `Result::and_then` and `Result::or_else` use `PyErr` continuations. See 8.5.4.
 - **10.6 (Retired in v0.3.7).** `Option::map` and `Result::map` are supported through type-aware receiver dispatch. See 5.7.
 - **10.7 (Retired in v0.4.0).** `while let PATTERN = EXPR` is supported in both backends. See 6.5 and 8.23.1.
@@ -811,6 +813,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.143** On the Python backend every site that knows a declared type erases through one function, `_lower_to_type(node, expected)`: a `let` annotation, a `return` against the function result type, a direct call argument against the parameter type, a struct-literal field against the field type, an enum variant payload against the variant field type, an indexed assignment against the container's element type, and `push` against the same. A `Box<dyn T>` expected type wraps `Box::new(x)` into `_dyn(x, T)`; a `Vec<Box<dyn T>>` expected type wraps each element of a `vec![...]` or `[x; n]` initialiser. Sites that have no declared type (a bare expression, a method receiver) do not erase, so the rule is "declared type in, table out", not "guess from the value". This replaces the six separate call sites 10.139-10.142 introduced; the observable behaviour of those clauses is unchanged, and a new storing site is added by calling this one function rather than by editing a translator branch.
 - **10.144** On the Python backend a trait object also survives three positions that are not a plain binding: an enum variant payload typed `Box<ins>dyn</ins> T` is boxed at construction, so `Held::Item(Box::new(x))` stores a table and a missing impl names the trait item; `boxed.downcast::<T>()` returns `Option<T>`, yielding `Some` with the concrete value when the runtime class matches and `None` otherwise, and raising `TypeError` when the receiver is not a trait object, because a silent `None` would hide the mistake; a `&mut self` trait method called through the table mutates the underlying object, since the table entry receives the boxed instance itself, so `b.bump(); b.get()` observes the increment. What is still outside: assigning a whole new value through `*b`, downcasting from a `&dyn` borrow, and erasing a value whose type is only known at a call site inside a closure body.- **10.87** `polyglot diff --animate --out FILE` MUST write one self-contained HTML page (no network assets) that marks changed, added and removed declarations and steps through the changed ones one at a time. It MUST NOT claim to re-layout the tree or to show the new behaviour; the footer MUST say what is and is not compared. See 10.77.
 - **10.145** On the C99 backend `Box<dyn Trait>` lowers to a pair of `void *self` and a pointer to a generated vtable, and a trait impl lowers to ordinary receiver-first functions plus one vtable entry per method derived from the same `FnDecl`, so `b.area()` and the direct call cannot disagree. `let b: Box<dyn Trait> = Box::new(S { .. })` mallocs a copy of the struct, and the binding is released at scope exit by the same drop registry as every other owning local. The slice is explicit: `&self` receivers, no method parameters, scalar results, and structs without owning fields; a `&mut self` method, a missing impl method (reported by name), a trait method with parameters, or a dyn type no struct implements is refused rather than guessed.
+- **10.146** A slice pattern that is not the whole pattern MUST be lowered through one seam on the native backend: a `Vec` reached through a struct field is matched at `field.as_slice()`, an enum payload at `payload.as_slice()` inside a nested match, and a `Vec<Vec<i64>>` through a `Vec<&[i64]>` view built with one `map`/`collect` step. The seam requires exactly one slice arm plus a wildcard fallback, no guard, one nesting level, and a place expression as the struct scrutinee; any wider shape is refused with `E007` naming the pattern, because a nested match cannot fall back to an outer arm.
 - **10.88** `polyglot explain --wiki --out FILE` MUST build a static HTML page from the explain metadata with one anchored section per code, and MUST HTML-escape every field. The page is generated from the same table `explain` prints, so a new code appears without a second edit. See 10.84.
 - **10.89** `polyglot fix --cross-backend` MUST run the file on the Python backend and then attempt the native backend. When Python accepts and native rejects, it MUST print the native code and exactly one suggested next move drawn from an explicit table; when both accept it MUST say there is no difference; a missing toolchain MUST exit 2 as unavailable and MUST NOT be reported as a rejection. Advice that has not been verified against the native translator MUST NOT be added to the table. See 10.79.
 - **10.90** The language server's completion MUST append type-aware snippets after the symbol list: `<receiver>push` on a `Vec<T>` receiver MUST offer `<receiver>.push($1)` as a snippet, and `<receiver>len` MUST offer `<receiver>.len()`. The receiver table MUST be built from typed `let` bindings and `vec![...]` initialisers in the parsed document only; a receiver whose type is not visible MUST get no snippet, because guessing would produce an edit the checker rejects. See 10.80.
@@ -924,8 +927,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3453 passed, 93 skipped, 655 deselected.
-- `pytest -q -m slow`: 646 passed, 3108 deselected.
+- `pytest -q`: 3455 passed, 90 skipped, 659 deselected.
+- `pytest -q -m slow`: 655 passed, 3545 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

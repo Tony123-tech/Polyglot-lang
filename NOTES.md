@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3453 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3455 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 655 passed, 4 skipped, 3545 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3614,6 +3614,23 @@ payload; the C99 closure path only captures scalars and was not exercised for a
 tagged payload, so they remain refusals. Payloads stay inside the
 scalar/`String` set 10.107 already accepts; a `Vec` payload is not marshalled
 through these methods.
+
+## A slice pattern needs a slice at its own position
+
+`Vec<i64>` is not a slice, so `[x, y]` cannot match it directly. The native
+backend already handled the simple case by matching on `.as_slice()`, but only
+when the slice pattern was the whole pattern. The moment the slice sat under a
+struct field, an enum payload or another `Vec`, rustc refused with `E0529` and
+three tests were skipped for it.
+
+The fix is one seam rather than three special cases: `_nested_slice_match` reads
+the arm set, finds where the slice actually lives, and builds the view for that
+position alone — `field.as_slice()`, `payload.as_slice()` inside a nested match,
+or a `Vec<&[i64]>` view for `Vec<Vec<i64>>`. The pattern is rewritten only at
+that position; everything else is emitted as before. A nested match cannot fall
+back to an outer arm, so the shape is kept deliberate: one slice arm, a wildcard
+fallback, no guard, one nesting level. A wider shape is refused by name instead
+of being guessed at.
 
 ## A vtable is derived, not hand-written
 

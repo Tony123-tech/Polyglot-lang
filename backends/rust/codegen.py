@@ -2370,6 +2370,10 @@ class RustCodegen:
             m,
             scrutinee_type=self._match_scrutinee_type(m),
         )
+        nested = self._nested_slice_match(m)
+        if nested is not None:
+            self.emit(nested)
+            return
         scrutinee = self._match_scrutinee(m.scrutinee, m.arms)
         self.emit(f"match {scrutinee} {{")
         self.indent()
@@ -3298,6 +3302,9 @@ class RustCodegen:
                 else:
                     body = self.expr_to_rust(arm.body)
                 arms.append(f"{pat}{guard} => {body}")
+            nested = self._nested_slice_match(e)
+            if nested is not None:
+                return f"({nested})"
             scrutinee = self._match_scrutinee(e.scrutinee, e.arms)
             return f"(match {scrutinee} {{ {', '.join(arms)} }})"
         if isinstance(e, Loop):
@@ -3438,6 +3445,113 @@ class RustCodegen:
         if isinstance(expr, Ident) and expr.name in self.slice_bindings:
             return f"({emitted}).to_vec()"
         return emitted
+
+    # ---- nested slice patterns ---------------------------------------------
+
+    def _nested_slice_match(self, m: MatchExpr) -> str | None:
+        """Lower a slice pattern that sits inside another pattern.
+
+        A slice pattern only type-checks against a slice, so a `Vec` reached
+        through a struct field, an enum payload or a nested `Vec` has to be
+        turned into a slice view at that exact position. Rust will not accept
+        `Grid { coords: [x, y] }` because `coords` is a `Vec`, and it will not
+        accept `[[a], [b]]` over `Vec<Vec<i64>>` because each element is still a
+        `Vec`. One seam decides the view and rewrites the pattern, instead of
+        three special cases at call sites.
+
+        The slice stays narrow on purpose: one slice arm plus a wildcard
+        fallback, no guard, and a single nesting level. Anything wider is
+        refused by name so it cannot be silently mis-lowered.
+        """
+        carriers: list[tuple[int, str, str | None, Pattern]] = []
+        for index, arm in enumerate(m.arms):
+            pat = arm.pattern
+            if isinstance(pat, PatSlice) and any(
+                isinstance(elem, PatSlice) for elem in pat.elems
+            ):
+                carriers.append((index, "nested", None, pat))
+            elif isinstance(pat, PatStruct):
+                for field_name, field_pattern in pat.fields:
+                    if isinstance(field_pattern, PatSlice):
+                        carriers.append((index, "field", field_name, field_pattern))
+            elif (
+                isinstance(pat, PatEnum)
+                and len(pat.args) == 1
+                and isinstance(pat.args[0], PatSlice)
+            ):
+                carriers.append((index, "payload", None, pat.args[0]))
+        if not carriers:
+            return None
+        if len(carriers) > 1:
+            index = carriers[1][0]
+            raise UnsupportedNativePatternError(
+                "more than one nested slice pattern in one match",
+                m.arms[index].pattern.line,
+                m.arms[index].pattern.col,
+            )
+        index, kind, field_name, inner = carriers[0]
+        arm = m.arms[index]
+        for other_index, other in enumerate(m.arms):
+            if other_index == index:
+                continue
+            if not isinstance(other.pattern, PatWildcard):
+                raise UnsupportedNativePatternError(
+                    "a nested slice arm mixed with another non-wildcard arm",
+                    other.pattern.line,
+                    other.pattern.col,
+                )
+        if arm.guard is not None:
+            raise UnsupportedNativePatternError(
+                "a guard on a nested slice arm",
+                arm.pattern.line,
+                arm.pattern.col,
+            )
+        fallback = next(
+            (
+                self._arm_body_text(other)
+                for other_index, other in enumerate(m.arms)
+                if other_index != index and isinstance(other.pattern, PatWildcard)
+            ),
+            None,
+        )
+        if fallback is None:
+            raise UnsupportedNativePatternError(
+                "a nested slice arm without a wildcard fallback",
+                arm.pattern.line,
+                arm.pattern.col,
+            )
+        scrutinee = self.expr_to_rust(m.scrutinee)
+        inner_pattern = self.pattern_to_rust(inner)
+        body = self._arm_body_text(arm)
+        if kind == "nested":
+            view = (
+                f"({scrutinee}).iter()"
+                ".map(|__poly_row| __poly_row.as_slice())"
+                ".collect::<Vec<_>>().as_slice()"
+            )
+            return f"match {view} {{ {inner_pattern} => {body}, _ => {fallback} }}"
+        if kind == "field":
+            if not isinstance(m.scrutinee, (Ident, Field)):
+                raise UnsupportedNativePatternError(
+                    "a slice pattern on a struct that is not a place expression",
+                    arm.pattern.line,
+                    arm.pattern.col,
+                )
+            view = f"({scrutinee}).{field_name}.as_slice()"
+            return f"match {view} {{ {inner_pattern} => {body}, _ => {fallback} }}"
+        assert isinstance(arm.pattern, PatEnum)
+        variant = f"{arm.pattern.path}(__poly_payload)"
+        return (
+            f"match {scrutinee} {{ {variant} => "
+            f"match __poly_payload.as_slice() "
+            f"{{ {inner_pattern} => {body}, _ => {fallback} }}, "
+            f"_ => {fallback} }}"
+        )
+
+    def _arm_body_text(self, arm: MatchArm) -> str:
+        if isinstance(arm.body, Block):
+            return f"{{ {self._block_as_expr(arm.body)} }}"
+        return self.expr_to_rust(arm.body)
 
     def _match_scrutinee(self, expr: Expr, arms: list) -> str:
         emitted = self.expr_to_rust(expr)
