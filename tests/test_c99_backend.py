@@ -717,6 +717,32 @@ def test_option_take_empties_the_slot_and_returns_the_value():
     assert _python(source)["m"]() == _c99(source)["m"]() == 14
 
 
+def test_string_prefix_and_suffix_predicates_match_python():
+    source = (
+        'fn m() -> i64 { let s: String = "abc"; '
+        '(s.starts_with("ab") as i64) * 100 + '
+        '(s.ends_with("bc") as i64) * 10 + (s.contains("b") as i64) }'
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 111
+
+
+def test_string_predicates_reject_a_missing_prefix_and_longer_suffix():
+    source = (
+        'fn m() -> i64 { let s: String = "abc"; '
+        '(s.starts_with("bc") as i64) * 10 + (s.ends_with("abcd") as i64) }'
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 0
+
+
+def test_string_contains_stays_distinct_from_vec_contains():
+    source = (
+        'fn m() -> i64 { let s: String = "abc"; '
+        'let v: Vec<String> = vec!["a", "b"]; '
+        '(s.contains("c") as i64) * 10 + (v.contains("b") as i64) }'
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 11
+
+
 def test_vec_pop_first_last_agree_with_the_python_backend():
     source = (
         "fn m() -> i64 { let mut v: Vec<i64> = vec![10, 20]; "

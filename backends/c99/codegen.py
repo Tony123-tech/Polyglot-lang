@@ -424,6 +424,7 @@ class CCodeGen:
         header.extend(self._emit_vec_methods())
         header.extend(self._emit_closure_structs())
         header.extend(self._emit_drop_primitives())
+        header.extend(self._emit_string_helpers())
         header.extend(self._emit_drops())
         header.extend(self._emit_consts())
         protos = [
@@ -754,6 +755,25 @@ class CCodeGen:
             )
             lines.append("")
         return lines
+
+    @staticmethod
+    def _emit_string_helpers() -> list[str]:
+        """Predicates over borrowed `String` values."""
+        return [
+            "static inline int pg_string_starts_with(const char *s, const char *p) {",
+            "    return strncmp(s, p, strlen(p)) == 0;",
+            "}",
+            "",
+            "static inline int pg_string_ends_with(const char *s, const char *p) {",
+            "    size_t n = strlen(s), m = strlen(p);",
+            "    return m <= n && strcmp(s + (n - m), p) == 0;",
+            "}",
+            "",
+            "static inline int pg_string_contains(const char *s, const char *p) {",
+            "    return strstr(s, p) != 0;",
+            "}",
+            "",
+        ]
 
     @staticmethod
     def _emit_drop_primitives() -> list[str]:
@@ -2261,6 +2281,13 @@ class CCodeGen:
         if receiver_type == STRING_C_TYPE:
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
+            if (
+                node.method in ("starts_with", "ends_with", "contains")
+                and len(node.args) == 1
+            ):
+                return (
+                    f"pg_string_{node.method}({receiver}, {self._expr(node.args[0])})"
+                )
         elif self._is_vec_type(receiver_type):
             if node.method == "len" and not node.args:
                 access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
@@ -2886,7 +2913,9 @@ class CCodeGen:
                 return C_TYPES["i64"]
             if node.method == "is_empty" and not node.args:
                 return C_TYPES["bool"]
-            if node.method == "contains" and len(node.args) == 1:
+            if node.method in ("contains", "starts_with", "ends_with") and (
+                len(node.args) == 1
+            ):
                 return C_TYPES["bool"]
             if node.method in ("pop", "first", "last", "get") and (
                 not node.args if node.method != "get" else len(node.args) == 1

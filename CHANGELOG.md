@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `String` gains `starts_with`, `ends_with` and `contains` as borrowed
+  `strncmp`/`strcmp`/`strstr` predicates that never copy (SPEC 10.136).
+
 - C99 `Result::ok()` / `Result::err()` return the payload as `Option`, and
   `Option::take()` empties the slot and returns the old value; both need a
   named receiver (SPEC 10.135).
