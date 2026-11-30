@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The C99 backend lowers `Option`/`Result` tag predicates and fallbacks:
+  `is_some`, `is_none`, `is_ok`, `is_err` compare the variant tag, and
+  `unwrap_or` selects the success payload or the supplied default; closure
+  taking `map`/`unwrap_or_else` stay unsupported (SPEC 10.131).
+
 - The LSP answers `textDocument/foldingRange`: one region per brace block
   and one per consecutive comment run, from a conservative line scan
   (SPEC 10.130).

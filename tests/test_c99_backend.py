@@ -656,6 +656,40 @@ def test_struct_destructuring_let_agrees_with_the_python_backend():
     assert _python(source)["m"]() == 7
 
 
+def test_option_predicates_agree_with_the_python_backend():
+    source = (
+        "fn m() -> i64 { let a: Option<i64> = Some(2); let b: Option<i64> = None; "
+        "(a.is_some() as i64) * 10 + (b.is_none() as i64) }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 11
+
+
+def test_result_predicates_agree_with_the_python_backend():
+    source = (
+        "fn m() -> i64 { let a: Result<i64, String> = Ok(1); "
+        'let b: Result<i64, String> = Err("x"); '
+        "(a.is_ok() as i64) * 10 + (b.is_err() as i64) }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 11
+
+
+def test_option_unwrap_or_keeps_some_and_falls_back_to_none():
+    source = (
+        "fn m() -> i64 { let a: Option<i64> = Some(4); let b: Option<i64> = None; "
+        "a.unwrap_or(7) + b.unwrap_or(7) }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 11
+
+
+def test_result_unwrap_or_keeps_ok_and_falls_back_to_err():
+    source = (
+        "fn m() -> i64 { let a: Result<i64, String> = Ok(4); "
+        'let b: Result<i64, String> = Err("x"); '
+        "a.unwrap_or(9) + b.unwrap_or(9) }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 13
+
+
 def test_vec_pop_first_last_agree_with_the_python_backend():
     source = (
         "fn m() -> i64 { let mut v: Vec<i64> = vec![10, 20]; "

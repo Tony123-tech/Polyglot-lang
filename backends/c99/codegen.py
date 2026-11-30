@@ -2190,6 +2190,26 @@ class CCodeGen:
                 raise C99UnsupportedError(
                     "`push` used in expression position", node.line
                 )
+        elif self._is_option_type(receiver_type):
+            if node.method == "is_some" and not node.args:
+                return f"({receiver}.tag == {receiver_type}_some)"
+            if node.method == "is_none" and not node.args:
+                return f"({receiver}.tag == {receiver_type}_none)"
+            if node.method == "unwrap_or" and len(node.args) == 1:
+                return (
+                    f"({receiver}.tag == {receiver_type}_some ? "
+                    f"{receiver}.payload.some : {self._expr(node.args[0])})"
+                )
+        elif self._is_result_type(receiver_type):
+            if node.method == "is_ok" and not node.args:
+                return f"({receiver}.tag == {receiver_type}_ok)"
+            if node.method == "is_err" and not node.args:
+                return f"({receiver}.tag == {receiver_type}_err)"
+            if node.method == "unwrap_or" and len(node.args) == 1:
+                return (
+                    f"({receiver}.tag == {receiver_type}_ok ? "
+                    f"{receiver}.payload.ok : {self._expr(node.args[0])})"
+                )
         raise C99UnsupportedError("method call", node.line)
 
     def _vec_ref_kind(self, receiver: A.Expr) -> str | None:
@@ -2697,6 +2717,17 @@ class CCodeGen:
                         ct for ct, name in self._vecs.items() if name == receiver_type
                     )
                     return f"pg_option_{_CT_NAME[elem_ct]}"
+            receiver_type = self._infer(node.receiver)
+            if self._is_option_type(receiver_type):
+                if node.method in ("is_some", "is_none") and not node.args:
+                    return C_TYPES["bool"]
+                if node.method == "unwrap_or" and len(node.args) == 1:
+                    return self._option_payload_ct(receiver_type)
+            if self._is_result_type(receiver_type):
+                if node.method in ("is_ok", "is_err") and not node.args:
+                    return C_TYPES["bool"]
+                if node.method == "unwrap_or" and len(node.args) == 1:
+                    return self._result_member_cts(receiver_type)[0]
             return None
         if isinstance(node, A.ArrayExpr):
             if not node.elems:
