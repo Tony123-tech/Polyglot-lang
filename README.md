@@ -523,8 +523,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 3409 passed, 93 skipped, 648 deselected (`pytest -q`,
-117s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
+**Current test status:** 3418 passed, 93 skipped, 655 deselected (`pytest -q`,
+126s on two cores with `cargo` on `PATH`); 646 passed, 3108 deselected
 (`pytest -q -m slow`).
 
 The fast lane is Python-only. Native (cargo), Zig and WASM tests carry `slow`

@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3409 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3418 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3614,6 +3614,41 @@ payload; the C99 closure path only captures scalars and was not exercised for a
 tagged payload, so they remain refusals. Payloads stay inside the
 scalar/`String` set 10.107 already accepts; a `Vec` payload is not marshalled
 through these methods.
+
+## Trait objects are a table, not a type
+
+`Box<dyn Trait>` looked like it needed a new type-system subsystem. It did not
+need one: an object is only as dynamic as its method lookup, and lookup is a
+runtime table.
+
+The seam was the same one the default-method slice found: the annotation reaches
+`translate_type` and the constructor reaches `translate_expr`, and neither knew
+about dyn. `Box<dyn T>` was emitted as `Box[object]`, a subscription of a name
+that does not exist, and `Box::new(x)` collapsed to `new(x)` because the callee
+path `Box::new` lost its first segment. Both were silent shape bugs, not
+missing features.
+
+Three insertion points carry the whole contract: a `let` whose annotation is
+`Box<dyn T>`, a `return` from a function whose result is `Box<dyn T>`, and an
+argument of a direct call whose parameter is `Box<dyn T>`. At each of them
+`Box::new(v)` becomes `_dyn(v, T)`; everywhere else it is `v`, which is what a
+box is in a pointer model. `_dyn` walks `dir(Trait)`, binds the concrete class'
+method for every declared name, and records a named failure for the rest. Calls
+then go through the table, so a parameter typed `Box<dyn T>` never needs an
+impl list and two impls stay distinguishable at run time.
+
+What it honestly does not do: the table is per value and immutable once built,
+so there is no `dyn` mutation through a `&mut dyn T` receiver beyond whatever
+the concrete method does; `dyn` is not accepted inside `Vec<Box<dyn T>>` or a
+struct field, because those sites have no annotation seam yet; and downcast is
+not offered. The abstract failure now names the trait item
+(`Shape::area is not implemented`) rather than raising a bare
+`NotImplementedError`, because under late binding the message is the only
+diagnostic left.
+
+C99 needs no work here: it rejects `trait` items by name before codegen, so a
+dyn program fails there with `C99UnsupportedError` instead of compiling into
+something wrong.
 
 ## Trait defaults are a binding problem, not a new subsystem
 

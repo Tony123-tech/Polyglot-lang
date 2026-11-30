@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Box<dyn Trait>` now dispatches at run time on the Python backend: a dyn
+  annotation boxes the concrete value behind a method table built from the
+  trait, a dyn parameter or factory result answers the concrete impl's method,
+  and a missing impl names the trait item instead of raising a bare
+  `AttributeError`. A plain `Box::new(v)` is the value itself (SPEC 10.139).
+
 - A trait method with a body is now a default: an `impl` that omits it still
   answers the call, an impl body overrides it, and a bodyless declaration
   raises `NotImplementedError` at the call instead of vanishing (SPEC 10.138).

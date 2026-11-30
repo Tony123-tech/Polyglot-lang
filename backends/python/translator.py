@@ -606,6 +606,58 @@ def _runtime_vec_dedup_by(values: list, same_bucket) -> None:
     values[:] = deduped
 
 
+class _DynValue:
+    """A `Box<dyn Trait>` value: the concrete instance plus its method table.
+
+    Dispatch is late: the table is built from the concrete class at boxing
+    time, so both the call and the receiver keep working when two impls of
+    the same trait are alive in one program. A name the concrete type does
+    not provide falls back to an `AttributeError`, which is the honest
+    analogue of an unimplemented trait method (SPEC 10.139).
+    """
+
+    __slots__ = ("value", "vtable")
+
+    def __init__(self, value, vtable: dict) -> None:
+        self.value = value
+        self.vtable = vtable
+
+    def __getattr__(self, name):
+        method = self.vtable.get(name)
+        if method is None:
+            raise AttributeError(name)
+        return lambda *args, **kwargs: method(self.value, *args, **kwargs)
+
+    def __repr__(self) -> str:
+        return f"dyn({self.value!r})"
+
+
+def _runtime_dyn(value, trait):
+    """Box `value` behind `trait`'s method names, bound to `value`'s class."""
+    table: dict = {}
+    for name in dir(trait):
+        if name.startswith("_"):
+            continue
+        method = getattr(type(value), name, None)
+        if method is not None:
+            table[name] = method
+            continue
+        # The concrete type does not provide this trait item. Answer with a
+        # named failure rather than a bare `AttributeError`, so the missing
+        # impl is traceable back to the trait (SPEC 10.139).
+        table[name] = _dyn_missing(trait, name)
+    return _DynValue(value, table)
+
+
+def _dyn_missing(trait, name: str):
+    def missing(value, *args, **kwargs):
+        raise NotImplementedError(
+            f"{trait.__name__}::{name} is not implemented for {type(value).__name__}"
+        )
+
+    return missing
+
+
 def _runtime_vec_binary_search(values: list, target) -> _Result:
     low, high = 0, len(values)
     while low < high:
@@ -2094,6 +2146,7 @@ class Translator:
         #: AttributeError naming the struct (SPEC 10.138).
         self.trait_abstract: dict[str, list[ast.FnDecl]] = {}
         self._function_signatures: dict[str, list[str | None]] = {}
+        self._function_dyn_params: dict[str, list[str | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
         self.generic_struct_names: set[str] = set()
@@ -2145,7 +2198,9 @@ class Translator:
         self._numeric_types.clear()
         self._return_numeric_type = None
         self._return_type_name = None
+        self._return_type = None
         self._function_signatures.clear()
+        self._function_dyn_params.clear()
         self._function_return_types.clear()
         self._method_return_types.clear()
         self.impl_blocks.clear()
@@ -2180,8 +2235,14 @@ class Translator:
             elif isinstance(item, ConstDecl):
                 self.constant_names.add(item.name)
             elif isinstance(item, FnDecl):
+                self._function_dyn_params[item.name] = [
+                    self._dyn_trait_name(param.ty) for param in item.params
+                ]
                 self._function_signatures[item.name] = [
-                    self._binding_type_name(param.ty) for param in item.params
+                    None
+                    if self._dyn_trait_name(param.ty)
+                    else self._binding_type_name(param.ty)
+                    for param in item.params
                 ]
                 self._function_return_types[item.name] = self._binding_type_name(
                     item.ret
@@ -2464,6 +2525,7 @@ class Translator:
         }.items():
             ns[f"_cast_{_name}"] = _fn
         ns["drop"] = _runtime_drop
+        ns["_dyn"] = _runtime_dyn
         ns["_div"] = _runtime_int_div
         ns["_mod"] = _runtime_int_rem
         ns["_at"] = _runtime_at
@@ -2586,7 +2648,11 @@ class Translator:
         previous_return_numeric = self._return_numeric_type
         self._return_numeric_type = self._numeric_type_name(fn.ret)
         previous_return_type_name = self._return_type_name
-        self._return_type_name = self._binding_type_name(fn.ret)
+        previous_return_type = getattr(self, "_return_type", None)
+        self._return_type = fn.ret
+        self._return_type_name = (
+            None if self._dyn_trait_name(fn.ret) else self._binding_type_name(fn.ret)
+        )
         try:
             if fn.body is not None:
                 body = self.translate_block_as_fn_body(fn.body)
@@ -2598,6 +2664,7 @@ class Translator:
             self._numeric_types = previous_numeric_types
             self._return_numeric_type = previous_return_numeric
             self._return_type_name = previous_return_type_name
+            self._return_type = previous_return_type
         if not body:
             body = [ast.Pass()]
         if (
@@ -2742,6 +2809,68 @@ class Translator:
         finally:
             self._current_impl_type = previous_impl_type
 
+    @staticmethod
+    def _dyn_trait_name(ty) -> str | None:
+        """Trait name of a `Box<dyn Trait>` annotation, or None."""
+        while isinstance(ty, TypeRef):
+            ty = ty.inner
+        if not isinstance(ty, TypeName) or ty.name != "Box" or len(ty.args) != 1:
+            return None
+        inner = ty.args[0]
+        if not isinstance(inner, TypeDynTrait) or not inner.bounds:
+            return None
+        bound = inner.bounds[0]
+        if isinstance(bound, TypeName):
+            return bound.name
+        return None
+
+    @staticmethod
+    def _box_new_value(node) -> object | None:
+        """Inner expression of `Box::new(x)`, or None when it is another call."""
+        if not isinstance(node, Call):
+            return None
+        func = node.func
+        if not isinstance(func, Path) or func.segments != ["Box", "new"]:
+            return None
+        if len(node.args) != 1:
+            return None
+        return node.args[0]
+
+    @staticmethod
+    def _direct_callee_name(func) -> str | None:
+        if isinstance(func, Ident):
+            return func.name
+        if isinstance(func, Path) and len(func.segments) == 1:
+            return func.segments[0]
+        return None
+
+    def _box_dyn(self, value_node, trait: str) -> ast.expr:
+        value = self.translate_expr(value_node)
+        return ast.Call(
+            func=ast.Name(id="_dyn", ctx=ast.Load()),
+            args=[value, ast.Name(id=trait, ctx=ast.Load())],
+            keywords=[],
+        )
+
+    @staticmethod
+    def _not_implemented_body(trait: str, method: str) -> list[ast.stmt]:
+        """Body of an abstract trait item: name the trait and the method.
+
+        Under dynamic dispatch a missing impl is no longer a compile error, so
+        the runtime failure has to carry the identity of what is missing
+        (SPEC 10.139).
+        """
+        return [
+            ast.Raise(
+                exc=ast.Call(
+                    func=ast.Name(id="NotImplementedError", ctx=ast.Load()),
+                    args=[ast.Constant(value=f"{trait}::{method} is not implemented")],
+                    keywords=[],
+                ),
+                cause=None,
+            )
+        ]
+
     def _inherited_defaults(
         self, impl: ImplBlock, methods: list[ast.stmt]
     ) -> list[ast.stmt]:
@@ -2771,16 +2900,7 @@ class Translator:
             if fn.name in provided:
                 continue
             method = self.translate_fn(fn, is_method=True)
-            method.body = [
-                ast.Raise(
-                    exc=ast.Call(
-                        func=ast.Name(id="NotImplementedError", ctx=ast.Load()),
-                        args=[],
-                        keywords=[],
-                    ),
-                    cause=None,
-                )
-            ]
+            method.body = self._not_implemented_body(trait_name, fn.name)
             out.append(method)
         return out
 
@@ -2949,16 +3069,7 @@ class Translator:
                     body.append(self.translate_fn(item.fn, is_method=True))
                     continue
                 fn = self.translate_fn(item.fn, is_method=True)
-                fn.body = [
-                    ast.Raise(
-                        exc=ast.Call(
-                            func=ast.Name(id="NotImplementedError", ctx=ast.Load()),
-                            args=[],
-                            keywords=[],
-                        ),
-                        cause=None,
-                    )
-                ]
+                fn.body = self._not_implemented_body(t.name, item.fn.name)
                 body.append(fn)
         if not body:
             body = [ast.Pass()]
@@ -3021,11 +3132,17 @@ class Translator:
                         expr.col,
                         getattr(expr.value, "span", None),
                     )
+                dyn_trait = self._dyn_trait_name(self._return_type)
+                inner = (
+                    self._box_new_value(expr.value) if dyn_trait is not None else None
+                )
+                if dyn_trait is not None and inner is not None:
+                    returned: ast.expr | None = self._box_dyn(inner, dyn_trait)
+                else:
+                    returned = self.translate_opt_expr(expr.value)
                 return [
                     ast.Return(
-                        value=self._coerce_return_value(
-                            self.translate_opt_expr(expr.value),
-                        ),
+                        value=self._coerce_return_value(returned),
                     )
                 ]
             if isinstance(expr, Break):
@@ -3320,7 +3437,7 @@ class Translator:
         inferred_type = self._known_expr_type(s.value) if s.value is not None else None
         self._check_type_boundary(
             inferred_type,
-            self._binding_type_name(s.ty),
+            None if self._dyn_trait_name(s.ty) else self._binding_type_name(s.ty),
             s.line,
             s.col,
             getattr(s.value, "span", None) or getattr(s, "span", None),
@@ -3338,7 +3455,14 @@ class Translator:
                 value=None,
                 simple=1,
             )
-        value = value_expr if value_expr is not None else self.translate_expr(s.value)
+        dyn_trait = self._dyn_trait_name(s.ty)
+        inner = self._box_new_value(s.value) if dyn_trait is not None else None
+        if dyn_trait is not None and inner is not None:
+            value = self._box_dyn(inner, dyn_trait)
+        else:
+            value = (
+                value_expr if value_expr is not None else self.translate_expr(s.value)
+            )
         if numeric_type is not None:
             value = self._coerce_numeric(value, numeric_type)
         binding_type = (
@@ -7152,6 +7276,21 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["Box", "new"]
+                and len(e.args) != 1
+            ):
+                raise TranslateError(
+                    "`Box::new` takes exactly one argument",
+                    e.line,
+                    e.col,
+                )
+            if self._box_new_value(e) is not None:
+                # `Box<T>` is a pointer: in a Python backend the boxed value is
+                # the value. A `Box<dyn Trait>` annotation wraps it further,
+                # see `_dyn_trait_name` (SPEC 10.139).
+                return self.translate_expr(self._box_new_value(e))
             if isinstance(e.func, Ident) and e.func.name == "assert_type":
                 raise TypeAssertionError(
                     "assert_type needs a type argument",
@@ -7203,6 +7342,15 @@ class Translator:
             self._check_call_arguments(e)
             func = self.translate_expr(e.func)
             args = [self.translate_expr(a) for a in e.args]
+            callee = self._direct_callee_name(e.func)
+            dyn_params = self._function_dyn_params.get(callee) if callee else None
+            if dyn_params:
+                for index, trait in enumerate(dyn_params):
+                    if trait is None or index >= len(args):
+                        continue
+                    inner = self._box_new_value(e.args[index])
+                    if inner is not None:
+                        args[index] = self._box_dyn(inner, trait)
             return ast.Call(func=func, args=args, keywords=[])
         if isinstance(e, MethodCall):
             self._check_usize_method_args(e)
@@ -7984,6 +8132,11 @@ class Translator:
         if ty is None:
             return None
         ty = self._resolve_alias_type(ty)
+        if isinstance(ty, TypeName) and ty.name == "Box" and len(ty.args) == 1:
+            inner = ty.args[0]
+            if isinstance(inner, TypeDynTrait):
+                return ast.Name(id="object", ctx=ast.Load())
+            return self.translate_type(inner)
         if isinstance(ty, TypeName):
             if ty.name in self.generic_type_names:
                 return ast.Name(id="int", ctx=ast.Load())
