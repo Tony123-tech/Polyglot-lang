@@ -283,3 +283,73 @@ def test_zig_closure_capture_is_rejected_by_name():
         compile_zig(parse(lex(src)))
     assert error.value.code == "E008"
     assert "k" in str(error.value)
+
+
+def test_zig_box_dyn_dispatches_per_concrete_type():
+    src = """
+    trait Area { fn area(self) -> i64; }
+    struct Sq { s: i64 }
+    struct Rect { w: i64, h: i64 }
+    impl Area for Sq { fn area(self) -> i64 { self.s * self.s } }
+    impl Area for Rect { fn area(self) -> i64 { self.w * self.h } }
+    fn main() -> i64 {
+        let a: Box<dyn Area> = Box::new(Sq { s: 3 });
+        let r: Box<dyn Area> = Box::new(Rect { w: 2, h: 5 });
+        a.area() + r.area()
+    }
+    """
+    assert _run(src)["main"]() == 19
+
+
+def test_zig_box_dyn_takes_value_arguments():
+    src = """
+    trait Shift { fn shift(self, by: i64) -> i64; }
+    struct Base { v: i64 }
+    impl Shift for Base { fn shift(self, by: i64) -> i64 { self.v + by } }
+    fn main() -> i64 {
+        let b: Box<dyn Shift> = Box::new(Base { v: 4 });
+        b.shift(6)
+    }
+    """
+    assert _run(src)["main"]() == 10
+
+
+def test_zig_slice_pattern_matches_length():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(1);
+        v.push(2);
+        let mut out = 0;
+        match v { [a, b] => { out = a + b; }, [a] => { out = a; }, _ => { out = 0 - 1; } }
+        out
+    }
+    """
+    assert _run(src)["main"]() == 3
+
+
+def test_zig_slice_pattern_with_rest():
+    src = """
+    fn main() -> i64 {
+        let mut v: Vec<i64> = Vec::new();
+        v.push(7);
+        v.push(1);
+        v.push(2);
+        match v { [head, ..] => head * 10, _ => 0 }
+    }
+    """
+    assert _run(src)["main"]() == 70
+
+
+def test_zig_slice_pattern_on_nested_vector():
+    src = """
+    fn main() -> i64 {
+        let mut rows: Vec<Vec<i64>> = Vec::new();
+        let mut row: Vec<i64> = Vec::new();
+        row.push(4);
+        row.push(5);
+        rows.push(row);
+        match rows[0] { [a, b] => a * 10 + b, _ => 0 }
+    }
+    """
+    assert _run(src)["main"]() == 45

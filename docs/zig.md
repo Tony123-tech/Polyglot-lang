@@ -107,9 +107,18 @@ The current lowering covers:
 | Float/integer conversion intrinsics | ✅ | `int_from_float!` → `i64`, `float_from_int!` → `f64` |
 | `memcpy_bytes!`, `memset_bytes!` | ✅ | Pointer or slice views over `count` bytes |
 | `#[unchecked]` functions | ✅ | `@setRuntimeSafety(false)` for that body |
-| Struct construction, enums, `match` | ⬜ | Not lowered |
-| Strings, `Vec`, `Option` | ⬜ | Not lowered |
+| Struct construction | ✅ | `Sq { s: 3 }` |
+| Enums and `match` | ✅ | Named payload structs; single-field `=> |x|` captures |
+| `Option`, `Result` in `match` | ✅ | `?T` and `PillarError!T` |
+| `Vec<T>` | ✅ | Value type; structural methods; leaks when it escapes (10.149) |
+| Slice patterns over `Vec` | ✅ | Length-checked; both exact and `[head, ..]` |
+| `String` compare and concat | ✅ | `std.mem.eql`, `std.mem.lessThan`, `std.mem.concat` |
+| Generic functions | ✅ | Type arguments inferred at the call site |
+| Capture-free closures | ✅ | Lifted to a top-level function, bound as a function pointer |
+| Capturing closures | ❌ | Refused with `E008`, naming the variable (10.147) |
+| `Box<dyn Trait>` | ✅ | Generated vtable per (trait, impl); not freed at scope exit (10.148) |
 | Float casts | ⬜ | `as` lowering uses integer casts |
+| WASM target | ⬜ | `--target wasm` is not wired for this backend |
 
 Programs outside this subset are outside the Zig contract. Use the Python or
 native backend for them.

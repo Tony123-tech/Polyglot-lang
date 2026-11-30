@@ -4,6 +4,33 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Zig: `Vec<T>` is a value type with the structural methods, `Vec` indexing,
+  indexed assignment and `for` iteration lower to it, and a local vector is
+  released only when an escape scan proves the buffer stays in the function
+  (SPEC 8.12.24, 10.149).
+
+- Zig: enum variants with multi-field payloads lower to named payload structs,
+  `match` binds payloads with `=> |x|` and exhaustive switches drop the
+  unreachable `else` prong (SPEC 8.12.25).
+
+- Zig: `String` equality, ordering and concatenation lower to `std.mem.eql`,
+  `std.mem.lessThan` and `std.mem.concat` instead of being refused
+  (SPEC 8.12.26).
+
+- Zig: generic function calls pass the type arguments inferred from the call
+  site (SPEC 8.12.28), capture-free closures lift to a top-level function and
+  bind as a function pointer, and a capturing closure is refused with `E008`
+  naming the variable (SPEC 8.12.29, 10.147).
+
+- Zig: `Box<dyn Trait>` lowers to a `Dyn<Trait>` value holding a data pointer
+  and a vtable generated per (trait, impl), with owner-qualified impl function
+  names so two impls of one trait no longer collide; boxed trait objects are
+  not freed at scope exit (SPEC 8.12.30, 10.148).
+
+- Zig: slice patterns over a `Vec<T>` lower to element-count checks with
+  index-read bindings, for both a whole-pattern slice and a nested
+  `Vec<Vec<T>>` element (SPEC 8.12.27, 10.150).
+
 - Telemetry redaction now covers macOS's resolved `/private/tmp` prefix. pytest
   basetemp arrives as `/private/tmp/...` because `/tmp` is a symlink, and the
   scrubber matched only `/tmp`, so a snapshot could carry the real temp path.
