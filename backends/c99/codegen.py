@@ -1197,6 +1197,22 @@ class CCodeGen:
                     "    }",
                     "}",
                     "",
+                    f"static inline void {name}_sort({name} *v) {{",
+                    "    for (long long i = 1; i < v->len; i++) {",
+                    f"        {elem_ct} x = v->data[i];",
+                    "        long long j = i - 1;",
+                    (
+                        "        while (j >= 0 && strcmp(v->data[j], x) > 0) {"
+                        if elem_ct.startswith("const char")
+                        else "        while (j >= 0 && v->data[j] > x) {"
+                    ),
+                    "            v->data[j + 1] = v->data[j];",
+                    "            j--;",
+                    "        }",
+                    "        v->data[j + 1] = x;",
+                    "    }",
+                    "}",
+                    "",
                     f"static inline void __poly_drop_{name[3:]}({name} *v) {{",
                     "    free(v->data);",
                     "    v->data = 0;",
@@ -1618,7 +1634,11 @@ class CCodeGen:
                     f"{indent}{vec_type}_swap({target}, {self._expr(expr.args[0])}, "
                     f"{self._expr(expr.args[1])});"
                 ]
-        if isinstance(expr, A.MethodCall) and expr.method in ("insert", "reverse"):
+        if isinstance(expr, A.MethodCall) and expr.method in (
+            "insert",
+            "reverse",
+            "sort",
+        ):
             vec_type = self._infer(expr.receiver)
             if self._is_vec_type(vec_type):
                 if self._vec_ref_kind(expr.receiver) == "const":
@@ -1627,16 +1647,18 @@ class CCodeGen:
                     )
                 if expr.method == "insert" and len(expr.args) != 2:
                     raise C99UnsupportedError("`insert` with two arguments", expr.line)
-                if expr.method == "reverse" and expr.args:
-                    raise C99UnsupportedError("`reverse` takes no arguments", expr.line)
+                if expr.method in ("reverse", "sort") and expr.args:
+                    raise C99UnsupportedError(
+                        f"`{expr.method}` takes no arguments", expr.line
+                    )
                 receiver = self._expr(expr.receiver)
                 target = (
                     receiver
                     if self._vec_ref_kind(expr.receiver) is not None
                     else f"&{receiver}"
                 )
-                if expr.method == "reverse":
-                    return [f"{indent}{vec_type}_reverse({target});"]
+                if expr.method in ("reverse", "sort"):
+                    return [f"{indent}{vec_type}_{expr.method}({target});"]
                 return [
                     f"{indent}{vec_type}_insert({target}, "
                     f"{self._expr(expr.args[0])}, {self._expr(expr.args[1])});"

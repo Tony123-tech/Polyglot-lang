@@ -528,3 +528,30 @@ def test_vec_mutating_methods_refuse_a_shared_borrow() -> None:
         source = f"fn f(v: &Vec<i64>) {{ {body}; }} fn main() -> i64 {{ 1 }}"
         with pytest.raises(C99UnsupportedError, match="borrowed `Vec`"):
             emit(_program(source))
+
+
+def test_vec_sort_orders_integers_in_place(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![3, 1, 2]; v.sort(); "
+        "v[0] * 10 + v[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 13
+
+
+def test_vec_sort_keeps_duplicates_and_orders_strings(tmp_path: Path) -> None:
+    integers = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![2, 2, 1]; v.sort(); "
+        "v[0] * 10 + v[1] }"
+    )
+    assert _run_standalone(integers, tmp_path) == 12
+    strings = (
+        'fn main() -> i64 { let mut v: Vec<String> = vec!["b", "a"]; '
+        "v.sort(); v.len() }"
+    )
+    assert _run_standalone(strings, tmp_path) == 2
+
+
+def test_vec_sort_refuses_a_shared_borrow() -> None:
+    source = "fn f(v: &Vec<i64>) { v.sort(); } fn main() -> i64 { 1 }"
+    with pytest.raises(C99UnsupportedError, match="borrowed `Vec`"):
+        emit(_program(source))
