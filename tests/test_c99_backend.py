@@ -690,6 +690,33 @@ def test_result_unwrap_or_keeps_ok_and_falls_back_to_err():
     assert _python(source)["m"]() == _c99(source)["m"]() == 13
 
 
+def test_result_ok_projects_the_success_payload():
+    source = (
+        "fn m() -> i64 { let a: Result<i64, String> = Ok(2); "
+        'let b: Result<i64, String> = Err("e"); '
+        "match a.ok() { Some(v) => v, None => 0 } * 10 + "
+        "match b.ok() { Some(v) => v, None => 0 } }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 20
+
+
+def test_result_err_projects_the_error_payload():
+    source = (
+        'fn m() -> i64 { let a: Result<i64, String> = Err("x"); '
+        "let b: Result<i64, String> = Ok(1); "
+        "(a.err().is_some() as i64) * 10 + (b.err().is_some() as i64) }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 10
+
+
+def test_option_take_empties_the_slot_and_returns_the_value():
+    source = (
+        "fn m() -> i64 { let mut o: Option<i64> = Some(4); let t = o.take(); "
+        "(o.is_none() as i64) * 10 + t.unwrap_or(0) }"
+    )
+    assert _python(source)["m"]() == _c99(source)["m"]() == 14
+
+
 def test_vec_pop_first_last_agree_with_the_python_backend():
     source = (
         "fn m() -> i64 { let mut v: Vec<i64> = vec![10, 20]; "

@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3393 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3396 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3601,6 +3601,13 @@ buffer. `reverse` needs no helper of its own: it is the swap body in a loop.
 a C11 `_Generic` shim for the closure-free case; the loop is small enough that
 the quadratic cost is the only honesty note. Strings compare with `strcmp`, so
 the order matches Rust's `Ord` for `String` without copying a buffer.
+
+**Helper names cannot shadow tag constants.** The first `Result::ok()` helper
+was emitted as `pg_result_i64_String_ok`, which is exactly the name the tag
+enum already uses; C accepted the typedef and then rejected the function.
+Renaming to `_as_ok`/`_as_err` is the whole fix, and the per-side tag test has
+to name the side it projects (`_ok` for `ok`, `_err` for `err`) or the wrong
+side reads as `None`.
 
 **What was left out.** `map` and `unwrap_or_else` call a closure over the
 payload; the C99 closure path only captures scalars and was not exercised for a

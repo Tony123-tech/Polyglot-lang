@@ -331,6 +331,9 @@ class CCodeGen:
     #: ``(vec_type, method)`` pairs whose helper must be emitted after the
     #: Option typedefs, because the helper returns a tagged Option struct.
     _vec_methods: dict[tuple[str, str], str] = field(default_factory=dict)
+    #: ``(result_struct, "ok"|"err")`` pairs whose helper returns an Option
+    #: struct, emitted after both the Option and Result typedefs exist.
+    _result_methods: dict[tuple[str, str], str] = field(default_factory=dict)
     #: ``Option<T>`` instances by payload C type, mapped to their struct name.
     #: Only scalar payloads are registered; the tagged struct stays local.
     _options: dict[str, str] = field(default_factory=dict)
@@ -417,6 +420,7 @@ class CCodeGen:
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
         header.extend(self._emit_results())
+        header.extend(self._emit_result_methods())
         header.extend(self._emit_vec_methods())
         header.extend(self._emit_closure_structs())
         header.extend(self._emit_drop_primitives())
@@ -702,6 +706,16 @@ class CCodeGen:
                 f"{struct};"
             )
             lines.append("")
+            lines.extend(
+                [
+                    f"static inline {struct} {struct}_take({struct} *o) {{",
+                    f"    {struct} old = *o;",
+                    f"    *o = ({struct}){{ {struct}_none, {{ 0 }} }};",
+                    "    return old;",
+                    "}",
+                    "",
+                ]
+            )
         return lines
 
     def _register_result(self, ok_ty: A.Type, err_ty: A.Type, line: int) -> str:
@@ -877,6 +891,24 @@ class CCodeGen:
                 if not var.moved and self._drop_fn_name(var.c_type) is not None:
                     raise C99UnsupportedError("reassignment of an owned value", line)
                 return
+
+    def _emit_result_methods(self) -> list[str]:
+        """`Result::ok`/`err` helpers, emitted after the Result typedefs."""
+        lines: list[str] = []
+        for (struct, side), opt in sorted(self._result_methods.items()):
+            member = "ok" if side == "ok" else "err"
+            lines.extend(
+                [
+                    f"static inline {opt} {struct}_as_{side}(const {struct} *r) {{",
+                    f"    if (r->tag == {struct}_{side})",
+                    f"        return ({opt}){{ {opt}_some, "
+                    f"{{ .some = r->payload.{member} }} }};",
+                    f"    return ({opt}){{ {opt}_none, {{ 0 }} }};",
+                    "}",
+                    "",
+                ]
+            )
+        return lines
 
     def _emit_vec_methods(self) -> list[str]:
         """`pop`/`first`/`last` helpers, emitted after the Option typedefs."""
@@ -2321,6 +2353,17 @@ class CCodeGen:
                     f"({receiver}.tag == {receiver_type}_some ? "
                     f"{receiver}.payload.some : {self._expr(node.args[0])})"
                 )
+            if node.method == "take" and not node.args:
+                if not isinstance(node.receiver, A.Ident):
+                    raise C99UnsupportedError(
+                        "`Option::take()` needs a named receiver", node.line
+                    )
+                var = self._lookup_local(node.receiver.name)
+                if var is not None and (var.borrowed_ref or var.mut_ref):
+                    raise C99UnsupportedError(
+                        "`Option::take()` on a borrowed `Option`", node.line
+                    )
+                return f"{receiver_type}_take(&{receiver})"
         elif self._is_result_type(receiver_type):
             if node.method == "is_ok" and not node.args:
                 return f"({receiver}.tag == {receiver_type}_ok)"
@@ -2331,6 +2374,22 @@ class CCodeGen:
                     f"({receiver}.tag == {receiver_type}_ok ? "
                     f"{receiver}.payload.ok : {self._expr(node.args[0])})"
                 )
+            if node.method in ("ok", "err") and not node.args:
+                if not isinstance(node.receiver, A.Ident):
+                    raise C99UnsupportedError(
+                        f"`Result::{node.method}()` needs a named receiver",
+                        node.line,
+                    )
+                ok_ct, err_ct = self._result_member_cts(receiver_type)
+                ct = ok_ct if node.method == "ok" else err_ct
+                if ct not in _CT_NAME:
+                    raise C99UnsupportedError(
+                        f"`Result::{node.method}()` over this payload type",
+                        node.line,
+                    )
+                opt = self._options.setdefault(ct, f"pg_option_{_CT_NAME[ct]}")
+                self._result_methods[(receiver_type, node.method)] = opt
+                return f"{receiver_type}_as_{node.method}(&{receiver})"
         raise C99UnsupportedError("method call", node.line)
 
     def _vec_ref_kind(self, receiver: A.Expr) -> str | None:
@@ -2848,6 +2907,8 @@ class CCodeGen:
             if self._is_option_type(receiver_type):
                 if node.method in ("is_some", "is_none") and not node.args:
                     return C_TYPES["bool"]
+                if node.method == "take" and not node.args:
+                    return receiver_type
                 if node.method == "unwrap_or" and len(node.args) == 1:
                     return self._option_payload_ct(receiver_type)
             if self._is_result_type(receiver_type):
@@ -2855,6 +2916,12 @@ class CCodeGen:
                     return C_TYPES["bool"]
                 if node.method == "unwrap_or" and len(node.args) == 1:
                     return self._result_member_cts(receiver_type)[0]
+                if node.method in ("ok", "err") and not node.args:
+                    ok_ct, err_ct = self._result_member_cts(receiver_type)
+                    ct = ok_ct if node.method == "ok" else err_ct
+                    if ct in _CT_NAME:
+                        return self._options.setdefault(ct, f"pg_option_{_CT_NAME[ct]}")
+                    return None
             return None
         if isinstance(node, A.ArrayExpr):
             if not node.elems:

@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `Result::ok()` / `Result::err()` return the payload as `Option`, and
+  `Option::take()` empties the slot and returns the old value; both need a
+  named receiver (SPEC 10.135).
+
 - C99 `v.sort()` performs a pointer-only insertion sort, ordering numbers with
   `>` and strings with `strcmp`, duplicates preserved and the O(n^2) cost
   documented; a shared `&Vec` is refused (SPEC 10.134).
