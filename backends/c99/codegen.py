@@ -1249,6 +1249,28 @@ class CCodeGen:
                     "    }",
                     "}",
                     "",
+                    f"static inline void {name}_rotate_left({name} *v, long long n) {{",
+                    "    if (n < 0LL || (unsigned long long)n > "
+                    "(unsigned long long)v->len) abort();",
+                    "    if (n == 0LL || n == v->len) return;",
+                    f"    {elem_ct} *tmp = ({elem_ct} *)malloc("
+                    f"(size_t)n * sizeof({elem_ct}));",
+                    f"    memmove(tmp, v->data, (size_t)n * sizeof({elem_ct}));",
+                    "    memmove(v->data, v->data + n, "
+                    f"(size_t)(v->len - n) * sizeof({elem_ct}));",
+                    "    memmove(v->data + (v->len - n), tmp, "
+                    f"(size_t)n * sizeof({elem_ct}));",
+                    "    free(tmp);",
+                    "}",
+                    "",
+                    f"static inline void {name}_rotate_right({name} *v, "
+                    "long long n) {",
+                    "    if (n < 0LL || (unsigned long long)n > "
+                    "(unsigned long long)v->len) abort();",
+                    "    if (n == 0LL || n == v->len) return;",
+                    f"    {name}_rotate_left(v, v->len - n);",
+                    "}",
+                    "",
                     f"static inline void {name}_sort({name} *v) {{",
                     "    for (long long i = 1; i < v->len; i++) {",
                     f"        {elem_ct} x = v->data[i];",
@@ -1690,6 +1712,8 @@ class CCodeGen:
             "insert",
             "reverse",
             "sort",
+            "rotate_left",
+            "rotate_right",
         ):
             vec_type = self._infer(expr.receiver)
             if self._is_vec_type(vec_type):
@@ -1703,6 +1727,13 @@ class CCodeGen:
                     raise C99UnsupportedError(
                         f"`{expr.method}` takes no arguments", expr.line
                     )
+                if (
+                    expr.method in ("rotate_left", "rotate_right")
+                    and len(expr.args) != 1
+                ):
+                    raise C99UnsupportedError(
+                        f"`{expr.method}` takes one count", expr.line
+                    )
                 receiver = self._expr(expr.receiver)
                 target = (
                     receiver
@@ -1711,6 +1742,11 @@ class CCodeGen:
                 )
                 if expr.method in ("reverse", "sort"):
                     return [f"{indent}{vec_type}_{expr.method}({target});"]
+                if expr.method in ("rotate_left", "rotate_right"):
+                    return [
+                        f"{indent}{vec_type}_{expr.method}({target}, "
+                        f"{self._expr(expr.args[0])});"
+                    ]
                 return [
                     f"{indent}{vec_type}_insert({target}, "
                     f"{self._expr(expr.args[0])}, {self._expr(expr.args[1])});"

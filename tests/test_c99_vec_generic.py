@@ -555,3 +555,49 @@ def test_vec_sort_refuses_a_shared_borrow() -> None:
     source = "fn f(v: &Vec<i64>) { v.sort(); } fn main() -> i64 { 1 }"
     with pytest.raises(C99UnsupportedError, match="borrowed `Vec`"):
         emit(_program(source))
+
+
+def test_vec_rotate_left_moves_the_head_to_the_tail(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2, 3]; "
+        "v.rotate_left(1); v[0] * 10 + v[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 21
+
+
+def test_vec_rotate_right_moves_the_tail_to_the_head(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2, 3]; "
+        "v.rotate_right(1); v[0] * 10 + v[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 32
+
+
+def test_vec_rotate_accepts_zero_and_the_full_length(tmp_path: Path) -> None:
+    zero = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2]; "
+        "v.rotate_left(0); v[0] * 10 + v[1] }"
+    )
+    assert _run_standalone(zero, tmp_path) == 12
+    full = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![7, 8]; "
+        "v.rotate_left(2); v[0] * 10 + v[1] }"
+    )
+    assert _run_standalone(full, tmp_path) == 78
+
+
+def test_vec_rotate_moves_string_pointers(tmp_path: Path) -> None:
+    source = (
+        'fn main() -> i64 { let mut v: Vec<String> = vec!["a", "b", "c"]; '
+        'v.rotate_left(2); v.contains("a") }'
+    )
+    assert _run_standalone(source, tmp_path) == 1
+
+
+def test_vec_rotate_refuses_a_shared_borrow_and_a_missing_count() -> None:
+    source = "fn f(v: &Vec<i64>) { v.rotate_left(1); } fn main() -> i64 { 1 }"
+    with pytest.raises(C99UnsupportedError, match="borrowed `Vec`"):
+        emit(_program(source))
+    short = "fn main() -> i64 { let mut v: Vec<i64> = vec![1]; v.rotate_right(); 1 }"
+    with pytest.raises(C99UnsupportedError, match="takes one count"):
+        emit(_program(short))

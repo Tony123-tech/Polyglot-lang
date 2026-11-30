@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `v.rotate_left(n)` / `v.rotate_right(n)` rotate through a temporary
+  buffer that is freed in the helper, abort above `len`, and work on element
+  pointers (SPEC 10.137).
+
 - C99 `String` gains `starts_with`, `ends_with` and `contains` as borrowed
   `strncmp`/`strcmp`/`strstr` predicates that never copy (SPEC 10.136).
 
