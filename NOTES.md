@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3477 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3564 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3500 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3564 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3853,3 +3853,45 @@ carry the wider shapes (`[first, .., last]`, `E::Tuple([a, b], c)`, `[[x, y],
 
 **Lesson:** when several skips name several backends, check whether they share
 one missing abstraction before writing one branch per skip.
+
+## WASM strings — memory that overlapped its own data segment
+
+### Bug 1 — every string print read heap metadata
+
+**Symptom.** After the WASM backend learned `String`, `println("hello " + x)`
+printed four NUL bytes, a fragment of the left operand and a block size, and
+`len()` returned a heap field instead of the string length. The first literal
+was 8 bytes into memory, exactly where the heap started.
+
+**Cause.** `generate()` placed the heap with `align(self._string_end)` *before*
+emitting the functions. The string offsets are discovered during emission, so
+`_string_end` was still 8: the data segment and the first heap blocks claimed
+the same addresses. `__poly_print_str` then read length bytes from a block
+header that the allocator had just overwritten.
+
+**Fix.** Emit the functions first, collect their literals, then place the heap
+and render the data segment last; the heap base is now the aligned end of the
+data segment. `tests/test_wasm_memory.py` asserts the data segment exists and
+that a `String` survives `alloc`/`free`/`alloc` reuse.
+
+**Lesson.** Two passes that write into one address space must agree on the same
+ordering: emit everything that allocates offsets before computing the base.
+
+### Bug 2 — `memory.copy` has no immediate offset
+
+**Symptom.** Instantiation failed with `unknown operator or unexpected token`
+at `(memory.copy offset=4 ...)`.
+
+**Cause.** The bulk-memory instructions take operands on the stack only; the
+offset immediate belongs to `i32.store`/`i32.load`, not to `memory.copy`.
+
+**Fix.** Compute the destination with `i32.add` instead of an `offset=`.
+
+**Lesson.** WAT looks like a uniform instruction set but each instruction has
+its own immediate grammar; write the parser's error into the test loop.
+
+### Boundary note — `len` counts bytes, not characters
+
+`String` is `[i32 len][utf-8 bytes]`, so `len("héllo")` is 6, matching Rust's
+`str::len`, not Python's `len`. This is documented in `docs/backends.md` and
+SPEC 13.2.8 so a parity test does not silently compare the two units.

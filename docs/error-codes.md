@@ -20,6 +20,7 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `E010` | `LockOrderError` | A lower-rank function calls a strictly higher-rank one; the message prints the witness chain. Ranks come from `#[lock(rank = N)]`. SPEC 10.112. |
 | `E011` | `VisibilityError` | A declaration or struct field in an imported `.poly` file was used without `pub`; the message names the declaring file. SPEC 10.106, 10.110. |
 | `E012` | `NamespaceError` | Two imported files export the same `pub` name and it is used unqualified; qualify with `file_stem::name`. SPEC 10.107.
+| `E013` | `WasmUnavailableError` | The program asks the WASM backend for a host capability the module does not have: file/socket/process/clock/random access (`fs::`, `io::`, `net::`, `env::`, `process::`, `thread::`, `time::` paths, and the `input`/`read`/`write`/`eprint`/`panic`/`rand`/`now` builtins). The message names the construct; use the Python or native backend for that part. SPEC 13.2.10.
 
 Fix hints are local and deterministic (currently an edit only for implicit `as`
 casts under `E001`). The language server publishes every syntax error recovered

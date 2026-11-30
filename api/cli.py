@@ -339,6 +339,11 @@ def _run_file(args: argparse.Namespace) -> None:
     backend = get_backend(args.backend, trusted=True, target_width=args.target_width)
     namespace = backend.compile(program)
     result = _run_main(namespace)
+    # The WASM host prints through imports, so its captured output is flushed
+    # here; a real terminal sees the same order as the other backends.
+    captured = namespace.get("__stdout")
+    if isinstance(captured, list) and captured:
+        sys.stdout.write("".join(str(chunk) for chunk in captured))
     if result is not None:
         print(result)
 
@@ -686,11 +691,36 @@ def cmd_build(args: argparse.Namespace) -> int:
     if backend_name == "wasm":
         from backends.wasm.codegen import WasmCodegen
 
-        wat = WasmCodegen().generate(program)
+        codegen = WasmCodegen()
+        wat = codegen.generate(program)
         out_dir = Path(args.out_dir) if args.out_dir else source_path.parent
         out_dir.mkdir(parents=True, exist_ok=True)
         dest = out_dir / f"{source_path.stem}.wat"
         dest.write_text(wat, encoding="utf-8")
+        if getattr(args, "emit_wasm", False):
+            import wasmtime
+
+            binary = out_dir / f"{source_path.stem}.wasm"
+            binary.write_bytes(wasmtime.wat2wasm(wat))
+            print(str(binary))
+        if getattr(args, "emit_source_map", False):
+            import json
+
+            map_path = out_dir / f"{source_path.stem}.map.json"
+            map_path.write_text(
+                json.dumps(
+                    {
+                        "source": str(source_path),
+                        "module": str(dest),
+                        "functions": codegen.source_map,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            print(str(map_path))
         print(str(dest))
         return 0
 
@@ -1197,6 +1227,20 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         "fn inner() -> i64 { 1 }",
         "tip": "Rank 1 is acquired last; give the callee a lower rank than the caller.",
     },
+    "E013": {
+        "title": "not available on the wasm backend",
+        "meaning": (
+            "The WASM module is a compute island: it imports only four printing "
+            "functions and has no file system, sockets, process state, clock or "
+            "randomness. A call that needs any of those cannot run there."
+        ),
+        "wrong": 'fn main() -> i64 { fs::read("data.txt") }',
+        "fixed": (
+            "// run this part on the Python or native backend, or pass the "
+            "bytes in\nfn main() -> i64 { 0 }"
+        ),
+        "tip": "Move host I/O outside the WASM module and pass data through arguments.",
+    },
     "E012": {
         "title": "ambiguous import",
         "meaning": (
@@ -1467,6 +1511,24 @@ def build_parser() -> argparse.ArgumentParser:
         dest="out_dir",
         default=None,
         help="Directory for the built extension (default: source directory)",
+    )
+    build_p.add_argument(
+        "--emit-wasm",
+        dest="emit_wasm",
+        action="store_true",
+        help=(
+            "Also write a binary <stem>.wasm next to the .wat artifact "
+            "(assembled with wasmtime.wat2wasm)"
+        ),
+    )
+    build_p.add_argument(
+        "--emit-source-map",
+        dest="emit_source_map",
+        action="store_true",
+        help=(
+            "Write <stem>.map.json next to the .wat artifact: Polyglot "
+            "function name to source line/column (wasm backend)"
+        ),
     )
     build_p.add_argument(
         "--incremental",

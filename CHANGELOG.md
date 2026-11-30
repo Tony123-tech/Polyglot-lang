@@ -4,6 +4,22 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- WASM: the backend now owns a linear memory (exported as `memory`) with
+  `polyglot_alloc`/`polyglot_free`/`polyglot_reset`: a first-fit allocator over
+  16-byte `[size][next]` headers, 8-byte aligned, with page-granular growth and
+  a free list (SPEC 13.2.9). `String` is an `i32` pointer to
+  `[i32 len][utf-8 bytes]`, literals are packed into the data segment, and
+  `len`, `+`, `==`/`!=` lower to memory operations (SPEC 13.2.8).
+
+- WASM: `print`/`println` lower to four `env` host imports (`i64`, `bool`,
+  `String`, newline), a zero-argument `main` is additionally exported as
+  `polyglot_run`, host-I/O requests raise the new `E013`
+  (`WasmUnavailableError`) naming the construct and its span, and
+  `polyglot build --backend wasm --emit-wasm --emit-source-map` writes the
+  binary and a JSON function-to-source map (SPEC 13.2.10-13.2.12). Covered by
+  `tests/test_wasm_memory.py` (wasmtime) and `tests/test_wasm_browser_abi.py`
+  (Node `WebAssembly`).
+
 - README split into layers: the front page keeps the intro, Quick Start,
   positioning and test status under 80 lines; the CLI reference and verification
   commands move to `docs/cli.md`, the tier/parity/Zig/C99/boundary material to

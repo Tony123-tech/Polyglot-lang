@@ -142,7 +142,7 @@ class _Lowerer:
                 if isinstance(param.ty, TypeName)
                 else type(param.ty).__name__
             )
-            if name not in {"i64", "bool"}:
+            if name not in {"i64", "bool", "String", "str"}:
                 raise self._unsupported(
                     f"function {fn.name!r} has an unsupported parameter type {name!r}",
                     fn,
@@ -151,7 +151,7 @@ class _Lowerer:
             name = (
                 fn.ret.name if isinstance(fn.ret, TypeName) else type(fn.ret).__name__
             )
-            if name not in {"i64", "bool"}:
+            if name not in {"i64", "bool", "String", "str"}:
                 raise self._unsupported(
                     f"function {fn.name!r} has an unsupported return type {name!r}",
                     fn,
@@ -385,6 +385,46 @@ class _Lowerer:
                         [self._expr(arg, env) for arg in expr.args],
                         env=env,
                     )
+        if isinstance(expr.func, Ident) and expr.func.name in {
+            "print",
+            "println",
+            "len",
+        }:
+            args = [self._expr(arg, env) for arg in expr.args]
+            if not all(self._scalar(arg) for arg in args):
+                raise self._unsupported(
+                    f"{expr.func.name} needs a scalar argument", expr
+                )
+            return self._copy(Call, expr, func=expr.func, args=args)
+        if isinstance(expr.func, Path):
+            segments = expr.func.segments
+            if segments and segments[0] in {
+                "fs",
+                "io",
+                "net",
+                "env",
+                "process",
+                "thread",
+                "time",
+            }:
+                from backends.wasm.codegen import WasmUnavailableError
+
+                raise WasmUnavailableError(
+                    f"`{'::'.join(segments)}` needs host I/O", expr.func
+                )
+        if isinstance(expr.func, Ident) and expr.func.name in {
+            "input",
+            "read",
+            "write",
+            "eprint",
+            "eprintln",
+            "panic",
+            "rand",
+            "now",
+        }:
+            from backends.wasm.codegen import WasmUnavailableError
+
+            raise WasmUnavailableError(f"`{expr.func.name}`", expr)
         if isinstance(expr.func, Ident):
             fn = self.functions.get(expr.func.name)
             if fn is not None:

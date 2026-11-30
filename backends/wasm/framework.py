@@ -894,8 +894,11 @@ def wasm_isolate_instance_state(
         ) from error
 
     store = wasmtime.Store(engine)
+    from backends.wasm.codegen import create_host_linker
+
+    linker = create_host_linker(wasmtime, engine, store, [])
     try:
-        instance = wasmtime.Instance(store, module, [])
+        instance = linker.instantiate(store, module)
     except Exception as error:
         raise _fail(
             "E004",
@@ -914,9 +917,15 @@ def wasm_isolate_instance_state(
         _cache_root=root,
     )
     exports = instance.exports(store)
+    memory = exports.get("memory")
     for name, signature in artifact.signatures.items():
         context.namespace[name] = _wrap_export(
-            exports[name], store, signature.params, signature.ret or "i64"
+            exports[name],
+            store,
+            memory,
+            exports,
+            signature.params,
+            signature.ret,
         )
     # A private memory page per instance makes isolation observable without
     # requiring the compiled module to declare linear memory.

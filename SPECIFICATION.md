@@ -940,7 +940,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3477 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3500 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
@@ -1136,7 +1136,42 @@ privileged operation they model is available only on one platform.
   expressions. Scalar locals MUST remain real WASM locals so mutation and
   loop-carried values are preserved. An aggregate function parameter, return
   value, or other dynamic aggregate ABI MUST raise structured `E003` with the
-  source position instead of producing an invalid module.
+  source position instead of producing an invalid module. `String` is the one
+  dynamic value the ABI carries, and it is an `i32` pointer, not an aggregate.
+- **13.2.8** A `String` value MUST be an `i32` pointer to `[i32 len][utf-8
+  bytes]`, `len` MUST be the UTF-8 byte length, `+` MUST copy both sides into a
+  fresh allocation, and `==`/`!=` MUST compare length then bytes. Literal offsets
+  MUST live in the data segment at offset 8 or above and MUST be emitted before
+  the heap is placed; the heap MUST start after the data segment, 8-byte aligned,
+  so a literal and a heap block can never share bytes.
+- **13.2.9** The module MUST export `memory`, `polyglot_alloc`, `polyglot_free`
+  and `polyglot_reset`. `polyglot_alloc` MUST be first-fit over 16-byte
+  `[block_size][next_free]` headers with 8-byte alignment, MUST reuse a freed
+  block whose size covers the request, and MUST grow memory by whole 64 KiB pages
+  (trapping on `memory.grow` failure). `polyglot_free` MUST return the block to
+  the free list. `polyglot_reset` MUST restore the heap and free list to the base
+  after the data segment, reclaiming every block at once.
+- **13.2.10** The only permitted imports MUST be the four `env` printing
+  functions `__poly_print_i64(i64)`, `__poly_print_bool(i32)`,
+  `__poly_print_str(ptr i32, len i32)` and `__poly_print_newline()`.
+  `print`/`println` MUST lower by argument type and MUST NOT copy the string into
+  the host beyond the length the host reads. Any request for file, socket,
+  process, clock or random access — `fs::`, `io::`, `net::`, `env::`,
+  `process::`, `thread::`, `time::` paths, and the `input`/`read`/`write`/
+  `eprint`/`panic`/`rand`/`now` builtins — MUST raise `E013`
+  (`WasmUnavailableError`), whose message names the construct and carries the
+  source span. `E013` MUST NOT be used for supported constructs.
+- **13.2.11** Every top-level function MUST be exported under its Polyglot name,
+  and a zero-argument `main` MUST additionally be reachable as `polyglot_run`
+  with `main`'s result type. `polyglot build --backend wasm` MUST write the
+  `.wat`; `--emit-wasm` MUST also write a binary that starts with the
+  `\0asm` magic; `--emit-source-map` MUST write a JSON sidecar mapping each
+  function to its source line and column. Optimisation level MUST be one of
+  `speed`, `size`, `none` and MUST NOT change observable behaviour.
+- **13.2.12** There is no WASI import, no WASI preview 2 runtime and no async
+  execution: the module is a compute island. Debugging is the source-map
+  sidecar; DWARF is not emitted. A host SHOULD create one instance per task and
+  rely on `polyglot_reset` rather than sharing state across tasks.
 
 ### 13.3 Frame C — hard compiler/runtime frames
 

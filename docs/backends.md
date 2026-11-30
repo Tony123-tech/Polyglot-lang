@@ -13,7 +13,7 @@ error-code guarantees only cover tier 1.
 |------|---------|--------------|----------|--------------|---------|
 | 1 | Python | `python` | Runs in-process (Python AST) | None | Parity baseline |
 | 1 | Native | `native` (`build` default) | PyO3 extension (`.so`/`.pyd`) | `cargo` + `rustc` | Parity baseline |
-| 2 | WASM | `wasm` | `.wat` via wasmtime | `wasmtime` extra | Best effort, compute-only |
+| 2 | WASM | `wasm` | `.wat` (`.wasm` with `--emit-wasm`) via wasmtime | `wasmtime` extra | Best effort; `i64`/`bool`/`String`, host printing |
 | 3 | JIT | `jit` | AArch64 machine code | macOS, Apple Silicon | Research |
 | 3 | Zig | `zig` | C-ABI dynamic library via `ctypes` | `zig` on `PATH` | Research |
 | 3 | C99 | `c99` | C translation unit via `cc` + `ctypes` | a C compiler on `PATH` | Research; scalars, `String`, local `Vec<T>`/struct, range `for`, integer `match` |
@@ -192,6 +192,56 @@ Python backend vs ≈ 0.014 ms/call on C99; `sum_to(2000)` ≈ 2.07 ms vs
 ≈ 0.002 ms. These are diagnostic relative numbers on this machine, not CPython
 comparisons; the `benchmarks/` harness remains the CPython/parity reference.
 
+## Experimental WASM backend
+
+Opt-in (`--backend wasm` on `run` and `build`, or `get_backend("wasm")`);
+outside the Python/native parity contract. It emits WebAssembly text, assembles
+it with `wasmtime`, and exports every top-level function.
+
+Supported: `i64`, `bool`, `String` (UTF-8, `len` is the byte length, `+`
+concatenates, `==`/`!=` compare bytes), `print`/`println` for every supported
+type, `if`/`while`/`match` on scalars, compile-time struct/vector/enum
+specialization through the aggregate lowerer, and a zero-argument `main`.
+
+The module owns one linear memory and exports it as `memory`. The ABI is fixed:
+
+| Region | Layout |
+|--------|--------|
+| `0..8` | reserved; no live pointer is ever below 8 |
+| string literal | `[i32 len][utf-8 bytes]`, packed into the data segment |
+| heap block | `[i32 block_size][i32 next_free]` header, 16 bytes, then the payload |
+| point of view | a `String` value is an `i32` pointer to its length header |
+
+`polyglot_alloc(size)` is a first-fit allocator with a free list: it reuses a
+freed block whose size covers the request, otherwise bumps the heap and grows
+memory a page at a time. `polyglot_free(ptr)` returns a block to the list.
+`polyglot_reset()` drops the whole heap (and the free list) back to the base
+after the data segment. Blocks and payloads are 8-byte aligned.
+
+Exports: every top-level function by its Polyglot name, plus `memory`,
+`polyglot_alloc`, `polyglot_free`, `polyglot_reset`, and `polyglot_run` when a
+zero-argument `main` exists. Imports (all under `env`, all mandatory):
+`__poly_print_i64(i64)`, `__poly_print_bool(i32)`,
+`__poly_print_str(ptr i32, len i32)` and `__poly_print_newline()`. A host that
+implements those four functions can run the module; the JS contract is covered
+by `tests/test_wasm_browser_abi.py`, which instantiates the binary under
+Node's `WebAssembly` API.
+
+`polyglot build --backend wasm` writes the `.wat`; `--emit-wasm` also writes the
+binary, and `--emit-source-map` writes `<stem>.map.json` mapping each Polyglot
+function to its source line and column. `WasmBackend(optimization=...)` selects
+`"speed"` (default), `"size"` or `"none"` for Cranelift.
+
+Not available, and reported as `E013` rather than a Zig- or Rust-shaped error:
+file, socket and process access (`fs::`, `io::`, `net::`, `env::`, `process::`,
+`thread::`, `time::` paths and the `input`/`read`/`write`/`eprint`/`panic`/
+`rand`/`now` builtins). Floating point, dynamic `Vec`/struct/enum payloads at a
+function boundary, generators and async functions stay plain
+`WasmUnsupportedError`. There is no WASI import and no WASI preview 2 or async
+runtime: the module is a pure compute island whose only side effect is the four
+printing imports. Instances are cheap; create one per task instead of trying to
+share state.
+
 ## Experimental language & runtime models
 
 Pure-Python modules that need no native toolchain: Gleam-style total ADTs with
@@ -296,7 +346,9 @@ developer tool, not a sandbox.
   inside let-bindings.
 - The Python backend executes async functions synchronously; native futures
   work with `asyncio` but expose no language-level timer/I/O primitives.
-- WASM is compute-only (`i64`/`bool`, no strings, aggregates, or host imports).
+- WASM covers `i64`/`bool`/`String`, static aggregates and host printing; it has
+  no WASI, no async, and no dynamic aggregate ABI at a function boundary
+  (`E013` for host I/O, `WasmUnsupportedError` otherwise).
 - Zig is experimental and opt-in; its narrow AST subset and C-ABI boundary are
   not covered by the Python/native parity contract. `#[parallel]` splits only a
   direct range `for` into up to 16 worker threads with no ordering/reduction
