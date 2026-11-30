@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3437 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3444 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3614,6 +3614,37 @@ payload; the C99 closure path only captures scalars and was not exercised for a
 tagged payload, so they remain refusals. Payloads stay inside the
 scalar/`String` set 10.107 already accepts; a `Vec` payload is not marshalled
 through these methods.
+
+## One seam instead of six
+
+The trait-object work landed as six separate call sites: `let`, `return`, call
+argument, struct field, indexed assignment, `push`. Each was correct alone, and
+together they were a design smell — a new storing position (an enum payload)
+needed a seventh edit, and nothing forced the sites to agree.
+
+The fix is structural: `_lower_to_type(node, expected)` is the only function
+that erases a value to a declared type, and every site that has one calls it.
+The mapper is small on purpose:
+
+- expected `Box<dyn T>` + `Box::new(x)` → `_dyn(x, T)`;
+- expected `Vec<Box<dyn T>>` + `vec![...]` / `[x; n]` → an element-wise erasure;
+- anything else → the ordinary translation.
+
+What it refuses to do is guess. A bare expression has no declared type, so it
+is not erased; a value whose type is only known inside a closure body is not
+erased either. That keeps the rule checkable: erase where a type is written
+down, not where one could be inferred.
+
+Two positions then became free rather than new subsystems. An enum payload is
+just another declared type at construction. `downcast::<T>()` is a runtime
+`isinstance` over the boxed instance, returning `Option` and raising when the
+receiver is not a trait object — because a silent `None` would turn a design
+error into a business result.
+
+`&mut dyn T` needed no code: the table entry is called with the boxed instance,
+so a `&mut self` method mutates the object the box points at, and the next call
+through the same table sees the change. That was only untested before, not
+missing.
 
 ## Three seams, one lesson: look for the field that does not exist
 

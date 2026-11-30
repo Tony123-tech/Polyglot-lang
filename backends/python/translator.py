@@ -649,6 +649,15 @@ def _runtime_dyn(value, trait):
     return _DynValue(value, table)
 
 
+def _runtime_dyn_downcast(boxed, target):
+    """`boxed.downcast::<T>()`: recover the concrete value, or `None`."""
+    if not isinstance(boxed, _DynValue):
+        raise TypeError("downcast expects a Box<dyn Trait> value")
+    if isinstance(boxed.value, target):
+        return _Option.some(boxed.value)
+    return _Option.none()
+
+
 def _dyn_missing(trait, name: str):
     def missing(value, *args, **kwargs):
         raise NotImplementedError(
@@ -2137,6 +2146,7 @@ class Translator:
         self._current_impl_type: str | None = None
         self.enum_names: set[str] = set()
         self.enum_variants: dict[str, set[str]] = {}
+        self.enum_variant_fields: dict[str, dict[str, list[Type]]] = {}
         self.constant_names: set[str] = set()
         self.impl_blocks: dict[str, list[ImplBlock]] = {}
         #: Trait default methods, by trait name, kept so an `impl` that
@@ -2147,7 +2157,7 @@ class Translator:
         #: AttributeError naming the struct (SPEC 10.138).
         self.trait_abstract: dict[str, list[ast.FnDecl]] = {}
         self._function_signatures: dict[str, list[str | None]] = {}
-        self._function_dyn_params: dict[str, list[str | None]] = {}
+        self._function_param_types: dict[str, list[Type | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
         self.generic_struct_names: set[str] = set()
@@ -2189,6 +2199,7 @@ class Translator:
         self._current_impl_type = None
         self.enum_names.clear()
         self.enum_variants.clear()
+        self.enum_variant_fields.clear()
         self.constant_names.clear()
         self.generic_struct_names.clear()
         self.generic_type_names.clear()
@@ -2206,7 +2217,7 @@ class Translator:
         self._return_type_name = None
         self._return_type = None
         self._function_signatures.clear()
-        self._function_dyn_params.clear()
+        self._function_param_types.clear()
         self._function_return_types.clear()
         self._method_return_types.clear()
         self.impl_blocks.clear()
@@ -2244,11 +2255,16 @@ class Translator:
                 self.enum_variants[item.name] = {
                     variant.name for variant in item.variants
                 }
+                self.enum_variant_fields[item.name] = {
+                    variant.name: list(variant.fields)
+                    for variant in item.variants
+                    if variant.fields
+                }
             elif isinstance(item, ConstDecl):
                 self.constant_names.add(item.name)
             elif isinstance(item, FnDecl):
-                self._function_dyn_params[item.name] = [
-                    self._dyn_trait_name(param.ty) for param in item.params
+                self._function_param_types[item.name] = [
+                    param.ty for param in item.params
                 ]
                 self._function_signatures[item.name] = [
                     None
@@ -2538,6 +2554,7 @@ class Translator:
             ns[f"_cast_{_name}"] = _fn
         ns["drop"] = _runtime_drop
         ns["_dyn"] = _runtime_dyn
+        ns["_dyn_downcast"] = _runtime_dyn_downcast
         ns["_div"] = _runtime_int_div
         ns["_mod"] = _runtime_int_rem
         ns["_at"] = _runtime_at
@@ -2661,9 +2678,9 @@ class Translator:
         self._vec_dyn_bindings = dict(previous_vec_dyn)
         for param in fn.params:
             if isinstance(param.pattern, PatIdent):
-                trait = self._vec_dyn_trait(param.ty)
-                if trait is not None:
-                    self._vec_dyn_bindings[param.pattern.name] = trait
+                elem = self._vec_dyn_elem(param.ty)
+                if elem is not None:
+                    self._vec_dyn_bindings[param.pattern.name] = elem
         previous_return_numeric = self._return_numeric_type
         self._return_numeric_type = self._numeric_type_name(fn.ret)
         previous_return_type_name = self._return_type_name
@@ -2845,6 +2862,17 @@ class Translator:
         return None
 
     @staticmethod
+    def _vec_dyn_elem(ty):
+        """The `Box<dyn Trait>` element type of a `Vec<Box<dyn Trait>>`, or None."""
+        while isinstance(ty, TypeRef):
+            ty = ty.inner
+        if not isinstance(ty, TypeName) or ty.name != "Vec" or len(ty.args) != 1:
+            return None
+        if Translator._dyn_trait_name(ty.args[0]) is None:
+            return None
+        return ty.args[0]
+
+    @staticmethod
     def _vec_dyn_trait(ty) -> str | None:
         """Trait name of a `Vec<Box<dyn Trait>>` annotation, or None."""
         while isinstance(ty, TypeRef):
@@ -2872,6 +2900,49 @@ class Translator:
         if isinstance(func, Path) and len(func.segments) == 1:
             return func.segments[0]
         return None
+
+    def _lower_to_type(self, node, expected_ty) -> ast.expr:
+        """Translate `node` and erase it to `expected_ty` when the type is a
+        trait object.
+
+        Every place that knows a declared type goes through this one function:
+        `let`, `return`, a call argument, a struct field, an enum payload, an
+        indexed assignment and `push`. That is the difference between one seam
+        and six (SPEC 10.143).
+        """
+        while isinstance(expected_ty, TypeRef):
+            expected_ty = expected_ty.inner
+        expected_ty = self._resolve_alias_type(expected_ty)
+        trait = self._dyn_trait_name(expected_ty)
+        if trait is not None:
+            inner = self._box_new_value(node)
+            return (
+                self._box_dyn(inner, trait)
+                if inner is not None
+                else self.translate_expr(node)
+            )
+        if (
+            isinstance(expected_ty, TypeName)
+            and expected_ty.name == "Vec"
+            and len(expected_ty.args) == 1
+        ):
+            elem = expected_ty.args[0]
+            if self._dyn_trait_name(elem) is not None:
+                if isinstance(node, ArrayExpr):
+                    return ast.List(
+                        elts=[self._lower_to_type(e, elem) for e in node.elems],
+                        ctx=ast.Load(),
+                    )
+                if isinstance(node, RepeatArray):
+                    return ast.BinOp(
+                        left=ast.List(
+                            elts=[self._lower_to_type(node.elem, elem)],
+                            ctx=ast.Load(),
+                        ),
+                        op=ast.Mult(),
+                        right=self.translate_expr(node.count),
+                    )
+        return self.translate_expr(node)
 
     def _box_dyn(self, value_node, trait: str) -> ast.expr:
         value = self.translate_expr(value_node)
@@ -3220,14 +3291,11 @@ class Translator:
                         expr.col,
                         getattr(expr.value, "span", None),
                     )
-                dyn_trait = self._dyn_trait_name(self._return_type)
-                inner = (
-                    self._box_new_value(expr.value) if dyn_trait is not None else None
+                returned: ast.expr | None = (
+                    self._lower_to_type(expr.value, self._return_type)
+                    if expr.value is not None and self._return_type is not None
+                    else self.translate_opt_expr(expr.value)
                 )
-                if dyn_trait is not None and inner is not None:
-                    returned: ast.expr | None = self._box_dyn(inner, dyn_trait)
-                else:
-                    returned = self.translate_opt_expr(expr.value)
                 return [
                     ast.Return(
                         value=self._coerce_return_value(returned),
@@ -3325,17 +3393,13 @@ class Translator:
                 self._numeric_types[e.target.name],
             )
         if isinstance(e.target, Index) and not isinstance(e.target.index, Range):
-            trait = (
+            elem = (
                 self._vec_dyn_bindings.get(e.target.receiver.name)
                 if isinstance(e.target.receiver, Ident)
                 else None
             )
-            inner = self._box_new_value(e.value) if trait else None
-            if trait and inner is not None:
-                # `v[0] = Box::new(x)` on a Vec<Box<dyn T>> builds the table
-                # here too, so a written slot is the same kind of object as a
-                # read one (SPEC 10.142).
-                value = self._box_dyn(inner, trait)
+            if elem is not None:
+                value = self._lower_to_type(e.value, elem)
             self._check_type_boundary(
                 self._known_expr_type(e.target.index),
                 "usize",
@@ -3554,27 +3618,12 @@ class Translator:
                 value=None,
                 simple=1,
             )
-        dyn_trait = self._dyn_trait_name(s.ty)
-        inner = self._box_new_value(s.value) if dyn_trait is not None else None
-        if dyn_trait is not None and inner is not None:
-            value = self._box_dyn(inner, dyn_trait)
-        else:
-            value = (
-                value_expr if value_expr is not None else self.translate_expr(s.value)
-            )
-        vec_dyn = self._vec_dyn_trait(s.ty)
-        if vec_dyn is not None and isinstance(s.value, ArrayExpr):
-            elems: list[ast.expr] = []
-            for elem in s.value.elems:
-                inner = self._box_new_value(elem)
-                elems.append(
-                    self._box_dyn(inner, vec_dyn)
-                    if inner is not None
-                    else self.translate_expr(elem)
-                )
-            value = ast.List(elts=elems, ctx=ast.Load())
-        if vec_dyn is not None:
-            self._vec_dyn_bindings[s.pattern.name] = vec_dyn
+        value = (
+            value_expr if value_expr is not None else self._lower_to_type(s.value, s.ty)
+        )
+        vec_elem = self._vec_dyn_elem(s.ty)
+        if vec_elem is not None:
+            self._vec_dyn_bindings[s.pattern.name] = vec_elem
         mut_tuple = (s.mutable or s.pattern.mutable) and isinstance(
             self._resolve_alias_type(s.ty), TypeTuple
         )
@@ -6158,15 +6207,14 @@ class Translator:
         self, e: MethodCall, recv: ast.expr
     ) -> ast.expr | None:
         if e.method == "push" and len(e.args) == 1 and self._is_vec_expr(e.receiver):
-            trait = (
+            elem = (
                 self._vec_dyn_bindings.get(e.receiver.name)
                 if isinstance(e.receiver, Ident)
                 else None
             )
-            inner = self._box_new_value(e.args[0]) if trait else None
             pushed = (
-                self._box_dyn(inner, trait)
-                if trait and inner is not None
+                self._lower_to_type(e.args[0], elem)
+                if elem is not None
                 else self.translate_expr(e.args[0])
             )
             return ast.Call(
@@ -7474,15 +7522,28 @@ class Translator:
             self._check_call_arguments(e)
             func = self.translate_expr(e.func)
             args = [self.translate_expr(a) for a in e.args]
+            if isinstance(e.func, Path) and len(e.func.segments) == 2:
+                payload_types = self.enum_variant_fields.get(
+                    e.func.segments[0], {}
+                ).get(e.func.segments[1])
+                if payload_types:
+                    args = [
+                        self._lower_to_type(
+                            a,
+                            payload_types[index]
+                            if index < len(payload_types)
+                            else None,
+                        )
+                        for index, a in enumerate(e.args)
+                    ]
+                    return ast.Call(func=func, args=args, keywords=[])
             callee = self._direct_callee_name(e.func)
-            dyn_params = self._function_dyn_params.get(callee) if callee else None
-            if dyn_params:
-                for index, trait in enumerate(dyn_params):
-                    if trait is None or index >= len(args):
+            param_types = self._function_param_types.get(callee) if callee else None
+            if param_types:
+                for index, expected in enumerate(param_types):
+                    if expected is None or index >= len(args):
                         continue
-                    inner = self._box_new_value(e.args[index])
-                    if inner is not None:
-                        args[index] = self._box_dyn(inner, trait)
+                    args[index] = self._lower_to_type(e.args[index], expected)
             return ast.Call(func=func, args=args, keywords=[])
         if isinstance(e, MethodCall):
             self._check_usize_method_args(e)
@@ -7510,6 +7571,12 @@ class Translator:
                 return ast.Call(
                     func=ast.Attribute(value=recv, attr="or_default", ctx=ast.Load()),
                     args=[ast.Constant(value=value_type)],
+                    keywords=[],
+                )
+            if e.method == "downcast" and len(e.generic_args) == 1 and not e.args:
+                return ast.Call(
+                    func=ast.Name(id="_dyn_downcast", ctx=ast.Load()),
+                    args=[recv, self.translate_type(e.generic_args[0])],
                     keywords=[],
                 )
             if self._is_user_method_call(e):
@@ -7756,13 +7823,7 @@ class Translator:
             field_types = self.struct_field_type_nodes.get(name, {})
             keywords: list[ast.keyword] = []
             for key, value in e.fields:
-                trait = self._dyn_trait_name(field_types.get(key))
-                inner = self._box_new_value(value) if trait else None
-                translated = (
-                    self._box_dyn(inner, trait)
-                    if trait and inner is not None
-                    else self.translate_expr(value)
-                )
+                translated = self._lower_to_type(value, field_types.get(key))
                 keywords.append(ast.keyword(arg=key, value=translated))
             if rest_fields is not None:
                 keywords.append(ast.keyword(arg=None, value=rest_fields))

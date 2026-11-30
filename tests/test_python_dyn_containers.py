@@ -126,3 +126,32 @@ fn main(n: i64) -> i64 {
 """
     )
     assert _python(source)["main"](0) == 9
+
+
+def test_enum_payload_holds_a_trait_object():
+    source = (
+        SHAPES
+        + """
+enum Held { Item(Box<dyn Shape>), Empty }
+fn main(n: i64) -> i64 {
+    let h: Held = Held::Item(Box::new(Rect { w: 2, h: 5 }));
+    match h { Held::Item(x) => x.area(), _ => 0 }
+}
+"""
+    )
+    assert _python(source)["main"](0) == 10
+
+
+def test_enum_payload_names_a_missing_impl():
+    source = """
+trait Shape { fn area(&self) -> i64; }
+struct Dot { }
+impl Shape for Dot { }
+enum Held { Item(Box<dyn Shape>) }
+fn main(n: i64) -> i64 {
+    let h: Held = Held::Item(Box::new(Dot { }));
+    match h { Held::Item(x) => x.area(), _ => 0 }
+}
+"""
+    with pytest.raises(NotImplementedError, match="Shape::area"):
+        _python(source)["main"](0)

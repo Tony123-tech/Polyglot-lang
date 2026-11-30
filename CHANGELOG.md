@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Trait objects now erase through one `_lower_to_type` entry at every site that
+  knows a declared type, and they also survive as enum payloads, answer
+  `downcast::<T>()` with an `Option`, and mutate through a `&mut self` method
+  (SPEC 10.143-10.144).
+
 - `[T; N]` annotations, `pair.0` tuple fields (read and write), generic type
   aliases with parameter substitution, and `Vec<Box<dyn Trait>>` /
   `Box<dyn Trait>` struct fields all work on the Python backend (SPEC
