@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99: `Box<dyn Trait>` lowers to a malloc'd value plus a generated vtable. A
+  trait impl becomes receiver-first functions plus one vtable slot per method,
+  both derived from the same body; boxed values are freed by the existing
+  scope-exit drop registry. `&mut self`, method parameters, non-scalar results
+  and impls for structs with owning fields are refused by name (SPEC 10.145).
+
 - Trait objects now erase through one `_lower_to_type` entry at every site that
   knows a declared type, and they also survive as enum payloads, answer
   `downcast::<T>()` with an `Option`, and mutate through a `&mut self` method

@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3444 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3453 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3614,6 +3614,26 @@ payload; the C99 closure path only captures scalars and was not exercised for a
 tagged payload, so they remain refusals. Payloads stay inside the
 scalar/`String` set 10.107 already accepts; a `Vec` payload is not marshalled
 through these methods.
+
+## A vtable is derived, not hand-written
+
+The C99 backend refused `ImplBlock` outright, so it had no method dispatch at
+all and a trait object had nothing to hook into. Adding a second emitter for
+methods would have been the wrong fix: the Python side had just been collapsed
+into one seam for exactly that reason.
+
+So a trait impl is read once and lowered twice from the same `FnDecl`: an
+ordinary receiver-first function (`Sq__area(self: Sq)`) that reuses the existing
+function emitter unchanged, and a vtable entry whose thunk calls it. The thunk
+is three lines, and both sides come from one body, which is why `b.area()` cannot
+drift from the direct call. `Box<dyn T>` itself is a malloc'd copy plus a
+`const pg_vt_*`, and it joins the existing owning-local list, so the scope-exit
+drop frees it without a new lifetime concept.
+
+The slice is narrow and refuses the rest by name rather than guessing: `&mut
+self` (a boxed copy has no pointer back to the caller), method parameters,
+non-scalar results, and structs with owning fields (a boxed shallow copy would
+alias a buffer into two drops).
 
 ## One seam instead of six
 

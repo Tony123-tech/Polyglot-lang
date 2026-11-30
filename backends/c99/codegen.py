@@ -312,6 +312,14 @@ class _FnSig:
     mut_ptr_params: tuple[int, ...] = ()
 
 
+def _is_self_param(param: A.FnParam) -> bool:
+    """True for a `self`, `&self` or `&mut self` receiver."""
+    pat = param.pattern
+    if isinstance(pat, A.PatRef):
+        pat = pat.inner
+    return isinstance(pat, A.PatIdent) and pat.name == "self"
+
+
 @dataclass
 class CCodeGen:
     """Translate one ``Program`` into a single C translation unit."""
@@ -380,6 +388,15 @@ class CCodeGen:
     #: Annotation-driven `Vec` type for an empty `vec![]` in this `let`.
     _vec_hint: str | None = None
     _in_loop: int = 0
+    #: Trait name -> its object-safe method signatures, in declaration order.
+    #: Only `&self` methods with no parameters and a scalar result are kept;
+    #: anything richer is refused when the definition is read.
+    _traits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    #: Trait name -> concrete structs that implement it, in source order.
+    _dyn_targets: dict[str, list[str]] = field(default_factory=dict)
+    #: `impl <Trait> for <Struct>` methods, synthesised into ordinary
+    #: top-level functions whose first parameter is the receiver by value.
+    _method_fns: list[A.FnDecl] = field(default_factory=list)
 
     # ---- entry -------------------------------------------------------------
 
@@ -388,15 +405,21 @@ class CCodeGen:
         self._vecs = {VEC_ELEM_C_TYPE: VEC_C_TYPE}
         self._collect_signatures()
         body_lines: list[str] = []
+        for fn in self._method_fns:
+            body_lines.extend(self._emit_fn(fn))
+            body_lines.append("")
         for item in self.program.items:
             if isinstance(item, A.FnDecl):
                 body_lines.extend(self._emit_fn(item))
                 body_lines.append("")
-            elif isinstance(item, (A.StructDecl, A.ConstDecl, A.EnumDecl)):
+            elif isinstance(
+                item, (A.StructDecl, A.ConstDecl, A.EnumDecl, A.TraitDecl, A.ImplBlock)
+            ):
                 continue
             else:
                 raise C99UnsupportedError(
-                    f"item {type(item).__name__} (only `fn`, `struct`, `const` and `enum`)",
+                    f"item {type(item).__name__} (only `fn`, `struct`, `const`, "
+                    "`enum`, `trait` and trait impls)",
                     item.line,
                 )
         for spec in self._closure_helpers:
@@ -417,6 +440,7 @@ class CCodeGen:
             if self._struct_owns_heap(f"pg_{name}", 0):
                 header.extend(self._struct_drop_body(name, fields))
                 header.append("")
+        header.extend(self._emit_dyn_types())
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
         header.extend(self._emit_results())
@@ -452,7 +476,253 @@ class CCodeGen:
             for name, sig in self._sigs.items()
         ]
 
+    # ---- trait objects -----------------------------------------------------
+
+    def _collect_traits(self) -> None:
+        """Read `trait` declarations into their object-safe signature list.
+
+        A C translation unit has no method table of its own. A trait impl
+        therefore becomes two artefacts derived from one `FnDecl`: an ordinary
+        function per method, taking the receiver by value, and one entry in the
+        vtable emitted per trait. Deriving both from the same body is what keeps
+        `b.area()` and `Sq__area(s)` from disagreeing.
+
+        Object safety is enforced here rather than discovered later: a method
+        with parameters or a non-scalar result has no thunk this emitter can
+        build, so it is refused at the definition and named.
+        """
+        for item in self.program.items:
+            if not isinstance(item, A.TraitDecl):
+                continue
+            if item.generics:
+                raise C99UnsupportedError("generic trait", item.line)
+            methods: list[tuple[str, str]] = []
+            for entry in item.items:
+                fn = entry.fn
+                if fn is None:
+                    raise C99UnsupportedError("associated type in a trait", item.line)
+                if fn.body is not None:
+                    raise C99UnsupportedError(
+                        f"default method `{fn.name}` in a trait (a vtable entry "
+                        "needs exactly one concrete body)",
+                        fn.line or item.line,
+                    )
+                if fn.generics or fn.is_async or fn.is_unsafe:
+                    raise C99UnsupportedError(
+                        f"trait method `{fn.name}` that is generic, async or unsafe",
+                        fn.line or item.line,
+                    )
+                if self._method_extra_params(fn, fn.line):
+                    raise C99UnsupportedError(
+                        f"trait method `{fn.name}` with parameters", fn.line
+                    )
+                ret = self._type_of(fn.ret, fn.line) if fn.ret is not None else "void"
+                if ret not in C_TYPES.values():
+                    raise C99UnsupportedError(
+                        f"trait method `{fn.name}` returning `{_type_label(fn.ret)}` "
+                        "(only scalar results fit a C vtable entry)",
+                        fn.line,
+                    )
+                self._check_self_receiver(fn, fn.line)
+                methods.append((fn.name, ret))
+            self._traits[item.name] = methods
+
+    def _collect_impls(self) -> None:
+        """Bind `impl Trait for Struct` into synthesised receiver-first functions."""
+        for item in self.program.items:
+            if not isinstance(item, A.ImplBlock) or item.trait is None:
+                continue
+            if item.generics:
+                raise C99UnsupportedError("generic impl block", item.line)
+            if not isinstance(item.ty, A.TypeName) or item.ty.args:
+                raise C99UnsupportedError(
+                    "trait impl for a type that is not a plain struct", item.line
+                )
+            trait = item.trait.name if isinstance(item.trait, A.TypeName) else None
+            if trait is None or trait not in self._traits:
+                raise C99UnsupportedError("trait impl of an unknown trait", item.line)
+            target = item.ty.name
+            if target not in self._structs:
+                raise C99UnsupportedError(
+                    f"trait impl for unknown struct `{target}`", item.line
+                )
+            # The boxed object is a malloc'd copy of the receiver. A shallow
+            # copy of an owning field would alias one buffer into two drops.
+            if self._struct_owns_heap(f"pg_{target}", item.line):
+                raise C99UnsupportedError(
+                    f"trait impl for `{target}`, which owns a heap field "
+                    "(a boxed copy would alias its buffer)",
+                    item.line,
+                )
+            trait_methods = dict(self._traits[trait])
+            bodies: list[A.FnDecl] = []
+            for entry in item.items:
+                if not isinstance(entry, A.FnDecl):
+                    raise C99UnsupportedError(
+                        "non-function item in a trait impl", entry.line or item.line
+                    )
+                if entry.name not in trait_methods:
+                    raise C99UnsupportedError(
+                        f"method `{entry.name}` that `{trait}` does not declare",
+                        entry.line or item.line,
+                    )
+                if self._method_extra_params(entry, entry.line):
+                    raise C99UnsupportedError(
+                        f"trait impl method `{entry.name}` with parameters",
+                        entry.line,
+                    )
+                self._check_self_receiver(entry, entry.line)
+                ret = (
+                    self._type_of(entry.ret, entry.line)
+                    if entry.ret is not None
+                    else "void"
+                )
+                if ret != trait_methods[entry.name]:
+                    raise C99UnsupportedError(
+                        f"trait impl method `{entry.name}` returning `{ret}`, "
+                        f"but `{trait}` declares "
+                        f"`{trait_methods[entry.name]}`",
+                        entry.line or item.line,
+                    )
+                if entry.body is None:
+                    raise C99UnsupportedError(
+                        f"trait impl method `{entry.name}` without a body",
+                        entry.line or item.line,
+                    )
+                bodies.append(
+                    A.FnDecl(
+                        name=f"{target}__{entry.name}",
+                        params=[
+                            A.FnParam(
+                                pattern=A.PatIdent(name="self", line=entry.line, col=0),
+                                ty=A.TypeName(name=target, line=entry.line, col=0),
+                                line=entry.line,
+                                col=0,
+                            )
+                        ],
+                        ret=entry.ret,
+                        body=entry.body,
+                        line=entry.line,
+                        col=0,
+                    )
+                )
+            missing = sorted(
+                set(trait_methods) - {fn.name.split("__")[-1] for fn in bodies}
+            )
+            if missing:
+                raise C99UnsupportedError(
+                    f"`impl {trait} for {target}` missing "
+                    + ", ".join(f"`{name}`" for name in missing)
+                    + " (a vtable needs one slot per method)",
+                    item.line,
+                )
+            self._method_fns.extend(bodies)
+            self._dyn_targets.setdefault(trait, []).append(target)
+
+    def _method_extra_params(self, fn: A.FnDecl, line: int) -> list[A.FnParam] | None:
+        """Return the parameters beyond the receiver, or None when there is a receiver."""
+        extras: list[A.FnParam] = []
+        for param in fn.params:
+            if _is_self_param(param):
+                continue
+            extras.append(param)
+        return extras
+
+    def _check_self_receiver(self, fn: A.FnDecl, line: int) -> None:
+        """Require `&self`: a by-value copy could not write back, and `&mut` needs a real pointer."""
+        receiver = None
+        for param in fn.params:
+            if _is_self_param(param):
+                receiver = param
+                break
+        if receiver is None:
+            raise C99UnsupportedError(
+                f"method `{fn.name}` without a `self` receiver", fn.line or line
+            )
+        borrowed = isinstance(receiver.pattern, A.PatRef)
+        if not borrowed:
+            raise C99UnsupportedError(
+                f"method `{fn.name}` whose receiver is not borrowed", fn.line or line
+            )
+        if receiver.pattern.mutable:
+            raise C99UnsupportedError(
+                f"method `{fn.name}` with `&mut self` (a boxed copy carries no "
+                "pointer back to the caller's value)",
+                fn.line or line,
+            )
+
+    def _dyn_type_of(self, ty: A.Type | None, line: int) -> str | None:
+        """The C type of `Box<dyn Trait>`, or None when `ty` is something else."""
+        if not isinstance(ty, A.TypeName) or ty.name != "Box" or len(ty.args) != 1:
+            return None
+        inner = ty.args[0]
+        if not isinstance(inner, A.TypeDynTrait):
+            return None
+        if len(inner.bounds) != 1:
+            raise C99UnsupportedError(
+                "`dyn` with more than one bound", inner.line or line
+            )
+        trait = inner.bounds[0].name
+        if trait not in self._dyn_targets:
+            raise C99UnsupportedError(
+                f"trait object over `{trait}`, which no struct implements", line
+            )
+        return f"pg_dyn_{trait}"
+
+    def _emit_dyn_types(self) -> list[str]:
+        """Render the vtable, the boxed pair, one constructor per impl, and its drop."""
+        lines: list[str] = []
+        for trait, targets in self._dyn_targets.items():
+            methods = self._traits[trait]
+            dyn = f"pg_dyn_{trait}"
+            lines.append("typedef struct {")
+            for name, ret in methods:
+                lines.append(f"    {ret} (*{name})(void *);")
+            lines.append(f"}} pg_vt_{trait};")
+            lines.append("")
+            lines.append(
+                f"typedef struct {{ void *self; const pg_vt_{trait} *vt; }} {dyn};"
+            )
+            lines.append("")
+            for target in targets:
+                for name, ret in methods:
+                    lines.append(f"{ret} pg_{target}__{name}(pg_{target});")
+                for name, ret in methods:
+                    lines.append(
+                        f"static {ret} pg_vt_{trait}_{target}_{name}(void *__self) {{"
+                    )
+                    lines.append(
+                        f"    return pg_{target}__{name}(*(pg_{target} *)__self);"
+                    )
+                    lines.append("}")
+                entries = ", ".join(
+                    f"pg_vt_{trait}_{target}_{name}" for name, _ret in methods
+                )
+                lines.append(
+                    f"static const pg_vt_{trait} pg_vt_{trait}_{target} = {{ {entries} }};"
+                )
+                lines.append("")
+                lines.append(f"static {dyn} {dyn}_from_{target}(pg_{target} value) {{")
+                lines.append(
+                    f"    pg_{target} *owned = (pg_{target} *)malloc(sizeof(pg_{target}));"
+                )
+                lines.append("    *owned = value;")
+                lines.append(f"    {dyn} boxed;")
+                lines.append("    boxed.self = owned;")
+                lines.append(f"    boxed.vt = &pg_vt_{trait}_{target};")
+                lines.append("    return boxed;")
+                lines.append("}")
+                lines.append("")
+            lines.append(f"static void __poly_drop_{dyn}({dyn} *value) {{")
+            lines.append("    free(value->self);")
+            lines.append("    value->self = 0;")
+            lines.append("    value->vt = 0;")
+            lines.append("}")
+            lines.append("")
+        return lines
+
     def _collect_signatures(self) -> None:
+        self._collect_traits()
         for item in self.program.items:
             if isinstance(item, A.StructDecl):
                 if item.generics:
@@ -484,8 +754,9 @@ class CCodeGen:
                             )
                     variants.append(_EnumVariant(variant.name, payload_cts))
                 self._enums[item.name] = variants
+        self._collect_impls()
         self._collect_consts()
-        for item in self.program.items:
+        for item in [*self.program.items, *self._method_fns]:
             if not isinstance(item, A.FnDecl):
                 continue
             if item.generics:
@@ -823,6 +1094,8 @@ class CCodeGen:
 
     def _drop_fn_name(self, ct: str) -> str | None:
         """Name of the generated drop primitive for ``ct``, or ``None``."""
+        if ct.startswith("pg_dyn_"):
+            return f"__poly_drop_{ct}"
         if self._is_vec_type(ct):
             return f"__poly_drop_{ct[3:]}"
         slug = _DROP_SLUG.get(ct)
@@ -1315,6 +1588,9 @@ class CCodeGen:
         """Map a Polyglot type onto a C type, or refuse."""
         if ty is None:
             return "void"
+        dyn_type = self._dyn_type_of(ty, line)
+        if dyn_type is not None:
+            return dyn_type
         if isinstance(ty, A.TypeUnit):
             return "void"
         if isinstance(ty, A.TypeName):
@@ -1547,6 +1823,11 @@ class CCodeGen:
         raise C99UnsupportedError(f"statement {type(stmt).__name__}", stmt.line)
 
     def _emit_let(self, stmt: A.LetStmt, *, indent: str) -> list[str]:
+        dyn_type = (
+            self._dyn_type_of(stmt.ty, stmt.line) if stmt.ty is not None else None
+        )
+        if dyn_type is not None:
+            return self._emit_let_dyn(stmt, dyn_type, indent=indent)
         if not isinstance(stmt.pattern, A.PatIdent):
             if isinstance(stmt.pattern, A.PatStruct):
                 return self._emit_let_struct(stmt, indent=indent)
@@ -1635,6 +1916,71 @@ class CCodeGen:
             # keeps the emitted code deterministic under -O2 and under valgrind.
             return [f"{indent}{decl_type} {c_name} = 0;"]
         return [f"{indent}{decl_type} {c_name} = {value};"]
+
+    def _emit_let_dyn(
+        self, stmt: A.LetStmt, dyn_type: str, *, indent: str
+    ) -> list[str]:
+        """`let b: Box<dyn T> = Box::new(S { .. });` becomes a malloc'd boxed pair.
+
+        The constructor takes the struct by value, copies it onto the heap and
+        pairs the copy with the vtable for its concrete type. The local owns the
+        copy, so the scope exit of this `let` frees it through the same drop
+        registry every other owning local uses.
+        """
+        trait = dyn_type[len("pg_dyn_") :]
+        if not isinstance(stmt.pattern, A.PatIdent):
+            raise C99UnsupportedError("destructuring a trait object", stmt.line)
+        source = stmt.value
+        if (
+            isinstance(source, A.Call)
+            and isinstance(source.func, A.Path)
+            and source.func.segments[-2:] == ["Box", "new"]
+            and len(source.args) == 1
+        ):
+            source = source.args[0]
+        if not isinstance(source, A.StructLiteral):
+            raise C99UnsupportedError(
+                f"`Box<dyn {trait}>` from this expression "
+                "(only `Box::new(Struct { .. })` allocates one)",
+                stmt.line,
+            )
+        target = source.path
+        if target not in self._dyn_targets.get(trait, []):
+            raise C99UnsupportedError(
+                f"`{target}` does not implement `{trait}`", stmt.line
+            )
+        self._counter += 1
+        c_name = f"v{self._counter}_{stmt.pattern.name}"
+        var = _Var(c_name=c_name, c_type=dyn_type)
+        self._scopes[-1][stmt.pattern.name] = var
+        self._owned[-1].append(var)
+        init = f"{dyn_type}_from_{target}({self._struct_literal(source)})"
+        return [f"{indent}{dyn_type} {c_name} = {init};"]
+
+    def _dyn_method_call(self, node: A.MethodCall, dyn_type: str) -> str:
+        """`b.area()` on a trait object dispatches through the vtable slot.
+
+        The receiver must be a local name: the emitted call reads it twice
+        (`b.vt->area(b.self)`), so an arbitrary expression would be evaluated
+        twice.
+        """
+        trait = dyn_type[len("pg_dyn_") :]
+        if not isinstance(node.receiver, A.Ident):
+            raise C99UnsupportedError(
+                f"`Box<dyn {trait}>` dispatch on a value that is not a local binding",
+                node.line,
+            )
+        methods = dict(self._traits[trait])
+        if node.method not in methods:
+            raise C99UnsupportedError(
+                f"`{trait}` has no method `{node.method}`", node.line
+            )
+        if node.args:
+            raise C99UnsupportedError(
+                f"`{trait}::{node.method}` with arguments", node.line
+            )
+        receiver = self._expr(node.receiver)
+        return f"(({receiver}).vt->{node.method}(({receiver}).self))"
 
     def _emit_let_struct(self, stmt: A.LetStmt, *, indent: str) -> list[str]:
         """`let Pt { x, y } = p;` copies the scalar/borrowed fields out.
@@ -2313,6 +2659,8 @@ class CCodeGen:
 
     def _method_call(self, node: A.MethodCall) -> str:
         receiver_type = self._infer(node.receiver)
+        if receiver_type is not None and receiver_type.startswith("pg_dyn_"):
+            return self._dyn_method_call(node, receiver_type)
         receiver = self._expr(node.receiver)
         if receiver_type == STRING_C_TYPE:
             if node.method == "len" and not node.args:
