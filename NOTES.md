@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3404 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3409 passed, 93 skipped, 648 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3614,3 +3614,30 @@ payload; the C99 closure path only captures scalars and was not exercised for a
 tagged payload, so they remain refusals. Payloads stay inside the
 scalar/`String` set 10.107 already accepts; a `Vec` payload is not marshalled
 through these methods.
+
+## Trait defaults are a binding problem, not a new subsystem
+
+Trait declarations and impl blocks were already parsed and classified; the
+translator simply threw the relationship away. `translate_impl` ignored
+`impl.trait`, and `translate_trait` replaced every body with
+`raise NotImplementedError`, so `impl Greet for P { fn hi }` produced a `P`
+with only `hi` even when the trait supplied `twice`.
+
+**The fix is two dictionaries and one ordering rule.** `trait_defaults` keeps
+bodies, `trait_abstract` keeps bodyless declarations, and both are filled in
+the *pre-scan* pass, because struct classes are emitted before the trait item
+is translated; recording them during `translate_trait` alone left the first
+impl empty. `_inherited_defaults` then re-binds the defaults the impl did not
+provide, skipping names the impl defined, so an explicit body still wins.
+
+**Abstract methods get a stub, not a copy.** Re-emitting a bodyless
+declaration would invent a body; leaving it out made the call fail with
+`AttributeError: 'P' object has no attribute 'go'`, which names the struct
+instead of the missing override. A stub that raises `NotImplementedError`
+keeps the diagnostic on the trait contract.
+
+**What this says about the "architecture" items.** Traits did not need a new
+type system: the obligations, the impl records and the diagnostics already
+live in `compiler/types/traits.py`. What was missing was the join between the
+AST carry and the backend emit. That is the pattern for the rest of the
+list — wire the existing pass, do not rebuild it.

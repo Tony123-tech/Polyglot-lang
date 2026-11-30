@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A trait method with a body is now a default: an `impl` that omits it still
+  answers the call, an impl body overrides it, and a bodyless declaration
+  raises `NotImplementedError` at the call instead of vanishing (SPEC 10.138).
+
 - C99 `v.rotate_left(n)` / `v.rotate_right(n)` rotate through a temporary
   buffer that is freed in the helper, abort above `len`, and work on element
   pointers (SPEC 10.137).

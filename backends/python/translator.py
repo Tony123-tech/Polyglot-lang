@@ -2086,6 +2086,13 @@ class Translator:
         self.enum_variants: dict[str, set[str]] = {}
         self.constant_names: set[str] = set()
         self.impl_blocks: dict[str, list[ImplBlock]] = {}
+        #: Trait default methods, by trait name, kept so an `impl` that
+        #: omits one can still answer the call (SPEC 10.138).
+        self.trait_defaults: dict[str, list[ast.FnDecl]] = {}
+        #: Trait methods declared without a body, kept so an impl that omits
+        #: one fails at the call with NotImplementedError rather than an
+        #: AttributeError naming the struct (SPEC 10.138).
+        self.trait_abstract: dict[str, list[ast.FnDecl]] = {}
         self._function_signatures: dict[str, list[str | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
@@ -2179,6 +2186,18 @@ class Translator:
                 self._function_return_types[item.name] = self._binding_type_name(
                     item.ret
                 )
+            elif isinstance(item, TraitDecl):
+                # Recorded in the pre-scan because struct classes are emitted
+                # before the trait item itself is translated (SPEC 10.138).
+                self.trait_defaults.setdefault(item.name, [])
+                self.trait_abstract.setdefault(item.name, [])
+                for trait_item in item.items:
+                    if trait_item.fn is None:
+                        continue
+                    if trait_item.fn.body is not None:
+                        self.trait_defaults[item.name].append(trait_item.fn)
+                    else:
+                        self.trait_abstract[item.name].append(trait_item.fn)
             elif isinstance(item, ImplBlock):
                 target = self._type_name_of(item.ty)
                 self.impl_blocks.setdefault(target, []).append(item)
@@ -2718,9 +2737,52 @@ class Translator:
                             is_method=self._fn_is_method(sub),
                         )
                     )
+            methods.extend(self._inherited_defaults(impl, methods))
             return methods
         finally:
             self._current_impl_type = previous_impl_type
+
+    def _inherited_defaults(
+        self, impl: ImplBlock, methods: list[ast.stmt]
+    ) -> list[ast.stmt]:
+        """Default trait methods the `impl` did not override.
+
+        An `impl Greet for P` that defines only `hi` still answers `twice`;
+        the trait body is re-bound to the impl target and emitted as a method
+        of the same class. Only bodies the trait actually supplies are
+        inherited — a declaration without a body stays abstract and is not
+        copied, so a missing override still fails at the call site.
+        """
+        if impl.trait is None:
+            return []
+        trait_name = self._type_name_of(impl.trait)
+        defaults = self.trait_defaults.get(trait_name)
+        abstracts = self.trait_abstract.get(trait_name)
+        if not defaults and not abstracts:
+            return []
+        provided = {stmt.name for stmt in methods if isinstance(stmt, ast.FunctionDef)}
+        out: list[ast.stmt] = []
+        for fn in defaults:
+            if fn.name in provided:
+                continue
+            out.append(self.translate_fn(fn, is_method=True))
+        abstract = abstracts or []
+        for fn in abstract:
+            if fn.name in provided:
+                continue
+            method = self.translate_fn(fn, is_method=True)
+            method.body = [
+                ast.Raise(
+                    exc=ast.Call(
+                        func=ast.Name(id="NotImplementedError", ctx=ast.Load()),
+                        args=[],
+                        keywords=[],
+                    ),
+                    cause=None,
+                )
+            ]
+            out.append(method)
+        return out
 
     def _fn_is_method(self, fn: FnDecl) -> bool:
         if not fn.params:
@@ -2877,8 +2939,15 @@ class Translator:
 
     def translate_trait(self, t: TraitDecl) -> ast.ClassDef:
         body: list[ast.stmt] = []
+        self.trait_defaults.setdefault(t.name, [])
         for item in t.items:
             if item.fn is not None:
+                if item.fn.body is not None:
+                    # A default method keeps its body and is also recorded so
+                    # an `impl` that omits it can be completed (SPEC 10.138).
+                    self.trait_defaults[t.name].append(item.fn)
+                    body.append(self.translate_fn(item.fn, is_method=True))
+                    continue
                 fn = self.translate_fn(item.fn, is_method=True)
                 fn.body = [
                     ast.Raise(
