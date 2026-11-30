@@ -297,7 +297,7 @@ def render_type(ty: Type | None, aliases: dict[str, str] | None = None) -> str |
     if isinstance(ty, TypeSlice):
         return f"[{render_type(ty.inner, aliases) or '?'}]"
     if isinstance(ty, TypeArray):
-        return f"[{render_type(ty.elem, aliases) or '?'}]"
+        return f"[{render_type(ty.inner, aliases) or '?'}; {ty.size}]"
     if isinstance(ty, (TypeFn, TypeImplTrait, TypeDynTrait)):
         return None
     return None
@@ -846,7 +846,10 @@ class MoveChecker:
         if stripped is None:
             return None
         if stripped.startswith("[") and stripped.endswith("]"):
-            return stripped[1:-1]
+            inner = stripped[1:-1]
+            # `[T; N]` carries its length; the element type is what is before
+            # the semicolon (SPEC 10.140).
+            return inner.split(";", 1)[0].strip()
         args = _type_args(container)
         return args[0] if args else None
 

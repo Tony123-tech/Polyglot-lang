@@ -24,7 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3418 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3436 passed, 93 skipped, 655 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 646 passed, 2 skipped, 3108 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3614,6 +3614,35 @@ payload; the C99 closure path only captures scalars and was not exercised for a
 tagged payload, so they remain refusals. Payloads stay inside the
 scalar/`String` set 10.107 already accepts; a `Vec` payload is not marshalled
 through these methods.
+
+## Three seams, one lesson: look for the field that does not exist
+
+The three batches after the trait object shared a shape: a declared feature was
+not missing, it was dropped by a pass that read a field the node does not have,
+or by a rule that assumed a narrower shape than the AST allows.
+
+Arrays: `move_check.py` rendered `[T; N]` from `ty.elem`, but `TypeArray` carries
+`inner` and `size`. One wrong attribute name made every array annotation die
+before translation, so `[i64; 3]` looked unimplemented; fixing the render exposed
+that the rest of the lowering already worked.
+
+Tuples: the parser required an identifier after `.`, so `pair.0` was a
+`ParseError`. Making the field name digits (and splitting `0.1` back into two
+components, because the lexer sees a float) was enough, but assignment needed
+one more decision: a Python tuple cannot be written through, so a `mut` tuple
+becomes a list while an immutable one stays a tuple.
+
+Generic aliases: `_resolve_alias_type` walked `type Name = Target` without ever
+instantiating `Target`, so `Pair<i64>` expanded to `(T, T)`. Substitution now
+runs over the type tree at each use site. It is textual in the honest sense: it
+replaces parameters, it does not type-check the initialiser against them.
+
+Trait objects in containers followed the same method: find the seam where the
+annotation still exists (`ArrayExpr` in a `let`, `push` on a named receiver, a
+`Field` inside a `StructLiteral`), wrap `Box::new` there, and record the
+container's element trait per binding so a borrowed `&mut Vec<Box<dyn T>>`
+parameter keeps it. What is not wrapped is stated instead of promised:
+element assignment and enum payloads.
 
 ## Trait objects are a table, not a type
 

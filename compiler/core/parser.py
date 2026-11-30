@@ -1221,6 +1221,16 @@ class Parser:
             # Postfix: field / method
             if tok.type == TokenType.DOT:
                 self.advance()
+                if self.check(TokenType.NUMBER):
+                    # Tuple field access: `pair.0` is a Field with a numeric
+                    # name, so it keeps the same AST shape as a named field.
+                    # A nested access such as `pair.0.1` arrives as one float
+                    # token (`0.1`), so it is split back into its components.
+                    index = self.advance()
+                    for part in str(index.value).split("."):
+                        if part:
+                            left = Field(tok.line, tok.col, left, part)
+                    continue
                 if not self.check(TokenType.IDENT):
                     self.error("expected field or method name after '.'")
                 m = self.advance()

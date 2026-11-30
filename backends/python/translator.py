@@ -2133,6 +2133,7 @@ class Translator:
         self.struct_names: set[str] = set()
         self.struct_fields: dict[str, set[str]] = {}
         self.struct_field_types: dict[str, dict[str, str]] = {}
+        self.struct_field_type_nodes: dict[str, dict[str, Type]] = {}
         self._current_impl_type: str | None = None
         self.enum_names: set[str] = set()
         self.enum_variants: dict[str, set[str]] = {}
@@ -2152,6 +2153,8 @@ class Translator:
         self.generic_struct_names: set[str] = set()
         self.generic_type_names: set[str] = set()
         self.type_aliases: dict[str, Type] = {}
+        self.type_alias_params: dict[str, list[str]] = {}
+        self._vec_dyn_bindings: dict[str, str] = {}
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
@@ -2182,6 +2185,7 @@ class Translator:
         self.struct_names.clear()
         self.struct_fields.clear()
         self.struct_field_types.clear()
+        self.struct_field_type_nodes.clear()
         self._current_impl_type = None
         self.enum_names.clear()
         self.enum_variants.clear()
@@ -2189,6 +2193,8 @@ class Translator:
         self.generic_struct_names.clear()
         self.generic_type_names.clear()
         self.type_aliases.clear()
+        self.type_alias_params.clear()
+        self._vec_dyn_bindings.clear()
         self._loop_contexts.clear()
         self._temp_counter = 0
         self._binding_types.clear()
@@ -2211,6 +2217,9 @@ class Translator:
         for item in program.items:
             if isinstance(item, TypeAlias):
                 self.type_aliases[item.name] = item.ty
+                self.type_alias_params[item.name] = [
+                    param.name for param in item.generics
+                ]
         for item in program.items:
             if isinstance(item, StructDecl):
                 self.struct_names.add(item.name)
@@ -2221,6 +2230,9 @@ class Translator:
                     name: ty.name
                     for name, ty, _is_pub in item.fields
                     if isinstance(ty, TypeName)
+                }
+                self.struct_field_type_nodes[item.name] = {
+                    name: ty for name, ty, _is_pub in item.fields
                 }
                 if item.generics:
                     self.generic_struct_names.add(item.name)
@@ -2645,6 +2657,13 @@ class Translator:
             for numeric in [self._numeric_type_name(param.ty)]
             if numeric is not None
         }
+        previous_vec_dyn = self._vec_dyn_bindings
+        self._vec_dyn_bindings = dict(previous_vec_dyn)
+        for param in fn.params:
+            if isinstance(param.pattern, PatIdent):
+                trait = self._vec_dyn_trait(param.ty)
+                if trait is not None:
+                    self._vec_dyn_bindings[param.pattern.name] = trait
         previous_return_numeric = self._return_numeric_type
         self._return_numeric_type = self._numeric_type_name(fn.ret)
         previous_return_type_name = self._return_type_name
@@ -2665,6 +2684,7 @@ class Translator:
             self._return_numeric_type = previous_return_numeric
             self._return_type_name = previous_return_type_name
             self._return_type = previous_return_type
+            self._vec_dyn_bindings = previous_vec_dyn
         if not body:
             body = [ast.Pass()]
         if (
@@ -2823,6 +2843,15 @@ class Translator:
         if isinstance(bound, TypeName):
             return bound.name
         return None
+
+    @staticmethod
+    def _vec_dyn_trait(ty) -> str | None:
+        """Trait name of a `Vec<Box<dyn Trait>>` annotation, or None."""
+        while isinstance(ty, TypeRef):
+            ty = ty.inner
+        if not isinstance(ty, TypeName) or ty.name != "Vec" or len(ty.args) != 1:
+            return None
+        return Translator._dyn_trait_name(ty.args[0])
 
     @staticmethod
     def _box_new_value(node) -> object | None:
@@ -2985,7 +3014,66 @@ class Translator:
             and ty.name not in seen
         ):
             seen.add(ty.name)
-            ty = self.type_aliases[ty.name]
+            target = self.type_aliases[ty.name]
+            params = self.type_alias_params.get(ty.name) or []
+            if params and ty.args:
+                target = self._substitute_type(
+                    target,
+                    dict(zip(params, ty.args)),
+                )
+            ty = target
+        return ty
+
+    def _substitute_type(self, ty: Type, mapping: dict[str, Type]) -> Type:
+        """Replace type parameters by their arguments in an alias body."""
+        if isinstance(ty, TypeName):
+            if ty.name in mapping:
+                return mapping[ty.name]
+            return TypeName(
+                ty.line,
+                ty.col,
+                ty.name,
+                [self._substitute_type(arg, mapping) for arg in ty.args],
+                span=ty.span,
+            )
+        if isinstance(ty, TypeRef):
+            return TypeRef(
+                ty.line,
+                ty.col,
+                self._substitute_type(ty.inner, mapping),
+                ty.mutable,
+                span=ty.span,
+            )
+        if isinstance(ty, TypeSlice):
+            return TypeSlice(
+                ty.line,
+                ty.col,
+                self._substitute_type(ty.inner, mapping),
+                span=ty.span,
+            )
+        if isinstance(ty, TypeArray):
+            return TypeArray(
+                ty.line,
+                ty.col,
+                self._substitute_type(ty.inner, mapping),
+                ty.size,
+                span=ty.span,
+            )
+        if isinstance(ty, TypeTuple):
+            return TypeTuple(
+                ty.line,
+                ty.col,
+                [self._substitute_type(elem, mapping) for elem in ty.elems],
+                span=ty.span,
+            )
+        if isinstance(ty, TypeFn):
+            return TypeFn(
+                ty.line,
+                ty.col,
+                [self._substitute_type(param, mapping) for param in ty.params],
+                None if ty.ret is None else self._substitute_type(ty.ret, mapping),
+                span=ty.span,
+            )
         return ty
 
     def _type_name_of(self, ty: Type) -> str:
@@ -3462,6 +3550,28 @@ class Translator:
         else:
             value = (
                 value_expr if value_expr is not None else self.translate_expr(s.value)
+            )
+        vec_dyn = self._vec_dyn_trait(s.ty)
+        if vec_dyn is not None and isinstance(s.value, ArrayExpr):
+            elems: list[ast.expr] = []
+            for elem in s.value.elems:
+                inner = self._box_new_value(elem)
+                elems.append(
+                    self._box_dyn(inner, vec_dyn)
+                    if inner is not None
+                    else self.translate_expr(elem)
+                )
+            value = ast.List(elts=elems, ctx=ast.Load())
+        if vec_dyn is not None:
+            self._vec_dyn_bindings[s.pattern.name] = vec_dyn
+        mut_tuple = (s.mutable or s.pattern.mutable) and isinstance(
+            self._resolve_alias_type(s.ty), TypeTuple
+        )
+        if mut_tuple:
+            # A tuple has no writable fields; a `mut` tuple is lowered to a
+            # list so `p.0 = x` keeps working (SPEC 10.141).
+            value = ast.Call(
+                func=ast.Name(id="list", ctx=ast.Load()), args=[value], keywords=[]
             )
         if numeric_type is not None:
             value = self._coerce_numeric(value, numeric_type)
@@ -6037,9 +6147,20 @@ class Translator:
         self, e: MethodCall, recv: ast.expr
     ) -> ast.expr | None:
         if e.method == "push" and len(e.args) == 1 and self._is_vec_expr(e.receiver):
+            trait = (
+                self._vec_dyn_bindings.get(e.receiver.name)
+                if isinstance(e.receiver, Ident)
+                else None
+            )
+            inner = self._box_new_value(e.args[0]) if trait else None
+            pushed = (
+                self._box_dyn(inner, trait)
+                if trait and inner is not None
+                else self.translate_expr(e.args[0])
+            )
             return ast.Call(
                 func=ast.Name(id="_vec_push", ctx=ast.Load()),
-                args=[recv, self.translate_expr(e.args[0])],
+                args=[recv, pushed],
                 keywords=[],
             )
         if e.method == "pop" and not e.args and self._is_vec_expr(e.receiver):
@@ -7396,6 +7517,12 @@ class Translator:
             return self._handle_tail_methods(e, recv)
         if isinstance(e, Field):
             recv = self.translate_expr(e.receiver)
+            if e.name.isdigit():
+                return ast.Subscript(
+                    value=recv,
+                    slice=ast.Constant(value=int(e.name)),
+                    ctx=ast.Load(),
+                )
             return ast.Attribute(value=recv, attr=e.name, ctx=ast.Load())
         if isinstance(e, Index):
             recv = self.translate_expr(e.receiver)
@@ -7615,10 +7742,17 @@ class Translator:
                 keywords=[],
             )
         if name in self.struct_names:
-            keywords: list[ast.keyword] = [
-                ast.keyword(arg=key, value=self.translate_expr(value))
-                for key, value in e.fields
-            ]
+            field_types = self.struct_field_type_nodes.get(name, {})
+            keywords: list[ast.keyword] = []
+            for key, value in e.fields:
+                trait = self._dyn_trait_name(field_types.get(key))
+                inner = self._box_new_value(value) if trait else None
+                translated = (
+                    self._box_dyn(inner, trait)
+                    if trait and inner is not None
+                    else self.translate_expr(value)
+                )
+                keywords.append(ast.keyword(arg=key, value=translated))
             if rest_fields is not None:
                 keywords.append(ast.keyword(arg=None, value=rest_fields))
             return ast.Call(
@@ -7641,6 +7775,12 @@ class Translator:
             return ast.Name(id=e.name, ctx=ast.Store())
         if isinstance(e, Field):
             recv = self.translate_expr(e.receiver)
+            if e.name.isdigit():
+                return ast.Subscript(
+                    value=recv,
+                    slice=ast.Constant(value=int(e.name)),
+                    ctx=ast.Store(),
+                )
             return ast.Attribute(value=recv, attr=e.name, ctx=ast.Store())
         if isinstance(e, Index):
             recv = self.translate_expr(e.receiver)

@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `[T; N]` annotations, `pair.0` tuple fields (read and write), generic type
+  aliases with parameter substitution, and `Vec<Box<dyn Trait>>` /
+  `Box<dyn Trait>` struct fields all work on the Python backend (SPEC
+  10.140-10.142).
+
 - `Box<dyn Trait>` now dispatches at run time on the Python backend: a dyn
   annotation boxes the concrete value behind a method table built from the
   trait, a dyn parameter or factory result answers the concrete impl's method,
