@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `v.insert(i, x)`, `v.remove(i)` and `v.reverse()` lower to per-element
+  helpers with `memmove` tail shifting and an abort on a bad index; a shared
+  `&Vec` is refused (SPEC 10.133).
+
 - C99 `v.swap(i, j)` exchanges two Vec slots through a per-element helper
   that aborts on an out-of-range index; a shared `&Vec` and a wrong
   argument count are refused (SPEC 10.132).

@@ -472,3 +472,59 @@ def test_vec_swap_rejects_a_borrowed_vec_and_a_short_argument_list() -> None:
     short = "fn main() -> i64 { let mut v: Vec<i64> = vec![1]; v.swap(0); 1 }"
     with pytest.raises(C99UnsupportedError, match="`swap` with two arguments"):
         emit(_program(short))
+
+
+def test_vec_insert_shifts_the_tail_to_make_room(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 3]; v.insert(1, 2); "
+        "v[1] * 10 + v[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 23
+
+
+def test_vec_insert_after_growth_keeps_every_element(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2, 3]; "
+        "v.insert(3, 4); v[3] * 10 + v.len() }"
+    )
+    assert _run_standalone(source, tmp_path) == 44
+
+
+def test_vec_remove_returns_the_element_and_shifts(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2, 3]; "
+        "let x = v.remove(0); x * 10 + v.len() }"
+    )
+    assert _run_standalone(source, tmp_path) == 12
+
+
+def test_vec_insert_and_remove_move_string_pointers(tmp_path: Path) -> None:
+    source = (
+        'fn main() -> i64 { let mut v: Vec<String> = vec!["a", "c"]; '
+        'v.insert(1, "b"); let x = v.remove(0); v.len() }'
+    )
+    assert _run_standalone(source, tmp_path) == 2
+
+
+def test_vec_reverse_swaps_the_ends(tmp_path: Path) -> None:
+    source = (
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2, 3]; v.reverse(); "
+        "v[0] * 10 + v[2] }"
+    )
+    assert _run_standalone(source, tmp_path) == 31
+
+
+def test_vec_mutating_methods_take_a_mutable_borrow(tmp_path: Path) -> None:
+    source = (
+        "fn f(v: &mut Vec<i64>) { v.insert(0, 9); v.reverse(); } "
+        "fn main() -> i64 { let mut v: Vec<i64> = vec![1, 2]; f(&mut v); "
+        "v[0] * 10 + v[1] }"
+    )
+    assert _run_standalone(source, tmp_path) == 21
+
+
+def test_vec_mutating_methods_refuse_a_shared_borrow() -> None:
+    for body in ("v.insert(0, 1)", "v.reverse()", "v.remove(0)"):
+        source = f"fn f(v: &Vec<i64>) {{ {body}; }} fn main() -> i64 {{ 1 }}"
+        with pytest.raises(C99UnsupportedError, match="borrowed `Vec`"):
+            emit(_program(source))

@@ -1163,6 +1163,40 @@ class CCodeGen:
                     "    v->data[j] = t;",
                     "}",
                     "",
+                    f"static inline void {name}_insert({name} *v, long long i, "
+                    f"{elem_ct} x) {{",
+                    "    if (i < 0LL || (unsigned long long)i > "
+                    "(unsigned long long)v->len) abort();",
+                    "    if (v->len == v->cap) {",
+                    "        long long ncap = v->cap ? v->cap * 2 : 4;",
+                    f"        v->data = ({elem_ct} *)realloc(",
+                    f"            v->data, (size_t)ncap * sizeof({elem_ct}));",
+                    "        v->cap = ncap;",
+                    "    }",
+                    "    memmove(&v->data[i + 1], &v->data[i], "
+                    f"(size_t)(v->len - i) * sizeof({elem_ct}));",
+                    "    v->data[i] = x;",
+                    "    v->len++;",
+                    "}",
+                    "",
+                    f"static inline {elem_ct} {name}_remove({name} *v, long long i) {{",
+                    "    if (i < 0LL || (unsigned long long)i >= "
+                    "(unsigned long long)v->len) abort();",
+                    f"    {elem_ct} x = v->data[i];",
+                    "    memmove(&v->data[i], &v->data[i + 1], "
+                    f"(size_t)(v->len - i - 1) * sizeof({elem_ct}));",
+                    "    v->len--;",
+                    "    return x;",
+                    "}",
+                    "",
+                    f"static inline void {name}_reverse({name} *v) {{",
+                    "    for (long long i = 0, j = v->len - 1; i < j; i++, j--) {",
+                    f"        {elem_ct} t = v->data[i];",
+                    "        v->data[i] = v->data[j];",
+                    "        v->data[j] = t;",
+                    "    }",
+                    "}",
+                    "",
                     f"static inline void __poly_drop_{name[3:]}({name} *v) {{",
                     "    free(v->data);",
                     "    v->data = 0;",
@@ -1583,6 +1617,29 @@ class CCodeGen:
                 return [
                     f"{indent}{vec_type}_swap({target}, {self._expr(expr.args[0])}, "
                     f"{self._expr(expr.args[1])});"
+                ]
+        if isinstance(expr, A.MethodCall) and expr.method in ("insert", "reverse"):
+            vec_type = self._infer(expr.receiver)
+            if self._is_vec_type(vec_type):
+                if self._vec_ref_kind(expr.receiver) == "const":
+                    raise C99UnsupportedError(
+                        f"`{expr.method}` on a borrowed `Vec`", expr.line
+                    )
+                if expr.method == "insert" and len(expr.args) != 2:
+                    raise C99UnsupportedError("`insert` with two arguments", expr.line)
+                if expr.method == "reverse" and expr.args:
+                    raise C99UnsupportedError("`reverse` takes no arguments", expr.line)
+                receiver = self._expr(expr.receiver)
+                target = (
+                    receiver
+                    if self._vec_ref_kind(expr.receiver) is not None
+                    else f"&{receiver}"
+                )
+                if expr.method == "reverse":
+                    return [f"{indent}{vec_type}_reverse({target});"]
+                return [
+                    f"{indent}{vec_type}_insert({target}, "
+                    f"{self._expr(expr.args[0])}, {self._expr(expr.args[1])});"
                 ]
         if isinstance(expr, A.IfExpr):
             return self._emit_if(expr, indent=indent, as_value=False)
@@ -2214,6 +2271,20 @@ class CCodeGen:
                     else f"&{receiver}"
                 )
                 return f"{receiver_type}_{node.method}({target})"
+            if node.method == "remove":
+                if len(node.args) != 1:
+                    raise C99UnsupportedError("`remove` takes one index", node.line)
+                if self._vec_ref_kind(node.receiver) == "const":
+                    raise C99UnsupportedError("`remove` on a borrowed `Vec`", node.line)
+                elem_ct = next(
+                    ct for ct, name in self._vecs.items() if name == receiver_type
+                )
+                target = (
+                    receiver
+                    if self._vec_ref_kind(node.receiver) is not None
+                    else f"&{receiver}"
+                )
+                return f"{receiver_type}_remove({target}, {self._expr(node.args[0])})"
             if node.method in ("push", "swap"):
                 raise C99UnsupportedError(
                     f"`{node.method}` used in expression position", node.line
@@ -2745,6 +2816,12 @@ class CCodeGen:
                         ct for ct, name in self._vecs.items() if name == receiver_type
                     )
                     return f"pg_option_{_CT_NAME[elem_ct]}"
+            if node.method == "remove" and len(node.args) == 1:
+                receiver_type = self._infer(node.receiver)
+                if receiver_type in self._vecs.values():
+                    return next(
+                        ct for ct, name in self._vecs.items() if name == receiver_type
+                    )
             receiver_type = self._infer(node.receiver)
             if self._is_option_type(receiver_type):
                 if node.method in ("is_some", "is_none") and not node.args:
