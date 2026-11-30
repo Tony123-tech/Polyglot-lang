@@ -1413,6 +1413,8 @@ class CCodeGen:
 
     def _emit_let(self, stmt: A.LetStmt, *, indent: str) -> list[str]:
         if not isinstance(stmt.pattern, A.PatIdent):
+            if isinstance(stmt.pattern, A.PatStruct):
+                return self._emit_let_struct(stmt, indent=indent)
             raise C99UnsupportedError("destructuring `let`", stmt.line)
         if stmt.else_branch is not None:
             raise C99UnsupportedError("`let ... else`", stmt.line)
@@ -1498,6 +1500,43 @@ class CCodeGen:
             # keeps the emitted code deterministic under -O2 and under valgrind.
             return [f"{indent}{decl_type} {c_name} = 0;"]
         return [f"{indent}{decl_type} {c_name} = {value};"]
+
+    def _emit_let_struct(self, stmt: A.LetStmt, *, indent: str) -> list[str]:
+        """`let Pt { x, y } = p;` copies the scalar/borrowed fields out.
+
+        The struct value is materialised into one temporary, then each bound
+        field becomes its own local. A field that owns a buffer is refused: a
+        shallow copy would duplicate the pointer and free it twice.
+        """
+        pat = stmt.pattern
+        fields = self._structs.get(pat.path)
+        if fields is None:
+            raise C99UnsupportedError(f"unknown struct `{pat.path}`", stmt.line)
+        field_map = dict(fields)
+        for fname, fpat in pat.fields:
+            if fname not in field_map:
+                raise C99UnsupportedError(f"field `{pat.path}.{fname}`", stmt.line)
+            if not isinstance(fpat, (A.PatIdent, A.PatWildcard)):
+                raise C99UnsupportedError("nested destructuring pattern", stmt.line)
+            if self._drop_fn_name(field_map[fname]) is not None:
+                raise C99UnsupportedError(
+                    f"destructuring a struct that owns field `{fname}` "
+                    "(copy the scalar fields instead)",
+                    stmt.line,
+                )
+        value = self._expr(stmt.value)
+        self._counter += 1
+        tmp = f"v{self._counter}_{pat.path.lower()}"
+        lines = [f"{indent}pg_{pat.path} {tmp} = {value};"]
+        for fname, fpat in pat.fields:
+            if isinstance(fpat, A.PatWildcard):
+                continue
+            ct = field_map[fname]
+            self._counter += 1
+            local_name = f"v{self._counter}_{fpat.name}"
+            self._scopes[-1][fpat.name] = _Var(c_name=local_name, c_type=ct)
+            lines.append(f"{indent}{ct} {local_name} = {tmp}.{fname};")
+        return lines
 
     def _emit_expr_stmt(self, stmt: A.ExprStmt, *, indent: str) -> list[str]:
         expr = stmt.expr

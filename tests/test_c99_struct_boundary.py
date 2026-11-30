@@ -156,3 +156,45 @@ def test_moving_an_owned_local_into_a_struct_field_is_refused():
                 "let b: Bag = Bag { xs: xs }; 0 }"
             )
         )
+
+
+def test_struct_destructuring_let_copies_the_fields(tmp_path):
+    source = (
+        "struct Pt { x: i64, y: i64 }\n"
+        "fn main() -> i64 { let p: Pt = Pt { x: 3, y: 4 }; "
+        "let Pt { x, y } = p; x + y }"
+    )
+    text = emit(_program(source))
+    assert "pg_Pt v2_pt = v1_p;" in text
+    assert "long long v3_x = v2_pt.x;" in text
+    assert "long long v4_y = v2_pt.y;" in text
+    assert _run_standalone(source, tmp_path) == 7
+
+
+def test_struct_destructuring_allows_a_wildcard_field(tmp_path):
+    source = (
+        "struct Pt { x: i64, y: i64 }\n"
+        "fn main() -> i64 { let p: Pt = Pt { x: 3, y: 4 }; "
+        "let Pt { x, .. } = p; x }"
+    )
+    assert _run_standalone(source, tmp_path) == 3
+
+
+def test_struct_destructuring_with_an_owned_field_is_refused():
+    source = (
+        "struct Bag { v: Vec<i64> }\n"
+        "fn m() -> i64 { let b: Bag = Bag { v: vec![1] }; "
+        "let Bag { v } = b; 0 }"
+    )
+    with pytest.raises(C99UnsupportedError, match="owns field `v`"):
+        emit(_program(source))
+
+
+def test_struct_destructuring_with_an_unknown_field_is_refused():
+    source = (
+        "struct Pt { x: i64, y: i64 }\n"
+        "fn m() -> i64 { let p: Pt = Pt { x: 3, y: 4 }; "
+        "let Pt { z } = p; 0 }"
+    )
+    with pytest.raises(C99UnsupportedError, match="field `Pt.z`"):
+        emit(_program(source))

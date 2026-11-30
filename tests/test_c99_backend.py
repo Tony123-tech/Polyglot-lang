@@ -647,6 +647,15 @@ def test_result_wildcard_patterns_match_without_binding():
     assert "(v1_r.tag == pg_result_i64_String_ok ? 1LL : 0LL)" in text
 
 
+def test_struct_destructuring_let_agrees_with_the_python_backend():
+    source = (
+        "struct Pt { x: i64, y: i64 }\n"
+        "fn m() -> i64 { let p: Pt = Pt { x: 3, y: 4 }; "
+        "let Pt { x, y } = p; x + y }"
+    )
+    assert _python(source)["m"]() == 7
+
+
 def test_vec_pop_first_last_agree_with_the_python_backend():
     source = (
         "fn m() -> i64 { let mut v: Vec<i64> = vec![10, 20]; "

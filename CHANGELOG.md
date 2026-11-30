@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- C99 `let Pt { x, y } = p;` copies scalar and borrowed-`String` fields out
+  of a temporary; an owning field or a nested pattern is refused by name, and
+  tuple destructuring stays a documented C99 exemption (SPEC 10.129).
+
 - A CLI command writing to a closed pipe (`polyglot explain E001 | head`) exits
   141 quietly instead of printing a `BrokenPipeError` traceback (SPEC 10.128).
 
