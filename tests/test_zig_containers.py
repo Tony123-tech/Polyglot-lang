@@ -254,3 +254,32 @@ def test_zig_generic_function_gets_type_arguments():
     """
     ns = _run(src)
     assert ns["main"]() == 10
+
+
+def test_zig_capture_free_closure_lifts_to_function():
+    src = """
+    fn main() -> i64 {
+        let add = |a: i64, b: i64| a + b;
+        let neg = |x: i64| { if x > 0 { 0 - x } else { x } };
+        add(2, 3) + neg(4)
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 1
+
+
+def test_zig_closure_capture_is_rejected_by_name():
+    from compiler.frontend.errors import PolyglotError
+    from zig import compile_zig
+
+    src = """
+    fn main() -> i64 {
+        let k = 3;
+        let f = |x: i64| x * k;
+        f(2)
+    }
+    """
+    with pytest.raises(PolyglotError) as error:
+        compile_zig(parse(lex(src)))
+    assert error.value.code == "E008"
+    assert "k" in str(error.value)
