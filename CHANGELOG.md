@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `static_assert!` folds a constant condition at compile time: false stops
+  the build, true leaves no statement (SPEC 10.205).
+
 - `lsp --port N` serves the language server over loopback TCP, and
   `--log FILE` records requests and notifications (SPEC 10.204).
 

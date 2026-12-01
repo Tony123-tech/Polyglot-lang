@@ -3,7 +3,10 @@
 The parser keeps ``name!(...)`` as a :class:`MacroCall` node.  This pass folds
 the macros whose value is known before code generation (``stringify!``,
 ``concat!``, ``line!``, ``column!``, ``file!``, ``env!``, ``option_env!``,
-``include_str!``) and rejects ``compile_error!``.  Because the value becomes an
+``include_str!``) and rejects ``compile_error!``.  ``static_assert!`` is a
+statement macro: a constant condition that folds to ``false`` is a compile
+error, and one that folds to ``true`` leaves no statement behind, so no backend
+has to know the macro exists.  Because the value becomes an
 ordinary literal, every backend sees the same node and the parity guarantee is
 unchanged.
 
@@ -90,6 +93,135 @@ def _resolve_include(call: ast.MacroCall, file: Path | None) -> Path:
             "check that the path exists and is a regular file",
         )
     return target
+
+
+def _constant(expr: ast.Expr) -> object:
+    """Fold a constant expression over literals, or raise."""
+    if isinstance(expr, ast.Paren):
+        return _constant(expr.inner)
+    if isinstance(expr, ast.LitInt):
+        return expr.value
+    if isinstance(expr, ast.LitFloat):
+        return expr.value
+    if isinstance(expr, ast.LitStr):
+        return expr.value
+    if isinstance(expr, ast.LitBool):
+        return expr.value
+    if isinstance(expr, ast.Unary):
+        value = _constant(expr.operand)
+        if expr.op == "!":
+            if not isinstance(value, bool):
+                raise _not_constant(expr)
+            return not value
+        if (
+            expr.op == "-"
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        ):
+            return -value
+        raise _not_constant(expr)
+    if isinstance(expr, ast.Binary):
+        left = _constant(expr.left)
+        right = _constant(expr.right)
+        return _binary(expr, left, right)
+    raise _not_constant(expr)
+
+
+def _not_constant(expr: ast.Expr) -> BuiltinMacroError:
+    return BuiltinMacroError(
+        "static_assert! needs a constant condition",
+        expr.line,
+        expr.col,
+        "reduce it to literals with !, &&, ||, +, -, *, / and comparisons",
+    )
+
+
+def _binary(expr: ast.Binary, left: object, right: object) -> object:
+    op = expr.op
+    if op == "&&":
+        return bool(left) and bool(right)
+    if op == "||":
+        return bool(left) or bool(right)
+    if op in {"+", "-", "*", "/"}:
+        if isinstance(left, bool) or isinstance(right, bool):
+            raise _not_constant(expr)
+        if not isinstance(left, (int, float)) or not isinstance(right, (int, float)):
+            raise _not_constant(expr)
+        if op == "+":
+            return left + right
+        if op == "-":
+            return left - right
+        if op == "*":
+            return left * right
+        if right == 0:
+            raise BuiltinMacroError(
+                "static_assert! divides by zero",
+                expr.line,
+                expr.col,
+                "the condition is evaluated while compiling",
+            )
+        return left / right
+    if op in {"==", "!=", "<", ">", "<=", ">="}:
+        try:
+            if op == "==":
+                return left == right
+            if op == "!=":
+                return left != right
+            if op == "<":
+                return left < right
+            if op == ">":
+                return left > right
+            if op == "<=":
+                return left <= right
+            return left >= right
+        except TypeError as error:
+            raise _not_constant(expr) from error
+    raise _not_constant(expr)
+
+
+def _assert_message(call: ast.MacroCall) -> str:
+    if isinstance(call.args, str) or not call.args:
+        raise BuiltinMacroError(
+            "static_assert! takes a condition",
+            call.line,
+            call.col,
+            "write static_assert!(1 + 1 == 2)",
+        )
+    if len(call.args) > 2:
+        raise BuiltinMacroError(
+            f"static_assert! takes a condition and an optional message, got {len(call.args)}",
+            call.line,
+            call.col,
+            'write static_assert!(condition, "message")',
+        )
+    if len(call.args) == 2:
+        message = call.args[1]
+        if not isinstance(message, ast.LitStr):
+            raise BuiltinMacroError(
+                "static_assert! message must be a string literal",
+                message.line,
+                message.col,
+                'write static_assert!(condition, "message")',
+            )
+        return message.value
+    return ""
+
+
+def _static_assert(call: ast.MacroCall) -> None:
+    """Reject a false constant condition; a true one emits nothing."""
+    message = _assert_message(call)
+    condition = _constant(call.args[0])
+    if not isinstance(condition, bool):
+        raise BuiltinMacroError(
+            "static_assert! condition must be a boolean",
+            call.line,
+            call.col,
+            "compare values, or use !",
+        )
+    if condition:
+        return
+    text = message or "static assertion failed"
+    raise BuiltinMacroError(text, call.line, call.col, "the condition folds to false")
 
 
 def _expand(call: ast.MacroCall, file: Path | None) -> ast.Expr:
@@ -212,8 +344,28 @@ def expand_builtin_macros(
     return _rewrite_value(program, path)  # type: ignore[return-value]
 
 
+def _statement_macro(value: object) -> ast.MacroCall | None:
+    """Return the macro a statement exists only to invoke, if any."""
+    if (
+        isinstance(value, ast.ExprStmt)
+        and isinstance(value.expr, ast.MacroCall)
+        and value.expr.path == "static_assert"
+    ):
+        return value.expr
+    if isinstance(value, ast.MacroCall) and value.path == "static_assert":
+        return value
+    return None
+
+
 def _rewrite_value(value: object, file: Path | None) -> object:
     if isinstance(value, ast.MacroCall):
+        if value.path == "static_assert":
+            raise BuiltinMacroError(
+                "static_assert! is a statement",
+                value.line,
+                value.col,
+                "put it on its own line, ending with a semicolon",
+            )
         if value.path not in BUILTIN_NAMES:
             value.args = _rewrite_value(value.args, file)  # type: ignore[assignment]
             return value
@@ -225,7 +377,14 @@ def _rewrite_value(value: object, file: Path | None) -> object:
             setattr(value, field.name, _rewrite_value(getattr(value, field.name), file))
         return value
     if isinstance(value, list):
-        return [_rewrite_value(item, file) for item in value]
+        output = []
+        for item in value:
+            call = _statement_macro(item)
+            if call is not None:
+                _static_assert(call)
+                continue
+            output.append(_rewrite_value(item, file))
+        return output
     if isinstance(value, tuple):
         return tuple(_rewrite_value(item, file) for item in value)
     return value
