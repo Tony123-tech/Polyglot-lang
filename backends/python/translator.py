@@ -37,6 +37,7 @@ from __future__ import annotations
 import ast
 import itertools
 import math
+import re
 import struct
 import sys
 from copy import deepcopy
@@ -240,6 +241,19 @@ _SAFE_BUILTINS = frozenset(
         "__build_class__",  # required for class definitions
     }
 )
+
+
+_FIXED_POINT = re.compile(r":\.(\d+)\}")
+
+
+def _fixed_point_specs(text: str) -> str:
+    """Read ``:.N`` as N fractional digits, as the Rust lowering does.
+
+    Python's ``str.format`` reads a bare ``.N`` as N significant digits, so
+    ``"{:.2}".format(3.14159)`` is "3.1" while Rust prints "3.14".  Adding the
+    ``f`` type keeps the two backends on the same number for a float.
+    """
+    return _FIXED_POINT.sub(lambda match: f":.{match.group(1)}f}}", text)
 
 
 def _sandbox_builtins() -> dict:
@@ -8319,6 +8333,8 @@ class Translator:
                     keywords=[],
                 )
             fmt = args[0]
+            if isinstance(fmt, ast.Constant) and isinstance(fmt.value, str):
+                fmt = ast.Constant(value=_fixed_point_specs(fmt.value))
             rest = args[1:]
             if rest:
                 fmt = ast.Call(

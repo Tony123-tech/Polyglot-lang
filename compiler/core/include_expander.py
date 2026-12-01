@@ -10,6 +10,7 @@ from compiler.analysis.array_lengths import check_array_lengths
 from compiler.analysis.builtin_macros import expand_builtin_macros
 from compiler.analysis.cfg import filter_items
 from compiler.analysis.const_fold import fold_constants
+from compiler.analysis.interpolation import expand_inline_args
 from compiler.analysis.lock_order import check_lock_order
 from compiler.analysis.namespacing import apply_namespaces
 from compiler.analysis.visibility import check_struct_fields, check_visibility
@@ -431,7 +432,7 @@ def load_program(
             1,
             parent,
         ) from error
-    program = parse(lex(source))
+    program = expand_inline_args(parse(lex(source)))
     program = fold_constants(
         filter_items(expand_builtin_macros(program, file=abs_path))
     )

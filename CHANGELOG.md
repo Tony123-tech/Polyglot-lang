@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Format macros accept inline holes: `println!("n = {n}")` substitutes the
+  binding, and `{x:.2}` means two decimals on both the Python and Rust
+  lowerings (SPEC 10.212, 10.213).
+
 - Integer arithmetic folds through named integer `const` values as well as
   literals, and overflow names the operands whichever spelling was used
   (SPEC 10.211).

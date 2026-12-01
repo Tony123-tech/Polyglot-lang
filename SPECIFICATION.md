@@ -898,6 +898,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.209** `if let P1 = e1 && let P2 = e2 { A } else { B }` MUST test the bindings left to right: `e2` is evaluated only after `P1` matched, it may refer to the names `P1` bound, and a failed pattern anywhere runs `B` exactly once. Three or more `&& let` bindings chain the same way. The construct lowers to nested pattern tests, so every backend keeps its existing `if let` representation.
 - **10.210** A declared array length MUST be honoured rather than decorative: a top-level `const N: i64 = 4;` resolves `[T; N]` to `[T; 4]` before checking, and a `let` whose annotation declares a length must have exactly that many elements when its initialiser is an array literal or the repeat form `[x; n]`. Any other count is a compile error naming the declared length and the actual count, with the same text in every backend. An initialiser whose length is not knowable while compiling (a call, a variable) is left to the runtime, because guessing is worse than silence.
 - **10.211** Integer arithmetic MUST fold when both operands are integer constants, where a constant is a literal or a top-level `const` whose value is an integer literal (`const MAX: i64 = 4; MAX + 1` folds to `5`). Overflow outside `i64` is an error whose text names the operands, whether they were spelled as literals or as names. An expression with a non-constant operand, including a `const` whose value is not an integer literal, is left to the runtime.
+- **10.212** The first argument of `println!`, `print!`, `eprintln!`, `eprint!` and `format!` MUST accept inline holes: `{name}` becomes a positional hole in the format string and the value of `name` becomes an extra argument, so `println!("n = {n}")` prints the value while the rest of the string is unchanged. `{{` and `}}` stay escapes, positional holes (`{}`, `{0}`) are untouched, and a brace that does not enclose an identifier is left as text rather than guessed at. The rewrite happens before code generation, so a backend only ever sees the format strings it already handled.
+- **10.213** A precision specifier `{x:.N}` MUST mean N digits after the decimal point. Python's `str.format` reads a bare `.N` as N significant digits (`"{:.2}".format(3.14159)` is `3.1`), so the Python lowering adds the `f` type and yields the same digits as the Rust lowering (`3.14`). A specification that is not a precision is passed through verbatim.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -1001,7 +1003,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3707 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3714 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
