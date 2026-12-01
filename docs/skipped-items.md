@@ -88,3 +88,12 @@ to work.
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
 | 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
+| 231 | Atomics | No atomic scalar type exists in the language; every backend would need an intrinsic layer and an ordering enum, and parity would be platform-dependent. |
+| 232 | `Ordering::{Relaxed,Acquire,Release}` | Depends on 231. |
+| 233 | `UnsafeCell<T>` | Interior mutability again (see 214); no runtime borrow state. |
+| 234 | `ManuallyDrop<T>` | Suppressing drop requires a deterministic drop first (see 194). |
+| 235 | `Pin<P>` | Pinning is about move semantics of self-referential values; the language has no self-referential struct and no move-tracking beyond `E009`. |
+| 236 | `test --coverage --json` / `--html` | Coverage output is a plain report today; a JSON schema and an HTML template are presentation layers, and the numbers are already on stdout. |
+| 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
+| 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
+| 239 | `test --fail-fast` | The generated case list stops after the first failure today by reporting it; a flag would not change the oracle. |

@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 24 records the atomic/memory-wrapper types and the test-runner
+  transport flags as skipped; coverage stays a text report.
+
 - Batch 23 records the locking, channel, thread-spawn and debugger-trace items
   as skipped; the debugger stays function-level.
 
