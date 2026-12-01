@@ -59,3 +59,42 @@ def test_nested_constant_inside_a_cast_is_folded(tmp_path: Path) -> None:
     result = _run_cli("run", str(path))
     assert result.returncode == 0, result.stderr
     assert "20" in result.stdout.split()
+
+
+def _with_prefix(tmp_path: Path, prefix: str, body: str) -> Path:
+    path = tmp_path / "main.poly"
+    path.write_text(prefix + "fn main() -> i64 {\n" + body + "\n}\n", encoding="utf-8")
+    return path
+
+
+def test_a_named_const_is_folded_into_arithmetic(tmp_path: Path) -> None:
+    path = _with_prefix(
+        tmp_path,
+        "const MAX: i64 = 4;\nconst BIG: i64 = MAX + 1;\n",
+        "println!(BIG);\n0",
+    )
+    result = _run_cli("run", str(path))
+    assert result.returncode == 0, result.stderr
+    assert "5" in result.stdout.split()
+
+
+def test_a_const_operand_still_rejects_i64_overflow(tmp_path: Path) -> None:
+    path = _with_prefix(
+        tmp_path,
+        "const MAX: i64 = 9223372036854775807;\nconst BAD: i64 = MAX + 1;\n",
+        "0",
+    )
+    result = _run_cli("check", str(path))
+    assert result.returncode != 0
+    assert "overflows i64" in result.stdout + result.stderr
+
+
+def test_a_const_in_a_loop_bound_is_folded(tmp_path: Path) -> None:
+    path = _with_prefix(
+        tmp_path,
+        "const LIMIT: i64 = 2;\n",
+        "let mut total = 0;\nfor i in 0..LIMIT * 2 {\n    total = total + i;\n}\nprintln!(total);\n0",
+    )
+    result = _run_cli("run", str(path))
+    assert result.returncode == 0, result.stderr
+    assert "6" in result.stdout.split()

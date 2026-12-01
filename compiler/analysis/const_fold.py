@@ -1,7 +1,8 @@
-"""Fold integer arithmetic over literals while compiling.
+"""Fold integer arithmetic over constants while compiling.
 
-A binary ``+``, ``-`` or ``*`` whose operands are both integer literals is
-evaluated here, so a constant that does not fit in ``i64`` becomes a compile
+A binary ``+``, ``-`` or ``*`` whose operands are both integer constants is
+evaluated here, where a constant may be a literal or a ``const`` declared in
+this program whose value is a literal.  The expression is so a constant that does not fit in ``i64`` becomes a compile
 error instead of a value that each backend rounds or wraps differently.  The
 folded node is an ordinary ``LitInt``, so every backend sees the same tree and
 the parity guarantee is unchanged.
@@ -38,21 +39,27 @@ def _fits(value: int) -> bool:
     return I64_MIN <= value <= I64_MAX
 
 
-def _fold_binary(node: ast.Binary) -> ast.Expr:
-    left = node.left
-    right = node.right
-    if not (isinstance(left, ast.LitInt) and isinstance(right, ast.LitInt)):
+def _constant(expr: ast.Expr, constants: dict[str, int]) -> int | None:
+    if isinstance(expr, ast.LitInt):
+        return expr.value
+    if isinstance(expr, ast.Ident):
+        return constants.get(expr.name)
+    return None
+
+
+def _fold_binary(node: ast.Binary, constants: dict[str, int]) -> ast.Expr:
+    left = _constant(node.left, constants)
+    right = _constant(node.right, constants)
+    if left is None or right is None:
         return node
     if node.op not in _FOLDED:
         return node
-    value = {
-        "+": left.value + right.value,
-        "-": left.value - right.value,
-        "*": left.value * right.value,
-    }[node.op]
+    value = {"+": left + right, "-": left - right, "*": left * right}[node.op]
     if not _fits(value):
+        left_text = getattr(node.left, "raw", None) or str(left)
+        right_text = getattr(node.right, "raw", None) or str(right)
         raise ConstFoldError(
-            f"constant expression overflows i64: {left.raw} {node.op} {right.raw} = {value}",
+            f"constant expression overflows i64: {left_text} {node.op} {right_text} = {value}",
             node.line,
             node.col,
             "the arithmetic happens while compiling, so it cannot wrap; "
@@ -61,31 +68,40 @@ def _fold_binary(node: ast.Binary) -> ast.Expr:
     return ast.LitInt(node.line, node.col, value, str(value))
 
 
+def program_constants(program: ast.Program) -> dict[str, int]:
+    """Map top-level integer ``const`` declarations to their values."""
+    values: dict[str, int] = {}
+    for item in program.items:
+        if isinstance(item, ast.ConstDecl) and isinstance(item.value, ast.LitInt):
+            values[item.name] = item.value.value
+    return values
+
+
 def fold_constants(program: ast.Program) -> ast.Program:
-    """Fold literal integer arithmetic, rejecting values outside i64."""
-    return _rewrite(program)  # type: ignore[return-value]
+    """Fold integer arithmetic over literals and integer consts."""
+    return _rewrite(program, program_constants(program))  # type: ignore[return-value]
 
 
-def _rewrite(value: object) -> object:
+def _rewrite(value: object, constants: dict[str, int]) -> object:
     if isinstance(value, ast.Binary):
-        value.left = _rewrite(value.left)  # type: ignore[assignment]
-        value.right = _rewrite(value.right)  # type: ignore[assignment]
-        return _fold_binary(value)
+        value.left = _rewrite(value.left, constants)  # type: ignore[assignment]
+        value.right = _rewrite(value.right, constants)  # type: ignore[assignment]
+        return _fold_binary(value, constants)
     if isinstance(value, (ast.Unary, ast.Paren)):
         # A fold inside `-(1 + 1)` still has to run; the unary node stays.
         for field in dataclasses.fields(value):
             if field.name == "span":
                 continue
-            setattr(value, field.name, _rewrite(getattr(value, field.name)))
+            setattr(value, field.name, _rewrite(getattr(value, field.name), constants))
         return value
     if isinstance(value, ast.Node):
         for field in dataclasses.fields(value):
             if field.name == "span":
                 continue
-            setattr(value, field.name, _rewrite(getattr(value, field.name)))
+            setattr(value, field.name, _rewrite(getattr(value, field.name), constants))
         return value
     if isinstance(value, list):
-        return [_rewrite(item) for item in value]
+        return [_rewrite(item, constants) for item in value]
     if isinstance(value, tuple):
-        return tuple(_rewrite(item) for item in value)
+        return tuple(_rewrite(item, constants) for item in value)
     return value

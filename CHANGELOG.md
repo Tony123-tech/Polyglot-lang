@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Integer arithmetic folds through named integer `const` values as well as
+  literals, and overflow names the operands whichever spelling was used
+  (SPEC 10.211).
+
 - An array length in a type annotation is now enforced: a `const N` is
   resolved into `[T; N]` and an initialiser of the wrong length is a compile
   error (SPEC 10.210).
