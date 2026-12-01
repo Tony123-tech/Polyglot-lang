@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `debug --watch` re-runs the debugger on file changes, and `repl --history`
+  appends session lines to a history file (SPEC 10.193-10.194).
+
 - `polyglot fmt` formats files with the same whitespace rules as the LSP:
   `--check` reports drift without writing, `--config` sets the indent width
   (SPEC 10.192).

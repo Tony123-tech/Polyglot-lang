@@ -879,6 +879,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.190** `parity --json` MUST print one object with `ok`, `comparable`, the two outcome objects (`exit_status`, `stdout`, `error_code`, `unavailable`) and `mismatches`, and MUST keep the exit codes of the text mode: 0 agree, 1 mismatch, 2 not comparable.
 - **10.191** `graph --format` MUST accept `text` (default), `dot`, `json` and `svg`. `dot` MUST be Graphviz source with one node per declaration, dashed boxes for external callees and an edge label only when a call site is repeated; `json` MUST carry `nodes`, `external`, `calls` and `edges`; `svg` MUST keep writing to `--out`.
 - **10.192** `polyglot fmt <files...>` MUST rewrite each file with `format_lines` under the default four-space unit and MUST write nothing when the file is already formatted. `--check` MUST report each file that would change and exit 1 without writing. `--config` MUST read `{"indent": N}` with N in 1..8 as the unit and exit 2 for any other payload; an unreadable file MUST exit 2. Formatting a file that is not valid source is allowed because the rules are whitespace-only, and `textDocument/formatting` MUST share them.
+- **10.193** `debug --watch` MUST re-run the debugger whenever the file's mtime or size changes, MUST keep using `--commands` (stdin is consumed once and cannot be replayed), and MUST exit 2 when the file does not exist.
+- **10.194** `repl --history [FILE]` MUST append every non-blank submitted line to FILE (default `.polyglot_history`) before it is compiled, MUST flush per line so an interrupted session keeps its tail, and MUST disable recording with a printed error if the file becomes unwritable rather than ending the session.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -982,7 +984,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3601 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3605 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

@@ -266,7 +266,7 @@ class ReplSession:
             self.err(frames)
 
 
-def repl_loop(stdin=None, stdout=None, load=None) -> int:
+def repl_loop(stdin=None, stdout=None, load=None, history=None) -> int:
     """Read lines from stdin until EOF; a failing line does not end the session."""
     import sys
 
@@ -279,6 +279,8 @@ def repl_loop(stdin=None, stdout=None, load=None) -> int:
     interactive = getattr(stdin, "isatty", lambda: False)()
     if interactive:
         print("polyglot repl — one statement per line, Ctrl-D to leave", file=stdout)
+    if history:
+        print(f"history: appending to {history}", file=stdout)
     while True:
         if interactive:
             stdout.write("poly> ")
@@ -288,4 +290,12 @@ def repl_loop(stdin=None, stdout=None, load=None) -> int:
             if interactive:
                 print(file=stdout)
             return 0
-        session.feed(line.rstrip("\n"))
+        text = line.rstrip("\n")
+        if history and text.strip():
+            try:
+                with open(history, "a", encoding="utf-8") as handle:
+                    handle.write(text + "\n")
+            except OSError as error:
+                print(f"error: cannot write {history}: {error}", file=stdout)
+                history = None
+        session.feed(text)

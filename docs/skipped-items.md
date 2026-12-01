@@ -38,3 +38,10 @@ to work.
 | 133 | `filter` adapter | Same lazy-chain requirement as 132. |
 | 134 | `IntoIterator` for `Vec` | `for x in vec` already iterates by index; a real `IntoIterator` must produce a consuming iterator, which changes the move story for every loop (`E009` covers moves). |
 | 135 | `collect` into `Vec` from an iterator | Depends on 131-134; without an iterator protocol there is nothing to collect from. |
+| 141 | `enumerate` adapter | Same lazy iterator protocol as 131-135; there is no iterator object to wrap with an index pair. |
+| 142 | `zip` adapter | Needs two iterators advanced in step; without the protocol there is nothing to advance. |
+| 143 | `chain` adapter | Depends on 131-142. |
+| 144 | `take_while` | Depends on 131-142 and on a closure stored in the iterator object. |
+| 145 | `skip_while` | Depends on 131-142. |
+| 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
+| 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |

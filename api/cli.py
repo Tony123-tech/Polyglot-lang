@@ -747,6 +747,15 @@ def cmd_parity(args: argparse.Namespace) -> int:
 def cmd_debug(args: argparse.Namespace) -> int:
     from api.debugger import Debugger
 
+    if getattr(args, "watch", False):
+        from api.watch import watch
+
+        inner = argparse.Namespace(**{**vars(args), "watch": False})
+        result = watch(args.file, lambda: cmd_debug(inner))
+        if result.missing:
+            print(f"error: {args.file} does not exist", file=sys.stderr)
+            return 2
+        return 0
     program = load_program(args.file)
     backend = get_backend("python", trusted=True)
     namespace = backend.compile(program)
@@ -913,7 +922,13 @@ def cmd_build(args: argparse.Namespace) -> int:
 def cmd_repl(args: argparse.Namespace) -> int:
     from api.repl import repl_loop
 
-    return repl_loop(load=list(getattr(args, "load", []) or []))
+    history = getattr(args, "history", None)
+    if isinstance(history, str) and not history.strip():
+        history = ".polyglot_history"
+    return repl_loop(
+        load=list(getattr(args, "load", []) or []),
+        history=history or None,
+    )
 
 
 def cmd_lsp(args: argparse.Namespace) -> int:
@@ -2184,6 +2199,11 @@ def build_parser() -> argparse.ArgumentParser:
     debug_p.add_argument("file")
     debug_p.add_argument("--break", dest="breakpoint", action="append", metavar="FN")
     debug_p.add_argument("--commands", default=None, metavar="FILE")
+    debug_p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Re-run the debugger whenever the file changes (use with --commands)",
+    )
     debug_p.set_defaults(func=cmd_debug)
 
     docs_p = sub.add_parser(
@@ -2303,6 +2323,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=("Examples:\n  polyglot repl\n  echo 'let x = 1;' | polyglot repl"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    repl_p.add_argument(
+        "--history",
+        nargs="?",
+        const=".polyglot_history",
+        default=None,
+        metavar="FILE",
+        help="Append submitted lines to FILE (default .polyglot_history)",
     )
     repl_p.add_argument(
         "--load",

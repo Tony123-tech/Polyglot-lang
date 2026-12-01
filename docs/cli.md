@@ -71,8 +71,8 @@ polyglot diff <before> <after>
 polyglot test <file>                   --generate
 polyglot migrate <file>                [--from V] [--to V] [--rule ID] [--list] [--dry-run] [--check]
 polyglot parity <file>                 [--json] [--report] [--out FILE]
-polyglot debug <file>                  [--break FN] [--commands FILE]
-polyglot repl
+polyglot debug <file>                  [--break FN] [--commands FILE] [--watch]
+polyglot repl                          [--load FILE] [--history [FILE]]
 polyglot doctor
 polyglot bench                        [--rounds N]
 polyglot docs                         [--serve [--port N] [--host ADDR]]
