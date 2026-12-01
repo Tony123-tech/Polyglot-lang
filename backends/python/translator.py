@@ -7452,6 +7452,16 @@ class Translator:
         if isinstance(e, Ident):
             return ast.Name(id=e.name, ctx=ast.Load())
         if isinstance(e, Path):
+            if e.segments == ["Option", "None"]:
+                return ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id="_Option", ctx=ast.Load()),
+                        attr="none",
+                        ctx=ast.Load(),
+                    ),
+                    args=[],
+                    keywords=[],
+                )
             # A::B::C -> if A is a known struct/enum, emit A.B (or A.B.C)
             if len(e.segments) >= 2:
                 first = e.segments[0]
@@ -7550,6 +7560,30 @@ class Translator:
                     "`Box::new` takes exactly one argument",
                     e.line,
                     e.col,
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["Option", "Some"]
+                and len(e.args) == 1
+            ):
+                return ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id="_Option", ctx=ast.Load()),
+                        attr="some",
+                        ctx=ast.Load(),
+                    ),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if isinstance(e.func, Path) and e.func.segments == ["Option", "None"]:
+                return ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id="_Option", ctx=ast.Load()),
+                        attr="none",
+                        ctx=ast.Load(),
+                    ),
+                    args=[],
+                    keywords=[],
                 )
             if self._box_new_value(e) is not None:
                 # `Box<T>` is a pointer: in a Python backend the boxed value is

@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Option::Some(x)` and `Option::None` as paths now produce option values on
+  the Python lowering too; a returned `Option::Some` used to raise `NameError`
+  (SPEC 10.218).
+
 - `filter`, `take_while`, `skip_while`, `collect` and chained adapters now agree
   on both lowerings; `filter` had been rejected by the Rust compiler because
   the iterator hands a reference (SPEC 10.217).
