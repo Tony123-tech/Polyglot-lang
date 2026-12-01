@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Default` impls run on Python and Zig, unused Zig parameters are discarded
+  rather than renamed, and the skip table is audited for reasons
+  (SPEC 10.197).
+
 - Batch 19 pins the trait checker's builtin table, its container
   over-approximation and its documented gaps (SPEC 10.196); the docs views
   `--test/--coverage/--json/--search/--index` are verified as one command.

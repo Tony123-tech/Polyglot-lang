@@ -65,3 +65,6 @@ to work.
 | 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. |
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
+| 192 | `Copy` derive | Copy changes the move checker (`E009`) for a type everywhere it is used; a derive would have to feed that analysis and every backend's value semantics at once. |
+| 194 | `Drop` for user structs | Deterministic drop insertion exists only in the C99 lowering (2d-2); Python relies on refcounting and Zig has none, so promising `Drop` on all backends would be a false claim. |
+| 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |

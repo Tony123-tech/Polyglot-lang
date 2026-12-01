@@ -252,6 +252,44 @@ def _error_expr(value: Any, emit: Any) -> str:
     return f"error.{_PILLAR_ERRORS[3]}"
 
 
+def _referenced_names(body: object) -> set[str]:
+    """Names an AST subtree mentions, for deciding whether a parameter is read."""
+    names: set[str] = set()
+    stack: list[object] = [body]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        name = getattr(node, "name", None)
+        if isinstance(name, str):
+            names.add(name)
+        inner = getattr(node, "inner", None)
+        if inner is not None and getattr(inner, "name", None):
+            names.add(inner.name)
+        for value in getattr(node, "__dict__", {}).values():
+            _collect_children(value, stack, seen)
+    return names
+
+
+def _collect_children(value: object, stack: list[object], seen: set[int]) -> None:
+    if isinstance(value, list):
+        for item in value:
+            _collect_children(item, stack, seen)
+        return
+    if isinstance(value, tuple):
+        for item in value:
+            _collect_children(item, stack, seen)
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _collect_children(item, stack, seen)
+        return
+    if hasattr(value, "__dict__") and type(value).__module__.startswith("compiler"):
+        stack.append(value)
+
+
 class ZigCodegen:
     """Emit one deterministic Zig module from a Polyglot program."""
 
@@ -1072,6 +1110,15 @@ fn PolyVec(comptime T: type) type {
             )
         is_par = _has_attr(fn, "parallel") and self._parallel_loop(fn) is not None
         oparams = [(f"__arg_{n}", z) for n, z in params] if is_par else params
+        used: set[str] = set()
+        if fn.body is not None:
+            used = _referenced_names(fn.body)
+        declared = [(n, z) for n, z in oparams]
+        # Zig rejects an unused parameter. Rename it to `_name` only when the
+        # body never mentions it, so a used binding keeps its name.
+        oparams = [
+            (n, z) if n == "_" or n in used else (f"_{n}", z) for n, z in declared
+        ]
         param_text = generic_prefix + ", ".join(f"{n}: {z}" for n, z in oparams)
         public = "pub " if fn.is_pub else ""
         emitted_name = f"{owner}_{fn.name}" if owner else fn.name
