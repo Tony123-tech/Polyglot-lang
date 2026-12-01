@@ -9,7 +9,13 @@ from pathlib import Path
 from compiler.analysis.lock_order import check_lock_order
 from compiler.analysis.namespacing import apply_namespaces
 from compiler.analysis.visibility import check_struct_fields, check_visibility
-from compiler.core.ast_nodes import ImportDecl, IncludeDecl, Item, Program
+from compiler.core.ast_nodes import (
+    ImportDecl,
+    IncludeDecl,
+    Item,
+    ModDecl,
+    Program,
+)
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -296,6 +302,38 @@ def _expand_items(
             for spliced in included.items:
                 modules[id(spliced)] = _module_origin(abs_path)
             merged_lines.update(included.source_lines)
+            continue
+        if isinstance(item, ModDecl) and item.items is None:
+            imported_path = resolve_import(item.name, False, abs_path.parent)
+            try:
+                imported = load_program(
+                    imported_path,
+                    _stack=stack,
+                    _std_included=std_included,
+                )
+            except IncludeCycleError as e:
+                if (
+                    e.line == 1
+                    and e.col == 1
+                    and e.source_path
+                    in (
+                        None,
+                        abs_path,
+                        Path(imported_path).resolve(),
+                    )
+                ):
+                    raise _wrap_include_error(e, item, abs_path) from e
+                raise
+            except IncludeNotFoundError as e:
+                raise _wrap_include_error(e, item, abs_path) from e
+            expanded.extend(imported.items)
+            # `mod shapes;` may resolve to `shapes/index.poly`; the module is
+            # named after the declaration, not the file stem.
+            source = str(Path(imported_path).resolve())
+            display = str(Path(imported_path).parent / f"{item.name}.poly")
+            for key, origin in imported.modules.items():
+                modules[key] = display if origin == source else origin
+            merged_lines.update(imported.source_lines)
             continue
         if isinstance(item, ImportDecl):
             imported_path = resolve_import(

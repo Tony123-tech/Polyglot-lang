@@ -825,6 +825,8 @@ class TraitDecl(Node):
 @dataclass
 class UseDecl(Node):
     path: str
+    #: `use utils::parse as p;` binds `p`; None means the leaf name.
+    alias: str | None = None
 
 
 @dataclass

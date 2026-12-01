@@ -31,6 +31,7 @@ from compiler.core.ast_nodes import (
     TraitDecl,
     TypeAlias,
     TypeName,
+    UseDecl,
 )
 from compiler.core.ast_nodes import (
     Path as PathExpr,
@@ -134,6 +135,28 @@ class _Table:
                         self.exported.setdefault(item.name, []).append(origin)
             self.declared[origin] = names
 
+    def collect_uses(self) -> None:
+        """Resolve `use module::name [as alias];` into the mangled symbol."""
+        self.uses: dict[tuple[str, str], str] = {}
+        for origin, group in self.origins.items():
+            for item in group:
+                if not isinstance(item, UseDecl):
+                    continue
+                segments = item.path.split("::")
+                if len(segments) < 2:
+                    continue
+                target = self.alias.get(segments[0])
+                if target is None:
+                    continue
+                name = segments[-1]
+                declaration = self.declared.get(target, {}).get(name)
+                if declaration is None:
+                    continue
+                if target != origin and not getattr(declaration, "is_pub", False):
+                    continue
+                key = (origin, item.alias or name)
+                self.uses[key] = self.mangle(target, name)
+
     def mangle(self, origin: str, name: str) -> str:
         prefix = self.prefix.get(origin)
         if prefix is None:
@@ -176,6 +199,9 @@ def _rewrite(node, table: _Table, origin: str, local: set[str]):
     if isinstance(node, Ident):
         if node.name in local:
             return node
+        bound = table.uses.get((origin, node.name))
+        if bound is not None:
+            return replace(node, name=bound)
         candidates = table.candidates(node.name, origin)
         if len(candidates) > 1:
             raise NamespaceError(node.name, candidates, node.line, node.col)
@@ -184,6 +210,9 @@ def _rewrite(node, table: _Table, origin: str, local: set[str]):
             return replace(node, name=resolved)
         return node
     if isinstance(node, TypeName):
+        bound = table.uses.get((origin, node.name))
+        if bound is not None:
+            return replace(node, name=bound)
         candidates = table.candidates(node.name, origin)
         if len(candidates) > 1:
             raise NamespaceError(node.name, candidates, node.line, node.col)
@@ -202,6 +231,9 @@ def _rewrite(node, table: _Table, origin: str, local: set[str]):
         return node
     if isinstance(node, StructLiteral):
         target = node.path.split("::")[-1]
+        bound = table.uses.get((origin, target))
+        if bound is not None:
+            return replace(node, path=bound)
         resolved = table.resolve(target, origin)
         if resolved is not None and resolved != target:
             return replace(node, path=resolved)
@@ -250,6 +282,7 @@ def apply_namespaces(items, modules: dict[int, str], entry_path: str | Path):
     table = _Table(items, modules, entry)
     if not table.prefix:
         return items, modules, {}
+    table.collect_uses()
     rebuilt = []
     new_modules: dict[int, str] = {}
     for item in items:

@@ -615,11 +615,18 @@ class Parser:
     def parse_use(self) -> UseDecl:
         tok = self.expect(TokenType.USE)
         parts: list[str] = []
-        while not self.check(TokenType.SEMI) and not self.at_end():
+        while (
+            not self.check(TokenType.SEMI)
+            and not self.check(TokenType.AS)
+            and not self.at_end()
+        ):
             t = self.advance()
             parts.append(t.value)
+        alias: str | None = None
+        if self.eat(TokenType.AS):
+            alias = self.expect(TokenType.IDENT).value
         self.expect(TokenType.SEMI)
-        return UseDecl(tok.line, tok.col, "".join(parts))
+        return UseDecl(tok.line, tok.col, "".join(parts), alias)
 
     def parse_mod(self) -> ModDecl:
         tok = self.expect(TokenType.MOD)

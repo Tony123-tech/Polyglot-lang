@@ -106,3 +106,70 @@ def test_stdlib_modules_use_their_own_name_space(tmp_path):
     )
     program = load_program(main)
     assert program.symbols.get("math__abs_i64") == "math::abs_i64"
+
+
+def test_use_alias_binds_a_local_name_to_the_mangled_symbol(tmp_path):
+    _write(tmp_path / "utils.poly", "pub fn parse(x: i64) -> i64 { x + 1 }\n")
+    main = _write(
+        tmp_path / "main.poly",
+        "import utils;\nuse utils::parse as p;\nfn main() -> i64 { p(2) }\n",
+    )
+    program = load_program(main)
+    from backends.registry import get_backend
+
+    assert get_backend("python", trusted=True).compile(program)["main"]() == 3
+
+
+def test_use_without_alias_binds_the_leaf_name(tmp_path):
+    _write(tmp_path / "utils.poly", "pub fn parse(x: i64) -> i64 { x + 2 }\n")
+    main = _write(
+        tmp_path / "main.poly",
+        "import utils;\nuse utils::parse;\nfn main() -> i64 { parse(2) }\n",
+    )
+    program = load_program(main)
+    from backends.registry import get_backend
+
+    assert get_backend("python", trusted=True).compile(program)["main"]() == 4
+
+
+def test_use_alias_to_a_private_function_stays_unbound(tmp_path):
+    _write(tmp_path / "utils.poly", "fn hidden(x: i64) -> i64 { x }\n")
+    main = _write(
+        tmp_path / "main.poly",
+        "import utils;\nuse utils::hidden as h;\nfn main() -> i64 { 0 }\n",
+    )
+    program = load_program(main)
+    names = _names(program)
+    assert "utils__hidden" in names
+    assert "h" not in names
+
+
+def test_external_mod_declaration_loads_the_sibling_file(tmp_path):
+    _write(tmp_path / "foo.poly", "pub fn helper() -> i64 { 7 }\n")
+    main = _write(
+        tmp_path / "main.poly", "mod foo;\nfn main() -> i64 { foo::helper() }\n"
+    )
+    program = load_program(main)
+    assert {"foo__helper", "main"} & _names(program)
+    from backends.registry import get_backend
+
+    assert get_backend("python", trusted=True).compile(program)["main"]() == 7
+
+
+def test_external_mod_declaration_can_load_index_file(tmp_path):
+    _write(tmp_path / "shapes" / "index.poly", "pub fn unit() -> i64 { 1 }\n")
+    main = _write(
+        tmp_path / "main.poly", "mod shapes;\nfn main() -> i64 { shapes::unit() }\n"
+    )
+    program = load_program(main)
+    from backends.registry import get_backend
+
+    assert get_backend("python", trusted=True).compile(program)["main"]() == 1
+
+
+def test_missing_external_mod_is_an_include_error(tmp_path):
+    from compiler.core.include_expander import IncludeNotFoundError
+
+    main = _write(tmp_path / "main.poly", "mod nowhere;\nfn main() -> i64 { 0 }\n")
+    with pytest.raises(IncludeNotFoundError):
+        load_program(main)

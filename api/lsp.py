@@ -801,6 +801,7 @@ def handle_request(
                 },
                 "completionProvider": {"triggerCharacters": [".", ":"]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+                "inlayHintProvider": True,
                 "codeActionProvider": {
                     "codeActionKinds": ["quickfix", "refactor.extract"],
                 },
@@ -889,6 +890,11 @@ def handle_request(
 
         lens = params.get("codeLens") if "codeLens" in params else params
         return resolve_lens(lens if isinstance(lens, dict) else {})
+
+    if method == "textDocument/inlayHint":
+        from api.inlay import hints
+
+        return hints(state.documents.get(_text_document_uri(params), ""))
 
     if method == "textDocument/semanticTokens/full":
         return _semantic_tokens(state.documents.get(_text_document_uri(params), ""))

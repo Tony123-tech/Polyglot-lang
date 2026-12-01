@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Language server: inlay hints report the reconstructed type after an
+  unannotated `let` (SPEC 10.153); `mod foo;` loads a sibling module file and
+  names it after the declaration (SPEC 10.154); `use module::name [as alias];`
+  binds the mangled symbol in the declaring module (SPEC 10.155).
+
 - LSP: completion expands an enum path into its variants (`EnumMember` items with
   the qualified payload in the detail), and the server answers
   `textDocument/signatureHelp` for free and associated calls with the active

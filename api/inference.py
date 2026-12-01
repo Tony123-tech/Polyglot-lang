@@ -54,6 +54,7 @@ class Binding:
     inferred: str | None
     steps: list[str] = field(default_factory=list)
     adaptable: bool = False
+    col: int = 0
 
     @property
     def conflict(self) -> bool:
@@ -243,6 +244,7 @@ class _Walker:
                             typed,
                             inferred,
                             steps,
+                            col=pattern.col,
                             adaptable=literal,
                         )
                     )
