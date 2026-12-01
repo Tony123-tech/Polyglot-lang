@@ -14,7 +14,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TextIO
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
@@ -1671,8 +1671,15 @@ def write_message(stream: BinaryIO, payload: dict[str, Any]) -> None:
     stream.flush()
 
 
-def serve(stdin: BinaryIO, stdout: BinaryIO) -> None:
+def serve(stdin: BinaryIO, stdout: BinaryIO, log: TextIO | None = None) -> None:
     state = ServerState()
+
+    def record(line: str) -> None:
+        if log is None:
+            return
+        log.write(line + "\n")
+        log.flush()
+
     while not state.exited:
         message = read_message(stdin)
         if message is None:
@@ -1681,6 +1688,7 @@ def serve(stdin: BinaryIO, stdout: BinaryIO) -> None:
         if not isinstance(method, str):
             continue
         request_id = message.get("id")
+        record(f"request {method} id={request_id}")
         try:
             result = handle_request(state, method, message.get("params"))
         except LspError as error:
@@ -1695,6 +1703,7 @@ def serve(stdin: BinaryIO, stdout: BinaryIO) -> None:
                 )
             continue
         for notification in drain_notifications(state):
+            record(f"notify {notification.get('method')}")
             write_message(stdout, notification)
         if request_id is not None:
             write_message(
@@ -1703,8 +1712,37 @@ def serve(stdin: BinaryIO, stdout: BinaryIO) -> None:
             )
 
 
-def main() -> int:
-    serve(sys.stdin.buffer, sys.stdout.buffer)
+def _serve_tcp(port: int, log: TextIO | None) -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+        listener.listen(1)
+        chosen = listener.getsockname()[1]
+        print(
+            f"polyglot lsp listening on 127.0.0.1:{chosen}", file=sys.stderr, flush=True
+        )
+        connection, _address = listener.accept()
+        with connection:
+            serve(
+                connection.makefile("rb"),
+                connection.makefile("wb"),
+                log,
+            )
+    return 0
+
+
+def main(port: int | None = None, log_path: str | None = None) -> int:
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as log:
+            if port is not None:
+                return _serve_tcp(port, log)
+            serve(sys.stdin.buffer, sys.stdout.buffer, log)
+            return 0
+    if port is not None:
+        return _serve_tcp(port, None)
+    serve(sys.stdin.buffer, sys.stdout.buffer, None)
     return 0
 
 

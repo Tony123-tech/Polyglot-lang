@@ -76,7 +76,6 @@ to work.
 | 213 | `Rc<T>` | Reference counting needs an owned allocation with a count and a drop hook; no backend has one for user types. |
 | 214 | `RefCell<T>` | Interior mutability needs runtime borrow state; borrow checking here is static and per function. |
 | 215 | `Arc<T>` | Depends on 213 plus atomic counters (batch 24), across four backends. |
-| 216 | `lsp --log/--port` | The server speaks LSP over stdio only; a TCP listener plus a log file is a transport, and nothing in the current client contract needs one. |
 | 219 | `telemetry --section hotpatch` | Verified: the section renders schema, status and warnings from this session and says so when nothing was recorded. |
 | 221 | `Mutex<T>` | Locking needs a native mutex over a user value; Python has the GIL and Zig/C99/WASM have no shared-value lock in the surface, so the type would be platform-specific with no parity. |
 | 222 | `RwLock<T>` | Depends on 221. |

@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `lsp --port N` serves the language server over loopback TCP, and
+  `--log FILE` records requests and notifications (SPEC 10.204).
+
 - `where T: A + B` on functions, structs and impl blocks folds into the
 existing generic bound list (SPEC 10.203).
 

@@ -890,6 +890,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.201** `test --coverage` MUST offer the same function-coverage numbers as JSON (`--json`: file, mode, unit, covered, total, percent, called, never, tests) and as a standalone HTML page (`--html`, written to `--out`), in addition to the text view. `test --generate --fail-fast` MUST stop the generated run after the first failing case; the report then describes only the cases that ran, so the header counts stay truthful.
 - **10.202** Configuration predicates MUST be explicit: `--cfg KEY=VALUE` (repeatable, accepted anywhere in argv) is the only source, a key that was not configured is false, and `#[cfg(...)]` on an item drops that item when false while `cfg!(...)` folds to a boolean literal. `not(...)`, `all(...)` and `any(...)` compose. There is no manifest or feature resolver, so a build's items are determined by the invocation alone.
 - **10.203** A trailing `where` clause on functions, structs and impl blocks MUST be parsed and folded into the same generic bound list the checker reads (`where T: A + B`). There is no separate enforcement path: a `where` clause and an inline `<T: A + B>` are the same bound list, so the two spellings cannot diverge. Lifetimes inside `where` remain skipped, as they are in the angle-bracket list.
+- **10.204** The language server MUST run over stdio by default and, with `--port N`, over a single loopback TCP connection on 127.0.0.1 (port 0 selects a free port and the chosen port is reported on stderr, never stdout). `--log FILE` MUST append one line per received request or emitted notification to FILE. The protocol surface is the same in both transports.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -993,7 +994,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3660 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3661 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

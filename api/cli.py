@@ -959,7 +959,7 @@ def cmd_repl(args: argparse.Namespace) -> int:
 def cmd_lsp(args: argparse.Namespace) -> int:
     from api.lsp import main as lsp_main
 
-    return lsp_main()
+    return lsp_main(port=args.port, log_path=args.log)
 
 
 def cmd_visualizer(args: argparse.Namespace) -> int:
@@ -2447,6 +2447,19 @@ def build_parser() -> argparse.ArgumentParser:
             "Start a JSON-RPC language server on stdin/stdout with document "
             "sync, go-to-definition, and completion."
         ),
+    )
+    lsp_p.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Listen on 127.0.0.1:N instead of stdio (0 picks a free port)",
+    )
+    lsp_p.add_argument(
+        "--log",
+        default=None,
+        metavar="FILE",
+        help="Append a transcript of requests and notifications to FILE",
     )
     lsp_p.set_defaults(func=cmd_lsp)
 
