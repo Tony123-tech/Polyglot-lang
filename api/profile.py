@@ -105,8 +105,13 @@ def _ms(seconds: float) -> str:
     return f"{seconds * 1000:.2f}"
 
 
-def render(run: ProfileRun, limit: int = 12) -> list[str]:
-    """Render the timing table; the note is part of the output on purpose."""
+def render(run: ProfileRun, limit: int = 12, *, hotspots: bool = False) -> list[str]:
+    """Render the timing table; the note is part of the output on purpose.
+
+    With ``hotspots`` only the program's own functions are shown, sorted by
+    self time: the runtime helpers the translator injects are omitted because
+    they are not what the user can change.
+    """
     program = sorted(run.program_entries, key=lambda entry: -entry.tottime)
     runtime = sorted(
         (e for e in run.entries if not e.program), key=lambda e: -e.tottime
@@ -116,13 +121,19 @@ def render(run: ProfileRun, limit: int = 12) -> list[str]:
         "",
         f"  {'function':<28}{'calls':>8}{'self ms':>10}{'total ms':>10}  kind",
     ]
-    rows = program[:limit] + runtime[: max(0, limit - len(program))]
+    rows = (
+        program[:limit]
+        if hotspots
+        else program[:limit] + runtime[: max(0, limit - len(program))]
+    )
     for entry in rows:
         lines.append(
             f"  {entry.name[:28]:<28}{entry.calls:>8}{_ms(entry.tottime):>10}{_ms(entry.cumtime):>10}  {entry.label}"
         )
     if not rows:
         lines.append("  (no entries: the program body was too short to sample)")
+    if hotspots and rows:
+        lines.insert(1, "hotspots: program functions only, ordered by self time")
     lines += [
         "",
         "self time excludes callees; total time includes them. Instrumentation overhead is",

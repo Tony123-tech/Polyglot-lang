@@ -857,6 +857,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.168** `textDocument/moniker` MUST return one document-local moniker (`scheme: "polyglot"`, `unique: "document"`, `kind: "local"`) for the symbol under the cursor. It is not a cross-project identifier: the server has no workspace index.
 - **10.169** `workspace/didChangeWatchedFiles` MUST re-publish diagnostics for every open document rather than crash or ignore the notification. Closed files are not re-read, because the server only holds the text the client sent.
 - **10.170** The semantic-token legend MUST classify arithmetic, comparison, logical, assignment and borrow operators as `operator`, so a client can colour them without re-lexing.
+- **10.171** Matching a reference against a non-reference pattern MUST work without an explicit dereference: `match o` where `o: &Option<i64>` binds `x` from `Some(x)`. The deref is implicit and MUST NOT change what the arm body sees.
+- **10.172** `polyglot profile --hotspots` MUST print only the program's own functions, ordered by self time, and MUST say that the runtime helpers were omitted; `--limit` still bounds the row count.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -960,7 +962,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3550 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3555 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

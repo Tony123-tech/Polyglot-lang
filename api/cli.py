@@ -483,7 +483,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
     program = load_program(args.file)
     backend = get_backend("python", trusted=True)
     run = profile(program, backend)
-    for line in render(run, limit=args.limit):
+    for line in render(run, limit=args.limit, hotspots=args.hotspots):
         print(line)
     return 0
 
@@ -1746,6 +1746,11 @@ def build_parser() -> argparse.ArgumentParser:
     profile_p.add_argument("file")
     profile_p.add_argument(
         "--limit", type=int, default=12, help="Rows to print (default: 12)"
+    )
+    profile_p.add_argument(
+        "--hotspots",
+        action="store_true",
+        help="Show only the program's own functions, ordered by self time.",
     )
     profile_p.set_defaults(func=cmd_profile)
 
