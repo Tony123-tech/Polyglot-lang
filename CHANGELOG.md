@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 19 pins the trait checker's builtin table, its container
+  over-approximation and its documented gaps (SPEC 10.196); the docs views
+  `--test/--coverage/--json/--search/--index` are verified as one command.
+
 - Batch 18 records the async and visualizer-export items as skipped with
   reasons (SPEC 11.3 keeps async parity tests out while the model is
   Experimental; `graph --format svg` remains the SVG export).

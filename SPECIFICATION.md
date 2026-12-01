@@ -882,6 +882,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.193** `debug --watch` MUST re-run the debugger whenever the file's mtime or size changes, MUST keep using `--commands` (stdin is consumed once and cannot be replayed), and MUST exit 2 when the file does not exist.
 - **10.194** `repl --history [FILE]` MUST append every non-blank submitted line to FILE (default `.polyglot_history`) before it is compiled, MUST flush per line so an interrupted session keeps its tail, and MUST disable recording with a printed error if the file becomes unwritable rather than ending the session.
 - **10.195** `new --template` MUST accept `hello`, `counter`, `math` and `starter`. Each non-`starter` template MUST write a `main.poly` that runs to the documented result without any literal brace placeholder in its output, and an unknown template MUST be refused with exit 2. The default stays `hello`; `--minimal` still removes the README.
+- **10.196** The bound checker MUST satisfy `Clone`, `Copy`, `Debug`, `Display`, `PartialEq`, `Eq`, `Hash`, `Default`, `Send` and `Sync` for the scalar types listed in `compiler/types/traits.py`, and MUST treat `Vec`, `Option`, `Result` and `Box` as satisfying the container traits **without** checking the element type — a documented over-approximation, not an elementwise proof. `Ord`, `PartialOrd`, `FromStr` and user-defined `Display`/`Debug` are **not** in the builtin table: user-written impls of them type-check but are not lowered into runtime dispatch on Zig (SPEC 10.189 covers the four traits that are). `docs --test/--coverage/--json/--search/--index --generate` are one command and MUST stay one command.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -985,7 +986,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3614 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3621 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
