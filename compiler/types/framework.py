@@ -736,6 +736,8 @@ class _ExpressionInferrer:
         if isinstance(expr, (ast.Loop, ast.While, ast.WhileLet, ast.For)):
             if isinstance(expr, ast.WhileLet):
                 self._infer(expr.value, env)
+                if expr.guard is not None:
+                    self._infer(expr.guard, env)
                 self._infer_block(expr.body, env)
             elif isinstance(expr, ast.For):
                 self._infer(expr.iter, env)

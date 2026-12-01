@@ -75,7 +75,7 @@ documented subset:
 | `include!` directive; bundled `std:` library | ✅ | ✅ |
 | `vec![...]`, `String::from(...)`, lazy `unwrap_or_else` | ✅ | ✅ |
 | `if let` (`Some`/`None`/`Ok`/`Err`), statement & expression position | ✅ | ✅ |
-| `while let` (including `Vec::iter()` drains), `let else`, struct update `rest`, type aliases | ✅ | ✅ |
+| `while let` with a guard, `while let` (including `Vec::iter()` drains), `let else`, struct update `rest`, type aliases | ✅ | ✅ |
 | Unquoted `import name;` / `import name.poly;`, local-first resolution, shadow warning, typo suggestions | ✅ | ✅ |
 | `let` tuple/struct destructuring, constant patterns | ✅ | ✅ |
 | Simple `use`, inline `mod`, labelled `break`/`continue` | ✅ | ✅ |

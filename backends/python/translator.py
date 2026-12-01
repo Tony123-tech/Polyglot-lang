@@ -3888,17 +3888,29 @@ class Translator:
                     value=value,
                 ),
             )
-        guard = ast.If(
-            test=ast.UnaryOp(op=ast.Not(), operand=test),
-            body=[ast.Break()],
-            orelse=[],
-        )
+        if w.guard is not None:
+            # The guard sees the bound names, so it runs after the binding
+            # assignments and before the body; a false guard ends the loop.
+            body.insert(
+                len(bindings),
+                ast.If(
+                    test=ast.UnaryOp(
+                        op=ast.Not(), operand=self.translate_expr(w.guard)
+                    ),
+                    body=[ast.Break()],
+                    orelse=[],
+                ),
+            )
         loop_body = [
             ast.Assign(
                 targets=[ast.Name(id=temp_name, ctx=ast.Store())],
                 value=self.translate_expr(w.value),
             ),
-            guard,
+            ast.If(
+                test=ast.UnaryOp(op=ast.Not(), operand=test),
+                body=[ast.Break()],
+                orelse=[],
+            ),
             *body,
         ]
         return ast.While(

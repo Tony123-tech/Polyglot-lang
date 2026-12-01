@@ -9,7 +9,6 @@ to work.
 | Item | Request | Reason |
 | ---- | ------- | ------ |
 | 61 | Higher-ranked trait bounds (`for<'a> Fn(&'a T)`) | The parser erases lifetimes (`for<...>` bounds are skipped at `parse_generics`), so a higher-ranked bound has no representation to check against; adding one means keeping lifetimes through inference, which is the whole lifetime layer. |
-| 63 | Guards on `while let` | `WhileLet` carries a pattern and a value but no guard, and the three backends each lower it to a different loop shape; adding a guard means changing the node and all three lowerings. |
 | 64 | `if let` chains (`if let A = x && let B = y`) | An `if let` chain is a conjunction of pattern tests; the AST has a single `IfLet`, and a chain would need a new node plus lowering in every backend. |
 | 83 | Union types (`union U { a: i64, b: f64 }`) | Storage overlap is needed; structs are plain dicts in Python and plain structs in C99, and neither backend has a field-aliasing representation. |
 | 84 | `MaybeUninit<T>` | Requires uninitialised storage and a typed read-back; the Python backend always initialises (None) and C99 has no union-based storage to borrow. |

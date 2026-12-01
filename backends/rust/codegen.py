@@ -2327,12 +2327,36 @@ class RustCodegen:
 
     def _emit_while_let(self, w: WhileLet) -> None:
         label = f"'{w.label}: " if w.label else ""
-        self.emit(
-            f"{label}while let {self.pattern_to_rust(w.pattern)} = "
-            f"{self.expr_to_rust(w.value)} {{"
-        )
+        pattern = self.pattern_to_rust(w.pattern)
+        value = self.expr_to_rust(w.value)
+        if w.guard is None:
+            self.emit(f"{label}while let {pattern} = {value} {{")
+            self.indent()
+            self.generate_block_body(w.body)
+            self.dedent()
+            self.emit("}")
+            return
+        # `while let` with a guard is not stable in Rust source, so the loop is
+        # spelled out: a false guard leaves the loop, as it does in Polyglot.
+        self.emit(f"{label}loop {{")
+        self.indent()
+        self.emit(f"if let {pattern} = {value} {{")
+        self.indent()
+        self.emit(f"if {self.expr_to_rust(w.guard)} {{")
         self.indent()
         self.generate_block_body(w.body)
+        self.dedent()
+        self.emit("} else {")
+        self.indent()
+        self.emit("break;")
+        self.dedent()
+        self.emit("}")
+        self.dedent()
+        self.emit("} else {")
+        self.indent()
+        self.emit("break;")
+        self.dedent()
+        self.emit("}")
         self.dedent()
         self.emit("}")
 

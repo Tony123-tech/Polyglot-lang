@@ -571,6 +571,7 @@ class WhileLet(Node):
     value: Expr
     body: Block
     label: str | None = None
+    guard: Expr | None = None
 
 
 @dataclass

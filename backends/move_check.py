@@ -943,6 +943,8 @@ class MoveChecker:
         element = self._element_type(value_ty)
         entry = {name: local.clone() for name, local in self.locals.items()}
         self._bind_pattern(expr.pattern, element, expr.line)
+        if expr.guard is not None:
+            self._eval(expr.guard, consume=False)
         self._block(expr.body)
         after = {name: local.clone() for name, local in self.locals.items()}
         for name in list(after):

@@ -1513,8 +1513,18 @@ class Parser:
                 finally:
                     self._parsing_iflet_value = was_while_let
                     self._no_struct_literal -= 1
+                guard = None
+                if self.check(TokenType.IF):
+                    self.advance()
+                    self._no_struct_literal += 1
+                    try:
+                        guard = self.parse_expr()
+                    finally:
+                        self._no_struct_literal -= 1
                 body = self.parse_block()
-                return WhileLet(tok.line, tok.col, pattern, value, body, loop_label)
+                return WhileLet(
+                    tok.line, tok.col, pattern, value, body, loop_label, guard
+                )
             self._no_struct_literal += 1
             try:
                 cond = self.parse_expr()

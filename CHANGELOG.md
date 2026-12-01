@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `while let` takes a guard: the loop binds the pattern, tests the guard and
+  ends when the guard is false (SPEC 10.207).
+
 - Integer arithmetic over literals folds at compile time and rejects a result
   outside i64 instead of wrapping it per backend (SPEC 10.206).
 
