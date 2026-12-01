@@ -31,6 +31,7 @@ from api.fix import FixRefused, apply_edits, resolve_edits
 from api.frames import code_frame, ownership_frames
 from api.visualizer import fix_hint
 from backends import UntrustedCompileError, get_backend
+from compiler.analysis.array_lengths import ArrayLengthError, check_array_lengths
 from compiler.analysis.builtin_macros import expand_builtin_macros
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.termination import TerminationError
@@ -78,7 +79,7 @@ def _parse_program(source: str, path: str | None = None) -> Program:
     program = fold_constants(filter_items(expand_builtin_macros(program, file=path)))
     if path is not None:
         program = _remember_symbols(expand_includes(program, path))
-    return program
+    return check_array_lengths(program)
 
 
 def _load_program(path: str) -> Program:
@@ -126,7 +127,10 @@ def _format_five_line(error: Exception) -> str:
     code = getattr(error, "code", None) if runtime_failure else None
     if isinstance(error, FileNotFoundError):
         help_text = "check that the path exists and is readable"
-    elif isinstance(error, (IncludeCycleError, IncludeNotFoundError, ConstFoldError)):
+    elif isinstance(
+        error,
+        (IncludeCycleError, IncludeNotFoundError, ConstFoldError, ArrayLengthError),
+    ):
         help_text = getattr(error, "help_text", help_text)
     elif isinstance(error, UntrustedCompileError):
         help_text = "run compilation in a trusted context"

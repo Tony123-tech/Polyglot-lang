@@ -11,7 +11,7 @@ and a test file per item, and the rows removed from the skip table.
 
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
-| Compile-time evaluation | 43, 44 | Arithmetic is not folded, so `MAX + 1` only fails at run time, and a `const N` never reaches an array length. Both need a folder the checker consults; 82 landed on a literal-only folder that this tranche would widen. |
+| Compile-time evaluation | 43 | Arithmetic is not folded, so `MAX + 1` only fails at run time. The folder the checker consults is still literal-only (82 landed it); 44's array-length check landed separately. |
 | Patterns and control flow | 55, 61 | `while let` guards and `if let` chains landed, but `&mut` borrows are keyed by map slot rather than struct field, and higher-ranked bounds have no lifetime representation. Each one changes an AST node and its lowering in four backends. |
 | Iterator protocol | 131, 132, 133, 134, 135, 141, 142, 143, 144, 145 | `for` lowers straight to a backend loop over a vec. A trait with `next`, plus lazy `map`/`filter`/`enumerate`/`zip`/`chain`/`take_while`/`skip_while` and `collect`, needs a heap object per backend holding a closure, and a rewritten `for` in all four lowerings. |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |

@@ -6,6 +6,7 @@ import difflib
 import warnings
 from pathlib import Path
 
+from compiler.analysis.array_lengths import check_array_lengths
 from compiler.analysis.builtin_macros import expand_builtin_macros
 from compiler.analysis.cfg import filter_items
 from compiler.analysis.const_fold import fold_constants
@@ -454,14 +455,16 @@ def load_program(
             expanded_items, modules, abs_path
         )
 
-    return Program(
-        program.line,
-        program.col,
-        expanded_items,
-        merged_lines,
-        modules,
-        symbols,
-        span=program.span,
+    return check_array_lengths(
+        Program(
+            program.line,
+            program.col,
+            expanded_items,
+            merged_lines,
+            modules,
+            symbols,
+            span=program.span,
+        )
     )
 
 
@@ -493,12 +496,14 @@ def expand_includes(
     expanded_items, modules, symbols = apply_namespaces(
         expanded_items, modules, abs_path
     )
-    return Program(
-        program.line,
-        program.col,
-        expanded_items,
-        merged_lines,
-        modules,
-        symbols,
-        span=program.span,
+    return check_array_lengths(
+        Program(
+            program.line,
+            program.col,
+            expanded_items,
+            merged_lines,
+            modules,
+            symbols,
+            span=program.span,
+        )
     )

@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- An array length in a type annotation is now enforced: a `const N` is
+  resolved into `[T; N]` and an initialiser of the wrong length is a compile
+  error (SPEC 10.210).
+
 - `if let` chains (`if let A = x && let B = y`) test left to right, evaluate
   the next value only after the previous pattern matched, and run the `else`
   once on any failure (SPEC 10.209).
