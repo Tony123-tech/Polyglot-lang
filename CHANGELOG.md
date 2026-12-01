@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 29 verifies the shared `--json/--color/--save-as/--compare/--section`
+  surface on telemetry, timings and cache; custom derives are skipped.
+
 - Batch 28 records the position/string builtin macros as skipped and verifies
   the visualizer transport flags.
 

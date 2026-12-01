@@ -124,3 +124,5 @@ to work.
 | 274 | `file!` | Same span problem as 272. |
 | 275 | `module_path!` | Needs module path tracking through the include expander, which rewrites origins but does not expose a path value. |
 | 276-280 | `visualizer --port/--host/--no-open/--verbose/--theme` | Verified except `--theme`: the server already takes host, port, no-open and verbose; themes are 176. |
+| 281 | `#[derive(...)]` with custom defaults | Deriving needs a per-backend code generator for each trait; the attribute is accepted only for the four verified derive-supporting traits in the Rust backend. |
+| 282-285 | derive Hash/Ord/Clone/Debug overrides | Same codegen gap as 281; `Clone`/`PartialEq` work as written impls (10.189), not derives. |
