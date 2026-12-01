@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- LSP: completion expands an enum path into its variants (`EnumMember` items with
+  the qualified payload in the detail), and the server answers
+  `textDocument/signatureHelp` for free and associated calls with the active
+  argument; method calls resolve by name across every `impl` (SPEC 10.151-10.152).
+
 - WASM: the backend now owns a linear memory (exported as `memory`) with
   `polyglot_alloc`/`polyglot_free`/`polyglot_reset`: a first-fit allocator over
   16-byte `[size][next]` headers, 8-byte aligned, with page-granular growth and

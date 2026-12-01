@@ -587,3 +587,109 @@ def test_folding_ranges_group_blocks_and_comment_runs() -> None:
     )
     assert {"startLine": 2, "endLine": 5, "kind": "region"} in result
     assert {"startLine": 0, "endLine": 1, "kind": "comment"} in result
+
+
+VARIANT_SOURCE = """\
+enum Color { Red, Green, Rgb(i32, i32, i32) }
+fn main() -> i64 {
+    let c: Color = Color::Re
+    let d: Color = Color::Blue
+    0
+}
+"""
+
+SIGNATURE_SOURCE = """\
+struct Counter { total: i64 }
+impl Counter {
+    fn add(self, delta: i64) -> i64 { self.total + delta }
+}
+fn pair(a: i64, b: i64) -> i64 { a + b }
+fn main() -> i64 {
+    let c: Counter = Counter { total: 0 };
+    let x: i64 = c.add(1, );
+    let y: i64 = pair(1, 2);
+    x + y
+}
+"""
+
+
+def _completion(text: str, line: int, character: int) -> list[dict[str, Any]]:
+    state = _open(text)
+    return handle_request(
+        state,
+        "textDocument/completion",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": line, "character": character},
+        },
+    )
+
+
+def _signature(text: str, line: int, character: int) -> dict[str, Any] | None:
+    state = _open(text)
+    return handle_request(
+        state,
+        "textDocument/signatureHelp",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": line, "character": character},
+        },
+    )
+
+
+def test_completion_expands_enum_variants_after_path() -> None:
+    items = _completion(VARIANT_SOURCE, 2, 28)
+    variants = [item for item in items if item["kind"] == 20]
+    assert [item["label"] for item in variants] == ["Red"]
+    assert variants[0]["detail"] == "Color::Red"
+
+
+def test_completion_lists_every_variant_for_unknown_prefix() -> None:
+    items = _completion(VARIANT_SOURCE, 3, 26)
+    variants = [item["label"] for item in items if item["kind"] == 20]
+    assert variants == ["Red", "Green", "Rgb"]
+    payload = next(item for item in items if item["label"] == "Rgb")
+    assert payload["detail"] == "Color::Rgb(i32, i32, i32)"
+
+
+UNKNOWN_SOURCE = """\
+fn main() -> i64 {
+    let c: Color = Color::Re
+    0
+}
+"""
+
+
+def test_completion_does_not_invent_variants_for_unknown_path() -> None:
+    items = _completion(UNKNOWN_SOURCE, 1, 18)
+    assert [item for item in items if item["kind"] == 20] == []
+
+
+def test_signature_help_tracks_the_active_argument() -> None:
+    first = _signature(SIGNATURE_SOURCE, 7, 23)
+    assert first is not None
+    assert first["signatures"][0]["label"] == "add(self, delta: i64) -> i64"
+    assert first["signatures"][0]["activeParameter"] == 0
+    second = _signature(SIGNATURE_SOURCE, 7, 25)
+    assert second is not None
+    assert second["signatures"][0]["activeParameter"] == 1
+
+
+def test_signature_help_for_free_function_clamps_to_last_param() -> None:
+    result = _signature(SIGNATURE_SOURCE, 8, 25)
+    assert result is not None
+    assert result["signatures"][0]["label"] == "pair(a: i64, b: i64) -> i64"
+    assert result["signatures"][0]["activeParameter"] == 1
+
+
+def test_signature_help_is_none_outside_a_call() -> None:
+    assert _signature(SIGNATURE_SOURCE, 7, 27) is None
+
+
+def test_initialize_advertises_signature_help() -> None:
+    state = ServerState()
+    result = handle_request(state, "initialize", {})
+    assert result["capabilities"]["signatureHelpProvider"]["triggerCharacters"] == [
+        "(",
+        ",",
+    ]

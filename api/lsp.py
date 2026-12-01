@@ -25,9 +25,12 @@ from compiler.core.ast_nodes import (
     EnumDecl,
     FnDecl,
     ImplBlock,
+    PatIdent,
+    PatRef,
     Program,
     StructDecl,
     TypeAlias,
+    type_display_name,
 )
 from compiler.core.include_expander import (
     IncludeCycleError,
@@ -605,6 +608,171 @@ def _text_document_uri(params: dict[str, Any]) -> str:
     return str(params["textDocument"]["uri"])
 
 
+_ENUM_PATH_RE = re.compile(r"([A-Za-z_][\w]*)\s*::\s*([\w]*)$")
+
+
+def _enum_variant_items(text: str, position: dict[str, Any]) -> list[dict[str, Any]]:
+    """Complete `Color::` into the declared variants of that enum.
+
+    Only a path that names an enum declared in the open document is expanded;
+    an unknown path gets nothing, because inventing variants would offer an
+    edit the parser rejects.
+    """
+    line_index = int(position.get("line", 0))
+    character = int(position.get("character", 0))
+    lines = text.splitlines()
+    if line_index >= len(lines):
+        return []
+    before = lines[line_index][:character]
+    match = _ENUM_PATH_RE.search(before)
+    if match is None:
+        return []
+    wanted, prefix = match.group(1), match.group(2)
+    program = _parse_document(text)
+    for node in program.items:
+        if not isinstance(node, EnumDecl) or node.name != wanted:
+            continue
+        items = []
+        for variant in node.variants:
+            if prefix and not variant.name.startswith(prefix):
+                continue
+            label = f"{node.name}::{variant.name}"
+            if variant.fields:
+                payload = ", ".join(type_display_name(ty) for ty in variant.fields)
+                label = f"{label}({payload})"
+            items.append(
+                {
+                    "label": variant.name,
+                    "kind": 20,
+                    "detail": label,
+                    "insertText": variant.name,
+                }
+            )
+        return items
+    return []
+
+
+_CALLEE_ASSOC_RE = re.compile(r"([A-Za-z_][\w]*)\s*::\s*([A-Za-z_][\w]*)$")
+
+
+def _call_open_paren(text: str, offset: int) -> int | None:
+    """Index of the `(` that opens the call containing `offset`, if any."""
+    depth = 0
+    index = offset - 1
+    while index >= 0:
+        char = text[index]
+        if char in ")]}":
+            depth += 1
+        elif char in "([{":
+            if depth == 0:
+                return index if char == "(" else None
+            depth -= 1
+        index -= 1
+    return None
+
+
+def _active_parameter(text: str, open_index: int, offset: int) -> int:
+    """Zero-based index of the argument the cursor sits in."""
+    active = 0
+    depth = 0
+    quote: str | None = None
+    index = open_index + 1
+    while index < offset:
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in {'"', "'"}:
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            active += 1
+        index += 1
+    return active
+
+
+def _param_label(param: Any) -> str:
+    pattern = param.pattern
+    name = _pattern_label(pattern)
+    if param.ty is None:
+        return name
+    return f"{name}: {type_display_name(param.ty)}"
+
+
+def _pattern_label(pattern: Any) -> str:
+    if isinstance(pattern, PatIdent):
+        return pattern.name
+    if isinstance(pattern, PatRef):
+        return ("&mut " if pattern.mutable else "&") + _pattern_label(pattern.inner)
+    return "_"
+
+
+def _signature_of(fn: FnDecl) -> dict[str, Any]:
+    labels = [_param_label(param) for param in fn.params]
+    label = f"{fn.name}({', '.join(labels)})"
+    if fn.ret is not None:
+        label = f"{label} -> {type_display_name(fn.ret)}"
+    return {"label": label, "parameters": [{"label": item} for item in labels]}
+
+
+def _signature_help(
+    text: str,
+    position: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Signature help for free and associated function calls.
+
+    Method calls on a user-defined `impl` are resolved by name, not by
+    receiver type: the server has no type checker, and a wrong-but-plausible
+    signature is worse than listing the declarations that share the name.
+    """
+    offset = _position_to_offset(text, position)
+    open_index = _call_open_paren(text, offset)
+    if open_index is None:
+        return None
+    before = text[:open_index].rstrip()
+    assoc = _CALLEE_ASSOC_RE.search(before)
+    if assoc is not None:
+        type_name, name = assoc.group(1), assoc.group(2)
+        wanted_type, wanted_name = type_name, name
+    else:
+        method = re.search(r"\.\s*([A-Za-z_][\w]*)$", before)
+        free = re.search(r"([A-Za-z_][\w]*)$", before)
+        if method is not None:
+            wanted_type, wanted_name = None, method.group(1)
+        elif free is not None:
+            wanted_type, wanted_name = None, free.group(1)
+        else:
+            return None
+    program = _parse_document(text)
+    signatures: list[dict[str, Any]] = []
+    for node in program.items:
+        if (
+            isinstance(node, FnDecl)
+            and node.name == wanted_name
+            and wanted_type is None
+        ):
+            signatures.append(_signature_of(node))
+        elif isinstance(node, ImplBlock) and (
+            wanted_type is None or type_display_name(node.ty) == wanted_type
+        ):
+            for item in node.items:
+                if isinstance(item, FnDecl) and item.name == wanted_name:
+                    signatures.append(_signature_of(item))
+    if not signatures:
+        return None
+    active = _active_parameter(text, open_index, offset)
+    for signature in signatures:
+        count = len(signature["parameters"])
+        signature["activeParameter"] = min(active, max(0, count - 1))
+    return {"signatures": signatures, "activeSignature": 0}
+
+
 def handle_request(
     state: ServerState,
     method: str,
@@ -632,6 +800,7 @@ def handle_request(
                     "full": True,
                 },
                 "completionProvider": {"triggerCharacters": [".", ":"]},
+                "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 "codeActionProvider": {
                     "codeActionKinds": ["quickfix", "refactor.extract"],
                 },
@@ -746,7 +915,16 @@ def handle_request(
             prefix = _word_prefix(text, position)
             for snippet in snippets(_parse_document(text), prefix):
                 items.append(snippet.as_lsp())
+            items.extend(_enum_variant_items(text, position))
         return items
+
+    if method == "textDocument/signatureHelp":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        position = params.get("position")
+        if not isinstance(position, dict):
+            return None
+        return _signature_help(text, position)
 
     raise LspError(-32601, f"method not found: {method}")
 

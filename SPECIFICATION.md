@@ -837,6 +837,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.148** In the Zig backend a `Box<dyn Trait>` is not dropped at scope exit: the box owns an allocation made through the module allocator, and the backend does not track owning trait objects in its scope-exit cleanup. A long-running loop that boxes per iteration therefore grows until the process ends. The Python, native and C99 backends drop boxed values (C99 through the scope-exit drop registry, SPEC 10.145).
 - **10.149** In the Zig backend a `Vec<T>` binding is released only when a pessimistic escape scan proves the buffer stays in the function. A vector returned, pushed into another vector, stored in a struct or passed by value is treated as moved and is not released, so the receiver owns it. A vector that escapes through a path the scan does not model (for example through a `Vec` element read back and re-pushed) is not double-freed, but may be leaked. The Python and native backends reclaim every vector deterministically.
 - **10.150** In the Zig backend a slice-pattern `match` over a `Vec<T>` lowers to an if-chain of element counts, so arms are tested in source order and a later arm with an equal count is unreachable rather than reported. An arm that binds more elements than the pattern states, and a rest pattern that tries to bind a suffix, are not represented: the rest is only a length test.
+- **10.151** The language server's completion MUST expand a path that names an enum declared in the open document into that enum's variants, as `EnumMember` items whose detail is the qualified form (`Color::Rgb(i32, i32, i32)` for a payload variant). The partial segment after `::` filters the list, and an empty segment lists every variant. A path that does not name a declared enum MUST produce no variant items, because a guessed name is an edit the parser rejects. See 10.90.
+- **10.152** The language server MUST answer `textDocument/signatureHelp` for a call whose callee is a free function or an `impl` associated function in the open document, with one signature carrying the rendered parameter list, the result type when declared, and the zero-based index of the argument under the cursor, clamped to the last parameter. A method call is resolved by name across every `impl` in the document rather than by receiver type, because the server has no type checker; an ambiguous name lists every declaration that shares it, and no call at the cursor MUST answer `null`. See 10.150 and 10.90.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -940,7 +942,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3500 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3507 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
