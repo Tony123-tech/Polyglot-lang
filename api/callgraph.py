@@ -107,6 +107,37 @@ def layout(graph: Graph) -> dict[str, tuple[int, int]]:
     return positions
 
 
+def render_dot(graph: Graph, name: str = "polyglot") -> str:
+    """Render the call graph as Graphviz DOT, one labelled edge per call site."""
+    lines = [f'digraph "{name}" {{', "  rankdir=LR;"]
+    for node in graph.nodes:
+        lines.append(f'  "{node}";')
+    for node in graph.external:
+        lines.append(f'  "{node}" [shape=box, style=dashed];')
+    for edge in graph.edges:
+        label = f' [label="{edge.count}"]' if edge.count > 1 else ""
+        lines.append(f'  "{edge.caller}" -> "{edge.callee}"{label};')
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def render_json(graph: Graph) -> str:
+    """Render the call graph as one JSON object: nodes, external stubs, edges."""
+    import json
+
+    return json.dumps(
+        {
+            "nodes": list(graph.nodes),
+            "external": list(graph.external),
+            "calls": graph.calls,
+            "edges": [
+                {"caller": edge.caller, "callee": edge.callee, "count": edge.count}
+                for edge in graph.edges
+            ],
+        }
+    )
+
+
 def render_text(graph: Graph) -> list[str]:
     if not graph.edges and not graph.external:
         return ["no calls between declarations"]

@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Trait impls (`From`, `Clone`, `PartialEq`, `Hash`) run on the Zig backend
+  too: `&self` receivers became `*const T`, `P::from` resolves to the impl's
+  free function, and `==` dispatches to `eq`. `parity --json` and
+  `graph --format dot|json|svg` joined the machine-readable surface
+  (SPEC 10.189-10.191).
+
 - Function attributes `#[inline(always)]`, `#[cold]`, `#[track_caller]` and
   `#[allow(...)]` now reach the Rust backend as written, and `check` gained
   `--json`, `--quiet` and `--watch`; `explain --json` and `rename --dry-run`

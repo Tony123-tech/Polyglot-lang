@@ -522,10 +522,22 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
 
 def cmd_graph(args: argparse.Namespace) -> int:
-    from api.callgraph import build, render_text, write
+    from api.callgraph import build, render_dot, render_json, render_text, write
 
     program = load_program(args.file)
     graph = build(program)
+    fmt = getattr(args, "format", "text")
+    if fmt == "dot":
+        text = render_dot(graph, Path(args.file).stem)
+        if args.out:
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+    if fmt == "json":
+        print(render_json(graph))
+        return 0
     if args.out:
         write(Path(args.out), graph, Path(args.file).name)
         print(f"wrote {args.out}")
@@ -648,6 +660,35 @@ def cmd_parity(args: argparse.Namespace) -> int:
 
     program = load_program(args.file)
     report = compare(run_python(program), run_native(program))
+    if getattr(args, "json", False):
+        payload = {
+            "ok": report.ok,
+            "comparable": report.comparable,
+            "python": {
+                "exit_status": report.python.exit_status,
+                "stdout": report.python.stdout,
+                "error_code": report.python.error_code,
+                "unavailable": report.python.unavailable,
+            },
+            "native": {
+                "exit_status": report.native.exit_status,
+                "stdout": report.native.stdout,
+                "error_code": report.native.error_code,
+                "unavailable": report.native.unavailable,
+            },
+            "mismatches": [
+                {
+                    "field": item.field,
+                    "python": item.python_value,
+                    "native": item.native_value,
+                }
+                for item in report.mismatches
+            ],
+        }
+        print(json.dumps(payload))
+        if not report.comparable:
+            return 2
+        return 0 if report.ok else 1
     if getattr(args, "report", False):
         from api.parity_report import write
 
@@ -1982,6 +2023,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_p.add_argument("file")
     graph_p.add_argument("--out", default=None, metavar="FILE")
+    graph_p.add_argument(
+        "--format",
+        choices=("text", "dot", "json", "svg"),
+        default="text",
+        help="text summary, Graphviz dot, JSON, or an SVG written to --out",
+    )
     graph_p.set_defaults(func=cmd_graph)
 
     diff_p = sub.add_parser(
@@ -2056,6 +2103,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parity_p.add_argument("file")
+    parity_p.add_argument(
+        "--json", action="store_true", help="Print the comparison as one JSON object"
+    )
     parity_p.add_argument(
         "--report",
         action="store_true",

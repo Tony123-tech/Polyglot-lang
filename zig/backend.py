@@ -393,7 +393,10 @@ class ZigCodegen:
                 name = f"arg{index}"
             if name == "self":
                 owner = self._self_type or "Self"
-                ztype = f"*{owner}" if isinstance(pattern, PatRef) else owner
+                # A `&self` receiver never mutates through the pointer here:
+                # mutation is spelled `&mut self`, whose call sites still pass
+                # a `*P` that coerces into `*const P`.
+                ztype = f"*const {owner}" if isinstance(pattern, PatRef) else owner
             else:
                 ztype = self._zig_type(param.ty) if param.ty else "anytype"
             rows.append((name, ztype))
@@ -1737,6 +1740,8 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_path_text(self, path: str, *, switch_pattern: bool = False) -> str:
         parts = path.split("::")
+        if len(parts) == 2 and (parts[0], parts[1]) in self._method_names:
+            return self._method_names[(parts[0], parts[1])]
         if parts[-1] == "None":
             return "null"
         if (
@@ -1918,6 +1923,18 @@ fn PolyVec(comptime T: type) type {
             )
         left_type = self._infer_type(expr.left)
         right_type = self._infer_type(expr.right)
+        if expr.op in {"==", "!="}:
+            owner = next(
+                (
+                    ty
+                    for ty in (left_type, right_type)
+                    if (ty, "eq") in self._method_names
+                ),
+                None,
+            )
+            if owner is not None:
+                call = f"{self._method_names[(owner, 'eq')]}(&{left}, &{right})"
+                return f"!{call}" if expr.op == "!=" else call
         if (
             expr.op == "+"
             and left_type.startswith("[]")
@@ -1995,6 +2012,8 @@ fn PolyVec(comptime T: type) type {
                 return f"std.debug.print({args})"
             if name == "panic":
                 return self._emit_fail(expr, args)
+            if len(segments) == 2 and (segments[0], name) in self._method_names:
+                return f"{self._method_names[(segments[0], name)]}({args})"
             base = ".".join(segments)
             if func.generic_args:
                 type_args = ", ".join(self._zig_type(arg) for arg in func.generic_args)

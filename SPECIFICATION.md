@@ -875,6 +875,9 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.186** Function attributes MUST round-trip into the Rust backend as written for `#[inline(always)]`, `#[cold]`, `#[track_caller]`, `#[must_use]` (Result-returning functions) and `#[allow(...)]`; `#[allow]` with no argument list is dropped because it grants nothing. Other backends ignore these attributes, which is a platform-defined exemption: they describe a Rust code generator hint, not program semantics. The whitespace formatter MUST NOT confirm an edit it cannot express (10.184).
 - **10.187** `check --json` MUST print exactly one JSON object on stdout: `{"ok": true, "file": ...}` for a clean file and `{"ok": false, "diagnostics": [...]}` otherwise, using the same diagnostic payload `--error-format json` emits. `check --quiet` MUST print only the first line of the rendered error, dropping help and notes, and MUST keep the exit code. `check --watch` MUST re-run the check whenever the file's mtime or size changes, MUST keep watching after a failing check, and MUST exit 2 when the file does not exist.
 - **10.188** `explain --json` MUST emit one object with `code`, `lang`, `title`, `meaning`, `wrong`, `fixed`, `tip` and `partial` (true when the explanation is a translation), and MUST list codes as `{"codes": [...]}` when no code is given. `rename --dry-run` MUST be the same flag as `rename --check` and write nothing.
+- **10.189** User-written `impl From<T>`, `Clone`, `PartialEq` and `Hash` MUST run on the Python and Zig backends. On Zig a `&self` receiver MUST be typed `*const T` so an immutable binding can call it, `P::from(x)` MUST resolve to the `P_from` free function the impl emits, and `==`/`!=` on a user type MUST call its `eq` when one is defined, on either operand's type.
+- **10.190** `parity --json` MUST print one object with `ok`, `comparable`, the two outcome objects (`exit_status`, `stdout`, `error_code`, `unavailable`) and `mismatches`, and MUST keep the exit codes of the text mode: 0 agree, 1 mismatch, 2 not comparable.
+- **10.191** `graph --format` MUST accept `text` (default), `dot`, `json` and `svg`. `dot` MUST be Graphviz source with one node per declaration, dashed boxes for external callees and an edge label only when a call site is repeated; `json` MUST carry `nodes`, `external`, `calls` and `edges`; `svg` MUST keep writing to `--out`.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -978,7 +981,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3589 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3596 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
