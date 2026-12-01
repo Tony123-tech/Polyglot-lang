@@ -621,6 +621,7 @@ class Continue(Node):
 class MacroCall(Node):
     path: str
     args: list[Expr] | str  # str for opaque token stream
+    raw: str | None = None  # source text between the delimiters, for stringify!
 
 
 @dataclass

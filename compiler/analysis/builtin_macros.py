@@ -1,0 +1,216 @@
+"""Expansion of builtin expression macros.
+
+The parser keeps ``name!(...)`` as a :class:`MacroCall` node.  This pass folds
+the macros whose value is known before code generation (``stringify!``,
+``concat!``, ``line!``, ``column!``, ``file!``, ``env!``, ``option_env!``,
+``include_str!``) and rejects ``compile_error!``.  Because the value becomes an
+ordinary literal, every backend sees the same node and the parity guarantee is
+unchanged.
+
+Expansion is per file: ``line!`` reports the line in the file that contains the
+call, and ``file!`` reports that file's path.  ``include_str!`` resolves the
+path relative to the file it appears in.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+from pathlib import Path
+
+from compiler.core import ast_nodes as ast
+
+
+class BuiltinMacroError(Exception):
+    """A builtin macro that cannot produce a value."""
+
+    def __init__(self, message: str, line: int, col: int, help_text: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.line = line
+        self.col = col
+        self.help_text = help_text
+
+
+def _token_text(call: ast.MacroCall) -> str:
+    """Return the source text of the macro arguments."""
+    raw = getattr(call, "raw", None)
+    if isinstance(raw, str):
+        return raw.strip()
+    return ""
+
+
+def _string_value(expr: ast.Expr) -> str:
+    if isinstance(expr, ast.LitStr):
+        return expr.value
+    if isinstance(expr, ast.LitInt):
+        return str(expr.value)
+    if isinstance(expr, ast.LitFloat):
+        return expr.raw
+    if isinstance(expr, ast.LitBool):
+        return "true" if expr.value else "false"
+    raise BuiltinMacroError(
+        "concat! only accepts literals",
+        expr.line,
+        expr.col,
+        "pass string, integer, float or boolean literals",
+    )
+
+
+def _path_argument(call: ast.MacroCall) -> str:
+    if isinstance(call.args, str):
+        text = call.args.strip()
+        if len(text) >= 2 and text[0] == text[-1] == '"':
+            return text[1:-1]
+        return text
+    if len(call.args) != 1 or not isinstance(call.args[0], ast.LitStr):
+        raise BuiltinMacroError(
+            f"{call.path}! expects one string path",
+            call.line,
+            call.col,
+            f'write {call.path}!("path/to/file")',
+        )
+    return call.args[0].value
+
+
+def _resolve_include(call: ast.MacroCall, file: Path | None) -> Path:
+    if file is None:
+        raise BuiltinMacroError(
+            "include_str! needs a file path to resolve the argument against",
+            call.line,
+            call.col,
+            "compile a file instead of passing a bare string",
+        )
+    target = (file.parent / _path_argument(call)).resolve()
+    if not target.is_file():
+        raise BuiltinMacroError(
+            f"include_str! target is not a file: {target}",
+            call.line,
+            call.col,
+            "check that the path exists and is a regular file",
+        )
+    return target
+
+
+def _expand(call: ast.MacroCall, file: Path | None) -> ast.Expr:
+    name = call.path
+    if name == "stringify":
+        text = _token_text(call)
+        return ast.LitStr(call.line, call.col, text)
+    if name == "concat":
+        if isinstance(call.args, str):
+            parts = [call.args]
+        else:
+            parts = [_string_value(arg) for arg in call.args]
+        return ast.LitStr(call.line, call.col, "".join(parts))
+    if name == "line":
+        _arity(call, 0)
+        return ast.LitInt(call.line, call.col, call.line, str(call.line))
+    if name == "column":
+        _arity(call, 0)
+        return ast.LitInt(call.line, call.col, call.col, str(call.col))
+    if name == "file":
+        _arity(call, 0)
+        if file is None:
+            raise BuiltinMacroError(
+                "file! needs the compiling file's path",
+                call.line,
+                call.col,
+                "compile a file instead of passing a bare string",
+            )
+        return ast.LitStr(call.line, call.col, str(file))
+    if name == "env":
+        key = _string_argument(name, call)
+        if key not in os.environ:
+            raise BuiltinMacroError(
+                f"environment variable {key} is not set",
+                call.line,
+                call.col,
+                f"export {key} before compiling, or use option_env!",
+            )
+        return ast.LitStr(call.line, call.col, os.environ[key])
+    if name == "option_env":
+        key = _string_argument(name, call)
+        if key in os.environ:
+            return ast.OptionSome(
+                call.line, call.col, ast.LitStr(call.line, call.col, os.environ[key])
+            )
+        return ast.OptionNone(call.line, call.col)
+    if name == "compile_error":
+        message = _string_argument(name, call)
+        raise BuiltinMacroError(
+            message, call.line, call.col, "remove the failing branch"
+        )
+    if name == "include_str":
+        target = _resolve_include(call, file)
+        return ast.LitStr(call.line, call.col, target.read_text(encoding="utf-8"))
+    raise BuiltinMacroError(
+        f"unknown builtin macro {name}!",
+        call.line,
+        call.col,
+        "this macro is not expanded by the compiler",
+    )
+
+
+def _arity(call: ast.MacroCall, expected: int) -> None:
+    count = 0 if isinstance(call.args, str) else len(call.args)
+    if count != expected:
+        raise BuiltinMacroError(
+            f"{call.path}! takes {expected} argument(s), got {count}",
+            call.line,
+            call.col,
+            f"write {call.path}!()",
+        )
+
+
+def _string_argument(name: str, call: ast.MacroCall) -> str:
+    if len(call.args) != 1 or not isinstance(call.args[0], ast.LitStr):
+        raise BuiltinMacroError(
+            f"{name}! expects one string literal",
+            call.line,
+            call.col,
+            f'write {name}!("text")',
+        )
+    return call.args[0].value
+
+
+BUILTIN_NAMES = frozenset(
+    {
+        "stringify",
+        "concat",
+        "line",
+        "column",
+        "file",
+        "env",
+        "option_env",
+        "compile_error",
+        "include_str",
+    }
+)
+
+
+def expand_builtin_macros(
+    program: ast.Program, *, file: str | Path | None = None
+) -> ast.Program:
+    """Fold builtin expression macros into literals, in place."""
+    path = Path(file) if file is not None else None
+    return _rewrite_value(program, path)  # type: ignore[return-value]
+
+
+def _rewrite_value(value: object, file: Path | None) -> object:
+    if isinstance(value, ast.MacroCall):
+        if value.path not in BUILTIN_NAMES:
+            value.args = _rewrite_value(value.args, file)  # type: ignore[assignment]
+            return value
+        return _expand(value, file)
+    if isinstance(value, ast.Node):
+        for field in dataclasses.fields(value):
+            if field.name == "span":
+                continue
+            setattr(value, field.name, _rewrite_value(getattr(value, field.name), file))
+        return value
+    if isinstance(value, list):
+        return [_rewrite_value(item, file) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_rewrite_value(item, file) for item in value)
+    return value

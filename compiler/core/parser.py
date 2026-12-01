@@ -1566,6 +1566,7 @@ class Parser:
             self.advance()
             self.advance()  # '!'
             if self.check(TokenType.LPAREN):
+                start = self.i
                 self.advance()
                 args: list[Expr] = []
                 while not self.check(TokenType.RPAREN):
@@ -1573,7 +1574,14 @@ class Parser:
                     if not self.eat(TokenType.COMMA):
                         break
                 self.expect(TokenType.RPAREN)
-                return MacroCall(tok.line, tok.col, name, args)
+                inner = self.tokens[start + 1 : self.i - 1]
+                raw = "".join(
+                    f'"{token.value}"'
+                    if token.type == TokenType.STRING
+                    else token.value
+                    for token in inner
+                )
+                return MacroCall(tok.line, tok.col, name, args, raw)
             if self.check(TokenType.LBRACKET):
                 if name == "vec":
                     # Lower vec![a, b] / vec![value; count] to the same AST as

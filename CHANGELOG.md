@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Builtin expression macros are folded before code generation:
+  `stringify!`, `concat!`, `line!`, `column!`, `file!`, `env!`,
+  `option_env!`, `include_str!` and `compile_error!` (SPEC 10.200).
+
 - Attribute arguments keep their quotes and the keyed `#[name = "…"]` form
   round-trips, so `#[deprecated(note=…)]`, `#[doc(hidden)]` and
   `#[must_use = "…"]` reach the Rust backend as written (SPEC 10.199).

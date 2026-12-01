@@ -31,6 +31,7 @@ from api.fix import FixRefused, apply_edits, resolve_edits
 from api.frames import code_frame, ownership_frames
 from api.visualizer import fix_hint
 from backends import UntrustedCompileError, get_backend
+from compiler.analysis.builtin_macros import expand_builtin_macros
 from compiler.analysis.termination import TerminationError
 from compiler.core.ast_nodes import Program
 from compiler.core.include_expander import (
@@ -71,6 +72,7 @@ def _remember_symbols(program: Program) -> Program:
 
 def _parse_program(source: str, path: str | None = None) -> Program:
     program = parse(lex(source))
+    program = expand_builtin_macros(program, file=path)
     if path is not None:
         program = _remember_symbols(expand_includes(program, path))
     return program
