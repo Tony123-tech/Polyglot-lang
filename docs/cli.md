@@ -74,7 +74,7 @@ polyglot parity <file>                 [--json] [--report] [--out FILE]
 polyglot debug <file>                  [--break FN] [--commands FILE] [--watch]
 polyglot repl                          [--load FILE] [--history [FILE]]
 polyglot doctor
-polyglot bench                        [--rounds N]
+polyglot bench                        [--rounds N] [--json]
 polyglot docs                         [--serve [--port N] [--host ADDR]]
 polyglot upgrade                      [--timeout SECONDS]
 polyglot lsp

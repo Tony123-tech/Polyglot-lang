@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `bench --json` reports the stage medians as one object while keeping the
+  informational contract (SPEC 10.63); cfg/include_str/env macros and the
+  remaining bench flags are skipped.
+
 - Batch 25 records the callable/generator traits as skipped and verifies the
   docs server flags as one command.\n
 - Batch 24 records the atomic/memory-wrapper types and the test-runner
