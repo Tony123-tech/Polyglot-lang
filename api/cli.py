@@ -1176,6 +1176,49 @@ def _add_error_format(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_TEMPLATES: dict[str, str] = {
+    "hello": """// {name}: starts here.
+//
+//   polyglot run main.poly
+//   polyglot test main.poly --generate
+
+fn main() -> i64 {
+    print("hello from {name}\n");
+    0
+}
+""",
+    "counter": """// {name}: a counted loop.
+//
+//   polyglot run main.poly --benchmark
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for i in 0..5 {
+        total = total + i;
+        print("{name}: step\n");
+    }
+    total
+}
+""",
+    "math": """// {name}: two functions with explicit types.
+//
+//   polyglot run main.poly
+//   polyglot check main.poly
+
+fn add(a: i64, b: i64) -> i64 { a + b }
+
+fn twice(x: i64) -> i64 { add(x, x) }
+
+fn main() -> i64 {
+    print("twice(3) = ");
+    print(twice(3) as String);
+    print("\n");
+    twice(3)
+}
+""",
+}
+
+
 _STARTER_MAIN = """// {name}: your first Polyglot program.
 //
 // Run it:
@@ -1285,9 +1328,9 @@ def cmd_new(args: argparse.Namespace) -> int:
         return 1
     target.mkdir(parents=True, exist_ok=True)
     name = target.resolve().name
-    (target / "main.poly").write_text(
-        _STARTER_MAIN.replace("{name}", name), encoding="utf-8"
-    )
+    template = getattr(args, "template", "hello") or "hello"
+    body = _TEMPLATES.get(template, _STARTER_MAIN)
+    (target / "main.poly").write_text(body.replace("{name}", name), encoding="utf-8")
     (target / "README.md").write_text(
         _STARTER_README.replace("{name}", name), encoding="utf-8"
     )
@@ -1729,6 +1772,12 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     new_p.add_argument("name", help="Directory to create for the new project")
+    new_p.add_argument(
+        "--template",
+        choices=tuple(_TEMPLATES) + ("starter",),
+        default="starter",
+        help="Which main.poly to write (default hello; `starter` is the tutorial program)",
+    )
     new_p.add_argument(
         "--minimal",
         action="store_true",

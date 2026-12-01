@@ -54,7 +54,7 @@ the editor — every snippet in it is run by the test suite.
 ## Commands
 
 ```sh
-polyglot new <dir>                    [--tutorial] create a starter project
+polyglot new <dir>                    [--template starter|hello|counter|math] [--minimal] [--tutorial]
 polyglot explain [E001]               explain an error code (omit to list all)
 polyglot symbols <file>               [--json] list import symbols and their source names
 polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--watch [--interval S]] [--error-format text|json] [--verbose]

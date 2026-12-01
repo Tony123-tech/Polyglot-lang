@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `new --template hello|counter|math|starter` writes a runnable starter for
+  each shape; the counter template prints only what it can interpolate
+  (SPEC 10.195).
+
 - `debug --watch` re-runs the debugger on file changes, and `repl --history`
   appends session lines to a history file (SPEC 10.193-10.194).
 

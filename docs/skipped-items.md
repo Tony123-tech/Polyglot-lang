@@ -45,3 +45,8 @@ to work.
 | 145 | `skip_while` | Depends on 131-142. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
+| 151 | String interpolation `"n = {n}"` | Interpolation needs a template AST plus a per-backend formatter; today a string literal is a single scalar in all four lowerings, and Zig/WASM would need allocation and formatting code per hole. |
+| 153 | Byte strings `b"..."` | A byte string must be a `Vec<u8>` and printable; the lexer has one string token and each backend maps it to its own string type, so this is a new literal kind across the front end and all backends. |
+| 154 | Multi-line string literals | The lexer processes one physical line at a time (raw strings included), so a newline inside a literal would need a multi-line lexer path and re-indentation rules. `\n` escapes already work. |
+| 155 | Format specifiers `{x:.2}` | Depends on 151; there is no formatting layer to carry a width or precision. |
+| 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |
