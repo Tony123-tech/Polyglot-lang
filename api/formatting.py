@@ -80,7 +80,7 @@ def _skip_char_literal(line: str, index: int) -> int:
     return min(len(line), end + 2)
 
 
-def format_lines(text: str, first: int, last: int) -> str:
+def format_lines(text: str, first: int, last: int, unit: str = INDENT) -> str:
     """Reformat lines ``first``..``last`` (0-based, inclusive) of ``text``."""
     lines = text.split("\n")
     first = max(0, first)
@@ -100,22 +100,24 @@ def format_lines(text: str, first: int, last: int) -> str:
             lines[index] = ""
             continue
         level = max(0, depth - closes)
-        lines[index] = INDENT * level + body
+        lines[index] = unit * level + body
         depth = max(0, depth + delta)
     return "\n".join(lines)
 
 
-def format_document(text: str) -> list[dict[str, object]]:
+def format_document(text: str, unit: str = INDENT) -> list[dict[str, object]]:
     """Whole-document edits: the same whitespace rules as ``format_range``."""
-    return format_range(text, 0, max(0, len(text.splitlines()) - 1))
+    return format_range(text, 0, max(0, len(text.splitlines()) - 1), unit)
 
 
-def format_range(text: str, start_line: int, end_line: int) -> list[dict[str, object]]:
+def format_range(
+    text: str, start_line: int, end_line: int, unit: str = INDENT
+) -> list[dict[str, object]]:
     """Return LSP edits replacing the requested lines, or [] if unchanged."""
     lines = text.split("\n")
     start_line = max(0, start_line)
     end_line = min(len(lines) - 1, end_line)
-    formatted = format_lines(text, start_line, end_line).split("\n")
+    formatted = format_lines(text, start_line, end_line, unit).split("\n")
     edits: list[dict[str, object]] = []
     for index in range(start_line, end_line + 1):
         if formatted[index] == lines[index]:

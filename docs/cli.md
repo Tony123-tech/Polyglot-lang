@@ -62,6 +62,7 @@ polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] 
 polyglot check <file>                  [--all-errors] [--beginner] [--json] [--quiet] [--watch] [--error-format text|json] [--verbose]
 polyglot fix <file>                    [--check] [--verbose]
 polyglot lint <file>                   [--no-inline] [--inline-only]
+polyglot fmt <files...>                [--check] [--config FILE]
 polyglot hoist <file>                  [--apply] [--check]
 polyglot why <file>
 polyglot rename <old> <new>            [--root <dir>] [--check|--dry-run] [--force]

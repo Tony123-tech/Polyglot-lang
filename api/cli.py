@@ -521,6 +521,47 @@ def cmd_profile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fmt(args: argparse.Namespace) -> int:
+    """Whitespace-only formatting with the LSP's own rules (SPEC 10.183)."""
+    from api.formatting import INDENT, format_lines
+
+    unit = INDENT
+    config = getattr(args, "config", None)
+    if config:
+        try:
+            payload = json.loads(Path(config).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            print(f"error: cannot read {config}: {error}", file=sys.stderr)
+            return 2
+        indent = payload.get("indent") if isinstance(payload, dict) else None
+        if not isinstance(indent, int) or not 1 <= indent <= 8:
+            print(
+                'error: config needs {"indent": 1..8}, spaces per level',
+                file=sys.stderr,
+            )
+            return 2
+        unit = " " * indent
+    status = 0
+    for name in args.files:
+        path = Path(name)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            print(f"error: {name}: {error}", file=sys.stderr)
+            status = 2
+            continue
+        formatted = format_lines(text, 0, max(0, len(text.splitlines()) - 1), unit)
+        if formatted == text:
+            continue
+        if getattr(args, "check", False):
+            print(f"{name}: would reformat")
+            status = 1
+            continue
+        path.write_text(formatted, encoding="utf-8")
+        print(f"formatted {name}")
+    return status
+
+
 def cmd_graph(args: argparse.Namespace) -> int:
     from api.callgraph import build, render_dot, render_json, render_text, write
 
@@ -2013,6 +2054,23 @@ def build_parser() -> argparse.ArgumentParser:
     game_p.add_argument("--list", action="store_true")
     game_p.set_defaults(func=cmd_game)
 
+    fmt_p = sub.add_parser(
+        "fmt",
+        help="Normalise indentation and trailing whitespace without touching syntax",
+        description=(
+            "Applies the same whitespace rules as `textDocument/formatting`: "
+            "four spaces per brace level by default, trailing whitespace removed. "
+            "Nothing else is rewritten."
+        ),
+    )
+    fmt_p.add_argument("files", nargs="+", metavar="FILE")
+    fmt_p.add_argument(
+        "--check", action="store_true", help="Report files that would change"
+    )
+    fmt_p.add_argument(
+        "--config", default=None, metavar="FILE", help='JSON {"indent": 1..8}'
+    )
+    fmt_p.set_defaults(func=cmd_fmt)
     graph_p = sub.add_parser(
         "graph",
         help="Print the call graph, or write it as SVG",

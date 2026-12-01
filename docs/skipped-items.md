@@ -33,3 +33,8 @@ to work.
 | 128 | `test --filter <name>` | The generated cases have no names (`--generate` emits cases per function, not named properties), so a filter could only pattern-match function names — which is what passing the file already does. |
 | 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
+| 131 | Iterator trait with `next` | The runtime has no iterator protocol at all: `for` lowers to a backend loop over a vec. A trait object with `next` plus per-backend lowering of `for` into that protocol is a control-flow rewrite in Zig, C99, WASM and Python at once. |
+| 132 | `Iterator::map` | `map` must be lazy: it needs an iterator object per backend that holds a closure. Closures already exist (M3k), but a heap-allocated lazy chain shared by four backends is new representation work, not a method. |
+| 133 | `filter` adapter | Same lazy-chain requirement as 132. |
+| 134 | `IntoIterator` for `Vec` | `for x in vec` already iterates by index; a real `IntoIterator` must produce a consuming iterator, which changes the move story for every loop (`E009` covers moves). |
+| 135 | `collect` into `Vec` from an iterator | Depends on 131-134; without an iterator protocol there is nothing to collect from. |

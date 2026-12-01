@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot fmt` formats files with the same whitespace rules as the LSP:
+  `--check` reports drift without writing, `--config` sets the indent width
+  (SPEC 10.192).
+
 - Trait impls (`From`, `Clone`, `PartialEq`, `Hash`) run on the Zig backend
   too: `&self` receivers became `*const T`, `P::from` resolves to the impl's
   free function, and `==` dispatches to `eq`. `parity --json` and
