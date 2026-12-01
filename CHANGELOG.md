@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `module_path!()` folds per file to that file's module name, the same stem
+  the namespacing pass gives an imported module (SPEC 10.216).
+
 - Byte strings `b"..."` lower to a vec of byte values, and `include_bytes!`
   folds a file's contents into the same shape at compile time (SPEC 10.214,
   10.215).

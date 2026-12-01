@@ -17,7 +17,6 @@ and a test file per item, and the rows removed from the skip table.
 | Memory model | 84, 85, 192, 194, 211, 212, 213, 214, 215, 221, 222, 223, 224, 225, 226, 231, 232, 233, 234, 235 | No owning pointer, no reference count, no atomic scalar, no interior mutability, no deterministic drop outside the C99 lowering. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
 | FFI and layout | 83, 92, 93, 94, 95, 101, 102, 103, 104 | There is no linkage layer, no field-offset contract, no foreign declaration node, no vector type and no register contract. `#[repr(...)]` and `extern "C"` would promise guarantees the backend cannot keep. |
 | Derive codegen | 105, 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` exist as written impls (10.189), not as generated code; generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
-| Strings | 275 | The last row here is `module_path!`: it needs a module path value from the include expander. Byte strings, `include_bytes!`, interpolation and precision specs have landed (10.212-10.215). |
 | Type system | 202, 205, 241 | `dyn` builds one vtable per trait, associated types resolve without parameters, and closures convert to functions without a callable type — so multiple bounds, GATs and `Fn`/`FnMut`/`FnOnce` each need a type-checker concept first. |
 | Error model | 161-165 | `Result` is a tagged struct or scalar per backend with a single `help` line and no wrapper type; chains, combinators taking closures, mixed `?` conversion and `catch_unwind` all need that wrapper first. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
@@ -26,17 +25,16 @@ and a test file per item, and the rows removed from the skip table.
 | Verification and colour | 41, 58 | `#[verify]` has no pass to consume it, and there is no colour literal for the editor to report. |
 | Bookkeeping | 219, 246, 247, 248, 249, 250, 257, 258, 259, 260, 266, 267, 268, 269, 270, 276, 277, 278, 279, 280 | These rows record a capability that already exists under another spelling (`telemetry --section hotpatch`, `docs --serve/--port/--host`, `bench --json/--rounds`, the `check` flag combinations, `visualizer --port/--host/--no-open/--verbose`). The requested spelling is still absent; the row is kept so the gap is not silently dropped. |
 
-109 item numbers are covered above; the skip table has 92 rows because some rows name a range
+108 item numbers are covered above; the skip table has 91 rows because some rows name a range
 (246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
 tranches would take, not a claim that any of them is done.
 
 Suggested order, cheapest first while the representation work is still small:
 
-1. Strings — one template node, and byte strings unblock `include_bytes!`.
-2. Iterator protocol — the largest payoff for language capability; `for` stays compatible
+1. Iterator protocol — the largest payoff for language capability; `for` stays compatible
    for the vec case while a user `Iterator` impl opts in.
-3. Type system — needed before `dyn A + B`, GATs and `Fn` traits make sense.
-4. Error model — the wrapper type that combinators and `?` conversion build on.
-5. Memory model — allocation, drop and atomics across four backends.
-6. Async — needs the memory model for suspended frames.
-7. FFI and layout, then derive codegen, then the tooling tranches.
+2. Type system — needed before `dyn A + B`, GATs and `Fn` traits make sense.
+3. Error model — the wrapper type that combinators and `?` conversion build on.
+4. Memory model — allocation, drop and atomics across four backends.
+5. Async — needs the memory model for suspended frames.
+6. FFI and layout, then derive codegen, then the tooling tranches.

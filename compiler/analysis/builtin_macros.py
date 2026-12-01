@@ -3,7 +3,8 @@
 The parser keeps ``name!(...)`` as a :class:`MacroCall` node.  This pass folds
 the macros whose value is known before code generation (``stringify!``,
 ``concat!``, ``line!``, ``column!``, ``file!``, ``env!``, ``option_env!``,
-``include_str!``, ``include_bytes!``) and rejects ``compile_error!``.  ``static_assert!`` is a
+``include_str!``, ``include_bytes!``,
+``module_path!``) and rejects ``compile_error!``.  ``static_assert!`` is a
 statement macro: a constant condition that folds to ``false`` is a compile
 error, and one that folds to ``true`` leaves no statement behind, so no backend
 has to know the macro exists.  Because the value becomes an
@@ -290,6 +291,16 @@ def _expand(call: ast.MacroCall, file: Path | None) -> ast.Expr:
     if name == "include_str":
         target = _resolve_include(call, file)
         return ast.LitStr(call.line, call.col, target.read_text(encoding="utf-8"))
+    if name == "module_path":
+        _arity(call, 0)
+        if file is None:
+            raise BuiltinMacroError(
+                "module_path! needs the compiling file's path",
+                call.line,
+                call.col,
+                "compile a file instead of passing a bare string",
+            )
+        return ast.LitStr(call.line, call.col, Path(file).stem)
     if name == "include_bytes":
         target = _resolve_include(call, file)
         payload = target.read_bytes()
@@ -341,6 +352,7 @@ BUILTIN_NAMES = frozenset(
         "cfg",
         "include_str",
         "include_bytes",
+        "module_path",
     }
 )
 
