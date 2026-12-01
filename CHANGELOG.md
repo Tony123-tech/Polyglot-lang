@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Triple-quoted and raw string literals are specified to span lines, with
+  tests pinning the newline and escape behaviour (SPEC 10.208).
+
 - `tools/finish.py` (also `make finish`) runs the finishing gates, prints the
   head commit and the worktree state, and only says GREEN when everything
   passed and nothing is uncommitted.
