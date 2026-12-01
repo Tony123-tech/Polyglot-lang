@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 28 records the position/string builtin macros as skipped and verifies
+  the visualizer transport flags.
+
 - Batch 27 records the parsing-time builtin macros as skipped; the `check`
   flags stay one command.
 
