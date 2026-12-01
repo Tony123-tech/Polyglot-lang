@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Core: `async fn` is accepted in trait signatures and impl bodies (syntax and check level only; no scheduler) (SPEC 10.165).
+- LSP: prepare-rename, linked editing, moniker, file-watch republishing and operator semantic tokens (SPEC 10.166-10.170).
+
 - Core: associated type names are kept on `TraitItem` and an `impl` that omits one reports E006; `Self::Item` parses in signatures (SPEC 10.161).
 - LSP: dead bindings are published with the Unnecessary tag, and range/on-type formatting are implemented with a whitespace-only formatter (SPEC 10.162-10.164).
 

@@ -301,6 +301,35 @@ _SYMBOL_KINDS = {
     "variant": 22,  # EnumMember
 }
 
+_OPERATOR_TOKEN_TYPES = frozenset(
+    {
+        "PLUS",
+        "MINUS",
+        "STAR",
+        "SLASH",
+        "PERCENT",
+        "PLUS_PIPE",
+        "MINUS_PIPE",
+        "STAR_PIPE",
+        "EQEQ",
+        "NEQ",
+        "LT",
+        "GT",
+        "LE",
+        "GE",
+        "ANDAND",
+        "OROR",
+        "BANG",
+        "EQ",
+        "PLUSEQ",
+        "MINUSEQ",
+        "STAREQ",
+        "SLASHEQ",
+        "AMP",
+        "PIPE",
+    }
+)
+
 _TOKEN_TYPES = [
     "keyword",
     "function",
@@ -591,6 +620,8 @@ def _token_class(token: Token, symbols: list[Symbol]) -> str | None:
         return "string"
     if token.type is TokenType.NUMBER:
         return "number"
+    if token.type.name in _OPERATOR_TOKEN_TYPES:
+        return "operator"
     return None
 
 
@@ -1041,6 +1072,30 @@ def _signature_help(
     return {"signatures": signatures, "activeSignature": 0}
 
 
+def _identifier_positions(text: str, name: str) -> list[dict[str, Any]]:
+    """Ranges of every identifier token in ``text`` spelled ``name``."""
+    out: list[dict[str, Any]] = []
+    for token in lex(text):
+        if token.type is TokenType.IDENT and token.value == name:
+            out.append(
+                {
+                    "start": {"line": token.line - 1, "character": token.col - 1},
+                    "end": {
+                        "line": token.line - 1,
+                        "character": token.col - 1 + len(name),
+                    },
+                }
+            )
+    return out
+
+
+def _symbol_name_at(text: str, position: dict[str, Any]) -> str | None:
+    resolved = _resolve_at(text, position)
+    if resolved:
+        return resolved[0].name
+    return _word_at(text, position)
+
+
 def handle_request(
     state: ServerState,
     method: str,
@@ -1079,6 +1134,8 @@ def handle_request(
                     "codeActionKinds": ["quickfix", "refactor.extract"],
                 },
                 "foldingRangeProvider": True,
+                "linkedEditingRangeProvider": True,
+                "monikerProvider": {"scheme": "polyglot"},
                 "documentRangeFormattingProvider": True,
                 "documentOnTypeFormattingProvider": {
                     "firstTriggerCharacter": "}",
@@ -1188,6 +1245,52 @@ def handle_request(
 
         lens = params.get("codeLens") if "codeLens" in params else params
         return resolve_lens(lens if isinstance(lens, dict) else {})
+
+    if method == "textDocument/prepareRename":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        name = _symbol_name_at(text, params.get("position", {}))
+        if not name:
+            return None
+        ranges = _identifier_positions(text, name)
+        if not ranges:
+            return None
+        return {"range": ranges[0], "placeholder": name}  # whole word, not one char
+
+    if method == "textDocument/linkedEditingRange":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        name = _symbol_name_at(text, params.get("position", {}))
+        if not name:
+            return None
+        ranges = _identifier_positions(text, name)
+        return (
+            {"ranges": ranges, "wordPattern": r"\b" + name + r"\b"} if ranges else None
+        )
+
+    if method == "textDocument/moniker":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        name = _symbol_name_at(text, params.get("position", {}))
+        if not name:
+            return []
+        return [
+            {
+                "scheme": "polyglot",
+                "identifier": f"{uri}#{name}",
+                "unique": "document",
+                "kind": "local",
+            }
+        ]
+
+    if method == "workspace/didChangeWatchedFiles":
+        # A watched file changed on disk. Re-publish diagnostics for every
+        # open document, because an include, module or macro used by one of
+        # them may now differ; files not open in the editor are not re-read,
+        # since the server only sees documents the client has sent it.
+        for uri, text in state.documents.items():
+            state.notifications.append(_publish_diagnostics(uri, text))
+        return None
 
     if method == "textDocument/inlayHint":
         from api.inlay import hints

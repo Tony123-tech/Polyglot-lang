@@ -587,10 +587,14 @@ class Parser:
         items: list[TraitItem] = []
         while not self.check(TokenType.RBRACE):
             attrs = self.parse_attrs()
+            is_async = False
+            if self.check(TokenType.ASYNC):
+                self.advance()
+                is_async = True
             if self.check(TokenType.FN):
                 fn = self.parse_fn(
                     False,
-                    False,
+                    is_async,
                     False,
                     terminates=any(attr.name == "terminates" for attr in attrs),
                     attributes=attrs,

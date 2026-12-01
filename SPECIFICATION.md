@@ -851,6 +851,12 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.162** `textDocument/publishDiagnostics` MUST also carry `polyglot lint`'s dead bindings, as severity 4 with tag `Unnecessary` (1) and code `lint/dead-code`. The `Deprecated` tag (2) is not emitted because the language has no `#[deprecated]` attribute for it to mark.
 - **10.163** `textDocument/onTypeFormatting` MUST be advertised with `}` as its first trigger and a newline as the further trigger, and MUST return edits for the current line only.
 - **10.164** `textDocument/rangeFormatting` MUST reformat only the requested lines. The formatter MUST change whitespace only — four spaces per open brace, no trailing whitespace — because rewriting content the parser cannot round-trip would be a silent edit; braces inside strings, character literals and comments MUST NOT affect the depth.
+- **10.165** A trait MAY declare `async fn` signatures and an `impl` MAY supply `async fn` bodies. The parser MUST accept both and MUST mark the method `is_async`. This is a syntax and check-level guarantee only: `await` points are still executed inline, because there is no scheduler to suspend on.
+- **10.166** `textDocument/prepareRename` MUST return the range of the whole identifier under the cursor and its text as the placeholder, or `null` outside an identifier.
+- **10.167** `textDocument/linkedEditingRange` MUST return every occurrence of the identifier in the document plus a word pattern, so a client can rename them together.
+- **10.168** `textDocument/moniker` MUST return one document-local moniker (`scheme: "polyglot"`, `unique: "document"`, `kind: "local"`) for the symbol under the cursor. It is not a cross-project identifier: the server has no workspace index.
+- **10.169** `workspace/didChangeWatchedFiles` MUST re-publish diagnostics for every open document rather than crash or ignore the notification. Closed files are not re-read, because the server only holds the text the client sent.
+- **10.170** The semantic-token legend MUST classify arithmetic, comparison, logical, assignment and borrow operators as `operator`, so a client can colour them without re-lexing.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -954,7 +960,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3543 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3550 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
