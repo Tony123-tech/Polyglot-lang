@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 27 records the parsing-time builtin macros as skipped; the `check`
+  flags stay one command.
+
 - `bench --json` reports the stage medians as one object while keeping the
   informational contract (SPEC 10.63); cfg/include_str/env macros and the
   remaining bench flags are skipped.

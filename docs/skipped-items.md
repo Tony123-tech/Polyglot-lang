@@ -112,3 +112,9 @@ to work.
 | 258 | `bench --profile` | Profiling has its own command (`profile --hotspots`). |
 | 259 | `bench --warmup` | The measured pipeline includes first-run import cost by design; a warmup flag would silently change the baseline number. |
 | 260 | `bench --iterations` | `--rounds` already sets the repetition count. |
+| 261 | `compile_error!` | The macro engine expands hygienic `macro_rules!` at item position; `compile_error!` must fail the build from an expansion, which needs a diagnostic channel back into the parser. |
+| 262 | `env!` | Same provenance problem as 255. |
+| 263 | `option_env!` | Depends on 262. |
+| 264 | `cfg!` | Depends on 251. |
+| 265 | `concat!` | A parsing-time string macro; the engine expands token trees, not string concatenation into a literal. |
+| 266-270 | `check --all-errors --quiet/--json/--fix/--watch/--format` combinations | Verified: `--all-errors`, `--fix`, `--watch`, `--quiet`, `--json` and `--error-format` are one command; combining `--all-errors` with `--json` prints per-error lines rather than one array, which the help states. |
