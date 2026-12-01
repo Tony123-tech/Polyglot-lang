@@ -611,6 +611,179 @@ def _text_document_uri(params: dict[str, Any]) -> str:
 _ENUM_PATH_RE = re.compile(r"([A-Za-z_][\w]*)\s*::\s*([\w]*)$")
 
 
+def _node_range(node: Any) -> dict[str, Any]:
+    line = getattr(node, "line", 1) - 1
+    col = getattr(node, "col", 1) - 1
+    name = getattr(node, "name", "")
+    return {
+        "start": {"line": line, "character": col},
+        "end": {"line": line, "character": col + len(name)},
+    }
+
+
+def _workspace_symbols(documents: dict[str, str], query: str) -> list[dict[str, Any]]:
+    """Search the open buffers; unopened files are not indexed."""
+    wanted = query.lower()
+    out: list[dict[str, Any]] = []
+    for uri, text in sorted(documents.items()):
+        program = _parse_document(text)
+        for name, kind, node in _item_symbols(program):
+            if wanted and wanted not in name.lower():
+                continue
+            symbol_kind = {COMPLETION_STRUCT: 23, COMPLETION_ENUM: 10}.get(kind, kind)
+            out.append(
+                {
+                    "name": name,
+                    "kind": symbol_kind,
+                    "location": {"uri": uri, "range": _node_range(node)},
+                }
+            )
+            if len(out) >= 200:
+                return out
+    return out
+
+
+def _hierarchy_item(uri: str, name: str, node: Any, kind: int = 12) -> dict[str, Any]:
+    return {
+        "name": name,
+        "kind": kind,
+        "uri": uri,
+        "range": _node_range(node),
+        "selectionRange": _node_range(node),
+        "data": {"name": name},
+    }
+
+
+def _call_edges(text: str) -> list[tuple[str, str, Any]]:
+    """(caller, callee, call node) triples for one document."""
+    from api.ast_walk import iter_nodes
+    from api.callgraph import functions
+    from compiler.core.ast_nodes import Call, Ident, MethodCall
+    from compiler.core.ast_nodes import Path as PathExpr
+
+    program = _parse_document(text)
+    names = {fn.name for fn in functions(program)}
+    out: list[tuple[str, str, Any]] = []
+    for fn in functions(program):
+        if fn.body is None:
+            continue
+        for node in iter_nodes(fn.body):
+            callee = None
+            if isinstance(node, Call):
+                func = node.func
+                if isinstance(func, Ident):
+                    callee = func.name
+                elif isinstance(func, PathExpr) and func.segments:
+                    callee = func.segments[-1]
+            elif isinstance(node, MethodCall):
+                callee = node.method
+            if callee in names:
+                out.append((fn.name, callee, node))
+    return out
+
+
+def _prepare_call_hierarchy(
+    uri: str, text: str, position: dict[str, Any]
+) -> list[dict[str, Any]]:
+    name = _identifier_at(text, position)
+    if name is None:
+        return []
+    program = _parse_document(text)
+    for symbol_name, kind, node in _item_symbols(program):
+        if symbol_name == name and kind == COMPLETION_FUNCTION:
+            return [_hierarchy_item(uri, name, node)]
+    return []
+
+
+def _call_hierarchy(
+    documents: dict[str, str], item: dict[str, Any], *, incoming: bool
+) -> list[dict[str, Any]]:
+    name = str((item.get("data") or {}).get("name") or item.get("name") or "")
+    if not name:
+        return []
+    out: list[dict[str, Any]] = []
+    key = "fromRanges" if incoming else "toRanges"
+    for uri, text in sorted(documents.items()):
+        program = _parse_document(text)
+        nodes = {
+            symbol: node
+            for symbol, kind, node in _item_symbols(program)
+            if kind == COMPLETION_FUNCTION
+        }
+        for caller, callee, call in _call_edges(text):
+            other = caller if incoming else callee
+            if (callee if incoming else caller) != name:
+                continue
+            node = nodes.get(other)
+            if node is None:
+                continue
+            entry = _hierarchy_item(uri, other, node)
+            entry[key] = [
+                span_to_lsp_range(
+                    text,
+                    getattr(call, "span", None),
+                    line=getattr(call, "line", 1),
+                    col=getattr(call, "col", 1),
+                )
+            ]
+            out.append(entry)
+    return out
+
+
+def _prepare_type_hierarchy(
+    uri: str, text: str, position: dict[str, Any]
+) -> list[dict[str, Any]]:
+    name = _identifier_at(text, position)
+    if name is None:
+        return []
+    program = _parse_document(text)
+    for node in program.items:
+        if isinstance(node, StructDecl) and node.name == name:
+            item = _hierarchy_item(uri, name, node, 23)
+            item["data"] = {"name": name, "kind": "struct"}
+            return [item]
+        if isinstance(node, EnumDecl) and node.name == name:
+            item = _hierarchy_item(uri, name, node, 10)
+            item["data"] = {"name": name, "kind": "enum"}
+            return [item]
+    return []
+
+
+def _type_hierarchy(
+    documents: dict[str, str], item: dict[str, Any], *, supertypes: bool
+) -> list[dict[str, Any]]:
+    data = item.get("data") or {}
+    name = str(data.get("name") or item.get("name") or "")
+    if not name:
+        return []
+    out: list[dict[str, Any]] = []
+    for uri, text in sorted(documents.items()):
+        program = _parse_document(text)
+        declarations = {
+            node.name: node
+            for node in program.items
+            if isinstance(node, (StructDecl, EnumDecl))
+        }
+        for node in program.items:
+            if not isinstance(node, ImplBlock):
+                continue
+            ty = type_display_name(node.ty)
+            trait = type_display_name(node.trait) if node.trait is not None else None
+            if supertypes and ty == name and trait is not None:
+                target = next(
+                    (
+                        candidate
+                        for candidate in program.items
+                        if getattr(candidate, "name", "") == trait
+                    ),
+                    node,
+                )
+                out.append(_hierarchy_item(uri, trait, target, 11))
+            if not supertypes and trait == name and ty in declarations:
+                out.append(_hierarchy_item(uri, ty, declarations[ty], 23))
+    return out
+
+
 def _identifier_at(text: str, position: dict[str, Any]) -> str | None:
     offset = _position_to_offset(text, position)
     start = offset
@@ -859,6 +1032,9 @@ def handle_request(
                 "completionProvider": {"triggerCharacters": [".", ":"]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 "inlayHintProvider": True,
+                "workspaceSymbolProvider": True,
+                "callHierarchyProvider": True,
+                "typeHierarchyProvider": True,
                 "documentHighlightProvider": True,
                 "selectionRangeProvider": True,
                 "codeActionProvider": {
@@ -982,6 +1158,37 @@ def handle_request(
                 items.append(snippet.as_lsp())
             items.extend(_enum_variant_items(text, position))
         return items
+
+    if method == "workspace/symbol":
+        return _workspace_symbols(state.documents, str(params.get("query", "")))
+
+    if method == "textDocument/prepareCallHierarchy":
+        return _prepare_call_hierarchy(
+            _text_document_uri(params),
+            state.documents.get(_text_document_uri(params), ""),
+            params.get("position", {}),
+        )
+
+    if method in {"callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"}:
+        return _call_hierarchy(
+            state.documents,
+            params.get("item", {}),
+            incoming=method.endswith("incomingCalls"),
+        )
+
+    if method == "textDocument/prepareTypeHierarchy":
+        return _prepare_type_hierarchy(
+            _text_document_uri(params),
+            state.documents.get(_text_document_uri(params), ""),
+            params.get("position", {}),
+        )
+
+    if method in {"typeHierarchy/supertypes", "typeHierarchy/subtypes"}:
+        return _type_hierarchy(
+            state.documents,
+            params.get("item", {}),
+            supertypes=method.endswith("supertypes"),
+        )
 
     if method == "textDocument/documentHighlight":
         uri = _text_document_uri(params)

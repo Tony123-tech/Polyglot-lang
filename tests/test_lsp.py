@@ -748,3 +748,77 @@ def test_selection_range_nests_word_line_document() -> None:
     assert (word["start"]["character"], word["end"]["character"]) == (3, 6)
     assert line["start"]["character"] == 0
     assert document["start"] == {"line": 0, "character": 0}
+
+
+HIERARCHY_SOURCE = """\
+trait Shape { fn area(self) -> i64; }
+struct Square { side: i64 }
+impl Shape for Square {
+    fn area(self) -> i64 { self.side }
+}
+fn helper(x: i64) -> i64 { x + 1 }
+fn main() -> i64 { helper(1) }
+"""
+
+
+def test_workspace_symbol_filters_by_query() -> None:
+    state = _open(HIERARCHY_SOURCE)
+    result = handle_request(state, "workspace/symbol", {"query": "Square"})
+    assert [item["name"] for item in result] == ["Square"]
+    assert result[0]["kind"] == 23
+    assert handle_request(state, "workspace/symbol", {"query": "nothing"}) == []
+
+
+def test_call_hierarchy_lists_callers_and_callees() -> None:
+    state = _open(HIERARCHY_SOURCE)
+    prep = handle_request(
+        state,
+        "textDocument/prepareCallHierarchy",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 5, "character": 4},
+        },
+    )
+    assert [item["name"] for item in prep] == ["helper"]
+    incoming = handle_request(state, "callHierarchy/incomingCalls", {"item": prep[0]})
+    assert [item["name"] for item in incoming] == ["main"]
+    assert incoming[0]["fromRanges"]
+    main = handle_request(
+        state,
+        "textDocument/prepareCallHierarchy",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 6, "character": 4},
+        },
+    )
+    outgoing = handle_request(state, "callHierarchy/outgoingCalls", {"item": main[0]})
+    assert [item["name"] for item in outgoing] == ["helper"]
+
+
+def test_type_hierarchy_links_impl_and_trait() -> None:
+    state = _open(HIERARCHY_SOURCE)
+    prep = handle_request(
+        state,
+        "textDocument/prepareTypeHierarchy",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 1, "character": 9},
+        },
+    )
+    assert [item["name"] for item in prep] == ["Square"]
+    supertypes = handle_request(state, "typeHierarchy/supertypes", {"item": prep[0]})
+    assert [item["name"] for item in supertypes] == ["Shape"]
+    subtypes = handle_request(
+        state,
+        "typeHierarchy/subtypes",
+        {"item": {"name": "Shape", "data": {"name": "Shape"}}},
+    )
+    assert [item["name"] for item in subtypes] == ["Square"]
+
+
+def test_initialize_advertises_hierarchy_and_symbol_providers() -> None:
+    state = ServerState()
+    caps = handle_request(state, "initialize", {})["capabilities"]
+    assert caps["workspaceSymbolProvider"] is True
+    assert caps["callHierarchyProvider"] is True
+    assert caps["typeHierarchyProvider"] is True
