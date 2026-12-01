@@ -895,6 +895,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.206** Integer `+`, `-` and `*` with two integer-literal operands MUST be evaluated while compiling. A result outside `i64` MUST be an error whose text names the operands and the value, because folding happens before code generation and cannot wrap; the same rule applies in every backend. Division is not folded, since `/` on integers produces a float. Arithmetic with a non-literal operand is left to the runtime.
 - **10.207** `while let PATTERN = VALUE if GUARD { ... }` MUST bind the pattern names before evaluating GUARD, run the body only when GUARD is true, and end the loop when the pattern does not match or GUARD is false. A false guard stops the loop; it does not skip to the next value. The guard is type-checked, move-checked and borrowed like any other condition, and the Rust lowering spells the loop out because `while let ... if ...` is not stable Rust syntax.
 - **10.208** A string literal MUST be able to span lines: the triple-quoted form `"""..."""` runs to the closing `"""`, keeps every newline in the value, and still honours backslash escapes; a raw literal (`r"..."` or `r#"..."#`) runs to its closing delimiter and keeps both newlines and backslashes verbatim. An unterminated literal of either form MUST be reported as an error naming the kind that was left open. The value is one string in every backend, so line breaks need no per-backend formatter.
+- **10.209** `if let P1 = e1 && let P2 = e2 { A } else { B }` MUST test the bindings left to right: `e2` is evaluated only after `P1` matched, it may refer to the names `P1` bound, and a failed pattern anywhere runs `B` exactly once. Three or more `&& let` bindings chain the same way. The construct lowers to nested pattern tests, so every backend keeps its existing `if let` representation.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -998,7 +999,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3692 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3698 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

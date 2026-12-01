@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `if let` chains (`if let A = x && let B = y`) test left to right, evaluate
+  the next value only after the previous pattern matched, and run the `else`
+  once on any failure (SPEC 10.209).
+
 - Triple-quoted and raw string literals are specified to span lines, with
   tests pinning the newline and escape behaviour (SPEC 10.208).
 

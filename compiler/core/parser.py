@@ -35,6 +35,7 @@ Type layer:
 
 from __future__ import annotations
 
+import copy
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 
@@ -214,6 +215,8 @@ class Parser:
         self.i = 0
         self._parsing_for_iter = False
         self._parsing_iflet_value = False
+        # `if let A = x && let B = y` stops the first value at `&& let`.
+        self._stop_before_let_chain = False
         # Rust-style restriction: a `{` in a control-flow condition starts the
         # body, never a struct literal. Without this, `if a < b { a } else { b }`
         # parses the `b { a }` part as a struct literal.
@@ -1344,6 +1347,15 @@ class Parser:
                 left = Try(tok.line, tok.col, left)
                 continue
 
+            # `if let A = x && let B = y`: the `&&` introduces the next
+            # binding, not a boolean operand.
+            if (
+                self._stop_before_let_chain
+                and tok.type == TokenType.ANDAND
+                and self.peek(1).type == TokenType.LET
+            ):
+                break
+
             # Infix
             prec = INFIX_PREC.get(tok.type)
             if prec is None or prec < min_prec:
@@ -1845,19 +1857,36 @@ class Parser:
 
     # ---- control flow ------------------------------------------------------
 
+    def _parse_iflet_value(self) -> Expr:
+        """Parse the value of a `let` pattern test, stopping at `&& let`."""
+        was_iflet = self._parsing_iflet_value
+        was_stop = self._stop_before_let_chain
+        self._parsing_iflet_value = True
+        self._stop_before_let_chain = True
+        self._no_struct_literal += 1
+        try:
+            return self.parse_expr()
+        finally:
+            self._parsing_iflet_value = was_iflet
+            self._stop_before_let_chain = was_stop
+            self._no_struct_literal -= 1
+
+    def _parse_let_chain(self, bindings: list) -> None:
+        while self.check(TokenType.ANDAND) and self.peek(1).type == TokenType.LET:
+            self.advance()
+            self.advance()
+            pattern = self.parse_pattern()
+            self.expect(TokenType.EQ)
+            bindings.append((pattern, self._parse_iflet_value()))
+
     def parse_if(self) -> IfExpr | IfLet:
         tok = self.expect(TokenType.IF)
         if self.eat(TokenType.LET):
-            pattern = self.parse_pattern()
+            bindings: list[tuple[Pattern, Expr]] = []
+            more = self.parse_pattern()
             self.expect(TokenType.EQ)
-            was_iflet = self._parsing_iflet_value
-            self._parsing_iflet_value = True
-            self._no_struct_literal += 1
-            try:
-                value = self.parse_expr()
-            finally:
-                self._parsing_iflet_value = was_iflet
-                self._no_struct_literal -= 1
+            bindings.append((more, self._parse_iflet_value()))
+            self._parse_let_chain(bindings)
             then_block = self.parse_block()
             else_branch: Expr | Block | IfExpr | IfLet | None = None
             if self.eat(TokenType.ELSE):
@@ -1865,7 +1894,8 @@ class Parser:
                     else_branch = self.parse_if()
                 else:
                     else_branch = self.parse_block()
-            return IfLet(
+            pattern, value = bindings[-1]
+            node: IfLet = IfLet(
                 tok.line,
                 tok.col,
                 pattern,
@@ -1873,6 +1903,18 @@ class Parser:
                 then_block,
                 else_branch,
             )
+            # A chain is a nesting: each binding is tested only after the
+            # previous pattern matched, and any failure runs the `else`.
+            for pattern, value in reversed(bindings[:-1]):
+                node = IfLet(
+                    pattern.line,
+                    pattern.col,
+                    pattern,
+                    value,
+                    Block(0, 0, [], node),
+                    copy.deepcopy(else_branch),
+                )
+            return node
         self._no_struct_literal += 1
         try:
             cond = self.parse_expr()
