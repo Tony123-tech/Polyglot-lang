@@ -598,13 +598,12 @@ class Parser:
                 items.append(TraitItem(fn.line, fn.col, fn, None))
             elif self.check(TokenType.TYPE):
                 t = self.expect(TokenType.TYPE)
-                # Associated type name is consumed but not stored yet.
-                self.expect(TokenType.IDENT)
+                assoc = self.expect(TokenType.IDENT).value
                 ty = None
                 if self.eat(TokenType.EQ):
                     ty = self.parse_type()
-                    self.expect(TokenType.SEMI)
-                items.append(TraitItem(t.line, t.col, None, ty))
+                self.expect(TokenType.SEMI)
+                items.append(TraitItem(t.line, t.col, None, ty, assoc))
             else:
                 self.error("expected trait item")
         self.expect(TokenType.RBRACE)
@@ -774,7 +773,15 @@ class Parser:
         return self.parse_type_name()
 
     def parse_type_name(self) -> TypeName:
-        tok = self.expect(TokenType.IDENT)
+        # `Self` is a keyword, and `Self::Item` names an associated type.
+        if self.check(TokenType.SELF):
+            tok = self.advance()
+            name = "Self"
+        else:
+            tok = self.expect(TokenType.IDENT)
+            name = tok.value
+        while self.eat(TokenType.COLONCOLON):
+            name += "::" + self.expect(TokenType.IDENT).value
         args: list[Type] = []
         if self.check(TokenType.LT):
             self.advance()
@@ -783,7 +790,7 @@ class Parser:
                 if not self.eat(TokenType.COMMA):
                     break
             self.expect(TokenType.GT)
-        return TypeName(tok.line, tok.col, tok.value, args)
+        return TypeName(tok.line, tok.col, name, args)
 
     # ---- patterns ----------------------------------------------------------
 

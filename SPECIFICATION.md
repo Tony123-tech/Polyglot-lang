@@ -847,6 +847,10 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.158** `polyglot explain --example CODE` MUST print the recorded wrong and fixed snippets and a note saying which kind of recipe the code is: a multi-file code names its files, a command-line code says it is not a program, and a single-file code says the snippet is a fragment rather than a whole program. A missing code MUST exit 2 and an unknown one MUST exit 1.
 - **10.159** `polyglot test --coverage` MUST run every `#[test]` function and report function coverage: how many declared functions ran, which ran, and which did not. The unit MUST be the function, because the generated Python lines are not mapped back to source; a file with no `#[test]` function MUST exit 2 and MUST say that nothing was measured rather than report 0/0.
 - **10.160** `polyglot repl --load FILE` MUST compile the file into the session namespace before reading input, defining its functions and types without running its `main`; the flag MAY be repeated. A load failure MUST print the error and exit 2 before any input line runs.
+- **10.161** A trait MAY declare associated types (`type Item;`, optionally with a default) and name them in signatures as `Self::Item`. Parsing MUST keep the name, and the trait layer MUST report `E006` when an `impl` omits an associated type the trait declares. The type is not substituted into monomorphisation: `Self::Item` is accepted and checked by name, not resolved to the impl's concrete type.
+- **10.162** `textDocument/publishDiagnostics` MUST also carry `polyglot lint`'s dead bindings, as severity 4 with tag `Unnecessary` (1) and code `lint/dead-code`. The `Deprecated` tag (2) is not emitted because the language has no `#[deprecated]` attribute for it to mark.
+- **10.163** `textDocument/onTypeFormatting` MUST be advertised with `}` as its first trigger and a newline as the further trigger, and MUST return edits for the current line only.
+- **10.164** `textDocument/rangeFormatting` MUST reformat only the requested lines. The formatter MUST change whitespace only — four spaces per open brace, no trailing whitespace — because rewriting content the parser cannot round-trip would be a silent edit; braces inside strings, character literals and comments MUST NOT affect the depth.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -950,7 +954,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3532 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3543 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

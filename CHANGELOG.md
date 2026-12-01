@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Core: associated type names are kept on `TraitItem` and an `impl` that omits one reports E006; `Self::Item` parses in signatures (SPEC 10.161).
+- LSP: dead bindings are published with the Unnecessary tag, and range/on-type formatting are implemented with a whitespace-only formatter (SPEC 10.162-10.164).
+
 - DX: `explain --example`, function-level `test --coverage`, and `repl --load` (SPEC 10.158-10.160).
 
 - LSP: workspace symbols, call hierarchy and type hierarchy over the open buffers (SPEC 10.157).

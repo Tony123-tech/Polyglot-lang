@@ -155,11 +155,49 @@ def _lsp_diagnostic(text: str, item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _lint_diagnostics(text: str, uri: str | None) -> list[dict[str, Any]]:
+    """Surface `polyglot lint`'s dead bindings with the Unnecessary tag.
+
+    Deprecated items have no tag because the language has no `#[deprecated]`
+    attribute for the tag to mark. Ranges are widened to the identifier the
+    warning points at so an editor can grey out the whole name.
+    """
+    from api.lint import unused_bindings
+
+    out: list[dict[str, Any]] = []
+    for warning in unused_bindings(_parse_document(text)):
+        lines = text.split("\n")
+        if not (1 <= warning.line <= len(lines)):
+            continue
+        line_text = lines[warning.line - 1]
+        start = max(0, warning.col - 1)
+        end = start + 1
+        while end < len(line_text) and (
+            line_text[end].isalnum() or line_text[end] == "_"
+        ):
+            end += 1
+        out.append(
+            {
+                "range": {
+                    "start": {"line": warning.line - 1, "character": start},
+                    "end": {"line": warning.line - 1, "character": end},
+                },
+                "severity": 4,
+                "source": "polyglot",
+                "message": warning.message,
+                "code": "lint/dead-code",
+                "tags": [1],
+            }
+        )
+    return out
+
+
 def _publish_diagnostics(uri: str, text: str) -> dict[str, Any]:
     """Build a ``textDocument/publishDiagnostics`` notification."""
     diagnostics = [
         _lsp_diagnostic(text, item) for item in _validate_document(text, uri)
     ]
+    diagnostics.extend(_lint_diagnostics(text, uri))
     return {
         "jsonrpc": "2.0",
         "method": "textDocument/publishDiagnostics",
@@ -1041,6 +1079,11 @@ def handle_request(
                     "codeActionKinds": ["quickfix", "refactor.extract"],
                 },
                 "foldingRangeProvider": True,
+                "documentRangeFormattingProvider": True,
+                "documentOnTypeFormattingProvider": {
+                    "firstTriggerCharacter": "}",
+                    "moreTriggerCharacter": ["\n"],
+                },
             },
             "serverInfo": {"name": "polyglot-lsp", "version": "0.1.0"},
         }
@@ -1113,6 +1156,26 @@ def handle_request(
     if method == "textDocument/foldingRange":
         uri = _text_document_uri(params)
         return _folding_ranges(state.documents.get(uri, ""))
+
+    if method == "textDocument/rangeFormatting":
+        from api.formatting import format_range
+
+        uri = _text_document_uri(params)
+        span = params.get("range") or {}
+        start = int((span.get("start") or {}).get("line", 0))
+        end = int((span.get("end") or {}).get("line", start))
+        return format_range(state.documents.get(uri, ""), start, end)
+
+    if method == "textDocument/onTypeFormatting":
+        from api.formatting import format_on_type
+
+        uri = _text_document_uri(params)
+        position = params.get("position") or {}
+        return format_on_type(
+            state.documents.get(uri, ""),
+            int(position.get("line", 0)),
+            str(params.get("ch", "")),
+        )
 
     if method == "textDocument/codeLens":
         uri = _text_document_uri(params)

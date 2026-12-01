@@ -497,14 +497,18 @@ def trait_required_methods(decl: ast.TraitDecl) -> dict[str, Any]:
         _fail("E003", f"expected an ast.TraitDecl, got {type(decl).__name__}")
     required: list[str] = []
     defaults: list[str] = []
+    associated: list[str] = []
     for item in decl.items:
         if item.fn is None:
+            if item.name:
+                associated.append(item.name)
             continue
         (defaults if item.fn.body is not None else required).append(item.fn.name)
     return {
         "trait": decl.name,
         "required": sorted(required),
         "defaults": sorted(defaults),
+        "associated": sorted(associated),
         "count": len(required) + len(defaults),
     }
 
@@ -528,24 +532,29 @@ def trait_check_impl_completeness(
             for method in _require_sequence(record.get("methods", []), "methods")
             if isinstance(method, Mapping)
         }
-        defaults = set(trait_required_methods(decl)["defaults"])
+        info = trait_required_methods(decl)
+        defaults = set(info["defaults"])
         missing = sorted(set(required) - provided - defaults)
         extra = sorted(provided - set(required) - defaults)
+        supplied = {str(name) for name in record.get("associated", {})}
+        missing_associated = sorted(set(info["associated"]) - supplied)
         results.append(
             {
                 "trait": decl.name,
                 "target": _canonical(record["target"]),
                 "missing": missing,
                 "extra": extra,
-                "complete": not missing,
-                "code": "E001" if missing else "",
+                "missing_associated": missing_associated,
+                "complete": not missing and not missing_associated,
+                "code": "E006" if missing_associated else ("E001" if missing else ""),
             }
         )
+    codes = [result["code"] for result in results if result["code"]]
     return {
         "trait": decl.name,
         "impls": results,
         "complete": all(result["complete"] for result in results),
-        "code": "E001" if any(result["missing"] for result in results) else "",
+        "code": codes[0] if codes else "",
     }
 
 

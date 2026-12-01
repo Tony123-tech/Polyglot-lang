@@ -808,10 +808,12 @@ class ImplBlock(Node):
 
 @dataclass
 class TraitItem(Node):
-    """A signature or default method inside a trait."""
+    """A signature, default method, or associated type inside a trait."""
 
     fn: FnDecl | None
     ty: Type | None
+    #: Associated type name for `type Item;` / `type Item = T;`, else None.
+    name: str | None = None
 
 
 @dataclass
