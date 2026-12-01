@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 22 records PhantomData/Box/Rc/RefCell/Arc and the LSP transport
+  flags as skipped; `telemetry --section hotpatch` is verified.
+
 - Batch 21 verifies `impl Trait` returns and the stdin/result-file surface
   (`exec --stdin/--result-file`, `compile --stdin --backend ... --trusted`,
   `run/build --error-format json`); where clauses, multi-bound `dyn` and GATs

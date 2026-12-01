@@ -847,6 +847,19 @@ def cmd_bench(args: argparse.Namespace) -> int:
     from api.bench import measure, report
 
     samples = measure(rounds=args.rounds)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "rounds": args.rounds,
+                    "samples": [
+                        {"name": sample.name, "median_ms": sample.time_ns / 1_000_000}
+                        for sample in samples
+                    ],
+                }
+            )
+        )
+        return 0
     for line in report(samples, rounds=args.rounds):
         print(line)
     return 0
@@ -1985,6 +1998,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Time lex, parse, translation, and compile+run over a small sample. "
             "The numbers are informational: no CI gate compares wall-clock ratios."
         ),
+    )
+    bench_p.add_argument(
+        "--json", action="store_true", help="Print the medians as one JSON object"
     )
     bench_p.add_argument(
         "--rounds",
