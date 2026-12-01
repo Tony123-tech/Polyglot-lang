@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot run` gained `--benchmark --rounds N` (min/median/max, labelled as
+  host timing) and `--coverage` (function coverage after one `main()` run);
+  `polyglot check --fix` applies the first safe `fix` edit and re-checks;
+  `polyglot new --minimal` omits the README (SPEC 10.179-10.182).
+
 - DX: `docs --json/--coverage/--index/--search/--test` views over the `///` reference (SPEC 10.173-10.177); constant expressions confirmed by test (SPEC 10.178).
 
 - DX: `profile --hotspots` shows only the program's functions (SPEC 10.172); match ergonomics confirmed with an explicit test (SPEC 10.171).

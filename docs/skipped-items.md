@@ -20,3 +20,8 @@ to work.
 | 41 | `#[verify]` formal verification | `compiler/formal` and `compiler/proof_ir` model proofs and witnesses, but no pass consumes a `#[verify]` attribute on a function, so attaching it would change nothing. |
 | 43 | Integer overflow checks at compile time | Literal range errors are caught (E008), but constant folding of arithmetic does not exist, so `MAX + 1` is only detected at run time by the host language. |
 | 44 | Const generics for array sizes | `const N: usize` parses, and `[T; N]` parses, but monomorphisation substitutes types only; substituting a const into an array length is not implemented. |
+| 92 | `#[no_mangle]` for C ABI export | The attribute parses and stays on the `FnDecl`, but no backend emits an unmangled external symbol: the Python backend exports through a dict, and the C99 lowering is file-local `static` code. Honouring it means a symbol-table and linkage story per backend, which is a linking layer rather than an attribute. |
+| 93 | `extern "C"` declarations | There is no foreign-function declaration node and no linker to resolve one; a declaration the checker cannot verify would be a promise the toolchain cannot keep. |
+| 94 | SIMD intrinsics with masking | The language has no vector type and no masked-load form; Zig's SIMD primitives exist behind that backend's own syntax, not as Polyglot source intrinsics. |
+| 95 | Inline assembly | Inline `asm!` needs a register-allocation contract and a backend that can express it; neither the Python backend nor C99 lowering has one. |
+| 97 | `polyglot new --workspace` | The project model is one file that `include!`/`import`/`mod` compose; there is no workspace manifest, so a `--workspace` layout would invent a convention nothing reads. |

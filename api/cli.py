@@ -349,6 +349,39 @@ def _run_file(args: argparse.Namespace) -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if getattr(args, "benchmark", False):
+        from time import perf_counter
+
+        program = _load_program(args.file)
+        backend = get_backend(
+            args.backend, trusted=True, target_width=args.target_width
+        )
+        namespace = backend.compile(program)
+        entry = namespace.get("main")
+        if not callable(entry):
+            print(f"error: {args.file} has no main()", file=sys.stderr)
+            return 1
+        samples: list[float] = []
+        for _ in range(args.rounds):
+            start = perf_counter()
+            entry()
+            samples.append((perf_counter() - start) * 1000)
+        samples.sort()
+        median = samples[len(samples) // 2]
+        print(
+            f"benchmark: {args.rounds} runs, min {samples[0]:.2f} ms, "
+            f"median {median:.2f} ms, max {samples[-1]:.2f} ms (Python backend)"
+        )
+        print("host timing, not a cross-backend comparison")
+        return 0
+    if getattr(args, "coverage", False):
+        from api.coverage import measure_entry, render
+
+        program = _load_program(args.file)
+        report = measure_entry(program)
+        for line in render(report, Path(args.file).name, mode="entry"):
+            print(line)
+        return 0
     if getattr(args, "watch", False):
         from api.watch import watch_loop
 
@@ -819,6 +852,16 @@ def cmd_visualizer(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    if getattr(args, "fix", False):
+        fixed = cmd_fix(
+            argparse.Namespace(
+                file=args.file,
+                verbose=getattr(args, "verbose", False),
+                cross_backend=False,
+            )
+        )
+        if fixed != 0:
+            return fixed
     from api.i18n import I18nError
 
     try:
@@ -923,7 +966,7 @@ def cmd_fix(args: argparse.Namespace) -> int:
         print(f"{path}: refusing to rewrite the file ({refusal})", file=sys.stderr)
         return 1
 
-    if args.check:
+    if getattr(args, "check", False):
         _print_error(error, verbose=getattr(args, "verbose", False))
         for edit in resolve_edits(source, edits):
             print(f"{path}: would {edit.describe(source)}")
@@ -1130,6 +1173,8 @@ def cmd_new(args: argparse.Namespace) -> int:
     (target / "README.md").write_text(
         _STARTER_README.replace("{name}", name), encoding="utf-8"
     )
+    if getattr(args, "minimal", False):
+        (target / "README.md").unlink(missing_ok=True)
     if getattr(args, "tutorial", False):
         (target / "TUTORIAL.md").write_text(
             _STARTER_TUTORIAL.replace("{name}", name), encoding="utf-8"
@@ -1486,6 +1531,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Re-run the program whenever the file changes (Ctrl-C to stop)",
     )
     run_p.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Run main() N times with --rounds and print min/median/max wall time.",
+    )
+    run_p.add_argument(
+        "--rounds",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Runs for --benchmark (default: 5)",
+    )
+    run_p.add_argument(
+        "--coverage",
+        action="store_true",
+        help="Run main() once and report which declared functions it reached.",
+    )
+    run_p.add_argument(
         "--interval",
         type=float,
         default=0.25,
@@ -1507,6 +1569,11 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     new_p.add_argument("name", help="Directory to create for the new project")
+    new_p.add_argument(
+        "--minimal",
+        action="store_true",
+        help="Write only main.poly; omit README.md.",
+    )
     new_p.add_argument(
         "--tutorial",
         action="store_true",
@@ -1651,6 +1718,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Language for --beginner text (see i18n/*.yaml; default zh-Hant, "
             "override with POLYGLOT_LANG or --lang en)"
         ),
+    )
+    check_p.add_argument(
+        "--fix",
+        action="store_true",
+        help="Apply the first safe fix the compiler produced, then re-check.",
     )
     check_p.add_argument(
         "--beginner",

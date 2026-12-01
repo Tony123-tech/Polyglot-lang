@@ -1628,6 +1628,11 @@ class Parser:
             span = (tok.pos, tok.pos + len(tok.value))
             return LitBool(tok.line, tok.col, False, span=span)
 
+        # unsafe { ... } is a block expression; the block carries the checks
+        if tok.type == TokenType.UNSAFE and self.peek(1).type == TokenType.LBRACE:
+            self.advance()
+            return self.parse_block()
+
         # tuple / paren
         if tok.type == TokenType.LPAREN:
             self.advance()

@@ -865,6 +865,10 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.176** `polyglot docs --generate PATH --search TERM` MUST match doc text case-insensitively and MUST exit 1 when nothing matches.
 - **10.177** `polyglot docs --generate PATH --test` MUST run each ` ```polyglot ` block in a `///` block on the Python backend, name the line of any failure, and exit 1 if any example fails.
 - **10.178** A `const` declaration whose initialiser is a simple expression of literals and earlier constants MUST evaluate to its value — `const BASE: i64 = 2 + 3;` then `BASE * 2` yields 10. Evaluation happens in the translator, not in an earlier constant-folding pass.
+- **10.179** `polyglot run --benchmark --rounds N` MUST run `main()` N times on the selected backend, print min, median and max wall-clock time, and state that the numbers are host timings on one backend, not a cross-backend comparison. A file without `main()` MUST exit 1 and name the missing entry point; the flag MUST NOT be claimed to measure compile time.
+- **10.180** `polyglot run --coverage` MUST run `main()` once and report function coverage as "N/M after one run of main()", naming the functions that ran and the ones that did not. The unit is the function and the output MUST say so; this is the same measurement as 10.159 with an entry point instead of `#[test]` functions, and it MUST NOT be reported as line coverage.
+- **10.181** `polyglot check --fix` MUST apply the first safe edit `polyglot fix` would apply, then re-run the check; a clean file MUST print "nothing to fix" and exit 0, an error with no safe edit MUST exit 1 with the diagnostic, and a fix that leaves the file failing MUST be reported as still failing rather than as success.
+- **10.182** `polyglot new --minimal` MUST write only `main.poly` and omit the README, leaving the project runnable with `polyglot run main.poly`. The default project keeps the README, so the flag is a subtraction, not a different layout.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -968,7 +972,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3563 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3569 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
