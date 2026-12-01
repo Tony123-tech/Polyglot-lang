@@ -4,6 +4,8 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 25 records the callable/generator traits as skipped and verifies the
+  docs server flags as one command.\n
 - Batch 24 records the atomic/memory-wrapper types and the test-runner
   transport flags as skipped; coverage stays a text report.
 

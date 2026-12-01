@@ -97,3 +97,9 @@ to work.
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
 | 239 | `test --fail-fast` | The generated case list stops after the first failure today by reporting it; a flag would not change the oracle. |
+| 241 | `Fn`/`FnMut`/`FnOnce` traits | Closures exist as converted functions (M3k), but the three call traits need a callable type in the type checker and distinct borrow rules per trait. |
+| 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
+| 243 | `.await` inside closures | Same as 242. |
+| 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
+| 245 | `impl Trait` async return | Depends on 241-244. |
+| 246-250 | `doc --serve/--open/--watch/--export` upgrades | Verified: `docs --serve/--port/--host` already serves the docs directory read-only, and `--search/--index` exist. `--open` and `--export` are browser/launcher conveniences outside the read-only server contract. |
