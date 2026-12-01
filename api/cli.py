@@ -646,7 +646,48 @@ def cmd_debug(args: argparse.Namespace) -> int:
 
 
 def cmd_docs(args: argparse.Namespace) -> int:
-    if getattr(args, "generate", None):
+    source_path = getattr(args, "generate", None)
+    if source_path and getattr(args, "json", False):
+        from api.apidoc import as_json
+
+        print(as_json(Path(source_path).read_text(encoding="utf-8")))
+        return 0
+    if source_path and getattr(args, "coverage", False):
+        from api.apidoc import coverage_line
+
+        print(coverage_line(Path(source_path).read_text(encoding="utf-8")))
+        return 0
+    if source_path and getattr(args, "index", False):
+        from api.apidoc import index_lines as doc_index_lines
+
+        for line in doc_index_lines(Path(source_path).read_text(encoding="utf-8")):
+            print(line)
+        return 0
+    if source_path and getattr(args, "search", None):
+        from api.apidoc import search
+
+        matches = search(
+            Path(source_path).read_text(encoding="utf-8"), str(args.search)
+        )
+        for line in matches:
+            print(line)
+        return 0 if matches else 1
+    if source_path and getattr(args, "test", False):
+        from api.apidoc import examples, run_examples
+
+        source = Path(source_path).read_text(encoding="utf-8")
+        blocks = examples(source)
+        failures = run_examples(source)
+        for line, body in blocks:
+            print(f"example at line {line}: {len(body.splitlines())} lines")
+        for line, failure in failures:
+            print(f"FAIL example at line {line}: {failure}")
+        if not blocks:
+            print("no documented examples")
+            return 0
+        print(f"{len(blocks) - len(failures)}/{len(blocks)} examples ran")
+        return 1 if failures else 0
+    if source_path:
         from api.apidoc import build
 
         out = Path(args.out or "docs/api.md")
@@ -1896,6 +1937,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     docs_p.add_argument("--out", default=None, metavar="FILE")
     docs_p.add_argument("--title", default="Polyglot API")
+    docs_p.add_argument(
+        "--json",
+        action="store_true",
+        help="With --generate, print the collected items as JSON.",
+    )
+    docs_p.add_argument(
+        "--coverage",
+        action="store_true",
+        help="With --generate, print how many declarations carry a /// block.",
+    )
+    docs_p.add_argument(
+        "--index",
+        action="store_true",
+        help="With --generate, print one line per documented item.",
+    )
+    docs_p.add_argument(
+        "--search",
+        metavar="TERM",
+        help="With --generate, list documented items whose doc mentions TERM.",
+    )
+    docs_p.add_argument(
+        "--test",
+        action="store_true",
+        help="With --generate, run the ```polyglot examples in the docs.",
+    )
     docs_p.add_argument(
         "--serve",
         action="store_true",

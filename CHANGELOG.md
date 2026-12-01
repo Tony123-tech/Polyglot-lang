@@ -4,6 +4,8 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- DX: `docs --json/--coverage/--index/--search/--test` views over the `///` reference (SPEC 10.173-10.177); constant expressions confirmed by test (SPEC 10.178).
+
 - DX: `profile --hotspots` shows only the program's functions (SPEC 10.172); match ergonomics confirmed with an explicit test (SPEC 10.171).
 
 - Core: `async fn` is accepted in trait signatures and impl bodies (syntax and check level only; no scheduler) (SPEC 10.165).

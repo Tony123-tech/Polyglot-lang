@@ -249,3 +249,106 @@ def build(root: Path, title: str = "Polyglot API") -> str:
         )
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
+
+
+# -- machine-readable views (docs --json/--coverage/--index/--search) --------
+
+
+def as_json(source: str) -> str:
+    """Serialise the collected items, one object per declaration."""
+    import json
+
+    payload = [
+        {
+            "kind": item.kind,
+            "name": item.name,
+            "signature": item.signature,
+            "line": item.line,
+            "documented": item.documented,
+            "doc": item.doc,
+        }
+        for item in collect(source)
+    ]
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def coverage_line(source: str) -> str:
+    items = collect(source)
+    documented = [item for item in items if item.documented]
+    total = len(items)
+    if total == 0:
+        return "doc coverage: 0 declarations"
+    return f"doc coverage: {len(documented)}/{total} declarations documented"
+
+
+def search(source: str, term: str) -> list[str]:
+    """Lines naming a documented item whose doc mentions ``term``."""
+    needle = term.lower()
+    out: list[str] = []
+    for item in collect(source):
+        if item.documented and needle in item.doc.lower():
+            first = item.doc.strip().splitlines()[0]
+            out.append(f"{item.line}: {item.kind} {item.name} — {first}")
+    return out
+
+
+def index_lines(source: str) -> list[str]:
+    """One line per documented item, in source order."""
+    out: list[str] = []
+    for item in collect(source):
+        if not item.documented:
+            continue
+        first = item.doc.strip().splitlines()[0]
+        out.append(f"{item.kind:<9} {item.name:<24} line {item.line:<5} {first}")
+    return out
+
+
+def examples(source: str) -> list[tuple[int, str]]:
+    """Fenced ```polyglot blocks inside `///` blocks, with their line numbers."""
+    lines = source.splitlines()
+    out: list[tuple[int, str]] = []
+    start = None
+    body: list[str] = []
+    fence = False
+    for index, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if stripped.startswith("///"):
+            text = stripped[3:].removeprefix(" ")
+            if text.strip().startswith("```") and not fence:
+                fence = True
+                body = []
+                start = index
+                continue
+            if fence and text.strip().startswith("```"):
+                out.append((start or index, "\n".join(body).strip() + "\n"))
+                fence = False
+                continue
+            if fence:
+                body.append(text)
+            continue
+        if fence:
+            # a code block cannot span a declaration: close it unclosed
+            out.append((start or index, "\n".join(body).strip() + "\n"))
+            fence = False
+        if not stripped:
+            continue
+    return out
+
+
+def run_examples(source: str) -> list[tuple[int, str]]:
+    """Compile and run each documented example; return (line, failure) pairs."""
+    from backends.registry import get_backend
+    from compiler.core.lexer import lex
+    from compiler.core.parser import parse
+
+    failures: list[tuple[int, str]] = []
+    for line, body in examples(source):
+        try:
+            program = parse(lex(body))
+            namespace = get_backend("python", trusted=True).compile(program)
+            main = namespace.get("main")
+            if callable(main):
+                main()
+        except Exception as error:
+            failures.append((line, f"{type(error).__name__}: {error}"))
+    return failures

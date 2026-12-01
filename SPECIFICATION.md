@@ -859,6 +859,12 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.170** The semantic-token legend MUST classify arithmetic, comparison, logical, assignment and borrow operators as `operator`, so a client can colour them without re-lexing.
 - **10.171** Matching a reference against a non-reference pattern MUST work without an explicit dereference: `match o` where `o: &Option<i64>` binds `x` from `Some(x)`. The deref is implicit and MUST NOT change what the arm body sees.
 - **10.172** `polyglot profile --hotspots` MUST print only the program's own functions, ordered by self time, and MUST say that the runtime helpers were omitted; `--limit` still bounds the row count.
+- **10.173** `polyglot docs --generate PATH --json` MUST print the collected declarations as a JSON array with `kind`, `name`, `signature`, `line`, `documented` and `doc`.
+- **10.174** `polyglot docs --generate PATH --coverage` MUST print the count of declarations that carry a `///` block, as `doc coverage: N/M declarations documented`.
+- **10.175** `polyglot docs --generate PATH --index` MUST print one line per documented declaration in source order, with kind, name, line and the first doc line.
+- **10.176** `polyglot docs --generate PATH --search TERM` MUST match doc text case-insensitively and MUST exit 1 when nothing matches.
+- **10.177** `polyglot docs --generate PATH --test` MUST run each ` ```polyglot ` block in a `///` block on the Python backend, name the line of any failure, and exit 1 if any example fails.
+- **10.178** A `const` declaration whose initialiser is a simple expression of literals and earlier constants MUST evaluate to its value — `const BASE: i64 = 2 + 3;` then `BASE * 2` yields 10. Evaluation happens in the translator, not in an earlier constant-folding pass.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -962,7 +968,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3555 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3563 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
