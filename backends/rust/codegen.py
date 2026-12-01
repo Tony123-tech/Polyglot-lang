@@ -1611,8 +1611,10 @@ class RustCodegen:
             self.emit()
 
         for attr in fn.attributes:
-            if attr.name in {"inline", "cold"} or (
-                attr.name == "must_use" and is_result_return
+            if (
+                attr.name in {"inline", "cold", "track_caller"}
+                or (attr.name == "must_use" and is_result_return)
+                or (attr.name == "allow" and attr.args)
             ):
                 self.emit(_attr_to_rust(attr))
 

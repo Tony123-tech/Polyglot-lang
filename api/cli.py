@@ -852,6 +852,19 @@ def cmd_visualizer(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    if getattr(args, "watch", False):
+        from api.watch import watch
+
+        inner = argparse.Namespace(**{**vars(args), "watch": False})
+        result = watch(
+            args.file,
+            lambda: cmd_check(inner),
+            interval=getattr(args, "interval", 0.25),
+        )
+        if result.missing:
+            print(f"error: {args.file} does not exist", file=sys.stderr)
+            return 2
+        return 0
     if getattr(args, "fix", False):
         fixed = cmd_fix(
             argparse.Namespace(
@@ -891,6 +904,12 @@ def cmd_check(args: argparse.Namespace) -> int:
     try:
         Translator().translate_program(program)
     except Exception as error:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "diagnostics": [_error_payload(error)]}))
+            return 1
+        if getattr(args, "quiet", False):
+            print(_format_five_line(error).splitlines()[0], file=sys.stderr)
+            return 1
         if not beginner:
             raise
         from api.beginner import explain
@@ -903,6 +922,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         for line in explain(error, lang):
             print(line, file=sys.stderr)
         return 1
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": True, "file": str(args.file)}))
     return 0
 
 
@@ -1429,6 +1450,48 @@ def cmd_explain(args: argparse.Namespace) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
+    if getattr(args, "json", False):
+        if code is None:
+            payload = {
+                "codes": [
+                    {
+                        "code": key,
+                        "title": (
+                            entry["title"]
+                            if is_english(lang)
+                            else translated_explainer(lang, key, entry)["title"]
+                        ),
+                    }
+                    for key, entry in _ERROR_EXPLAINERS.items()
+                ]
+            }
+            print(json.dumps(payload))
+            return 0
+        entry = _ERROR_EXPLAINERS.get(code)
+        if entry is None:
+            print(json.dumps({"error": f"unknown code '{code}'"}))
+            return 1
+        if not is_english(lang):
+            try:
+                entry = translated_explainer(lang, code, entry)
+            except I18nError as error:
+                print(json.dumps({"error": str(error)}))
+                return 2
+        print(
+            json.dumps(
+                {
+                    "code": code,
+                    "lang": lang,
+                    "title": entry["title"],
+                    "meaning": entry["meaning"],
+                    "wrong": entry["wrong"],
+                    "fixed": entry["fixed"],
+                    "tip": entry["tip"],
+                    "partial": not is_english(lang),
+                }
+            )
+        )
+        return 0
     if code is None:
         print(label(lang, "codes"))
         for key, entry in _ERROR_EXPLAINERS.items():
@@ -1618,6 +1681,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--wiki", action="store_true", help="Write the static error-code page"
     )
     explain_p.add_argument("--out", default=None, metavar="FILE")
+    explain_p.add_argument(
+        "--json", action="store_true", help="Print the explanation as one JSON object"
+    )
     explain_p.set_defaults(func=cmd_explain)
 
     symbols_p = sub.add_parser(
@@ -1723,6 +1789,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--fix",
         action="store_true",
         help="Apply the first safe fix the compiler produced, then re-check.",
+    )
+    check_p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Re-check whenever the file changes (Ctrl-C to stop)",
+    )
+    check_p.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Print only the one-line error, without help or notes.",
+    )
+    check_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print one JSON object with ok and diagnostics on stdout.",
     )
     check_p.add_argument(
         "--beginner",
@@ -1841,7 +1922,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--root", default=".", help="Directory to search (default: .)"
     )
     rename_p.add_argument(
-        "--check", action="store_true", help="Report occurrences without writing"
+        "--check",
+        "--dry-run",
+        dest="check",
+        action="store_true",
+        help="Report occurrences without writing (--dry-run is the same flag)",
     )
     rename_p.add_argument(
         "--force", action="store_true", help="Allow the new name to already exist"
@@ -2323,6 +2408,12 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 141
     except Exception as error:
+        if args.command == "check" and getattr(args, "json", False):
+            print(json.dumps({"ok": False, "diagnostics": [_error_payload(error)]}))
+            return 1
+        if args.command == "check" and getattr(args, "quiet", False):
+            print(_format_five_line(error).splitlines()[0], file=sys.stderr)
+            return 1
         _print_error(
             error,
             verbose=getattr(args, "verbose", False),

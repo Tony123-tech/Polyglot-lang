@@ -872,6 +872,9 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.183** The language server MUST answer `textDocument/formatting` with the whole-document edits of the same whitespace formatter `textDocument/rangeFormatting` uses: indentation normalised to four spaces per open brace, trailing whitespace removed, nothing else rewritten. Already-formatted text MUST produce no non-empty edit, and a brace inside a string or comment MUST NOT change the depth.
 - **10.184** `textDocument/rename` MUST return a `WorkspaceEdit` that rewrites the declaration and every identifier token spelled the same, found by the lexer so that a name in a comment or string is not an occurrence. A `newName` that is not an identifier MUST answer `null` rather than an edit the parser would reject; the rename is document-local by name and MUST NOT claim cross-file scope. `prepareRename` keeps its 10.168 behaviour and the capability advertises the prepare provider.
 - **10.185** `textDocument/foldingRange` MUST additionally fold a run of consecutive `import`, `use` and `mod` lines as a range of kind `imports`, and MUST NOT fold a single such line, because a one-line fold hides nothing.
+- **10.186** Function attributes MUST round-trip into the Rust backend as written for `#[inline(always)]`, `#[cold]`, `#[track_caller]`, `#[must_use]` (Result-returning functions) and `#[allow(...)]`; `#[allow]` with no argument list is dropped because it grants nothing. Other backends ignore these attributes, which is a platform-defined exemption: they describe a Rust code generator hint, not program semantics. The whitespace formatter MUST NOT confirm an edit it cannot express (10.184).
+- **10.187** `check --json` MUST print exactly one JSON object on stdout: `{"ok": true, "file": ...}` for a clean file and `{"ok": false, "diagnostics": [...]}` otherwise, using the same diagnostic payload `--error-format json` emits. `check --quiet` MUST print only the first line of the rendered error, dropping help and notes, and MUST keep the exit code. `check --watch` MUST re-run the check whenever the file's mtime or size changes, MUST keep watching after a failing check, and MUST exit 2 when the file does not exist.
+- **10.188** `explain --json` MUST emit one object with `code`, `lang`, `title`, `meaning`, `wrong`, `fixed`, `tip` and `partial` (true when the explanation is a translation), and MUST list codes as `{"codes": [...]}` when no code is given. `rename --dry-run` MUST be the same flag as `rename --check` and write nothing.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -975,7 +978,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3577 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3589 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

@@ -59,12 +59,12 @@ polyglot explain [E001]               explain an error code (omit to list all)
 polyglot symbols <file>               [--json] list import symbols and their source names
 polyglot run <file>        [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--watch [--interval S]] [--error-format text|json] [--verbose]
 polyglot build <file>      [--backend python|native|wasm|zig] [--out-dir <dir>] [--incremental] [--error-format text|json] [--verbose]
-polyglot check <file>                  [--all-errors] [--beginner] [--error-format text|json] [--verbose]
+polyglot check <file>                  [--all-errors] [--beginner] [--json] [--quiet] [--watch] [--error-format text|json] [--verbose]
 polyglot fix <file>                    [--check] [--verbose]
 polyglot lint <file>                   [--no-inline] [--inline-only]
 polyglot hoist <file>                  [--apply] [--check]
 polyglot why <file>
-polyglot rename <old> <new>            [--root <dir>] [--check] [--force]
+polyglot rename <old> <new>            [--root <dir>] [--check|--dry-run] [--force]
 polyglot profile <file>                [--limit N]
 polyglot diff <before> <after>
 polyglot test <file>                   --generate

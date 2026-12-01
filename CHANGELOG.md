@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Function attributes `#[inline(always)]`, `#[cold]`, `#[track_caller]` and
+  `#[allow(...)]` now reach the Rust backend as written, and `check` gained
+  `--json`, `--quiet` and `--watch`; `explain --json` and `rename --dry-run`
+  complete the machine-readable surface (SPEC 10.186-10.188).
+
 - LSP: `textDocument/formatting` runs the shared whitespace formatter over the
   whole document, `textDocument/rename` rewrites a document-local name from
   lexer tokens (comments and strings untouched), and folding groups runs of
