@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 23 records the locking, channel, thread-spawn and debugger-trace items
+  as skipped; the debugger stays function-level.
+
 - Batch 22 records PhantomData/Box/Rc/RefCell/Arc and the LSP transport
   flags as skipped; `telemetry --section hotpatch` is verified.
 

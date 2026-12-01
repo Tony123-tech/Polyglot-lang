@@ -78,3 +78,13 @@ to work.
 | 215 | `Arc<T>` | Depends on 213 plus atomic counters (batch 24), across four backends. |
 | 216 | `lsp --log/--port` | The server speaks LSP over stdio only; a TCP listener plus a log file is a transport, and nothing in the current client contract needs one. |
 | 219 | `telemetry --section hotpatch` | Verified: the section renders schema, status and warnings from this session and says so when nothing was recorded. |
+| 221 | `Mutex<T>` | Locking needs a native mutex over a user value; Python has the GIL and Zig/C99/WASM have no shared-value lock in the surface, so the type would be platform-specific with no parity. |
+| 222 | `RwLock<T>` | Depends on 221. |
+| 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
+| 224 | `Barrier` | Depends on 221. |
+| 225 | `mpsc` channels | The stdlib has no channel type; the distributed/IPC arenas are separate from a user-facing channel. |
+| 226 | `thread spawn` as a language call | Threads exist inside backends (parallel loops, thread pool), but a user-visible `spawn` needs a handle type and a join contract in every backend. |
+| 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
+| 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
+| 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
+| 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
