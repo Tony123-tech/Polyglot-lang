@@ -1116,8 +1116,13 @@ fn PolyVec(comptime T: type) type {
         declared = [(n, z) for n, z in oparams]
         # Zig rejects an unused parameter. Rename it to `_name` only when the
         # body never mentions it, so a used binding keeps its name.
+        # `parallel` bodies are emitted from a template that spells the
+        # parameters itself, so the AST never mentions them; renaming those
+        # would produce undeclared identifiers in the generated source.
+        keep_all = _has_attr(fn, "parallel")
         oparams = [
-            (n, z) if n == "_" or n in used else (f"_{n}", z) for n, z in declared
+            (n, z) if keep_all or n == "_" or n in used else (f"_{n}", z)
+            for n, z in declared
         ]
         param_text = generic_prefix + ", ".join(f"{n}: {z}" for n, z in oparams)
         public = "pub " if fn.is_pub else ""

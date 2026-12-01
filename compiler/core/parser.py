@@ -308,6 +308,14 @@ class Parser:
             # Capture name and optional (args) as raw text
             name_tok = self.expect(TokenType.IDENT)
             args = None
+            keyed = False
+            if self.check(TokenType.EQ):
+                # `#[must_use = "why"]` and `#[doc = "..."]`: the value keeps
+                # its quotes so the Rust emitter can reproduce the attribute.
+                keyed = True
+                self.advance()
+                value = self.advance()
+                args = value.value
             if self.check(TokenType.LPAREN):
                 depth = 0
                 start = self.i
@@ -320,7 +328,13 @@ class Parser:
                             self.advance()
                             break
                     self.advance()
-                args = "".join(t.value for t in self.tokens[start + 1 : self.i - 1])
+                inner = self.tokens[start + 1 : self.i - 1]
+                args = "".join(
+                    f'"{token.value}"'
+                    if token.type == TokenType.STRING
+                    else token.value
+                    for token in inner
+                )
             self.expect(TokenType.RBRACKET)
             end_tok = self.tokens[self.i - 1]
             attrs.append(
@@ -330,6 +344,7 @@ class Parser:
                     name_tok.value,
                     args,
                     span=(tok.pos, end_tok.pos + len(end_tok.value)),
+                    keyed=keyed,
                 )
             )
         return attrs

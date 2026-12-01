@@ -142,6 +142,8 @@ def _is_unit_type(ty: Type) -> bool:
 
 def _attr_to_rust(attr: Attr) -> str:
     """Render a parsed attribute back into Rust source."""
+    if getattr(attr, "keyed", False):
+        return f'#[{attr.name} = "{attr.args}"]'
     if attr.args:
         return f"#[{attr.name}({attr.args})]"
     return f"#[{attr.name}]"
@@ -1612,8 +1614,8 @@ class RustCodegen:
 
         for attr in fn.attributes:
             if (
-                attr.name in {"inline", "cold", "track_caller"}
-                or (attr.name == "must_use" and is_result_return)
+                attr.name in {"inline", "cold", "track_caller", "deprecated", "doc"}
+                or (attr.name == "must_use" and (is_result_return or bool(attr.args)))
                 or (attr.name == "allow" and attr.args)
             ):
                 self.emit(_attr_to_rust(attr))

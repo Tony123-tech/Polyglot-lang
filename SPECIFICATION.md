@@ -885,6 +885,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.196** The bound checker MUST satisfy `Clone`, `Copy`, `Debug`, `Display`, `PartialEq`, `Eq`, `Hash`, `Default`, `Send` and `Sync` for the scalar types listed in `compiler/types/traits.py`, and MUST treat `Vec`, `Option`, `Result` and `Box` as satisfying the container traits **without** checking the element type — a documented over-approximation, not an elementwise proof. `Ord`, `PartialOrd`, `FromStr` and user-defined `Display`/`Debug` are **not** in the builtin table: user-written impls of them type-check but are not lowered into runtime dispatch on Zig (SPEC 10.189 covers the four traits that are). `docs --test/--coverage/--json/--search/--index --generate` are one command and MUST stay one command.
 - **10.197** An `impl Default for T` with a `default() -> T` associated function MUST make `T::default()` run on the Python and Zig backends, and the Zig lowering MUST discard every parameter it does not read rather than rename it, so an impl body that ignores `self` compiles. `Send`/`Sync` MUST be satisfied for the primitive table only; a user type MUST need an impl. `Drop`/`Deref` and a derived `Copy` are NOT lowered: `Drop` has no deterministic scope-exit insertion outside C99, and `Deref` has no dereference operator on user types.
 - **10.198** `bench --json` MUST print one object `{"rounds": N, "samples": [{"name": ..., "median_ms": ...}]}` for the four stages the text report names, MUST keep `--rounds` as the only repetition control, and MUST NOT add a warmup or comparison mode (10.63).
+- **10.199** Attribute argument text MUST survive parsing unchanged enough to re-emit: a parenthesised list MUST keep string literals quoted (so `#[deprecated(note = "…")]` does not become bare words), and the keyed form `#[name = "…"]` MUST be parsed with the `=` token and re-emitted with the same `=` rather than as a call. `#[deprecated]`, `#[doc(hidden)]`, `#[doc(alias=…)]`, `#[allow(...)]` and `#[must_use]` (with or without a message) MUST be emitted on the Rust backend by the attribute loop in 10.186/10.197; other backends ignore them.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -988,7 +989,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3630 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3638 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

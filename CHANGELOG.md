@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Attribute arguments keep their quotes and the keyed `#[name = "…"]` form
+  round-trips, so `#[deprecated(note=…)]`, `#[doc(hidden)]` and
+  `#[must_use = "…"]` reach the Rust backend as written (SPEC 10.199).
+
 - Batch 29 verifies the shared `--json/--color/--save-as/--compare/--section`
   surface on telemetry, timings and cache; custom derives are skipped.
 
@@ -18,7 +22,7 @@ Version history derived from SPECIFICATION.md Section 11.
   remaining bench flags are skipped.
 
 - Batch 25 records the callable/generator traits as skipped and verifies the
-  docs server flags as one command.\n
+  docs server flags as one command.
 - Batch 24 records the atomic/memory-wrapper types and the test-runner
   transport flags as skipped; coverage stays a text report.
 

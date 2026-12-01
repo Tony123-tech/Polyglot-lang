@@ -879,6 +879,7 @@ class Attr(Node):
 
     name: str
     args: str | None
+    keyed: bool = False
 
 
 Item = (
