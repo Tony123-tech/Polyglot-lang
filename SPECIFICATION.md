@@ -869,6 +869,9 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.180** `polyglot run --coverage` MUST run `main()` once and report function coverage as "N/M after one run of main()", naming the functions that ran and the ones that did not. The unit is the function and the output MUST say so; this is the same measurement as 10.159 with an entry point instead of `#[test]` functions, and it MUST NOT be reported as line coverage.
 - **10.181** `polyglot check --fix` MUST apply the first safe edit `polyglot fix` would apply, then re-run the check; a clean file MUST print "nothing to fix" and exit 0, an error with no safe edit MUST exit 1 with the diagnostic, and a fix that leaves the file failing MUST be reported as still failing rather than as success.
 - **10.182** `polyglot new --minimal` MUST write only `main.poly` and omit the README, leaving the project runnable with `polyglot run main.poly`. The default project keeps the README, so the flag is a subtraction, not a different layout.
+- **10.183** The language server MUST answer `textDocument/formatting` with the whole-document edits of the same whitespace formatter `textDocument/rangeFormatting` uses: indentation normalised to four spaces per open brace, trailing whitespace removed, nothing else rewritten. Already-formatted text MUST produce no non-empty edit, and a brace inside a string or comment MUST NOT change the depth.
+- **10.184** `textDocument/rename` MUST return a `WorkspaceEdit` that rewrites the declaration and every identifier token spelled the same, found by the lexer so that a name in a comment or string is not an occurrence. A `newName` that is not an identifier MUST answer `null` rather than an edit the parser would reject; the rename is document-local by name and MUST NOT claim cross-file scope. `prepareRename` keeps its 10.168 behaviour and the capability advertises the prepare provider.
+- **10.185** `textDocument/foldingRange` MUST additionally fold a run of consecutive `import`, `use` and `mod` lines as a range of kind `imports`, and MUST NOT fold a single such line, because a one-line fold hides nothing.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -972,7 +975,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3569 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3577 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

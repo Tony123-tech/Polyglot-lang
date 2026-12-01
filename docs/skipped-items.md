@@ -25,3 +25,8 @@ to work.
 | 94 | SIMD intrinsics with masking | The language has no vector type and no masked-load form; Zig's SIMD primitives exist behind that backend's own syntax, not as Polyglot source intrinsics. |
 | 95 | Inline assembly | Inline `asm!` needs a register-allocation contract and a backend that can express it; neither the Python backend nor C99 lowering has one. |
 | 97 | `polyglot new --workspace` | The project model is one file that `include!`/`import`/`mod` compose; there is no workspace manifest, so a `--workspace` layout would invent a convention nothing reads. |
+| 101 | `#[repr(C)]` for structs | The language has one struct layout per backend (a dict in Python, a plain C struct in C99, a Zig struct elsewhere); no attribute selects a layout, and claiming C ordering means owning field offsets and padding in all four lowerings. |
+| 102 | `#[repr(transparent)]` validation | Same reason as 101: validation needs a layout that a single field can be proven to occupy, and no backend records layouts. |
+| 103 | `#[repr(packed)]` | `#[packed]` already means a Zig packed struct with a bit-size contract (8.12.16); accepting the Rust spelling `#[repr(packed)]` would imply the same guarantee on backends that cannot express it. |
+| 104 | `#[non_exhaustive]` enums | The runtime already has a non-exhaustive match fallback, but `EnumDecl` carries no attributes, so the attribute cannot be recorded, let alone enforced at match sites. |
+| 105 | `#[derive(Debug, Clone, PartialEq)]` | Deriving three traits means generating `__repr__`/copy/equality per backend with a field-by-field contract; the Python backend would accept it while C99 and Zig have no generic trait codegen. |

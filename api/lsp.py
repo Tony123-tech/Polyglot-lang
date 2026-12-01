@@ -521,6 +521,22 @@ def _folding_ranges(text: str) -> list[dict[str, Any]]:
         ranges.append(
             {"startLine": run_start, "endLine": len(lines) - 1, "kind": "comment"}
         )
+    import_start: int | None = None
+    for index, line in enumerate(lines):
+        is_import = line.lstrip().startswith(("import ", "use ", "mod "))
+        if is_import:
+            if import_start is None:
+                import_start = index
+        elif import_start is not None:
+            if index - 1 > import_start:
+                ranges.append(
+                    {"startLine": import_start, "endLine": index - 1, "kind": "imports"}
+                )
+            import_start = None
+    if import_start is not None and len(lines) - 1 > import_start:
+        ranges.append(
+            {"startLine": import_start, "endLine": len(lines) - 1, "kind": "imports"}
+        )
     return ranges
 
 
@@ -1136,6 +1152,8 @@ def handle_request(
                 "foldingRangeProvider": True,
                 "linkedEditingRangeProvider": True,
                 "monikerProvider": {"scheme": "polyglot"},
+                "documentFormattingProvider": True,
+                "renameProvider": {"prepareProvider": True},
                 "documentRangeFormattingProvider": True,
                 "documentOnTypeFormattingProvider": {
                     "firstTriggerCharacter": "}",
@@ -1245,6 +1263,23 @@ def handle_request(
 
         lens = params.get("codeLens") if "codeLens" in params else params
         return resolve_lens(lens if isinstance(lens, dict) else {})
+
+    if method == "textDocument/rename":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        name = _symbol_name_at(text, params.get("position", {}))
+        new_name = str(params.get("newName", ""))
+        if not name or not new_name or not re.fullmatch(r"[A-Za-z_][\w]*", new_name):
+            return None
+        ranges = _identifier_positions(text, name)
+        if not ranges:
+            return None
+        return {"changes": {uri: [{"range": r, "newText": new_name} for r in ranges]}}
+
+    if method == "textDocument/formatting":
+        from api.formatting import format_document
+
+        return format_document(state.documents.get(_text_document_uri(params), ""))
 
     if method == "textDocument/prepareRename":
         uri = _text_document_uri(params)

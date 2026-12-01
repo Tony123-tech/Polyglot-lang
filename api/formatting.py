@@ -105,6 +105,11 @@ def format_lines(text: str, first: int, last: int) -> str:
     return "\n".join(lines)
 
 
+def format_document(text: str) -> list[dict[str, object]]:
+    """Whole-document edits: the same whitespace rules as ``format_range``."""
+    return format_range(text, 0, max(0, len(text.splitlines()) - 1))
+
+
 def format_range(text: str, start_line: int, end_line: int) -> list[dict[str, object]]:
     """Return LSP edits replacing the requested lines, or [] if unchanged."""
     lines = text.split("\n")

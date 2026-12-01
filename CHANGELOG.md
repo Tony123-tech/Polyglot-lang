@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- LSP: `textDocument/formatting` runs the shared whitespace formatter over the
+  whole document, `textDocument/rename` rewrites a document-local name from
+  lexer tokens (comments and strings untouched), and folding groups runs of
+  import/use/mod lines (SPEC 10.183-10.185).
+
 - `polyglot run` gained `--benchmark --rounds N` (min/median/max, labelled as
   host timing) and `--coverage` (function coverage after one `main()` run);
   `polyglot check --fix` applies the first safe `fix` edit and re-checks;
