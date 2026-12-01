@@ -109,3 +109,50 @@ def render(report: Coverage, file_name: str, mode: str = "test") -> list[str]:
         "never called: " + (", ".join(report.never) if report.never else "(none)")
     )
     return lines
+
+
+def to_json(report: Coverage, file_name: str, mode: str = "test") -> dict:
+    """One JSON object with the numbers ``render`` prints."""
+    covered = len(report.called)
+    return {
+        "file": file_name,
+        "mode": mode,
+        "unit": "function",
+        "covered": covered,
+        "total": report.total,
+        "percent": round(100.0 * covered / report.total, 1) if report.total else 0.0,
+        "called": list(report.called),
+        "never": list(report.never),
+        "tests": report.tests,
+    }
+
+
+def render_html(report: Coverage, file_name: str, mode: str = "test") -> str:
+    """A standalone HTML page for the same function-coverage report."""
+    payload = to_json(report, file_name, mode)
+    called = (
+        "".join(f"<li>{name}</li>" for name in payload["called"]) or "<li>(none)</li>"
+    )
+    never = (
+        "".join(f"<li>{name}</li>" for name in payload["never"]) or "<li>(none)</li>"
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>coverage: {payload["file"]}</title>
+<style>
+ body {{ font: 15px/1.5 system-ui, sans-serif; margin: 2rem; }}
+ h1 {{ font-size: 1.2rem; }}
+ .bar {{ background: #eee; height: 1.2rem; width: 100%; }}
+ .fill {{ background: #2a7; height: 1.2rem; width: {payload["percent"]}%; }}
+</style>
+<h1>coverage: {payload["file"]}</h1>
+<p>{payload["covered"]}/{payload["total"]} functions
+ ({payload["percent"]}%), unit: function, {payload["tests"]} test function(s)</p>
+<div class="bar"><div class="fill"></div></div>
+<h2>called</h2>
+<ul>{called}</ul>
+<h2>never called</h2>
+<ul>{never}</ul>
+</html>
+"""

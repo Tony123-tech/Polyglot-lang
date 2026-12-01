@@ -71,8 +71,10 @@ def _remember_symbols(program: Program) -> Program:
 
 
 def _parse_program(source: str, path: str | None = None) -> Program:
+    from compiler.analysis.cfg import filter_items
+
     program = parse(lex(source))
-    program = expand_builtin_macros(program, file=path)
+    program = filter_items(expand_builtin_macros(program, file=path))
     if path is not None:
         program = _remember_symbols(expand_includes(program, path))
     return program
@@ -619,13 +621,21 @@ def cmd_test(args: argparse.Namespace) -> int:
     from api.proptest import generate, render
 
     if getattr(args, "coverage", False):
-        from api.coverage import measure
+        from api.coverage import measure, render_html, to_json
         from api.coverage import render as render_coverage
 
         program = load_program(args.file)
         report = measure(program)
-        for line in render_coverage(report, Path(args.file).name):
-            print(line)
+        name = Path(args.file).name
+        if getattr(args, "json", False):
+            print(json.dumps(to_json(report, name), sort_keys=True))
+        elif getattr(args, "html", False):
+            out = Path(args.out or "coverage.html")
+            out.write_text(render_html(report, name), encoding="utf-8")
+            print(f"wrote {out}")
+        else:
+            for line in render_coverage(report, name):
+                print(line)
         return 0 if report.tests else 2
     if getattr(args, "stub", False):
         from api.stubs import render as render_stubs
@@ -648,7 +658,7 @@ def cmd_test(args: argparse.Namespace) -> int:
     program = load_program(args.file)
     backend = get_backend("python", trusted=True)
     namespace = backend.compile(program)
-    report = generate(program, namespace)
+    report = generate(program, namespace, fail_fast=getattr(args, "fail_fast", False))
     for line in render(report):
         print(line)
     return 1 if report.failed else 0
@@ -1705,6 +1715,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument(
+        "--cfg",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Configuration value for #[cfg(...)] and cfg!(...); repeatable",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     run_p = sub.add_parser(
@@ -2208,6 +2225,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run the #[test] functions and report which functions they called",
     )
+    test_p.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Stop the generated run after the first failing case",
+    )
+    test_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print --coverage results as one JSON object",
+    )
+    test_p.add_argument(
+        "--html",
+        action="store_true",
+        help="Write --coverage results as a standalone HTML page (--out, default coverage.html)",
+    )
     test_p.add_argument("--out", default=None, metavar="FILE")
     test_p.set_defaults(func=cmd_test)
 
@@ -2576,6 +2608,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _extract_cfg(argv: list[str]) -> tuple[list[str], list[str]]:
+    """Pull ``--cfg VALUE`` out of argv wherever it appears.
+
+    The option belongs to the build, not to one subcommand, so accepting it
+    only before the subcommand would be an arbitrary restriction.
+    """
+    rest: list[str] = []
+    values: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--cfg":
+            if index + 1 >= len(argv):
+                break
+            values.append(argv[index + 1])
+            index += 2
+            continue
+        if token.startswith("--cfg="):
+            values.append(token[len("--cfg=") :])
+            index += 1
+            continue
+        rest.append(token)
+        index += 1
+    return rest, values
+
+
 def main(argv: list[str] | None = None) -> int:
     # The host interpreter floor (SPEC 9.9) is checked before argument parsing
     # so an unsupported Python never reaches the lexer or a decorator that
@@ -2590,6 +2648,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     parser = build_parser()
+    argv, cfg_values = _extract_cfg(argv if argv is not None else sys.argv[1:])
+    from compiler.analysis.cfg import configure, parse_assignment
+
+    values: dict[str, str] = {}
+    for text in cfg_values:
+        key, value = parse_assignment(text)
+        values[key] = value
+    configure(values)
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))

@@ -887,6 +887,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.198** `bench --json` MUST print one object `{"rounds": N, "samples": [{"name": ..., "median_ms": ...}]}` for the four stages the text report names, MUST keep `--rounds` as the only repetition control, and MUST NOT add a warmup or comparison mode (10.63).
 - **10.199** Attribute argument text MUST survive parsing unchanged enough to re-emit: a parenthesised list MUST keep string literals quoted (so `#[deprecated(note = "…")]` does not become bare words), and the keyed form `#[name = "…"]` MUST be parsed with the `=` token and re-emitted with the same `=` rather than as a call. `#[deprecated]`, `#[doc(hidden)]`, `#[doc(alias=…)]`, `#[allow(...)]` and `#[must_use]` (with or without a message) MUST be emitted on the Rust backend by the attribute loop in 10.186/10.197; other backends ignore them.
 - **10.200** Builtin expression macros MUST be folded before code generation, per file: `stringify!(...)` becomes a string literal of the argument tokens, `concat!(...)` of literal strings/numbers becomes one literal, `line!()`/`column!()` become integer literals of the call site, `file!()` the compiling file's path, `env!("K")` the build environment value (an unset variable is an error), `option_env!("K")` an `Option<String>`, `include_str!("p")` the contents of `p` resolved against the file that contains the call, and `compile_error!("m")` aborts the build with `m`. Because the result is an ordinary literal, all backends see the same node; parity is unaffected. `include_bytes!` and `cfg!` remain unimplemented (byte-string and configuration-set representations do not exist).
+- **10.201** `test --coverage` MUST offer the same function-coverage numbers as JSON (`--json`: file, mode, unit, covered, total, percent, called, never, tests) and as a standalone HTML page (`--html`, written to `--out`), in addition to the text view. `test --generate --fail-fast` MUST stop the generated run after the first failing case; the report then describes only the cases that ran, so the header counts stay truthful.
+- **10.202** Configuration predicates MUST be explicit: `--cfg KEY=VALUE` (repeatable, accepted anywhere in argv) is the only source, a key that was not configured is false, and `#[cfg(...)]` on an item drops that item when false while `cfg!(...)` folds to a boolean literal. `not(...)`, `all(...)` and `any(...)` compose. There is no manifest or feature resolver, so a build's items are determined by the invocation alone.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -990,7 +992,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3646 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3656 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

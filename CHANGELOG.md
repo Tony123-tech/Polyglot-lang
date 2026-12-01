@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `--cfg KEY=VALUE` drives `#[cfg(...)]` item gating and folds `cfg!(...)`
+  to a boolean; unconfigured keys are false (SPEC 10.202).
+
+- `test --coverage --json/--html` and `test --generate --fail-fast` (SPEC 10.201).
+
 - Builtin expression macros are folded before code generation:
   `stringify!`, `concat!`, `line!`, `column!`, `file!`, `env!`,
   `option_env!`, `include_str!` and `compile_error!` (SPEC 10.200).

@@ -158,12 +158,15 @@ def run_cases(
     cases: list[Case],
     declared: dict[str, str | None],
     repeat_default: bool = True,
+    fail_fast: bool = False,
 ) -> list[Outcome]:
     outcomes: list[Outcome] = []
     for case in cases:
         callable_fn = namespace.get(case.function)
         if not callable(callable_fn):
             outcomes.append(Outcome(case, "failed", "missing from the compiled module"))
+            if fail_fast:
+                break
             continue
         try:
             value = callable_fn(*case.args)
@@ -176,6 +179,8 @@ def run_cases(
             outcomes.append(
                 Outcome(case, "failed", f"raised {type(error).__name__}: {error}")
             )
+            if fail_fast:
+                break
             continue
         if again != value:
             outcomes.append(
@@ -185,6 +190,8 @@ def run_cases(
                     f"repeat call returned {again!r}, first call {value!r}",
                 )
             )
+            if fail_fast:
+                break
             continue
         declared_type = declared.get(case.function)
         if not _type_matches(value, declared_type):
@@ -195,12 +202,14 @@ def run_cases(
                     f"returned {type(value).__name__} {value!r}, declared {declared_type}",
                 )
             )
+            if fail_fast:
+                break
             continue
         outcomes.append(Outcome(case, "passed", value=value))
     return outcomes
 
 
-def generate(program, namespace: dict) -> Report:
+def generate(program, namespace: dict, fail_fast: bool = False) -> Report:
     considered: list[str] = []
     skipped: dict[str, str] = {}
     cases: list[Case] = []
@@ -219,7 +228,8 @@ def generate(program, namespace: dict) -> Report:
         declared[item.name] = render_type(item.ret) if item.ret is not None else "()"
         cases.extend(cases_for(item))
 
-    return Report(run_cases(namespace, cases, declared), considered, skipped)
+    outcomes = run_cases(namespace, cases, declared, fail_fast=fail_fast)
+    return Report(outcomes, considered, skipped)
 
 
 def render(report: Report) -> list[str]:

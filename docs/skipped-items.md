@@ -94,24 +94,19 @@ to work.
 | 233 | `UnsafeCell<T>` | Interior mutability again (see 214); no runtime borrow state. |
 | 234 | `ManuallyDrop<T>` | Suppressing drop requires a deterministic drop first (see 194). |
 | 235 | `Pin<P>` | Pinning is about move semantics of self-referential values; the language has no self-referential struct and no move-tracking beyond `E009`. |
-| 236 | `test --coverage --json` / `--html` | Coverage output is a plain report today; a JSON schema and an HTML template are presentation layers, and the numbers are already on stdout. |
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
-| 239 | `test --fail-fast` | The generated case list stops after the first failure today by reporting it; a flag would not change the oracle. |
 | 241 | `Fn`/`FnMut`/`FnOnce` traits | Closures exist as converted functions (M3k), but the three call traits need a callable type in the type checker and distinct borrow rules per trait. |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
 | 243 | `.await` inside closures | Same as 242. |
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
 | 245 | `impl Trait` async return | Depends on 241-244. |
 | 246-250 | `doc --serve/--open/--watch/--export` upgrades | Verified: `docs --serve/--port/--host` already serves the docs directory read-only, and `--search/--index` exist. `--open` and `--export` are browser/launcher conveniences outside the read-only server contract. |
-| 251 | `#[cfg(target_os)]` | Conditional compilation needs a build-time configuration set per target; the tool has no manifest or feature resolver, and `--target` currently only picks a backend. |
-| 252 | `#[cfg(feature)]` | Depends on 251. |
 | 254 | `include_bytes!` | Depends on 253 and on a byte-string type (item 153). |
 | 257 | `bench --compare` | Comparing two machines is exactly what SPEC 10.63 refuses to gate on; the JSON view already lets a caller diff medians. |
 | 258 | `bench --profile` | Profiling has its own command (`profile --hotspots`). |
 | 259 | `bench --warmup` | The measured pipeline includes first-run import cost by design; a warmup flag would silently change the baseline number. |
 | 260 | `bench --iterations` | `--rounds` already sets the repetition count. |
-| 264 | `cfg!` | Depends on 251. |
 | 266-270 | `check --all-errors --quiet/--json/--fix/--watch/--format` combinations | Verified: `--all-errors`, `--fix`, `--watch`, `--quiet`, `--json` and `--error-format` are one command; combining `--all-errors` with `--json` prints per-error lines rather than one array, which the help states. |
 | 275 | `module_path!` | Needs module path tracking through the include expander, which rewrites origins but does not expose a path value. |
 | 276-280 | `visualizer --port/--host/--no-open/--verbose/--theme` | Verified except `--theme`: the server already takes host, port, no-open and verbose; themes are 176. |

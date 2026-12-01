@@ -141,6 +141,20 @@ def _expand(call: ast.MacroCall, file: Path | None) -> ast.Expr:
         raise BuiltinMacroError(
             message, call.line, call.col, "remove the failing branch"
         )
+    if name == "cfg":
+        text = _token_text(call)
+        from compiler.analysis.cfg import predicate
+
+        try:
+            value = predicate(text)
+        except Exception as error:  # CfgError carries no useful position here
+            raise BuiltinMacroError(
+                f"cfg! predicate is malformed: {error}",
+                call.line,
+                call.col,
+                'write cfg!(feature = "name")',
+            ) from error
+        return ast.LitBool(call.line, call.col, value)
     if name == "include_str":
         target = _resolve_include(call, file)
         return ast.LitStr(call.line, call.col, target.read_text(encoding="utf-8"))
@@ -184,6 +198,7 @@ BUILTIN_NAMES = frozenset(
         "env",
         "option_env",
         "compile_error",
+        "cfg",
         "include_str",
     }
 )
