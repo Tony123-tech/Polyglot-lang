@@ -1,0 +1,104 @@
+"""The finishing script reports a verdict, not an opinion."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+
+import pytest
+
+from tools import finish
+from tools.finish import GATES, main, pytest_counts, render, run_gates
+
+
+@pytest.fixture(autouse=True)
+def _clean_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The verdict also reads git; tests pin a clean worktree."""
+
+    monkeypatch.setattr(
+        finish,
+        "_git",
+        lambda worktree: (0, "") if worktree else (0, "05aaab4 guard\n"),
+    )
+
+
+def _runner(returncodes: dict[str, int] | None = None) -> object:
+    codes = returncodes or {}
+
+    def run(argv: Sequence[str]) -> tuple[int, str]:
+        joined = " ".join(argv)
+        for key, code in codes.items():
+            if key in joined:
+                return code, "boom"
+        if "pytest" in joined and "-m slow" in joined:
+            return 0, "658 passed, 4 skipped in 74.65s"
+        if "pytest" in joined:
+            return 0, "3679 passed, 90 skipped in 187.83s"
+        return 0, "ok"
+
+    return run
+
+
+def test_counts_are_read_from_the_pytest_output() -> None:
+    assert (
+        pytest_counts("3679 passed, 90 skipped in 187.83s") == "3679 passed, 90 skipped"
+    )
+    assert pytest_counts("no tests ran") is None
+
+
+def test_green_report_names_the_head_and_the_counts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = main([], runner=_runner())  # type: ignore[arg-type]
+    printed = capsys.readouterr().out
+    assert status == 0
+    assert "GREEN" in printed
+    assert 'reply "ok"' in printed
+    assert "3679 passed, 90 skipped" in printed
+
+
+def test_a_failing_gate_turns_the_verdict_red(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = main([], runner=_runner({"ruff check": 1}))  # type: ignore[arg-type]
+    printed = capsys.readouterr().out
+    assert status == 1
+    assert "RED" in printed
+    assert "FAIL lint" in printed
+
+
+def test_an_uncommitted_path_turns_the_verdict_red(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        finish,
+        "_git",
+        lambda worktree: (0, " M api/cli.py\n") if worktree else (0, "05aaab4 guard\n"),
+    )
+    status = main([], runner=_runner())  # type: ignore[arg-type]
+    printed = capsys.readouterr().out
+    assert status == 1
+    assert "RED" in printed
+    assert "api/cli.py" in printed
+
+
+def test_fast_mode_skips_the_slow_gate() -> None:
+    assert len(run_gates(_runner(), fast=True)) == len(GATES)  # type: ignore[arg-type]
+    assert len(run_gates(_runner(), fast=False)) == len(GATES) + 1  # type: ignore[arg-type]
+
+
+def test_json_mode_is_one_object(capsys: pytest.CaptureFixture[str]) -> None:
+    status = main(["--json"], runner=_runner())  # type: ignore[arg-type]
+    payload = json.loads(capsys.readouterr().out)
+    assert status == 0
+    assert payload["green"] is True
+    assert next(gate["name"] for gate in payload["gates"]) == "format"
+
+
+def test_render_lists_every_gate() -> None:
+    from tools.finish import Report
+
+    report = Report(results=run_gates(_runner(), fast=True))  # type: ignore[arg-type]
+    text = render(report)
+    for name, _argv in GATES:
+        assert name in text

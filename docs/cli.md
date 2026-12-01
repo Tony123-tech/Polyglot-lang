@@ -147,6 +147,12 @@ pytest -q tests/test_actor_otp.py
 pytest -q tests/test_mojo_bridge.py
 ```
 
+- `python tools/finish.py` (or `make finish`) runs the finishing gates in one
+  command: ruff format check, ruff lint, the docs-sync and docs-lint checks, the
+  fast suite and the slow suite. It prints one line per gate, the head commit and
+  the worktree state, and ends with `VERDICT: GREEN` only when every gate exited
+  0 *and* `git status --short` is empty; `--fast` skips the slow suite and
+  `--json` prints one object. It never writes to the repository.
 - `pytest -q` deselects slow tests by default. `make check` runs ruff, the
   docs-sync check, and the fast suite. The slow c99 leak gate
   (`pytest -q -m slow tests/test_c99_valgrind.py`) needs `valgrind`; CI runs it

@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `tools/finish.py` (also `make finish`) runs the finishing gates, prints the
+  head commit and the worktree state, and only says GREEN when everything
+  passed and nothing is uncommitted.
+
 - `while let` takes a guard: the loop binds the pattern, tests the guard and
   ends when the guard is false (SPEC 10.207).
 
