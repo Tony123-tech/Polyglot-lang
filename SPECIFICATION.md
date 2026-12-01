@@ -903,6 +903,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.214** A byte string literal `b"..."` MUST denote a vec of integers in 0..=255, one per byte of the literal encoded as UTF-8, and MUST be usable wherever an array literal is usable (`len()`, indexing, iteration). There is no `u8`, so the elements are `i64`; `b"A\\n"` is two elements (65, 10) and `b"é"` is two (195, 169). Escapes follow the string rules. An empty literal carries no element to infer from, so its vec type must be written (`let bs: Vec<i64> = b"";`). The literal lowers to an ordinary array before code generation.
 - **10.215** `include_bytes!("path")` MUST read the file named relative to the file containing the call and fold to a byte vec of its exact contents, including NUL bytes, at compile time. A missing path is an error that names the target. The macro produces the same value as `b"..."` for the bytes 0..=255, so no backend needs a byte type to implement it.
 - **10.216** `module_path!()` MUST fold, per file, to the module name of the file that contains the call: the file's stem, which is the name the namespacing pass uses for an imported module (`helper.poly` reports `helper`, the entry file reports its own stem). Expansion is per file, so a function defined in an included file reports that file, not its includer. A bare string (no file to resolve against) is an error.
+- **10.217** The vec adapters `map`, `filter`, `enumerate`, `zip`, `chain`, `take_while`, `skip_while` and `collect` MUST keep the same element values on both lowerings and MUST compose when chained (`v.skip_while(p).take_while(q)`). They are eager: each call walks a finite vec and returns a new one, so no frame is suspended and no closure is stored in a heap object; `filter`, `take_while` and `skip_while` bind their closure parameter by value before the body runs, because the Rust iterator hands a reference. A call consumes its receiver, as a Rust `into_iter()` does, so the original vec cannot be used afterwards.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -1006,7 +1007,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3722 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3730 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

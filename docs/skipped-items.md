@@ -31,14 +31,7 @@ to work.
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
 | 131 | Iterator trait with `next` | The runtime has no iterator protocol at all: `for` lowers to a backend loop over a vec. A trait object with `next` plus per-backend lowering of `for` into that protocol is a control-flow rewrite in Zig, C99, WASM and Python at once. |
 | 132 | `Iterator::map` | `map` must be lazy: it needs an iterator object per backend that holds a closure. Closures already exist (M3k), but a heap-allocated lazy chain shared by four backends is new representation work, not a method. |
-| 133 | `filter` adapter | Same lazy-chain requirement as 132. |
 | 134 | `IntoIterator` for `Vec` | `for x in vec` already iterates by index; a real `IntoIterator` must produce a consuming iterator, which changes the move story for every loop (`E009` covers moves). |
-| 135 | `collect` into `Vec` from an iterator | Depends on 131-134; without an iterator protocol there is nothing to collect from. |
-| 141 | `enumerate` adapter | Same lazy iterator protocol as 131-135; there is no iterator object to wrap with an index pair. |
-| 142 | `zip` adapter | Needs two iterators advanced in step; without the protocol there is nothing to advance. |
-| 143 | `chain` adapter | Depends on 131-142. |
-| 144 | `take_while` | Depends on 131-142 and on a closure stored in the iterator object. |
-| 145 | `skip_while` | Depends on 131-142. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
 | 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |

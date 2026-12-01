@@ -3014,16 +3014,23 @@ class RustCodegen:
                     ".collect::<Vec<_>>()"
                 )
             if (
-                e.method == "filter"
+                e.method in ("filter", "take_while", "skip_while")
                 and len(e.args) == 1
                 and isinstance(e.args[0], Closure)
-                and self._is_vec_expr(e.receiver)
+                and (
+                    self._is_vec_expr(e.receiver) or isinstance(e.receiver, MethodCall)
+                )
             ):
+                # `filter` hands its closure a reference to the item, so the
+                # parameter is bound by value inside the body before the user
+                # expression sees it.
+                body = self._inline_closure_body(e.args[0], ("*__borrowed",))
                 return (
-                    f"{recv}.into_iter().filter("
-                    f"{self.expr_to_rust(e.args[0])})"
+                    f"{recv}.into_iter().{e.method}(|__borrowed| {body})"
                     ".collect::<Vec<_>>()"
                 )
+            if e.method == "collect" and not e.args and self._is_vec_expr(e.receiver):
+                return f"{recv}.clone()"
             if e.method == "fold" and len(e.args) == 2:
                 return (
                     f"{recv}.into_iter().fold("

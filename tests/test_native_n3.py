@@ -49,7 +49,7 @@ fn vec_map(values: Vec<i64>) -> Vec<i64> {
 """,
     "vec_filter": """
 fn vec_filter(values: Vec<i64>) -> Vec<i64> {
-    values.filter(|value| *value > 2)
+    values.filter(|value| value > 2)
 }
 """,
     "vec_fold": """

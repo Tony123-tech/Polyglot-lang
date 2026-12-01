@@ -900,6 +900,26 @@ def _runtime_filter(values, predicate):
     return [value for value in values if predicate(value)]
 
 
+def _runtime_take_while(values, predicate):
+    kept = []
+    for value in values:
+        if not predicate(value):
+            break
+        kept.append(value)
+    return kept
+
+
+def _runtime_skip_while(values, predicate):
+    index = 0
+    while index < len(values) and predicate(values[index]):
+        index += 1
+    return values[index:]
+
+
+def _runtime_collect(values):
+    return list(values)
+
+
 def _runtime_vec_push(values, value):
     values.append(value)
 
@@ -2431,6 +2451,9 @@ class Translator:
         ns["_vec_split_first"] = _runtime_vec_split_first
         ns["_vec_split_last"] = _runtime_vec_split_last
         ns["_filter"] = _runtime_filter
+        ns["_take_while"] = _runtime_take_while
+        ns["_skip_while"] = _runtime_skip_while
+        ns["_collect"] = _runtime_collect
         ns["_vec_get"] = _runtime_vec_get
         ns["_vec_push"] = _runtime_vec_push
         ns["_vec_pop"] = _runtime_vec_pop
@@ -5290,6 +5313,18 @@ class Translator:
             "_handle_vec_mutation_methods",
             "_handle_tail_methods",
         ),
+        "take_while": (
+            "_handle_vec_mutation_methods",
+            "_handle_tail_methods",
+        ),
+        "skip_while": (
+            "_handle_vec_mutation_methods",
+            "_handle_tail_methods",
+        ),
+        "collect": (
+            "_handle_vec_mutation_methods",
+            "_handle_tail_methods",
+        ),
         "find": (
             "_handle_vec_mutation_methods",
             "_handle_tail_methods",
@@ -6460,6 +6495,30 @@ class Translator:
             return ast.Call(
                 func=ast.Name(id="_filter", ctx=ast.Load()),
                 args=[recv, self._translate_closure(closure)],
+                keywords=[],
+            )
+        if e.method in {"take_while", "skip_while"} and len(e.args) == 1:
+            closure = e.args[0]
+            if (
+                not isinstance(closure, Closure)
+                or len(closure.params) != 1
+                or not isinstance(closure.params[0][0], PatIdent)
+            ):
+                raise TranslateError(
+                    f"{e.method} expects a single identifier parameter",
+                    e.line,
+                    e.col,
+                )
+            helper = "_take_while" if e.method == "take_while" else "_skip_while"
+            return ast.Call(
+                func=ast.Name(id=helper, ctx=ast.Load()),
+                args=[recv, self._translate_closure(closure)],
+                keywords=[],
+            )
+        if e.method == "collect" and not e.args:
+            return ast.Call(
+                func=ast.Name(id="_collect", ctx=ast.Load()),
+                args=[recv],
                 keywords=[],
             )
         if e.method == "partition" and len(e.args) == 1:

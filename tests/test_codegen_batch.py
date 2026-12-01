@@ -20,7 +20,7 @@ fn codegen_borrowed_map(values: &Vec<i64>) -> Vec<i64> {
     values.map(|value| value + 1)
 }
 fn codegen_borrowed_filter(values: &Vec<i64>) -> Vec<i64> {
-    values.filter(|value| *value > 2)
+    values.filter(|value| value > 2)
 }
 fn codegen_borrowed_local(values: &Vec<i64>) -> i64 {
     let view: &Vec<i64> = values;

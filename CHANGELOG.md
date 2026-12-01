@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `filter`, `take_while`, `skip_while`, `collect` and chained adapters now agree
+  on both lowerings; `filter` had been rejected by the Rust compiler because
+  the iterator hands a reference (SPEC 10.217).
+
 - `module_path!()` folds per file to that file's module name, the same stem
   the namespacing pass gives an imported module (SPEC 10.216).
 
