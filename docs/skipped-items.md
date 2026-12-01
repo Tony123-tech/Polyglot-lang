@@ -68,3 +68,6 @@ to work.
 | 192 | `Copy` derive | Copy changes the move checker (`E009`) for a type everywhere it is used; a derive would have to feed that analysis and every backend's value semantics at once. |
 | 194 | `Drop` for user structs | Deterministic drop insertion exists only in the C99 lowering (2d-2); Python relies on refcounting and Zig has none, so promising `Drop` on all backends would be a false claim. |
 | 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
+| 202 | `dyn Trait` with multiple bounds | The dyn lowering builds one vtable per trait; a `dyn A + B` vtable needs multiple dispatch slots and an upcast rule per backend. |
+| 203 | `where` clauses | The parser stops at the generic bound list; `where` is a second grammar place to attach the same bounds, and nothing downstream needs it today. |
+| 205 | Generic associated types (GATs) | Associated types resolve per impl (10.159) without their own generic parameters; a GAT needs higher-kinded substitution in the checker and in every monomorphization pass. |

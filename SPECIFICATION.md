@@ -987,7 +987,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3625 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3630 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

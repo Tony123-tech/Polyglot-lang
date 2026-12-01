@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 21 verifies `impl Trait` returns and the stdin/result-file surface
+  (`exec --stdin/--result-file`, `compile --stdin --backend ... --trusted`,
+  `run/build --error-format json`); where clauses, multi-bound `dyn` and GATs
+  are recorded as skipped.
+
 - `Default` impls run on Python and Zig, unused Zig parameters are discarded
   rather than renamed, and the skip table is audited for reasons
   (SPEC 10.197).
