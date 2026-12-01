@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Byte strings `b"..."` lower to a vec of byte values, and `include_bytes!`
+  folds a file's contents into the same shape at compile time (SPEC 10.214,
+  10.215).
+
 - Format macros accept inline holes: `println!("n = {n}")` substitutes the
   binding, and `{x:.2}` means two decimals on both the Python and Rust
   lowerings (SPEC 10.212, 10.213).

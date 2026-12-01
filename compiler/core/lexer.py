@@ -40,6 +40,7 @@ class TokenType(Enum):
     IDENT = auto()
     NUMBER = auto()
     STRING = auto()
+    BYTES = auto()
     CHAR = auto()
 
     # keywords
@@ -400,6 +401,13 @@ class Lexer:
                 self.lex_quote(line, col, pos)
                 continue
 
+            # Byte string literal: b"..." before the identifier rule would
+            # otherwise read ``b`` and leave the string behind.
+            if ch == "b" and self.peek(1) == '"':
+                self.advance()
+                self.lex_string(line, col, pos, byte=True)
+                continue
+
             # Identifier / keyword
             if ch.isalpha() or ch == "_":
                 self.lex_ident(line, col, pos)
@@ -498,14 +506,20 @@ class Lexer:
 
     # ---- strings -----------------------------------------------------------
 
-    def lex_string(self, line: int, col: int, pos: int) -> None:
+    def lex_string(self, line: int, col: int, pos: int, *, byte: bool = False) -> None:
         self.advance()  # opening quote
         buf: list[str] = []
         while not self.at_end():
             ch = self.peek()
             if ch == '"':
                 self.advance()
-                self.emit(TokenType.STRING, "".join(buf), line, col, pos)
+                self.emit(
+                    TokenType.BYTES if byte else TokenType.STRING,
+                    "".join(buf),
+                    line,
+                    col,
+                    pos,
+                )
                 return
             if ch == "\\":
                 buf.append(self.read_escape(line, col))

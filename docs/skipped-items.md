@@ -41,7 +41,6 @@ to work.
 | 145 | `skip_while` | Depends on 131-142. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
-| 153 | Byte strings `b"..."` | A byte string must be a `Vec<u8>` and printable; the lexer has one string token and each backend maps it to its own string type, so this is a new literal kind across the front end and all backends. |
 | 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |
 | 161 | Error context chains (anyhow-style) | Errors here are one exception class per code with a single `help` line; a chain needs a wrapper type carried through every backend and a rendering pass, and the Python exception already prints one frame set. |
 | 162 | `catch_unwind` | Panics are host exceptions (Python `Exception`, Zig `_zig_fail`); unwinding across an FFI boundary is undefined in Zig and impossible in the Python shim, so a recoverable panic is a new calling-convention contract. |
@@ -92,7 +91,6 @@ to work.
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
 | 245 | `impl Trait` async return | Depends on 241-244. |
 | 246-250 | `doc --serve/--open/--watch/--export` upgrades | Verified: `docs --serve/--port/--host` already serves the docs directory read-only, and `--search/--index` exist. `--open` and `--export` are browser/launcher conveniences outside the read-only server contract. |
-| 254 | `include_bytes!` | Depends on 253 and on a byte-string type (item 153). |
 | 257 | `bench --compare` | Comparing two machines is exactly what SPEC 10.63 refuses to gate on; the JSON view already lets a caller diff medians. |
 | 258 | `bench --profile` | Profiling has its own command (`profile --hotspots`). |
 | 259 | `bench --warmup` | The measured pipeline includes first-run import cost by design; a warmup flag would silently change the baseline number. |

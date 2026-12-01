@@ -48,6 +48,7 @@ __all__ = [
     "ItemStmt",
     "LetStmt",
     "LitBool",
+    "LitBytes",
     "LitChar",
     "LitFloat",
     "LitInt",
@@ -411,6 +412,13 @@ class LitFloat(Node):
 
 @dataclass
 class LitStr(Node):
+    value: str
+
+
+@dataclass
+class LitBytes(Node):
+    """Byte string literal: the decoded text, encoded as UTF-8 by the pass."""
+
     value: str
 
 

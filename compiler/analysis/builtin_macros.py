@@ -3,7 +3,7 @@
 The parser keeps ``name!(...)`` as a :class:`MacroCall` node.  This pass folds
 the macros whose value is known before code generation (``stringify!``,
 ``concat!``, ``line!``, ``column!``, ``file!``, ``env!``, ``option_env!``,
-``include_str!``) and rejects ``compile_error!``.  ``static_assert!`` is a
+``include_str!``, ``include_bytes!``) and rejects ``compile_error!``.  ``static_assert!`` is a
 statement macro: a constant condition that folds to ``false`` is a compile
 error, and one that folds to ``true`` leaves no statement behind, so no backend
 has to know the macro exists.  Because the value becomes an
@@ -79,7 +79,7 @@ def _path_argument(call: ast.MacroCall) -> str:
 def _resolve_include(call: ast.MacroCall, file: Path | None) -> Path:
     if file is None:
         raise BuiltinMacroError(
-            "include_str! needs a file path to resolve the argument against",
+            f"{call.path}! needs a file path to resolve the argument against",
             call.line,
             call.col,
             "compile a file instead of passing a bare string",
@@ -87,7 +87,7 @@ def _resolve_include(call: ast.MacroCall, file: Path | None) -> Path:
     target = (file.parent / _path_argument(call)).resolve()
     if not target.is_file():
         raise BuiltinMacroError(
-            f"include_str! target is not a file: {target}",
+            f"{call.path}! target is not a file: {target}",
             call.line,
             call.col,
             "check that the path exists and is a regular file",
@@ -290,6 +290,14 @@ def _expand(call: ast.MacroCall, file: Path | None) -> ast.Expr:
     if name == "include_str":
         target = _resolve_include(call, file)
         return ast.LitStr(call.line, call.col, target.read_text(encoding="utf-8"))
+    if name == "include_bytes":
+        target = _resolve_include(call, file)
+        payload = target.read_bytes()
+        return ast.ArrayExpr(
+            call.line,
+            call.col,
+            [ast.LitInt(call.line, call.col, byte, str(byte)) for byte in payload],
+        )
     raise BuiltinMacroError(
         f"unknown builtin macro {name}!",
         call.line,
@@ -332,6 +340,7 @@ BUILTIN_NAMES = frozenset(
         "compile_error",
         "cfg",
         "include_str",
+        "include_bytes",
     }
 )
 

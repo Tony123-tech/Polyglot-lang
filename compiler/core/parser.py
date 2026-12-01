@@ -73,6 +73,7 @@ from compiler.core.ast_nodes import (
     ItemStmt,
     LetStmt,
     LitBool,
+    LitBytes,
     LitChar,
     LitFloat,
     LitInt,
@@ -1692,6 +1693,11 @@ class Parser:
             self.advance()
             span = (tok.pos, tok.pos + len(tok.value) + 2)
             return LitStr(tok.line, tok.col, tok.value, span=span)
+
+        if tok.type == TokenType.BYTES:
+            self.advance()
+            span = (tok.pos, tok.pos + len(tok.value) + 3)
+            return LitBytes(tok.line, tok.col, tok.value, span=span)
 
         if tok.type == TokenType.CHAR:
             self.advance()

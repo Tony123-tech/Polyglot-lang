@@ -33,6 +33,7 @@ from api.visualizer import fix_hint
 from backends import UntrustedCompileError, get_backend
 from compiler.analysis.array_lengths import ArrayLengthError, check_array_lengths
 from compiler.analysis.builtin_macros import expand_builtin_macros
+from compiler.analysis.bytes import expand_byte_strings
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.analysis.termination import TerminationError
@@ -76,7 +77,7 @@ def _remember_symbols(program: Program) -> Program:
 def _parse_program(source: str, path: str | None = None) -> Program:
     from compiler.analysis.cfg import filter_items
 
-    program = expand_inline_args(parse(lex(source)))
+    program = expand_byte_strings(expand_inline_args(parse(lex(source))))
     program = fold_constants(filter_items(expand_builtin_macros(program, file=path)))
     if path is not None:
         program = _remember_symbols(expand_includes(program, path))
