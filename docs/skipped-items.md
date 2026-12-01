@@ -18,7 +18,6 @@ to work.
 | 58 | LSP colour provider | The language has no colour literal or colour type, so there is nothing for `textDocument/documentColor` to report. |
 | 23 | Language-level async timer primitives (native only) | Async functions run to completion; there is no await scheduler to hang a timer on. The host layer has `runtime/concurrency/io.py` timers, but no language builtin reads them. |
 | 41 | `#[verify]` formal verification | `compiler/formal` and `compiler/proof_ir` model proofs and witnesses, but no pass consumes a `#[verify]` attribute on a function, so attaching it would change nothing. |
-| 43 | Integer overflow checks at compile time | Literal range errors are caught (E008), but constant folding of arithmetic does not exist, so `MAX + 1` is only detected at run time by the host language. |
 | 44 | Const generics for array sizes | `const N: usize` parses, and `[T; N]` parses, but monomorphisation substitutes types only; substituting a const into an array length is not implemented. |
 | 92 | `#[no_mangle]` for C ABI export | The attribute parses and stays on the `FnDecl`, but no backend emits an unmangled external symbol: the Python backend exports through a dict, and the C99 lowering is file-local `static` code. Honouring it means a symbol-table and linkage story per backend, which is a linking layer rather than an attribute. |
 | 93 | `extern "C"` declarations | There is no foreign-function declaration node and no linker to resolve one; a declaration the checker cannot verify would be a promise the toolchain cannot keep. |

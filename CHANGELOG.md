@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Integer arithmetic over literals folds at compile time and rejects a result
+  outside i64 instead of wrapping it per backend (SPEC 10.206).
+
 - `static_assert!` folds a constant condition at compile time: false stops
   the build, true leaves no statement (SPEC 10.205).
 

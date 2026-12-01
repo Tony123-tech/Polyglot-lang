@@ -892,6 +892,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.203** A trailing `where` clause on functions, structs and impl blocks MUST be parsed and folded into the same generic bound list the checker reads (`where T: A + B`). There is no separate enforcement path: a `where` clause and an inline `<T: A + B>` are the same bound list, so the two spellings cannot diverge. Lifetimes inside `where` remain skipped, as they are in the angle-bracket list.
 - **10.204** The language server MUST run over stdio by default and, with `--port N`, over a single loopback TCP connection on 127.0.0.1 (port 0 selects a free port and the chosen port is reported on stderr, never stdout). `--log FILE` MUST append one line per received request or emitted notification to FILE. The protocol surface is the same in both transports.
 - **10.205** `static_assert!(condition)` MUST be checked while compiling: the condition is folded over literals (`!`, `&&`, `||`, `+`, `-`, `*`, `/` and the six comparisons through parentheses), a false condition is a compile error whose text is the optional second string argument, and a true one emits no statement. A non-constant condition, a non-boolean result and a non-literal message are errors. Because the statement disappears, no backend sees the macro.
+- **10.206** Integer `+`, `-` and `*` with two integer-literal operands MUST be evaluated while compiling. A result outside `i64` MUST be an error whose text names the operands and the value, because folding happens before code generation and cannot wrap; the same rule applies in every backend. Division is not folded, since `/` on integers produces a float. Arithmetic with a non-literal operand is left to the runtime.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -995,7 +996,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3668 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3674 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
