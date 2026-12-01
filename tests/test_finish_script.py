@@ -46,6 +46,18 @@ def test_counts_are_read_from_the_pytest_output() -> None:
     assert pytest_counts("no tests ran") is None
 
 
+def test_a_tally_in_another_gate_is_not_mistaken_for_a_test_run() -> None:
+    # docs-sync prints the recorded slow baseline; that is not this run's tally.
+    from tools.finish import GateResult
+
+    result = GateResult(
+        "docs-sync", 0, "docs-sync: baselines agree (658 passed, 3564 deselected)"
+    )
+    assert result.summary() == "exit 0 (docs-sync)"
+    count = GateResult("tests", 0, "3686 passed, 90 skipped in 186.88s")
+    assert count.summary() == "3686 passed, 90 skipped (tests)"
+
+
 def test_green_report_names_the_head_and_the_counts(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

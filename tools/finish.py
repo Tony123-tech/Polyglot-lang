@@ -59,7 +59,7 @@ class GateResult:
 
     def summary(self) -> str:
         """The one line worth keeping from a pytest run, else the exit code."""
-        counts = pytest_counts(self.output)
+        counts = pytest_counts(self.output) if self.name.startswith("tests") else None
         if counts is not None:
             return f"{counts} ({self.name})"
         return f"exit {self.returncode} ({self.name})"
