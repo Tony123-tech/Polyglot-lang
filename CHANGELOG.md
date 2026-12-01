@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 18 records the async and visualizer-export items as skipped with
+  reasons (SPEC 11.3 keeps async parity tests out while the model is
+  Experimental; `graph --format svg` remains the SVG export).
+
 - Batch 17 re-checks that `check --fix/--watch/--quiet/--json` and
   `explain --json` are one command surface rather than duplicates
   (items 166-170); error-chain items are in `docs/skipped-items.md`.
