@@ -50,3 +50,8 @@ to work.
 | 154 | Multi-line string literals | The lexer processes one physical line at a time (raw strings included), so a newline inside a literal would need a multi-line lexer path and re-indentation rules. `\n` escapes already work. |
 | 155 | Format specifiers `{x:.2}` | Depends on 151; there is no formatting layer to carry a width or precision. |
 | 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |
+| 161 | Error context chains (anyhow-style) | Errors here are one exception class per code with a single `help` line; a chain needs a wrapper type carried through every backend and a rendering pass, and the Python exception already prints one frame set. |
+| 162 | `catch_unwind` | Panics are host exceptions (Python `Exception`, Zig `_zig_fail`); unwinding across an FFI boundary is undefined in Zig and impossible in the Python shim, so a recoverable panic is a new calling-convention contract. |
+| 163 | `Result` combinators `map`/`and_then`/`or_else` | `Result` lowers to a tagged struct/scalar per backend; combinators taking closures need closures over the tagged representation in all four backends, not just in Python. |
+| 164 | `Option` combinators beyond `unwrap` | Same representation problem: `Option` is `null`/`?T`/tagged enum depending on backend, and a combinator must exist in each. |
+| 165 | `?` across `Result` and `Option` mixed contexts | The `?` operator exists for one error type; mixing needs a conversion trait per backend, which 163-164 do not provide. |

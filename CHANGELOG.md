@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Batch 17 re-checks that `check --fix/--watch/--quiet/--json` and
+  `explain --json` are one command surface rather than duplicates
+  (items 166-170); error-chain items are in `docs/skipped-items.md`.
+
 - `new --template hello|counter|math|starter` writes a runnable starter for
   each shape; the counter template prints only what it can interpolate
   (SPEC 10.195).
