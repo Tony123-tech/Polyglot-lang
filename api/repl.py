@@ -182,6 +182,28 @@ class ReplSession:
         exec(code, self.namespace)  # noqa: S102 - the source was checked above
 
     # -- public -----------------------------------------------------------
+    def load(self, path: str) -> bool:
+        """Compile a whole file into the session namespace.
+
+        Only declarations are executed: a `main` in the file becomes a callable
+        in the namespace rather than a run, because loading a file to poke at
+        its functions should not also run the program.
+        """
+        from compiler.core.include_expander import load_program
+
+        try:
+            program = load_program(path)
+            from backends.python.translator import Translator
+
+            module = Translator().translate_program(program)
+            module = ast.fix_missing_locations(module)
+            self._execute(module)
+        except Exception as error:
+            self.err(f"error: could not load {path}: {type(error).__name__}: {error}")
+            return False
+        self.lines.append(f"load {path}")
+        return True
+
     def feed(self, line: str) -> bool:
         """Compile and run one line. Return False only when it failed."""
         if not line.strip():
@@ -244,13 +266,16 @@ class ReplSession:
             self.err(frames)
 
 
-def repl_loop(stdin=None, stdout=None) -> int:
+def repl_loop(stdin=None, stdout=None, load=None) -> int:
     """Read lines from stdin until EOF; a failing line does not end the session."""
     import sys
 
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     session = ReplSession(out=lambda text: print(text, file=stdout))
+    for path in load or []:
+        if not session.load(str(path)):
+            return 2
     interactive = getattr(stdin, "isatty", lambda: False)()
     if interactive:
         print("polyglot repl — one statement per line, Ctrl-D to leave", file=stdout)

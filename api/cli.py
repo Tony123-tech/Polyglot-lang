@@ -530,6 +530,15 @@ def cmd_diff(args: argparse.Namespace) -> int:
 def cmd_test(args: argparse.Namespace) -> int:
     from api.proptest import generate, render
 
+    if getattr(args, "coverage", False):
+        from api.coverage import measure
+        from api.coverage import render as render_coverage
+
+        program = load_program(args.file)
+        report = measure(program)
+        for line in render_coverage(report, Path(args.file).name):
+            print(line)
+        return 0 if report.tests else 2
     if getattr(args, "stub", False):
         from api.stubs import render as render_stubs
 
@@ -748,7 +757,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 def cmd_repl(args: argparse.Namespace) -> int:
     from api.repl import repl_loop
 
-    return repl_loop()
+    return repl_loop(load=list(getattr(args, "load", []) or []))
 
 
 def cmd_lsp(args: argparse.Namespace) -> int:
@@ -1284,6 +1293,40 @@ def _lang_of(args: argparse.Namespace) -> str:
 
 def cmd_explain(args: argparse.Namespace) -> int:
     """Print a short fix-oriented explanation for an error code."""
+    if getattr(args, "example", False):
+        code = args.code.upper() if args.code else None
+        if code is None:
+            print("error: --example needs a code", file=sys.stderr)
+            return 2
+        entry = _ERROR_EXPLAINERS.get(code)
+        if entry is None:
+            print(f"error: unknown code '{code}'", file=sys.stderr)
+            return 1
+        mult = code in {"E005", "E006", "E011", "E012"}
+        command = code in {"E003", "E004"}
+        lines = [f"{code}: {entry['title']} — snippet", "", "wrong:"]
+        lines.extend(f"  {line}" for line in entry["wrong"].splitlines())
+        lines.append("fixed:")
+        lines.extend(f"  {line}" for line in entry["fixed"].splitlines())
+        lines.append("")
+        if mult:
+            lines.append(
+                "This snippet spans more than one file; the comment lines name "
+                "the files it belongs to."
+            )
+        elif command:
+            lines.append(
+                "This snippet is a command line, not a program: it reproduces the "
+                "code only when run against a file with the named shape."
+            )
+        else:
+            lines.append(
+                "The snippet is the fragment the diagnostic quotes, not a whole "
+                "program; wrap it in the declarations it mentions."
+            )
+        for line in lines:
+            print(line)
+        return 0
     if getattr(args, "wiki", False):
         from api.error_wiki import write as write_wiki
 
@@ -1457,6 +1500,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Message language (see i18n/*.yaml; default zh-Hant, "
             "override with POLYGLOT_LANG or --lang en)"
         ),
+    )
+    explain_p.add_argument(
+        "--example",
+        action="store_true",
+        help="Print the recorded wrong/fixed snippet only",
     )
     explain_p.add_argument(
         "--wiki", action="store_true", help="Write the static error-code page"
@@ -1765,6 +1813,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Generate the property cases",
     )
     test_p.add_argument("--stub", action="store_true", help="Emit empty #[test] stubs")
+    test_p.add_argument(
+        "--coverage",
+        action="store_true",
+        help="Run the #[test] functions and report which functions they called",
+    )
     test_p.add_argument("--out", default=None, metavar="FILE")
     test_p.set_defaults(func=cmd_test)
 
@@ -1914,6 +1967,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=("Examples:\n  polyglot repl\n  echo 'let x = 1;' | polyglot repl"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    repl_p.add_argument(
+        "--load",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Compile a file into the session namespace before reading input",
     )
     repl_p.set_defaults(func=cmd_repl)
 

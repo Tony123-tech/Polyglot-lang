@@ -4,6 +4,8 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- DX: `explain --example`, function-level `test --coverage`, and `repl --load` (SPEC 10.158-10.160).
+
 - LSP: workspace symbols, call hierarchy and type hierarchy over the open buffers (SPEC 10.157).
 
 - LSP: document highlight and selection ranges (SPEC 10.156).

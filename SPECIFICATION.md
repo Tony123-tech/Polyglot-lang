@@ -844,6 +844,9 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.155** `use module::name;` MUST bind the leaf name and `use module::name as alias;` MUST bind the alias, in the module that declares the `use`, to the same mangled symbol a qualified `module::name` call resolves to. A target that is not exported from its module MUST stay unbound rather than be imported privately, and a local binding of the same name MUST keep precedence. The binding covers calls, type names and struct literals.
 - **10.156** The language server MUST answer `textDocument/documentHighlight` with every `IDENT` token whose text equals the identifier under the cursor, as `Text` highlights; a position that is not on an identifier MUST answer an empty list. `textDocument/selectionRange` MUST answer one chain per requested position: the word, then the whole line, then the whole document, so a client that shrinks repeatedly always terminates. See 10.151.
 - **10.157** The language server MUST answer `workspace/symbol` from the open buffers only, filtering case-insensitively by name and reporting `SymbolKind` values (Struct 23, Enum 10); an unopened file is not indexed and the result is capped at 200 entries. `textDocument/prepareCallHierarchy` MUST answer for a declared function, and the incoming/outgoing requests MUST list callers and callees with the call-site range, resolving method calls by name. `prepareTypeHierarchy` MUST answer for a struct or enum, `supertypes` MUST list the traits that type implements, and `subtypes` MUST list the types that implement the queried trait. See 10.152.
+- **10.158** `polyglot explain --example CODE` MUST print the recorded wrong and fixed snippets and a note saying which kind of recipe the code is: a multi-file code names its files, a command-line code says it is not a program, and a single-file code says the snippet is a fragment rather than a whole program. A missing code MUST exit 2 and an unknown one MUST exit 1.
+- **10.159** `polyglot test --coverage` MUST run every `#[test]` function and report function coverage: how many declared functions ran, which ran, and which did not. The unit MUST be the function, because the generated Python lines are not mapped back to source; a file with no `#[test]` function MUST exit 2 and MUST say that nothing was measured rather than report 0/0.
+- **10.160** `polyglot repl --load FILE` MUST compile the file into the session namespace before reading input, defining its functions and types without running its `main`; the flag MAY be repeated. A load failure MUST print the error and exit 2 before any input line runs.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -947,7 +950,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3525 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3532 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
