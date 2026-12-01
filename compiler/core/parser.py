@@ -436,6 +436,7 @@ class Parser:
         ret = None
         if self.eat(TokenType.ARROW):
             ret = self.parse_type()
+        generics = self.parse_where(generics)
         body = None
         if self.check(TokenType.LBRACE):
             body = self.parse_block()
@@ -458,6 +459,39 @@ class Parser:
             attributes or [],
             span=span,
         )
+
+    def parse_where(self, generics: list[GenericParam]) -> list[GenericParam]:
+        """Fold a trailing `where T: A + B` clause into the generic bounds.
+
+        The bounds are the same list the checker already reads, so a where
+        clause adds no second enforcement path.
+        """
+        if not self.check(TokenType.WHERE):
+            return generics
+        self.advance()
+        while True:
+            if self.check(TokenType.LBRACE):
+                break
+            tok = self.peek()
+            if self.check(TokenType.LIFETIME):
+                self.advance()
+            else:
+                name = self.expect(TokenType.IDENT).value
+                bounds: list[TypeName] = []
+                if self.eat(TokenType.COLON):
+                    while True:
+                        bounds.append(self.parse_type_name())
+                        if not self.eat(TokenType.PLUS):
+                            break
+                for param in generics:
+                    if param.name == name:
+                        param.bounds.extend(bounds)
+                        break
+                else:
+                    generics.append(GenericParam(tok.line, tok.col, name, bounds))
+            if not self.eat(TokenType.COMMA):
+                break
+        return generics
 
     def parse_fn_param(self) -> FnParam:
         tok = self.peek()
@@ -518,7 +552,7 @@ class Parser:
     ) -> StructDecl:
         tok = self.expect(TokenType.STRUCT)
         name = self.expect(TokenType.IDENT).value
-        generics = self.parse_generics()
+        generics = self.parse_where(self.parse_generics())
         fields: list[tuple[str, Type, bool]] = []
         if self.eat(TokenType.LBRACE):
             while not self.check(TokenType.RBRACE):
@@ -587,6 +621,7 @@ class Parser:
             target_ty = self.parse_type()
         else:
             target_ty = first_ty
+        generics = self.parse_where(generics)
         self.expect(TokenType.LBRACE)
         items: list[Item] = []
         while not self.check(TokenType.RBRACE):

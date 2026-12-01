@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `where T: A + B` on functions, structs and impl blocks folds into the
+existing generic bound list (SPEC 10.203).
+
 - `--cfg KEY=VALUE` drives `#[cfg(...)]` item gating and folds `cfg!(...)`
   to a boolean; unconfigured keys are false (SPEC 10.202).
 
