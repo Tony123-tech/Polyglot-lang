@@ -611,6 +611,63 @@ def _text_document_uri(params: dict[str, Any]) -> str:
 _ENUM_PATH_RE = re.compile(r"([A-Za-z_][\w]*)\s*::\s*([\w]*)$")
 
 
+def _identifier_at(text: str, position: dict[str, Any]) -> str | None:
+    offset = _position_to_offset(text, position)
+    start = offset
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    end = offset
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    return text[start:end] or None
+
+
+def _document_highlights(text: str, position: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every occurrence of the identifier under the cursor, as token ranges."""
+    name = _identifier_at(text, position)
+    if name is None:
+        return []
+    try:
+        tokens = lex(text)
+    except LexError:
+        return []
+    out: list[dict[str, Any]] = []
+    for token in tokens:
+        if token.type != TokenType.IDENT or token.value != name:
+            continue
+        out.append(
+            {
+                "range": span_to_lsp_range(
+                    text, (token.pos, token.pos + len(token.value))
+                ),
+                "kind": 1,
+            }
+        )
+    return out
+
+
+def _selection_range(text: str, position: dict[str, Any]) -> dict[str, Any]:
+    """Word, then line, then whole document, so shrinking always terminates."""
+    offset = _position_to_offset(text, position)
+    start = offset
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    end = offset
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    line = int(position.get("line", 0))
+    lines = text.splitlines()
+    line_start = sum(len(item) + 1 for item in lines[:line])
+    line_end = line_start + len(lines[line]) if line < len(lines) else line_start
+    return {
+        "range": span_to_lsp_range(text, (start, end)),
+        "parent": {
+            "range": span_to_lsp_range(text, (line_start, line_end)),
+            "parent": {"range": span_to_lsp_range(text, (0, len(text)))},
+        },
+    }
+
+
 def _enum_variant_items(text: str, position: dict[str, Any]) -> list[dict[str, Any]]:
     """Complete `Color::` into the declared variants of that enum.
 
@@ -802,6 +859,8 @@ def handle_request(
                 "completionProvider": {"triggerCharacters": [".", ":"]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 "inlayHintProvider": True,
+                "documentHighlightProvider": True,
+                "selectionRangeProvider": True,
                 "codeActionProvider": {
                     "codeActionKinds": ["quickfix", "refactor.extract"],
                 },
@@ -923,6 +982,23 @@ def handle_request(
                 items.append(snippet.as_lsp())
             items.extend(_enum_variant_items(text, position))
         return items
+
+    if method == "textDocument/documentHighlight":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        position = params.get("position")
+        if not isinstance(position, dict):
+            return []
+        return _document_highlights(text, position)
+
+    if method == "textDocument/selectionRange":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        out = []
+        for position in params.get("positions", []):
+            if isinstance(position, dict):
+                out.append(_selection_range(text, position))
+        return out
 
     if method == "textDocument/signatureHelp":
         uri = _text_document_uri(params)

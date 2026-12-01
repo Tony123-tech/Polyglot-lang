@@ -842,6 +842,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.153** The language server MUST answer `textDocument/inlayHint` with a `: Type` hint after every `let` binding that has no annotation and whose initialiser `api/inference.py` reconstructs, using that module's narrow rule set; the hint carries the rule steps as its tooltip. A binding whose type the walk reports as not reconstructed MUST get no hint, and an annotated binding MUST get none either, because the annotation is already visible. See 10.150 and 10.89.
 - **10.154** `mod foo;` MUST load `foo.poly` or `foo/index.poly` relative to the declaring file and give the loaded items the module name `foo`, whether or not the file is called `index.poly`, so `foo::helper()` resolves exactly as it does for an inline `mod foo { .. }`. A missing target MUST raise the include-not-found error with the declaring file as the reported location. An inline module keeps its own items and is not reloaded from disk.
 - **10.155** `use module::name;` MUST bind the leaf name and `use module::name as alias;` MUST bind the alias, in the module that declares the `use`, to the same mangled symbol a qualified `module::name` call resolves to. A target that is not exported from its module MUST stay unbound rather than be imported privately, and a local binding of the same name MUST keep precedence. The binding covers calls, type names and struct literals.
+- **10.156** The language server MUST answer `textDocument/documentHighlight` with every `IDENT` token whose text equals the identifier under the cursor, as `Text` highlights; a position that is not on an identifier MUST answer an empty list. `textDocument/selectionRange` MUST answer one chain per requested position: the word, then the whole line, then the whole document, so a client that shrinks repeatedly always terminates. See 10.151.
 
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
@@ -945,7 +946,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3518 passed, 90 skipped, 659 deselected.
+- `pytest -q`: 3521 passed, 90 skipped, 659 deselected.
 - `pytest -q -m slow`: 658 passed, 3564 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

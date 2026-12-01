@@ -4,6 +4,8 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- LSP: document highlight and selection ranges (SPEC 10.156).
+
 - Language server: inlay hints report the reconstructed type after an
   unannotated `let` (SPEC 10.153); `mod foo;` loads a sibling module file and
   names it after the declaration (SPEC 10.154); `use module::name [as alias];`

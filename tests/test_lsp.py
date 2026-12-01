@@ -693,3 +693,58 @@ def test_initialize_advertises_signature_help() -> None:
         "(",
         ",",
     ]
+
+
+HIGHLIGHT_SOURCE = """\
+fn add(a: i64) -> i64 { a + a }
+fn main() -> i64 { add(1, 1) }
+"""
+
+
+def test_document_highlight_returns_every_occurrence() -> None:
+    state = _open(HIGHLIGHT_SOURCE)
+    result = handle_request(
+        state,
+        "textDocument/documentHighlight",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 0, "character": 3},
+        },
+    )
+    starts = [
+        (item["range"]["start"]["line"], item["range"]["start"]["character"])
+        for item in result
+    ]
+    assert starts == [(0, 3), (1, 19)]
+    assert all(item["kind"] == 1 for item in result)
+
+
+def test_document_highlight_is_empty_off_an_identifier() -> None:
+    state = _open(HIGHLIGHT_SOURCE)
+    result = handle_request(
+        state,
+        "textDocument/documentHighlight",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 0, "character": 2},
+        },
+    )
+    assert result == []
+
+
+def test_selection_range_nests_word_line_document() -> None:
+    state = _open(HIGHLIGHT_SOURCE)
+    result = handle_request(
+        state,
+        "textDocument/selectionRange",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "positions": [{"line": 0, "character": 3}],
+        },
+    )
+    word = result[0]["range"]
+    line = result[0]["parent"]["range"]
+    document = result[0]["parent"]["parent"]["range"]
+    assert (word["start"]["character"], word["end"]["character"]) == (3, 6)
+    assert line["start"]["character"] == 0
+    assert document["start"] == {"line": 0, "character": 0}
