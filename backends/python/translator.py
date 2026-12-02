@@ -2572,6 +2572,41 @@ def _runtime_rwlock_new(value) -> _RwLock:
     return _RwLock(value)
 
 
+class _Sender:
+    """`mpsc::Sender` over a list shared with its receiver."""
+
+    __slots__ = ("_queue",)
+
+    def __init__(self, queue) -> None:
+        self._queue = queue
+
+    def send(self, value) -> bool:
+        self._queue.append(value)
+        return True
+
+
+class _Receiver:
+    """`mpsc::Receiver`; an empty channel yields `None` instead of blocking."""
+
+    __slots__ = ("_queue",)
+
+    def __init__(self, queue) -> None:
+        self._queue = queue
+
+    def recv(self):
+        if not self._queue:
+            return _Option.none()
+        return _Option.some(self._queue.pop(0))
+
+    def try_recv(self):
+        return self.recv()
+
+
+def _runtime_channel_new() -> tuple[_Sender, _Receiver]:
+    queue: list = []
+    return (_Sender(queue), _Receiver(queue))
+
+
 def _runtime_deref(value):
     if isinstance(value, _Strong):
         return value.value
@@ -2907,6 +2942,7 @@ class Translator:
         ns["_Ordering"] = _Ordering
         ns["_mutex_new"] = _runtime_mutex_new
         ns["_rwlock_new"] = _runtime_rwlock_new
+        ns["_channel_new"] = _runtime_channel_new
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
@@ -8331,6 +8367,16 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if isinstance(e.func, Path) and e.func.segments == ["mpsc", "channel"]:
+                if e.args:
+                    raise TranslateError(
+                        "`mpsc::channel` takes no arguments", e.line, e.col
+                    )
+                return ast.Call(
+                    func=ast.Name(id="_channel_new", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
             if isinstance(e.func, Path) and e.func.segments in (
                 ["Rc", "new"],
                 ["Arc", "new"],

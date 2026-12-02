@@ -1136,6 +1136,15 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   thread. Native uses `RwLock` internally (the class must stay `Send`); Python
   tracks the guard state on the wrapper.
 
+- **10.241** `mpsc::channel` returns a `(Sender<T>, Receiver<T>)` pair over
+  `i64`. `send(v)` reports whether the value was queued and `recv`/`try_recv`
+  return `Option<T>`: because the language runs one thread, a receiver cannot
+  wait for a sender that is itself, so `recv` takes whatever is queued and
+  yields `None` when empty rather than blocking. Native wraps
+  `std::sync::mpsc` and maps both errors to `None`/`false`; Python keeps a
+  queue shared by the pair.
+
+- **11.54** `mpsc::channel` carries `i64` between a sender and a receiver without blocking (10.241).
 - **11.53** `Mutex` and `RwLock` hand out exclusive and shared guards that never block on the single thread (10.240).
 - **11.52** Scalar atomics take an `Ordering` token and report the same values on both backends (10.239).
 - **11.51** `RefCell`, `UnsafeCell` and `ManuallyDrop` provide runtime-checked interior mutability and suppressed drop (10.238).

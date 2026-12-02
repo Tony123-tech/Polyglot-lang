@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `mpsc::channel` carries `i64` from a sender to a receiver; `recv` yields
+  `None` instead of blocking (SPEC 10.241).
+
 - `AtomicI64`/`AtomicBool` and friends take an `Ordering` token, and
   `Mutex`/`RwLock` hand out guards over one value (SPEC 10.239, 10.240).
 

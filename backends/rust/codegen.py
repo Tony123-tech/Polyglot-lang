@@ -301,6 +301,46 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// `mpsc::Sender` / `mpsc::Receiver` over `i64`. The language-level calls are
+/// `send`, which reports whether the value was queued, and `recv` / `try_recv`,
+/// which return `Option` instead of a `RecvError`.
+#[allow(dead_code)]
+struct PolyglotSenderI64(std::sync::mpsc::Sender<i64>);
+
+#[allow(dead_code)]
+impl PolyglotSenderI64 {
+    fn send(&self, value: i64) -> bool {
+        self.0.send(value).is_ok()
+    }
+}
+
+#[allow(dead_code)]
+struct PolyglotReceiverI64(std::sync::mpsc::Receiver<i64>);
+
+#[allow(dead_code)]
+impl PolyglotReceiverI64 {
+    fn recv(&self) -> Option<i64> {
+        // One thread cannot wait for a sender that is itself, so the language
+        // defines `recv` as "take what is queued".
+        self.0.try_recv().ok()
+    }
+
+    fn try_recv(&self) -> Option<i64> {
+        self.0.try_recv().ok()
+    }
+}
+
+#[allow(dead_code)]
+struct PolyglotChannelI64;
+
+#[allow(dead_code)]
+impl PolyglotChannelI64 {
+    fn new() -> (PolyglotSenderI64, PolyglotReceiverI64) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        (PolyglotSenderI64(sender), PolyglotReceiverI64(receiver))
+    }
+}
+
 /// `Mutex<T>` in a single-threaded language: one exclusive guard. A second
 /// lock while a guard lives reports a conflict instead of blocking.
 #[allow(dead_code)]
@@ -2827,6 +2867,8 @@ class RustCodegen:
         if isinstance(e, Ident):
             return e.name
         if isinstance(e, Path):
+            if e.segments == ["mpsc", "channel"]:
+                return "PolyglotChannelI64::new"
             if (
                 len(e.segments) == 2
                 and e.segments[0] in {"Mutex", "RwLock"}

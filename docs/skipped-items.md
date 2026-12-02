@@ -43,7 +43,6 @@ to work.
 | 205 | Generic associated types (GATs) | Associated types resolve per impl (10.159) without their own generic parameters; a GAT needs higher-kinded substitution in the checker and in every monomorphization pass. |
 | 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
 | 224 | `Barrier` | Depends on 221. |
-| 225 | `mpsc` channels | The stdlib has no channel type; the distributed/IPC arenas are separate from a user-facing channel. |
 | 226 | `thread spawn` as a language call | Threads exist inside backends (parallel loops, thread pool), but a user-visible `spawn` needs a handle type and a join contract in every backend. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
