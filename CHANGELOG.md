@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `#[verify]` is now a compile-time gate: the marked function must lie in
+  Frame H's bounded scalar subset and every explored path must be decidable,
+  otherwise compilation stops with `E002` or `E003` (SPEC 10.225).
+
 - `polyglot test --generate --filter NAME` narrows the generated cases to
   functions whose name contains `NAME`, and lists the excluded functions in the
   skipped section with that reason (SPEC 10.224).

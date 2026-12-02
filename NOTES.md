@@ -24,11 +24,12 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `#[verify]` runs the bounded symbolic executor before codegen; unprovable or unsupported functions stop compilation
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3750 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3581 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3757 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3847 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4002,3 +4003,38 @@ A combinator matrix in the spec is a promise about every row. Three rows had
 only ever been exercised on one backend, and the Python backend's flexibility
 (`_Option` is just an object) hid two of them until the same program was run
 with `--backend native`.
+
+## `#[verify]` — an attribute that finally gates something
+
+### Symptom
+
+`compiler/formal` could symbolically execute a function over bounded paths and
+`compiler/proof_ir` could carry certificates, but no pass looked at `#[verify]`.
+Marking a function changed nothing, and the attribute was a comment that read
+like a guarantee.
+
+### Cause
+
+The formal frame was written as a library with a CLI-free interface, and the
+front end never called it. Two smaller problems surfaced while wiring it up:
+the frame imports `tools.diff_fuzz` at module scope, which a console-script
+`sys.path` (the venv's `bin`) cannot resolve, and Frame H's parameter intervals
+assume `i64`, so a `f64` or `String` signature could reach the executor and
+still return "proved" if the body ignored the parameter.
+
+### Fix
+
+`compiler/analysis/verify_attributes.py` runs the frame on every `#[verify]`
+function before codegen, in the same shared gate as the other whole-program
+checks. The pass rejects non-scalar signatures up front, maps an unsupported
+construct to one `E003` with the frame's own reason, and maps an incomplete or
+undecided exploration to `E002`. `api/cli.py` anchors the source root on
+`sys.path` so the frame is importable from any working directory.
+
+### Lesson
+
+A formal analysis that nothing calls is a library, not a language feature. The
+attribute is what turns "we could prove this" into "this must be proved",
+and that sentence only means something if the compiler also says what it
+cannot prove.
+

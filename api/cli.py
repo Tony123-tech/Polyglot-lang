@@ -27,6 +27,13 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+# The console script's sys.path[0] is the venv's bin directory, so sibling
+# top-level packages (`tools`, `backends`) are only importable when the source
+# tree happens to be the working directory.  Anchor them to this package.
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 from api.fix import FixRefused, apply_edits, resolve_edits
 from api.frames import code_frame, ownership_frames
 from api.visualizer import fix_hint

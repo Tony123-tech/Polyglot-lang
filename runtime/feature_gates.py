@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping
 
 from compiler.analysis.flow_diagnostics import warn_unreachable_after_return
 from compiler.analysis.question_marks import check_question_marks
+from compiler.analysis.verify_attributes import check_verify_attributes
 from compiler.core.ast_nodes import FnDecl, Node, Program
 from runtime.diagnostics import PillarError
 
@@ -45,6 +46,7 @@ def validate_program_features(program: Program) -> None:
     """Reject unavailable feature annotations and flag dead control flow."""
     warn_unreachable_after_return(program)
     check_question_marks(program)
+    check_verify_attributes(program)
     for node in _walk(program):
         if not isinstance(node, FnDecl):
             continue
