@@ -291,6 +291,16 @@ fn __fs_remove(path: String) -> Result<(), String> {
     fs::remove_file(&path).map_err(|e| __fs_error("remove", &path, &e))
 }
 
+#[allow(dead_code)]
+fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
+    pyo3::Python::with_gil(|py| {
+        err.value(py)
+            .str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| err.to_string())
+    })
+}
+
 // Number of times a native future has been polled. Tests reset this to prove
 // that a pending future makes progress through the reactor instead of being
 // busy-polled from Python.
@@ -2433,6 +2443,29 @@ class RustCodegen:
         if arm.guard is not None:
             guard = f" if {self.expr_to_rust(arm.guard)}"
         body = arm.body
+        err_name = self._err_binding_name(arm.pattern)
+        if err_name is not None:
+            # The native Result carries a PyErr, but the language error value
+            # is its message. Bind the message, not the exception object.
+            temp = "__polyglot_err"
+            self.emit(f"Err({temp}){guard} => {{")
+            self.indent()
+            self.emit(f"let {err_name} = __polyglot_err_text(&{temp});")
+            previous_type = self.binding_types.get(err_name)
+            self.binding_types[err_name] = "String"
+            try:
+                if isinstance(body, Block):
+                    self.generate_block_body(body)
+                else:
+                    self.emit(f"{self.expr_to_rust(body)};")
+            finally:
+                if previous_type is None:
+                    self.binding_types.pop(err_name, None)
+                else:
+                    self.binding_types[err_name] = previous_type
+            self.dedent()
+            self.emit("}")
+            return
         if isinstance(body, Block):
             self.emit(f"{pat}{guard} => {{")
             self.indent()
@@ -2441,6 +2474,17 @@ class RustCodegen:
             self.emit("}")
         else:
             self.emit(f"{pat}{guard} => {self.expr_to_rust(body)},")
+
+    @staticmethod
+    def _err_binding_name(pattern: Pattern) -> str | None:
+        """Name bound by `Err(name)` when the payload is a bare identifier."""
+        if not isinstance(pattern, PatEnum):
+            return None
+        if pattern.path.split("::")[-1] != "Err":
+            return None
+        if len(pattern.args) != 1 or not isinstance(pattern.args[0], PatIdent):
+            return None
+        return pattern.args[0].name
 
     def _format_str(self, e: Expr) -> str:
         """Emit a bare string literal for the first arg of format!/println!."""
@@ -3030,6 +3074,15 @@ class RustCodegen:
                     f"{self.expr_to_rust(e.args[0])})"
                     ".collect::<Vec<_>>()"
                 )
+            if (
+                e.method == "filter"
+                and len(e.args) == 1
+                and isinstance(e.args[0], Closure)
+                and self._option_result_type(e.receiver) == "Option"
+            ):
+                # `Option::filter` hands the closure `&T` as well.
+                body = self._inline_closure_body(e.args[0], ("*__borrowed",))
+                return f"{recv}.filter(|__borrowed| {body})"
             if (
                 e.method in ("filter", "take_while", "skip_while")
                 and len(e.args) == 1

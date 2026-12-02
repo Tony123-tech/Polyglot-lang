@@ -35,9 +35,6 @@ to work.
 | 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |
 | 161 | Error context chains (anyhow-style) | Errors here are one exception class per code with a single `help` line; a chain needs a wrapper type carried through every backend and a rendering pass, and the Python exception already prints one frame set. |
 | 162 | `catch_unwind` | Panics are host exceptions (Python `Exception`, Zig `_zig_fail`); unwinding across an FFI boundary is undefined in Zig and impossible in the Python shim, so a recoverable panic is a new calling-convention contract. |
-| 163 | `Result` combinators `map`/`and_then`/`or_else` | `Result` lowers to a tagged struct/scalar per backend; combinators taking closures need closures over the tagged representation in all four backends, not just in Python. |
-| 164 | `Option` combinators beyond `unwrap` | Same representation problem: `Option` is `null`/`?T`/tagged enum depending on backend, and a combinator must exist in each. |
-| 165 | `?` across `Result` and `Option` mixed contexts | The `?` operator exists for one error type; mixing needs a conversion trait per backend, which 163-164 do not provide. |
 | 171 | `async fn -> Result<T, E>` | Async already has one execution model (threads in Python); combining it with the tagged `Result` representation and awaiting across it needs a task return type in every backend. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
 | 172 | `select!` over futures | No future object exists to select on; Python threads plus channels would need a non-blocking poll protocol. |
 | 173 | `join!` over futures | Same missing future object as 172. |

@@ -17,21 +17,21 @@ and a test file per item, and the rows removed from the skip table.
 | FFI and layout | 83, 92, 93, 94, 95, 101, 102, 103, 104 | There is no linkage layer, no field-offset contract, no foreign declaration node, no vector type and no register contract. `#[repr(...)]` and `extern "C"` would promise guarantees the backend cannot keep. |
 | Derive codegen | 105, 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` exist as written impls (10.189), not as generated code; generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
 | Type system | 202, 205, 241 | `dyn` builds one vtable per trait, associated types resolve without parameters, and closures convert to functions without a callable type — so multiple bounds, GATs and `Fn`/`FnMut`/`FnOnce` each need a type-checker concept first. |
-| Error model | 161-165 | `Result` is a tagged struct or scalar per backend with a single `help` line and no wrapper type; chains, combinators taking closures, mixed `?` conversion and `catch_unwind` all need that wrapper first. |
+| Error model | 161, 162 | `Result` carries one help line and no wrapper type; an anyhow-style chain and a recoverable `catch_unwind` both need that wrapper and a calling-convention contract for unwinding across the FFI boundary. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 176-180 | The frontend is one hand-written page with no style layer and one program per request; themes, raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. |
 | Project and CLI | 97, 128, 129, 130, 158 | There is no manifest or member graph, so a workspace layout would be a convention nothing reads; lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 41, 58 | `#[verify]` has no pass to consume it, and there is no colour literal for the editor to report. |
 | Bookkeeping | 219, 246, 247, 248, 249, 250, 257, 258, 259, 260, 266, 267, 268, 269, 270, 276, 277, 278, 279, 280 | These rows record a capability that already exists under another spelling (`telemetry --section hotpatch`, `docs --serve/--port/--host`, `bench --json/--rounds`, the `check` flag combinations, `visualizer --port/--host/--no-open/--verbose`). The requested spelling is still absent; the row is kept so the gap is not silently dropped. |
 
-99 item numbers are covered above; the skip table has 82 rows because some rows name a range
+97 item numbers are covered above; the skip table has 79 rows because some rows name a range
 (246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
 tranches would take, not a claim that any of them is done.
 
 Suggested order, cheapest first while the representation work is still small:
 
 1. Type system — needed before `dyn A + B`, GATs and `Fn` traits make sense.
-2. Error model — the wrapper type that combinators and `?` conversion build on.
+2. Error model — the wrapper type an error chain and `catch_unwind` build on.
 3. Memory model — allocation, drop and atomics across four backends.
 4. Async — needs the memory model for suspended frames.
 5. FFI and layout, then derive codegen, then the tooling tranches.

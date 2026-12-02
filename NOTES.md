@@ -24,9 +24,10 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3742 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3573 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3747 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3578 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3964,3 +3965,39 @@ consuming rule for `for x in vec`, which the ownership pass already enforced.
 A trait that only exists in the front end is a name, not a protocol. The loop had
 been wired to the host's iterator for years; the missing link was two generated
 methods on one side and a `while let` on the other.
+
+## Combinators and `?` — the same result on both lowerings
+
+### Symptom
+
+`positive(5).filter(|v| v > 3)` compiled on the Python backend and failed on
+native with `E0308` (the closure received `&i64`, the body used `i64`). A
+`match ... Err(e) => println!("{}", e)` printed `negative` on Python and
+`RuntimeError: negative` on native. `?` on an `Option` inside a `Result`
+function raised `AttributeError: '_Option' object has no attribute '__try__'`
+on Python while rustc rejected the same program with `E0277`.
+
+### Cause
+
+Three separate leaks of the host into the language surface: `Option::filter`
+was only wired for `Vec` receivers, so it fell through to a plain Rust method
+call with no deref-bind; `Err` bound the `PyErr` object that native `Result`
+carries internally instead of the language-level `String`; and nothing checked
+the carriers around `?`, so Python discovered the mismatch at run time and the
+native backend discovered it inside rustc.
+
+### Fix
+
+10.222 binds the `Option::filter` closure parameter by value and adds
+`__polyglot_err_text`, which reads the exception's message at the binding site.
+10.223 adds `compiler/analysis/question_marks.py`, called from the shared
+`validate_program_features` gate, which rejects a `Try` whose operand carrier
+differs from the function's return carrier with one `E003` text and one span on
+both backends.
+
+### Lesson
+
+A combinator matrix in the spec is a promise about every row. Three rows had
+only ever been exercised on one backend, and the Python backend's flexibility
+(`_Option` is just an object) hid two of them until the same program was run
+with `--backend native`.

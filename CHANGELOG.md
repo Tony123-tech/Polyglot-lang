@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Option::filter` takes its closure by reference on the Rust lowering, and an
+  `Err(e)` arm binds the error message instead of the `PyErr` display, so both
+  backends print the same text (SPEC 10.222).
+- `?` on a carrier different from the function's return type is rejected by one
+  shared check with the same `E003` text on both backends, instead of a Python
+  `AttributeError` and a rustc `E0277` (SPEC 10.223).
+
 - A user type implementing `trait Iterator { fn next(&mut self) -> Option<i64>; }`
   now drives `for x in it`: the Python lowering gives the type `__iter__`/
   `__next__`, the Rust lowering drains it with `while let Some(x) = temp.next()`,
