@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A user type implementing `trait Iterator { fn next(&mut self) -> Option<i64>; }`
+  now drives `for x in it`: the Python lowering gives the type `__iter__`/
+  `__next__`, the Rust lowering drains it with `while let Some(x) = temp.next()`,
+  and `for x in vec` is recorded as the consuming `IntoIterator` form whose later
+  use is `E009` (SPEC 10.220, 10.221).
+
 - `if`/`match` branches are block-valued: a branch may hold statements and
   yields its tail, or `()` when it has no tail. The front end no longer raises
   `E003` for a branch with statements, and the Python lowering keeps the

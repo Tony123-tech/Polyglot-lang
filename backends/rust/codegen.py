@@ -1230,6 +1230,8 @@ class RustCodegen:
         self.exported_classes = []
         self._module_depth = 0
         self.struct_names = set()
+        self.iterator_types: set[str] = set()
+        self._iter_temps = 0
         self.pyclass_names = set()
         self.generic_struct_names = set()
         self.generic_type_names = set()
@@ -1283,6 +1285,12 @@ class RustCodegen:
                 )
             elif isinstance(item, ImplBlock):
                 target = self._binding_type_name(item.ty)
+                if (
+                    target is not None
+                    and isinstance(item.trait, TypeName)
+                    and item.trait.name == "Iterator"
+                ):
+                    self.iterator_types.add(target)
                 if target is not None:
                     for method in item.items:
                         if isinstance(method, FnDecl):
@@ -2363,7 +2371,16 @@ class RustCodegen:
     def _emit_for(self, f: For) -> None:
         pat = self.pattern_to_rust(f.pattern)
         label = f"'{f.label}: " if f.label else ""
-        self.emit(f"{label}for {pat} in {self.expr_to_rust(f.iter)} {{")
+        receiver = self.expr_to_rust(f.iter)
+        if self._expr_type(f.iter) in self.iterator_types:
+            # A user type that implements the language `Iterator` trait has no
+            # Rust `IntoIterator`, so the loop drains it through `next()`.
+            temp = f"__polyglot_iter_{self._iter_temps}"
+            self._iter_temps += 1
+            self.emit(f"let mut {temp} = {receiver};")
+            self.emit(f"{label}while let Some({pat}) = {temp}.next() {{")
+        else:
+            self.emit(f"{label}for {pat} in {receiver} {{")
         self.indent()
         if isinstance(f.pattern, PatIdent):
             name = f.pattern.name

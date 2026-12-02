@@ -23,9 +23,10 @@
 - Priority features: `vec!`, `String::from`, lazy fallbacks, `std:fs`, expression-position `if let`, entry API, termination, diagnostics
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
+- Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3738 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3569 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3742 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3573 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3933,3 +3934,33 @@ A front-end check that only one backend obeys is not a rule, it is a drift. The
 two spellings had one semantic difference the tests never covered — whether the
 branch value survives — and the native backend's tolerance kept it invisible
 until an `Iterator` implementation returned `None` forever.
+
+## Iterator protocol — `for` over a user type
+
+### Symptom
+
+`for value in counter` over a struct whose `impl Iterator for Counter` defines
+`next(&mut self) -> Option<i64>` failed on both lowerings: Python raised
+`'Counter' object is not iterable`, and rustc rejected the loop with `E0277`
+because the generated Rust had no `IntoIterator` for the type.
+
+### Cause
+
+The language had a `trait` keyword and `impl Trait for Type`, but the trait
+declaration is dropped from the Rust output and the Python class only gained the
+methods the `impl` wrote. Nothing connected `next()` to either backend's loop.
+
+### Fix
+
+10.220 makes `Iterator` a real protocol: the Python struct gains
+`__iter__`/`__next__` that call `next()`, raise `StopIteration` on `None`, and
+return the unwrapped value; the Rust lowering recognises `impl Iterator for T`
+and drains the receiver with `let mut temp = it; while let Some(x) = temp.next()`.
+Both consume the receiver, so a later use is `E009`. 10.221 records the same
+consuming rule for `for x in vec`, which the ownership pass already enforced.
+
+### Lesson
+
+A trait that only exists in the front end is a name, not a protocol. The loop had
+been wired to the host's iterator for years; the missing link was two generated
+methods on one side and a `while let` on the other.

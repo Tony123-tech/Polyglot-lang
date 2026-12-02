@@ -12,7 +12,6 @@ and a test file per item, and the rows removed from the skip table.
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
 | Patterns and control flow | 55, 61 | `while let` guards and `if let` chains landed, but `&mut` borrows are keyed by map slot rather than struct field, and higher-ranked bounds have no lifetime representation. Each one changes an AST node and its lowering in four backends. |
-| Iterator protocol | 131, 134 | Vectors adapt eagerly and both lowerings now agree (10.217), but there is no `Iterator` trait with `next` and no consuming `IntoIterator` for `for`, so a user impl and a move story for loops are still missing. |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
 | Memory model | 84, 85, 192, 194, 211, 212, 213, 214, 215, 221, 222, 223, 224, 225, 226, 231, 232, 233, 234, 235 | No owning pointer, no reference count, no atomic scalar, no interior mutability, no deterministic drop outside the C99 lowering. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
 | FFI and layout | 83, 92, 93, 94, 95, 101, 102, 103, 104 | There is no linkage layer, no field-offset contract, no foreign declaration node, no vector type and no register contract. `#[repr(...)]` and `extern "C"` would promise guarantees the backend cannot keep. |
@@ -25,16 +24,14 @@ and a test file per item, and the rows removed from the skip table.
 | Verification and colour | 41, 58 | `#[verify]` has no pass to consume it, and there is no colour literal for the editor to report. |
 | Bookkeeping | 219, 246, 247, 248, 249, 250, 257, 258, 259, 260, 266, 267, 268, 269, 270, 276, 277, 278, 279, 280 | These rows record a capability that already exists under another spelling (`telemetry --section hotpatch`, `docs --serve/--port/--host`, `bench --json/--rounds`, the `check` flag combinations, `visualizer --port/--host/--no-open/--verbose`). The requested spelling is still absent; the row is kept so the gap is not silently dropped. |
 
-101 item numbers are covered above; the skip table has 84 rows because some rows name a range
+99 item numbers are covered above; the skip table has 82 rows because some rows name a range
 (246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
 tranches would take, not a claim that any of them is done.
 
 Suggested order, cheapest first while the representation work is still small:
 
-1. Iterator protocol — the largest payoff for language capability; `for` stays compatible
-   for the vec case while a user `Iterator` impl opts in.
-2. Type system — needed before `dyn A + B`, GATs and `Fn` traits make sense.
-3. Error model — the wrapper type that combinators and `?` conversion build on.
-4. Memory model — allocation, drop and atomics across four backends.
-5. Async — needs the memory model for suspended frames.
-6. FFI and layout, then derive codegen, then the tooling tranches.
+1. Type system — needed before `dyn A + B`, GATs and `Fn` traits make sense.
+2. Error model — the wrapper type that combinators and `?` conversion build on.
+3. Memory model — allocation, drop and atomics across four backends.
+4. Async — needs the memory model for suspended frames.
+5. FFI and layout, then derive codegen, then the tooling tranches.

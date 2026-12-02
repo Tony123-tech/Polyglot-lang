@@ -2869,8 +2869,14 @@ class Translator:
                     simple=1,
                 )
             )
-        for impl in self.impl_blocks.get(s.name, []):
+        impls = self.impl_blocks.get(s.name, [])
+        for impl in impls:
             body.extend(self._impl_methods(impl))
+        if any(
+            isinstance(impl.trait, TypeName) and impl.trait.name == "Iterator"
+            for impl in impls
+        ):
+            body.extend(self._iterator_protocol_methods())
         if not body:
             body = [ast.Pass()]
         return ast.ClassDef(
@@ -2880,6 +2886,20 @@ class Translator:
             body=body,
             decorator_list=decorators,
         )
+
+    @staticmethod
+    def _iterator_protocol_methods() -> list[ast.stmt]:
+        """`__iter__`/`__next__` so a language `Iterator` impl drives `for`."""
+        return ast.parse(
+            "def __iter__(self):\n"
+            "    return self\n"
+            "\n"
+            "def __next__(self):\n"
+            "    _polyglot_option = self.next()\n"
+            "    if _polyglot_option.is_none():\n"
+            "        raise StopIteration\n"
+            "    return _polyglot_option.unwrap()\n"
+        ).body
 
     def _impl_methods(self, impl: ImplBlock) -> list[ast.stmt]:
         previous_impl_type = self._current_impl_type
