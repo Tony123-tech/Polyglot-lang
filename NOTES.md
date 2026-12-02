@@ -24,6 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `#[derive]` for Debug/Clone/PartialEq/Eq works on both backends, and `{:?}` prints the same shape
 - `polyglot.toml` workspaces are read by `new --workspace` and `workspace list|check`
 - `catch_unwind` recovers a language panic as an `Err` value on both backends
 - `Result::context` chains messages on both lowerings; a match-expression Err arm now matches the statement form
@@ -35,7 +36,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3788 passed, 90 skipped, 671 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 667 passed, 4 skipped, 3878 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3792 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 670 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4183,3 +4184,42 @@ so the scaffold and the parser cannot drift apart silently.
 A convention becomes a feature at the moment something reads it. Writing the
 reader first also fixed the design: the scaffold is small because the reader
 only accepts what it can resolve.
+
+
+## Derive was a comment, and `{:?}` was Python's repr
+
+### Symptom
+
+`#[derive(PartialEq)]` compiled on the native backend and then failed with
+`E0308`-adjacent `E0369`: `binary operation == cannot be applied to type P`.
+The attribute existed, the checker accepted it, and the code generator emitted
+the same fixed `#[derive(Clone, Debug)]` for every struct. On the Python side
+`==` worked because dataclasses compare fields, so the two backends disagreed
+without either one reporting an error.
+
+`println!("{:?}", point)` failed on Python with
+`unsupported format string passed to P.__format__`.
+
+### Cause
+
+`generate_struct` wrote a constant derive list and never read
+`s.attributes`. The macro lowering passed `{:?}` through to Python's
+`str.format`, whose `?` spec does not exist outside the language.
+
+### Fix
+
+The struct emitter now collects `derive(...)` arguments, rejects anything
+outside `Debug, Clone, PartialEq, Eq` with a translation error naming the
+trait (the Python backend rejects the same set, so the failure is not
+backend-specific), and adds `PartialEq` when `Eq` is requested. `{:?}`
+arguments are wrapped in a helper that produces Rust's shape — quoted strings,
+nested structs, `true`/`false` — and the `?` is removed from the template
+before `format` sees it. The same pass found that `{}` printed `True`/`False`
+on Python: the display wrapper now normalises bools.
+
+### Lesson
+
+An attribute that only the checker reads is a promise the code generator
+breaks. Two backends can disagree for years when one of them gets the
+behaviour for free from its host language; the fix is to make the field-by-
+field contract explicit in the generator, then compare the printed text.

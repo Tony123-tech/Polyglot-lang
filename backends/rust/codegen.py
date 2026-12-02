@@ -1142,6 +1142,9 @@ def _iterator_receiver_names(root: object) -> set[str]:
     return names
 
 
+_DERIVE_TRAITS = frozenset({"Debug", "Clone", "PartialEq", "Eq"})
+
+
 class RustCodegen:
     """Generate Rust source (with PyO3) from a Polyglot Program."""
 
@@ -1800,7 +1803,23 @@ class RustCodegen:
                 )
             self.emit("#[repr(transparent)]")
         self.emit("#[pyclass]")
-        self.emit("#[derive(Clone, Debug)]")
+        derives = {"Clone", "Debug"}
+        for attr in s.attributes:
+            if attr.name != "derive":
+                continue
+            names = {part.strip() for part in attr.args.split(",") if part.strip()}
+            unknown = names - _DERIVE_TRAITS
+            if unknown:
+                raise TranslateError(
+                    "derive supports Debug, Clone, PartialEq and Eq on every "
+                    "backend; unsupported: " + ", ".join(sorted(unknown)),
+                    attr.line,
+                    attr.col,
+                )
+            derives |= names
+            if "Eq" in names:
+                derives.add("PartialEq")
+        self.emit("#[derive(" + ", ".join(sorted(derives)) + ")]")
         self.emit(f"struct {s.name} {{")
         self.indent()
         for name, ty, _is_pub in s.fields:

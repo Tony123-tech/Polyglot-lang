@@ -23,7 +23,6 @@ to work.
 | 102 | `#[repr(transparent)]` validation | Same reason as 101: validation needs a layout that a single field can be proven to occupy, and no backend records layouts. |
 | 103 | `#[repr(packed)]` | `#[packed]` already means a Zig packed struct with a bit-size contract (8.12.16); accepting the Rust spelling `#[repr(packed)]` would imply the same guarantee on backends that cannot express it. |
 | 104 | `#[non_exhaustive]` enums | The runtime already has a non-exhaustive match fallback, but `EnumDecl` carries no attributes, so the attribute cannot be recorded, let alone enforced at match sites. |
-| 105 | `#[derive(Debug, Clone, PartialEq)]` | Deriving three traits means generating `__repr__`/copy/equality per backend with a field-by-field contract; the Python backend would accept it while C99 and Zig have no generic trait codegen. |
 | 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
 | 132 | `Iterator::map` | `map` must be lazy: it needs an iterator object per backend that holds a closure. Closures already exist (M3k), but a heap-allocated lazy chain shared by four backends is new representation work, not a method. |

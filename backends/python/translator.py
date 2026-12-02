@@ -461,6 +461,110 @@ class RuntimeFailure(Exception):
         self.help_text = help_text
 
 
+def _debug_argument_positions(template: str) -> set[int]:
+    """Return the positional argument indices a format string prints with `?`.
+
+    Only the `{:?}` specifier asks for Rust's Debug form; `{}` stays Display.
+    `{{` and `}}` are literal braces. An explicit index (`{0:?}`) pins the slot,
+    otherwise placeholders consume arguments in order.
+    """
+
+    positions: set[int] = set()
+    index = 0
+    i = 0
+    while i < len(template):
+        char = template[i]
+        if char == "{" and i + 1 < len(template) and template[i + 1] == "{":
+            i += 2
+            continue
+        if char == "}" and i + 1 < len(template) and template[i + 1] == "}":
+            i += 2
+            continue
+        if char != "{":
+            i += 1
+            continue
+        closing = template.find("}", i + 1)
+        if closing < -1:
+            break
+        field = template[i + 1 : closing]
+        slot = index
+        spec = ""
+        if ":" in field:
+            head, spec = field.split(":", 1)
+        else:
+            head = field
+        if head.isdigit():
+            slot = int(head)
+        if "?" in spec:
+            positions.add(slot)
+        index = slot + 1 if head.isdigit() else index + 1
+        i = closing + 1
+    return positions
+
+
+def _strip_debug_specs(template: str) -> str:
+    """Rewrite `{:?}` to `{}` once the argument is already Debug-formatted."""
+
+    out: list[str] = []
+    i = 0
+    while i < len(template):
+        char = template[i]
+        if char == "{" and i + 1 < len(template) and template[i + 1] == "{":
+            out.append("{{")
+            i += 2
+            continue
+        if char == "}" and i + 1 < len(template) and template[i + 1] == "}":
+            out.append("}}")
+            i += 2
+            continue
+        if char != "{":
+            out.append(char)
+            i += 1
+            continue
+        closing = template.find("}", i + 1)
+        if closing == -1:
+            out.append(template[i:])
+            break
+        field = template[i + 1 : closing]
+        if ":" in field:
+            head, spec = field.split(":", 1)
+            spec = spec.replace("?", "")
+            out.append("{" + (head + ":" + spec if spec else head) + "}")
+        else:
+            out.append("{" + field + "}")
+        i = closing + 1
+    return "".join(out)
+
+
+def _runtime_display(value):
+    """Display form for values whose host spelling differs from Rust's."""
+
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value
+
+
+def _runtime_debug(value) -> str:
+    """Rust's `{:?}` shape for values the language can build."""
+
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_runtime_debug(item) for item in value) + "]"
+    fields = getattr(type(value), "__dataclass_fields__", None)
+    if fields:
+        parts = ", ".join(
+            f"{name}: {_runtime_debug(getattr(value, name))}" for name in fields
+        )
+        return f"{type(value).__name__} {{ {parts} }}"
+    return repr(value)
+
+
 def _runtime_panic(
     msg: str = "",
     *,
@@ -1972,6 +2076,9 @@ class _Option:
         return "None"
 
 
+_SUPPORTED_DERIVES = frozenset({"Debug", "Clone", "PartialEq", "Eq"})
+
+
 class _Result:
     __slots__ = ("_is_ok", "_value")
 
@@ -2416,6 +2523,8 @@ class Translator:
         # rejected by PythonBackend._check_trust before reaching this point.
         ns.update(_FS_HOST_FUNCTIONS)
         ns["_panic"] = _runtime_panic
+        ns["_rust_debug"] = _runtime_debug
+        ns["_rust_display"] = _runtime_display
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
         ns["_assert"] = _runtime_assert
@@ -2878,6 +2987,18 @@ class Translator:
     # ---- struct ------------------------------------------------------------
 
     def translate_struct(self, s: StructDecl) -> ast.ClassDef:
+        for attr in s.attributes:
+            if attr.name != "derive":
+                continue
+            requested = {part.strip() for part in attr.args.split(",") if part.strip()}
+            unknown = requested - _SUPPORTED_DERIVES
+            if unknown:
+                raise TranslateError(
+                    "derive supports Debug, Clone, PartialEq and Eq on every "
+                    "backend; unsupported: " + ", ".join(sorted(unknown)),
+                    attr.line,
+                    attr.col,
+                )
         decorators: list[ast.expr] = [ast.Name(id="dataclass", ctx=ast.Load())]
         body: list[ast.stmt] = []
         for fname, fty, _pub in s.fields:
@@ -8634,7 +8755,35 @@ class Translator:
                 )
             fmt = args[0]
             if isinstance(fmt, ast.Constant) and isinstance(fmt.value, str):
-                fmt = ast.Constant(value=_fixed_point_specs(fmt.value))
+                debug_slots = _debug_argument_positions(fmt.value)
+                rest = [
+                    ast.Call(
+                        func=ast.Name(id="_rust_debug", ctx=ast.Load()),
+                        args=[arg],
+                        keywords=[],
+                    )
+                    if slot in debug_slots
+                    else ast.Call(
+                        func=ast.Name(id="_rust_display", ctx=ast.Load()),
+                        args=[arg],
+                        keywords=[],
+                    )
+                    for slot, arg in enumerate(args[1:])
+                ]
+                fmt = ast.Constant(
+                    value=_fixed_point_specs(_strip_debug_specs(fmt.value))
+                )
+                if rest:
+                    fmt = ast.Call(
+                        func=ast.Attribute(value=fmt, attr="format", ctx=ast.Load()),
+                        args=rest,
+                        keywords=[],
+                    )
+                return ast.Call(
+                    func=ast.Name(id=target, ctx=ast.Load()),
+                    args=[fmt],
+                    keywords=[],
+                )
             rest = args[1:]
             if rest:
                 fmt = ast.Call(

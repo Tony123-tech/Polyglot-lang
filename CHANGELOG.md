@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `#[derive(Debug, Clone, PartialEq, Eq)]` is emitted by the native backend and
+  `{:?}` prints the same text on both backends (SPEC 10.233).
+- Bool `{}` output is `true`/`false` on the Python backend too.
+
 - `polyglot new NAME --workspace` writes a `polyglot.toml` workspace with
   `core`/`app` members, and `polyglot workspace list|check` reads it
   (SPEC 10.232).

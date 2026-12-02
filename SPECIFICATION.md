@@ -1059,6 +1059,17 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   `app` members; plain `polyglot new` still writes a single `main.poly` and no
   manifest.
 
+- **10.233** `#[derive(Debug, Clone, PartialEq, Eq)]` is honoured on every
+  backend. Native structs emit the matching Rust derive, so `==` compares
+  fields, `.clone()` is an independent copy and `{:?}` prints
+  `Name { field: value }`; Python structs are dataclasses, and `{:?}` lowers to
+  a helper that produces the same shape (strings quoted, nested structs
+  recursed, bools as `true`/`false`). Any other trait name in `derive(...)`
+  (`Hash`, `Ord`, `Default`, ...) is a translation error naming the unsupported
+  trait rather than being silently ignored. `{}` also prints a bool as
+  `true`/`false` now, matching the native side.
+
+- **11.46** `#[derive(Debug, Clone, PartialEq, Eq)]` is honoured on both backends and `{:?}` prints the same shape (10.233). Fast baseline 3792 passed / 90 skipped, slow 670 passed / 4 skipped.
 - **11.45** `polyglot.toml` workspaces are read by `new --workspace`, `workspace list` and `workspace check` (10.232). Fast baseline 3788 passed / 90 skipped, slow 667 passed / 4 skipped.
 - **11.44** `catch_unwind` turns a panic into an `Err` value on both backends, and the Python backend rejects closure bodies that carry statements instead of dropping them (10.230, 10.231). Fast baseline 3782 passed / 90 skipped, slow 667 passed / 4 skipped.
 - **11.43** `Result::context` builds a message chain on both backends, and an `Err(e)` arm in a match expression now binds the message rather than the host exception (10.229). Fast baseline 3777 passed / 90 skipped, slow 663 passed / 4 skipped.
@@ -1078,8 +1089,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3788 passed, 90 skipped, 671 deselected.
-- `pytest -q -m slow`: 667 passed, 3878 deselected.
+- `pytest -q`: 3792 passed, 90 skipped, 674 deselected.
+- `pytest -q -m slow`: 670 passed, 3882 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary
