@@ -1090,6 +1090,17 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   program output. A marker field is not exposed as a Python attribute on the
   native class, because pyo3 cannot convert it.
 
+- **10.236** A user method `fn drop(&mut self)` is the type's destructor.
+  Native emits `impl Drop` that calls it, so it runs when the value leaves
+  scope, when `drop(x)` is called, or when the callee of a by-value parameter
+  returns. Python emits `__del__` with the same rules: `drop(x)` runs it once
+  and marks the value, a by-value argument transfers ownership so the callee's
+  copy runs it at return, and scope exit runs remaining values in reverse
+  creation order. A type with a drop method cannot derive `Copy`; that is a
+  translation error on both backends. A `mut self` method whose receiver is
+  dropped is still shared by reference on the Python backend.
+
+- **11.49** A user `drop(&mut self)` method runs at scope exit, on `drop(x)` and at the return of a by-value callee on both backends (10.236). Fast baseline 3802 passed / 90 skipped, slow 680 passed / 4 skipped.
 - **11.48** `PhantomData<T>` is carried as a zero-sized marker on both backends (10.235). Fast baseline 3798 passed / 90 skipped, slow 676 passed / 4 skipped.
 - **11.47** `#[derive(Copy)]` is a move-checker fact and a value-copy on both backends (10.234). Fast baseline 3796 passed / 90 skipped, slow 674 passed / 4 skipped.
 - **11.46** `#[derive(Debug, Clone, PartialEq, Eq)]` is honoured on both backends and `{:?}` prints the same shape (10.233). Fast baseline 3792 passed / 90 skipped, slow 670 passed / 4 skipped.
@@ -1112,7 +1123,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3798 passed, 90 skipped, 674 deselected.
+- `pytest -q`: 3802 passed, 90 skipped, 674 deselected.
 - `pytest -q -m slow`: 670 passed, 3882 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

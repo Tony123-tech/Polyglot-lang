@@ -1235,6 +1235,7 @@ class RustCodegen:
         self._self_field_aliases: dict[str, str] | None = None
         self._payload_enum_names: set[str] = set()
         self.borrow_state_types: set[str] = set()
+        self.copy_struct_names: set[str] = set()
         # Content-addressed top-level fragments. ``fragments`` maps a stable
         # key such as ``fn:add`` to the Rust text that implements it.
         self.fragments: dict[str, str] = {}
@@ -1876,6 +1877,7 @@ class RustCodegen:
             if "Eq" in names:
                 derives.add("PartialEq")
         if "Copy" in derives:
+            self.copy_struct_names.add(s.name)
             derives.add("Clone")
             bad = [
                 name
@@ -1958,6 +1960,31 @@ class RustCodegen:
         self.dedent()
         self.emit("}")
         self.emit()
+        owner = impls[0].ty.name if isinstance(impls[0].ty, TypeName) else None
+        has_drop = any(
+            isinstance(item, FnDecl) and item.name == "drop"
+            for impl in impls
+            for item in impl.items
+        )
+        if has_drop:
+            if owner in self.copy_struct_names:
+                raise TranslateError(
+                    "a type with a drop method cannot derive Copy",
+                    impls[0].line,
+                    impls[0].col,
+                )
+            # The user method is the language's destructor; Rust has to call it
+            # when the value leaves scope, after which the fields drop normally.
+            self.emit(f"impl Drop for {target} {{")
+            self.indent()
+            self.emit("fn drop(&mut self) {")
+            self.indent()
+            self.emit("self.drop();")
+            self.dedent()
+            self.emit("}")
+            self.dedent()
+            self.emit("}")
+            self.emit()
         self._current_impl_type = previous_impl_type
         self._in_pymethods = False
 

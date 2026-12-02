@@ -596,12 +596,17 @@ def _runtime_catch_unwind(body):
 def _runtime_drop(*values) -> None:
     """`drop(x)` on the Python backend.
 
-    The checker has already proved the value is not used again, so there is
-    nothing to free: Python owns the object. The hook exists so the call site
-    is a real function instead of a `NameError`, and so a future backend can
-    attach real cleanup.
+    The checker has already proved the value is not used again. A value with a
+    user destructor runs it now; the flag keeps `__del__` from running it a
+    second time at frame exit. Values without one are left to the refcount.
     """
-    return
+
+    for value in values:
+        hook = getattr(value, "drop", None)
+        if hook is None or getattr(value, "_polyglot_dropped", False):
+            continue
+        value._polyglot_dropped = True
+        hook()
 
 
 def _runtime_non_exhaustive_match(scrutinee_type: str) -> None:
@@ -2319,6 +2324,26 @@ def _runtime_phantom_data(inner: str = "_") -> _PhantomData:
     return _PhantomData(inner)
 
 
+def _runtime_move(value):
+    """Pass a value with a destructor to a by-value parameter.
+
+    The language move rule says the caller gives up ownership, so the caller's
+    binding must not run the destructor later and the callee's copy must run it
+    when the callee returns.
+    """
+
+    import copy as _copy
+
+    if not hasattr(type(value), "drop"):
+        return value
+    if getattr(value, "_polyglot_dropped", False):
+        return value
+    clone = _copy.copy(value)
+    clone._polyglot_dropped = False
+    value._polyglot_dropped = True
+    return clone
+
+
 def _runtime_struct_copy(value):
     """Shallow copy of a struct that derives `Copy`.
 
@@ -2390,6 +2415,7 @@ class Translator:
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
         self._copy_struct_types: set[str] = set()
+        self._drop_struct_types: set[str] = set()
         self._map_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
         self._slot_bindings: set[str] = set()
@@ -2432,6 +2458,7 @@ class Translator:
         self._temp_counter = 0
         self._binding_types.clear()
         self._copy_struct_types.clear()
+        self._drop_struct_types.clear()
         self._map_value_types.clear()
         self._immutable_bindings.clear()
         self._slot_bindings.clear()
@@ -2558,6 +2585,30 @@ class Translator:
                 )
             )
 
+        for node in body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            names = {
+                item.name for item in node.body if isinstance(item, ast.FunctionDef)
+            }
+            if "drop" not in names:
+                continue
+            if node.name in self._copy_struct_types:
+                raise TranslateError(
+                    "a type with a drop method cannot derive Copy",
+                    getattr(node, "lineno", 0),
+                    getattr(node, "col_offset", 0),
+                )
+            # The user method is the language's destructor; CPython's refcount
+            # calls it at scope exit, matching Rust's Drop.
+            node.body.append(
+                ast.parse(
+                    "def __del__(self):\n"
+                    "    if not getattr(self, '_polyglot_dropped', False):\n"
+                    "        self._polyglot_dropped = True\n"
+                    "        self.drop()\n"
+                ).body[0]
+            )
         return ast.fix_missing_locations(ast.Module(body=body, type_ignores=[]))
 
     def compile_rust(
@@ -2589,6 +2640,7 @@ class Translator:
         ns["_rust_debug"] = _runtime_debug
         ns["_rust_display"] = _runtime_display
         ns["_polyglot_copy"] = _runtime_struct_copy
+        ns["_polyglot_move"] = _runtime_move
         ns["_phantom_data"] = _runtime_phantom_data
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
@@ -3144,6 +3196,11 @@ class Translator:
     def _impl_methods(self, impl: ImplBlock) -> list[ast.stmt]:
         previous_impl_type = self._current_impl_type
         self._current_impl_type = self._type_name_of(impl.ty)
+        owner = self._type_name_of(impl.ty)
+        if owner and any(
+            isinstance(item, FnDecl) and item.name == "drop" for item in impl.items
+        ):
+            self._drop_struct_types.add(owner)
         try:
             methods: list[ast.stmt] = []
             for sub in impl.items:
@@ -8111,6 +8168,15 @@ class Translator:
                     if expected is None or index >= len(args):
                         continue
                     args[index] = self._lower_to_type(e.args[index], expected)
+                    if (
+                        isinstance(expected, TypeName)
+                        and expected.name in self._drop_struct_types
+                    ):
+                        args[index] = ast.Call(
+                            func=ast.Name(id="_polyglot_move", ctx=ast.Load()),
+                            args=[args[index]],
+                            keywords=[],
+                        )
             return ast.Call(func=func, args=args, keywords=[])
         if isinstance(e, MethodCall):
             self._check_usize_method_args(e)

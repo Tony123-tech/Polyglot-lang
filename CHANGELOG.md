@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A user `fn drop(&mut self)` is the type's destructor: it runs at scope exit
+  in reverse order, on an explicit `drop(x)`, and when a by-value callee
+  returns, on both backends (SPEC 10.236). A drop type cannot derive `Copy`.
+
 - `PhantomData<T>` is a real marker: a struct may declare a marker field, and
   the value is `Copy` for every `T`; `{:?}` prints `PhantomData` on both
   backends (SPEC 10.235).

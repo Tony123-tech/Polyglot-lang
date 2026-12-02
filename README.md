@@ -72,7 +72,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 3798 passed, 90 skipped, 674 deselected (`pytest -q`,
+**Current test status:** 3802 passed, 90 skipped, 674 deselected (`pytest -q`,
 227s on two cores with `cargo` on `PATH`); 670 passed, 3882 deselected
 (`pytest -q -m slow`; four C99 valgrind cases skip on a host without `valgrind`).
 

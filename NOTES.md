@@ -36,7 +36,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3798 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 676 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3802 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 680 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4278,3 +4278,28 @@ struct that derives `Copy` carry a marker for a non-Copy type.
 A type that carries no value still carries a contract: what `{:?}` prints,
 whether it can cross the pyo3 boundary, and whether the checker's copy table
 looks at the argument. Handling the first one exposed the other two.
+
+
+## A destructor is an ownership question, not a hook
+
+`fn drop(&mut self)` looked like a method with a lifecycle name. Native needed
+`impl Drop` and Python needed `__del__`, but the interesting failures were
+ordering ones: scope exit happens in reverse on both sides, an explicit
+`drop(x)` must not run the destructor twice, and a by-value argument runs it
+inside the callee on Rust while a shared Python object only runs it when the
+last reference dies.
+
+### Fix
+
+Native calls the user method from `impl Drop`. Python's `__del__` checks a
+`_polyglot_dropped` flag so an explicit `drop(x)` is the only run; when an
+argument goes to a by-value parameter whose type has a destructor, the call
+site hands the callee a copy and marks the caller's binding, which reproduces
+the move. A drop type and `derive(Copy)` are mutually exclusive and rejected by
+both backends.
+
+### Lesson
+
+The compiler already knew where every move happens; the destructor only had to
+obey the same table. The part that needed a new distinction was "reference that
+outlives a move", and that is exactly what the caller-side copy encodes.
