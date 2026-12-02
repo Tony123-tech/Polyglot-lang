@@ -747,8 +747,7 @@ class MoveChecker:
             self._loop_body(expr.body)
             return None
         if isinstance(expr, While):
-            self._eval(expr.cond)
-            self._loop_body(expr.body)
+            self._while(expr)
             return None
         if isinstance(expr, WhileLet):
             value_ty = self._eval(expr.value)
@@ -759,11 +758,13 @@ class MoveChecker:
             return None
         if isinstance(expr, Closure):
             saved = self.locals
-            self.locals = dict(saved)
-            for pattern, ty in expr.params:
-                self._bind_pattern(pattern, render_type(ty, self.aliases), expr.line)
-            self._eval(expr.body)
-            self.locals = saved
+            self.locals = {name: local.clone() for name, local in saved.items()}
+            try:
+                for pattern, ty in expr.params:
+                    self._bind_pattern(pattern, render_type(ty, self.aliases), expr.line)
+                self._eval(expr.body)
+            finally:
+                self.locals = saved
             return None
         if isinstance(expr, Range):
             self._eval(expr.start)
@@ -1008,14 +1009,25 @@ class MoveChecker:
         self.locals = merged
         return types[0] if types and all(ty == types[0] for ty in types) else None
 
-    def _loop_body(self, body: Block) -> None:
+    def _loop_body(self, body: Block, cond: Expr | None = None) -> None:
         entry = {name: local.clone() for name, local in self.locals.items()}
+        if cond is not None:
+            self._eval(cond)
         self._block(body)
         if terminates_block(body):
             self.locals = entry
             return
         after = {name: local.clone() for name, local in self.locals.items()}
-        self.locals = _merge(entry, entry, after)
+        merged = _merge(entry, entry, after)
+        self.locals = {name: local.clone() for name, local in merged.items()}
+        if cond is not None:
+            self._eval(cond)
+        self._block(body)
+        second_after = {name: local.clone() for name, local in self.locals.items()}
+        self.locals = _merge(entry, merged, second_after)
+
+    def _while(self, expr: While) -> None:
+        self._loop_body(expr.body, cond=expr.cond)
 
     def _while_let(self, expr: WhileLet, value_ty: str | None) -> None:
         element = self._element_type(value_ty)
@@ -1024,11 +1036,25 @@ class MoveChecker:
         if expr.guard is not None:
             self._eval(expr.guard, consume=False)
         self._block(expr.body)
+        if terminates_block(expr.body):
+            self.locals = entry
+            return
         after = {name: local.clone() for name, local in self.locals.items()}
         for name in list(after):
             if name not in entry:
                 del after[name]
-        self.locals = _merge(entry, entry, after)
+        merged = _merge(entry, entry, after)
+        self.locals = {name: local.clone() for name, local in merged.items()}
+        self._eval(expr.value)
+        self._bind_pattern(expr.pattern, element, expr.line)
+        if expr.guard is not None:
+            self._eval(expr.guard, consume=False)
+        self._block(expr.body)
+        second_after = {name: local.clone() for name, local in self.locals.items()}
+        for name in list(second_after):
+            if name not in entry:
+                del second_after[name]
+        self.locals = _merge(entry, merged, second_after)
 
     def _for(self, expr: For) -> None:
         iter_ty = self._eval(expr.iter, consume=True)
@@ -1036,11 +1062,22 @@ class MoveChecker:
         entry = {name: local.clone() for name, local in self.locals.items()}
         self._bind_pattern(expr.pattern, element, expr.line)
         self._block(expr.body)
+        if terminates_block(expr.body):
+            self.locals = entry
+            return
         after = {name: local.clone() for name, local in self.locals.items()}
         for name in list(after):
             if name not in entry:
                 del after[name]
-        self.locals = _merge(entry, entry, after)
+        merged = _merge(entry, entry, after)
+        self.locals = {name: local.clone() for name, local in merged.items()}
+        self._bind_pattern(expr.pattern, element, expr.line)
+        self._block(expr.body)
+        second_after = {name: local.clone() for name, local in self.locals.items()}
+        for name in list(second_after):
+            if name not in entry:
+                del second_after[name]
+        self.locals = _merge(entry, merged, second_after)
 
 
 def _stmt_terminates(stmt) -> bool:
