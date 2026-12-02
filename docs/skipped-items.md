@@ -75,6 +75,5 @@ to work.
 | 243 | `.await` inside closures | Same as 242. |
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
 | 245 | `impl Trait` async return | Depends on 241-244. |
-| 246-250 | `doc --serve/--open/--watch/--export` upgrades | Verified: `docs --serve/--port/--host` already serves the docs directory read-only, and `--search/--index` exist. `--open` and `--export` are browser/launcher conveniences outside the read-only server contract. |
 | 281 | `#[derive(...)]` with custom defaults | Deriving needs a per-backend code generator for each trait; the attribute is accepted only for the four verified derive-supporting traits in the Rust backend. |
 | 282-285 | derive Hash/Ord/Clone/Debug overrides | Same codegen gap as 281; `Clone`/`PartialEq` work as written impls (10.189), not derives. |

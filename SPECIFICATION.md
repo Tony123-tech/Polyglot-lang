@@ -1020,6 +1020,9 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 
 - **10.227** The visualizer takes `--theme dark|light|auto`. The page keeps its dark palette by default; `light` appends a `:root` override, `auto` wraps the same override in `prefers-color-scheme: light`, and neither touches the page structure. The remaining bookkeeping surfaces are recorded here rather than left in the skip table: `telemetry --section hotpatch` renders its schema, status and warnings (`10.135`); `check` accepts `--all-errors` together with `--json`, `--quiet`, `--fix` and `--error-format` in any combination, and `--all-errors` reports every recovered diagnostic (`10.139`); the visualizer has taken `--host`, `--port`, `--no-open` and `--verbose` since `10.96`.
 
+- **10.228** `docs --export DIR`, `docs --watch`, and `docs --serve --open`. `--export` writes one escaped HTML page per `docs/*.md` plus an `index.html` linking them, so the bundle opens from disk with no server and no renderer; markup in the markdown is escaped, not interpreted. `--watch` prints the listing and re-prints it whenever a markdown file appears, changes or is removed; it runs until interrupted. `--open` requires `--serve` and opens the bound URL in the default browser after the server is listening; combining `--open` without `--serve` is a usage error (exit `2`). `--serve`, `--port` and `--host` are unchanged (`10.94`).
+
+- **11.42** `docs --export` builds a self-contained HTML bundle, `docs --watch` re-lists on file changes, and `docs --serve --open` opens the bound URL; `--open` without `--serve` exits `2` (10.228). Fast baseline 3773 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.41** `visualizer --theme`, and the bookkeeping surfaces (`telemetry --section hotpatch`, the `check` flag combinations, the visualizer's host/port/no-open/verbose) are covered by tests instead of standing rows in the skip table (10.227). Fast baseline 3768 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.40** `bench` gains `--iterations` (alias of `--rounds`), `--warmup`, `--profile` and `--compare`, each informational and none introducing a threshold (10.226). Fast baseline 3763 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.39** `#[verify]` is consumed by a compile-time gate: the marked function must lie in Frame H's bounded scalar subset and its symbolic exploration must be complete and proved, otherwise compilation stops with `E002`/`E003`; the CLI now anchors sibling packages on `sys.path` so the formal frame is importable from any working directory (10.225). Fast baseline 3757 passed / 90 skipped, slow 658 passed / 4 skipped.
@@ -1035,7 +1038,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3768 passed, 90 skipped, 668 deselected.
+- `pytest -q`: 3773 passed, 90 skipped, 673 deselected.
 - `pytest -q -m slow`: 659 passed, 3858 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

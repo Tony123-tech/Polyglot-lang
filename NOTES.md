@@ -24,6 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `docs --export/--watch/--open` complete the docs surface; export escapes markup and needs no renderer
 - `visualizer --theme` appends a `:root` override (and wraps it in a media query for `auto`); `dark` is byte-identical to before
 - `bench` flags: warm-up is discarded and reported, `--profile` reuses the profile renderer, `--compare` diffs a previous `--json`
 - `#[verify]` runs the bounded symbolic executor before codegen; unprovable or unsupported functions stop compilation
@@ -31,7 +32,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3768 passed, 90 skipped, 668 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3858 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3773 passed, 90 skipped, 673 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3858 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4062,3 +4063,14 @@ Each surface now has an assertion — the telemetry section prints its schema an
 its empty state, `check --all-errors` accepts each companion flag, and the
 theme switch is checked against the bytes the server actually sends. The one
 row that was genuinely open, `--theme`, is implemented rather than relabelled.
+
+
+## `docs` completes its flag set
+
+`--serve` already existed; the three conveniences the skip row named were open.
+`--export` renders each markdown file as a escaped preformatted page plus an
+index, because a static bundle that depends on a renderer is not static.
+`--watch` prints the listing once and again on any change, so it is a
+continuous `ls` rather than a server. `--open` is deliberately tied to
+`--serve`: opening a browser at a URL nobody is serving is a broken command,
+so the pair reports exit 2 instead of launching a tab that cannot load.

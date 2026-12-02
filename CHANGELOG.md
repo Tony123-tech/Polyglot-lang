@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `docs --export DIR` writes a self-contained HTML bundle (escaped, one page
+  per markdown file plus an index), `docs --watch` re-lists on changes, and
+  `docs --serve --open` opens the bound URL (SPEC 10.228).
+
 - `visualizer --theme dark|light|auto`; `light`/`auto` append a palette override
   and `auto` follows `prefers-color-scheme` (SPEC 10.227).
 

@@ -851,15 +851,37 @@ def cmd_docs(args: argparse.Namespace) -> int:
         print(f"wrote {out}")
         return 0
 
-    from api.docs_server import index_lines, serve
+    from api.docs_server import export_static, index_lines, serve, watch_listing
 
+    if getattr(args, "export", None):
+        try:
+            written = export_static(out=args.export)
+        except FileNotFoundError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        print(f"wrote {len(written)} file(s) to {args.export}")
+        return 0
+    if getattr(args, "open", False) and not getattr(args, "serve", False):
+        print("error: --open goes with --serve", file=sys.stderr)
+        return 2
+    if getattr(args, "watch", False) and not getattr(args, "serve", False):
+        try:
+            for line in watch_listing():
+                print(line, flush=True)
+        except KeyboardInterrupt:
+            pass
+        return 0
     if not getattr(args, "serve", False):
         print("docs/")
         for line in index_lines():
             print(line)
         print("serve them with: polyglot docs --serve")
         return 0
-    return serve(port=args.port, host=args.host)
+    return serve(
+        port=args.port,
+        host=args.host,
+        open_browser=getattr(args, "open", False),
+    )
 
 
 def cmd_upgrade(args: argparse.Namespace) -> int:
@@ -2427,6 +2449,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--host",
         default="127.0.0.1",
         help="Interface to bind (default: 127.0.0.1; loopback only)",
+    )
+    docs_p.add_argument(
+        "--open",
+        action="store_true",
+        help="With --serve, open the docs page in the browser",
+    )
+    docs_p.add_argument(
+        "--export",
+        default=None,
+        metavar="DIR",
+        help="Write a self-contained static bundle of docs/*.md into DIR",
+    )
+    docs_p.add_argument(
+        "--watch",
+        action="store_true",
+        help="List docs/*.md and re-list whenever a file changes (Ctrl-C to stop)",
     )
     docs_p.set_defaults(func=cmd_docs)
 
