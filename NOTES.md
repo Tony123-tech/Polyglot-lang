@@ -24,13 +24,14 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `visualizer --theme` appends a `:root` override (and wraps it in a media query for `auto`); `dark` is byte-identical to before
 - `bench` flags: warm-up is discarded and reported, `--profile` reuses the profile renderer, `--compare` diffs a previous `--json`
 - `#[verify]` runs the bounded symbolic executor before codegen; unprovable or unsupported functions stop compilation
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3763 passed, 90 skipped, 663 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3853 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3768 passed, 90 skipped, 668 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3858 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4050,3 +4051,14 @@ it discarded, `--compare` prints a ratio with the sentence that a ratio is a
 hint, and `--profile` is the existing `profile --hotspots` renderer applied to
 the sample. `--iterations` is the same action as `--rounds`, spelled the way
 several benchmark tools spell it.
+
+
+## Verified rows — moving a claim into a test
+
+Three skip rows said "Verified" and stayed in the table anyway. A skipped item
+that is true is not a schedule, it is a stale label: the table is what the
+work order reads, so a stale row is indistinguishable from a missing feature.
+Each surface now has an assertion — the telemetry section prints its schema and
+its empty state, `check --all-errors` accepts each companion flag, and the
+theme switch is checked against the bytes the server actually sends. The one
+row that was genuinely open, `--theme`, is implemented rather than relabelled.

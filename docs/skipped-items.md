@@ -53,7 +53,6 @@ to work.
 | 213 | `Rc<T>` | Reference counting needs an owned allocation with a count and a drop hook; no backend has one for user types. |
 | 214 | `RefCell<T>` | Interior mutability needs runtime borrow state; borrow checking here is static and per function. |
 | 215 | `Arc<T>` | Depends on 213 plus atomic counters (batch 24), across four backends. |
-| 219 | `telemetry --section hotpatch` | Verified: the section renders schema, status and warnings from this session and says so when nothing was recorded. |
 | 221 | `Mutex<T>` | Locking needs a native mutex over a user value; Python has the GIL and Zig/C99/WASM have no shared-value lock in the surface, so the type would be platform-specific with no parity. |
 | 222 | `RwLock<T>` | Depends on 221. |
 | 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
@@ -77,7 +76,5 @@ to work.
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
 | 245 | `impl Trait` async return | Depends on 241-244. |
 | 246-250 | `doc --serve/--open/--watch/--export` upgrades | Verified: `docs --serve/--port/--host` already serves the docs directory read-only, and `--search/--index` exist. `--open` and `--export` are browser/launcher conveniences outside the read-only server contract. |
-| 266-270 | `check --all-errors --quiet/--json/--fix/--watch/--format` combinations | Verified: `--all-errors`, `--fix`, `--watch`, `--quiet`, `--json` and `--error-format` are one command; combining `--all-errors` with `--json` prints per-error lines rather than one array, which the help states. |
-| 276-280 | `visualizer --port/--host/--no-open/--verbose/--theme` | Verified except `--theme`: the server already takes host, port, no-open and verbose; themes are 176. |
 | 281 | `#[derive(...)]` with custom defaults | Deriving needs a per-backend code generator for each trait; the attribute is accepted only for the four verified derive-supporting traits in the Rust backend. |
 | 282-285 | derive Hash/Ord/Clone/Debug overrides | Same codegen gap as 281; `Clone`/`PartialEq` work as written impls (10.189), not derives. |

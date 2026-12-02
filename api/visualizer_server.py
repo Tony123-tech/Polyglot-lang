@@ -516,6 +516,29 @@ def _record_run_telemetry(source: str, results: list[dict[str, Any]]) -> None:
             pass
 
 
+_LIGHT_VARS = """  :root {
+    --bg: #f8fafc; --bg-soft: #f1f5f9; --panel: #ffffff; --panel-2: #f8fafc;
+    --border: #d8dee9; --border-strong: #b6c2d1; --text: #0f172a;
+    --muted: #475569; --dim: #64748b;
+    --accent: #2563eb; --green: #059669; --red: #dc2626;
+    --amber: #b45309; --pink: #db2777; --violet: #7c3aed; --cyan: #0e7490;
+  }"""
+
+THEMES = ("dark", "light", "auto")
+
+
+def _theme_style(theme: str) -> str:
+    """The `<style>` block appended for a non-default theme."""
+    if theme == "light":
+        return f"<style>\n{_LIGHT_VARS}\n</style>"
+    if theme == "auto":
+        return (
+            "<style>\n@media (prefers-color-scheme: light) {\n"
+            f"{_LIGHT_VARS}\n}}\n</style>"
+        )
+    return ""
+
+
 class VisualizerHandler(BaseHTTPRequestHandler):
     """HTTP request handler for the visualizer API and static page."""
 
@@ -653,6 +676,11 @@ class VisualizerHandler(BaseHTTPRequestHandler):
     def _serve_index(self) -> None:
         try:
             body = INDEX_FILE.read_bytes()
+            theme = getattr(self.server, "theme", "dark")
+            if theme != "dark":
+                body = body.replace(
+                    b"</head>", _theme_style(theme).encode() + b"</head>", 1
+                )
         except OSError:
             self._send_error_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -700,10 +728,14 @@ def make_server(
     port: int = 8765,
     *,
     verbose: bool = False,
+    theme: str = "dark",
 ) -> VisualizerHTTPServer:
     """Create (but do not start) a visualizer HTTP server."""
+    if theme not in THEMES:
+        raise ValueError(f"unknown theme {theme!r}; expected one of {THEMES}")
     server = VisualizerHTTPServer((host, port), VisualizerHandler)
     server.verbose = verbose
+    server.theme = theme
     return server
 
 
@@ -713,10 +745,11 @@ def serve(
     *,
     open_browser: bool = True,
     verbose: bool = False,
+    theme: str = "dark",
 ) -> int:
     """Run the visualizer until interrupted, returning a process exit code."""
     try:
-        server = make_server(host, port, verbose=verbose)
+        server = make_server(host, port, verbose=verbose, theme=theme)
     except OSError as error:
         print(
             f"error: cannot start visualizer on {host}:{port}: {error}",

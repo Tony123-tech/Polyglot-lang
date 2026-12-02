@@ -1018,6 +1018,9 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 
 - **10.226** `polyglot bench` takes `--rounds` (alias `--iterations`), `--warmup N`, `--profile`, and `--compare FILE`. `--warmup` runs N discarded repetitions of each sample before measurement and is echoed in both the human and JSON output, so a warm-up never hides inside a median. `--profile` prints the sample's cProfile hotspots over the program's own functions. `--compare` reads a file written by `bench --json` and prints per-sample baseline, current and ratio; an unreadable file is exit `2`. None of these flags introduces a pass/fail threshold or compares machines as a verdict.
 
+- **10.227** The visualizer takes `--theme dark|light|auto`. The page keeps its dark palette by default; `light` appends a `:root` override, `auto` wraps the same override in `prefers-color-scheme: light`, and neither touches the page structure. The remaining bookkeeping surfaces are recorded here rather than left in the skip table: `telemetry --section hotpatch` renders its schema, status and warnings (`10.135`); `check` accepts `--all-errors` together with `--json`, `--quiet`, `--fix` and `--error-format` in any combination, and `--all-errors` reports every recovered diagnostic (`10.139`); the visualizer has taken `--host`, `--port`, `--no-open` and `--verbose` since `10.96`.
+
+- **11.41** `visualizer --theme`, and the bookkeeping surfaces (`telemetry --section hotpatch`, the `check` flag combinations, the visualizer's host/port/no-open/verbose) are covered by tests instead of standing rows in the skip table (10.227). Fast baseline 3768 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.40** `bench` gains `--iterations` (alias of `--rounds`), `--warmup`, `--profile` and `--compare`, each informational and none introducing a threshold (10.226). Fast baseline 3763 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.39** `#[verify]` is consumed by a compile-time gate: the marked function must lie in Frame H's bounded scalar subset and its symbolic exploration must be complete and proved, otherwise compilation stops with `E002`/`E003`; the CLI now anchors sibling packages on `sys.path` so the formal frame is importable from any working directory (10.225). Fast baseline 3757 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.38** `test --generate --filter` narrows cases by function name and reports the functions it skipped for that reason (10.224). Fast baseline 3750 passed / 90 skipped, slow 658 passed / 4 skipped.
@@ -1032,8 +1035,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3763 passed, 90 skipped, 663 deselected.
-- `pytest -q -m slow`: 659 passed, 3853 deselected.
+- `pytest -q`: 3768 passed, 90 skipped, 668 deselected.
+- `pytest -q -m slow`: 659 passed, 3858 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

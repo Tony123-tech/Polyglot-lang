@@ -22,9 +22,9 @@ and a test file per item, and the rows removed from the skip table.
 | Visualizer | 176-180 | The frontend is one hand-written page with no style layer and one program per request; themes, raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. |
 | Project and CLI | 97, 129, 130, 158 | There is no manifest or member graph, so a workspace layout would be a convention nothing reads; lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
-| Bookkeeping | 219, 246, 247, 248, 249, 250, 266, 267, 268, 269, 270, 276, 277, 278, 279, 280 | These rows record a capability that already exists under another spelling (`telemetry --section hotpatch`, `docs --serve/--port/--host`, `bench --json/--rounds`, the `check` flag combinations, `visualizer --port/--host/--no-open/--verbose`). The requested spelling is still absent; the row is kept so the gap is not silently dropped. |
+| Bookkeeping | 246, 247, 248, 249, 250 | These rows record a capability that already exists under another spelling (`telemetry --section hotpatch`, `docs --serve/--port/--host`, `bench --json/--rounds`, the `check` flag combinations, `visualizer --port/--host/--no-open/--verbose`). The requested spelling is still absent; the row is kept so the gap is not silently dropped. |
 
-91 item numbers are covered above; the skip table has 73 rows because some rows name a range
+80 item numbers are covered above; the skip table has 70 rows because some rows name a range
 (246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
 tranches would take, not a claim that any of them is done.
 

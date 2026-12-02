@@ -1008,6 +1008,7 @@ def cmd_visualizer(args: argparse.Namespace) -> int:
         port=args.port,
         open_browser=args.open_browser,
         verbose=args.verbose,
+        theme=getattr(args, "theme", "dark"),
     )
 
 
@@ -2608,6 +2609,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     visualizer_p.add_argument(
         "--verbose", action="store_true", help="Log every HTTP request"
+    )
+    visualizer_p.add_argument(
+        "--theme",
+        choices=("dark", "light", "auto"),
+        default="dark",
+        help="Page palette: dark (default), light, or auto (follow the system)",
     )
     visualizer_p.set_defaults(func=cmd_visualizer, open_browser=True)
 

@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `visualizer --theme dark|light|auto`; `light`/`auto` append a palette override
+  and `auto` follows `prefers-color-scheme` (SPEC 10.227).
+
 - `bench` takes `--iterations` (alias of `--rounds`), `--warmup N`, `--profile`
   and `--compare FILE`; all remain informational (SPEC 10.226).
 
