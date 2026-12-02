@@ -1144,6 +1144,15 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   `std::sync::mpsc` and maps both errors to `None`/`false`; Python keeps a
   queue shared by the pair.
 
+- **10.242** `MaybeUninit<T>` is storage that starts without a value.
+  `MaybeUninit::<T>::uninit()` creates it empty and `MaybeUninit::new(v)` filled;
+  `write(v)` fills it and `assume_init()` reads it back once. Reading before a
+  write fails with "read of uninitialised MaybeUninit" on both backends.
+  Native uses `Option<T>` inside a wrapper rather than `mem::MaybeUninit`
+  because the write and read are safe language operations there, not `unsafe`
+  blocks; Python holds a sentinel value.
+
+- **11.55** `MaybeUninit<T>` starts empty, takes one write and one read, and fails on a read before the write (10.242).
 - **11.54** `mpsc::channel` carries `i64` between a sender and a receiver without blocking (10.241).
 - **11.53** `Mutex` and `RwLock` hand out exclusive and shared guards that never block on the single thread (10.240).
 - **11.52** Scalar atomics take an `Ordering` token and report the same values on both backends (10.239).

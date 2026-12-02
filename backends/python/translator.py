@@ -2434,6 +2434,30 @@ class _UnsafeCell:
         self._value = value
 
 
+_UNINIT = object()
+
+
+class _MaybeUninit:
+    """`MaybeUninit<T>`: storage that starts without a value."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value=_UNINIT) -> None:
+        self.value = value
+
+    def write(self, value) -> None:
+        self.value = value
+
+    def assume_init(self):
+        if self.value is _UNINIT:
+            raise RuntimeError("read of uninitialised MaybeUninit")
+        return self.value
+
+
+def _runtime_maybe_uninit_new(value=_UNINIT) -> _MaybeUninit:
+    return _MaybeUninit(value)
+
+
 class _ManuallyDrop:
     """`ManuallyDrop<T>`: a value whose destructor does not run."""
 
@@ -2943,6 +2967,7 @@ class Translator:
         ns["_mutex_new"] = _runtime_mutex_new
         ns["_rwlock_new"] = _runtime_rwlock_new
         ns["_channel_new"] = _runtime_channel_new
+        ns["_maybe_uninit_new"] = _runtime_maybe_uninit_new
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
@@ -8377,6 +8402,19 @@ class Translator:
                     args=[],
                     keywords=[],
                 )
+            if isinstance(e.func, Path) and e.func.segments == [
+                "MaybeUninit",
+                "uninit",
+            ]:
+                if e.args:
+                    raise TranslateError(
+                        "`MaybeUninit::uninit` takes no arguments", e.line, e.col
+                    )
+                return ast.Call(
+                    func=ast.Name(id="_maybe_uninit_new", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
             if isinstance(e.func, Path) and e.func.segments in (
                 ["Rc", "new"],
                 ["Arc", "new"],
@@ -8387,6 +8425,7 @@ class Translator:
                 ["ManuallyDrop", "new"],
                 ["Mutex", "new"],
                 ["RwLock", "new"],
+                ["MaybeUninit", "new"],
                 *[
                     [name, "new"]
                     for name in (
@@ -8424,6 +8463,16 @@ class Translator:
                     }[e.func.segments[0]]
                     return ast.Call(
                         func=ast.Name(id=helper, ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0] == "MaybeUninit":
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            "`MaybeUninit::new` takes one argument", e.line, e.col
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_maybe_uninit_new", ctx=ast.Load()),
                         args=[self.translate_expr(e.args[0])],
                         keywords=[],
                     )

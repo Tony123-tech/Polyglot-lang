@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `MaybeUninit<T>` starts without a value; `write` fills it and
+  `assume_init` reads it once (SPEC 10.242).
+
 - `mpsc::channel` carries `i64` from a sender to a receiver; `recv` yields
   `None` instead of blocking (SPEC 10.241).
 

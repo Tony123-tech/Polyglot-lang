@@ -301,6 +301,33 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// `MaybeUninit<T>`: storage that starts without a value.
+#[allow(dead_code)]
+struct PolyglotMaybeUninit<T> {
+    value: Option<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotMaybeUninit<T> {
+    fn new(value: T) -> Self {
+        Self { value: Some(value) }
+    }
+
+    fn uninit() -> Self {
+        Self { value: None }
+    }
+
+    fn write(&mut self, value: T) {
+        self.value = Some(value);
+    }
+
+    fn assume_init(&mut self) -> T {
+        self.value
+            .take()
+            .expect("read of uninitialised MaybeUninit")
+    }
+}
+
 /// `mpsc::Sender` / `mpsc::Receiver` over `i64`. The language-level calls are
 /// `send`, which reports whether the value was queued, and `recv` / `try_recv`,
 /// which return `Option` instead of a `RecvError`.
@@ -2110,6 +2137,7 @@ class RustCodegen:
                 "AtomicUsize",
                 "Mutex",
                 "RwLock",
+                "MaybeUninit",
             }
             if not is_marker and not is_owned_ptr:
                 self.emit("#[pyo3(get, set)]")
@@ -2867,6 +2895,15 @@ class RustCodegen:
         if isinstance(e, Ident):
             return e.name
         if isinstance(e, Path):
+            if e.segments[:1] == ["MaybeUninit"] and e.segments[1:] == ["uninit"]:
+                inner = self.type_to_rust(e.generic_args[0]) if e.generic_args else ""
+                if not inner:
+                    raise TranslateError(
+                        "`MaybeUninit::uninit` needs a type argument", 0, 0
+                    )
+                return f"PolyglotMaybeUninit::<{inner}>::uninit"
+            if e.segments[:1] == ["MaybeUninit"] and e.segments[1:] == ["new"]:
+                return "PolyglotMaybeUninit::new"
             if e.segments == ["mpsc", "channel"]:
                 return "PolyglotChannelI64::new"
             if (
@@ -4348,6 +4385,8 @@ class RustCodegen:
                 args = ", ".join(self.type_to_rust(a) for a in ty.args)
                 if name == "PhantomData":
                     return f"PolyglotPhantom<{args}>"
+                if name == "MaybeUninit":
+                    return f"PolyglotMaybeUninit<{args}>"
                 if name in {"Mutex", "RwLock"}:
                     wrapper = "PolyglotMutex" if name == "Mutex" else "PolyglotRwLock"
                     return f"{wrapper}<{args}>"
