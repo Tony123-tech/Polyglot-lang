@@ -301,6 +301,39 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// `PhantomData<T>` as the language exposes it: a marker that carries no
+/// value. `Debug` prints one word so `{:?}` reads the same on both backends
+/// instead of exposing a fully-qualified Rust type path.
+#[allow(dead_code)]
+struct PolyglotPhantom<T> {
+    marker: std::marker::PhantomData<T>,
+}
+
+// `PhantomData<T>` is Copy for every `T`, including `T` that is not, so the
+// derives (which would add a `T: Copy` bound) cannot be used here.
+impl<T> Clone for PolyglotPhantom<T> {
+    fn clone(&self) -> Self {
+        PolyglotPhantom::new()
+    }
+}
+
+impl<T> Copy for PolyglotPhantom<T> {}
+
+#[allow(dead_code)]
+impl<T> PolyglotPhantom<T> {
+    fn new() -> Self {
+        Self {
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for PolyglotPhantom<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PhantomData")
+    }
+}
+
 #[allow(dead_code)]
 fn __polyglot_recover<F, T>(body: F) -> PyResult<T>
 where
@@ -1847,7 +1880,8 @@ class RustCodegen:
             bad = [
                 name
                 for name, ty, _is_pub in s.fields
-                if self.type_to_rust(ty) not in _COPY_FIELD_TYPES
+                if not (isinstance(ty, TypeName) and ty.name == "PhantomData")
+                and self.type_to_rust(ty) not in _COPY_FIELD_TYPES
             ]
             if bad:
                 raise TranslateError(
@@ -1864,7 +1898,11 @@ class RustCodegen:
         self.emit(f"struct {s.name} {{")
         self.indent()
         for name, ty, _is_pub in s.fields:
-            self.emit("#[pyo3(get, set)]")
+            is_marker = isinstance(ty, TypeName) and ty.name == "PhantomData"
+            # A marker field carries no value for Python to read or write, and
+            # pyo3 cannot convert `PhantomData<T>` at all.
+            if not is_marker:
+                self.emit("#[pyo3(get, set)]")
             self.emit(f"{name}: {self.type_to_rust(ty)},")
         if s.name in self.borrow_state_types:
             self.emit(
@@ -2594,6 +2632,9 @@ class RustCodegen:
         if isinstance(e, Ident):
             return e.name
         if isinstance(e, Path):
+            if e.segments == ["PhantomData"] and e.generic_args:
+                inner = self.type_to_rust(e.generic_args[0])
+                return f"PolyglotPhantom::<{inner}>::new()"
             return "::".join(e.segments)
         if isinstance(e, Paren):
             return f"({self.expr_to_rust(e.inner)})"
@@ -4018,6 +4059,8 @@ class RustCodegen:
                 return name
             if ty.args:
                 args = ", ".join(self.type_to_rust(a) for a in ty.args)
+                if name == "PhantomData":
+                    return f"PolyglotPhantom<{args}>"
                 if name == "Vec":
                     return f"Vec<{args}>"
                 if name == "Result" and len(ty.args) == 2:

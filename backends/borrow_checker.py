@@ -145,7 +145,7 @@ def _is_copy(ty: Any) -> bool:
     if isinstance(ty, TypeTuple):
         return all(_is_copy(e) for e in ty.elems)
     return isinstance(ty, TypeName) and (
-        ty.name in _COPY_TYPES or ty.name in _EXTRA_COPY
+        ty.name in _COPY_TYPES or ty.name in _EXTRA_COPY or ty.name == "PhantomData"
     )
 
 

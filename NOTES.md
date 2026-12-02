@@ -36,7 +36,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3796 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 674 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3798 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 676 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4254,3 +4254,27 @@ four separate questions. Here two of them (the checkers) had singleton
 registries and one (Python) needed a copy the Rust backend already had for
 free; only the C99 by-value struct parameter remained a separate, pre-existing
 gap.
+
+
+## A marker that carries nothing still has to survive two backends
+
+`PhantomData<T>` looked like the cheapest row in the memory group: Rust gets it
+for free and Python could hold `None`. The first lowering showed the seams: a
+pyo3 struct field cannot expose `PhantomData<T>` at all, and Rust's `Debug`
+prints `PhantomData<alloc::vec::Vec<i64>>`, which Python can never reproduce
+without copying rustc's path mangling.
+
+### Fix
+
+Native now wraps the marker in a tiny `PolyglotPhantom<T>` with a manual
+`Clone`/`Copy` (the derives would add a `T: Copy` bound that `Vec<i64>` does
+not satisfy) and a `Debug` that prints one word. The field is emitted without
+`#[pyo3(get, set)]`, so pyo3 never tries to convert it. `PhantomData<T>` is
+treated as `Copy` by both checkers whatever its argument is, which lets a
+struct that derives `Copy` carry a marker for a non-Copy type.
+
+### Lesson
+
+A type that carries no value still carries a contract: what `{:?}` prints,
+whether it can cross the pyo3 boundary, and whether the checker's copy table
+looks at the argument. Handling the first one exposed the other two.

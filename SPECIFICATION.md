@@ -1080,6 +1080,17 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   scalars. A `mut self` method mutating a Copy receiver is not copied on the
   Python backend.
 
+- **10.235** `PhantomData<T>` is a zero-sized marker a struct may carry as a
+  field. The language has no variance or ownership tracking for the marked
+  type, so the marker exists only to name a type parameter: it holds no value,
+  is `Copy` for every `T` (including `T` that is not `Copy`), and takes part in
+  neither moves nor drops. Native lowers it to a `PolyglotPhantom<T>` wrapper
+  over `std::marker::PhantomData`, Python to a marker object. Both `{:?}` paths
+  print the single word `PhantomData` so a host type path never appears in
+  program output. A marker field is not exposed as a Python attribute on the
+  native class, because pyo3 cannot convert it.
+
+- **11.48** `PhantomData<T>` is carried as a zero-sized marker on both backends (10.235). Fast baseline 3798 passed / 90 skipped, slow 676 passed / 4 skipped.
 - **11.47** `#[derive(Copy)]` is a move-checker fact and a value-copy on both backends (10.234). Fast baseline 3796 passed / 90 skipped, slow 674 passed / 4 skipped.
 - **11.46** `#[derive(Debug, Clone, PartialEq, Eq)]` is honoured on both backends and `{:?}` prints the same shape (10.233). Fast baseline 3792 passed / 90 skipped, slow 670 passed / 4 skipped.
 - **11.45** `polyglot.toml` workspaces are read by `new --workspace`, `workspace list` and `workspace check` (10.232). Fast baseline 3788 passed / 90 skipped, slow 667 passed / 4 skipped.
@@ -1101,7 +1112,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3796 passed, 90 skipped, 674 deselected.
+- `pytest -q`: 3798 passed, 90 skipped, 674 deselected.
 - `pytest -q -m slow`: 670 passed, 3882 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

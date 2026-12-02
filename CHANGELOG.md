@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `PhantomData<T>` is a real marker: a struct may declare a marker field, and
+  the value is `Copy` for every `T`; `{:?}` prints `PhantomData` on both
+  backends (SPEC 10.235).
+
 - `#[derive(Copy)]` makes a struct a value type: it survives a move, a `drop`
   and a by-value parameter, and mutating a copy leaves the original alone on
   both backends (SPEC 10.234). An owned field such as `String` is rejected.

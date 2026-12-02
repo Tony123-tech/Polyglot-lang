@@ -123,7 +123,7 @@ COPY_SCALARS = {
 }
 
 # Generic containers that are Copy exactly when their arguments are.
-COPY_WHEN_ARGS_COPY = {"Option", "Result"}
+COPY_WHEN_ARGS_COPY = {"Option", "Result", "PhantomData"}
 
 # Methods whose argument at the given position is taken by value.
 CONSUMING_METHOD_ARGS = {
@@ -324,6 +324,9 @@ def is_copy(text: str | None, extra: frozenset[str] = frozenset()) -> bool:
     if base in extra:
         return True
     if base in COPY_SCALARS:
+        return True
+    if base == "PhantomData":
+        # A marker is Copy whatever it marks.
         return True
     if base in COPY_WHEN_ARGS_COPY:
         return all(is_copy(arg, extra) for arg in args)

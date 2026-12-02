@@ -2296,6 +2296,29 @@ class _PythonEnumVariant:
 # ---------------------------------------------------------------------------
 
 
+class _PhantomData:
+    """`PhantomData<T>` on the Python backend.
+
+    The marker carries no value; it only tells the native layout about a type
+    parameter. `repr` matches Rust's `{:?}` so a struct that prints its
+    fields reads the same on both backends.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, inner: str = "_") -> None:
+        del inner
+
+    def __repr__(self) -> str:
+        # The native wrapper prints one word for the same reason: a marker's
+        # type argument must not leak a host-specific type path into `{:?}`.
+        return "PhantomData"
+
+
+def _runtime_phantom_data(inner: str = "_") -> _PhantomData:
+    return _PhantomData(inner)
+
+
 def _runtime_struct_copy(value):
     """Shallow copy of a struct that derives `Copy`.
 
@@ -2566,6 +2589,7 @@ class Translator:
         ns["_rust_debug"] = _runtime_debug
         ns["_rust_display"] = _runtime_display
         ns["_polyglot_copy"] = _runtime_struct_copy
+        ns["_phantom_data"] = _runtime_phantom_data
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
         ns["_assert"] = _runtime_assert
@@ -3061,7 +3085,8 @@ class Translator:
                 bad = [
                     (name, ty)
                     for name, ty, _is_pub in s.fields
-                    if getattr(ty, "name", None) not in _COPY_FIELD_TYPES
+                    if getattr(ty, "name", None) != "PhantomData"
+                    and getattr(ty, "name", None) not in _COPY_FIELD_TYPES
                 ]
                 if bad:
                     raise TranslateError(
@@ -7841,6 +7866,17 @@ class Translator:
         if isinstance(e, Ident):
             return ast.Name(id=e.name, ctx=ast.Load())
         if isinstance(e, Path):
+            if e.segments == ["PhantomData"]:
+                inner = (
+                    self._binding_type_name(e.generic_args[0])
+                    if e.generic_args
+                    else None
+                )
+                return ast.Call(
+                    func=ast.Name(id="_phantom_data", ctx=ast.Load()),
+                    args=[ast.Constant(value=inner or "_")],
+                    keywords=[],
+                )
             if e.segments == ["Option", "None"]:
                 return ast.Call(
                     func=ast.Attribute(
