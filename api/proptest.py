@@ -209,7 +209,12 @@ def run_cases(
     return outcomes
 
 
-def generate(program, namespace: dict, fail_fast: bool = False) -> Report:
+def generate(
+    program,
+    namespace: dict,
+    fail_fast: bool = False,
+    name_filter: str | None = None,
+) -> Report:
     considered: list[str] = []
     skipped: dict[str, str] = {}
     cases: list[Case] = []
@@ -219,6 +224,9 @@ def generate(program, namespace: dict, fail_fast: bool = False) -> Report:
         if not isinstance(item, FnDecl) or item.name.startswith("_"):
             continue
         if item.attributes and any(attr.name == "test" for attr in item.attributes):
+            continue
+        if name_filter is not None and name_filter not in item.name:
+            skipped[item.name] = f"filtered out by --filter {name_filter}"
             continue
         reason = skip_reason(item)
         if reason is not None:

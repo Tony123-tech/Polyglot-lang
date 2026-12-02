@@ -24,10 +24,11 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3747 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3578 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3750 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3581 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /

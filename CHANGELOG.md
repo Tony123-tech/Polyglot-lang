@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot test --generate --filter NAME` narrows the generated cases to
+  functions whose name contains `NAME`, and lists the excluded functions in the
+  skipped section with that reason (SPEC 10.224).
+
 - `Option::filter` takes its closure by reference on the Rust lowering, and an
   `Err(e)` arm binds the error message instead of the `PyErr` display, so both
   backends print the same text (SPEC 10.222).

@@ -1012,6 +1012,9 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 - **11.34** v0.4.0 records the Python ≥3.10 host floor and the opt-in experimental C99 execution mode: `get_backend("c99")` and `--backend c99` on `run`, `build`, `exec`, and `compile`. The C99 subset covers top-level functions, `let`/assignment, `while`, scalar `i64`/`f64`/`bool`, `String` literals with `==`/`!=`/`len`, local `Vec<i64>` with `push`/index/`len`, local scalar-field structs, range `for`, and integer `match` over literal/wildcard arms; concatenation, aggregates crossing the FFI boundary, guards, and non-literal patterns are rejected by name. The artifact is a C translation unit compiled with `cc` and loaded over `ctypes`; the mode is outside the Python/native parity contract.
 - **11.35** v0.4.0 merges the two `if`-expression variants into one rule (2.10): a branch is block-valued, may hold statements, and yields its tail or `()`. The front end no longer refuses statements in a branch. The Python lowering materialises a block-valued branch into a temporary and treats a trailing `if`/`match` statement as the function's value; the Rust lowering already emitted `{ stmt; tail }` and now writes `()` explicitly when a branch has no tail. `tests/test_block_valued_branches.py` pins the `if`, `match`, `next()`, unit-branch and parity cases. Fast baseline 3738 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.36** v0.4.0 gives the language an iterator protocol: a user type that implements `trait Iterator { fn next(&mut self) -> Option<i64>; }` now drives `for`, through `__iter__`/`__next__` on the Python backend and a `while let Some(..) = temp.next()` drain on the Rust backend (10.220). `for x in vec` is recorded as the consuming `IntoIterator` form whose later use is `E009` (10.221). The trait declaration is not emitted into Rust, so no `Item` type is needed. `tests/test_iterator_protocol.py` pins both lowerings, parity, and the consume error. Fast baseline 3742 passed / 90 skipped, slow 658 passed / 4 skipped.
+- **10.224** `polyglot test --generate --filter NAME` restricts the generated cases to functions whose name contains `NAME`; excluded functions still appear in the `skipped` list with the reason `filtered out by --filter NAME`, so a narrowed run accounts for every function it declined to exercise. The exit code is unchanged, and a filter that matches nothing exits `0` with zero cases.
+
+- **11.38** `test --generate --filter` narrows cases by function name and reports the functions it skipped for that reason (10.224). Fast baseline 3750 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.37** v0.4.0 closes the Result/Option combinator tranche: `Option::filter` binds its closure by reference on the Rust lowering (10.222), `Err(e)` in a `match` arm binds the error text rather than the `PyErr` display, and `?` across mixed carriers is rejected by one shared check with the same `E003` text on both backends instead of a Python `AttributeError` and a rustc `E0277` (10.223). `tests/test_combinators.py` pins the chains, the message parity and the mixed rejection. Fast baseline 3747 passed / 90 skipped, slow 658 passed / 4 skipped.
 ## 12. Conformance Status
 
@@ -1023,8 +1026,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3747 passed, 90 skipped, 659 deselected.
-- `pytest -q -m slow`: 658 passed, 3578 deselected.
+- `pytest -q`: 3750 passed, 90 skipped, 659 deselected.
+- `pytest -q -m slow`: 658 passed, 3581 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

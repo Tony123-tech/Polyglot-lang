@@ -665,7 +665,12 @@ def cmd_test(args: argparse.Namespace) -> int:
     program = load_program(args.file)
     backend = get_backend("python", trusted=True)
     namespace = backend.compile(program)
-    report = generate(program, namespace, fail_fast=getattr(args, "fail_fast", False))
+    report = generate(
+        program,
+        namespace,
+        fail_fast=getattr(args, "fail_fast", False),
+        name_filter=getattr(args, "filter", None),
+    )
     for line in render(report):
         print(line)
     return 1 if report.failed else 0
@@ -2246,6 +2251,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--html",
         action="store_true",
         help="Write --coverage results as a standalone HTML page (--out, default coverage.html)",
+    )
+    test_p.add_argument(
+        "--filter",
+        default=None,
+        metavar="NAME",
+        help="Only generate cases for functions whose name contains NAME",
     )
     test_p.add_argument("--out", default=None, metavar="FILE")
     test_p.set_defaults(func=cmd_test)
