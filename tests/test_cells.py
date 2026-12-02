@@ -95,3 +95,23 @@ def test_manually_drop_suppresses_and_take_returns(
     result = _run(tmp_path, MANUAL, backend)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:2] == ["bye 1", "0"]
+
+
+ALIASED = """\
+fn main() -> i64 {
+    let u = UnsafeCell::new(1);
+    let mut first = u.get();
+    let second = u.get();
+    *first = 5;
+    println!("{}", *second);
+    return 0;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_unsafe_cell_allows_two_live_guards(tmp_path: Path, backend: str) -> None:
+    # `UnsafeCell::get` is unchecked in Rust: two guards may alias one slot.
+    result = _run(tmp_path, ALIASED, backend)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "5"

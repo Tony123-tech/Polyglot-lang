@@ -1702,7 +1702,11 @@ class TaintEngine:
                         col=self.location.col,
                     )
                 self._labels[name] = value
-        self._next_bit = max(self._labels.values(), default=0) + 1
+        # Taint sources are bit masks, so the next free bit must be a power of
+        # two; `max + 1` hands out 3 after a source with bit 2, which overlaps
+        # bits 0 and 1 and corrupts attribution.
+        highest = max(self._labels.values(), default=0)
+        self._next_bit = 1 << highest.bit_length() if highest else 1
 
     @property
     def sources(self) -> tuple[tuple[str, int], ...]:

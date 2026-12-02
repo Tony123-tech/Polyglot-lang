@@ -479,12 +479,16 @@ def _debug_argument_positions(template: str) -> set[int]:
         if char == "}" and i + 1 < len(template) and template[i + 1] == "}":
             i += 2
             continue
+        if char == "}":
+            raise TranslateError("invalid format string: unmatched `}`")
         if char != "{":
             i += 1
             continue
         closing = template.find("}", i + 1)
-        if closing < -1:
-            break
+        if closing < 0:
+            # An unclosed `{` must not send `i` back to 0: `find` returned -1
+            # and the old `< -1` check let the loop restart forever.
+            raise TranslateError("invalid format string: unmatched `{`")
         field = template[i + 1 : closing]
         slot = index
         spec = ""

@@ -471,8 +471,8 @@ def test_taint_propagates_through_operators_and_projection() -> None:
     values = engine.source("secret", [10, 20])
     index = engine.source("offset", 1)
     projected = engine.project(values, index)
-    assert engine.sources == (("secret", 4), ("offset", 5))
-    assert (projected.value, projected.taint) == (20, 5)
+    assert engine.sources == (("secret", 4), ("offset", 8))
+    assert (projected.value, projected.taint) == (20, 12)
     container = [1, {"nested": (values, 3)}]
     assert engine.taint_of(container) == 4
 
@@ -634,3 +634,13 @@ def test_every_public_api_rejects_malformed_spans(call: object) -> None:
         with pytest.raises(PillarError) as excinfo:
             call(bad_span)  # type: ignore[operator]
         _assert_error(excinfo, "E003")
+
+
+def test_new_taint_source_gets_a_single_free_bit() -> None:
+    # After a source holding bit 2 the next bit is 4, not 3: 3 would overlap
+    # bits 0 and 1 and mis-attribute every combined taint.
+    engine = sandbox_taint_flow_enforce({"secret": 4})
+    other = engine.source("other", 7)
+    assert other.taint == 8
+    combined = engine.combine("add", other, engine.source("secret", 1))
+    assert combined.taint == 12

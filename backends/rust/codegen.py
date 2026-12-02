@@ -545,21 +545,45 @@ impl<T> PolyglotRefCell<T> {
 /// `UnsafeCell<T>`: one value, no borrow state, no checks.
 #[allow(dead_code)]
 struct PolyglotUnsafeCell<T> {
-    cell: std::sync::RwLock<T>,
+    cell: std::cell::UnsafeCell<T>,
 }
 
 #[allow(dead_code)]
 impl<T> PolyglotUnsafeCell<T> {
     fn new(value: T) -> Self {
         Self {
-            cell: std::sync::RwLock::new(value),
+            cell: std::cell::UnsafeCell::new(value),
         }
     }
 
-    fn get(&self) -> std::sync::RwLockWriteGuard<'_, T> {
-        self.cell
-            .try_write()
-            .unwrap_or_else(|_| panic!("UnsafeCell is borrowed"))
+    fn get(&self) -> PolyglotUnsafeRef<'_, T> {
+        PolyglotUnsafeRef {
+            ptr: self.cell.get(),
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+/// A guard that aliases the cell without checking: two `get()` calls may be
+/// live at once, which is what `UnsafeCell` means. The caller owns the
+/// aliasing rules, exactly as with `UnsafeCell::get` in Rust.
+#[allow(dead_code)]
+struct PolyglotUnsafeRef<'a, T> {
+    ptr: *mut T,
+    marker: std::marker::PhantomData<&'a mut T>,
+}
+
+impl<T> std::ops::Deref for PolyglotUnsafeRef<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        unsafe { &*self.ptr }
+    }
+}
+
+impl<T> std::ops::DerefMut for PolyglotUnsafeRef<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.ptr }
     }
 }
 
