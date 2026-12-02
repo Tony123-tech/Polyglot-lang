@@ -2487,7 +2487,13 @@ class RustCodegen:
             self.emit(f"/* unsupported stmt {type(stmt).__name__} */")
 
     def infer_type(self, expr: Expr) -> str | None:
+        if isinstance(expr, LitStr):
+            return "String"
         if isinstance(expr, MethodCall):
+            if expr.method == "to_string":
+                return "String"
+            if expr.method in {"to_owned", "clone"}:
+                return self._expr_type(expr.receiver)
             receiver_type = self._expr_type(expr.receiver)
             if expr.method == "len":
                 if receiver_type in {"Vec", "String", "HashMap", "BTreeMap", "HashSet"}:
@@ -2508,6 +2514,8 @@ class RustCodegen:
             )
         if isinstance(expr, Cast) and isinstance(expr.ty, TypeName):
             return expr.ty.name
+        if isinstance(expr, ResultOk):
+            return self._expr_type(expr.value)
         if isinstance(expr, Range):
             return (self._expr_type(expr.end) if expr.end is not None else None) or (
                 self._expr_type(expr.start) if expr.start is not None else None
@@ -4061,37 +4069,43 @@ class RustCodegen:
                 scrutinee_type=self._match_scrutinee_type(e),
             )
             arms = []
-            for arm in e.arms:
-                pat = self.pattern_to_rust(arm.pattern)
-                guard = ""
-                if arm.guard is not None:
-                    guard = f" if {self.expr_to_rust(arm.guard)}"
-                err_name = self._err_binding_name(arm.pattern)
-                if err_name is not None:
-                    previous = self.binding_types.get(err_name)
-                    self.binding_types[err_name] = "String"
-                    try:
-                        inner = (
-                            self._block_as_expr(arm.body)
-                            if isinstance(arm.body, Block)
-                            else self.expr_to_rust(arm.body)
+            previous_result_types = self._push_result_types(
+                self._infer_result_ok_type(e)
+            )
+            try:
+                for arm in e.arms:
+                    pat = self.pattern_to_rust(arm.pattern)
+                    guard = ""
+                    if arm.guard is not None:
+                        guard = f" if {self.expr_to_rust(arm.guard)}"
+                    err_name = self._err_binding_name(arm.pattern)
+                    if err_name is not None:
+                        previous = self.binding_types.get(err_name)
+                        self.binding_types[err_name] = "String"
+                        try:
+                            inner = (
+                                self._block_as_expr(arm.body)
+                                if isinstance(arm.body, Block)
+                                else self.expr_to_rust(arm.body)
+                            )
+                        finally:
+                            if previous is None:
+                                self.binding_types.pop(err_name, None)
+                            else:
+                                self.binding_types[err_name] = previous
+                        arms.append(
+                            f"Err(__polyglot_err){guard} => {{ "
+                            f"let {err_name} = __polyglot_err_text(&__polyglot_err); "
+                            f"{inner} }}"
                         )
-                    finally:
-                        if previous is None:
-                            self.binding_types.pop(err_name, None)
-                        else:
-                            self.binding_types[err_name] = previous
-                    arms.append(
-                        f"Err(__polyglot_err){guard} => {{ "
-                        f"let {err_name} = __polyglot_err_text(&__polyglot_err); "
-                        f"{inner} }}"
-                    )
-                    continue
-                if isinstance(arm.body, Block):
-                    body = f"{{ {self._block_as_expr(arm.body)} }}"
-                else:
-                    body = self.expr_to_rust(arm.body)
-                arms.append(f"{pat}{guard} => {body}")
+                        continue
+                    if isinstance(arm.body, Block):
+                        body = f"{{ {self._block_as_expr(arm.body)} }}"
+                    else:
+                        body = self.expr_to_rust(arm.body)
+                    arms.append(f"{pat}{guard} => {body}")
+            finally:
+                self._result_types = previous_result_types
             nested = self._nested_slice_match(e)
             if nested is not None:
                 return f"({nested})"
@@ -4112,11 +4126,25 @@ class RustCodegen:
                 if ty is not None:
                     p = f"{p}: {self.type_to_rust(ty)}"
                 params.append(p)
-            body = (
-                self._block_as_expr(e.body)
-                if isinstance(e.body, Block)
-                else self.expr_to_rust(e.body)
-            )
+            annotated_ok = None
+            if (
+                e.ret is not None
+                and isinstance(e.ret, TypeName)
+                and e.ret.name == "Result"
+                and len(e.ret.args) == 2
+            ):
+                annotated_ok = self.type_to_rust(e.ret.args[0])
+            elif e.ret is None:
+                annotated_ok = self._infer_result_ok_type(e.body)
+            previous = self._push_result_types(annotated_ok, force=True)
+            try:
+                body = (
+                    self._block_as_expr(e.body)
+                    if isinstance(e.body, Block)
+                    else self.expr_to_rust(e.body)
+                )
+            finally:
+                self._result_types = previous
             ret = ""
             if e.ret is not None:
                 ret = f" -> {self.type_to_rust(e.ret)}"
@@ -4569,6 +4597,49 @@ class RustCodegen:
             return self.expr_to_rust(expr.operand)
         return self.expr_to_rust(expr)
 
+    def _infer_result_ok_type(self, expr: Expr | None) -> str | None:
+        """Best-effort ``T`` of a ``Result<T, _>`` expression from its shape.
+
+        Used when no annotation is in scope (closure bodies, bare blocks and
+        match/if arms). Returning ``None`` means "no evidence", not "not a
+        Result".
+        """
+        if expr is None:
+            return None
+        if isinstance(expr, ResultOk):
+            return self._expr_type(expr.value)
+        if isinstance(expr, Block):
+            return self._infer_result_ok_type(expr.tail)
+        if isinstance(expr, IfExpr):
+            return self._combine_result_ok_types((expr.then_block, expr.else_branch))
+        if isinstance(expr, IfLet):
+            return self._combine_result_ok_types((expr.then_block, expr.else_branch))
+        if isinstance(expr, MatchExpr):
+            return self._combine_result_ok_types(tuple(arm.body for arm in expr.arms))
+        return None
+
+    def _combine_result_ok_types(self, exprs) -> str | None:
+        found: str | None = None
+        for expr in exprs:
+            candidate = self._infer_result_ok_type(expr)
+            if candidate is None:
+                continue
+            if found is None:
+                found = candidate
+            elif candidate != found:
+                return None
+        return found
+
+    def _push_result_types(
+        self, ok_type: str | None, *, force: bool = False
+    ) -> tuple[str, str] | None:
+        """Enter a `Result<T, _>` scope; leave the scope untouched if unknown."""
+        previous = self._result_types
+        if ok_type is None and not force:
+            return previous
+        self._result_types = (ok_type, "PyErr") if ok_type is not None else None
+        return previous
+
     def _block_as_expr(self, block: Block) -> str:
         parts: list[str] = []
         for stmt in block.stmts:
@@ -4585,7 +4656,11 @@ class RustCodegen:
             elif isinstance(stmt, ExprStmt):
                 parts.append(f"{self.expr_to_rust(stmt.expr)};")
         if block.tail is not None:
-            parts.append(self.expr_to_rust(block.tail))
+            previous = self._push_result_types(self._infer_result_ok_type(block.tail))
+            try:
+                parts.append(self.expr_to_rust(block.tail))
+            finally:
+                self._result_types = previous
         else:
             parts.append("()")
         return " ".join(parts)
