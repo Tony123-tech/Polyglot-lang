@@ -116,3 +116,33 @@ def test_copy_with_an_owned_field_is_rejected(tmp_path: Path, backend: str) -> N
     assert result.returncode != 0
     assert "#[derive(Copy)] requires every field to be Copy" in result.stderr
     assert "`text` is String" in result.stderr
+
+
+NESTED_AND_EMPTY = """\
+#[derive(Copy)]
+struct Outer { inner: Inner }
+
+#[derive(Copy)]
+struct Marker {}
+
+#[derive(Copy)]
+struct Inner { x: i64 }
+
+fn main() -> i64 {
+    let a = Outer { inner: Inner { x: 1 } };
+    let b = a;
+    let m = Marker {};
+    let n = m;
+    println!("{}", a.inner.x + b.inner.x);
+    return 0;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_nested_and_empty_copy_structs(tmp_path: Path, backend: str) -> None:
+    # A Copy struct may hold another Copy struct declared later in the file,
+    # and an empty struct is Copy too.
+    result = _run(tmp_path, NESTED_AND_EMPTY, backend)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "2"

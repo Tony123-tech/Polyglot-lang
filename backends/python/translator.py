@@ -2968,6 +2968,11 @@ class Translator:
                             self._binding_type_name(method.ret)
                         )
 
+        # Copy-ness of a struct may depend on another `#[derive(Copy)]` struct
+        # declared later in the file, so resolve it to a fixed point before
+        # `translate_struct` validates any single struct on its own.
+        self._resolve_derived_copy_structs(program)
+
         # Pass 2: emit statements. impl blocks are consumed here.
         body: list[ast.stmt] = []
         emitted_classes: set[str] = set()
@@ -3560,6 +3565,36 @@ class Translator:
 
     # ---- struct ------------------------------------------------------------
 
+    def _resolve_derived_copy_structs(self, program: Program) -> None:
+        declared = {
+            item.name: item
+            for item in program.items
+            if isinstance(item, StructDecl)
+            and any(
+                attr.name == "derive"
+                and "Copy" in {part.strip() for part in attr.args.split(",")}
+                for attr in item.attributes
+            )
+        }
+        changed = True
+        while changed:
+            changed = False
+            for name, item in declared.items():
+                if name in self._copy_struct_types:
+                    continue
+                copyable = True
+                for _fname, ty, _is_pub in item.fields:
+                    base = getattr(ty, "name", None)
+                    if base == "PhantomData":
+                        continue
+                    if base in _COPY_FIELD_TYPES or base in self._copy_struct_types:
+                        continue
+                    copyable = False
+                    break
+                if copyable:
+                    self._copy_struct_types.add(name)
+                    changed = True
+
     def translate_struct(self, s: StructDecl) -> ast.ClassDef:
         for attr in s.attributes:
             if attr.name != "derive":
@@ -3580,6 +3615,7 @@ class Translator:
                     for name, ty, _is_pub in s.fields
                     if getattr(ty, "name", None) != "PhantomData"
                     and getattr(ty, "name", None) not in _COPY_FIELD_TYPES
+                    and getattr(ty, "name", None) not in self._copy_struct_types
                 ]
                 if bad:
                     raise TranslateError(

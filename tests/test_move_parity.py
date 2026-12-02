@@ -22,6 +22,19 @@ from compiler.core.parser import parse
 # (name, source, expected return value of main)
 ALLOWED = [
     (
+        "read_other_field_after_partial_move",
+        """
+struct Pair { left: String, right: String }
+fn main() -> i64 {
+    let pair = Pair { left: String::from("l"), right: String::from("r") };
+    let left = pair.left;
+    println!("{}{}", left, pair.right);
+    0
+}
+""",
+        0,
+    ),
+    (
         "clone_then_two_uses",
         """
 fn take(s: String) -> i64 { s.len() as i64 }
@@ -141,6 +154,34 @@ fn main() -> i64 {
 
 # (name, source, expected message substring, expected moved/use line pair)
 REJECTED = [
+    (
+        "partial_move_then_whole_use",
+        """
+struct Pair { left: String, right: String }
+fn main() -> i64 {
+    let pair = Pair { left: String::from("l"), right: String::from("r") };
+    let left = pair.left;
+    let whole = pair;
+    println!("{}{}", left, whole.right);
+    0
+}
+""",
+        "use of partially moved value: `pair`",
+        (5, 6),
+    ),
+    (
+        "repeat_non_copy_value",
+        """
+fn main() -> i64 {
+    let text = String::from("hi");
+    let many = [text; 3];
+    println!("{}", many[0]);
+    0
+}
+""",
+        "use of moved value: `text`",
+        (4, 4),
+    ),
     (
         "second_call",
         """
@@ -366,7 +407,8 @@ def test_rejected_programs_raise_identical_e009(
 
 
 def test_e009_text_is_the_standard_five_lines() -> None:
-    program = _program(REJECTED[0][1])
+    source = next(case[1] for case in REJECTED if case[0] == "move_then_read")
+    program = _program(source)
     with pytest.raises(MoveError) as error:
         check_moves(program)
     rendered = str(error.value)

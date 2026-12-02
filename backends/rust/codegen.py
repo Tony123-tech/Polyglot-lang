@@ -1687,6 +1687,33 @@ class RustCodegen:
 
         from compiler.analysis.termination import check_program
 
+        # A Copy struct may name another Copy struct declared later in the file;
+        # resolve transitively before any single struct is validated.
+        declared = {
+            item.name: item
+            for item in program.items
+            if isinstance(item, StructDecl)
+            and any(
+                attr.name == "derive"
+                and "Copy" in {part.strip() for part in attr.args.split(",")}
+                for attr in item.attributes
+            )
+        }
+        changed = True
+        while changed:
+            changed = False
+            for name, item in declared.items():
+                if name in self.copy_struct_names:
+                    continue
+                if all(
+                    (isinstance(ty, TypeName) and ty.name == "PhantomData")
+                    or self.type_to_rust(ty) in _COPY_FIELD_TYPES
+                    or (isinstance(ty, TypeName) and ty.name in self.copy_struct_names)
+                    for _n, ty, _p in item.fields
+                ):
+                    self.copy_struct_names.add(name)
+                    changed = True
+
         self._proven_terminating = check_program(program)
         for item in program.items:
             if isinstance(item, StructDecl):
@@ -2218,6 +2245,7 @@ class RustCodegen:
                 for name, ty, _is_pub in s.fields
                 if not (isinstance(ty, TypeName) and ty.name == "PhantomData")
                 and self.type_to_rust(ty) not in _COPY_FIELD_TYPES
+                and not (isinstance(ty, TypeName) and ty.name in self.copy_struct_names)
             ]
             if bad:
                 raise TranslateError(
@@ -3901,14 +3929,27 @@ class RustCodegen:
                     and isinstance(right_pat, PatIdent)
                     and isinstance(body.left, Ident)
                     and isinstance(body.right, Ident)
-                    and body.left.name == left_pat.name
-                    and body.right.name == right_pat.name
                 ):
-                    return (
-                        f"{recv}.sort_by(|{left_pat.name}, "
-                        f"{right_pat.name}| {left_pat.name}.cmp("
-                        f"{right_pat.name}))"
-                    )
+                    # `a - b` sorts ascending, `b - a` descending; only the
+                    # identity of the two operands matters.
+                    if (
+                        body.left.name == left_pat.name
+                        and body.right.name == right_pat.name
+                    ):
+                        return (
+                            f"{recv}.sort_by(|{left_pat.name}, "
+                            f"{right_pat.name}| {left_pat.name}.cmp("
+                            f"{right_pat.name}))"
+                        )
+                    if (
+                        body.left.name == right_pat.name
+                        and body.right.name == left_pat.name
+                    ):
+                        return (
+                            f"{recv}.sort_by(|{left_pat.name}, "
+                            f"{right_pat.name}| {right_pat.name}.cmp("
+                            f"{left_pat.name}))"
+                        )
             if (
                 e.method == "sort_by_key"
                 and len(e.args) == 1

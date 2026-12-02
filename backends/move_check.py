@@ -420,7 +420,9 @@ class MoveChecker:
                 if name in self.copy_types:
                     continue
                 fields = self.structs.get(name)
-                if not fields:
+                if fields is None:
+                    # `struct Marker {}` is a perfectly Copy struct; an empty
+                    # field dict is falsy but must not be skipped.
                     continue
                 if all(
                     is_copy(ty, frozenset(self.copy_types)) for ty in fields.values()
@@ -662,10 +664,34 @@ class MoveChecker:
         if isinstance(expr, MethodCall):
             return self._method_call(expr)
         if isinstance(expr, Field):
-            receiver_ty = self._eval(expr.receiver)
-            return (self.structs.get(_type_base(receiver_ty) or "") or {}).get(
+            if isinstance(expr.receiver, Ident):
+                # Reading `p.b` is fine after `p.a` moved; only a whole-value
+                # use of `p` is rejected.
+                receiver_ty = self._read(expr.receiver, whole=False)
+            else:
+                receiver_ty = self._eval(expr.receiver)
+            field_ty = (self.structs.get(_type_base(receiver_ty) or "") or {}).get(
                 expr.name
             )
+            if consume and not self._is_copy(field_ty):
+                # `let x = p.a;` moves one field out of `p`; the whole value is
+                # no longer usable even though it was never moved as a unit.
+                name = expr.receiver.name if isinstance(expr.receiver, Ident) else None
+                info = self.locals.get(name) if name else None
+                if info is not None and not self._is_copy(info.ty):
+                    if expr.name in info.moved_fields:
+                        raise MoveError(
+                            name,
+                            info.partial_at or expr.line,
+                            expr.line,
+                            expr.col,
+                            span=expr.span,
+                            kind="field",
+                        )
+                    info.moved_fields.add(expr.name)
+                    if info.partial_at is None:
+                        info.partial_at = expr.line
+            return field_ty
         if isinstance(expr, Index):
             receiver_ty = self._eval(expr.receiver)
             self._eval(expr.index)
@@ -687,8 +713,20 @@ class MoveChecker:
             types = [self._eval(elem, consume=True) for elem in expr.elems]
             return f"[{types[0] if types else '?'}]"
         if isinstance(expr, RepeatArray):
-            elem_ty = self._eval(expr.elem)
+            # `[s; 3]` repeats by Copy, so a non-Copy element is moved once
+            # into a place that cannot duplicate it.
+            elem_ty = self._eval(expr.elem, consume=True)
             self._eval(expr.count)
+            if not self._is_copy(elem_ty):
+                name = expr.elem.name if isinstance(expr.elem, Ident) else "this value"
+                raise MoveError(
+                    name,
+                    expr.line,
+                    expr.line,
+                    expr.col,
+                    span=expr.span,
+                    kind="repeat",
+                )
             return f"[{elem_ty or '?'}]"
         if isinstance(expr, StructLiteral):
             for name, value in expr.fields:
@@ -946,13 +984,13 @@ class MoveChecker:
         return then_ty if then_ty == else_ty else None
 
     def _match(self, expr: MatchExpr) -> str | None:
-        self._eval(expr.scrutinee)
+        scrutinee_ty = self._eval(expr.scrutinee)
         entry = {name: local.clone() for name, local in self.locals.items()}
         states = []
         types = []
         for arm in expr.arms:
             self.locals = {name: local.clone() for name, local in entry.items()}
-            self._bind_pattern(arm.pattern, None, arm.line)
+            self._bind_pattern(arm.pattern, scrutinee_ty, arm.line)
             if arm.guard is not None:
                 self._eval(arm.guard)
             types.append(self._eval(arm.body))
