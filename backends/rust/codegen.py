@@ -2768,6 +2768,13 @@ class RustCodegen:
                     "pyo3::exceptions::PyRuntimeError::new_err("
                     f"({factory})()))"
                 )
+            if e.method == "context" and len(e.args) == 1:
+                message = self.expr_to_rust(e.args[0])
+                return (
+                    f"{recv}.map_err(|__polyglot_cause| "
+                    "pyo3::exceptions::PyRuntimeError::new_err(format!("
+                    f'"{{}}: {{}}", {message}, __polyglot_err_text(&__polyglot_cause))))'
+                )
             if e.method == "map_err" and len(e.args) == 1:
                 return f"{recv}.map_err({self.expr_to_rust(e.args[0])})"
             if e.method == "unwrap" and not e.args:
@@ -3402,6 +3409,27 @@ class RustCodegen:
                 guard = ""
                 if arm.guard is not None:
                     guard = f" if {self.expr_to_rust(arm.guard)}"
+                err_name = self._err_binding_name(arm.pattern)
+                if err_name is not None:
+                    previous = self.binding_types.get(err_name)
+                    self.binding_types[err_name] = "String"
+                    try:
+                        inner = (
+                            self._block_as_expr(arm.body)
+                            if isinstance(arm.body, Block)
+                            else self.expr_to_rust(arm.body)
+                        )
+                    finally:
+                        if previous is None:
+                            self.binding_types.pop(err_name, None)
+                        else:
+                            self.binding_types[err_name] = previous
+                    arms.append(
+                        f"Err(__polyglot_err){guard} => {{ "
+                        f"let {err_name} = __polyglot_err_text(&__polyglot_err); "
+                        f"{inner} }}"
+                    )
+                    continue
                 if isinstance(arm.body, Block):
                     body = f"{{ {self._block_as_expr(arm.body)} }}"
                 else:
@@ -3718,6 +3746,7 @@ class RustCodegen:
             return "Option"
         if isinstance(expr, MethodCall) and expr.method in {
             "map",
+            "context",
             "map_err",
             "and_then",
             "or_else",

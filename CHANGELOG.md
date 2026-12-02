@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Result::context(message)` prefixes an error layer, so chained calls read
+  outermost first on both backends (SPEC 10.229).
+- An `Err(e)` arm in a match expression binds the message, not the native
+  exception object (SPEC 10.229).
+
 - `docs --export DIR` writes a self-contained HTML bundle (escaped, one page
   per markdown file plus an index), `docs --watch` re-lists on changes, and
   `docs --serve --open` opens the bound URL (SPEC 10.228).

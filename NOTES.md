@@ -24,6 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `Result::context` chains messages on both lowerings; a match-expression Err arm now matches the statement form
 - `docs --export/--watch/--open` complete the docs surface; export escapes markup and needs no renderer
 - `visualizer --theme` appends a `:root` override (and wraps it in a media query for `auto`); `dark` is byte-identical to before
 - `bench` flags: warm-up is discarded and reported, `--profile` reuses the profile renderer, `--compare` diffs a previous `--json`
@@ -32,7 +33,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3773 passed, 90 skipped, 673 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3858 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3777 passed, 90 skipped, 667 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 663 passed, 4 skipped, 3867 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4074,3 +4075,38 @@ index, because a static bundle that depends on a renderer is not static.
 continuous `ls` rather than a server. `--open` is deliberately tied to
 `--serve`: opening a browser at a URL nobody is serving is a broken command,
 so the pair reports exit 2 instead of launching a tab that cannot load.
+
+
+## Error context — and a parity bug it exposed
+
+### Symptom
+
+There was no way to say what an error was about: an `Err("bad digit")` reached
+the top with one line naming the leaf, and no call site could add its own
+layer. While adding `Result::context`, the same error printed as
+`reading config: bad digit` after a `match` *statement* and as
+`RuntimeError: reading config: bad digit` after a `match` *expression*.
+
+### Cause
+
+`Result::context` did not exist on either lowering. The parity difference was
+older: the statement emitter had learned to bind the message
+(`__polyglot_err_text`), the expression emitter had not, and the expression
+emitter is the one a `main` body usually reaches because a tail `match` is a
+value.
+
+### Fix
+
+`context` maps the error through the message on both backends. The native side
+must keep the `PyErr` carrier because a function returning `Result` compiles to
+`PyResult`, so the wrapper builds a `PyRuntimeError` whose text is the chain —
+using the existing helper, not `Display`, which would have carried the
+exception type prefix into the message. The expression emitter now mirrors the
+statement emitter's `Err(name)` binding, including the `String` binding type
+inside the arm.
+
+### Lesson
+
+Two code paths that produce the same syntax can drift silently, and the drift
+only shows in the output text. The chain made it visible; pinning both shapes
+in one test keeps it visible.

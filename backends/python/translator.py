@@ -1996,6 +1996,11 @@ class _Result:
             raise _ResultErrSentinel(self)
         return self._value
 
+    def context(self, message):
+        if self._is_ok:
+            return self
+        return _Result.from_err(f"{message}: {self._value}")
+
     def map_err(self, f):
         if self._is_ok:
             return self

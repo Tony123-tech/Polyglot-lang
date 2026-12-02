@@ -1022,6 +1022,9 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 
 - **10.228** `docs --export DIR`, `docs --watch`, and `docs --serve --open`. `--export` writes one escaped HTML page per `docs/*.md` plus an `index.html` linking them, so the bundle opens from disk with no server and no renderer; markup in the markdown is escaped, not interpreted. `--watch` prints the listing and re-prints it whenever a markdown file appears, changes or is removed; it runs until interrupted. `--open` requires `--serve` and opens the bound URL in the default browser after the server is listening; combining `--open` without `--serve` is a usage error (exit `2`). `--serve`, `--port` and `--host` are unchanged (`10.94`).
 
+- **10.229** `Result::context(message)` attaches a layer to an error. On `Ok` it returns the receiver unchanged; on `Err` it yields an error whose text is `message: inner`, so repeated calls read outermost first (`outer: reading config: bad digit`). The method is available on both lowerings through one spelling, and an `Err(e)` binding in a `match` *expression* binds the error message exactly as it does in a `match` statement — the expression form previously bound the host exception and printed a type prefix on the Rust lowering.
+
+- **11.43** `Result::context` builds a message chain on both backends, and an `Err(e)` arm in a match expression now binds the message rather than the host exception (10.229). Fast baseline 3777 passed / 90 skipped, slow 663 passed / 4 skipped.
 - **11.42** `docs --export` builds a self-contained HTML bundle, `docs --watch` re-lists on file changes, and `docs --serve --open` opens the bound URL; `--open` without `--serve` exits `2` (10.228). Fast baseline 3773 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.41** `visualizer --theme`, and the bookkeeping surfaces (`telemetry --section hotpatch`, the `check` flag combinations, the visualizer's host/port/no-open/verbose) are covered by tests instead of standing rows in the skip table (10.227). Fast baseline 3768 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.40** `bench` gains `--iterations` (alias of `--rounds`), `--warmup`, `--profile` and `--compare`, each informational and none introducing a threshold (10.226). Fast baseline 3763 passed / 90 skipped, slow 659 passed / 4 skipped.
@@ -1038,8 +1041,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3773 passed, 90 skipped, 673 deselected.
-- `pytest -q -m slow`: 659 passed, 3858 deselected.
+- `pytest -q`: 3777 passed, 90 skipped, 667 deselected.
+- `pytest -q -m slow`: 663 passed, 3867 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary
