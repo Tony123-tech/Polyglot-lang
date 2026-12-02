@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import fields, is_dataclass
 from typing import Any
 
@@ -133,10 +134,15 @@ class BorrowError(MoveError):
         return self.format()
 
 
-# Structs whose declaration says `derive(Copy)`. Filled in by
-# `check_program_borrows` before it walks any function, because a copy struct
-# behaves like a scalar everywhere it is used.
-_EXTRA_COPY: frozenset[str] = frozenset()
+# Structs whose declaration says `derive(Copy)`. `check_program_borrows`
+# fills this in before it walks any function, because a copy struct behaves
+# like a scalar everywhere it is used. It is thread-local: two concurrent
+# checks (LSP, parallel tests) must not overwrite each other's set.
+_COPY_STATE = threading.local()
+
+
+def _extra_copy() -> frozenset[str]:
+    return getattr(_COPY_STATE, "types", frozenset())
 
 
 def _is_copy(ty: Any) -> bool:
@@ -145,7 +151,7 @@ def _is_copy(ty: Any) -> bool:
     if isinstance(ty, TypeTuple):
         return all(_is_copy(e) for e in ty.elems)
     return isinstance(ty, TypeName) and (
-        ty.name in _COPY_TYPES or ty.name in _EXTRA_COPY or ty.name == "PhantomData"
+        ty.name in _COPY_TYPES or ty.name in _extra_copy() or ty.name == "PhantomData"
     )
 
 
@@ -162,7 +168,7 @@ def _is_owned(expr: Any, owned: set[str], ret_types: dict[str, Any]) -> bool:
         return _is_owned(expr.inner, owned, ret_types)
     if isinstance(expr, Ident):
         return expr.name in owned
-    if isinstance(expr, StructLiteral) and expr.path in _EXTRA_COPY:
+    if isinstance(expr, StructLiteral) and expr.path in _extra_copy():
         # A struct that derives `Copy` is duplicated on use, so building one
         # never puts a move obligation on the binding that holds it.
         return False
@@ -247,7 +253,9 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         n = p.pattern.name if isinstance(p.pattern, (PatIdent, PatBinding)) else None
         if n and n != "self":
             states[n] = "alive"
-            if p.ty is not None and not _is_copy(p.ty):
+            # `own s: String` takes ownership even when the type itself is
+            # Copy-shaped; the callee still destroys it at the end.
+            if p.is_owned or (p.ty is not None and not _is_copy(p.ty)):
                 owned.add(n)
 
     def fail(
@@ -404,6 +412,33 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 else:
                     v_expr(a)
             return
+
+        def argument(inner: Any) -> None:
+            if isinstance(inner, Unary) and inner.op in {"&", "&mut"}:
+                v_expr(inner)
+            elif isinstance(inner, Ident) and inner.name in owned:
+                consume(inner.name, "move", inner)
+            else:
+                v_expr(inner)
+
+        if isinstance(e, (OptionSome, ResultOk, ResultErr)):
+            # Building `Some(s)` / `Ok(s)` / `Err(s)` moves `s` into the
+            # constructor; the old dataclass fall-through only read it.
+            return argument(e.value)
+        if isinstance(e, TupleExpr):
+            for item in e.elems:
+                argument(item)
+            return
+        if isinstance(e, ArrayExpr):
+            for item in e.elems:
+                argument(item)
+            return
+        if isinstance(e, StructLiteral):
+            for _name, value in e.fields:
+                argument(value)
+            if e.rest is not None:
+                argument(e.rest)
+            return
         if isinstance(e, MacroCall):
             if isinstance(e.args, str):
                 return
@@ -493,6 +528,16 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             # the two states at the top of the loop, then run it again -- any
             # violation the second pass reports is real on every later
             # iteration.
+            if isinstance(e, For):
+                # The loop variable is bound by the pattern on every
+                # iteration; without registering it a `drop(x)` inside the
+                # body looked like an unknown name.
+                pattern = e.pattern
+                if isinstance(pattern, (PatIdent, PatBinding)):
+                    n = pattern.name
+                    release(n)
+                    states[n] = "alive"
+                    owned.discard(n)
             pre = dict(states)
             v_blk(e.body)
             tail = dict(states)
@@ -508,6 +553,12 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             states.update(header)
             loop_reentry = True
             try:
+                # The condition runs again on every iteration, so a value
+                # released in the body is read here on the second pass.
+                if isinstance(e, While):
+                    v_expr(e.cond)
+                elif isinstance(e, WhileLet):
+                    v_expr(e.value)
                 v_blk(e.body)
             finally:
                 loop_reentry = False
@@ -523,6 +574,9 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
 
     def v_blk(blk: Block) -> None:
         before = set(states)
+        outer_states = dict(states)
+        outer_owned = set(owned)
+        shadowed: dict[str, tuple[str, int, tuple[int, int] | None, bool]] = {}
         for s in blk.stmts:
             if isinstance(s, LetStmt):
                 n = (
@@ -531,6 +585,16 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     else None
                 )
                 v = s.value
+                if n and n in outer_states and n not in shadowed:
+                    # `let text = ...` inside a block shadows the outer
+                    # `text`: remember the outer binding and put it back when
+                    # the block ends.
+                    shadowed[n] = (
+                        outer_states[n],
+                        state_at.get(n, 0),
+                        state_span.get(n),
+                        n in outer_owned,
+                    )
                 if (
                     n
                     and isinstance(v, Unary)
@@ -576,14 +640,30 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         for k in list(states):
             if k not in before:
                 release(k)
+                del states[k]
+                state_at.pop(k, None)
+                state_span.pop(k, None)
+                owned.discard(k)
+        for k, (state, at, span, was_owned) in shadowed.items():
+            states[k] = state
+            if at:
+                state_at[k] = at
+            else:
+                state_at.pop(k, None)
+            if span is not None:
+                state_span[k] = span
+            else:
+                state_span.pop(k, None)
+            if was_owned:
+                owned.add(k)
+            else:
+                owned.discard(k)
 
     v_blk(fn.body)
 
 
 def _derived_copy_types(program: Program) -> frozenset[str]:
     """Structs that derive `Copy` and whose fields are all Copy themselves."""
-
-    global _EXTRA_COPY
 
     fields_by_name: dict[str, list[Any]] = {}
     wanted: set[str] = set()
@@ -596,17 +676,19 @@ def _derived_copy_types(program: Program) -> frozenset[str]:
                 continue
             if "Copy" in {part.strip() for part in attr.args.split(",")}:
                 wanted.add(it.name)
-    _EXTRA_COPY = frozenset()
+    resolved: frozenset[str] = frozenset()
+    _COPY_STATE.types = resolved
     changed = True
     while changed:
         changed = False
         for name in sorted(wanted):
-            if name in _EXTRA_COPY:
+            if name in resolved:
                 continue
             if all(_is_copy(ty) for ty in fields_by_name.get(name, [])):
-                _EXTRA_COPY = _EXTRA_COPY | {name}
+                resolved = resolved | {name}
+                _COPY_STATE.types = resolved
                 changed = True
-    return _EXTRA_COPY
+    return resolved
 
 
 def check_program_borrows(program: Program) -> None:
@@ -618,7 +700,12 @@ def check_program_borrows(program: Program) -> None:
         elif isinstance(it, ImplBlock):
             for m in it.items:
                 if isinstance(m, FnDecl):
-                    ret_types[m.name] = m.ret
+                    # A method and a free function may share a name; a plain
+                    # name key would let whichever comes last win and give the
+                    # other caller the wrong return type. Methods are looked
+                    # up through `MethodCall`, never by bare name, so only
+                    # fill a name the free functions did not claim.
+                    ret_types.setdefault(m.name, m.ret)
     for it in program.items:
         if isinstance(it, FnDecl):
             check_function_borrows(it, ret_types)
