@@ -1123,6 +1123,21 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   third by making the wrapper's drop forget the value; Python tracks the state
   in the wrapper and suppresses `__del__`.
 
+- **10.239** `AtomicBool`, `AtomicI32`, `AtomicI64`, `AtomicU32`, `AtomicU64`
+  and `AtomicUsize` are scalar atomics. `AtomicX::new` builds one, `load`,
+  `store`, `fetch_add` and `fetch_sub` take an `Ordering` token and `fetch_*`
+  return the previous value. `Ordering::{Relaxed, Acquire, Release, AcqRel,
+  SeqCst}` is accepted by every backend and carried to the native atomic; with
+  one thread it cannot reorder anything observable. A static may hold one.
+- **10.240** `Mutex<T>` and `RwLock<T>` hand out guards over one value:
+  `Mutex::lock` and `RwLock::write` give exclusive access, `RwLock::read`
+  shared access; `*g` reads and `*g = v` writes. A conflicting acquire fails
+  with "already locked" instead of blocking, because the language runs one
+  thread. Native uses `RwLock` internally (the class must stay `Send`); Python
+  tracks the guard state on the wrapper.
+
+- **11.53** `Mutex` and `RwLock` hand out exclusive and shared guards that never block on the single thread (10.240).
+- **11.52** Scalar atomics take an `Ordering` token and report the same values on both backends (10.239).
 - **11.51** `RefCell`, `UnsafeCell` and `ManuallyDrop` provide runtime-checked interior mutability and suppressed drop (10.238).
 - **11.50** `Box<T>`, `Rc<T>` and `Arc<T>` read through, clone with a count and hold struct fields on both backends (10.237).
 - **11.49** A user `drop(&mut self)` method runs at scope exit, on `drop(x)` and at the return of a by-value callee on both backends (10.236). Fast baseline 3802 passed / 90 skipped, slow 680 passed / 4 skipped.

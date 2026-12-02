@@ -301,6 +301,58 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// `Mutex<T>` in a single-threaded language: one exclusive guard. A second
+/// lock while a guard lives reports a conflict instead of blocking.
+#[allow(dead_code)]
+struct PolyglotMutex<T> {
+    cell: std::sync::RwLock<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotMutex<T> {
+    fn new(value: T) -> Self {
+        Self {
+            cell: std::sync::RwLock::new(value),
+        }
+    }
+
+    fn lock(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        match self.cell.try_write() {
+            Ok(guard) => guard,
+            Err(_) => panic!("already locked"),
+        }
+    }
+}
+
+/// `RwLock<T>`: any number of readers or one writer.
+#[allow(dead_code)]
+struct PolyglotRwLock<T> {
+    cell: std::sync::RwLock<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotRwLock<T> {
+    fn new(value: T) -> Self {
+        Self {
+            cell: std::sync::RwLock::new(value),
+        }
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, T> {
+        match self.cell.try_read() {
+            Ok(guard) => guard,
+            Err(_) => panic!("already locked"),
+        }
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        match self.cell.try_write() {
+            Ok(guard) => guard,
+            Err(_) => panic!("already locked"),
+        }
+    }
+}
+
 /// `RefCell<T>` with a runtime borrow state. The native class must stay
 /// `Send`, so the state is a `RwLock`; a conflicting borrow reports the same
 /// message as the Python backend instead of blocking.
@@ -1287,6 +1339,18 @@ _COPY_FIELD_TYPES = frozenset(
 )
 
 
+_ATOMIC_TYPE_NAMES = frozenset(
+    {
+        "AtomicBool",
+        "AtomicI32",
+        "AtomicI64",
+        "AtomicU32",
+        "AtomicU64",
+        "AtomicUsize",
+    }
+)
+
+
 class RustCodegen:
     """Generate Rust source (with PyO3) from a Polyglot Program."""
 
@@ -1569,7 +1633,9 @@ class RustCodegen:
             if not (
                 item.path.startswith("std::collections::")
                 and leaf in {"BTreeMap", "HashMap", "HashSet"}
-            ):
+            ) and not item.path.startswith("std::sync::atomic"):
+                # Atomic scalars are always emitted fully qualified; importing
+                # them again collides with the prelude's own atomic imports.
                 self.emit(f"use {item.path};")
         elif isinstance(item, ModDecl):
             if item.items is not None:
@@ -1996,6 +2062,14 @@ class RustCodegen:
                 "RefCell",
                 "UnsafeCell",
                 "ManuallyDrop",
+                "AtomicBool",
+                "AtomicI32",
+                "AtomicI64",
+                "AtomicU32",
+                "AtomicU64",
+                "AtomicUsize",
+                "Mutex",
+                "RwLock",
             }
             if not is_marker and not is_owned_ptr:
                 self.emit("#[pyo3(get, set)]")
@@ -2753,6 +2827,28 @@ class RustCodegen:
         if isinstance(e, Ident):
             return e.name
         if isinstance(e, Path):
+            if (
+                len(e.segments) == 2
+                and e.segments[0] in {"Mutex", "RwLock"}
+                and e.segments[1] == "new"
+            ):
+                wrapper = (
+                    "PolyglotMutex" if e.segments[0] == "Mutex" else "PolyglotRwLock"
+                )
+                return f"{wrapper}::new"
+            if (
+                len(e.segments) == 2
+                and e.segments[0] in _ATOMIC_TYPE_NAMES
+                and e.segments[1] == "new"
+            ):
+                return f"std::sync::atomic::{e.segments[0]}::new"
+            if (
+                len(e.segments) == 2
+                and e.segments[0] == "Ordering"
+                and e.segments[1]
+                in {"Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"}
+            ):
+                return f"std::sync::atomic::Ordering::{e.segments[1]}"
             if e.segments == ["PhantomData"] and e.generic_args:
                 inner = self.type_to_rust(e.generic_args[0])
                 return f"PolyglotPhantom::<{inner}>::new()"
@@ -4202,12 +4298,17 @@ class RustCodegen:
                 return "i64"
             if name == "str":
                 name = "String"
+            if name in _ATOMIC_TYPE_NAMES:
+                return f"std::sync::atomic::{name}"
             if name in self.generic_struct_names:
                 return name
             if ty.args:
                 args = ", ".join(self.type_to_rust(a) for a in ty.args)
                 if name == "PhantomData":
                     return f"PolyglotPhantom<{args}>"
+                if name in {"Mutex", "RwLock"}:
+                    wrapper = "PolyglotMutex" if name == "Mutex" else "PolyglotRwLock"
+                    return f"{wrapper}<{args}>"
                 if name in {"RefCell", "UnsafeCell", "ManuallyDrop"}:
                     wrapper = {
                         "RefCell": "PolyglotRefCell",

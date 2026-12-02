@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `AtomicI64`/`AtomicBool` and friends take an `Ordering` token, and
+  `Mutex`/`RwLock` hand out guards over one value (SPEC 10.239, 10.240).
+
 - `RefCell<T>` checks borrows at runtime, `UnsafeCell<T>` writes without
   checking, and `ManuallyDrop<T>` suppresses a destructor until `take`
   (SPEC 10.238).

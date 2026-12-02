@@ -2480,6 +2480,98 @@ def _runtime_deref_store(target, value) -> None:
     raise TypeError("dereference assignment target is not a mutable slot")
 
 
+_ATOMIC_TYPES = (
+    "AtomicBool",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicUsize",
+)
+
+
+class _Ordering:
+    """`Ordering` is a token on the Python backend; nothing is reordered."""
+
+    Relaxed = "Relaxed"
+    Acquire = "Acquire"
+    Release = "Release"
+    AcqRel = "AcqRel"
+    SeqCst = "SeqCst"
+
+
+class _Atomic:
+    """A single-threaded stand-in for a real atomic scalar."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value) -> None:
+        self._value = value
+
+    def load(self, ordering) -> object:
+        return self._value
+
+    def store(self, value, ordering) -> None:
+        self._value = value
+
+    def fetch_add(self, delta, ordering):
+        previous = self._value
+        self._value = previous + delta
+        return previous
+
+    def fetch_sub(self, delta, ordering):
+        previous = self._value
+        self._value = previous - delta
+        return previous
+
+    def swap(self, value, ordering):
+        previous = self._value
+        self._value = value
+        return previous
+
+
+def _runtime_atomic_new(value) -> _Atomic:
+    return _Atomic(value)
+
+
+class _Mutex:
+    """`Mutex<T>` in a single-threaded language: one exclusive guard."""
+
+    __slots__ = ("_cell",)
+
+    def __init__(self, value) -> None:
+        self._cell = _RefCell(value)
+
+    def lock(self) -> _CellGuard:
+        try:
+            return self._cell.borrow_mut()
+        except RuntimeError:
+            raise RuntimeError("already locked") from None
+
+
+class _RwLock:
+    """`RwLock<T>`: any number of readers or one writer."""
+
+    __slots__ = ("_cell",)
+
+    def __init__(self, value) -> None:
+        self._cell = _RefCell(value)
+
+    def read(self) -> _CellGuard:
+        return self._cell.borrow()
+
+    def write(self) -> _CellGuard:
+        return self._cell.borrow_mut()
+
+
+def _runtime_mutex_new(value) -> _Mutex:
+    return _Mutex(value)
+
+
+def _runtime_rwlock_new(value) -> _RwLock:
+    return _RwLock(value)
+
+
 def _runtime_deref(value):
     if isinstance(value, _Strong):
         return value.value
@@ -2811,6 +2903,10 @@ class Translator:
         ns["_refcell_new"] = _runtime_refcell_new
         ns["_unsafecell_new"] = _runtime_unsafecell_new
         ns["_manual_new"] = _runtime_manual_new
+        ns["_atomic_new"] = _runtime_atomic_new
+        ns["_Ordering"] = _Ordering
+        ns["_mutex_new"] = _runtime_mutex_new
+        ns["_rwlock_new"] = _runtime_rwlock_new
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
@@ -3799,7 +3895,7 @@ class Translator:
             if (
                 isinstance(s.pattern, PatIdent)
                 and isinstance(s.value, MethodCall)
-                and s.value.method in {"borrow_mut", "get"}
+                and s.value.method in {"borrow_mut", "get", "lock", "write"}
             ):
                 guards = getattr(self, "_cell_guard_bindings", None)
                 if guards is None:
@@ -8125,6 +8221,17 @@ class Translator:
                     args=[ast.Constant(value=inner or "_")],
                     keywords=[],
                 )
+            if (
+                len(e.segments) == 2
+                and e.segments[0] == "Ordering"
+                and e.segments[1]
+                in {"Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"}
+            ):
+                return ast.Attribute(
+                    value=ast.Name(id="_Ordering", ctx=ast.Load()),
+                    attr=e.segments[1],
+                    ctx=ast.Load(),
+                )
             if e.segments == ["Option", "None"]:
                 return ast.Call(
                     func=ast.Attribute(
@@ -8232,6 +8339,19 @@ class Translator:
                 ["RefCell", "new"],
                 ["UnsafeCell", "new"],
                 ["ManuallyDrop", "new"],
+                ["Mutex", "new"],
+                ["RwLock", "new"],
+                *[
+                    [name, "new"]
+                    for name in (
+                        "AtomicBool",
+                        "AtomicI32",
+                        "AtomicI64",
+                        "AtomicU32",
+                        "AtomicU64",
+                        "AtomicUsize",
+                    )
+                ],
             ):
                 segment = e.func.segments[1]
                 if segment == "new" and e.func.segments[0] in (
@@ -8245,6 +8365,12 @@ class Translator:
                             e.line,
                             e.col,
                         )
+                    if e.func.segments[0].startswith("Atomic"):
+                        return ast.Call(
+                            func=ast.Name(id="_atomic_new", ctx=ast.Load()),
+                            args=[self.translate_expr(e.args[0])],
+                            keywords=[],
+                        )
                     helper = {
                         "RefCell": "_refcell_new",
                         "UnsafeCell": "_unsafecell_new",
@@ -8252,6 +8378,33 @@ class Translator:
                     }[e.func.segments[0]]
                     return ast.Call(
                         func=ast.Name(id=helper, ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0] in {"Mutex", "RwLock"}:
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            f"`{e.func.segments[0]}::new` takes one argument",
+                            e.line,
+                            e.col,
+                        )
+                    helper = (
+                        "_mutex_new" if e.func.segments[0] == "Mutex" else "_rwlock_new"
+                    )
+                    return ast.Call(
+                        func=ast.Name(id=helper, ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0].startswith("Atomic"):
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            f"`{e.func.segments[0]}::new` takes one argument",
+                            e.line,
+                            e.col,
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_atomic_new", ctx=ast.Load()),
                         args=[self.translate_expr(e.args[0])],
                         keywords=[],
                     )
@@ -9032,7 +9185,12 @@ class Translator:
         return False
 
     def _is_cell_guard_expr(self, expr: Expr) -> bool:
-        if isinstance(expr, MethodCall) and expr.method in {"borrow_mut", "get"}:
+        if isinstance(expr, MethodCall) and expr.method in {
+            "borrow_mut",
+            "get",
+            "lock",
+            "write",
+        }:
             return True
         return isinstance(expr, Ident) and expr.name in getattr(
             self, "_cell_guard_bindings", ()
