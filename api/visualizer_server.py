@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -65,6 +66,10 @@ try:  # pragma: no cover - depends on installation metadata
         VERSION = "0.5.0"
 except Exception:  # pragma: no cover - defensive
     VERSION = "0.4.0"
+
+
+CSRF_HEADER = "X-Polyglot-CSRF"
+CSRF_META = "polyglot-csrf"
 
 
 class BadRequest(ValueError):
@@ -603,8 +608,59 @@ class VisualizerHandler(BaseHTTPRequestHandler):
             raise BadRequest("request body must be a JSON object")
         return payload
 
+    # -- request origin / CSRF ---------------------------------------------
+    def _allowed_hosts(self) -> set[str] | None:
+        return getattr(self.server, "allowed_hosts", None)
+
+    def _host_is_allowed(self) -> bool:
+        allowed = self._allowed_hosts()
+        if allowed is None:
+            return True
+        host = self.headers.get("Host", "").strip().lower()
+        return bool(host) and host in allowed
+
+    def _origin_is_allowed(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin is None:
+            # Non-browser clients (curl, tests) do not send Origin and are
+            # still required to present the CSRF token for POST.
+            return True
+        origin = origin.strip().lower()
+        host = self.headers.get("Host", "").strip().lower()
+        if not host:
+            return False
+        parsed = urlparse(origin)
+        return parsed.scheme == "http" and parsed.netloc.lower() == host
+
+    def _reject_untrusted_origin(self, *, check_csrf: bool) -> bool:
+        """Return True when the request must be rejected."""
+        if not self._host_is_allowed() or not self._origin_is_allowed():
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                "request rejected: Host/Origin is not the local visualizer",
+            )
+            return True
+        if not check_csrf:
+            return False
+        expected = getattr(self.server, "csrf_token", None)
+        supplied = self.headers.get(CSRF_HEADER, "")
+        if (
+            not expected
+            or not supplied
+            or not supplied.isascii()
+            or not secrets.compare_digest(expected, supplied)
+        ):
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                f"request rejected: missing or invalid {CSRF_HEADER} token",
+            )
+            return True
+        return False
+
     # -- routing ------------------------------------------------------------
     def do_GET(self) -> None:
+        if self._reject_untrusted_origin(check_csrf=False):
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if path in ("/", "/index.html", "/visualizer.html"):
@@ -639,6 +695,8 @@ class VisualizerHandler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self) -> None:
+        if self._reject_untrusted_origin(check_csrf=True):
+            return
         path = urlparse(self.path).path
         if path not in ("/api/analyze", "/api/run"):
             self._send_error_json(HTTPStatus.NOT_FOUND, f"unknown path: {path}")
@@ -686,6 +744,13 @@ class VisualizerHandler(BaseHTTPRequestHandler):
     def _serve_index(self) -> None:
         try:
             body = INDEX_FILE.read_bytes()
+            token = str(getattr(self.server, "csrf_token", ""))
+            meta = (f'<meta name="{CSRF_META}" content="{token}">').encode()
+            position = body.lower().find(b"</head>")
+            if position < 0:
+                body = meta + body
+            else:
+                body = body[:position] + meta + body[position:]
             theme = getattr(self.server, "theme", "dark")
             if theme != "dark":
                 # HTML tag names are case-insensitive: locate `</head>` on a
@@ -716,6 +781,8 @@ class VisualizerHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     verbose = False
+    csrf_token = ""
+    allowed_hosts: set[str] | None = None
 
 
 def health_payload() -> dict[str, Any]:
@@ -752,7 +819,33 @@ def make_server(
     server = VisualizerHTTPServer((host, port), VisualizerHandler)
     server.verbose = verbose
     server.theme = theme
+    server.csrf_token = secrets.token_urlsafe(32)
+    server.allowed_hosts = _allowed_hosts_for(host, server.server_address[1])
     return server
+
+
+def _allowed_hosts_for(host: str, port: int) -> set[str] | None:
+    """Host header values the server accepts, or ``None`` to accept any.
+
+    A loopback bind only accepts loopback names; that is what blocks DNS
+    rebinding from resolving ``attacker.example`` to 127.0.0.1.  An explicit
+    non-loopback bind is an intentional remote exposure (``--host``), so the
+    operator-chosen host name is accepted as-is.
+    """
+    loopback = {"127.0.0.1", "localhost", "::1", "[::1]"}
+    host = host.strip().lower()
+    if host in loopback:
+        return {
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            f"[::1]:{port}",
+        }
+    if host in {"0.0.0.0", "::"}:
+        # Wildcard bind: the caller opted into remote exposure. Host
+        # validation cannot enumerate reachable names, so Origin/CSRF remain
+        # the controls; still accept only a port-correct header.
+        return None
+    return {f"{host}:{port}"}
 
 
 def serve(

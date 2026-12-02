@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
+from urllib.parse import urlparse
 
 import pytest
 
@@ -44,11 +45,23 @@ def _serve() -> Any:
         thread.join(timeout=5)
 
 
+def _csrf_token(url: str) -> str:
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    with urlrequest.urlopen(origin + "/", timeout=30) as response:
+        body = response.read().decode("utf-8")
+    match = re.search(r'name="polyglot-csrf" content="([^"]*)"', body)
+    return match.group(1) if match else ""
+
+
 def _post_json(url: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     request = urlrequest.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Polyglot-CSRF": _csrf_token(url),
+        },
         method="POST",
     )
     try:

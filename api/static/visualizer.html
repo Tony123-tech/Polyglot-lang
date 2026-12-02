@@ -903,10 +903,18 @@ function toast(message, isError) {
   }, 4200);
 }
 
+function csrfToken() {
+  const meta = document.querySelector('meta[name="polyglot-csrf"]');
+  return meta ? meta.getAttribute("content") || "" : "";
+}
+
 async function postJSON(url, body, signal) {
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Polyglot-CSRF": csrfToken(),
+    },
     body: JSON.stringify(body),
     signal,
   });

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -11,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
+from urllib.parse import urlparse
 
 import pytest
 
@@ -329,11 +332,52 @@ def _get_json(url: str) -> tuple[int, dict[str, Any]]:
     return status, json.loads(body)
 
 
+def _csrf_token(url: str) -> str:
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    with urlrequest.urlopen(origin + "/", timeout=30) as response:
+        body = response.read().decode("utf-8")
+    match = re.search(r'name="polyglot-csrf" content="([^"]*)"', body)
+    return match.group(1) if match else ""
+
+
+def _raw_request(
+    url: str,
+    *,
+    method: str = "POST",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+) -> tuple[int, dict[str, Any]]:
+    parsed = urlparse(url)
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=30)
+    try:
+        connection.putrequest(
+            method, parsed.path, skip_host=True, skip_accept_encoding=True
+        )
+        for name, value in (headers or {}).items():
+            connection.putheader(name, value)
+        if body is not None:
+            connection.putheader("Content-Length", str(len(body)))
+        connection.endheaders(body)
+        response = connection.getresponse()
+        raw = response.read()
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = {"raw": raw.decode("utf-8", "replace")}
+        return response.status, payload
+    finally:
+        connection.close()
+
+
 def _post_json(url: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     request = urlrequest.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Polyglot-CSRF": _csrf_token(url),
+        },
         method="POST",
     )
     try:
@@ -514,3 +558,91 @@ def test_visualizer_frontend_is_packaged():
     package_data = pyproject["tool"]["setuptools"]["package-data"]
     assert "static/*.html" in package_data["api"]
     assert (ROOT / "api" / "static" / "visualizer.html").is_file()
+
+
+def test_server_html_embeds_csrf_token_and_frontend_sends_it():
+    with _serve() as base:
+        status, body, _ = _get(base + "/")
+    assert status == 200
+    token = re.search(r'name="polyglot-csrf" content="([^"]+)"', body.decode()).group(1)
+    assert len(token) >= 32
+    assert "X-Polyglot-CSRF" in body.decode()
+    assert "csrfToken()" in body.decode()
+
+
+def test_server_get_rejects_foreign_host_header():
+    with _serve() as base:
+        status, payload = _raw_request(
+            base + "/api/health",
+            method="GET",
+            headers={"Host": "attacker.example"},
+        )
+    assert status == 403
+    assert payload["ok"] is False
+    assert "Host/Origin" in payload["error"]
+
+
+def test_server_post_rejects_cross_origin_request():
+    source = "fn main() -> i64 { 1 }"
+    with _serve() as base:
+        token = _csrf_token(base + "/api/analyze")
+        status, payload = _raw_request(
+            base + "/api/run",
+            headers={
+                "Host": urlparse(base).netloc,
+                "Origin": "http://attacker.example",
+                "Content-Type": "application/json",
+                "X-Polyglot-CSRF": token,
+            },
+            body=json.dumps({"source": source, "backends": ["python"]}).encode(),
+        )
+    assert status == 403
+    assert payload["ok"] is False
+
+
+def test_server_post_requires_csrf_token():
+    source = "fn main() -> i64 { 1 }"
+    with _serve() as base:
+        status, payload = _raw_request(
+            base + "/api/run",
+            headers={
+                "Host": urlparse(base).netloc,
+                "Content-Type": "application/json",
+            },
+            body=json.dumps({"source": source, "backends": ["python"]}).encode(),
+        )
+    assert status == 403
+    assert "X-Polyglot-CSRF" in payload["error"]
+
+
+def test_server_post_rejects_wrong_csrf_token():
+    source = "fn main() -> i64 { 1 }"
+    with _serve() as base:
+        status, payload = _raw_request(
+            base + "/api/run",
+            headers={
+                "Host": urlparse(base).netloc,
+                "Content-Type": "application/json",
+                "X-Polyglot-CSRF": "not-the-real-token",
+            },
+            body=json.dumps({"source": source, "backends": ["python"]}).encode(),
+        )
+    assert status == 403
+    assert payload["ok"] is False
+
+
+def test_server_post_accepts_same_origin_with_token():
+    with _serve() as base:
+        token = _csrf_token(base + "/api/analyze")
+        status, payload = _raw_request(
+            base + "/api/analyze",
+            headers={
+                "Host": urlparse(base).netloc,
+                "Origin": base,
+                "Content-Type": "application/json",
+                "X-Polyglot-CSRF": token,
+            },
+            body=json.dumps({"source": "fn main() -> i64 { 1 }"}).encode(),
+        )
+    assert status == 200
+    assert payload["ok"] is True
