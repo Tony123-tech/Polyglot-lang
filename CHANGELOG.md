@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `bench` takes `--iterations` (alias of `--rounds`), `--warmup N`, `--profile`
+  and `--compare FILE`; all remain informational (SPEC 10.226).
+
 - `#[verify]` is now a compile-time gate: the marked function must lie in
   Frame H's bounded scalar subset and every explored path must be decidable,
   otherwise compilation stops with `E002` or `E003` (SPEC 10.225).

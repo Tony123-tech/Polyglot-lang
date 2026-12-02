@@ -24,12 +24,13 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `bench` flags: warm-up is discarded and reported, `--profile` reuses the profile renderer, `--compare` diffs a previous `--json`
 - `#[verify]` runs the bounded symbolic executor before codegen; unprovable or unsupported functions stop compilation
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3757 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3847 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3763 passed, 90 skipped, 663 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 659 passed, 4 skipped, 3853 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4038,3 +4039,14 @@ attribute is what turns "we could prove this" into "this must be proved",
 and that sentence only means something if the compiler also says what it
 cannot prove.
 
+
+
+## `bench` flags — keeping the number honest
+
+The bench rows were skipped because a `--warmup`, `--compare` or `--profile`
+flag could quietly turn a measurement into a claim. The flags are fine; the
+claim is what 10.63 refuses. So `--warmup` discards its runs and says how many
+it discarded, `--compare` prints a ratio with the sentence that a ratio is a
+hint, and `--profile` is the existing `profile --hotspots` renderer applied to
+the sample. `--iterations` is the same action as `--rounds`, spelled the way
+several benchmark tools spell it.

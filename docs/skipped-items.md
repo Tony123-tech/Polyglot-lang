@@ -77,10 +77,6 @@ to work.
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
 | 245 | `impl Trait` async return | Depends on 241-244. |
 | 246-250 | `doc --serve/--open/--watch/--export` upgrades | Verified: `docs --serve/--port/--host` already serves the docs directory read-only, and `--search/--index` exist. `--open` and `--export` are browser/launcher conveniences outside the read-only server contract. |
-| 257 | `bench --compare` | Comparing two machines is exactly what SPEC 10.63 refuses to gate on; the JSON view already lets a caller diff medians. |
-| 258 | `bench --profile` | Profiling has its own command (`profile --hotspots`). |
-| 259 | `bench --warmup` | The measured pipeline includes first-run import cost by design; a warmup flag would silently change the baseline number. |
-| 260 | `bench --iterations` | `--rounds` already sets the repetition count. |
 | 266-270 | `check --all-errors --quiet/--json/--fix/--watch/--format` combinations | Verified: `--all-errors`, `--fix`, `--watch`, `--quiet`, `--json` and `--error-format` are one command; combining `--all-errors` with `--json` prints per-error lines rather than one array, which the help states. |
 | 276-280 | `visualizer --port/--host/--no-open/--verbose/--theme` | Verified except `--theme`: the server already takes host, port, no-open and verbose; themes are 176. |
 | 281 | `#[derive(...)]` with custom defaults | Deriving needs a per-backend code generator for each trait; the attribute is accepted only for the four verified derive-supporting traits in the Rust backend. |

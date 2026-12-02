@@ -877,12 +877,17 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 def cmd_bench(args: argparse.Namespace) -> int:
     from api.bench import measure, report
 
-    samples = measure(rounds=args.rounds)
+    warmup = getattr(args, "warmup", 0)
+    if warmup < 0:
+        print("error: --warmup must not be negative", file=sys.stderr)
+        return 2
+    samples = measure(rounds=args.rounds, warmup=warmup)
     if getattr(args, "json", False):
         print(
             json.dumps(
                 {
                     "rounds": args.rounds,
+                    "warmup": warmup,
                     "samples": [
                         {"name": sample.name, "median_ms": sample.time_ns / 1_000_000}
                         for sample in samples
@@ -891,8 +896,22 @@ def cmd_bench(args: argparse.Namespace) -> int:
             )
         )
         return 0
-    for line in report(samples, rounds=args.rounds):
+    for line in report(samples, rounds=args.rounds, warmup=warmup):
         print(line)
+    if getattr(args, "compare", None):
+        from api.bench import compare
+
+        try:
+            for line in compare(samples, args.compare):
+                print(line)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+    if getattr(args, "profile", False):
+        from api.bench import profile_hotspots
+
+        for line in profile_hotspots():
+            print(line)
     return 0
 
 
@@ -2042,10 +2061,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench_p.add_argument(
         "--rounds",
+        "--iterations",
+        dest="rounds",
         type=int,
         default=5,
         metavar="N",
         help="Runs per measurement; the median is printed (default: 5)",
+    )
+    bench_p.add_argument(
+        "--warmup",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Runs discarded before measuring each sample (default: 0)",
+    )
+    bench_p.add_argument(
+        "--profile",
+        action="store_true",
+        help="Also print the sample's hotspots from cProfile",
+    )
+    bench_p.add_argument(
+        "--compare",
+        default=None,
+        metavar="FILE",
+        help="Compare medians with a previous `bench --json` file",
     )
     bench_p.set_defaults(func=cmd_bench)
 

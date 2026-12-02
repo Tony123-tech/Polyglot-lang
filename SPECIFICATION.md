@@ -1016,6 +1016,9 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 
 - **10.225** `#[verify]` on a function requires a complete bounded symbolic proof from Frame H at compile time. The function's parameters and return type must be scalar (`i8`-`i64`/`isize`/`u8`-`u64`/`usize`/`bool`, or `()`), it must stay inside Frame H's construct subset, and its bounded exploration must finish with every path decidable. Bounds may be declared as `#[verify(max_steps = N, max_unroll = N, max_paths = N)]`; an exhausted bound is `E002`, a construct or signature Frame H cannot model is `E003`, and the check runs in `compiler/analysis/verify_attributes.py` before either backend. A function without the attribute is unaffected.
 
+- **10.226** `polyglot bench` takes `--rounds` (alias `--iterations`), `--warmup N`, `--profile`, and `--compare FILE`. `--warmup` runs N discarded repetitions of each sample before measurement and is echoed in both the human and JSON output, so a warm-up never hides inside a median. `--profile` prints the sample's cProfile hotspots over the program's own functions. `--compare` reads a file written by `bench --json` and prints per-sample baseline, current and ratio; an unreadable file is exit `2`. None of these flags introduces a pass/fail threshold or compares machines as a verdict.
+
+- **11.40** `bench` gains `--iterations` (alias of `--rounds`), `--warmup`, `--profile` and `--compare`, each informational and none introducing a threshold (10.226). Fast baseline 3763 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.39** `#[verify]` is consumed by a compile-time gate: the marked function must lie in Frame H's bounded scalar subset and its symbolic exploration must be complete and proved, otherwise compilation stops with `E002`/`E003`; the CLI now anchors sibling packages on `sys.path` so the formal frame is importable from any working directory (10.225). Fast baseline 3757 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.38** `test --generate --filter` narrows cases by function name and reports the functions it skipped for that reason (10.224). Fast baseline 3750 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.37** v0.4.0 closes the Result/Option combinator tranche: `Option::filter` binds its closure by reference on the Rust lowering (10.222), `Err(e)` in a `match` arm binds the error text rather than the `PyErr` display, and `?` across mixed carriers is rejected by one shared check with the same `E003` text on both backends instead of a Python `AttributeError` and a rustc `E0277` (10.223). `tests/test_combinators.py` pins the chains, the message parity and the mixed rejection. Fast baseline 3747 passed / 90 skipped, slow 658 passed / 4 skipped.
@@ -1029,8 +1032,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3757 passed, 90 skipped, 659 deselected.
-- `pytest -q -m slow`: 659 passed, 3847 deselected.
+- `pytest -q`: 3763 passed, 90 skipped, 663 deselected.
+- `pytest -q -m slow`: 659 passed, 3853 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary
