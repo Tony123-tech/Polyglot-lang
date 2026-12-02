@@ -1550,6 +1550,7 @@ class RustCodegen:
         self.vec_bindings: set[str] = set()
         self.slice_bindings: set[str] = set()
         self.binding_types: dict[str, str] = {}
+        self.vec_element_types: dict[str, str] = {}
         self._function_signatures: dict[str, list[str | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
@@ -2794,6 +2795,20 @@ class RustCodegen:
                 )
                 if binding_type is not None:
                     self.binding_types[stmt.pattern.name] = binding_type
+                if (
+                    isinstance(stmt.ty, TypeName)
+                    and stmt.ty.name == "Vec"
+                    and stmt.ty.args
+                ):
+                    self.vec_element_types[stmt.pattern.name] = self.type_to_rust(
+                        stmt.ty.args[0]
+                    )
+                elif (
+                    isinstance(stmt.value, ArrayExpr)
+                    and stmt.value.elems
+                    and all(isinstance(e, LitFloat) for e in stmt.value.elems)
+                ):
+                    self.vec_element_types[stmt.pattern.name] = "f64"
             if isinstance(stmt.pattern, PatIdent) and (
                 self._is_string_expr(stmt.value)
                 or _is_immutable_ref_to(stmt.ty, "String")
@@ -3856,10 +3871,9 @@ class RustCodegen:
                 return f"{recv}.iter().min().cloned()"
             if e.method == "max" and not e.args:
                 return f"{recv}.iter().max().cloned()"
-            if e.method == "sum" and not e.args:
-                return f"{recv}.iter().copied().sum::<i64>()"
-            if e.method == "product" and not e.args:
-                return f"{recv}.iter().copied().product::<i64>()"
+            if e.method in ("sum", "product") and not e.args:
+                element = self._sequence_element_type(e.receiver) or "i64"
+                return f"{recv}.iter().copied().{e.method}::<{element}>()"
             if e.method in ("strip_prefix", "strip_suffix") and len(e.args) == 1:
                 return (
                     f"{recv}.{e.method}(&{self.expr_to_rust(e.args[0])})"
@@ -4169,16 +4183,50 @@ class RustCodegen:
             return f"{{ {self._block_as_expr(e)} }}"
         return f"/* expr {type(e).__name__} */"
 
+    def _sequence_element_type(self, expr: Expr) -> str | None:
+        """Element type of a `Vec<T>`-shaped receiver when it is statically known."""
+        if isinstance(expr, Ident):
+            element = self.vec_element_types.get(expr.name)
+            if element:
+                return element
+            declared = self.binding_types.get(expr.name) or ""
+            if declared.startswith("Vec<") and declared.endswith(">"):
+                return declared[4:-1]
+        if isinstance(expr, MethodCall) and expr.generic_args:
+            outer = self.type_to_rust(expr.generic_args[0])
+            if outer.startswith("Vec<") and outer.endswith(">"):
+                return outer[4:-1]
+        return None
+
     def _is_string_expr(self, expr: Expr) -> bool:
         if isinstance(expr, LitStr):
             return True
         if isinstance(expr, Ident):
             return expr.name in self.string_bindings
+        if isinstance(expr, Field):
+            if not isinstance(expr.receiver, Ident):
+                return False
+            owner = (self.binding_types.get(expr.receiver.name) or "").split("<")[0]
+            return self.struct_field_types.get(owner, {}).get(expr.name) == "String"
+        if isinstance(expr, Call) and isinstance(expr.func, Ident):
+            return self._function_return_types.get(expr.func.name) == "String"
+        if isinstance(expr, MethodCall) and expr.method == "clone":
+            return self._is_string_expr(expr.receiver)
+        if isinstance(expr, MethodCall) and expr.method in {
+            "to_string",
+            "trim",
+            "trim_start",
+            "trim_end",
+            "to_uppercase",
+            "to_lowercase",
+            "replace",
+            "replacen",
+        }:
+            return True
         if isinstance(expr, MethodCall):
             return expr.method in {
                 "insert_str",
                 "match_indices",
-                "parse",
                 "replace",
                 "replacen",
                 "retain",

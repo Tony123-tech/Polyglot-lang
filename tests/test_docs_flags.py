@@ -24,6 +24,17 @@ def test_export_writes_one_page_per_document_and_an_index(tmp_path: Path) -> Non
     assert "<pre>" in (out / "one.html").read_text(encoding="utf-8")
 
 
+def test_export_escapes_directory_name_in_title(tmp_path: Path) -> None:
+    root = tmp_path / "<b>docs"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "a.md").write_text("# A\n", encoding="utf-8")
+    out = tmp_path / "bundle"
+    export_static(root, out)
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "<b>docs" not in index
+    assert "&lt;b&gt;docs" in index
+
+
 def test_export_escapes_markup(tmp_path: Path) -> None:
     root = tmp_path / "docs"
     root.mkdir()

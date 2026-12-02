@@ -8175,8 +8175,37 @@ class Translator:
                 keywords=[],
             )
         if e.method == "parse" and not e.args:
+            # `.parse::<f64>()` must float(), not int(); the turbofish is the
+            # only place the target type is written.
+            target = (
+                self._binding_type_name(e.generic_args[0]) if e.generic_args else "i64"
+            )
+            if target in {"f32", "f64"}:
+                constructor = "float"
+            elif target in {
+                "i8",
+                "i16",
+                "i32",
+                "i64",
+                "i128",
+                "u8",
+                "u16",
+                "u32",
+                "u64",
+                "u128",
+                "isize",
+                "usize",
+            }:
+                constructor = "int"
+            else:
+                raise TranslateError(
+                    f"parse target type `{target}` is not supported on the "
+                    "Python backend",
+                    e.line,
+                    e.col,
+                )
             return ast.Call(
-                func=ast.Name(id="int", ctx=ast.Load()),
+                func=ast.Name(id=constructor, ctx=ast.Load()),
                 args=[recv],
                 keywords=[],
             )

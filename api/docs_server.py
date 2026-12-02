@@ -136,7 +136,7 @@ def export_static(
     index = target / "index.html"
     index.write_text(
         _INDEX_TEMPLATE.format(
-            title=f"Polyglot docs — {directory.name}",
+            title=html.escape(f"Polyglot docs — {directory.name}"),
             items="\n".join(items),
             count=len(written),
         ),

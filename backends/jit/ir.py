@@ -801,6 +801,12 @@ class FunctionLowering:
                 stmt.col,
             )
         slot = self.lookup_slot(stmt.target.name)
+        if not slot.mutable:
+            raise JITUnsupportedError(
+                f"cannot assign to immutable variable `{stmt.target.name}`",
+                stmt.line,
+                stmt.col,
+            )
         value = self.lower_expr(stmt.value, slot.ty)
         value = self.coerce(value, slot.ty)
         self.emit(LocalSet(slot, value))
@@ -814,6 +820,12 @@ class FunctionLowering:
                 stmt.col,
             )
         slot = self.lookup_slot(stmt.target.name)
+        if not slot.mutable:
+            raise JITUnsupportedError(
+                f"cannot assign to immutable variable `{stmt.target.name}`",
+                stmt.line,
+                stmt.col,
+            )
         left = self.new_temp(slot.ty, "load")
         self.emit(LocalGet(slot, left))
         right = self.lower_expr(stmt.value, slot.ty)
@@ -969,8 +981,9 @@ class FunctionLowering:
             if operand.ty.is_bool:
                 zero = self.new_const(0, BOOL)
                 return self.lower_cmp("==", operand, zero, BOOL)
-            zero = self.new_const(0, operand.ty)
-            return self.lower_cmp("==", operand, zero, operand.ty)
+            # `!` on an integer is a bitwise complement, not a zero test.
+            all_ones = self.new_const(-1, operand.ty)
+            return self.lower_binop_values("^", operand, all_ones, operand.ty, expr)
         if expr.op in {"&", "&mut", "*"}:
             return self.lower_expr(expr.operand, expected)
         raise JITUnsupportedError(f"unsupported unary operator `{expr.op}`")

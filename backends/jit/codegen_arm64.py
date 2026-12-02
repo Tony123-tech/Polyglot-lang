@@ -411,9 +411,20 @@ class Assembler:
             if label not in self._labels:
                 raise JITCompileError("internal error: unresolved machine-code label")
             delta = self._labels[label] - index
+            # Branch immediates are signed and scaled; masking an out-of-range
+            # delta would silently jump to an unrelated instruction.
             if kind == "b":
+                if not -(1 << 25) <= delta < (1 << 25):
+                    raise JITCompileError(
+                        "branch out of range: displacement does not fit B imm26"
+                    )
                 self.words[index] = 0x14000000 | (delta & 0x3FFFFFF)
-            elif kind == "bcond":
+                continue
+            if not -(1 << 18) <= delta < (1 << 18):
+                raise JITCompileError(
+                    "branch out of range: displacement does not fit immediate 19"
+                )
+            if kind == "bcond":
                 base = self.words[index] & 0xF
                 self.words[index] = 0x54000000 | ((delta & 0x7FFFF) << 5) | base
             else:
@@ -806,20 +817,75 @@ class FunctionCodegen:
             source = self._int_reg(inst.value, "X16")
             self._store(source, offset, kind)
 
+    def _parallel_moves(
+        self,
+        moves: list[tuple[int, int]],
+        scratch: int,
+        emit_move,
+    ) -> None:
+        """Copy a set of `source -> destination` register pairs without clobbering.
+
+        A naive forward copy overwrites a register that a later argument still
+        has to read (`f(b, a)` is the smallest case). Cycle-free moves go first;
+        a remaining cycle is broken by staging one value in the scratch register.
+        """
+        queue = [
+            (destination, source)
+            for destination, source in moves
+            if destination != source
+        ]
+        while queue:
+            ready = [
+                move
+                for move in queue
+                if not any(move[0] == other[1] for other in queue)
+            ]
+            if ready:
+                for destination, source in ready:
+                    emit_move(destination, source)
+                    queue.remove((destination, source))
+                continue
+            destination, source = queue[0]
+            emit_move(scratch, source)
+            queue[0] = (destination, scratch)
+
     def _emit_call(self, inst: Call) -> None:
+        int_moves: list[tuple[int, int]] = []
+        float_moves: list[tuple[int, int]] = []
+        int_spills: list[tuple[int, str]] = []
+        float_spills: list[tuple[int, str]] = []
         int_index = 0
         float_index = 0
         for arg, arg_type in zip(inst.args, inst.arg_types):
+            location = self._location(arg)
             if arg_type.is_float:
-                source = self._float_reg(arg, "D17")
-                if source != float_index:
-                    self.asm.emit(fmov_dd(float_index, source))
+                if location.reg is not None:
+                    float_moves.append((float_index, _r(location.reg)))
+                else:
+                    assert location.spill is not None
+                    float_spills.append((float_index, location.spill))
                 float_index += 1
             else:
-                source = self._int_reg(arg, "X17")
-                if source != int_index:
-                    self.asm.emit(mov_reg(int_index, source))
+                if location.reg is not None:
+                    int_moves.append((int_index, _r(location.reg)))
+                else:
+                    assert location.spill is not None
+                    int_spills.append((int_index, location.spill))
                 int_index += 1
+        self._parallel_moves(
+            int_moves, _r("X16"), lambda d, s: self.asm.emit(mov_reg(d, s))
+        )
+        self._parallel_moves(
+            float_moves, _r("D16"), lambda d, s: self.asm.emit(fmov_dd(d, s))
+        )
+        # Spilled arguments are loaded only after the register shuffle, so the
+        # scratch register cannot clobber a value still to be moved.
+        for destination, slot in int_spills:
+            self._load(slot, 16, "x")
+            self.asm.emit(mov_reg(destination, 16))
+        for destination, slot in float_spills:
+            self._load(slot, 16, "d")
+            self.asm.emit(fmov_dd(destination, 16))
         index = self.asm.emit(0x94000000)  # BL, patched after layout
         self.call_fixups.append((index, inst.name))
         self._emit_call_trap_check()

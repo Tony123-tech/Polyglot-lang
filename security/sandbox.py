@@ -2068,7 +2068,20 @@ def _classify_secret(secret: Any, loc: SourceLocation) -> tuple[str, bool, int, 
             return "memoryview", True, length, "writable memoryview can be overwritten"
         return "memoryview", False, length, "read-only memoryview cannot be overwritten"
     if isinstance(secret, list):
-        return "list", True, length, "mutable list slots can be overwritten in place"
+        # Only integer slots can be overwritten with `0`. A list of strings or
+        # bytes would keep its element buffers alive: rewriting the slot to an
+        # integer corrupts the list without wiping anything.
+        integers = all(
+            isinstance(item, int) and not isinstance(item, bool) for item in secret
+        )
+        if integers:
+            return "list", True, length, "mutable integer list slots can be overwritten"
+        return (
+            "list",
+            False,
+            length,
+            "list elements are not integers; their buffers cannot be wiped in place",
+        )
     kind = type(secret).__name__
     return (
         kind,

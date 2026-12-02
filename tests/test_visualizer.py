@@ -349,6 +349,11 @@ def test_server_serves_frontend_and_health():
         assert status == 200
         assert content_type == "text/html"
         assert b"Polyglot Visualizer" in body
+        with urlrequest.urlopen(base + "/", timeout=30) as response:
+            policy = response.headers.get("Content-Security-Policy")
+        assert policy is not None
+        assert "script-src 'self'" in policy
+        assert "frame-ancestors 'none'" in policy
 
         status, health = _get_json(base + "/api/health")
         assert status == 200

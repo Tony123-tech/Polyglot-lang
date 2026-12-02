@@ -544,6 +544,25 @@ def test_zeroize_context_manager_and_writable_memoryview() -> None:
     assert bytes(buffer) == bytes(4)
 
 
+def test_zeroize_string_list_is_not_claimed_and_left_intact() -> None:
+    secret = ["correct horse", "battery staple"]
+    wrapper = sandbox_zeroize_secret_drop(secret)
+    wrapper.drop()
+    receipt = wrapper.receipt
+    assert not receipt.zeroized
+    assert "not integers" in receipt.reason
+    assert secret == ["correct horse", "battery staple"]
+    assert all(isinstance(item, str) for item in secret)
+
+
+def test_zeroize_integer_list_zeroes_every_slot() -> None:
+    secret = [0x5EC7, 0xA1B2, 0xC3D4]
+    wrapper = sandbox_zeroize_secret_drop(secret)
+    wrapper.drop()
+    assert wrapper.receipt.zeroized
+    assert secret == [0, 0, 0]
+
+
 def test_zeroize_immutable_secret_reports_reason_without_claiming_wipe() -> None:
     wrapper = sandbox_zeroize_secret_drop("secret")
     assert not wrapper.zeroizable

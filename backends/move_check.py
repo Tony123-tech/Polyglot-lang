@@ -761,7 +761,9 @@ class MoveChecker:
             self.locals = {name: local.clone() for name, local in saved.items()}
             try:
                 for pattern, ty in expr.params:
-                    self._bind_pattern(pattern, render_type(ty, self.aliases), expr.line)
+                    self._bind_pattern(
+                        pattern, render_type(ty, self.aliases), expr.line
+                    )
                 self._eval(expr.body)
             finally:
                 self.locals = saved

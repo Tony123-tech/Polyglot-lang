@@ -559,6 +559,16 @@ class VisualizerHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        if content_type.startswith("text/html"):
+            # The frontend runs local code through /api/run; a policy that
+            # blocks remote script and framing keeps a hostile page from
+            # reusing this origin.
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'",
+            )
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -678,9 +688,15 @@ class VisualizerHandler(BaseHTTPRequestHandler):
             body = INDEX_FILE.read_bytes()
             theme = getattr(self.server, "theme", "dark")
             if theme != "dark":
-                body = body.replace(
-                    b"</head>", _theme_style(theme).encode() + b"</head>", 1
-                )
+                # HTML tag names are case-insensitive: locate `</head>` on a
+                # lowered copy instead of a case-sensitive byte replace, and
+                # fall back to prepending the style when the tag is absent.
+                style = _theme_style(theme).encode()
+                position = body.lower().find(b"</head>")
+                if position < 0:
+                    body = style + body
+                else:
+                    body = body[:position] + style + body[position:]
         except OSError:
             self._send_error_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
