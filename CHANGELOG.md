@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `if`/`match` branches are block-valued: a branch may hold statements and
+  yields its tail, or `()` when it has no tail. The front end no longer raises
+  `E003` for a branch with statements, and the Python lowering keeps the
+  branch value instead of falling through to `None` (SPEC 2.10, 10.219).
+
 - `Option::Some(x)` and `Option::None` as paths now produce option values on
   the Python lowering too; a returned `Option::Some` used to raise `NameError`
   (SPEC 10.218).

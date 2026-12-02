@@ -22,9 +22,10 @@
 - Parser/translator/codegen: `if let` as a tail expression (10 bugs)
 - Priority features: `vec!`, `String::from`, lazy fallbacks, `std:fs`, expression-position `if let`, entry API, termination, diagnostics
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
+- Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3733 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3564 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3738 passed, 90 skipped, 659 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 658 passed, 4 skipped, 3569 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -3895,3 +3896,40 @@ its own immediate grammar; write the parser's error into the test loop.
 `String` is `[i32 len][utf-8 bytes]`, so `len("héllo")` is 6, matching Rust's
 `str::len`, not Python's `len`. This is documented in `docs/backends.md` and
 SPEC 13.2.8 so a parity test does not silently compare the two units.
+
+## Block-valued branches — one rule instead of two
+
+### Symptom
+
+`MatchExpr` arms and `IfExpr` branches that contained a statement were refused
+before code generation with `error[E003]: if-expression body must be a single
+expression; use an if-statement instead`. The native lowering accepted the same
+program, so `polyglot run --backend native` printed values while the Python
+lowering refused to compile. Where the Python lowering did run — a statement
+`match` whose arms carried statements — every arm body became `return
+print(...)`, so the function left early and every later statement was skipped.
+
+### Cause
+
+The front end carried two rules for one construct: a branch was allowed to be a
+single expression, and the "statement list plus tail" form was treated as an
+if-statement even when it sat in value position. The parser also files a
+trailing `if` whose branches hold statements under `Block.stmts` rather than
+`Block.tail`, so the lowering never saw it as the function's value.
+
+### Fix
+
+2.10 and 10.219 replace both rules with one: a branch is block-valued, may hold
+statements, yields its tail, and yields `()` when there is no tail. The Python
+translator materialises a block-valued `if`/`match` into a temporary (statements
+then an assignment, or one body per arm) for `let`, `return`, arguments and
+function tails, and `_translate_match_body` no longer wraps every arm in a
+`return`. The Rust lowering already emitted `{ stmt; tail }`; it now writes `()`
+explicitly for a tailless branch.
+
+### Lesson
+
+A front-end check that only one backend obeys is not a rule, it is a drift. The
+two spellings had one semantic difference the tests never covered — whether the
+branch value survives — and the native backend's tolerance kept it invisible
+until an `Iterator` implementation returned `None` forever.

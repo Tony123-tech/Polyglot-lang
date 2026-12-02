@@ -2820,8 +2820,24 @@ class Translator:
 
     def translate_block_as_fn_body(self, block: Block) -> list[ast.stmt]:
         body: list[ast.stmt] = []
-        for stmt in block.stmts:
+        statements = list(block.stmts)
+        last_value: Expr | None = None
+        # A final `if`/`match` with statements inside its branches is parsed
+        # as a statement rather than as `Block.tail`; when the function
+        # returns a value it is that expression, so lower it as the result.
+        if (
+            block.tail is None
+            and statements
+            and isinstance(statements[-1], ExprStmt)
+            and isinstance(statements[-1].expr, (IfExpr, MatchExpr))
+            and self._return_type is not None
+            and not isinstance(self._return_type, TypeUnit)
+        ):
+            last_value = statements.pop().expr
+        for stmt in statements:
             body.extend(self.translate_stmt(stmt))
+        if last_value is not None:
+            body.extend(self._value_result_stmts(last_value, None))
         if block.tail is not None:
             self._check_type_boundary(
                 self._known_expr_type(block.tail),
@@ -3302,6 +3318,10 @@ class Translator:
                     statements, result = lowered
                     statements.append(self.translate_let(s, value_expr=result))
                     return statements
+            if s.value is not None and self._block_valued(s.value):
+                statements, temp = self._lower_value_position(s.value)
+                statements.append(self.translate_let(s, value_expr=temp))
+                return statements
             return [self.translate_let(s)]
         if isinstance(s, ExprStmt):
             expr = s.expr
@@ -3320,6 +3340,8 @@ class Translator:
             if isinstance(expr, MatchExpr):
                 return self.translate_match_stmt(expr)
             if isinstance(expr, Return):
+                if expr.value is not None and self._block_valued(expr.value):
+                    return self._value_result_stmts(expr.value, None)
                 if expr.value is not None:
                     self._check_type_boundary(
                         self._known_expr_type(expr.value),
@@ -4216,7 +4238,13 @@ class Translator:
             ast.If(test=test, body=body, orelse=orelse),
         ]
 
-    def translate_match_stmt(self, m: MatchExpr) -> list[ast.stmt]:
+    def translate_match_stmt(
+        self,
+        m: MatchExpr,
+        *,
+        target: str | None = None,
+        value_position: bool = False,
+    ) -> list[ast.stmt]:
         scrutinee_type = self._match_scrutinee_type(m)
         warn_match_issues(
             m,
@@ -4247,7 +4275,9 @@ class Translator:
                 subject,
                 scrutinee_type,
             )
-            body: list[ast.stmt] = self._translate_match_body(arm.body)
+            body: list[ast.stmt] = self._translate_match_body(
+                arm.body, target, value_position
+            )
             for name, value in reversed(list(bindings.items())):
                 body.insert(
                     0,
@@ -4843,10 +4873,126 @@ class Translator:
             return f"{name}_"
         return name
 
-    def _translate_match_body(self, body: Expr) -> list[ast.stmt]:
+    def _translate_match_body(
+        self,
+        body: Expr,
+        target: str | None = None,
+        value_position: bool = False,
+    ) -> list[ast.stmt]:
+        needs_value = value_position or target is not None
         if isinstance(body, Block):
-            return self.translate_block_as_fn_body(body)
-        return [ast.Return(value=self.translate_expr(body))]
+            if needs_value:
+                return self._block_value_stmts(body, target)
+            return self._block_statements(body)
+        if needs_value:
+            return self._value_result_stmts(body, target)
+        return [ast.Expr(value=self.translate_expr(body))]
+
+    def _block_statements(self, block: Block) -> list[ast.stmt]:
+        statements: list[ast.stmt] = []
+        for stmt in block.stmts:
+            statements.extend(self.translate_stmt(stmt))
+        if block.tail is not None:
+            statements.append(ast.Expr(value=self.translate_expr(block.tail)))
+        return statements
+
+    # ---- block-valued branches --------------------------------------------
+
+    def _value_result_stmts(self, e: Expr, target: str | None) -> list[ast.stmt]:
+        """Statements producing `e` either as a return or a binding."""
+        if isinstance(e, IfExpr):
+            return self._translate_if_tail(e, target)
+        if isinstance(e, MatchExpr):
+            return self.translate_match_stmt(
+                e, target=target, value_position=target is None
+            )
+        value = self.translate_expr(e)
+        if target is None:
+            return [ast.Return(value=self._coerce_return_value(value))]
+        return [
+            ast.Assign(
+                targets=[ast.Name(id=target, ctx=ast.Store())],
+                value=value,
+            )
+        ]
+
+    def _block_value_stmts(self, block: Block, target: str | None) -> list[ast.stmt]:
+        """Run `block` and hand its tail (or unit) to `target`/`return`."""
+        statements: list[ast.stmt] = []
+        for stmt in block.stmts:
+            statements.extend(self.translate_stmt(stmt))
+        value = (
+            self.translate_expr(block.tail)
+            if block.tail is not None
+            else ast.Constant(value=None)
+        )
+        if target is None:
+            statements.append(ast.Return(value=self._coerce_return_value(value)))
+        else:
+            statements.append(
+                ast.Assign(
+                    targets=[ast.Name(id=target, ctx=ast.Store())],
+                    value=value,
+                )
+            )
+        return statements
+
+    def _translate_if_tail(self, e: IfExpr, target: str | None) -> list[ast.stmt]:
+        """`if` whose branches are blocks carrying statements."""
+        return [
+            ast.If(
+                test=self.translate_expr(e.cond),
+                body=self._block_value_stmts(e.then_block, target),
+                orelse=self._if_else_stmts(e.else_branch, target),
+            )
+        ]
+
+    def _if_else_stmts(self, branch, target: str | None) -> list[ast.stmt]:
+        if branch is None:
+            value: ast.expr = ast.Constant(value=None)
+            if target is None:
+                return [ast.Return(value=self._coerce_return_value(value))]
+            return [
+                ast.Assign(
+                    targets=[ast.Name(id=target, ctx=ast.Store())],
+                    value=value,
+                )
+            ]
+        if isinstance(branch, Block):
+            return self._block_value_stmts(branch, target)
+        if isinstance(branch, IfExpr):
+            return self._translate_if_tail(branch, target)
+        return self._value_result_stmts(branch, target)
+
+    def _block_valued(self, e: Expr) -> bool:
+        """True when `e` needs statement lowering to yield its value."""
+        if isinstance(e, IfExpr):
+            if e.then_block.stmts:
+                return True
+            branch = e.else_branch
+            if isinstance(branch, Block):
+                return bool(branch.stmts)
+            if isinstance(branch, IfExpr):
+                return self._block_valued(branch)
+            return False
+        if isinstance(e, MatchExpr):
+            return any(
+                isinstance(arm.body, Block) and bool(arm.body.stmts) for arm in e.arms
+            )
+        return False
+
+    def _lower_value_position(self, e: Expr) -> tuple[list[ast.stmt], ast.expr]:
+        """Materialise a block-valued `if`/`match` into a temp variable."""
+        name = f"_polyglot_value_{self._temp_counter}"
+        self._temp_counter += 1
+        statements: list[ast.stmt] = [
+            ast.Assign(
+                targets=[ast.Name(id=name, ctx=ast.Store())],
+                value=ast.Constant(value=None),
+            )
+        ]
+        statements.extend(self._value_result_stmts(e, name))
+        return statements, ast.Name(id=name, ctx=ast.Load())
 
     # ---- expressions -------------------------------------------------------
 
@@ -7768,20 +7914,9 @@ class Translator:
         if isinstance(e, IfLet):
             return self._translate_iflet_expr(e)
         if isinstance(e, IfExpr):
-            if e.then_block.stmts or (
-                isinstance(e.else_branch, Block) and e.else_branch.stmts
-            ):
-                raise TranslateError(
-                    "if-expression body must be a single expression; "
-                    "use an if-statement instead",
-                    e.line,
-                    e.col,
-                )
             return ast.IfExp(
                 test=self.translate_expr(e.cond),
-                body=self.translate_expr(e.then_block.tail)
-                if e.then_block.tail is not None
-                else ast.Constant(value=None),
+                body=self._translate_block_expr(e.then_block),
                 orelse=self._translate_else_expr(e.else_branch),
             )
         if isinstance(e, MatchExpr):

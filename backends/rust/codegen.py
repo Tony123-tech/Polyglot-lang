@@ -3790,7 +3790,7 @@ class RustCodegen:
                 parts.append(f"{self.expr_to_rust(stmt.expr)};")
         if block.tail is not None:
             parts.append(self.expr_to_rust(block.tail))
-        elif not parts:
+        else:
             parts.append("()")
         return " ".join(parts)
 
