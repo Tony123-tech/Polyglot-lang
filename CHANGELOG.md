@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `ptr::alloc` returns a `Copy` pointer handle with `read`, `write` and
+  `free` (SPEC 10.245).
+
 - `thread::spawn` runs a closure on a real thread and `join` returns its
   value; `Barrier` makes threads meet (SPEC 10.243, 10.244).
 

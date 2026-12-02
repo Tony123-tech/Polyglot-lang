@@ -10,7 +10,6 @@ to work.
 | ---- | ------- | ------ |
 | 61 | Higher-ranked trait bounds (`for<'a> Fn(&'a T)`) | The parser erases lifetimes (`for<...>` bounds are skipped at `parse_generics`), so a higher-ranked bound has no representation to check against; adding one means keeping lifetimes through inference, which is the whole lifetime layer. |
 | 83 | Union types (`union U { a: i64, b: f64 }`) | Storage overlap is needed; structs are plain dicts in Python and plain structs in C99, and neither backend has a field-aliasing representation. |
-| 85 | Raw pointers (`*const T`, `*mut T`) | Pointers are a backend-level concept the language does not surface; adding them means an address-space story in all four backends, which the memory model (Python values, C99 structs, Zig, Rust) does not share. |
 | 55 | Borrow splitting for disjoint fields | `&mut` bindings model map slots (`_MapSlot`), not struct fields; a field-level borrow region with per-field aliasing would need a proxy type in every backend, which is an architectural change rather than a pass. |
 | 58 | LSP colour provider | The language has no colour literal or colour type, so there is nothing for `textDocument/documentColor` to report. |
 | 23 | Language-level async timer primitives (native only) | Async functions run to completion; there is no await scheduler to hang a timer on. The host layer has `runtime/concurrency/io.py` timers, but no language builtin reads them. |

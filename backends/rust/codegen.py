@@ -301,6 +301,49 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// A heap slot addressed by a pointer handle. Copies of the handle alias the
+/// same slot, `read`/`write` go through it, and `free` drops the slot.
+#[allow(dead_code)]
+struct PolyglotRawPtr<T> {
+    raw: *mut T,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotRawPtr<T> {
+    fn alloc(value: T) -> Self {
+        Self {
+            raw: Box::into_raw(Box::new(value)),
+        }
+    }
+
+    fn read(self) -> T
+    where
+        T: Copy,
+    {
+        unsafe { *self.raw }
+    }
+
+    fn write(self, value: T) {
+        unsafe {
+            *self.raw = value;
+        }
+    }
+
+    fn free(self) {
+        unsafe {
+            drop(Box::from_raw(self.raw));
+        }
+    }
+}
+
+impl<T> Clone for PolyglotRawPtr<T> {
+    fn clone(&self) -> Self {
+        Self { raw: self.raw }
+    }
+}
+
+impl<T> Copy for PolyglotRawPtr<T> {}
+
 /// `Barrier::new(n)`: threads meet here; the last one gets `true`.
 #[allow(dead_code)]
 struct PolyglotBarrier {
@@ -2952,6 +2995,13 @@ class RustCodegen:
                 return f"PolyglotMaybeUninit::<{inner}>::uninit"
             if e.segments[:1] == ["MaybeUninit"] and e.segments[1:] == ["new"]:
                 return "PolyglotMaybeUninit::new"
+            if e.segments[:1] == ["ptr"] and e.segments[1:] in (
+                ["alloc"],
+                ["read"],
+                ["write"],
+                ["free"],
+            ):
+                return f"PolyglotRawPtr::{e.segments[1]}"
             if e.segments == ["Barrier", "new"]:
                 return "PolyglotBarrier::new"
             if e.segments == ["mpsc", "channel"]:

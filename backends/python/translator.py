@@ -2601,6 +2601,49 @@ def _runtime_rwlock_new(value) -> _RwLock:
     return _RwLock(value)
 
 
+_FREED = object()
+
+
+class _RawPtr:
+    """A heap slot addressed by a handle; copies of the handle alias it."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    def read(self):
+        if self.value is _FREED:
+            raise RuntimeError("use of freed pointer")
+        return self.value
+
+    def write(self, value) -> None:
+        if self.value is _FREED:
+            raise RuntimeError("use of freed pointer")
+        self.value = value
+
+    def free(self) -> None:
+        if self.value is _FREED:
+            raise RuntimeError("double free of pointer")
+        self.value = _FREED
+
+
+def _runtime_ptr_alloc(value) -> _RawPtr:
+    return _RawPtr(value)
+
+
+def _runtime_ptr_read(pointer: _RawPtr):
+    return pointer.read()
+
+
+def _runtime_ptr_write(pointer: _RawPtr, value) -> None:
+    pointer.write(value)
+
+
+def _runtime_ptr_free(pointer: _RawPtr) -> None:
+    pointer.free()
+
+
 class _Barrier:
     """`Barrier::new(n)`: threads meet here; the last one gets `True`."""
 
@@ -3028,6 +3071,10 @@ class Translator:
         ns["_maybe_uninit_new"] = _runtime_maybe_uninit_new
         ns["_thread_spawn"] = _runtime_thread_spawn
         ns["_barrier_new"] = _runtime_barrier_new
+        ns["_ptr_alloc"] = _runtime_ptr_alloc
+        ns["_ptr_read"] = _runtime_ptr_read
+        ns["_ptr_write"] = _runtime_ptr_write
+        ns["_ptr_free"] = _runtime_ptr_free
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
@@ -8480,6 +8527,25 @@ class Translator:
                 return ast.Call(
                     func=ast.Name(id="_barrier_new", ctx=ast.Load()),
                     args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if isinstance(e.func, Path) and e.func.segments in (
+                ["ptr", "alloc"],
+                ["ptr", "read"],
+                ["ptr", "write"],
+                ["ptr", "free"],
+            ):
+                name = e.func.segments[1]
+                expected = 2 if name == "write" else 1
+                if len(e.args) != expected:
+                    raise TranslateError(
+                        f"`ptr::{name}` takes {expected} argument(s)",
+                        e.line,
+                        e.col,
+                    )
+                return ast.Call(
+                    func=ast.Name(id=f"_ptr_{name}", ctx=ast.Load()),
+                    args=[self.translate_expr(a) for a in e.args],
                     keywords=[],
                 )
             if isinstance(e.func, Path) and e.func.segments == ["mpsc", "channel"]:

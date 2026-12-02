@@ -1162,6 +1162,15 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   `std::sync::Barrier`, Python `threading.Barrier`. Sharing a barrier or lock
   between threads goes through `Arc`.
 
+- **10.245** `ptr::alloc(v)` returns a pointer handle to a heap slot;
+  `ptr::read(p)` reads it, `ptr::write(p, v)` writes it and `ptr::free(p)`
+  releases it. A handle is `Copy`, so assigning one to another binding aliases
+  the same slot: a write through either is visible through both. There is no
+  address-of operator yet, so a pointer is a handle to a slot rather than
+  `&x as *const T`; native keeps a `Box::into_raw` pointer, Python a slot
+  object. Reading through a freed pointer is not caught on either backend.
+
+- **11.58** `ptr::alloc`/`read`/`write`/`free` give a `Copy` handle to one heap slot (10.245).
 - **11.57** `Barrier::new(n)` makes threads meet and reports the last arrival (10.244).
 - **11.56** `thread::spawn` starts a real thread and `join` returns its value (10.243).
 - **11.55** `MaybeUninit<T>` starts empty, takes one write and one read, and fails on a read before the write (10.242).
