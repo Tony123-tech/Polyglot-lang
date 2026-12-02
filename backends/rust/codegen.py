@@ -301,6 +301,92 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// `RefCell<T>` with a runtime borrow state. The native class must stay
+/// `Send`, so the state is a `RwLock`; a conflicting borrow reports the same
+/// message as the Python backend instead of blocking.
+#[allow(dead_code)]
+struct PolyglotRefCell<T> {
+    cell: std::sync::RwLock<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotRefCell<T> {
+    fn new(value: T) -> Self {
+        Self {
+            cell: std::sync::RwLock::new(value),
+        }
+    }
+
+    fn borrow(&self) -> std::sync::RwLockReadGuard<'_, T> {
+        match self.cell.try_read() {
+            Ok(guard) => guard,
+            Err(_) => panic!("already mutably borrowed"),
+        }
+    }
+
+    fn borrow_mut(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        match self.cell.try_write() {
+            Ok(guard) => guard,
+            Err(_) => panic!("already borrowed"),
+        }
+    }
+}
+
+/// `UnsafeCell<T>`: one value, no borrow state, no checks.
+#[allow(dead_code)]
+struct PolyglotUnsafeCell<T> {
+    cell: std::sync::RwLock<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotUnsafeCell<T> {
+    fn new(value: T) -> Self {
+        Self {
+            cell: std::sync::RwLock::new(value),
+        }
+    }
+
+    fn get(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        self.cell
+            .try_write()
+            .unwrap_or_else(|_| panic!("UnsafeCell is borrowed"))
+    }
+}
+
+/// `ManuallyDrop<T>`: the value is leaked when the wrapper drops; `take`
+/// moves it out and gives ownership back.
+#[allow(dead_code)]
+struct PolyglotManualDrop<T> {
+    value: Option<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotManualDrop<T> {
+    fn new(value: T) -> Self {
+        Self { value: Some(value) }
+    }
+
+    fn take(&mut self) -> T {
+        self.value.take().expect("ManuallyDrop value already taken")
+    }
+}
+
+impl<T> Drop for PolyglotManualDrop<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            std::mem::forget(value);
+        }
+    }
+}
+
+impl<T> std::ops::Deref for PolyglotManualDrop<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.value.as_ref().expect("ManuallyDrop value already taken")
+    }
+}
+
 /// `PhantomData<T>` as the language exposes it: a marker that carries no
 /// value. `Debug` prints one word so `{:?}` reads the same on both backends
 /// instead of exposing a fully-qualified Rust type path.
@@ -1903,7 +1989,14 @@ class RustCodegen:
             is_marker = isinstance(ty, TypeName) and ty.name == "PhantomData"
             # An owning pointer is a Rust-side value; pyo3 cannot convert
             # `Box<T>` either, and the language only reaches it through `*`.
-            is_owned_ptr = isinstance(ty, TypeName) and ty.name in {"Box", "Rc", "Arc"}
+            is_owned_ptr = isinstance(ty, TypeName) and ty.name in {
+                "Box",
+                "Rc",
+                "Arc",
+                "RefCell",
+                "UnsafeCell",
+                "ManuallyDrop",
+            }
             if not is_marker and not is_owned_ptr:
                 self.emit("#[pyo3(get, set)]")
             self.emit(f"{name}: {self.type_to_rust(ty)},")
@@ -2730,6 +2823,24 @@ class RustCodegen:
             )
         if isinstance(e, Call):
             self._check_call_arguments(e)
+            if (
+                isinstance(e.func, Path)
+                and len(e.func.segments) == 2
+                and e.func.segments[0] in {"RefCell", "UnsafeCell", "ManuallyDrop"}
+                and e.func.segments[1] == "new"
+            ):
+                if len(e.args) != 1:
+                    raise TranslateError(
+                        f"`{e.func.segments[0]}::new` takes one argument",
+                        e.line,
+                        e.col,
+                    )
+                wrapper = {
+                    "RefCell": "PolyglotRefCell",
+                    "UnsafeCell": "PolyglotUnsafeCell",
+                    "ManuallyDrop": "PolyglotManualDrop",
+                }[e.func.segments[0]]
+                return f"{wrapper}::new({self.expr_to_rust(e.args[0])})"
             if (
                 isinstance(e.func, Path)
                 and e.func.segments[:1] in (["Rc"], ["Arc"])
@@ -4097,6 +4208,13 @@ class RustCodegen:
                 args = ", ".join(self.type_to_rust(a) for a in ty.args)
                 if name == "PhantomData":
                     return f"PolyglotPhantom<{args}>"
+                if name in {"RefCell", "UnsafeCell", "ManuallyDrop"}:
+                    wrapper = {
+                        "RefCell": "PolyglotRefCell",
+                        "UnsafeCell": "PolyglotUnsafeCell",
+                        "ManuallyDrop": "PolyglotManualDrop",
+                    }[name]
+                    return f"{wrapper}<{args}>"
                 if name in {"Rc", "Arc"}:
                     # The native class must stay Send, so both shared handles
                     # use the atomic form; `Rc` only promises single-threaded

@@ -1111,6 +1111,19 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   rather than copying the pointee. Pointer fields are not exposed as Python
   attributes on the native class, because pyo3 cannot convert them.
 
+- **10.238** `RefCell<T>`, `UnsafeCell<T>` and `ManuallyDrop<T>` give a value
+  interior mutability and manual drop. `RefCell` keeps a runtime borrow state:
+  `borrow` returns a read guard, `borrow_mut` a write guard, `*g` reads and
+  `*g = v` writes, and a conflicting borrow fails with "already mutably
+  borrowed" or "already borrowed". `UnsafeCell::get` returns a writable slot
+  with no checks. `ManuallyDrop::new` keeps the value's destructor from
+  running; `take` moves the value out and ownership resumes, so a taken value
+  drops normally while a value left inside the wrapper is leaked. Native
+  implements the first two with a `RwLock` (the class must stay `Send`) and the
+  third by making the wrapper's drop forget the value; Python tracks the state
+  in the wrapper and suppresses `__del__`.
+
+- **11.51** `RefCell`, `UnsafeCell` and `ManuallyDrop` provide runtime-checked interior mutability and suppressed drop (10.238).
 - **11.50** `Box<T>`, `Rc<T>` and `Arc<T>` read through, clone with a count and hold struct fields on both backends (10.237).
 - **11.49** A user `drop(&mut self)` method runs at scope exit, on `drop(x)` and at the return of a by-value callee on both backends (10.236). Fast baseline 3802 passed / 90 skipped, slow 680 passed / 4 skipped.
 - **11.48** `PhantomData<T>` is carried as a zero-sized marker on both backends (10.235). Fast baseline 3798 passed / 90 skipped, slow 676 passed / 4 skipped.

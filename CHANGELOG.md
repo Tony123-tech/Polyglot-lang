@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `RefCell<T>` checks borrows at runtime, `UnsafeCell<T>` writes without
+  checking, and `ManuallyDrop<T>` suppresses a destructor until `take`
+  (SPEC 10.238).
+
 - `Box<T>`, `Rc<T>` and `Arc<T>` are owning pointers: `*x` reads through,
   auto-deref reaches methods, `Rc::strong_count` counts clones, and a struct
   field may hold one (SPEC 10.237).

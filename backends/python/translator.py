@@ -2360,8 +2360,134 @@ def _runtime_clone(value):
     return _copy.deepcopy(value)
 
 
+class _CellGuard:
+    """A borrow of a `RefCell` or the value inside an `UnsafeCell`.
+
+    Reads go through `get`, writes through `set`, and a `RefCell` guard
+    releases its slot when the binding dies.
+    """
+
+    __slots__ = ("_get", "_release", "_set")
+
+    def __init__(self, get, set_, release=None) -> None:
+        self._get = get
+        self._set = set_
+        self._release = release
+
+    def get(self):
+        return self._get()
+
+    def set(self, value) -> None:
+        self._set(value)
+
+    def __del__(self) -> None:
+        release = self._release
+        if release is not None:
+            self._release = None
+            release()
+
+
+class _RefCell:
+    """`RefCell<T>`: runtime borrow state over one value."""
+
+    __slots__ = ("_borrowed", "_mut", "_value")
+
+    def __init__(self, value) -> None:
+        self._value = value
+        self._mut = False
+        self._borrowed = 0
+
+    def borrow(self) -> _CellGuard:
+        if self._mut:
+            raise RuntimeError("already mutably borrowed")
+        self._borrowed += 1
+        return _CellGuard(lambda: self._value, self._set_value, self._release_shared)
+
+    def borrow_mut(self) -> _CellGuard:
+        if self._mut or self._borrowed:
+            raise RuntimeError("already borrowed")
+        self._mut = True
+        return _CellGuard(lambda: self._value, self._set_value, self._release_mut)
+
+    def _set_value(self, value) -> None:
+        self._value = value
+
+    def _release_shared(self) -> None:
+        self._borrowed -= 1
+
+    def _release_mut(self) -> None:
+        self._mut = False
+
+
+class _UnsafeCell:
+    """`UnsafeCell<T>`: one value, no borrow state, no checks."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value) -> None:
+        self._value = value
+
+    def get(self) -> _CellGuard:
+        return _CellGuard(lambda: self._value, self._set_value)
+
+    def _set_value(self, value) -> None:
+        self._value = value
+
+
+class _ManuallyDrop:
+    """`ManuallyDrop<T>`: a value whose destructor does not run."""
+
+    __slots__ = ("_taken", "value")
+
+    def __init__(self, value) -> None:
+        self.value = value
+        self._taken = False
+
+    def take(self):
+        if self._taken:
+            raise RuntimeError("ManuallyDrop value already taken")
+        self._taken = True
+        value = self.value
+        self.value = None
+        return value
+
+    def __del__(self) -> None:
+        value = self.value
+        if value is not None:
+            try:
+                value._polyglot_dropped = True
+            except AttributeError:
+                pass
+            self.value = None
+
+
+def _runtime_refcell_new(value) -> _RefCell:
+    return _RefCell(value)
+
+
+def _runtime_unsafecell_new(value) -> _UnsafeCell:
+    return _UnsafeCell(value)
+
+
+def _runtime_manual_new(value) -> _ManuallyDrop:
+    return _ManuallyDrop(value)
+
+
+def _runtime_deref_store(target, value) -> None:
+    if isinstance(target, _CellGuard):
+        target.set(value)
+        return
+    raise TypeError("dereference assignment target is not a mutable slot")
+
+
 def _runtime_deref(value):
-    return value.value if isinstance(value, _Strong) else value
+    if isinstance(value, _Strong):
+        return value.value
+    if isinstance(value, _CellGuard):
+        return value.get()
+    if isinstance(value, _ManuallyDrop):
+        return value.value
+    return value
 
 
 def _runtime_move(value):
@@ -2682,6 +2808,10 @@ class Translator:
         ns["_polyglot_copy"] = _runtime_struct_copy
         ns["_polyglot_move"] = _runtime_move
         ns["_strong_new"] = _runtime_strong_new
+        ns["_refcell_new"] = _runtime_refcell_new
+        ns["_unsafecell_new"] = _runtime_unsafecell_new
+        ns["_manual_new"] = _runtime_manual_new
+        ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
         ns["_phantom_data"] = _runtime_phantom_data
@@ -3666,6 +3796,16 @@ class Translator:
 
     def translate_stmt(self, s: Stmt) -> list[ast.stmt]:
         if isinstance(s, LetStmt):
+            if (
+                isinstance(s.pattern, PatIdent)
+                and isinstance(s.value, MethodCall)
+                and s.value.method in {"borrow_mut", "get"}
+            ):
+                guards = getattr(self, "_cell_guard_bindings", None)
+                if guards is None:
+                    guards = set()
+                    self._cell_guard_bindings = guards
+                guards.add(s.pattern.name)
             if s.else_branch is not None:
                 return self._translate_let_else(s)
             if isinstance(s.pattern, (PatTuple, PatStruct)):
@@ -3787,10 +3927,18 @@ class Translator:
         value = self.translate_expr(e.value)
         if isinstance(e.target, Unary) and e.target.op == "*":
             if not self._is_map_slot_expr(e.target.operand):
-                raise TranslateError(
-                    "dereference assignment target is not a mutable map slot",
-                    e.line,
-                    e.col,
+                if not self._is_cell_guard_expr(e.target.operand):
+                    raise TranslateError(
+                        "dereference assignment target is not a mutable map slot",
+                        e.line,
+                        e.col,
+                    )
+                return ast.Expr(
+                    value=ast.Call(
+                        func=ast.Name(id="_deref_store", ctx=ast.Load()),
+                        args=[self.translate_expr(e.target.operand), value],
+                        keywords=[],
+                    )
                 )
             return ast.Expr(
                 value=ast.Call(
@@ -8081,8 +8229,32 @@ class Translator:
                 ["Arc", "new"],
                 ["Rc", "strong_count"],
                 ["Arc", "strong_count"],
+                ["RefCell", "new"],
+                ["UnsafeCell", "new"],
+                ["ManuallyDrop", "new"],
             ):
                 segment = e.func.segments[1]
+                if segment == "new" and e.func.segments[0] in (
+                    "RefCell",
+                    "UnsafeCell",
+                    "ManuallyDrop",
+                ):
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            f"`{e.func.segments[0]}::new` takes one argument",
+                            e.line,
+                            e.col,
+                        )
+                    helper = {
+                        "RefCell": "_refcell_new",
+                        "UnsafeCell": "_unsafecell_new",
+                        "ManuallyDrop": "_manual_new",
+                    }[e.func.segments[0]]
+                    return ast.Call(
+                        func=ast.Name(id=helper, ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
                 if segment == "new" and len(e.args) == 1:
                     return ast.Call(
                         func=ast.Name(id="_strong_new", ctx=ast.Load()),
@@ -8858,6 +9030,13 @@ class Translator:
             }:
                 return self._is_map_entry_expr(expr.receiver)
         return False
+
+    def _is_cell_guard_expr(self, expr: Expr) -> bool:
+        if isinstance(expr, MethodCall) and expr.method in {"borrow_mut", "get"}:
+            return True
+        return isinstance(expr, Ident) and expr.name in getattr(
+            self, "_cell_guard_bindings", ()
+        )
 
     def _slot_mutation_expr(self, expr: Expr) -> ast.expr | None:
         if not isinstance(expr, (Assign, CompoundAssign)):

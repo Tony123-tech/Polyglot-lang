@@ -41,7 +41,6 @@ to work.
 | 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
 | 202 | `dyn Trait` with multiple bounds | The dyn lowering builds one vtable per trait; a `dyn A + B` vtable needs multiple dispatch slots and an upcast rule per backend. |
 | 205 | Generic associated types (GATs) | Associated types resolve per impl (10.159) without their own generic parameters; a GAT needs higher-kinded substitution in the checker and in every monomorphization pass. |
-| 214 | `RefCell<T>` | Interior mutability needs runtime borrow state; borrow checking here is static and per function. |
 | 221 | `Mutex<T>` | Locking needs a native mutex over a user value; Python has the GIL and Zig/C99/WASM have no shared-value lock in the surface, so the type would be platform-specific with no parity. |
 | 222 | `RwLock<T>` | Depends on 221. |
 | 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
@@ -54,8 +53,6 @@ to work.
 | 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
 | 231 | Atomics | No atomic scalar type exists in the language; every backend would need an intrinsic layer and an ordering enum, and parity would be platform-dependent. |
 | 232 | `Ordering::{Relaxed,Acquire,Release}` | Depends on 231. |
-| 233 | `UnsafeCell<T>` | Interior mutability again (see 214); no runtime borrow state. |
-| 234 | `ManuallyDrop<T>` | Suppressing drop requires a deterministic drop first (see 194). |
 | 235 | `Pin<P>` | Pinning is about move semantics of self-referential values; the language has no self-referential struct and no move-tracking beyond `E009`. |
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
