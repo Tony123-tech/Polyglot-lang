@@ -19,10 +19,10 @@ and a test file per item, and the rows removed from the skip table.
 | Type system | 202, 205, 241 | `dyn` builds one vtable per trait, associated types resolve without parameters, and closures convert to functions without a callable type — so multiple bounds, GATs and `Fn`/`FnMut`/`FnOnce` each need a type-checker concept first. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 176-180 | The frontend is one hand-written page with no style layer and one program per request; themes, raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. |
-| Project and CLI | 97, 129, 130, 158 | There is no manifest or member graph, so a workspace layout would be a convention nothing reads; lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
+| Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-73 item numbers are covered above; the skip table has 67 rows because some rows name a range
+71 item numbers are covered above; the skip table has 65 rows because some rows name a range
 (246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
 tranches would take, not a claim that any of them is done.
 

@@ -1040,6 +1040,26 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   whose only content is a tail expression, still lowers to a lambda; a body that
   needs statements must be named as a function.
 
+- **10.232** A workspace is a directory with `polyglot.toml`:
+
+  ```toml
+  [workspace]
+  members = ["core", "app"]
+  ```
+
+  Each member is a directory holding its own `polyglot.toml` with a
+  `[package]` table (`name`, `entry`, default entry `src/main.poly`). The
+  manifest is read, not decorative: `polyglot workspace list` prints every
+  member and its entry, and `polyglot workspace check` translates each entry
+  and reports `name: ok` or `name: failed` with the member's first diagnostic,
+  exiting 1 if any member fails. A missing member directory, a member without
+  its entry file, a duplicate member, or a package name shared by two members
+  is a manifest error (exit 2), reported with the manifest path.
+  `polyglot new NAME --workspace` writes exactly this layout with `core` and
+  `app` members; plain `polyglot new` still writes a single `main.poly` and no
+  manifest.
+
+- **11.45** `polyglot.toml` workspaces are read by `new --workspace`, `workspace list` and `workspace check` (10.232). Fast baseline 3788 passed / 90 skipped, slow 667 passed / 4 skipped.
 - **11.44** `catch_unwind` turns a panic into an `Err` value on both backends, and the Python backend rejects closure bodies that carry statements instead of dropping them (10.230, 10.231). Fast baseline 3782 passed / 90 skipped, slow 667 passed / 4 skipped.
 - **11.43** `Result::context` builds a message chain on both backends, and an `Err(e)` arm in a match expression now binds the message rather than the host exception (10.229). Fast baseline 3777 passed / 90 skipped, slow 663 passed / 4 skipped.
 - **11.42** `docs --export` builds a self-contained HTML bundle, `docs --watch` re-lists on file changes, and `docs --serve --open` opens the bound URL; `--open` without `--serve` exits `2` (10.228). Fast baseline 3773 passed / 90 skipped, slow 659 passed / 4 skipped.
@@ -1058,8 +1078,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3782 passed, 90 skipped, 671 deselected.
-- `pytest -q -m slow`: 667 passed, 3872 deselected.
+- `pytest -q`: 3788 passed, 90 skipped, 671 deselected.
+- `pytest -q -m slow`: 667 passed, 3878 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

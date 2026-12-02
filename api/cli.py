@@ -37,6 +37,15 @@ if _ROOT not in sys.path:
 from api.fix import FixRefused, apply_edits, resolve_edits
 from api.frames import code_frame, ownership_frames
 from api.visualizer import fix_hint
+from api.workspace import (
+    ManifestError,
+)
+from api.workspace import (
+    load as load_workspace,
+)
+from api.workspace import (
+    scaffold as scaffold_workspace,
+)
 from backends import UntrustedCompileError, get_backend
 from compiler.analysis.array_lengths import ArrayLengthError, check_array_lengths
 from compiler.analysis.builtin_macros import expand_builtin_macros
@@ -1409,6 +1418,8 @@ fn main() -> i64 {
 def cmd_new(args: argparse.Namespace) -> int:
     """Create a starter project directory with a runnable main.poly."""
     target = Path(args.name)
+    if getattr(args, "workspace", False):
+        return _new_workspace(target)
     if target.exists() and any(target.iterdir()):
         print(f"error: '{target}' already exists and is not empty", file=sys.stderr)
         return 1
@@ -1435,6 +1446,58 @@ def cmd_new(args: argparse.Namespace) -> int:
     print("  polyglot run main.poly")
     if getattr(args, "tutorial", False):
         print("  open TUTORIAL.md for the guided tour")
+    return 0
+
+
+def _new_workspace(target: Path) -> int:
+    if target.exists() and any(target.iterdir()):
+        print(f"error: '{target}' already exists and is not empty", file=sys.stderr)
+        return 1
+    target.mkdir(parents=True, exist_ok=True)
+    members = scaffold_workspace(target)
+    print(f"Created workspace {target}")
+    print("Members:")
+    for member in members:
+        print(f"  {member.name}: {member.entry.relative_to(target)}")
+    print("Next:")
+    print(f"  cd {target}")
+    print("  polyglot workspace check")
+    return 0
+
+
+def cmd_workspace(args: argparse.Namespace) -> int:
+    """Read `polyglot.toml` and act on the members it names."""
+    root = Path(getattr(args, "root", ".") or ".")
+    try:
+        workspace = load_workspace(root)
+    except ManifestError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if args.action == "list":
+        for member in workspace.members:
+            try:
+                shown = member.entry.relative_to(workspace.root)
+            except ValueError:
+                shown = member.entry
+            print(f"{member.name}  {shown}")
+        return 0
+    from backends.python.translator import Translator
+
+    failures = 0
+    for member in workspace.members:
+        try:
+            program = load_program(member.entry)
+            Translator().translate_program(program)
+        except Exception as error:
+            failures += 1
+            line = _format_five_line(error).splitlines()[0]
+            print(f"{member.name}: failed")
+            print(f"  {line}", file=sys.stderr)
+        else:
+            print(f"{member.name}: ok")
+    if failures:
+        print(f"error: {failures} of {len(workspace.members)} members failed")
+        return 1
     return 0
 
 
@@ -1872,6 +1935,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Which main.poly to write (default hello; `starter` is the tutorial program)",
     )
     new_p.add_argument(
+        "--workspace",
+        action="store_true",
+        help=(
+            "Write a polyglot.toml workspace with core/ and app/ members instead "
+            "of a single main.poly"
+        ),
+    )
+    new_p.add_argument(
         "--minimal",
         action="store_true",
         help="Write only main.poly; omit README.md.",
@@ -1886,6 +1957,28 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     new_p.set_defaults(func=cmd_new)
+
+    workspace_p = sub.add_parser(
+        "workspace",
+        help="List or check the members of a polyglot.toml workspace",
+        description=(
+            "Read polyglot.toml in the current directory (or --root) and act on "
+            "the members it names. `list` prints each member and its entry file; "
+            "`check` translates every entry and reports per member."
+        ),
+        epilog=(
+            "Examples:\n  polyglot new myws --workspace\n"
+            "  cd myws && polyglot workspace check"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    workspace_p.add_argument("action", choices=("list", "check"))
+    workspace_p.add_argument(
+        "--root",
+        default=".",
+        help="Directory holding polyglot.toml (default: the current directory)",
+    )
+    workspace_p.set_defaults(func=cmd_workspace)
 
     explain_p = sub.add_parser(
         "explain",

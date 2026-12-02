@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot new NAME --workspace` writes a `polyglot.toml` workspace with
+  `core`/`app` members, and `polyglot workspace list|check` reads it
+  (SPEC 10.232).
+
 - `catch_unwind(|| expr)` recovers a panic as `Err(message)` on both backends
   (SPEC 10.230).
 - A closure body carrying statements is rejected by the Python backend instead

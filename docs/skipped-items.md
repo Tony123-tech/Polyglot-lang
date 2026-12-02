@@ -19,7 +19,6 @@ to work.
 | 93 | `extern "C"` declarations | There is no foreign-function declaration node and no linker to resolve one; a declaration the checker cannot verify would be a promise the toolchain cannot keep. |
 | 94 | SIMD intrinsics with masking | The language has no vector type and no masked-load form; Zig's SIMD primitives exist behind that backend's own syntax, not as Polyglot source intrinsics. |
 | 95 | Inline assembly | Inline `asm!` needs a register-allocation contract and a backend that can express it; neither the Python backend nor C99 lowering has one. |
-| 97 | `polyglot new --workspace` | The project model is one file that `include!`/`import`/`mod` compose; there is no workspace manifest, so a `--workspace` layout would invent a convention nothing reads. |
 | 101 | `#[repr(C)]` for structs | The language has one struct layout per backend (a dict in Python, a plain C struct in C99, a Zig struct elsewhere); no attribute selects a layout, and claiming C ordering means owning field offsets and padding in all four lowerings. |
 | 102 | `#[repr(transparent)]` validation | Same reason as 101: validation needs a layout that a single field can be proven to occupy, and no backend records layouts. |
 | 103 | `#[repr(packed)]` | `#[packed]` already means a Zig packed struct with a bit-size contract (8.12.16); accepting the Rust spelling `#[repr(packed)]` would imply the same guarantee on backends that cannot express it. |
@@ -30,7 +29,6 @@ to work.
 | 132 | `Iterator::map` | `map` must be lazy: it needs an iterator object per backend that holds a closure. Closures already exist (M3k), but a heap-allocated lazy chain shared by four backends is new representation work, not a method. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
-| 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |
 | 171 | `async fn -> Result<T, E>` | Async already has one execution model (threads in Python); combining it with the tagged `Result` representation and awaiting across it needs a task return type in every backend. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
 | 172 | `select!` over futures | No future object exists to select on; Python threads plus channels would need a non-blocking poll protocol. |
 | 173 | `join!` over futures | Same missing future object as 172. |

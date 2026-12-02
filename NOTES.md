@@ -24,6 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `polyglot.toml` workspaces are read by `new --workspace` and `workspace list|check`
 - `catch_unwind` recovers a language panic as an `Err` value on both backends
 - `Result::context` chains messages on both lowerings; a match-expression Err arm now matches the statement form
 - `docs --export/--watch/--open` complete the docs surface; export escapes markup and needs no renderer
@@ -34,7 +35,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3782 passed, 90 skipped, 671 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 667 passed, 4 skipped, 3872 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3788 passed, 90 skipped, 671 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 667 passed, 4 skipped, 3878 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4150,3 +4151,35 @@ A feature can be blocked by a defect nowhere near it. Both holes were one line
 of dispatch, and both were invisible while no test exercised the shape. The
 panic that made `catch_unwind` necessary also proved that a recovered error and
 an uncaught one must be told apart in the docs, not just in the code.
+
+
+## A workspace the tool actually reads
+
+### Symptom
+
+`polyglot new --workspace` had been skipped because a workspace folder would
+have been an empty convention: `run` and `check` took one file, and nothing
+anywhere opened a manifest, so members would have been plain directories with
+no build meaning.
+
+### Cause
+
+The project model was one file composed with `include!`/`import`/`mod`. A
+manifest without a reader is worse than none: it promises structure the tool
+does not honour.
+
+### Fix
+
+`polyglot.toml` now has a reader. `api/workspace.py` loads `[workspace]
+members`, resolves each member's `[package]` table (`name`, `entry`), and
+refuses missing directories, missing entries, duplicate members and shared
+package names with the manifest path in the message. Two commands consume it:
+`workspace list` and `workspace check`, the latter translating every entry and
+reporting per member. `new --workspace` writes the layout the reader expects,
+so the scaffold and the parser cannot drift apart silently.
+
+### Lesson
+
+A convention becomes a feature at the moment something reads it. Writing the
+reader first also fixed the design: the scaffold is small because the reader
+only accepts what it can resolve.
