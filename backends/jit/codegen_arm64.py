@@ -173,6 +173,11 @@ def orr_reg(rd: int, rn: int, rm: int) -> int:
     return 0xAA000000 | (rm << 16) | (rn << 5) | rd
 
 
+def orn_reg(rd: int, rn: int, rm: int) -> int:
+    """ORN Xd, Xn, Xm; ORN with XZR as Xn is MOVN/MVN."""
+    return 0xAA200000 | (rm << 16) | (rn << 5) | rd
+
+
 def eor_reg(rd: int, rn: int, rm: int) -> int:
     return 0xCA000000 | (rm << 16) | (rn << 5) | rd
 
@@ -714,13 +719,44 @@ class FunctionCodegen:
         if spilled:
             self._write_int(result, destination)
 
+    def _normalise_int(self, reg: int, ty) -> None:
+        """Truncate a 64-bit result to the declared integer width."""
+        if ty.is_bool or ty.bits >= 64:
+            return
+        convert = {
+            (8, False): uxtb,
+            (8, True): sxtb,
+            (16, False): uxth,
+            (16, True): sxth,
+            (32, False): uxtw,
+            (32, True): sxtw,
+        }.get((ty.bits, ty.signed))
+        if convert is not None:
+            self.asm.emit(convert(reg, reg))
+
     def _emit_unop(self, inst: UnOp) -> None:
-        if inst.op == "neg" and inst.result.ty.is_float:
-            operand = self._float_reg(inst.operand, "D16")
+        if inst.op == "neg":
             destination, spilled = self._dest(inst.result)
-            self.asm.emit(fneg(destination, operand))
+            if inst.result.ty.is_float:
+                operand = self._float_reg(inst.operand, "D17")
+                self.asm.emit(fneg(destination, operand))
+                if spilled:
+                    self._write_float(inst.result, destination)
+                return
+            # Integer NEG is `sub Xd, XZR, Xm`.
+            operand = self._int_reg(inst.operand, "X17")
+            self.asm.emit(sub_reg(destination, 31, operand))
+            self._normalise_int(destination, inst.result.ty)
             if spilled:
-                self._write_float(inst.result, destination)
+                self._write_int(inst.result, destination)
+            return
+        if inst.op in {"not", "!"} and not inst.result.ty.is_bool:
+            destination, spilled = self._dest(inst.result)
+            operand = self._int_reg(inst.operand, "X17")
+            self.asm.emit(orn_reg(destination, 31, operand))
+            self._normalise_int(destination, inst.result.ty)
+            if spilled:
+                self._write_int(inst.result, destination)
             return
         raise JITUnsupportedError(f"JIT does not support unary `{inst.op}`")
 
@@ -928,6 +964,19 @@ class FunctionCodegen:
     def _emit_phi_copies(self, block: BasicBlock) -> None:
         successors = IRFunction.successors(block)
         if len(successors) != 1:
+            # Copies live at the end of the predecessor, which is wrong for a
+            # sibling edge. `compile_program` splits these edges; compiling a
+            # raw function must not silently drop the Phi moves.
+            if any(
+                isinstance(inst, Phi)
+                and any(incoming is block for incoming, _ in inst.incoming)
+                for successor in successors
+                for inst in successor.insts
+            ):
+                raise JITCompileError(
+                    "Phi copies on a multi-successor block need "
+                    "split_critical_edges before code generation"
+                )
             return
         successor = successors[0]
         phis = [inst for inst in successor.insts if isinstance(inst, Phi)]

@@ -557,8 +557,24 @@ def _runtime_debug(value) -> str:
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, float):
+        # Python's repr spells nan/inf; Rust's `{:?}` spells NaN/inf.
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
     if isinstance(value, list):
         return "[" + ", ".join(_runtime_debug(item) for item in value) + "]"
+    if isinstance(value, tuple):
+        if value and isinstance(value[0], _PythonEnumVariant):
+            name = value[0].name
+            if len(value) == 1:
+                return name
+            return f"{name}(" + ", ".join(_runtime_debug(v) for v in value[1:]) + ")"
+        if len(value) == 1:
+            return "(" + _runtime_debug(value[0]) + ",)"
+        return "(" + ", ".join(_runtime_debug(item) for item in value) + ")"
     fields = getattr(type(value), "__dataclass_fields__", None)
     if fields:
         parts = ", ".join(
@@ -2298,6 +2314,15 @@ class _PythonEnumVariant:
     def __call__(self, *values):
         return (self, *values)
 
+    def __repr__(self) -> str:
+        return self.name
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _PythonEnumVariant) and other.name == self.name
+
+    def __hash__(self) -> int:
+        return hash(self.name)
+
 
 # ---------------------------------------------------------------------------
 # Import helpers
@@ -3410,6 +3435,12 @@ class Translator:
                 elem = self._vec_dyn_elem(param.ty)
                 if elem is not None:
                     self._vec_dyn_bindings[param.pattern.name] = elem
+        previous_self_mutable = getattr(self, "_self_receiver_mutable", True)
+        self._self_receiver_mutable = True
+        if fn.params and isinstance(fn.params[0].pattern, PatRef):
+            receiver = fn.params[0].pattern
+            if isinstance(receiver.inner, PatIdent) and receiver.inner.name == "self":
+                self._self_receiver_mutable = receiver.mutable
         previous_return_numeric = self._return_numeric_type
         self._return_numeric_type = self._numeric_type_name(fn.ret)
         previous_return_type_name = self._return_type_name
@@ -3439,6 +3470,7 @@ class Translator:
                 ]
         finally:
             self._binding_types = previous_binding_types
+            self._self_receiver_mutable = previous_self_mutable
             self._map_value_types = previous_map_value_types
             self._immutable_bindings = previous_immutable_bindings
             self._slot_bindings = previous_slot_bindings
@@ -4220,7 +4252,28 @@ class Translator:
             value=format_value,
         )
 
+    def _check_self_field_mutation(self, target, line: int, col: int) -> None:
+        """Reject `self.field = ...` inside a `&self` method.
+
+        The Python class is a plain object, so without this check the write
+        silently succeeds locally while the native backend fails to compile.
+        """
+        if getattr(self, "_self_receiver_mutable", True):
+            return
+        if (
+            isinstance(target, Field)
+            and isinstance(target.receiver, Ident)
+            and target.receiver.name == "self"
+        ):
+            raise TranslateError(
+                f"cannot mutate `self.{target.name}` through an `&self` receiver; "
+                "declare the method on `&mut self`",
+                line,
+                col,
+            )
+
     def _translate_assign_stmt(self, e: Assign) -> ast.stmt:
+        self._check_self_field_mutation(e.target, e.line, e.col)
         if isinstance(e.target, Ident) and e.target.name in self._immutable_bindings:
             raise TranslateError(
                 f"cannot assign to immutable binding `{e.target.name}`; "
@@ -4304,6 +4357,7 @@ class Translator:
         self,
         e: CompoundAssign,
     ) -> list[ast.stmt]:
+        self._check_self_field_mutation(e.target, e.line, e.col)
         if isinstance(e.target, Ident) and e.target.name in self._immutable_bindings:
             raise TranslateError(
                 f"cannot assign to immutable binding `{e.target.name}`; "
@@ -4405,23 +4459,33 @@ class Translator:
         return [ast.AugAssign(target=target, op=op_map[e.op](), value=value)]
 
     def translate_block_as_body(self, block: Block) -> list[ast.stmt]:
-        body: list[ast.stmt] = []
-        for stmt in block.stmts:
-            body.extend(self.translate_stmt(stmt))
-        if block.tail is not None:
-            if isinstance(block.tail, MethodCall):
-                lowered = self._lower_string_mutation(block.tail)
-                if lowered is not None:
-                    statements, result = lowered
-                    body.extend(statements)
-                    body.append(ast.Expr(value=result))
+        # A nested block gets its own scope: a `let` inside it must not leak
+        # its slot/immutability/numeric type back to the enclosing block.
+        previous_slots = set(self._slot_bindings)
+        previous_immutable = set(self._immutable_bindings)
+        previous_numeric = dict(self._numeric_types)
+        try:
+            body: list[ast.stmt] = []
+            for stmt in block.stmts:
+                body.extend(self.translate_stmt(stmt))
+            if block.tail is not None:
+                if isinstance(block.tail, MethodCall):
+                    lowered = self._lower_string_mutation(block.tail)
+                    if lowered is not None:
+                        statements, result = lowered
+                        body.extend(statements)
+                        body.append(ast.Expr(value=result))
+                    else:
+                        body.append(ast.Expr(value=self.translate_expr(block.tail)))
                 else:
                     body.append(ast.Expr(value=self.translate_expr(block.tail)))
-            else:
-                body.append(ast.Expr(value=self.translate_expr(block.tail)))
-        if not body:
-            body = [ast.Pass()]
-        return body
+            if not body:
+                body = [ast.Pass()]
+            return body
+        finally:
+            self._slot_bindings = previous_slots
+            self._immutable_bindings = previous_immutable
+            self._numeric_types = previous_numeric
 
     def _binding_type_with_nested(self, ty: TypeName) -> str:
         """Encode a TypeName preserving nested collection kinds (one level)."""
