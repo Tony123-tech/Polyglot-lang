@@ -41,10 +41,7 @@ to work.
 | 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
 | 202 | `dyn Trait` with multiple bounds | The dyn lowering builds one vtable per trait; a `dyn A + B` vtable needs multiple dispatch slots and an upcast rule per backend. |
 | 205 | Generic associated types (GATs) | Associated types resolve per impl (10.159) without their own generic parameters; a GAT needs higher-kinded substitution in the checker and in every monomorphization pass. |
-| 212 | `Box<T>` | The language has no heap-box type (the `box` pattern is already exempt, item 5); `Box::new` would need an owning pointer in Python, Zig, C99 and WASM. |
-| 213 | `Rc<T>` | Reference counting needs an owned allocation with a count and a drop hook; no backend has one for user types. |
 | 214 | `RefCell<T>` | Interior mutability needs runtime borrow state; borrow checking here is static and per function. |
-| 215 | `Arc<T>` | Depends on 213 plus atomic counters (batch 24), across four backends. |
 | 221 | `Mutex<T>` | Locking needs a native mutex over a user value; Python has the GIL and Zig/C99/WASM have no shared-value lock in the surface, so the type would be platform-specific with no parity. |
 | 222 | `RwLock<T>` | Depends on 221. |
 | 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |

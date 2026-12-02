@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Box<T>`, `Rc<T>` and `Arc<T>` are owning pointers: `*x` reads through,
+  auto-deref reaches methods, `Rc::strong_count` counts clones, and a struct
+  field may hold one (SPEC 10.237).
+
 - A user `fn drop(&mut self)` is the type's destructor: it runs at scope exit
   in reverse order, on an explicit `drop(x)`, and when a by-value callee
   returns, on both backends (SPEC 10.236). A drop type cannot derive `Copy`.

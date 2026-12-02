@@ -1901,9 +1901,10 @@ class RustCodegen:
         self.indent()
         for name, ty, _is_pub in s.fields:
             is_marker = isinstance(ty, TypeName) and ty.name == "PhantomData"
-            # A marker field carries no value for Python to read or write, and
-            # pyo3 cannot convert `PhantomData<T>` at all.
-            if not is_marker:
+            # An owning pointer is a Rust-side value; pyo3 cannot convert
+            # `Box<T>` either, and the language only reaches it through `*`.
+            is_owned_ptr = isinstance(ty, TypeName) and ty.name in {"Box", "Rc", "Arc"}
+            if not is_marker and not is_owned_ptr:
                 self.emit("#[pyo3(get, set)]")
             self.emit(f"{name}: {self.type_to_rust(ty)},")
         if s.name in self.borrow_state_types:
@@ -2729,6 +2730,14 @@ class RustCodegen:
             )
         if isinstance(e, Call):
             self._check_call_arguments(e)
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments[:1] in (["Rc"], ["Arc"])
+                and len(e.func.segments) == 2
+                and e.func.segments[1] in {"new", "strong_count"}
+            ):
+                args = ", ".join(self.expr_to_rust(a) for a in e.args)
+                return f"std::sync::Arc::{e.func.segments[1]}({args})"
             if isinstance(e.func, Ident) and e.func.name == "catch_unwind":
                 if len(e.args) != 1 or not isinstance(e.args[0], Closure):
                     raise TranslateError(
@@ -4088,6 +4097,11 @@ class RustCodegen:
                 args = ", ".join(self.type_to_rust(a) for a in ty.args)
                 if name == "PhantomData":
                     return f"PolyglotPhantom<{args}>"
+                if name in {"Rc", "Arc"}:
+                    # The native class must stay Send, so both shared handles
+                    # use the atomic form; `Rc` only promises single-threaded
+                    # counting at the language level.
+                    return f"std::sync::Arc<{args}>"
                 if name == "Vec":
                     return f"Vec<{args}>"
                 if name == "Result" and len(ty.args) == 2:

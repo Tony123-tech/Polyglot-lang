@@ -4303,3 +4303,26 @@ both backends.
 The compiler already knew where every move happens; the destructor only had to
 obey the same table. The part that needed a new distinction was "reference that
 outlives a move", and that is exactly what the caller-side copy encodes.
+
+
+## Owning pointers are a deref question before an allocation question
+
+`Box<T>` already worked as a local value on both backends — the deref was
+erased and Python just held the pointee — but a `Box` field broke the native
+build: pyo3 cannot convert a `Box<i64>` into a Python object, and the language
+has no reason to expose one.
+
+### Fix
+
+Pointer fields are stored but not exported on the native class, so pyo3 never
+tries to convert them; the language reaches them through `*`. `Rc`/`Arc` add a
+count: native uses `std::sync::Arc` for both (an `Rc` in a `#[pyclass]` would
+break `Send`), Python keeps the value plus a counter, and clone increments the
+counter instead of copying the pointee. `*x` lowers to a helper that unwraps the
+Python handle; `Rc::strong_count(&x)` reads it.
+
+### Lesson
+
+The expensive part of an owning pointer is who may read it, not who allocates
+it. The allocation was already there on both sides; the missing piece was that
+a field can hold the pointer without pyo3 insisting it become a Python object.

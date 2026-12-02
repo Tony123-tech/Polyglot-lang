@@ -1100,6 +1100,18 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   translation error on both backends. A `mut self` method whose receiver is
   dropped is still shared by reference on the Python backend.
 
+- **10.237** `Box<T>`, `Rc<T>` and `Arc<T>` are owning pointers. `Box::new`,
+  `Rc::new` and `Arc::new` allocate; `*x` reads through the pointer and
+  auto-deref reaches the pointee's methods (`boxed.len()` works). A struct may
+  hold one as a field. Native maps `Box<T>` to a real `Box`, and both shared
+  handles to `std::sync::Arc<T>` because the class must stay `Send`; `Rc`
+  promises only single-threaded counting at the language level and
+  `Rc::strong_count(&x)` reports the same number on both backends. Python
+  stores the value plus a counted handle, and `.clone()` increments the count
+  rather than copying the pointee. Pointer fields are not exposed as Python
+  attributes on the native class, because pyo3 cannot convert them.
+
+- **11.50** `Box<T>`, `Rc<T>` and `Arc<T>` read through, clone with a count and hold struct fields on both backends (10.237).
 - **11.49** A user `drop(&mut self)` method runs at scope exit, on `drop(x)` and at the return of a by-value callee on both backends (10.236). Fast baseline 3802 passed / 90 skipped, slow 680 passed / 4 skipped.
 - **11.48** `PhantomData<T>` is carried as a zero-sized marker on both backends (10.235). Fast baseline 3798 passed / 90 skipped, slow 676 passed / 4 skipped.
 - **11.47** `#[derive(Copy)]` is a move-checker fact and a value-copy on both backends (10.234). Fast baseline 3796 passed / 90 skipped, slow 674 passed / 4 skipped.

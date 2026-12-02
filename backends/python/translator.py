@@ -40,7 +40,6 @@ import math
 import re
 import struct
 import sys
-from copy import deepcopy
 from functools import cmp_to_key, reduce
 from typing import ClassVar
 
@@ -2324,6 +2323,47 @@ def _runtime_phantom_data(inner: str = "_") -> _PhantomData:
     return _PhantomData(inner)
 
 
+class _Strong:
+    """`Rc<T>` / `Arc<T>` on the Python backend.
+
+    Identity sharing is native to Python; the counter exists so
+    `strong_count` reports the same number as the native handle.
+    """
+
+    __slots__ = ("count", "value")
+
+    def __init__(self, value) -> None:
+        self.value = value
+        self.count = 1
+
+    def clone(self) -> _Strong:
+        self.count += 1
+        return self
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
+def _runtime_strong_new(value) -> _Strong:
+    return _Strong(value)
+
+
+def _runtime_strong_count(handle: _Strong) -> int:
+    return handle.count if isinstance(handle, _Strong) else 1
+
+
+def _runtime_clone(value):
+    if isinstance(value, _Strong):
+        return value.clone()
+    import copy as _copy
+
+    return _copy.deepcopy(value)
+
+
+def _runtime_deref(value):
+    return value.value if isinstance(value, _Strong) else value
+
+
 def _runtime_move(value):
     """Pass a value with a destructor to a by-value parameter.
 
@@ -2641,6 +2681,9 @@ class Translator:
         ns["_rust_display"] = _runtime_display
         ns["_polyglot_copy"] = _runtime_struct_copy
         ns["_polyglot_move"] = _runtime_move
+        ns["_strong_new"] = _runtime_strong_new
+        ns["_strong_count"] = _runtime_strong_count
+        ns["_polyglot_deref"] = _runtime_deref
         ns["_phantom_data"] = _runtime_phantom_data
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
@@ -2656,7 +2699,7 @@ class Translator:
         ns["_Result"] = _Result
         ns["_ResultErrSentinel"] = _ResultErrSentinel
         ns["_PythonEnumVariant"] = _PythonEnumVariant
-        ns["_clone"] = deepcopy
+        ns["_clone"] = _runtime_clone
         ns["_struct_rest"] = _runtime_struct_rest
         ns["_cmp_to_key"] = cmp_to_key
         ns["_reduce"] = reduce
@@ -8033,6 +8076,30 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if isinstance(e.func, Path) and e.func.segments in (
+                ["Rc", "new"],
+                ["Arc", "new"],
+                ["Rc", "strong_count"],
+                ["Arc", "strong_count"],
+            ):
+                segment = e.func.segments[1]
+                if segment == "new" and len(e.args) == 1:
+                    return ast.Call(
+                        func=ast.Name(id="_strong_new", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "strong_count" and len(e.args) == 1:
+                    return ast.Call(
+                        func=ast.Name(id="_strong_count", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                raise TranslateError(
+                    f"`{e.func.segments[0]}::{segment}` takes one argument",
+                    e.line,
+                    e.col,
+                )
             if (
                 isinstance(e.func, Path)
                 and e.func.segments == ["Box", "new"]
@@ -8356,7 +8423,13 @@ class Translator:
             return ast.UnaryOp(op=ast.USub(), operand=operand)
         if e.op == "!":
             return ast.UnaryOp(op=ast.Not(), operand=operand)
-        if e.op in ("&", "&mut", "*"):
+        if e.op == "*":
+            return ast.Call(
+                func=ast.Name(id="_polyglot_deref", ctx=ast.Load()),
+                args=[operand],
+                keywords=[],
+            )
+        if e.op in ("&", "&mut"):
             return operand
         raise TranslateError(f"unknown unary op {e.op}", e.line, e.col)
 
