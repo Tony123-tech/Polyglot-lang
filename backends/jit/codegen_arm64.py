@@ -41,6 +41,7 @@ from backends.jit.ir import (
     Nop,
     Phi,
     Ret,
+    Trap,
     UnOp,
     Unreachable,
     Value,
@@ -1050,6 +1051,8 @@ class FunctionCodegen:
                     if source != 0:
                         self.asm.emit(mov_reg(0, source))
             self.asm.b(self.epilogue_label)
+        elif isinstance(terminator, Trap):
+            self._emit_trap(terminator.code)
         elif terminator is None or isinstance(terminator, Unreachable):
             self.asm.b(self.epilogue_label)
         else:  # pragma: no cover - defensive

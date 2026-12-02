@@ -16,6 +16,12 @@ def raw_string_prefix(source: str, start: int) -> tuple[int, int] | None:
     """Return ``(quote_index, hash_count)`` when a raw string starts at *start*."""
     if source[start : start + 1] != "r":
         return None
+    # `foo_r"bar"` ends an identifier; the `r` there cannot begin a raw
+    # string literal (BUG-48).
+    if start > 0:
+        previous = source[start - 1]
+        if previous == "_" or previous.isalnum():
+            return None
     index = start + 1
     while index < len(source) and source[index] == "#":
         index += 1
@@ -54,15 +60,29 @@ def string_literal_end(source: str, start: int) -> tuple[int, bool]:
 
 
 def char_literal_end(source: str, start: int) -> tuple[int, bool]:
-    """Return ``(end_offset, terminated)`` for a char literal."""
+    """Return ``(end_offset, terminated)`` for a char literal.
+
+    A Rust lifetime such as ``'a`` or ``'static`` must not make the scanner
+    swallow the rest of the line looking for a closing quote (BUG-48).  An
+    alphabetic body that is longer than one character is therefore treated as
+    a lifetime rather than a literal.
+    """
     if source[start : start + 1] != "'":
         return start, False
     index = start + 1
+    if index >= len(source):
+        return start, False
+    if source[index] != "\\" and source[index].isalpha():
+        if source[index + 1 : index + 2] == "'":
+            return index + 2, True
+        return start, False
     while index < len(source):
         if source[index] == "'":
             return index + 1, True
+        if source[index] == "\n":
+            return start, False
         index += 2 if source[index] == "\\" else 1
-    return len(source), False
+    return start, False
 
 
 def token_end(source: str, token: Token) -> int:

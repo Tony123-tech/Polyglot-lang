@@ -272,13 +272,15 @@ def test_span_utf8_validate_boundaries():
         "byte_span": [1, 6],
     }
     assert spans.span_utf8_validate(SOURCE, (1, 2)) == {
-        "valid": False,
-        "reason": "splits multibyte character",
+        "valid": True,
+        "reason": None,
         "char_span": [1, 2],
         "byte_span": [1, 3],
     }
-    assert spans.span_utf8_validate(SOURCE, (1, 4))["valid"] is False
-    assert spans.span_utf8_validate(SOURCE, (2, 4))["valid"] is False
+    assert spans.span_utf8_validate(SOURCE, (1, 4))["byte_span"] == [1, 10]
+    assert spans.span_utf8_validate(SOURCE, (2, 4))["byte_span"] == [3, 10]
+    assert spans.span_utf8_validate(SOURCE, (1, 4))["valid"] is True
+    assert spans.span_utf8_validate(SOURCE, (2, 4))["valid"] is True
     with pytest.raises(PolyglotError) as error:
         spans.span_utf8_validate(SOURCE, (1, None))
     assert error.value.code == "E003"
@@ -299,9 +301,9 @@ def test_span_format_canonical():
 def test_span_validate_never_raises():
     assert spans.span_validate(SOURCE, (1, 3)) is True
     assert spans.span_validate(SOURCE, (3, 6)) is True
-    assert spans.span_validate(SOURCE, (1, 2)) is False
-    assert spans.span_validate(SOURCE, (1, 4)) is False
-    assert spans.span_validate(SOURCE, (2, 4)) is False
+    assert spans.span_validate(SOURCE, (1, 2)) is True
+    assert spans.span_validate(SOURCE, (1, 4)) is True
+    assert spans.span_validate(SOURCE, (2, 4)) is True
     assert spans.span_validate(SOURCE, (5, 3)) is False
     assert spans.span_validate(SOURCE, (0, 99)) is False
     assert spans.span_validate(SOURCE, (0, "1")) is False

@@ -772,6 +772,8 @@ def lex_token_window(source: str, center: int, radius: int = 2) -> list[dict]:
     if radius < 0:
         _fail("E003", "radius must be non-negative", text, 0, 1)
     records = _records(text)
+    if not records:
+        return []
 
     def distance(record: dict) -> int:
         start, end = record["char_span"]
@@ -820,8 +822,18 @@ def lex_token_distance(source: str, first: str, second: str) -> int | None:
     if not isinstance(first, str) or not isinstance(second, str):
         raise PolyglotError("E003", "token values must be str", line=1, col=1)
     records = _records(text)
+
+    def matches(record: dict, wanted: str) -> bool:
+        value = record["value"]
+        # A quoted query targets a string literal; everything else targets a
+        # keyword/identifier/operator, never a decoded literal with the same
+        # text (BUG-49).
+        if len(wanted) >= 2 and wanted.startswith('"') and wanted.endswith('"'):
+            return record["type"] == "STRING" and value == wanted[1:-1]
+        return record["type"] not in {"STRING", "CHAR"} and value == wanted
+
     start = next(
-        (index for index, record in enumerate(records) if record["value"] == first),
+        (index for index, record in enumerate(records) if matches(record, first)),
         None,
     )
     if start is None:
@@ -830,7 +842,7 @@ def lex_token_distance(source: str, first: str, second: str) -> int | None:
         (
             index
             for index in range(start + 1, len(records))
-            if records[index]["value"] == second
+            if matches(records[index], second)
         ),
         None,
     )

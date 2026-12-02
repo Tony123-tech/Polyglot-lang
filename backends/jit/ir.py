@@ -87,6 +87,9 @@ from compiler.core.ast_nodes import (
 # ---------------------------------------------------------------------------
 
 
+TRAP_NON_EXHAUSTIVE_MATCH = 3
+
+
 @dataclass(frozen=True)
 class IRType:
     name: str
@@ -398,6 +401,13 @@ class Ret(Terminator):
 @dataclass(eq=False)
 class Unreachable(Terminator):
     pass
+
+
+@dataclass(eq=False)
+class Trap(Terminator):
+    """Terminate the block with a runtime trap (``code`` reaches Python)."""
+
+    code: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1242,12 +1252,29 @@ class FunctionLowering:
         if not ctx.break_values:
             return self.new_const(0, UNIT)
         values = [value for _, value in ctx.break_values if value is not None]
-        result_ty = values[0].ty if values else UNIT
+        if not values:
+            return self.new_const(0, UNIT)
+        result_ty = values[0].ty
         if result_ty.is_unit:
             return self.new_const(0, UNIT)
-        phi = Phi(self.new_temp(result_ty, "loop_phi"))
+        incoming: list[tuple[BasicBlock, Value]] = []
         for block, value in ctx.break_values:
-            phi.add_incoming(block, value or self.new_const(0, result_ty))
+            if value is None:
+                raise JITCompileError("loop mixes `break` with and without a value")
+            if value.ty is not result_ty:
+                numeric = (value.ty.is_int and result_ty.is_int) or (
+                    value.ty.is_float and result_ty.is_float
+                )
+                if not numeric:
+                    raise JITCompileError(
+                        "loop `break` values have mismatched types: "
+                        f"{value.ty} vs {result_ty}"
+                    )
+                value = self.coerce(value, result_ty)
+            incoming.append((block, value))
+        phi = Phi(self.new_temp(result_ty, "loop_phi"))
+        for block, value in incoming:
+            phi.add_incoming(block, value)
         self.emit(phi)
         return phi.result
 
@@ -1277,7 +1304,19 @@ class FunctionLowering:
         range_expr = expr.iter
         if range_expr.start is None or range_expr.end is None:
             raise JITUnsupportedError("JIT requires explicit range bounds")
-        element_ty = self._infer(range_expr.start) or I64
+        start_ty = self._infer(range_expr.start)
+        end_ty = self._infer(range_expr.end)
+        # An unsuffixed integer literal adapts to the other bound, so the
+        # bound that carries a real type wins (BUG-41).
+        if end_ty is not None and not (
+            isinstance(range_expr.end, LitInt)
+            and type_suffix(range_expr.end.raw) is None
+        ):
+            element_ty = end_ty
+        elif start_ty is not None:
+            element_ty = start_ty
+        else:
+            element_ty = end_ty or I64
         start = self.coerce(self.lower_expr(range_expr.start, element_ty), element_ty)
         end = self.coerce(self.lower_expr(range_expr.end, element_ty), element_ty)
         var_slot = self.func.new_slot("for_var", element_ty)
@@ -1373,10 +1412,11 @@ class FunctionLowering:
         for block, value in incoming:
             phi.add_incoming(block, self.coerce(value, result_ty))
         self.emit(phi)
-        # The fail block is unreachable for exhaustive matches; give it a
-        # terminator so the code generator can emit it safely.
+        # A non-exhaustive integer match must not fabricate a return value:
+        # fall through to a trap that the Python boundary turns into an error,
+        # matching the interpreter backend (BUG-42).
         self.switch(fail_block)
-        self.terminate(Ret(self.new_const(0, self.func.ret_ty)))
+        self.terminate(Trap(TRAP_NON_EXHAUSTIVE_MATCH))
         self.switch(merge)
         return phi.result
 

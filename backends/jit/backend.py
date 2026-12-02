@@ -38,6 +38,7 @@ from compiler.core.ast_nodes import Program
 
 CONTEXT_BYTES = 64
 TRAP_DIVIDE_BY_ZERO = 1
+TRAP_NON_EXHAUSTIVE_MATCH = 3
 TRAP_SHIFT_OUT_OF_RANGE = 2
 
 
@@ -106,6 +107,8 @@ class JITModule:
             raise ZeroDivisionError("division by zero")
         if code == TRAP_SHIFT_OUT_OF_RANGE:
             raise JITRuntimeError("shift count out of range (expected 0..63)")
+        if code == TRAP_NON_EXHAUSTIVE_MATCH:
+            raise RuntimeError("non-exhaustive match reached at runtime")
         raise JITRuntimeError(f"JIT trap {code}")
 
     # -- wrappers ----------------------------------------------------------

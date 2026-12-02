@@ -4609,6 +4609,36 @@ class Translator:
             self._slot_bindings.discard(s.pattern.name)
         return ast.Assign(targets=[target], value=value)
 
+    def _pattern_mutable_names(self, pat) -> set[str]:
+        """Names bound with ``mut`` inside a destructuring pattern."""
+        if isinstance(pat, PatIdent):
+            return {pat.name} if pat.mutable else set()
+        if isinstance(pat, PatTuple):
+            names: set[str] = set()
+            for elem in pat.elems:
+                names |= self._pattern_mutable_names(elem)
+            return names
+        if isinstance(pat, PatStruct):
+            names = set()
+            for _, sub in pat.fields:
+                names |= self._pattern_mutable_names(sub)
+            return names
+        if isinstance(pat, PatEnum):
+            names = set()
+            for arg in pat.args:
+                names |= self._pattern_mutable_names(arg)
+            return names
+        if isinstance(pat, PatOr):
+            names = set()
+            for alt in pat.alts:
+                names |= self._pattern_mutable_names(alt)
+            return names
+        if isinstance(pat, PatBinding):
+            return {pat.name} | self._pattern_mutable_names(pat.inner)
+        if isinstance(pat, (PatRef, PatBox)):
+            return self._pattern_mutable_names(pat.inner)
+        return set()
+
     def _translate_destructuring_let(self, s: LetStmt) -> list[ast.stmt]:
         """Lower an irrefutable ``let`` destructuring into one binding per name.
 
@@ -4637,6 +4667,7 @@ class Translator:
                 value=self.translate_expr(s.value),
             )
         ]
+        mutable_names = self._pattern_mutable_names(s.pattern)
         for name, value in bindings.items():
             statements.append(
                 ast.Assign(
@@ -4644,7 +4675,10 @@ class Translator:
                     value=value,
                 )
             )
-            self._immutable_bindings.discard(name)
+            if name in mutable_names:
+                self._immutable_bindings.discard(name)
+            else:
+                self._immutable_bindings.add(name)
             self._numeric_types.pop(name, None)
         return statements
 
@@ -4676,9 +4710,15 @@ class Translator:
         if isinstance(s.pattern, PatIdent):
             if s.mutable or s.pattern.mutable:
                 self._immutable_bindings.discard(s.pattern.name)
+            else:
+                self._immutable_bindings.add(s.pattern.name)
         else:
+            mutable_names = self._pattern_mutable_names(s.pattern)
             for name in bindings:
-                self._immutable_bindings.discard(name)
+                if name in mutable_names:
+                    self._immutable_bindings.discard(name)
+                else:
+                    self._immutable_bindings.add(name)
         diverge = self.translate_block_as_body(s.else_branch)
         diverge.append(
             ast.Raise(

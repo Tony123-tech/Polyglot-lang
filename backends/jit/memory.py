@@ -18,6 +18,7 @@ import ctypes
 import os
 import platform
 import struct
+import warnings
 from dataclasses import dataclass, field
 
 from _compat import Self
@@ -123,8 +124,15 @@ def invalidate_icache(address: int, size: int) -> None:
     if _sys_icache_invalidate is not None:
         _sys_icache_invalidate(ctypes.c_void_p(address), ctypes.c_size_t(size))
     else:  # pragma: no cover - non-Apple fallback
-        # Best effort: clearing the cache line is not available portably.
-        ctypes.memset(ctypes.c_void_p(address), 0, 0)
+        # No portable libc entry point exists (GCC's __clear_cache is a
+        # compiler builtin), so surface the limitation instead of pretending
+        # to invalidate with a zero-byte memset (BUG-44).
+        warnings.warn(
+            "instruction cache invalidation is only available on macOS; "
+            "executing freshly written machine code on this host is unsafe",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
 
 @dataclass
@@ -140,6 +148,8 @@ class ExecutableMemory:
     address: int = field(init=False)
     _closed: bool = field(default=False, init=False)
     _write_mode: bool = field(default=False, init=False)
+    _dirty_start: int | None = field(default=None, init=False)
+    _dirty_end: int | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         if self.size <= 0:
@@ -195,11 +205,25 @@ class ExecutableMemory:
             raise JITMemoryError("executable memory is closed")
         jit_write_protect(False)
         self._write_mode = True
+        self._dirty_start = None
+        self._dirty_end = None
 
     def end_write(self, *, size: int | None = None) -> None:
         if self._closed:
             raise JITMemoryError("executable memory is closed")
-        invalidate_icache(self.address, self.size if size is None else size)
+        if size is None:
+            if self._dirty_start is None or self._dirty_end is None:
+                self._write_mode = False
+                jit_write_protect(True)
+                return
+            start = (self._dirty_start // PAGE_SIZE) * PAGE_SIZE
+            end = align_up(self._dirty_end, PAGE_SIZE)
+        else:
+            start = 0
+            end = min(size, self.size)
+        invalidate_icache(self.address + start, max(0, end - start))
+        self._dirty_start = None
+        self._dirty_end = None
         jit_write_protect(True)
         self._write_mode = False
 
@@ -215,6 +239,14 @@ class ExecutableMemory:
         if not self._write_mode:
             self.begin_write()
         ctypes.memmove(self.address + offset, payload, len(payload))
+        self._dirty_start = (
+            offset if self._dirty_start is None else min(self._dirty_start, offset)
+        )
+        self._dirty_end = (
+            offset + len(payload)
+            if self._dirty_end is None
+            else max(self._dirty_end, offset + len(payload))
+        )
 
     def write_words(self, offset: int, words: list[int] | tuple[int, ...]) -> None:
         self.write(

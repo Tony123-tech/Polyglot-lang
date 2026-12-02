@@ -84,23 +84,15 @@ def _as_span(value: object, name: str = "span") -> tuple[int, int]:
 
 
 def _is_char_boundary(source: str, offset: int) -> bool:
-    """True when a numeric offset is a boundary in the UTF-8 byte stream.
+    """True when *offset* is a valid index into the character sequence.
 
-    A numeric offset that lands on a continuation byte of a multibyte character
-    splits that character even though it may be a valid Python string index.
+    Span APIs here take **character** offsets (the same unit as
+    ``len(source)`` and ``source[start:end]``); byte offsets are derived
+    separately with ``_char_to_byte``.  Every character index in range is a
+    boundary, so multibyte text must not be rejected as splitting a codepoint
+    (BUG-50).
     """
-    if offset < 0 or offset > len(source):
-        return False
-    if offset == 0 or offset == len(source):
-        return True
-    cursor = 0
-    for ch in source:
-        cursor += len(ch.encode("utf-8"))
-        if cursor == offset:
-            return True
-        if cursor > offset:
-            return False
-    return False
+    return 0 <= offset <= len(source)
 
 
 def span_offset_to_line_col(source: str, offset: int) -> list[int]:

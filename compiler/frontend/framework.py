@@ -404,15 +404,42 @@ def _ast_to_dict(value: object) -> Any:
 
 
 def _matching_brace_end(source: str, start: int) -> int | None:
-    """Find the offset just past the brace group at/after *start*."""
+    """Find the offset just past the brace group at/after *start*.
+
+    Braces inside string, char or comment lexemes do not participate in the
+    nesting count, so ``let s = "}";`` cannot terminate the scan early
+    (BUG-45).
+    """
     index = source.find("{", start)
     if index < 0:
         return None
     depth = 0
     while index < len(source):
-        if source[index] == "{":
+        if source.startswith("//", index):
+            newline = source.find("\n", index + 2)
+            index = len(source) if newline < 0 else newline + 1
+            continue
+        if source.startswith("/*", index):
+            comment_end = _block_comment_end(source, index)
+            if comment_end is None:
+                return None
+            index = comment_end
+            continue
+        raw = _raw_string_prefix(source, index)
+        if raw is not None:
+            index = max(index + 1, _string_literal_end(source, index)[0])
+            continue
+        ch = source[index]
+        if ch == '"':
+            index = max(index + 1, _string_literal_end(source, index)[0])
+            continue
+        if ch == "'":
+            end, terminated = _char_literal_end(source, index)
+            index = max(index + 1, end) if terminated else index + 1
+            continue
+        if ch == "{":
             depth += 1
-        elif source[index] == "}":
+        elif ch == "}":
             depth -= 1
             if depth == 0:
                 return index + 1
@@ -470,6 +497,10 @@ def _scan_interpolation(
     index = brace
     while index < content_end:
         ch = source[index]
+        raw = _raw_string_prefix(source, index)
+        if raw is not None:
+            index = max(index + 1, _string_literal_end(source, index)[0])
+            continue
         if ch == '"':
             index = max(index + 1, _string_literal_end(source, index)[0])
             continue
@@ -1202,7 +1233,11 @@ def parse_generic_type_params(source: str | list[Token]) -> list[dict[str, Any]]
             )
         elif start.type == TokenType.CONST:
             index += 1
-            name = tokens[index] if index < len(tokens) else start
+            if index >= len(tokens) or tokens[index].type != TokenType.IDENT:
+                raise ValueError(
+                    "expected an identifier after `const` in a generic list"
+                )
+            name = tokens[index]
             index += 1
             ty: dict[str, Any] | None = None
             default: dict[str, Any] | None = None
