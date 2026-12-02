@@ -301,6 +301,54 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+/// `Barrier::new(n)`: threads meet here; the last one gets `true`.
+#[allow(dead_code)]
+struct PolyglotBarrier {
+    inner: std::sync::Barrier,
+}
+
+#[allow(dead_code)]
+impl PolyglotBarrier {
+    fn new(count: i64) -> Self {
+        Self {
+            inner: std::sync::Barrier::new(count as usize),
+        }
+    }
+
+    fn wait(&self) -> bool {
+        self.inner.wait().is_leader()
+    }
+}
+
+/// `thread::spawn` as the language exposes it: a real thread plus a join that
+/// returns the closure's value instead of a `Result`.
+#[allow(dead_code)]
+struct PolyglotJoinHandle<T> {
+    inner: std::sync::Mutex<Option<std::thread::JoinHandle<T>>>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotJoinHandle<T> {
+    fn new(handle: std::thread::JoinHandle<T>) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(Some(handle)),
+        }
+    }
+
+    fn join(&self) -> T {
+        let handle = self
+            .inner
+            .lock()
+            .unwrap()
+            .take()
+            .expect("thread already joined");
+        match handle.join() {
+            Ok(value) => value,
+            Err(_) => panic!("the spawned thread panicked"),
+        }
+    }
+}
+
 /// `MaybeUninit<T>`: storage that starts without a value.
 #[allow(dead_code)]
 struct PolyglotMaybeUninit<T> {
@@ -2904,6 +2952,8 @@ class RustCodegen:
                 return f"PolyglotMaybeUninit::<{inner}>::uninit"
             if e.segments[:1] == ["MaybeUninit"] and e.segments[1:] == ["new"]:
                 return "PolyglotMaybeUninit::new"
+            if e.segments == ["Barrier", "new"]:
+                return "PolyglotBarrier::new"
             if e.segments == ["mpsc", "channel"]:
                 return "PolyglotChannelI64::new"
             if (
@@ -2998,6 +3048,17 @@ class RustCodegen:
             )
         if isinstance(e, Call):
             self._check_call_arguments(e)
+            if isinstance(e.func, Path) and e.func.segments == ["thread", "spawn"]:
+                if len(e.args) != 1 or not isinstance(e.args[0], Closure):
+                    raise TranslateError(
+                        "`thread::spawn` takes one || closure", e.line, e.col
+                    )
+                if e.args[0].params:
+                    raise TranslateError(
+                        "the spawn closure takes no parameters", e.line, e.col
+                    )
+                closure = self.expr_to_rust(e.args[0])
+                return f"PolyglotJoinHandle::new(std::thread::spawn(move {closure}))"
             if (
                 isinstance(e.func, Path)
                 and len(e.func.segments) == 2
@@ -4377,6 +4438,8 @@ class RustCodegen:
                 return "i64"
             if name == "str":
                 name = "String"
+            if name == "Barrier":
+                return "PolyglotBarrier"
             if name in _ATOMIC_TYPE_NAMES:
                 return f"std::sync::atomic::{name}"
             if name in self.generic_struct_names:

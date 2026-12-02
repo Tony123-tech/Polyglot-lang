@@ -1152,6 +1152,18 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   because the write and read are safe language operations there, not `unsafe`
   blocks; Python holds a sentinel value.
 
+- **10.243** `thread::spawn` starts a real thread and returns a join handle:
+  `join()` waits for it and returns the closure's value. The closure takes no
+  parameters and is sent by move, so it may capture locals; a panic in the
+  thread surfaces as a panic at `join`. Native uses `std::thread`, Python
+  `threading.Thread`.
+- **10.244** `Barrier::new(n)` makes `n` threads wait for each other; the
+  last to arrive gets `true`, the others `false`. Native wraps
+  `std::sync::Barrier`, Python `threading.Barrier`. Sharing a barrier or lock
+  between threads goes through `Arc`.
+
+- **11.57** `Barrier::new(n)` makes threads meet and reports the last arrival (10.244).
+- **11.56** `thread::spawn` starts a real thread and `join` returns its value (10.243).
 - **11.55** `MaybeUninit<T>` starts empty, takes one write and one read, and fails on a read before the write (10.242).
 - **11.54** `mpsc::channel` carries `i64` between a sender and a receiver without blocking (10.241).
 - **11.53** `Mutex` and `RwLock` hand out exclusive and shared guards that never block on the single thread (10.240).

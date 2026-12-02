@@ -2340,6 +2340,11 @@ class _Strong:
         self.count += 1
         return self
 
+    def __getattr__(self, name):
+        # An owner handle forwards method calls to the value it owns, so
+        # `Arc::new(Mutex::new(x)).lock()` reaches the lock.
+        return getattr(self.value, name)
+
     def __repr__(self) -> str:
         return repr(self.value)
 
@@ -2594,6 +2599,59 @@ def _runtime_mutex_new(value) -> _Mutex:
 
 def _runtime_rwlock_new(value) -> _RwLock:
     return _RwLock(value)
+
+
+class _Barrier:
+    """`Barrier::new(n)`: threads meet here; the last one gets `True`."""
+
+    __slots__ = ("_barrier", "_count")
+
+    def __init__(self, count: int) -> None:
+        import threading
+
+        if count < 1:
+            raise RuntimeError("Barrier::new needs a positive count")
+        self._count = count
+        self._barrier = threading.Barrier(count)
+
+    def wait(self) -> bool:
+        index = self._barrier.wait()
+        return index == self._count - 1
+
+
+def _runtime_barrier_new(count) -> _Barrier:
+    return _Barrier(count)
+
+
+class _JoinHandle:
+    """`thread::spawn` on a real Python thread; `join` returns its value."""
+
+    __slots__ = ("_error", "_fn", "_result", "_thread")
+
+    def __init__(self, fn) -> None:
+        import threading
+
+        self._fn = fn
+        self._result = None
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            self._result = self._fn()
+        except BaseException as error:  # stored and re-raised by `join`
+            self._error = error
+
+    def join(self):
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+def _runtime_thread_spawn(fn) -> _JoinHandle:
+    return _JoinHandle(fn)
 
 
 class _Sender:
@@ -2968,6 +3026,8 @@ class Translator:
         ns["_rwlock_new"] = _runtime_rwlock_new
         ns["_channel_new"] = _runtime_channel_new
         ns["_maybe_uninit_new"] = _runtime_maybe_uninit_new
+        ns["_thread_spawn"] = _runtime_thread_spawn
+        ns["_barrier_new"] = _runtime_barrier_new
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
@@ -8392,6 +8452,36 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if isinstance(e.func, Path) and e.func.segments == [
+                "thread",
+                "spawn",
+            ]:
+                if len(e.args) != 1 or not isinstance(e.args[0], Closure):
+                    raise TranslateError(
+                        "`thread::spawn` takes one || closure", e.line, e.col
+                    )
+                if e.args[0].params:
+                    raise TranslateError(
+                        "the spawn closure takes no parameters", e.line, e.col
+                    )
+                return ast.Call(
+                    func=ast.Name(id="_thread_spawn", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if isinstance(e.func, Path) and e.func.segments == [
+                "Barrier",
+                "new",
+            ]:
+                if len(e.args) != 1:
+                    raise TranslateError(
+                        "`Barrier::new` takes one argument", e.line, e.col
+                    )
+                return ast.Call(
+                    func=ast.Name(id="_barrier_new", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
             if isinstance(e.func, Path) and e.func.segments == ["mpsc", "channel"]:
                 if e.args:
                     raise TranslateError(

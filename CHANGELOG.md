@@ -4,6 +4,9 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `thread::spawn` runs a closure on a real thread and `join` returns its
+  value; `Barrier` makes threads meet (SPEC 10.243, 10.244).
+
 - `MaybeUninit<T>` starts without a value; `write` fills it and
   `assume_init` reads it once (SPEC 10.242).
 
