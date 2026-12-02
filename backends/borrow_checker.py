@@ -32,6 +32,7 @@ from compiler.core.ast_nodes import (
     RepeatArray,
     ResultErr,
     ResultOk,
+    StructDecl,
     StructLiteral,
     TupleExpr,
     TypeName,
@@ -132,12 +133,20 @@ class BorrowError(MoveError):
         return self.format()
 
 
+# Structs whose declaration says `derive(Copy)`. Filled in by
+# `check_program_borrows` before it walks any function, because a copy struct
+# behaves like a scalar everywhere it is used.
+_EXTRA_COPY: frozenset[str] = frozenset()
+
+
 def _is_copy(ty: Any) -> bool:
     if ty is None or isinstance(ty, (TypeUnit, TypeRef)):
         return True
     if isinstance(ty, TypeTuple):
         return all(_is_copy(e) for e in ty.elems)
-    return isinstance(ty, TypeName) and ty.name in _COPY_TYPES
+    return isinstance(ty, TypeName) and (
+        ty.name in _COPY_TYPES or ty.name in _EXTRA_COPY
+    )
 
 
 def _is_owned(expr: Any, owned: set[str], ret_types: dict[str, Any]) -> bool:
@@ -153,6 +162,10 @@ def _is_owned(expr: Any, owned: set[str], ret_types: dict[str, Any]) -> bool:
         return _is_owned(expr.inner, owned, ret_types)
     if isinstance(expr, Ident):
         return expr.name in owned
+    if isinstance(expr, StructLiteral) and expr.path in _EXTRA_COPY:
+        # A struct that derives `Copy` is duplicated on use, so building one
+        # never puts a move obligation on the binding that holds it.
+        return False
     if isinstance(
         expr,
         (
@@ -567,7 +580,37 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
     v_blk(fn.body)
 
 
+def _derived_copy_types(program: Program) -> frozenset[str]:
+    """Structs that derive `Copy` and whose fields are all Copy themselves."""
+
+    global _EXTRA_COPY
+
+    fields_by_name: dict[str, list[Any]] = {}
+    wanted: set[str] = set()
+    for it in program.items:
+        if not isinstance(it, StructDecl):
+            continue
+        fields_by_name[it.name] = [ty for _, ty, _ in it.fields]
+        for attr in it.attributes:
+            if attr.name != "derive":
+                continue
+            if "Copy" in {part.strip() for part in attr.args.split(",")}:
+                wanted.add(it.name)
+    _EXTRA_COPY = frozenset()
+    changed = True
+    while changed:
+        changed = False
+        for name in sorted(wanted):
+            if name in _EXTRA_COPY:
+                continue
+            if all(_is_copy(ty) for ty in fields_by_name.get(name, [])):
+                _EXTRA_COPY = _EXTRA_COPY | {name}
+                changed = True
+    return _EXTRA_COPY
+
+
 def check_program_borrows(program: Program) -> None:
+    _derived_copy_types(program)
     ret_types: dict[str, Any] = {}
     for it in program.items:
         if isinstance(it, FnDecl):

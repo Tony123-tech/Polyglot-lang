@@ -1142,7 +1142,30 @@ def _iterator_receiver_names(root: object) -> set[str]:
     return names
 
 
-_DERIVE_TRAITS = frozenset({"Debug", "Clone", "PartialEq", "Eq"})
+_DERIVE_TRAITS = frozenset({"Copy", "Debug", "Clone", "PartialEq", "Eq"})
+
+# A struct may only derive `Copy` when every field is itself `Copy`. These are
+# the scalar types both backends spell identically when rendered.
+_COPY_FIELD_TYPES = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "isize",
+        "usize",
+        "f32",
+        "f64",
+        "bool",
+        "char",
+    }
+)
 
 
 class RustCodegen:
@@ -1811,14 +1834,32 @@ class RustCodegen:
             unknown = names - _DERIVE_TRAITS
             if unknown:
                 raise TranslateError(
-                    "derive supports Debug, Clone, PartialEq and Eq on every "
-                    "backend; unsupported: " + ", ".join(sorted(unknown)),
+                    "derive supports Copy, Debug, Clone, PartialEq and Eq on "
+                    "every backend; unsupported: " + ", ".join(sorted(unknown)),
                     attr.line,
                     attr.col,
                 )
             derives |= names
             if "Eq" in names:
                 derives.add("PartialEq")
+        if "Copy" in derives:
+            derives.add("Clone")
+            bad = [
+                name
+                for name, ty, _is_pub in s.fields
+                if self.type_to_rust(ty) not in _COPY_FIELD_TYPES
+            ]
+            if bad:
+                raise TranslateError(
+                    "#[derive(Copy)] requires every field to be Copy; "
+                    + ", ".join(
+                        f"`{name}` is {self.type_to_rust(ty)}"
+                        for name, ty, _p in s.fields
+                        if name in bad
+                    ),
+                    s.line,
+                    s.col,
+                )
         self.emit("#[derive(" + ", ".join(sorted(derives)) + ")]")
         self.emit(f"struct {s.name} {{")
         self.indent()

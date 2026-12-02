@@ -303,7 +303,7 @@ def render_type(ty: Type | None, aliases: dict[str, str] | None = None) -> str |
     return None
 
 
-def is_copy(text: str | None) -> bool:
+def is_copy(text: str | None, extra: frozenset[str] = frozenset()) -> bool:
     """True when a value of this type is copied on use.
 
     Unknown types count as copy: the checker stays quiet rather than inventing
@@ -319,12 +319,14 @@ def is_copy(text: str | None) -> bool:
     if text.startswith("&"):
         return True
     if text.startswith("(") and text.endswith(")"):
-        return all(is_copy(part) for part in _split_top_level(text[1:-1]))
+        return all(is_copy(part, extra) for part in _split_top_level(text[1:-1]))
     base, args = _split_generic(text)
+    if base in extra:
+        return True
     if base in COPY_SCALARS:
         return True
     if base in COPY_WHEN_ARGS_COPY:
-        return all(is_copy(arg) for arg in args)
+        return all(is_copy(arg, extra) for arg in args)
     return False
 
 
@@ -395,7 +397,36 @@ class MoveChecker:
         self.structs: dict[str, dict[str, str | None]] = {}
         self.enums: dict[str, list[list[str | None]]] = {}
         self.aliases: dict[str, str] = {}
+        self.copy_types: set[str] = set()
+        self._derived_copy: set[str] = set()
         self._collect_items(program.items)
+        self._resolve_copy_types()
+
+    def _resolve_copy_types(self) -> None:
+        """Structs that derive Copy and whose fields are all Copy.
+
+        A struct may name another Copy struct as a field, so this runs to a
+        fixed point instead of one pass.
+        """
+
+        allowed = frozenset(self._derived_copy)
+        changed = True
+        while changed:
+            changed = False
+            for name in sorted(allowed):
+                if name in self.copy_types:
+                    continue
+                fields = self.structs.get(name)
+                if not fields:
+                    continue
+                if all(
+                    is_copy(ty, frozenset(self.copy_types)) for ty in fields.values()
+                ):
+                    self.copy_types.add(name)
+                    changed = True
+
+    def _is_copy(self, text: str | None) -> bool:
+        return is_copy(text, frozenset(self.copy_types))
 
     # -- signature collection ------------------------------------------------
 
@@ -414,6 +445,12 @@ class MoveChecker:
                 self.structs[item.name] = {
                     name: render_type(ty, self.aliases) for name, ty, _ in item.fields
                 }
+                for attr in item.attributes:
+                    if attr.name != "derive":
+                        continue
+                    names = {part.strip() for part in attr.args.split(",")}
+                    if "Copy" in names:
+                        self._derived_copy.add(item.name)
             elif isinstance(item, TypeAlias):
                 rendered = render_type(item.ty, self.aliases)
                 if rendered is not None:
@@ -473,7 +510,7 @@ class MoveChecker:
         if isinstance(pattern, (PatIdent, PatBinding)):
             if isinstance(pattern, PatBinding):
                 self._bind_pattern(pattern.inner, ty, line)
-            self.locals[pattern.name] = _Local(None if is_copy(ty) else ty)
+            self.locals[pattern.name] = _Local(None if self._is_copy(ty) else ty)
         elif isinstance(pattern, PatTuple):
             parts = _split_top_level(ty[1:-1]) if ty and ty.startswith("(") else []
             for position, elem in enumerate(pattern.elems):
@@ -526,7 +563,7 @@ class MoveChecker:
 
     def _move(self, node: Ident) -> None:
         info = self.locals.get(node.name)
-        if info is None or is_copy(info.ty):
+        if info is None or self._is_copy(info.ty):
             return
         if info.moved_at is not None or info.moved_fields:
             raise MoveError(
@@ -630,7 +667,7 @@ class MoveChecker:
             receiver_ty = self._eval(expr.receiver)
             self._eval(expr.index)
             element = self._element_type(receiver_ty)
-            if consume and not is_copy(element):
+            if consume and not self._is_copy(element):
                 name = (
                     expr.receiver.name
                     if isinstance(expr.receiver, Ident)
@@ -736,7 +773,7 @@ class MoveChecker:
             info.partial_at = None
             info.moved_span = None
             if value_ty is not None:
-                info.ty = None if is_copy(value_ty) else value_ty
+                info.ty = None if self._is_copy(value_ty) else value_ty
             return
         if isinstance(target, Index):
             self._eval(target.receiver)
@@ -785,7 +822,7 @@ class MoveChecker:
             param_ty = (
                 sig.params[position] if sig and position < len(sig.params) else None
             )
-            if sig is None or is_copy(param_ty):
+            if sig is None or self._is_copy(param_ty):
                 self._eval(arg)
             else:
                 self._eval(arg, consume=True)

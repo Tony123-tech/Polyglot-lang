@@ -1069,6 +1069,18 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   trait rather than being silently ignored. `{}` also prints a bool as
   `true`/`false` now, matching the native side.
 
+- **10.234** `#[derive(Copy)]` turns a struct into a value type. It requires
+  `Clone` and every field to be a Copy scalar; a `String` (or any owned) field
+  is a translation error naming the field and its type. A Copy struct is never
+  moved: `let b = a;` followed by uses of `a`, `drop(a)` followed by uses of
+  `a`, and passing `a` to a by-value parameter are all legal. Native emits the
+  Rust `Copy` derive; the Python backend copies the dataclass at the binding
+  and at function entry, so mutating one copy never reaches the other. A copy
+  is still shallow by construction, which is sound because the fields are
+  scalars. A `mut self` method mutating a Copy receiver is not copied on the
+  Python backend.
+
+- **11.47** `#[derive(Copy)]` is a move-checker fact and a value-copy on both backends (10.234). Fast baseline 3796 passed / 90 skipped, slow 674 passed / 4 skipped.
 - **11.46** `#[derive(Debug, Clone, PartialEq, Eq)]` is honoured on both backends and `{:?}` prints the same shape (10.233). Fast baseline 3792 passed / 90 skipped, slow 670 passed / 4 skipped.
 - **11.45** `polyglot.toml` workspaces are read by `new --workspace`, `workspace list` and `workspace check` (10.232). Fast baseline 3788 passed / 90 skipped, slow 667 passed / 4 skipped.
 - **11.44** `catch_unwind` turns a panic into an `Err` value on both backends, and the Python backend rejects closure bodies that carry statements instead of dropping them (10.230, 10.231). Fast baseline 3782 passed / 90 skipped, slow 667 passed / 4 skipped.
@@ -1089,7 +1101,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3792 passed, 90 skipped, 674 deselected.
+- `pytest -q`: 3796 passed, 90 skipped, 674 deselected.
 - `pytest -q -m slow`: 670 passed, 3882 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry

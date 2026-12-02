@@ -36,7 +36,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3792 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 670 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3796 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 674 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4223,3 +4223,34 @@ An attribute that only the checker reads is a promise the code generator
 breaks. Two backends can disagree for years when one of them gets the
 behaviour for free from its host language; the fix is to make the field-by-
 field contract explicit in the generator, then compare the printed text.
+
+## Copy is a fact about two passes, not one
+
+`derive(Copy)` was skipped because it "feeds the move checker and every
+backend's value semantics at once". That is true, and the two passes turned
+out to be independent: the borrow checker and the move checker each kept their
+own copy table, and either one rejecting `let b = a;` was enough to hide the
+backend work behind an `E009`.
+
+### Fix
+
+Both passes now resolve a Copy table from the struct's `derive(...)` and its
+field types, to a fixed point so a Copy struct may hold another one. A struct
+literal that names a Copy type never becomes an "owned" value, so binding it
+does not create a move obligation.
+
+On the language side, `Copy` needs no `Clone` request (the Rust-side derive
+adds it) and every field must be a Copy scalar — a `String` field is a
+translation error that names the field. On the Python side a dataclass is a
+reference, so a binding and a by-value parameter entry take a shallow copy;
+Rust gets the same behaviour from `#[derive(Copy)]`. The tests pin aliasing
+(`1 7` after mutating `b`), survival of a move and a `drop` (`1 1 1`), and
+the by-value parameter (`9 1`).
+
+### Lesson
+
+A "we cannot do X because it touches four things" note is worth re-reading as
+four separate questions. Here two of them (the checkers) had singleton
+registries and one (Python) needed a copy the Rust backend already had for
+free; only the C99 by-value struct parameter remained a separate, pre-existing
+gap.

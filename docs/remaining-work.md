@@ -13,7 +13,7 @@ and a test file per item, and the rows removed from the skip table.
 | ------- | ----- | -------------------------- |
 | Patterns and control flow | 55, 61 | `while let` guards and `if let` chains landed, but `&mut` borrows are keyed by map slot rather than struct field, and higher-ranked bounds have no lifetime representation. Each one changes an AST node and its lowering in four backends. |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
-| Memory model | 84, 85, 192, 194, 211, 212, 213, 214, 215, 221, 222, 223, 224, 225, 226, 231, 232, 233, 234, 235 | No owning pointer, no reference count, no atomic scalar, no interior mutability, no deterministic drop outside the C99 lowering. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
+| Memory model | 84, 85, 194, 211, 212, 213, 214, 215, 221, 222, 223, 224, 225, 226, 231, 232, 233, 234, 235 | No owning pointer, no reference count, no atomic scalar, no interior mutability, no deterministic drop outside the C99 lowering. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
 | FFI and layout | 83, 92, 93, 94, 95, 101, 102, 103, 104 | There is no linkage layer, no field-offset contract, no foreign declaration node, no vector type and no register contract. `#[repr(...)]` and `extern "C"` would promise guarantees the backend cannot keep. |
 | Derive codegen | 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, but custom variants and `Deref` remain: generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
 | Type system | 202, 205, 241 | `dyn` builds one vtable per trait, associated types resolve without parameters, and closures convert to functions without a callable type — so multiple bounds, GATs and `Fn`/`FnMut`/`FnOnce` each need a type-checker concept first. |
@@ -22,7 +22,7 @@ and a test file per item, and the rows removed from the skip table.
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-70 item numbers are covered above; the skip table has 64 rows because some rows name a range
+69 item numbers are covered above; the skip table has 63 rows because some rows name a range
 (246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
 tranches would take, not a claim that any of them is done.
 

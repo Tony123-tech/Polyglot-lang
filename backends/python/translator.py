@@ -2076,7 +2076,30 @@ class _Option:
         return "None"
 
 
-_SUPPORTED_DERIVES = frozenset({"Debug", "Clone", "PartialEq", "Eq"})
+_SUPPORTED_DERIVES = frozenset({"Copy", "Debug", "Clone", "PartialEq", "Eq"})
+
+# `derive(Copy)` is only honest for a struct the language can duplicate bit for
+# bit; a String field owns a heap value on every backend.
+_COPY_FIELD_TYPES = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "isize",
+        "usize",
+        "f32",
+        "f64",
+        "bool",
+        "char",
+    }
+)
 
 
 class _Result:
@@ -2273,6 +2296,21 @@ class _PythonEnumVariant:
 # ---------------------------------------------------------------------------
 
 
+def _runtime_struct_copy(value):
+    """Shallow copy of a struct that derives `Copy`.
+
+    `Copy` fields are scalars, so a shallow copy is a full value copy. Python
+    objects are shared by reference, so a binding has to take its own instance
+    or mutating one copy would be visible in the other.
+    """
+
+    import copy as _copy
+
+    if not hasattr(type(value), "__dataclass_fields__"):
+        return value
+    return _copy.copy(value)
+
+
 def _import_dataclass():
     from dataclasses import dataclass
 
@@ -2328,6 +2366,7 @@ class Translator:
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
+        self._copy_struct_types: set[str] = set()
         self._map_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
         self._slot_bindings: set[str] = set()
@@ -2369,6 +2408,7 @@ class Translator:
         self._loop_contexts.clear()
         self._temp_counter = 0
         self._binding_types.clear()
+        self._copy_struct_types.clear()
         self._map_value_types.clear()
         self._immutable_bindings.clear()
         self._slot_bindings.clear()
@@ -2525,6 +2565,7 @@ class Translator:
         ns["_panic"] = _runtime_panic
         ns["_rust_debug"] = _runtime_debug
         ns["_rust_display"] = _runtime_display
+        ns["_polyglot_copy"] = _runtime_struct_copy
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
         ns["_assert"] = _runtime_assert
@@ -2856,8 +2897,24 @@ class Translator:
             None if self._dyn_trait_name(fn.ret) else self._binding_type_name(fn.ret)
         )
         try:
+            copy_params = [
+                name
+                for name, ty in self._binding_types.items()
+                if ty in self._copy_struct_types and name != "self"
+            ]
             if fn.body is not None:
                 body = self.translate_block_as_fn_body(fn.body)
+                body[0:0] = [
+                    ast.Assign(
+                        targets=[ast.Name(id=name, ctx=ast.Store())],
+                        value=ast.Call(
+                            func=ast.Name(id="_polyglot_copy", ctx=ast.Load()),
+                            args=[ast.Name(id=name, ctx=ast.Load())],
+                            keywords=[],
+                        ),
+                    )
+                    for name in copy_params
+                ]
         finally:
             self._binding_types = previous_binding_types
             self._map_value_types = previous_map_value_types
@@ -2994,11 +3051,28 @@ class Translator:
             unknown = requested - _SUPPORTED_DERIVES
             if unknown:
                 raise TranslateError(
-                    "derive supports Debug, Clone, PartialEq and Eq on every "
-                    "backend; unsupported: " + ", ".join(sorted(unknown)),
+                    "derive supports Copy, Debug, Clone, PartialEq and Eq on "
+                    "every backend; unsupported: " + ", ".join(sorted(unknown)),
                     attr.line,
                     attr.col,
                 )
+            if "Copy" in requested:
+                self._copy_struct_types.add(s.name)
+                bad = [
+                    (name, ty)
+                    for name, ty, _is_pub in s.fields
+                    if getattr(ty, "name", None) not in _COPY_FIELD_TYPES
+                ]
+                if bad:
+                    raise TranslateError(
+                        "#[derive(Copy)] requires every field to be Copy; "
+                        + ", ".join(
+                            f"`{name}` is {getattr(ty, 'name', 'not a scalar')}"
+                            for name, ty in bad
+                        ),
+                        attr.line,
+                        attr.col,
+                    )
         decorators: list[ast.expr] = [ast.Name(id="dataclass", ctx=ast.Load())]
         body: list[ast.stmt] = []
         for fname, fty, _pub in s.fields:
@@ -3875,6 +3949,14 @@ class Translator:
             binding_type = "Vec"
         if binding_type in {"Option", "Result", "HashMap"} or binding_type is not None:
             self._binding_types[s.pattern.name] = binding_type
+        if binding_type in self._copy_struct_types and not isinstance(
+            s.value, StructLiteral
+        ):
+            value = ast.Call(
+                func=ast.Name(id="_polyglot_copy", ctx=ast.Load()),
+                args=[value],
+                keywords=[],
+            )
         map_value_type = self._map_value_type_name(s.ty)
         if map_value_type is not None:
             self._map_value_types[s.pattern.name] = map_value_type
@@ -8481,6 +8563,8 @@ class Translator:
             if expr.name == "self" and self._current_impl_type is not None:
                 return self._current_impl_type
             return self._binding_types.get(expr.name)
+        if isinstance(expr, StructLiteral):
+            return expr.path
         if isinstance(expr, Paren):
             return self._expr_struct_type(expr.inner)
         if isinstance(expr, Field):

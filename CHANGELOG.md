@@ -4,6 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `#[derive(Copy)]` makes a struct a value type: it survives a move, a `drop`
+  and a by-value parameter, and mutating a copy leaves the original alone on
+  both backends (SPEC 10.234). An owned field such as `String` is rejected.
+
 - `#[derive(Debug, Clone, PartialEq, Eq)]` is emitted by the native backend and
   `{:?}` prints the same text on both backends (SPEC 10.233).
 - Bool `{}` output is `true`/`false` on the Python backend too.
