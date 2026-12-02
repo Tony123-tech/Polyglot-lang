@@ -31,7 +31,6 @@ to work.
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
 | 158 | `new --workspace` | The tool has no crate/manifest concept: `run` takes one file and there is no resolution across a member graph, so a workspace directory would be plain folders with no build meaning. |
-| 162 | `catch_unwind` | Panics are host exceptions (Python `Exception`, Zig `_zig_fail`); unwinding across an FFI boundary is undefined in Zig and impossible in the Python shim, so a recoverable panic is a new calling-convention contract. |
 | 171 | `async fn -> Result<T, E>` | Async already has one execution model (threads in Python); combining it with the tagged `Result` representation and awaiting across it needs a task return type in every backend. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
 | 172 | `select!` over futures | No future object exists to select on; Python threads plus channels would need a non-blocking poll protocol. |
 | 173 | `join!` over futures | Same missing future object as 172. |

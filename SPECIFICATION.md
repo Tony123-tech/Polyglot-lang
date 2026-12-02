@@ -1024,6 +1024,23 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 
 - **10.229** `Result::context(message)` attaches a layer to an error. On `Ok` it returns the receiver unchanged; on `Err` it yields an error whose text is `message: inner`, so repeated calls read outermost first (`outer: reading config: bad digit`). The method is available on both lowerings through one spelling, and an `Err(e)` binding in a `match` *expression* binds the error message exactly as it does in a `match` statement — the expression form previously bound the host exception and printed a type prefix on the Rust lowering.
 
+- **10.230** `catch_unwind(|| expr)` recovers a panic. The argument is one
+  parameterless `||` closure; a language `panic` inside it becomes
+  `Err(message)`, and an ordinary return becomes `Ok(value)`. The result is an
+  ordinary `Result<T, String>`, so `?`, `context`, `match` and `map` compose
+  with it unchanged. Recovery is opt-in: a panic that no `catch_unwind`
+  encloses stays fatal, and a panic that has already crossed a host boundary
+  (a `PyErr`, a Zig error set) is not recoverable. Python contains the
+  `RuntimeFailure` the panic raises; native wraps the body in
+  `std::panic::catch_unwind` with a silent hook and re-raises the payload text
+  through the module's usual `PyResult` carrier.
+- **10.231** A closure body that is a block with statements is rejected on the
+  Python backend, because a Python lambda cannot carry statements and dropping
+  them would silently change the meaning. A body of one expression, or a block
+  whose only content is a tail expression, still lowers to a lambda; a body that
+  needs statements must be named as a function.
+
+- **11.44** `catch_unwind` turns a panic into an `Err` value on both backends, and the Python backend rejects closure bodies that carry statements instead of dropping them (10.230, 10.231). Fast baseline 3782 passed / 90 skipped, slow 667 passed / 4 skipped.
 - **11.43** `Result::context` builds a message chain on both backends, and an `Err(e)` arm in a match expression now binds the message rather than the host exception (10.229). Fast baseline 3777 passed / 90 skipped, slow 663 passed / 4 skipped.
 - **11.42** `docs --export` builds a self-contained HTML bundle, `docs --watch` re-lists on file changes, and `docs --serve --open` opens the bound URL; `--open` without `--serve` exits `2` (10.228). Fast baseline 3773 passed / 90 skipped, slow 659 passed / 4 skipped.
 - **11.41** `visualizer --theme`, and the bookkeeping surfaces (`telemetry --section hotpatch`, the `check` flag combinations, the visualizer's host/port/no-open/verbose) are covered by tests instead of standing rows in the skip table (10.227). Fast baseline 3768 passed / 90 skipped, slow 659 passed / 4 skipped.
@@ -1041,8 +1058,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 3777 passed, 90 skipped, 667 deselected.
-- `pytest -q -m slow`: 663 passed, 3867 deselected.
+- `pytest -q`: 3782 passed, 90 skipped, 671 deselected.
+- `pytest -q -m slow`: 667 passed, 3872 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

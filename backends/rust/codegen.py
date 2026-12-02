@@ -301,6 +301,30 @@ fn __polyglot_err_text(err: &pyo3::PyErr) -> String {
     })
 }
 
+#[allow(dead_code)]
+fn __polyglot_recover<F, T>(body: F) -> PyResult<T>
+where
+    F: FnOnce() -> T,
+{
+    // A recovered panic is part of the program's control flow, so the default
+    // hook must not print a message that the program itself will report.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    std::panic::set_hook(previous);
+    match outcome {
+        Ok(value) => Ok(value),
+        Err(payload) => {
+            let text = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "panic".to_string());
+            Err(pyo3::exceptions::PyRuntimeError::new_err(text))
+        }
+    }
+}
+
 // Number of times a native future has been polled. Tests reset this to prove
 // that a pending future makes progress through the reactor instead of being
 // busy-polled from Python.
@@ -2577,6 +2601,26 @@ class RustCodegen:
             )
         if isinstance(e, Call):
             self._check_call_arguments(e)
+            if isinstance(e.func, Ident) and e.func.name == "catch_unwind":
+                if len(e.args) != 1 or not isinstance(e.args[0], Closure):
+                    raise TranslateError(
+                        "catch_unwind takes one || closure with no parameters",
+                        e.line,
+                        e.col,
+                    )
+                if e.args[0].params:
+                    raise TranslateError(
+                        "the catch_unwind closure takes no parameters",
+                        e.line,
+                        e.col,
+                    )
+                body = self.expr_to_rust(e.args[0].body)
+                return f"__polyglot_recover(|| {body})"
+            if isinstance(e.func, Ident) and e.func.name == "panic":
+                if not e.args:
+                    return 'panic!("panic called")'
+                args = ", ".join(self.expr_to_rust(a) for a in e.args)
+                return f'panic!("{{}}", {args})'
             # String literals already lower to String::from("..."). Wrapping
             # that again would emit String::from(String::from("...")).
             if (
@@ -3733,6 +3777,12 @@ class RustCodegen:
         if isinstance(expr, (OptionSome, OptionNone)):
             return "Option"
         if isinstance(expr, (ResultOk, ResultErr)):
+            return "Result"
+        if (
+            isinstance(expr, Call)
+            and isinstance(expr.func, Ident)
+            and expr.func.name == "catch_unwind"
+        ):
             return "Result"
         if isinstance(expr, Call) and isinstance(expr.func, Ident):
             return self._function_return_types.get(expr.func.name)

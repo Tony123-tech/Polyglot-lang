@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `catch_unwind(|| expr)` recovers a panic as `Err(message)` on both backends
+  (SPEC 10.230).
+- A closure body carrying statements is rejected by the Python backend instead
+  of silently losing them (SPEC 10.231).
+
 - `Result::context(message)` prefixes an error layer, so chained calls read
   outermost first on both backends (SPEC 10.229).
 - An `Err(e)` arm in a match expression binds the message, not the native

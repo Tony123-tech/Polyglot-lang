@@ -475,6 +475,20 @@ def _runtime_panic(
     )
 
 
+def _runtime_catch_unwind(body):
+    """`catch_unwind(|| expr)` on the Python backend.
+
+    A language-level `panic` raises `RuntimeFailure`; recovering turns it into
+    the `Err` arm of a result. Anything else is a host failure the program did
+    not ask to handle, and is left to propagate.
+    """
+
+    try:
+        return _Result.from_ok(body())
+    except RuntimeFailure as panic:
+        return _Result.from_err(str(panic))
+
+
 def _runtime_drop(*values) -> None:
     """`drop(x)` on the Python backend.
 
@@ -2402,6 +2416,7 @@ class Translator:
         # rejected by PythonBackend._check_trust before reaching this point.
         ns.update(_FS_HOST_FUNCTIONS)
         ns["_panic"] = _runtime_panic
+        ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
         ns["_assert"] = _runtime_assert
         ns["_assert_eq"] = _runtime_assert_eq
@@ -7810,6 +7825,29 @@ class Translator:
                     keywords=[],
                 )
             self._check_call_arguments(e)
+            if isinstance(e.func, Ident) and e.func.name == "panic":
+                args = [self.translate_expr(a) for a in e.args]
+                return ast.Call(
+                    func=ast.Name(id="_panic", ctx=ast.Load()), args=args, keywords=[]
+                )
+            if isinstance(e.func, Ident) and e.func.name == "catch_unwind":
+                if len(e.args) != 1 or not isinstance(e.args[0], Closure):
+                    raise TranslateError(
+                        "catch_unwind takes one || closure with no parameters",
+                        e.line,
+                        e.col,
+                    )
+                if e.args[0].params:
+                    raise TranslateError(
+                        "the catch_unwind closure takes no parameters",
+                        e.line,
+                        e.col,
+                    )
+                return ast.Call(
+                    func=ast.Name(id="_catch_unwind", ctx=ast.Load()),
+                    args=[self._translate_closure(e.args[0])],
+                    keywords=[],
+                )
             func = self.translate_expr(e.func)
             args = [self.translate_expr(a) for a in e.args]
             if isinstance(e.func, Path) and len(e.func.segments) == 2:
@@ -8494,6 +8532,15 @@ class Translator:
             body_expr: ast.expr
             if isinstance(c.body, Block):
                 if c.body.tail is not None:
+                    if c.body.stmts:
+                        # A lambda cannot carry statements. Dropping them
+                        # would silently change the meaning, so refuse instead.
+                        raise TranslateError(
+                            "a closure body with statements is not supported on "
+                            "the Python backend; name the body as a function",
+                            c.line,
+                            c.col,
+                        )
                     body_expr = self.translate_expr(c.body.tail)
                 elif len(c.body.stmts) == 1:
                     stmt = c.body.stmts[0]

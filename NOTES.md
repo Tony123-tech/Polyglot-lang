@@ -24,6 +24,7 @@
 - Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
+- `catch_unwind` recovers a language panic as an `Err` value on both backends
 - `Result::context` chains messages on both lowerings; a match-expression Err arm now matches the statement form
 - `docs --export/--watch/--open` complete the docs surface; export escapes markup and needs no renderer
 - `visualizer --theme` appends a `:root` override (and wraps it in a media query for `auto`); `dark` is byte-identical to before
@@ -33,7 +34,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3777 passed, 90 skipped, 667 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 663 passed, 4 skipped, 3867 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3782 passed, 90 skipped, 671 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 667 passed, 4 skipped, 3872 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4110,3 +4111,42 @@ inside the arm.
 Two code paths that produce the same syntax can drift silently, and the drift
 only shows in the output text. The chain made it visible; pinning both shapes
 in one test keeps it visible.
+
+
+## catch_unwind — and the two holes that made it lie
+
+### Symptom
+
+There was no way to survive a panic: a `panic` inside a function ended the
+program on every backend. Adding `catch_unwind` surfaced two older failures
+before the feature itself worked.
+
+`panic("boom")` as an ordinary call raised `NameError: name 'panic' is not
+defined` on Python, because the name map only applied to the macro form. And a
+closure written as `|| { panic("boom"); 0 }` lowered to `lambda: 0` on Python:
+statements were dropped and only the tail expression survived.
+
+### Cause
+
+`panic` is registered in the macro map and translated as `_panic`, but a plain
+call goes through the ordinary call path, which did not consult that map. The
+closure body path took `Block.tail` when a tail existed, and never looked at
+`Block.stmts`.
+
+### Fix
+
+Plain calls to `panic` now lower to `_panic` on Python and to `panic!("{}", ...)`
+on Rust — the macro needs a literal format string. `catch_unwind` is lowered at
+the call site on both backends: Python wraps the recovered body in
+`_catch_unwind`, which turns a `RuntimeFailure` into `Err`; native inlines the
+body into `std::panic::recover`, which silences the hook for the duration of the
+catch, reads the payload as text, and returns it as a `PyRuntimeError` so the
+existing `Result` match and `?` machinery keeps working. A closure body with
+statements is now a translation error on Python rather than a silent rewrite.
+
+### Lesson
+
+A feature can be blocked by a defect nowhere near it. Both holes were one line
+of dispatch, and both were invisible while no test exercised the shape. The
+panic that made `catch_unwind` necessary also proved that a recovered error and
+an uncaught one must be told apart in the docs, not just in the code.
