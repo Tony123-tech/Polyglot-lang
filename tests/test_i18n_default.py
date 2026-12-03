@@ -102,7 +102,8 @@ def test_code_list_is_translated_by_default():
 def test_unknown_language_on_the_cli_exits_two_with_the_catalogs():
     result = _run_cli("explain", "E001", "--lang", "eo")
     assert result.returncode == 2
-    assert "available: en, zh-Hant" in result.stderr
+    expected = ", ".join(sorted(p.stem for p in (ROOT / "i18n").glob("*.yaml")))
+    assert f"available: {expected}" in result.stderr
 
 
 def test_beginner_paragraph_defaults_to_chinese(tmp_path: Path):
@@ -118,10 +119,12 @@ def test_beginner_paragraph_defaults_to_chinese(tmp_path: Path):
 
 
 def test_both_catalogs_carry_the_translated_labels():
-    for lang in ("en", "zh-Hant"):
+    langs = [p.stem for p in sorted((ROOT / "i18n").glob("*.yaml"))]
+    assert len(langs) >= 2
+    for lang in langs:
         catalog = i18n.load(lang)
         for key in ("codes", "hint", "meaning", "wrong", "fixed", "tip", "partial"):
             assert f"label.{key}" in catalog, (lang, key)
     assert i18n.label("zh-Hant", "meaning") == "意思："
     assert i18n.label("en", "meaning") == "Meaning:"
-    assert i18n.label(None, "meaning") == "Meaning:"
+    assert i18n.label(None, "meaning") == "Meaning:"  # type: ignore[arg-type]

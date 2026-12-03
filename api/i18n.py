@@ -39,6 +39,33 @@ ALIASES = {
     "traditional": "zh-Hant",
     "繁體": "zh-Hant",
     "繁體中文": "zh-Hant",
+    "zh-cn": "zh-Hans",
+    "zh-sg": "zh-Hans",
+    "zh-hans-cn": "zh-Hans",
+    "zhcn": "zh-Hans",
+    "sc": "zh-Hans",
+    "simplified": "zh-Hans",
+    "简体": "zh-Hans",
+    "简体中文": "zh-Hans",
+    "cantonese": "yue",
+    "yue-hk": "yue",
+    "粵語": "yue",
+    "廣東話": "yue",
+    "hi-in": "hi",
+    "hindi": "hi",
+    "हिन्दी": "hi",
+    "es-es": "es",
+    "es-419": "es",
+    "es-mx": "es",
+    "spanish": "es",
+    "español": "es",
+    "ru-ru": "ru",
+    "russian": "ru",
+    "русский": "ru",
+    "ja-jp": "ja",
+    "jp": "ja",
+    "japanese": "ja",
+    "日本語": "ja",
 }
 
 #: Labels printed around an explainer. Translated with the catalog when it has
@@ -120,7 +147,7 @@ def is_english(lang: str | None) -> bool:
     return lang in (None, "", "en")
 
 
-def label(lang: str, key: str) -> str:
+def label(lang: str | None, key: str) -> str:
     """The printed label around an explainer, translated when available."""
     return message(lang, f"label.{key}", LABELS[key])
 
@@ -130,7 +157,7 @@ def available() -> dict[str, str]:
     out: dict[str, str] = {}
     for path in sorted(CATALOG_DIR.glob("*.yaml")):
         text = path.read_text(encoding="utf-8")
-        header = {}
+        header: dict[str, str] = {}
         for line in text.splitlines():
             if line.startswith(("lang:", "name:")):
                 key, value = line.split(":", 1)
@@ -147,25 +174,27 @@ def load(lang: str) -> dict[str, str]:
     return _parse_catalog(path.read_text(encoding="utf-8"), path)
 
 
-def message(lang: str, key: str, default: str = "") -> str:
+def message(lang: str | None, key: str, default: str = "") -> str:
     """Return the translated string, falling back to ``default``."""
-    if is_english(lang):
+    if is_english(lang) or lang is None:
         return default
     return load(lang).get(key, default)
 
 
-def translated_explainer(lang: str, code: str, entry: dict[str, str]) -> dict[str, str]:
+def translated_explainer(
+    lang: str | None, code: str, entry: dict[str, str]
+) -> dict[str, str]:
     """Return an explainer with translated prose and unchanged code samples."""
-    if is_english(lang):
+    if is_english(lang) or lang is None:
         return entry
     catalog = load(lang)
-    out = dict(entry)
+    out: dict[str, str] = {str(k): str(v) for k, v in entry.items()}
     for field, prefix in (("title", "title"), ("meaning", "meaning"), ("tip", "tip")):
         out[field] = catalog.get(f"code.{code}.{prefix}", entry[field])
     return out
 
 
-def plain(code: str, lang: str, default: str) -> str:
-    if is_english(lang):
+def plain(code: str, lang: str | None, default: str) -> str:
+    if is_english(lang) or lang is None:
         return default
     return message(lang, f"plain.{code}", default)

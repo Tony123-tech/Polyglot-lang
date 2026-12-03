@@ -52,6 +52,21 @@ PLAIN: dict[str, str] = {
         "A value was used after it was moved, dropped, or while it was borrowed. "
         "Clone it before the move, or finish the borrow before moving it."
     ),
+    "E010": (
+        "A function holding a lower-rank lock called one with a higher rank. Swap the "
+        "ranks, or call a lower-ranked function instead."
+    ),
+    "E011": (
+        "The name in another file is private. Add `pub` to the declaration, or keep "
+        "the call inside that file."
+    ),
+    "E012": (
+        "Two files export the same name. Write `file::name` to say which one you mean."
+    ),
+    "E013": (
+        "This WASM module has no files, network, clock, or randomness; use the Python "
+        "or native backend for that part."
+    ),
 }
 
 ORDER = tuple(sorted(PLAIN))
@@ -71,7 +86,7 @@ def code_of(error: Exception) -> str | None:
     return None
 
 
-def explain(error: Exception, lang: str = "en") -> list[str]:
+def explain(error: Exception, lang: str | None = "en") -> list[str]:
     """Return plain-language lines for a diagnostic, or an honest fallback."""
     code = code_of(error)
     text = PLAIN.get(code or "", "")
