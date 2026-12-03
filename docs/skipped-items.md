@@ -31,7 +31,6 @@ to work.
 | 173 | `join!` over futures | Same missing future object as 172. |
 | 174 | `spawn` returning a handle | Threads exist, but a handle with join/await semantics is not modelled in the language surface. |
 | 175 | `sleep` with timeout on async work | Needs 171-174. |
-| 176 | `visualizer --theme` | The server serves one hand-written HTML page with no style layer; a theme is presentation work on that page, not a language feature. |
 | 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. |
 | 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. |
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |

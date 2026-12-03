@@ -92,7 +92,13 @@ def test_while_condition_is_read_on_every_iteration(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("backend", ["python", "native"])
-def test_for_binding_is_registered_and_runs(tmp_path: Path, backend: str) -> None:
+def test_for_binding_is_registered_and_runs(
+    tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if backend == "native":
+        # The native program writes through the Rust extension's real stdout,
+        # which in-process `redirect_stdout` cannot capture.
+        monkeypatch.setenv("POLYGLOT_CLI_SUBPROCESS", "1")
     result = _run_cli("run", str(_write(tmp_path, FOR_BINDING)), "--backend", backend)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[0] == "6"

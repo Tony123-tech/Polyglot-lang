@@ -36,7 +36,7 @@
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3802 passed, 90 skipped, 674 deselected (fast suite, after the Python 3.10 compatibility layer, the first four DX batches, the code-intelligence batch, the analysis batch, the parity/debug batch and the docs/i18n batch); slow suite 680 passed, 4 skipped, 3882 deselected. The 117s figure is this two-core VM with cargo on `PATH`; the 646/2 reference number for the slow lane comes from a host with `valgrind`, see the slow-lane caveat below.
+**Latest baseline:** 3870 passed, 102 skipped, 708 deselected (fast suite, after the Python 3.10 compatibility layer, the DX/analysis/parity/debug batches and the bugs.md audit of BUG-01–BUG-50); slow suite 701 passed, 7 skipped, 3972 deselected. The 298s fast and 96s slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); a cold slow run measured 636s. The slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /

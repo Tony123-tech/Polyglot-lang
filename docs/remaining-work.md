@@ -18,13 +18,14 @@ and a test file per item, and the rows removed from the skip table.
 | Derive codegen | 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, but custom variants and `Deref` remain: generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
 | Type system | 202, 205, 241 | `dyn` builds one vtable per trait, associated types resolve without parameters, and closures convert to functions without a callable type — so multiple bounds, GATs and `Fn`/`FnMut`/`FnOnce` each need a type-checker concept first. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
-| Visualizer | 176-180 | The frontend is one hand-written page with no style layer and one program per request; themes, raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. |
+| Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-52 item numbers are covered above; the skip table has 46 rows because some rows name a range
-(246-250, 266-270, 276-280 for example). Nothing in this file is started work: it is the order the
-tranches would take, not a claim that any of them is done.
+47 item numbers are covered above; the skip table has 45 rows (48 item numbers, because the
+`282-285` row names a range). Item 132 (`Iterator::map`) remains a standalone method-level gap.
+Nothing in this file is started work: it is the order the tranches would take, not a claim that
+any of them is done.
 
 Suggested order, cheapest first while the representation work is still small:
 
