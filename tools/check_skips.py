@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,6 +80,19 @@ def write_allowlist(records: list[SkipRecord], path: Path = ALLOWLIST) -> None:
     )
 
 
+def _github_note(message: str, *, error: bool = False) -> None:
+    """Mirror a gate failure into a public Actions annotation and summary."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    print(f"::{'error' if error else 'notice'}::{message}", file=sys.stderr)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and error:
+        from pathlib import Path
+
+        with Path(summary).open("a", encoding="utf-8") as handle:
+            handle.write(f"\n**Skip gate:** {message}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -103,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
         print("skip gate: unexpected skipped test(s):", file=sys.stderr)
         for record in unexpected:
             print(f"  {record.nodeid}: {record.reason}", file=sys.stderr)
+            _github_note(
+                f"unexpected skip: {record.nodeid}: {record.reason}", error=True
+            )
     if stale:
         print("skip gate: allowlist entries that no longer skip:", file=sys.stderr)
         for record in stale:

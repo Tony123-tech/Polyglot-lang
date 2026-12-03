@@ -176,13 +176,14 @@ def test_span_validation_accepts_multibyte_character_offsets() -> None:
     assert spans.span_validate("中文", (1, 2)) is True
 
 
-def test_icache_invalidation_warns_when_unavailable() -> None:
+def test_icache_invalidation_warns_when_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import warnings
 
     from backends.jit import memory
 
-    if memory._sys_icache_invalidate is not None:
-        pytest.skip("host provides sys_icache_invalidate")
+    monkeypatch.setattr(memory, "_sys_icache_invalidate", None)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         memory.invalidate_icache(0x1000, 8)
