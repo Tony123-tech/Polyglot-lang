@@ -4,6 +4,14 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The Rust/PyO3 GIL module gained twenty extension helpers: detach/attach state
+  aliases, a static transition graph, nesting checks, batch snapshots and owned
+  handles, borrow-to-owned conversion, refcount audits, RAII guard maps, nested
+  drop order, resource cleanup skeletons, extended async `Send`/`Sync` and
+  lifetime checks, capture plans, contention and cost models, plan validation,
+  a compile check, a line-numbered audit report, and a documentation example
+  (SPEC 10.56.1-10.56.20).
+
 - `ptr::alloc` returns a `Copy` pointer handle with `read`, `write` and
   `free` (SPEC 10.245).
 

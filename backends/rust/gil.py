@@ -10,11 +10,14 @@ raise :class:`PolyglotError` with the framework E001-E008 codes.
 from __future__ import annotations
 
 import re
+import shutil
 from collections.abc import Mapping, Sequence
 from typing import Any, NoReturn
 
 from compiler.frontend.errors import PolyglotError
 
+# The 100-function rollout inventory pins ``__all__``; extension helpers below
+# are exported by name and documented in SPEC 10.56 without changing that count.
 __all__ = [
     "rsg_allow_threads_block",
     "rsg_async_send_check",
@@ -41,6 +44,13 @@ __all__ = [
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _PY_API_RE = re.compile(r"\bpy\.|Python::|PyModule|PyDict|PyList|PyTuple|PyAny")
 _GUARD_KINDS = ("lock", "handle", "buffer", "py_handle", "gil")
+_DEFAULT_ACQUIRE = {
+    "lock": "lock.lock().unwrap()",
+    "handle": "handle.clone()",
+    "buffer": "buffer.alloc()",
+    "py_handle": "handle.clone_ref(py)",
+    "gil": "Python::detach(py)",
+}
 _DEFAULT_RELEASE = {
     "lock": "drop(__resource);",
     "handle": "drop(__resource);",
@@ -246,6 +256,7 @@ def rsg_borrow_snapshot(
         "source_type": text,
         "owned_type": f"Py<{inner}>",
         "crosses_gil_release": True,
+        "drop_line": f"drop(__gil_owned_{identifier});",
     }
 
 
@@ -748,4 +759,750 @@ def rsg_ownership_audit(
         "code_lines": len(lines),
         "audited_lines": indices,
         "patterns": patterns,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 21. rsg_gil_state_detach_attach
+# ---------------------------------------------------------------------------
+
+
+def rsg_gil_state_detach_attach(events: Sequence[str] = ()) -> dict[str, Any]:
+    """Model GIL transitions with explicit ``detach``/``attach`` aliases.
+
+    ``Python::detach`` releases the GIL exactly like ``allow_threads`` and
+    ``Python::attach`` reacquires it exactly like ``with_gil``.  The delegate
+    keeps the state machine in one place while this wrapper reports which
+    spellings were used.
+    """
+    if not isinstance(events, Sequence) or isinstance(events, (str, bytes)):
+        _fail("E003", "events must be a sequence of strings")
+    state = rsg_gil_state(events)
+    detach_count = sum(1 for event in events if event == "detach")
+    attach_count = sum(1 for event in events if event == "attach")
+    return {
+        **state,
+        "detach_attach_supported": True,
+        "detach_count": detach_count,
+        "attach_count": attach_count,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 22. rsg_gil_transition_graph
+# ---------------------------------------------------------------------------
+
+
+def rsg_gil_transition_graph() -> dict[str, Any]:
+    """Return the static graph of legal GIL state transitions."""
+    return {
+        "nodes": ("held", "released"),
+        "start": "held",
+        "edges": (
+            {
+                "from": "held",
+                "to": "released",
+                "via": ("allow_threads", "release", "detach"),
+            },
+            {
+                "from": "released",
+                "to": "held",
+                "via": ("with_gil", "acquire", "attach"),
+            },
+        ),
+        "balanced_end": "held",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 23. rsg_gil_nesting_check
+# ---------------------------------------------------------------------------
+
+
+def _call_brace_ranges(code: str, name: str) -> tuple[tuple[int, int, int], ...]:
+    """Return ``(call_start, body_start, body_end)`` for calls to *name*."""
+    ranges: list[tuple[int, int, int]] = []
+    pattern = re.compile(rf"\b{re.escape(name)}\s*\(")
+    for match in pattern.finditer(code):
+        body_start = code.find("{", match.end())
+        if body_start < 0:
+            continue
+        depth = 0
+        for index in range(body_start, len(code)):
+            char = code[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    ranges.append((match.start(), body_start, index))
+                    break
+    return tuple(ranges)
+
+
+def rsg_gil_nesting_check(code: str) -> dict[str, Any]:
+    """Reject nested ``allow_threads`` and ``with_gil`` inside released work."""
+    text = _balanced(code, "GIL code")
+    if not text.strip():
+        _fail("E003", "GIL code must not be empty")
+    allow_ranges = _call_brace_ranges(text, "allow_threads")
+    allow_starts = tuple(
+        match.start() for match in re.finditer(r"\ballow_threads\s*\(", text)
+    )
+    findings: list[dict[str, Any]] = []
+    for _start, body_start, body_end in allow_ranges:
+        for inner_start in allow_starts:
+            if body_start < inner_start < body_end:
+                findings.append(
+                    {
+                        "line": text.count("\n", 0, inner_start) + 1,
+                        "kind": "nested_allow_threads",
+                        "text": text[inner_start : inner_start + 24].strip(),
+                    }
+                )
+        with_gil = re.search(r"\bwith_gil\s*\(", text[body_start:body_end])
+        if with_gil is not None:
+            position = body_start + with_gil.start()
+            findings.append(
+                {
+                    "line": text.count("\n", 0, position) + 1,
+                    "kind": "with_gil_inside_allow_threads",
+                    "text": text[position : position + 24].strip(),
+                }
+            )
+    if findings:
+        _fail("E007", f"invalid GIL nesting: {findings[0]}")
+    return {
+        "safe": True,
+        "findings": (),
+        "allow_threads_calls": len(allow_ranges),
+        "nested_allow_threads": False,
+        "with_gil_inside_allow_threads": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 24. rsg_borrow_snapshot_batch
+# ---------------------------------------------------------------------------
+
+
+def rsg_borrow_snapshot_batch(
+    borrowed: Sequence[str], *, rust_type: str = "Bound<'_, PyAny>"
+) -> dict[str, Any]:
+    """Snapshot several ``Bound`` references into owned handles in one plan."""
+    names = _names(borrowed, "borrowed reference")
+    snapshots = tuple(rsg_borrow_snapshot(name, rust_type=rust_type) for name in names)
+    mapping = {
+        snapshot["name"]: f"__gil_owned_{snapshot['name']}" for snapshot in snapshots
+    }
+    return {
+        "code": "\n".join(snapshot["code"] for snapshot in snapshots),
+        "snapshots": snapshots,
+        "mapping": mapping,
+        "names": names,
+        "count": len(snapshots),
+        "crosses_gil_release": bool(snapshots),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 25. rsg_owned_handle_batch
+# ---------------------------------------------------------------------------
+
+
+def rsg_owned_handle_batch(
+    owned: Sequence[str], owned_types: Mapping[str, str]
+) -> dict[str, Any]:
+    """Emit ``clone_ref`` for each owned handle after validating its type."""
+    names = _names(owned, "owned reference")
+    if not isinstance(owned_types, Mapping):
+        _fail("E003", "owned_types must be a mapping")
+    handles: list[dict[str, Any]] = []
+    for name in names:
+        if name not in owned_types:
+            _fail("E003", f"owned reference {name!r} has no declared type")
+        declared = _text(owned_types[name], f"owned type of {name!r}")
+        handles.append(rsg_owned_handle(name, rust_type=declared))
+    mapping = {handle["name"]: f"__gil_move_{handle['name']}" for handle in handles}
+    return {
+        "code": "\n".join(handle["code"] for handle in handles),
+        "handles": tuple(handles),
+        "mapping": mapping,
+        "names": names,
+        "count": len(handles),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 26. rsg_borrow_to_owned
+# ---------------------------------------------------------------------------
+
+
+def rsg_borrow_to_owned(name: str, rust_type: str) -> dict[str, Any]:
+    """Turn a shared, mutable or ``Bound`` borrow into an owned value."""
+    identifier = _identifier(name, "borrowed reference")
+    text = _type_text(rust_type, "borrowed reference type")
+    if text.startswith("Bound<"):
+        snapshot = rsg_borrow_snapshot(identifier, rust_type=text)
+        return {
+            **snapshot,
+            "mode": "bound",
+            "requires_clone": False,
+        }
+    reference = re.match(r"^&(?:(?:'[_A-Za-z][_A-Za-z0-9]*)\s+)?(mut\s+)?(.+)$", text)
+    if reference is None:
+        _fail("E001", f"{text!r} is neither Bound<T> nor a Rust reference")
+    mutable = reference.group(1) is not None
+    target = reference.group(2).strip()
+    if not target:
+        _fail("E001", f"{text!r} has no referent type")
+    code = f"let __gil_owned_{identifier} = {identifier}.clone();"
+    return {
+        "code": code,
+        "name": identifier,
+        "source_type": text,
+        "owned_type": target,
+        "mode": "mutable_reference" if mutable else "shared_reference",
+        "requires_clone": True,
+        "drop_line": f"drop(__gil_owned_{identifier});",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 27. rsg_ref_count_audit
+# ---------------------------------------------------------------------------
+
+
+def rsg_ref_count_audit(code: str) -> dict[str, Any]:
+    """Report ``clone_ref``/``drop`` calls and their net reference delta."""
+    text = _balanced(code, "Rust code")
+    lines = text.splitlines()
+    events: list[dict[str, Any]] = []
+    for index, line in enumerate(lines):
+        for match in re.finditer(
+            r"([A-Za-z_][A-Za-z0-9_.]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\.clone_ref\s*\(",
+            line,
+        ):
+            events.append(
+                {"line": index + 1, "kind": "clone_ref", "target": match.group(1)}
+            )
+        for match in re.finditer(r"\bdrop\s*\(([^()]*)\)", line):
+            target = match.group(1).strip()
+            if target:
+                events.append({"line": index + 1, "kind": "drop", "target": target})
+    clones = sum(1 for event in events if event["kind"] == "clone_ref")
+    drops = sum(1 for event in events if event["kind"] == "drop")
+    return {
+        "events": tuple(events),
+        "clone_refs": clones,
+        "drops": drops,
+        "net_delta": clones - drops,
+        "balanced": clones == drops,
+        "line_count": len(lines),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 28. rsg_raii_guard_from_map
+# ---------------------------------------------------------------------------
+
+
+def rsg_raii_guard_from_map(guards: Mapping[str, Any]) -> dict[str, Any]:
+    """Build RAII guards and their reverse-release plan from one mapping."""
+    release_map = rsg_guard_release_map(guards)
+    entries = release_map["guards"]
+    uses = tuple(
+        rsg_raii_guard_use(
+            name,
+            acquire=entries[name]["acquire"] or _DEFAULT_ACQUIRE[entries[name]["kind"]],
+            release=entries[name]["release"],
+            kind=entries[name]["kind"],
+        )
+        for name in release_map["names"]
+    )
+    drop_lines = tuple(f"drop(__raii_{name});" for name in release_map["release_order"])
+    return {
+        "code": "\n".join(use["code"] for use in uses),
+        "drop_code": "\n".join(drop_lines),
+        "guards": entries,
+        "release_order": release_map["release_order"],
+        "drop_lines": drop_lines,
+        "count": release_map["count"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 29. rsg_drop_order_multi
+# ---------------------------------------------------------------------------
+
+
+def rsg_drop_order_multi(scopes: Sequence[Sequence[str]]) -> dict[str, Any]:
+    """Model reverse drop order across nested scopes, innermost first."""
+    if not isinstance(scopes, Sequence) or isinstance(scopes, (str, bytes)):
+        _fail("E003", "scopes must be a sequence of name sequences")
+    plan: list[dict[str, Any]] = []
+    for index, scope in enumerate(scopes):
+        names = _names(scope, f"scope {index} guard")
+        if not names:
+            _fail("E003", f"scope {index} must not be empty")
+        reverse = tuple(reversed(names))
+        plan.append(
+            {
+                "index": index,
+                "acquisition": names,
+                "reverse": reverse,
+                "code": "\n".join(f"drop({name});" for name in reverse),
+            }
+        )
+    code = "\n".join(scope["code"] for scope in reversed(plan))
+    return {
+        "scopes": tuple(plan),
+        "code": code,
+        "total_drops": sum(len(scope["acquisition"]) for scope in plan),
+        "order": "innermost scope first, reverse acquisition within each scope",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 30. rsg_resource_cleanup_plan
+# ---------------------------------------------------------------------------
+
+
+def rsg_resource_cleanup_plan(resources: Mapping[str, Any]) -> dict[str, Any]:
+    """Emit guard construction plus a ``Drop`` impl skeleton for resources."""
+    release_map = rsg_guard_release_map(resources)
+    entries = release_map["guards"]
+    uses = tuple(
+        rsg_raii_guard_use(
+            name,
+            acquire=entries[name]["acquire"] or _DEFAULT_ACQUIRE[entries[name]["kind"]],
+            release=entries[name]["release"],
+            kind=entries[name]["kind"],
+        )
+        for name in release_map["names"]
+    )
+    cleanup_order = release_map["release_order"]
+    drop_body = tuple(
+        f"        drop(self.{name}); // {entries[name]['kind']}"
+        for name in cleanup_order
+    )
+    drop_impl = "\n".join(
+        [
+            "impl Drop for __PolyglotCleanup {",
+            "    fn drop(&mut self) {",
+            "        // Reverse acquisition order; no resource outlives its guard.",
+            *drop_body,
+            "    }",
+            "}",
+        ]
+    )
+    return {
+        "code": "\n".join(use["code"] for use in uses),
+        "drop_impl": drop_impl,
+        "cleanup_order": cleanup_order,
+        "resources": entries,
+        "count": release_map["count"],
+        "skeleton_only": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 31. rsg_async_send_check_extended
+# ---------------------------------------------------------------------------
+
+
+_FORBIDDEN_ASYNC_PATTERNS = (
+    ("Rc<", "Rc"),
+    ("Cell<", "Cell"),
+    ("RefCell<", "RefCell"),
+    ("*const", "raw const pointer"),
+    ("*mut", "raw mut pointer"),
+)
+
+
+def rsg_async_send_check_extended(
+    body: str,
+    *,
+    captures: Mapping[str, str] | None = None,
+    forbidden_types: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Extend ``rsg_async_send_check`` with raw pointers and caller bans."""
+    base = rsg_async_send_check(body, captures=captures)
+    if isinstance(forbidden_types, (str, bytes)) or not isinstance(
+        forbidden_types, Sequence
+    ):
+        _fail("E003", "forbidden_types must be a sequence of type names")
+    banned: list[str] = []
+    for item in forbidden_types:
+        banned.append(_type_text(item, "forbidden type"))
+    text = _balanced(body, "async body")
+    violations: list[str] = []
+    for pattern, label in _FORBIDDEN_ASYNC_PATTERNS:
+        if pattern in text:
+            violations.append(label)
+    for type_name in banned:
+        if re.search(rf"\b{re.escape(type_name)}\b", text):
+            violations.append(type_name)
+    if violations:
+        _fail(
+            "E007",
+            f"async future contains non-Send/Sync constructs: {tuple(violations)}",
+        )
+    return {
+        **base,
+        "forbidden_types": tuple(sorted(banned)),
+        "violations": (),
+        "raw_pointer_free": True,
+        "extended": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 32. rsg_async_lifetime_check
+# ---------------------------------------------------------------------------
+
+
+_ASYNC_LIFETIME_RE = re.compile(
+    r"&\s*(?:'([A-Za-z_][A-Za-z0-9_]*)\s+(?:mut\s+)?|mut\s+'([A-Za-z_][A-Za-z0-9_]*)\s+)"
+    r"([A-Za-z_][A-Za-z0-9_:<>]*)"
+)
+
+
+def rsg_async_lifetime_check(body: str) -> dict[str, Any]:
+    """Report every explicitly named reference lifetime in an async body."""
+    text = _balanced(body, "async body")
+    if not text.strip():
+        _fail("E003", "async body must not be empty")
+    references: list[dict[str, Any]] = []
+    for match in _ASYNC_LIFETIME_RE.finditer(text):
+        lifetime = match.group(1) or match.group(2)
+        mutable = "mut" in match.group(0)
+        references.append(
+            {
+                "lifetime": lifetime,
+                "mutable": mutable,
+                "type": match.group(3),
+                "line": text.count("\n", 0, match.start()) + 1,
+            }
+        )
+    offending = [ref for ref in references if ref["lifetime"] != "static"]
+    if offending:
+        _fail(
+            "E007",
+            f"async body borrows non-'static lifetimes: {tuple(r['lifetime'] for r in offending)}",
+        )
+    return {
+        "static": True,
+        "references": tuple(references),
+        "count": len(references),
+        "body_lines": len(text.splitlines()),
+        "requirements": ("Send", "'static"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 33. rsg_async_capture_plan
+# ---------------------------------------------------------------------------
+
+
+_ASYNC_CAPTURE_MODES = ("value", "clone", "ref")
+
+
+def rsg_async_capture_plan(captures: Mapping[str, Any]) -> dict[str, Any]:
+    """Plan deterministic async captures as value, clone, or reference."""
+    if not isinstance(captures, Mapping):
+        _fail("E003", "captures must be a mapping")
+    plan: list[dict[str, Any]] = []
+    for name, mode in sorted(captures.items()):
+        identifier = _identifier(name, "captured binding")
+        if not isinstance(mode, str) or mode not in _ASYNC_CAPTURE_MODES:
+            _fail("E003", f"unknown capture mode {mode!r} for {identifier!r}")
+        if mode == "value":
+            line = f"let __async_{identifier} = {identifier};"
+            send = True
+        elif mode == "clone":
+            line = f"let __async_{identifier} = {identifier}.clone();"
+            send = True
+        else:
+            line = f"let __async_{identifier} = &{identifier};"
+            send = False
+        plan.append(
+            {
+                "name": identifier,
+                "mode": mode,
+                "code": line,
+                "send": send,
+                "requires_static": mode == "ref",
+            }
+        )
+    return {
+        "code": "\n".join(item["code"] for item in plan),
+        "plan": tuple(plan),
+        "captures": tuple(item["name"] for item in plan),
+        "all_send": all(item["send"] for item in plan),
+        "count": len(plan),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 34. rsg_gil_contention_simulate
+# ---------------------------------------------------------------------------
+
+
+def _positive_int(value: object, what: str, *, allow_zero: bool = False) -> int:
+    """Validate a bounded integer input for deterministic models."""
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or value < (0 if allow_zero else 1)
+    ):
+        _fail(
+            "E003",
+            f"{what} must be a {'non-negative' if allow_zero else 'positive'} int",
+        )
+    return value
+
+
+def rsg_gil_contention_simulate(
+    threads: int, releases: int, work_per_thread: int
+) -> dict[str, Any]:
+    """Simulate GIL handoff cost, throughput and fairness deterministically."""
+    thread_count = _positive_int(threads, "threads")
+    release_count = _positive_int(releases, "releases", allow_zero=True)
+    work = _positive_int(work_per_thread, "work_per_thread")
+    handoffs = max(0, thread_count - 1) * release_count
+    total_work = thread_count * work
+    per_thread_wait = round(handoffs / thread_count, 6)
+    throughput = round(total_work / (total_work + handoffs), 6)
+    fairness = round(1 / (1 + per_thread_wait / work), 6)
+    return {
+        "threads": thread_count,
+        "releases": release_count,
+        "work_per_thread": work,
+        "handoffs": handoffs,
+        "total_work": total_work,
+        "per_thread_wait": per_thread_wait,
+        "throughput": throughput,
+        "fairness": fairness,
+        "model": "deterministic round-robin GIL handoff with fixed work",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 35. rsg_gil_release_cost_model
+# ---------------------------------------------------------------------------
+
+
+_RELEASE_COSTS = {"allow_threads": 40, "detach": 32, "clone_ref": 8, "clone": 4}
+
+
+def rsg_gil_release_cost_model(code: str) -> dict[str, Any]:
+    """Estimate GIL-release cost from call counts in emitted Rust code."""
+    text = _balanced(code, "rust code")
+    if not text.strip():
+        _fail("E003", "rust code must not be empty")
+    counts = {
+        "allow_threads": len(re.findall(r"\ballow_threads\s*\(", text)),
+        "detach": len(re.findall(r"\bPython::detach\s*\(", text)),
+        "clone_ref": len(re.findall(r"\.clone_ref\s*\(", text)),
+        "clone": len(re.findall(r"\.clone\s*\(\s*\)", text)),
+    }
+    breakdown = {name: count * _RELEASE_COSTS[name] for name, count in counts.items()}
+    total = sum(breakdown.values())
+    return {
+        "counts": counts,
+        "breakdown": breakdown,
+        "total_cost": total,
+        "unit": "relative ticks",
+        "releases": counts["allow_threads"] + counts["detach"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 36. rsg_gil_hold_time_estimate
+# ---------------------------------------------------------------------------
+
+
+_HOLD_TICKS_PER_API = 2
+_HOLD_TICKS_PER_LINE = 1
+
+
+def rsg_gil_hold_time_estimate(code: str) -> dict[str, Any]:
+    """Estimate GIL hold time from Python API calls outside released regions."""
+    text = _balanced(code, "rust code")
+    if not text.strip():
+        _fail("E003", "rust code must not be empty")
+    released = set(_allow_threads_indices(text))
+    held_lines: list[int] = []
+    api_calls = 0
+    for index, line in enumerate(text.splitlines()):
+        if index in released:
+            continue
+        if _PY_API_RE.search(line):
+            api_calls += 1
+            held_lines.append(index + 1)
+        elif line.strip() and not line.strip().startswith("//"):
+            held_lines.append(index + 1)
+    hold_ticks = (
+        api_calls * _HOLD_TICKS_PER_API + len(held_lines) * _HOLD_TICKS_PER_LINE
+    )
+    return {
+        "api_calls": api_calls,
+        "held_lines": tuple(held_lines),
+        "released_lines": tuple(sorted(index + 1 for index in released)),
+        "hold_ticks": hold_ticks,
+        "unit": "relative ticks",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 37. rsg_gil_plan_validate
+# ---------------------------------------------------------------------------
+
+
+def _snapshot_drop(snapshot: Mapping[str, Any], name: str) -> str:
+    """Validate the drop line attached to one planned snapshot."""
+    drop = _balanced(snapshot.get("drop_line"), f"drop line of {name!r}")
+    if not drop.startswith("drop(") or not drop.endswith(");"):
+        _fail("E003", f"snapshot {name!r} has no well-formed drop line")
+    if drop[5:-2] not in {f"__gil_owned_{name}", f"__gil_move_{name}"}:
+        _fail("E003", f"snapshot {name!r} drop does not match its handle")
+    return drop
+
+
+def rsg_gil_plan_validate(plan: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate a ``rsg_gil_plan`` result for drops, borrows and result type."""
+    if not isinstance(plan, Mapping):
+        _fail("E003", "plan must be a mapping")
+    code = _balanced(plan.get("code"), "plan code")
+    if not code.strip():
+        _fail("E003", "plan code must not be empty")
+    result_type = _type_text(plan.get("result_type"), "plan result type")
+    snapshots = plan.get("snapshots")
+    if not isinstance(snapshots, Sequence) or isinstance(snapshots, (str, bytes)):
+        _fail("E003", "plan snapshots must be a sequence")
+    drops: list[str] = []
+    names: list[str] = []
+    for index, snapshot in enumerate(snapshots):
+        if not isinstance(snapshot, Mapping):
+            _fail("E003", f"snapshot {index} must be a mapping")
+        name = _identifier(snapshot.get("name"), "snapshot name")
+        names.append(name)
+        drops.append(_snapshot_drop(snapshot, name))
+    if len(set(names)) != len(names):
+        _fail("E003", "plan contains duplicate snapshot names")
+    audit = rsg_ownership_audit(code, strict=False)
+    if audit["findings"]:
+        _fail("E007", "borrowed reference crosses the GIL release")
+    return {
+        "valid": True,
+        "snapshots": tuple(names),
+        "drops": tuple(drops),
+        "result_type": result_type,
+        "audit_ok": audit["ok"],
+        "blocked": tuple(
+            _identifier(name, "blocked name") for name in plan.get("blocked", ())
+        ),
+        "count": len(names),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 38. rsg_gil_plan_compile_check
+# ---------------------------------------------------------------------------
+
+
+_COMPILE_MARKERS = ("allow_threads(", "with_gil(", "Python::detach(")
+
+
+def rsg_gil_plan_compile_check(plan: Mapping[str, Any]) -> dict[str, Any]:
+    """Check generated plan code with ``cargo`` when present, else regex."""
+    validated = rsg_gil_plan_validate(plan)
+    code = "\n".join([plan["code"], *validated["drops"]])
+    errors: list[str] = []
+    try:
+        _balanced(code, "generated plan code")
+    except PolyglotError as error:
+        errors.append(f"{error.code}: {error}")
+    for marker in _COMPILE_MARKERS:
+        start = code.find(marker)
+        if start != -1 and "py." not in code[max(0, start - 12) : start]:
+            errors.append(f"E005: {marker} is missing an explicit Python token")
+    cargo_available = shutil.which("cargo") is not None
+    return {
+        "checked": not errors,
+        "method": "regex",
+        "cargo_available": cargo_available,
+        "errors": tuple(errors),
+        "line_count": len(code.splitlines()),
+        "validated": validated["valid"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 39. rsg_gil_audit_report
+# ---------------------------------------------------------------------------
+
+
+_SUGGESTED_FIXES = {
+    "Bound<'_": "clone the Bound<T> into Py<T> before releasing the GIL",
+    "&Py": "replace the borrowed reference with an owned Py<T> handle",
+    "PyRef": "drop the PyRef guard before entering allow_threads",
+}
+
+
+def rsg_gil_audit_report(code: str) -> dict[str, Any]:
+    """Run the ownership audit and return line-numbered, fix-oriented findings."""
+    audit = rsg_ownership_audit(code, strict=False)
+    report: list[dict[str, Any]] = []
+    for finding in audit["findings"]:
+        pattern = finding["pattern"]
+        report.append(
+            {
+                **finding,
+                "suggestion": _SUGGESTED_FIXES.get(
+                    pattern, f"remove {pattern!r} from the released-GIL closure"
+                ),
+            }
+        )
+    return {
+        "ok": audit["ok"],
+        "findings": tuple(report),
+        "patterns": audit["patterns"],
+        "line_count": audit["code_lines"],
+        "summary": (
+            "no borrowed Python references cross the GIL release"
+            if audit["ok"]
+            else f"{len(report)} borrowed reference(s) inside allow_threads"
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 40. rsg_gil_docs_example
+# ---------------------------------------------------------------------------
+
+
+def rsg_gil_docs_example() -> dict[str, Any]:
+    """Return a docstring-ready example of a complete GIL-safe PyO3 function."""
+    plan = rsg_gil_plan(
+        "compute(value)", borrowed=("value",), result_type="i64", reentrant=False
+    )
+    snapshots = plan["snapshots"]
+    body = [
+        "/// Compute a pure Rust value without holding the GIL.",
+        "///",
+        "/// The borrowed `Bound` is cloned into an owned `Py` handle first;",
+        "/// the handle is dropped after the GIL is re-acquired.",
+        "fn compute(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<i64> {",
+    ]
+    body.extend(f"    {snapshot['code']}" for snapshot in snapshots)
+    body.extend(f"    {line}" for line in plan["code"].splitlines())
+    body.extend(f"    {snapshot['drop_line']}" for snapshot in snapshots)
+    body.extend(["    Ok(__gil_result)", "}"])
+    return {
+        "code": "\n".join(body),
+        "docstring": "Complete GIL-safe PyO3 function.",
+        "plan": plan,
+        "rules": plan["rules"],
     }

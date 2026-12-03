@@ -195,10 +195,80 @@ helpers are closed tables on purpose: `rsai_convert_result` lists the `Result`
 pairs this boundary knows, and `rsai_convert_enum` refuses a variant carrying a
 reference because a `&T` payload cannot outlive the call.
 
+## The GIL and RAII ownership module
+
+`backends/rust/gil.py` keeps the existing twenty public entry points and adds
+twenty extension helpers below them. The extensions are exported by name rather
+than added to `__all__`, because the rollout inventory pins that list at twenty
+names. Each helper validates its inputs with the same `_fail`, `_identifier`,
+`_balanced`, `_type_text` and `_names` helpers as the original functions.
+
+### GIL state and transitions
+
+- `rsg_gil_state_detach_attach` accepts `detach` and `attach` as aliases for
+  `allow_threads` and `with_gil`, and reports how many of each it saw.
+- `rsg_gil_transition_graph` returns the two legal edges between `held` and
+  `released`; it is static data for documentation and tests.
+- `rsg_gil_nesting_check` rejects a nested `allow_threads` or a `with_gil`
+  inside an `allow_threads` closure with `E007`.
+
+### Borrows, owned handles and refcounts
+
+- `rsg_borrow_snapshot_batch` clones a list of `Bound` references into `Py`
+  handles in one deterministic mapping.
+- `rsg_owned_handle_batch` requires a declared `Py<T>` type per name and emits
+  one `clone_ref(py)` binding per handle.
+- `rsg_borrow_to_owned` generalises the snapshot to `&T`, `&mut T` and
+  `Bound<'py, T>`.
+- `rsg_ref_count_audit` reports every lexical `clone_ref` and `drop`, with the
+  net delta. It is an audit of the emitted text, not a runtime count.
+
+### RAII and drop order
+
+- `rsg_raii_guard_from_map` builds guards from a name-to-metadata map and
+  releases them in reverse lexical order.
+- `rsg_drop_order_multi` models nested scopes: inner scope first, reverse
+  declaration order within each scope.
+- `rsg_resource_cleanup_plan` emits a cleanup order and an
+  `impl Drop for __PolyglotCleanup` skeleton. The skeleton is deliberately not
+  compiled by this module.
+
+### Async Send/Sync
+
+- `rsg_async_send_check_extended` rejects `Rc`, `Cell`, `RefCell`, raw
+  pointers and caller-supplied type names in addition to the base checks.
+- `rsg_async_lifetime_check` rejects explicitly named non-`'static`
+  reference lifetimes in an async body.
+- `rsg_async_capture_plan` emits a sorted capture plan for `value`, `clone`
+  and `ref` modes, marking references as non-`Send`.
+
+### Contention and cost models
+
+- `rsg_gil_contention_simulate` adds work per thread and computes handoffs,
+  throughput and fairness from fixed arithmetic.
+- `rsg_gil_release_cost_model` prices `allow_threads`, `detach`, `clone_ref`
+  and `clone` calls in relative ticks.
+- `rsg_gil_hold_time_estimate` counts Python API calls outside a released
+  region and assigns fixed ticks.
+
+### Plan validation and reporting
+
+- `rsg_gil_plan_validate` checks snapshot drops, unique names, the result type
+  and a non-strict ownership audit.
+- `rsg_gil_plan_compile_check` appends the drops and runs a balanced-delimiter
+  and `py.` marker check. `cargo_available` is reported, but no Cargo project
+  is created, so the method remains regex-based.
+- `rsg_gil_audit_report` adds line numbers and suggested fixes to the
+  ownership audit.
+- `rsg_gil_docs_example` returns a deterministic, docstring-ready function
+  built from `rsg_gil_plan`.
+
 ## What these plans do not do
 
 They do not solve traits, they do not evaluate associated-type equality, and
-they do not detect a data race a caller introduces in some other way. Disjoint
+they do not detect a data race a caller introduces in some other way. The GIL
+extensions are lexical models: no helper runs Cargo, observes a real refcount,
+or measures a real GIL hold time. Disjoint
 splits are disjoint *by argument*: distinct fields and non-overlapping ranges,
 not projections or nested collections. `rsbe_arena_simulate` is evidence for the
 algorithm, not for emitted Rust. And no number in a retry or deadline plan is a
