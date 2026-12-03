@@ -121,8 +121,10 @@ from compiler.core.ast_nodes import (
     Type,
     TypeAlias,
     TypeArray,
+    TypeBoundFn,
     TypeDynTrait,
     TypeFn,
+    TypeHigherRanked,
     TypeImplTrait,
     TypeName,
     TypeRef,
@@ -482,17 +484,28 @@ class Parser:
             else:
                 name = self.expect(TokenType.IDENT).value
                 bounds: list[TypeName] = []
+                hrtb_bounds: list[TypeHigherRanked] = []
                 if self.eat(TokenType.COLON):
                     while True:
-                        bounds.append(self.parse_type_name())
+                        if self.check(TokenType.FOR):
+                            hrtb = self.parse_type()
+                            if isinstance(hrtb, TypeHigherRanked):
+                                hrtb_bounds.append(hrtb)
+                        else:
+                            bounds.append(self.parse_type_name())
                         if not self.eat(TokenType.PLUS):
                             break
                 for param in generics:
                     if param.name == name:
                         param.bounds.extend(bounds)
+                        param.hrtb_bounds.extend(hrtb_bounds)
                         break
                 else:
-                    generics.append(GenericParam(tok.line, tok.col, name, bounds))
+                    generics.append(
+                        GenericParam(
+                            tok.line, tok.col, name, bounds, "type", hrtb_bounds
+                        )
+                    )
             if not self.eat(TokenType.COMMA):
                 break
         return generics
@@ -527,23 +540,47 @@ class Parser:
             return self._is_self_pattern(pattern.inner)
         return False
 
-    def parse_generics(self) -> list[GenericParam]:
+    def parse_generics(self, *, retain_lifetimes: bool = False) -> list[GenericParam]:
         params: list[GenericParam] = []
         if not self.eat(TokenType.LT):
             return params
         while not self.check(TokenType.GT) and not self.at_end():
             tok = self.peek()
             if self.check(TokenType.LIFETIME):
-                self.advance()  # lifetime bounds are skipped
+                lifetime = self.advance().value
+                bounds: list[TypeName] = []
+                if self.eat(TokenType.COLON):
+                    while self.check(TokenType.LIFETIME):
+                        bounds.append(
+                            TypeName(
+                                tok.line,
+                                tok.col,
+                                self.advance().value,
+                            )
+                        )
+                        if not self.eat(TokenType.PLUS):
+                            break
+                if retain_lifetimes:
+                    params.append(
+                        GenericParam(tok.line, tok.col, lifetime, bounds, "lifetime")
+                    )
             else:
                 name = self.expect(TokenType.IDENT).value
                 bounds: list[TypeName] = []
+                hrtb_bounds: list[TypeHigherRanked] = []
                 if self.eat(TokenType.COLON):
                     while True:
-                        bounds.append(self.parse_type_name())
+                        if self.check(TokenType.FOR):
+                            hrtb = self.parse_type()
+                            if isinstance(hrtb, TypeHigherRanked):
+                                hrtb_bounds.append(hrtb)
+                        else:
+                            bounds.append(self.parse_type_name())
                         if not self.eat(TokenType.PLUS):
                             break
-                params.append(GenericParam(tok.line, tok.col, name, bounds))
+                params.append(
+                    GenericParam(tok.line, tok.col, name, bounds, "type", hrtb_bounds)
+                )
             if not self.eat(TokenType.COMMA):
                 break
         self.expect(TokenType.GT)
@@ -657,11 +694,12 @@ class Parser:
             elif self.check(TokenType.TYPE):
                 t = self.expect(TokenType.TYPE)
                 assoc = self.expect(TokenType.IDENT).value
+                assoc_generics = self.parse_generics(retain_lifetimes=True)
                 ty = None
                 if self.eat(TokenType.EQ):
                     ty = self.parse_type()
                 self.expect(TokenType.SEMI)
-                items.append(TraitItem(t.line, t.col, None, ty, assoc))
+                items.append(TraitItem(t.line, t.col, None, ty, assoc, assoc_generics))
             else:
                 self.error("expected trait item")
         self.expect(TokenType.RBRACE)
@@ -712,7 +750,7 @@ class Parser:
     def parse_type_alias(self, is_pub: bool) -> TypeAlias:
         tok = self.expect(TokenType.TYPE)
         name = self.expect(TokenType.IDENT).value
-        generics = self.parse_generics()
+        generics = self.parse_generics(retain_lifetimes=True)
         self.expect(TokenType.EQ)
         ty = self.parse_type()
         self.expect(TokenType.SEMI)
@@ -768,11 +806,30 @@ class Parser:
         # &
         if self.check(TokenType.AMP):
             self.advance()
-            mutable = bool(self.eat(TokenType.MUT))
+            lifetime = None
             if self.check(TokenType.LIFETIME):
-                self.advance()  # lifetime is ignored by the parser
+                lifetime = self.advance().value
+            mutable = bool(self.eat(TokenType.MUT))
+            if lifetime is None and self.check(TokenType.LIFETIME):
+                # Accept the older `&mut 'a T` spelling as well.
+                lifetime = self.advance().value
             inner = self.parse_type()
-            return TypeRef(tok.line, tok.col, inner, mutable)
+            return TypeRef(tok.line, tok.col, inner, mutable, lifetime)
+
+        # Higher-ranked trait bound: for<'a> Fn(&'a T) -> U
+        if self.check(TokenType.FOR):
+            self.advance()
+            self.expect(TokenType.LT)
+            lifetimes: list[str] = []
+            while not self.check(TokenType.GT):
+                lifetimes.append(self.expect(TokenType.LIFETIME).value)
+                if not self.eat(TokenType.COMMA):
+                    break
+            self.expect(TokenType.GT)
+            if not lifetimes:
+                self.error("for<> needs at least one lifetime")
+            inner = self.parse_type()
+            return TypeHigherRanked(tok.line, tok.col, lifetimes, inner)
 
         # impl Trait
         if self.check(TokenType.IMPL):
@@ -840,6 +897,18 @@ class Parser:
             name = tok.value
         while self.eat(TokenType.COLONCOLON):
             name += "::" + self.expect(TokenType.IDENT).value
+        if name in {"Fn", "FnMut", "FnOnce"} and self.check(TokenType.LPAREN):
+            self.advance()
+            params: list[Type] = []
+            while not self.check(TokenType.RPAREN):
+                params.append(self.parse_type())
+                if not self.eat(TokenType.COMMA):
+                    break
+            self.expect(TokenType.RPAREN)
+            ret = None
+            if self.eat(TokenType.ARROW):
+                ret = self.parse_type()
+            return TypeBoundFn(tok.line, tok.col, name, params, ret)
         args: list[Type] = []
         if self.check(TokenType.LT):
             self.advance()

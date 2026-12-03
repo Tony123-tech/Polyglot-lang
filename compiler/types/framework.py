@@ -60,7 +60,7 @@ def _atomic(name: str, line: int = 0, col: int = 0) -> ast.TypeName:
 
 
 def _default_args(params: Sequence[ast.GenericParam]) -> list[ast.Type]:
-    return [_atomic(_DEFAULT_TYPE) for _ in params]
+    return [_atomic(_DEFAULT_TYPE) for param in params if param.kind != "lifetime"]
 
 
 def _node_children(node: object) -> Iterator[object]:

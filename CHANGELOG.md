@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Added the type-system foundations for higher-ranked bounds, generic
+  associated types and field-level borrow splitting: `for<'a> Fn(&'a T)` and
+  GAT signatures survive parsing, `check` validates unused binders and duplicate
+  parameters, and `&mut s.a` / `&mut s.b` are tracked as disjoint place paths
+  while a whole-struct borrow still conflicts with a field borrow (SPEC
+  10.246-10.248).
+
 - The Rust/PyO3 GIL module gained twenty extension helpers: detach/attach state
   aliases, a static transition graph, nesting checks, batch snapshots and owned
   handles, borrow-to-owned conversion, refcount audits, RAII guard maps, nested

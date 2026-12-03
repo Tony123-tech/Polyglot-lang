@@ -11,12 +11,11 @@ and a test file per item, and the rows removed from the skip table.
 
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
-| Patterns and control flow | 55, 61 | `while let` guards and `if let` chains landed, but `&mut` borrows are keyed by map slot rather than struct field, and higher-ranked bounds have no lifetime representation. Each one changes an AST node and its lowering in four backends. |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
 | Memory model | 223, 235 | No condition variable paired with a lock, and no move tracking for `Pin`. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
 | FFI and layout | 83, 92, 93, 94, 95, 101, 102, 103, 104 | There is no linkage layer, no field-offset contract, no foreign declaration node, no vector type and no register contract. `#[repr(...)]` and `extern "C"` would promise guarantees the backend cannot keep. |
 | Derive codegen | 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, but custom variants and `Deref` remain: generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
-| Type system | 202, 205, 241 | `dyn` builds one vtable per trait, associated types resolve without parameters, and closures convert to functions without a callable type — so multiple bounds, GATs and `Fn`/`FnMut`/`FnOnce` each need a type-checker concept first. |
+| Type system | 202, 241 | `dyn` builds one vtable per trait, and closures convert to functions without a callable type; multiple bounds and `Fn`/`FnMut`/`FnOnce` still need a dedicated representation. GATs now have a checked signature layer (SPEC 10.247). |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |

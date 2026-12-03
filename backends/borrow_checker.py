@@ -11,6 +11,7 @@ from compiler.core.ast_nodes import (
     Block,
     Call,
     ExprStmt,
+    Field,
     FnDecl,
     For,
     Ident,
@@ -244,6 +245,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
     owned: set[str] = set()
     borrows: dict[str, list[str]] = {}
     holder_of: dict[str, str] = {}
+    borrow_mut: dict[str, bool] = {}
     last_use: dict[str, int] = {}
     loop_reentry = False
     _last_use_lines(fn.body, last_use)
@@ -292,10 +294,33 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             move_span=move_span,
         )
 
+    def place_path(expr: Any) -> str | None:
+        """Return the dotted place for an Ident or a field chain."""
+        if isinstance(expr, Ident):
+            return expr.name
+        if isinstance(expr, Field):
+            base = place_path(expr.receiver)
+            return f"{base}.{expr.name}" if base else None
+        return None
+
+    def path_conflicts(left: str, right: str) -> bool:
+        """Whether two places overlap: equal or ancestor/descendant."""
+        return (
+            left == right
+            or left.startswith(right + ".")
+            or right.startswith(left + ".")
+        )
+
     def live_borrows(n: str, at: int) -> list[str]:
-        return [h for h in borrows.get(n, ()) if last_use.get(h, 0) > at]
+        result: list[str] = []
+        for path, holders in borrows.items():
+            if not path_conflicts(n, path):
+                continue
+            result.extend(h for h in holders if last_use.get(h, 0) > at)
+        return result
 
     def release(h: str) -> None:
+        borrow_mut.pop(h, None)
         t = holder_of.pop(h, None)
         if t and t in borrows:
             if h in borrows[t]:
@@ -599,12 +624,29 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     n
                     and isinstance(v, Unary)
                     and v.op in {"&", "&mut"}
-                    and isinstance(v.operand, Ident)
+                    and (place := place_path(v.operand)) is not None
                 ):
-                    readable(v.operand.name, v)
+                    root = place.split(".", 1)[0]
+                    readable(root, v)
+                    held = [
+                        h
+                        for h in live_borrows(place, v.line)
+                        if v.op == "&mut" or borrow_mut.get(h, False)
+                    ]
+                    if held:
+                        fail(
+                            f"`{place}` is already borrowed by `{held[0]}`",
+                            f"end the borrow `{held[0]}` before borrowing "
+                            f"`{place}` again",
+                            v,
+                            name=place,
+                            moved_at=v.line,
+                            headline=f"cannot borrow `{place}` twice",
+                        )
                     release(n)
-                    holder_of[n] = v.operand.name
-                    borrows.setdefault(v.operand.name, []).append(n)
+                    holder_of[n] = place
+                    borrow_mut[n] = v.op == "&mut"
+                    borrows.setdefault(place, []).append(n)
                     states[n] = "alive"
                     continue
                 if isinstance(v, Ident) and v.name in owned:

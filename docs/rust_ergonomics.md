@@ -263,6 +263,43 @@ names. Each helper validates its inputs with the same `_fail`, `_identifier`,
 - `rsg_gil_docs_example` returns a deterministic, docstring-ready function
   built from `rsg_gil_plan`.
 
+## Type-system foundations (`compiler.types.foundations`)
+
+The checker has one deterministic home for the three constructs that used to
+fall through to "unsupported": higher-ranked bounds, generic associated types,
+and field-level borrow splitting. The module is pure Python and makes no
+allocation or runtime claim.
+
+```python
+from compiler.types.foundations import (
+    found_hrtb_validate,
+    found_gat_signature,
+    found_borrow_split,
+)
+
+# for<'a> Fn(&'a i64) -> i64
+hrtb = found_hrtb_validate(parsed_binder)
+hrtb["canonical"]  # "for<'a> Fn(&'a i64) -> i64"
+
+# type Item<'a, T> = &'a T
+gat = found_gat_signature("Item", ["'a", "T"], "&'a T")
+
+# Two sibling fields can be mutably borrowed together.
+split = found_borrow_split(["borrow s.a mut", "borrow s.b mut"])
+split["split_paths"]  # ("s.a", "s.b")
+```
+
+The parser keeps a lifetime binder only where it has meaning: on `for<...>`
+bounds and on a GAT declaration. Ordinary function lifetime parameters are
+still erased, so existing programs and `infer_function_signature` keep their
+old shape. `check_foundations` runs from both `polyglot check` entry paths and
+reports an unused binder or duplicate GAT parameter before lowering.
+
+The borrow side is wired into `backends/borrow_checker.py`: a place path such
+as `s.a.b` is tracked to the field, sibling paths do not conflict, and an
+ancestor/descendant pair still does. The source boundary reports those
+conflicts as `E009`; index expressions remain outside the place-path grammar.
+
 ## What these plans do not do
 
 They do not solve traits, they do not evaluate associated-type equality, and

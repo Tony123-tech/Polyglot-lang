@@ -151,10 +151,12 @@ class TypeName(Node):
 
 @dataclass
 class TypeRef(Node):
-    """Reference type: &T or &mut T."""
+    """Reference type: &T, &mut T, &'a T or &'a mut T."""
 
     inner: Type
     mutable: bool = False
+    #: Explicit lifetime token such as ``"'a"``; None means elided.
+    lifetime: str | None = None
 
 
 @dataclass
@@ -188,6 +190,23 @@ class TypeFn(Node):
 
 
 @dataclass
+class TypeHigherRanked(Node):
+    """Higher-ranked type: for<'a> Fn(&'a T) -> U."""
+
+    lifetimes: list[str]
+    inner: Type
+
+
+@dataclass
+class TypeBoundFn(Node):
+    """Call-trait sugar: Fn(A, B) -> C, FnMut(...), FnOnce(...)."""
+
+    name: str
+    params: list[Type]
+    ret: Type | None
+
+
+@dataclass
 class TypeImplTrait(Node):
     """impl Trait."""
 
@@ -213,6 +232,8 @@ Type = (
     | TypeArray
     | TypeTuple
     | TypeFn
+    | TypeHigherRanked
+    | TypeBoundFn
     | TypeImplTrait
     | TypeDynTrait
     | TypeUnit
@@ -240,7 +261,8 @@ def type_display_name(ty: Type | None) -> str:
         args = ", ".join(type_display_name(arg) for arg in ty.args)
         return f"{ty.name}<{args}>"
     if isinstance(ty, TypeRef):
-        return f"&{'mut ' if ty.mutable else ''}{type_display_name(ty.inner)}"
+        life = f"{ty.lifetime} " if ty.lifetime else ""
+        return f"&{life}{'mut ' if ty.mutable else ''}{type_display_name(ty.inner)}"
     if isinstance(ty, TypeSlice):
         return f"[{type_display_name(ty.inner)}]"
     if isinstance(ty, TypeArray):
@@ -261,6 +283,13 @@ def type_display_name(ty: Type | None) -> str:
         params = ", ".join(type_display_name(item) for item in ty.params)
         result = type_display_name(ty.ret) if ty.ret is not None else "()"
         return f"fn({params}) -> {result}"
+    if isinstance(ty, TypeHigherRanked):
+        binders = ", ".join(ty.lifetimes)
+        return f"for<{binders}> {type_display_name(ty.inner)}"
+    if isinstance(ty, TypeBoundFn):
+        params = ", ".join(type_display_name(item) for item in ty.params)
+        result = type_display_name(ty.ret) if ty.ret is not None else "()"
+        return f"{ty.name}({params}) -> {result}"
     if isinstance(ty, TypeImplTrait):
         return "impl " + " + ".join(bound.name for bound in ty.bounds)
     if isinstance(ty, TypeDynTrait):
@@ -824,6 +853,8 @@ class TraitItem(Node):
     ty: Type | None
     #: Associated type name for `type Item;` / `type Item = T;`, else None.
     name: str | None = None
+    #: Generic parameters for a GAT such as `type Item<'a, T>;`.
+    generics: list[GenericParam] = field(default_factory=list)
 
 
 @dataclass
@@ -881,6 +912,10 @@ class ImportDecl(Node):
 class GenericParam(Node):
     name: str
     bounds: list[TypeName] = field(default_factory=list)
+    #: ``"type"`` or ``"lifetime"``; lifetime names keep their leading quote.
+    kind: str = "type"
+    #: Higher-ranked bounds written as ``F: for<'a> Fn(&'a T)``.
+    hrtb_bounds: list[TypeHigherRanked] = field(default_factory=list)
 
 
 @dataclass

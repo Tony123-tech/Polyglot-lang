@@ -1204,7 +1204,7 @@ def infer_function_signature(fn: ast.FnDecl) -> dict[str, Any]:
         "name": fn.name,
         "params": params,
         "return": _canonical(fn.ret) if fn.ret is not None else "()",
-        "generics": [param.name for param in fn.generics],
+        "generics": [param.name for param in fn.generics if param.kind != "lifetime"],
         "arity": len(params),
         "is_async": bool(fn.is_async),
     }

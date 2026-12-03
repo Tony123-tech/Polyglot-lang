@@ -51,6 +51,7 @@ from compiler.analysis.array_lengths import ArrayLengthError, check_array_length
 from compiler.analysis.builtin_macros import expand_builtin_macros
 from compiler.analysis.bytes import expand_byte_strings
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
+from compiler.analysis.foundations_check import check_foundations
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.analysis.termination import TerminationError
 from compiler.core.ast_nodes import Program
@@ -97,7 +98,9 @@ def _parse_program(source: str, path: str | None = None) -> Program:
     program = fold_constants(filter_items(expand_builtin_macros(program, file=path)))
     if path is not None:
         program = _remember_symbols(expand_includes(program, path))
-    return check_array_lengths(program)
+    program = check_array_lengths(program)
+    check_foundations(program)
+    return program
 
 
 def _load_program(path: str) -> Program:
@@ -106,7 +109,8 @@ def _load_program(path: str) -> Program:
     ``load_program`` keeps the established E005/E006 behaviour for missing or
     cyclic includes; the extra read only feeds the structured fix-hint payload.
     """
-    program = _remember_symbols(load_program(path))
+    program = check_array_lengths(_remember_symbols(load_program(path)))
+    check_foundations(program)
     _read_source(path)
     return program
 

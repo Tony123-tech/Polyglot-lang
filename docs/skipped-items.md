@@ -8,9 +8,7 @@ to work.
 
 | Item | Request | Reason |
 | ---- | ------- | ------ |
-| 61 | Higher-ranked trait bounds (`for<'a> Fn(&'a T)`) | The parser erases lifetimes (`for<...>` bounds are skipped at `parse_generics`), so a higher-ranked bound has no representation to check against; adding one means keeping lifetimes through inference, which is the whole lifetime layer. |
 | 83 | Union types (`union U { a: i64, b: f64 }`) | Storage overlap is needed; structs are plain dicts in Python and plain structs in C99, and neither backend has a field-aliasing representation. |
-| 55 | Borrow splitting for disjoint fields | `&mut` bindings model map slots (`_MapSlot`), not struct fields; a field-level borrow region with per-field aliasing would need a proxy type in every backend, which is an architectural change rather than a pass. |
 | 58 | LSP colour provider | The language has no colour literal or colour type, so there is nothing for `textDocument/documentColor` to report. |
 | 23 | Language-level async timer primitives (native only) | Async functions run to completion; there is no await scheduler to hang a timer on. The host layer has `runtime/concurrency/io.py` timers, but no language builtin reads them. |
 | 92 | `#[no_mangle]` for C ABI export | The attribute parses and stays on the `FnDecl`, but no backend emits an unmangled external symbol: the Python backend exports through a dict, and the C99 lowering is file-local `static` code. Honouring it means a symbol-table and linkage story per backend, which is a linking layer rather than an attribute. |
@@ -37,7 +35,6 @@ to work.
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
 | 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
 | 202 | `dyn Trait` with multiple bounds | The dyn lowering builds one vtable per trait; a `dyn A + B` vtable needs multiple dispatch slots and an upcast rule per backend. |
-| 205 | Generic associated types (GATs) | Associated types resolve per impl (10.159) without their own generic parameters; a GAT needs higher-kinded substitution in the checker and in every monomorphization pass. |
 | 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |

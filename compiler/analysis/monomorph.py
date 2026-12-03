@@ -90,7 +90,7 @@ def _mangle(name: str, args: list[ast.Type]) -> str:
 
 
 def _default_args(params: list[ast.GenericParam]) -> list[ast.Type]:
-    return [_atomic_type(_DEFAULT_TYPE) for _ in params]
+    return [_atomic_type(_DEFAULT_TYPE) for param in params if param.kind != "lifetime"]
 
 
 def _types_equal(left: ast.Type | None, right: ast.Type | None) -> bool:
