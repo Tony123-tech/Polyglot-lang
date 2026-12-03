@@ -15,8 +15,6 @@ to work.
 | 93 | `extern "C"` declarations | There is no foreign-function declaration node and no linker to resolve one; a declaration the checker cannot verify would be a promise the toolchain cannot keep. |
 | 94 | SIMD intrinsics with masking | The language has no vector type and no masked-load form; Zig's SIMD primitives exist behind that backend's own syntax, not as Polyglot source intrinsics. |
 | 95 | Inline assembly | Inline `asm!` needs a register-allocation contract and a backend that can express it; neither the Python backend nor C99 lowering has one. |
-| 101 | `#[repr(C)]` for structs | The language has one struct layout per backend (a dict in Python, a plain C struct in C99, a Zig struct elsewhere); no attribute selects a layout, and claiming C ordering means owning field offsets and padding in all four lowerings. |
-| 102 | `#[repr(transparent)]` validation | Same reason as 101: validation needs a layout that a single field can be proven to occupy, and no backend records layouts. |
 | 103 | `#[repr(packed)]` | `#[packed]` already means a Zig packed struct with a bit-size contract (8.12.16); accepting the Rust spelling `#[repr(packed)]` would imply the same guarantee on backends that cannot express it. |
 | 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |

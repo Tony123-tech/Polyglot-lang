@@ -34,9 +34,10 @@
 - `#[verify]` runs the bounded symbolic executor before codegen; unprovable or unsupported functions stop compilation
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
+- FFI layout: `#[repr(C)]` selects declaration order on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 3870 passed, 102 skipped, 708 deselected (fast suite, after the Python 3.10 compatibility layer, the DX/analysis/parity/debug batches and the bugs.md audit of BUG-01–BUG-50); slow suite 701 passed, 7 skipped, 3972 deselected. The 298s fast and 96s slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); a cold slow run measured 636s. The slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4015 passed, 0 skipped, 809 deselected (fast suite, after the skip allowlist gate split the platform lanes); slow suite 701 passed, 4 skipped, 4114 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4326,3 +4327,11 @@ Python handle; `Rc::strong_count(&x)` reads it.
 The expensive part of an owning pointer is who may read it, not who allocates
 it. The allocation was already there on both sides; the missing piece was that
 a field can hold the pointer without pyo3 insisting it become a Python object.
+
+
+## FFI layout: `#[repr(C)]`
+
+`#[repr(C)]` now survives parsing on `StructDecl` and is lowered by Rust and Zig;
+C99 already emits declaration order, and Python has no field-offset consumer. A generic
+struct is rejected where no single layout exists. `#[repr(transparent)]` was already
+validated on Rust (8.23.7); both rows leave the skip table.

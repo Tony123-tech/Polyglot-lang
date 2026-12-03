@@ -2233,9 +2233,14 @@ class RustCodegen:
     def generate_struct(self, s: StructDecl) -> None:
         self.set_origin(s)
         self.exported_classes.append(s.name)
-        if any(
-            attr.name == "repr" and attr.args == "transparent" for attr in s.attributes
-        ):
+        reprs = {
+            part.strip()
+            for attr in s.attributes
+            if attr.name == "repr"
+            for part in (attr.args or "").split(",")
+            if part.strip()
+        }
+        if "transparent" in reprs:
             if len(s.fields) != 1 or s.name in self.borrow_state_types:
                 raise TranslateError(
                     "#[repr(transparent)] requires exactly one field and no "
@@ -2244,6 +2249,15 @@ class RustCodegen:
                     s.col,
                 )
             self.emit("#[repr(transparent)]")
+        elif "C" in reprs:
+            if s.generics:
+                raise TranslateError(
+                    "#[repr(C)] requires a concrete struct; generic layout "
+                    "depends on the instantiation",
+                    s.line,
+                    s.col,
+                )
+            self.emit("#[repr(C)]")
         self.emit("#[pyclass]")
         derives = {"Clone", "Debug"}
         for attr in s.attributes:

@@ -13,17 +13,17 @@ and a test file per item, and the rows removed from the skip table.
 | ------- | ----- | -------------------------- |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
 | Memory model | 223, 235 | No condition variable paired with a lock, and no move tracking for `Pin`. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
-| FFI and layout | 83, 92, 93, 94, 95, 101, 102, 103 | There is no linkage layer, no field-offset contract, no foreign declaration node, no vector type and no register contract. `#[repr(...)]` and `extern "C"` would promise guarantees the backend cannot keep. |
+| FFI and layout | 83, 92, 93, 94, 95, 103 | `#[repr(C)]` now selects declaration order on Rust, C99 and Zig and `#[repr(transparent)]` validation already lands on Rust; union storage, linkage, foreign declarations, vectors and registers still have no contract. |
 | Derive codegen | 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, but custom variants and `Deref` remain: generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-41 item numbers are covered above; the skip table has 38 rows (41 item numbers, because the
+39 item numbers are covered above; the skip table has 36 rows (39 item numbers, because the
 `282-285` row names a range). Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
-Nothing in this file is started work: it is the order the tranches would take, not a claim that
-any of them is done.
+The FFI/layout tranche has started: `#[repr(C)]` and `#[repr(transparent)]` validation are done. The
+table keeps the rest in planned order; no other tranche is started work.
 
 Suggested order, cheapest first while the representation work is still small:
 

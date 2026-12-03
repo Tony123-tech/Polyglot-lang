@@ -238,6 +238,14 @@ def _attr_arg(fn: FnDecl, *names: str) -> str | None:
     return None
 
 
+def _has_repr(decl: Any, name: str) -> bool:
+    return any(
+        attr.name == "repr"
+        and name in {part.strip() for part in (attr.args or "").split(",")}
+        for attr in getattr(decl, "attributes", [])
+    )
+
+
 def _has_attr(fn: FnDecl, *names: str) -> bool:
     return any(attr.name in names for attr in fn.attributes)
 
@@ -899,6 +907,21 @@ fn PolyVec(comptime T: type) type {
         name = decl.name
         if _has_attr(decl, "packed"):
             self._emit_packed_struct(decl)
+            return
+        if _has_repr(decl, "C"):
+            if decl.generics:
+                _fail(
+                    "E003",
+                    f"repr(C) struct {name} cannot be generic",
+                    help_text="declare a concrete struct, or drop #[repr(C)]",
+                )
+            public = "pub " if decl.is_pub else ""
+            self.emit(f"{public}const {name} = extern struct {{")
+            self.indent += 1
+            for field_name, field_type, _ in decl.fields:
+                self.emit(f"{field_name}: {self._zig_type(field_type)},")
+            self.indent -= 1
+            self.emit("};\n")
             return
         if decl.generics:
             params = ", ".join(
