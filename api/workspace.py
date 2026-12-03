@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import tomllib
+from _compat import toml as tomllib
 
 MANIFEST = "polyglot.toml"
 DEFAULT_ENTRY = "src/main.poly"
