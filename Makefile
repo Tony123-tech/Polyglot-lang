@@ -8,7 +8,10 @@ test:
 	pytest -q
 
 test-slow:
-	pytest -q -m slow
+	pytest -q -m "slow and not jit and not integration"
+
+skip-check:
+	python3 tools/check_skips.py
 
 lint:
 	ruff check .
@@ -22,7 +25,7 @@ format-check:
 docs-sync:
 	python3 tools/check_docs_sync.py
 
-check: lint format-check docs-sync test
+check: lint format-check docs-sync skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

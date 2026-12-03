@@ -40,7 +40,7 @@ that within seconds.
 
 ## The measured matrix
 
-`pytest -q -m "core_only and not slow"`, one run per interpreter, same tree:
+`pytest -q -m "(core_only and not slow) and not jit and not integration and not generated_heavy"`, one run per interpreter, same tree:
 
 | Interpreter | Result |
 | --- | --- |

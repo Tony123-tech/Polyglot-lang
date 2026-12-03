@@ -88,14 +88,26 @@ suite.
 
     pytest -q
     pytest -q -n auto
-    pytest -q -m slow
+    pytest -q -m "slow and not jit and not integration"
+    python tools/check_skips.py       # full fast suite + skip allowlist
+    pytest -q -m jit                  # macOS Apple Silicon only
+    pytest -q -m integration          # needs sibling checkouts
     pytest -q tests/test_m3_collections.py
     pytest -q tests/test_zig_backend.py
+
+The default run deselects the platform-only `jit` suite and the
+external-checkout `integration` suite, so it ends with `0 skipped`. Run
+`python tools/check_skips.py` before pushing: it executes the default suite and
+fails if any test skips without a reviewed entry in
+`tools/expected-skips.json` (use `--update` only after deciding that the skip is
+intentional). `pytest -q -m jit` runs the 95 JIT cases on macOS Apple Silicon;
+`pytest -q -m integration` needs the sibling checkouts named in
+`tests/test_third_party_audit.py`.
 
 Or use the Makefile:
 
     make test          # pytest -q
-    make test-slow     # pytest -q -m slow
+    make test-slow     # slow tests without JIT/integration
     make lint          # ruff check .
     make format        # ruff format .
     make format-check  # ruff format --check .

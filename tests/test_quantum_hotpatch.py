@@ -983,15 +983,28 @@ def test_rtld_default_carries_the_platform_value():
 
 
 def test_got_discovery_finds_a_bound_symbol():
-    if resolve_symbol("getpid") is None:
-        pytest.skip("getpid is not resolvable")
-    try:
-        slots = LiveTrampoline().discover("getpid")
-    except HotpatchError as error:
-        pytest.skip(str(error))
-    assert slots
-    assert slots == find_got_slots("getpid")
-    assert all(slot.symbol == "getpid" for slot in slots)
+    # `getpid` may be resolved through the vDSO on modern glibc and then has
+    # no writable GOT/PLT slot. Probe libc symbols that are normally called
+    # through the PLT and require at least one of them to be discoverable:
+    # an empty answer from every candidate is a real failure, not a host skip.
+    candidates = ("malloc", "memcpy", "strlen", "read", "write", "free")
+    discovered = None
+    for symbol in candidates:
+        if resolve_symbol(symbol) is None:
+            continue
+        try:
+            slots = LiveTrampoline().discover(symbol)
+        except HotpatchError:
+            continue
+        if slots:
+            discovered = (symbol, slots)
+            break
+    assert discovered is not None, "no bound GOT/PLT slot found among " + ", ".join(
+        candidates
+    )
+    symbol, slots = discovered
+    assert slots == find_got_slots(symbol)
+    assert all(slot.symbol == symbol for slot in slots)
     assert all(slot.address % 8 == 0 for slot in slots)
 
 

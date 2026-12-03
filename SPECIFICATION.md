@@ -1229,9 +1229,10 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4005 passed, 102 skipped, 708 deselected.
-- `pytest -q -m slow`: 701 passed, 4060 deselected (seven toolchain-dependent
-  cases skip on this host).
+- `pytest -q`: 4011 passed, 0 skipped, 808 deselected; the separate `-m jit`
+  (95) and `-m integration` (8) suites are deselected by default.
+- `pytest -q -m "slow and not jit and not integration"`: 701 passed, 4114 deselected
+  (four environment-gated cases skip on this host).
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

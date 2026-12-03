@@ -64,12 +64,12 @@ jobs:
       - name: Check docs sync
         run: python3 tools/check_docs_sync.py
 
-      - name: Run fast tests
-        run: pytest -q
+      - name: Run fast tests (skip allowlist enforced)
+        run: python3 tools/check_skips.py
 
       - name: Run slow tests
         timeout-minutes: 20
-        run: pytest -q -m slow
+        run: pytest -q -m "slow and not jit and not integration"
 
       - name: Upload pytest cache
         if: always()
@@ -77,6 +77,80 @@ jobs:
         with:
           name: pytest-cache
           path: .pytest_cache
+
+  jit:
+    name: JIT (macOS arm64)
+    runs-on: macos-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      # A skipped JIT test and a passing JIT job look identical if the runner
+      # silently changes architecture. Fail here instead of letting 95 tests
+      # disappear from the only job that can execute them.
+      - name: Assert this runner really supports the JIT
+        run: |
+          python - <<'PY'
+          import platform
+          from backends.jit.memory import is_supported_host
+          assert is_supported_host(), (
+              "JIT job requires macOS on Apple Silicon, got "
+              f"{platform.platform()} {platform.machine()}"
+          )
+          print("JIT host:", platform.platform(), platform.machine())
+          PY
+
+      - name: Run JIT tests
+        timeout-minutes: 10
+        run: pytest -q -m jit
+
+  linux-test:
+    name: Linux fast tests
+    runs-on: ubuntu-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Zig 0.17.1
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            macOS-ARM64) target=aarch64-macos ;;
+            macOS-X64) target=x86_64-macos ;;
+            Linux-X64) target=x86_64-linux ;;
+            Linux-ARM64) target=aarch64-linux ;;
+            *) echo "unsupported runner ${RUNNER_OS}-${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-${target}-0.17.1.tar.xz" -o "${RUNNER_TEMP}/zig.tar.xz"
+          mkdir -p "${RUNNER_TEMP}/zig"
+          tar -xJf "${RUNNER_TEMP}/zig.tar.xz" -C "${RUNNER_TEMP}/zig" --strip-components=1
+          echo "${RUNNER_TEMP}/zig" >> "${GITHUB_PATH}"
+
+      - name: Install package
+        run: pip install -e ".[dev,wasm]"
+
+      - name: Run fast tests (skip allowlist enforced)
+        run: python3 tools/check_skips.py
 
   c99-leak-gate:
     # `macos-latest` carries no memcheck, so the c99 drop paths are proven
@@ -131,7 +205,7 @@ jobs:
       - name: Run toolchain-free tests
         # `not slow` keeps the native build tests out: this job has no Rust
         # toolchain, and the native backend is verified on the 3.14 job.
-        run: pytest -q -m "core_only and not slow" -p no:cacheprovider
+        run: pytest -q -m "(core_only and not slow) and not jit and not integration and not generated_heavy" -p no:cacheprovider
 
   gate:
     name: Quick release gate

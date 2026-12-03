@@ -229,12 +229,14 @@ def test_absolute_include_paths_are_allowed(tmp_path):
         ("const A: u8 = 260; fn main() -> u64 { A as u64 }", 4),
     ],
 )
+@pytest.mark.jit
 def test_jit_constant_folding_uses_rust_truncation(source, expected):
     if not is_supported_host():
         pytest.skip("JIT backend requires macOS on Apple Silicon")
     assert _compile(source, "jit")["main"]() == expected
 
 
+@pytest.mark.jit
 def test_jit_constant_division_by_zero_raises():
     if not is_supported_host():
         pytest.skip("JIT backend requires macOS on Apple Silicon")
@@ -286,6 +288,7 @@ PARITY_PROGRAMS = [
 
 
 @pytest.mark.parametrize(("source", "expected"), PARITY_PROGRAMS)
+@pytest.mark.jit
 def test_backend_parity_for_scalar_semantics(source, expected):
     if not is_supported_host():
         pytest.skip("JIT backend requires macOS on Apple Silicon")

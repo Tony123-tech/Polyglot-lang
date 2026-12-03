@@ -39,10 +39,20 @@ GATES: tuple[Gate, ...] = (
     ("lint", [sys.executable, "-m", "ruff", "check", "."]),
     ("docs-sync", [sys.executable, "tools/check_docs_sync.py"]),
     ("docs-lint", [sys.executable, "tools/lint_docs.py"]),
-    ("tests", [sys.executable, "-m", "pytest", "-q"]),
+    ("tests", [sys.executable, "tools/check_skips.py"]),
 )
 
-SLOW_GATE: Gate = ("tests-slow", [sys.executable, "-m", "pytest", "-q", "-m", "slow"])
+SLOW_GATE: Gate = (
+    "tests-slow",
+    [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-m",
+        "slow and not jit and not integration",
+    ],
+)
 
 Runner = Callable[[Sequence[str]], tuple[int, str]]
 

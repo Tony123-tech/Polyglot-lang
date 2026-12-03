@@ -69,14 +69,22 @@ def test_capture_turns_a_failure_into_an_outcome():
 
 
 def test_parity_without_the_native_toolchain_is_unavailable_not_a_mismatch(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     program = load_program(_write(tmp_path, "fn main() -> i64 { 7 }\n"))
+
+    def unavailable_native(_program):
+        return Outcome(
+            "native",
+            "",
+            0,
+            unavailable="NativeBackendError: rustc is not installed",
+        )
+
+    monkeypatch.setattr("api.parity.run_native", unavailable_native)
     from api.parity import run_native
 
     native = run_native(program)
-    if native.unavailable is None:
-        pytest.skip("native toolchain present")
     report = compare(Outcome("python", "7\n", 0), native)
     text = "\n".join(render_parity(report))
     assert "unavailable" in text and "not a mismatch" in text

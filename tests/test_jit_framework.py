@@ -56,6 +56,7 @@ def test_compile_hot_trace_rejects_shape_change() -> None:
     assert raised.value.code == "E008"
 
 
+@pytest.mark.jit
 def test_compile_hot_trace_can_use_real_native_codegen() -> None:
     from backends.jit.memory import is_supported_host
 

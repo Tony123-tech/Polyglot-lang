@@ -84,12 +84,33 @@ def pytest_configure(config):
         "core_only: front-end, analysis and diagnostics tests that need no "
         "Rust or Zig toolchain",
     )
+    config.addinivalue_line(
+        "markers",
+        "jit: needs the macOS Apple Silicon JIT backend",
+    )
+    config.addinivalue_line(
+        "markers",
+        "integration: needs checkouts outside this repository",
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     """Merge all SOURCES from test modules, compile once, store namespace."""
     global _NATIVE_NS
+
+    # The JIT tests already skip themselves on non-Apple-Silicon hosts. Tag
+    # them here as well so `-m "not jit"` can keep platform-only tests out of
+    # the default count, while a dedicated macOS job runs `-m jit` and asserts
+    # that the host really supports the backend.
+    for item in items:
+        for mark in item.iter_markers("skipif"):
+            reason = str(mark.kwargs.get("reason", ""))
+            if not reason and len(mark.args) > 1:
+                reason = str(mark.args[1])
+            if "JIT" in reason or "Apple Silicon" in reason:
+                item.add_marker(pytest.mark.jit)
+                break
 
     for item in items:
         module = getattr(item, "module", None)

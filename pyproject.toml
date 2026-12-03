@@ -77,6 +77,8 @@ markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "generated: marks generated edge-case grids (python backend, no cargo)",
     "generated_heavy: marks optional generated grids that are too slow by default",
+    "jit: needs the macOS Apple Silicon JIT backend",
+    "integration: needs checkouts outside this repository",
 ]
 # Tests are independent, so the default run fans out across all cores
 # (pytest-xdist is a dev dependency). `--dist worksteal` hands idle workers
@@ -85,7 +87,7 @@ markers = [
 # while the others drain. `--basetemp` keeps every worker's tmp_path out of the
 # repository and off the default system temp, so a stale cache is easy to
 # purge (`rm -rf /tmp/polyglot-pytest`) and never shows up in `git status`.
-addopts = "-m 'not slow and not generated_heavy' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
+addopts = "-m 'not slow and not generated_heavy and not jit and not integration' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
 
 [tool.ruff]
 # The floor is Python 3.10, matching `requires-python`: the source is parsed

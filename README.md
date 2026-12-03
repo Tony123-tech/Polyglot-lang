@@ -72,8 +72,11 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4005 passed, 102 skipped, 708 deselected (`pytest -q`,
-315s on this two-core VM with `cargo` on `PATH`); 701 passed, 4060 deselected
-(`pytest -q -m slow`; seven toolchain-dependent cases skip on this host).
+**Current test status:** 4011 passed, 0 skipped, 808 deselected (`pytest -q`,
+305s on this two-core VM with `cargo` on `PATH`); 701 passed, 4114 deselected
+(`pytest -q -m "slow and not jit and not integration"`; four environment-gated
+slow cases skip on this host).
+Platform-only JIT (`-m jit`) and external-checkout (`-m integration`) suites are
+deselected by default and run in their own jobs.
 
 MIT License — see [LICENSE](LICENSE).
