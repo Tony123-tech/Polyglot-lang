@@ -283,7 +283,7 @@ The default language is `zh-Hant`, not English: `--lang` wins, then
 away because `en.yaml` is generated from the source strings and doubles as the
 drift check. The labels around an explainer (`Meaning:`, `Wrong:`) moved into the
 catalogs with the same change, so a Chinese default does not print an English
-frame. Spellings such as `zh-TW` or `繁體` alias onto the catalog stem; an unknown
+frame. Common spellings and locale tags (`zh-TW`, `zh-HK`, `繁體`, `zh-CN`, `简体`, `cantonese`, `粵語`, `hindi`, `spanish`, `russian`, `japanese`, etc.) alias onto the eight catalog stems; an unknown
 name still exits 2 with the available list.
 
 The diff animation is a separate self-contained page rather than a change to the

@@ -98,7 +98,6 @@ A requirement is marked Normative when it applies to both backends without platf
 
 - `tests/test_runtime_failures.py` covers each guarded operation, the carried code and position, the CLI five-line rendering, and cross-backend agreement on the first and last line.
 
-
 ## 3. Mutability
 
 - **3.1** Variables MUST be immutable by default.
@@ -188,54 +187,54 @@ A requirement is marked Normative when it applies to both backends without platf
 
 ### 7.2.1 `Vec<T>` (core)
 
-| Function                                      | Status    | Reference                                         |
-| --------------------------------------------- | --------- | ------------------------------------------------- |
-| `push`, `pop`, `len`                          | Normative | 2.4.3                                             |
-| index `v[i]`                                  | Normative | requires `usize` per 2.4.4                        |
-| `contains`                                    | Normative | —                                                 |
-| `sort`, `sort_by`                             | Normative | —                                                 |
-| `map`, `filter`, `fold`                       | Normative | type-aware dispatch per 5.7                       |
-| slice `&v[a..b]`                              | Normative | —                                                 |
-| `extend`                                      | Normative | —                                                 |
-| `insert`, `remove`, `retain`, `dedup`         | Normative | —                                                 |
-| `windows`, `chunks`                           | Normative | —                                                 |
-| `is_empty`, `clear`, `reverse`                | Normative | —                                                 |
-| `first`, `last`, `get`                        | Normative | —                                                 |
-| `truncate`                                    | Normative | —                                                 |
-| `sort_unstable`                               | Normative | —                                                 |
-| `rotate_left`, `rotate_right`, `fill`, `swap` | Normative | out-of-range behaviour per 8.8                    |
-| `extend_from_slice`, `resize`, `split_off`    | Normative | —                                                 |
-| `partition`, `sort_by_key`, `is_sorted`       | Normative | —                                                 |
+| Function                                          | Status    | Reference                                                            |
+| ------------------------------------------------- | --------- | -------------------------------------------------------------------- |
+| `push`, `pop`, `len`                              | Normative | 2.4.3                                                                |
+| index `v[i]`                                      | Normative | requires `usize` per 2.4.4                                           |
+| `contains`                                        | Normative | —                                                                    |
+| `sort`, `sort_by`                                 | Normative | —                                                                    |
+| `map`, `filter`, `fold`                           | Normative | type-aware dispatch per 5.7                                          |
+| slice `&v[a..b]`                                  | Normative | —                                                                    |
+| `extend`                                          | Normative | —                                                                    |
+| `insert`, `remove`, `retain`, `dedup`             | Normative | —                                                                    |
+| `windows`, `chunks`                               | Normative | —                                                                    |
+| `is_empty`, `clear`, `reverse`                    | Normative | —                                                                    |
+| `first`, `last`, `get`                            | Normative | —                                                                    |
+| `truncate`                                        | Normative | —                                                                    |
+| `sort_unstable`                                   | Normative | —                                                                    |
+| `rotate_left`, `rotate_right`, `fill`, `swap`     | Normative | out-of-range behaviour per 8.8                                       |
+| `extend_from_slice`, `resize`, `split_off`        | Normative | —                                                                    |
+| `partition`, `sort_by_key`, `is_sorted`           | Normative | —                                                                    |
 | `drain`, `extract_if`, `resize_with`, `fill_with` | Normative | 8.23.10; `extract_if` accepts a predicate or a range and a predicate |
-| `sort_unstable_by`, `partition_point`         | Normative | numeric comparator convention in 8.23.10          |
-| `binary_search_by`, `binary_search_by_key`    | Normative | returns `Result<usize, usize>`                     |
-| `swap_with_slice`                             | Normative | equal-length slices only                          |
-| `vec![...]` macro                             | Normative | lowered to the shared array AST; both forms below |
-| `vec![a, b, ...]` / `vec![value; count]`      | Normative | `vec![value; count]` requires a `usize` count     |
+| `sort_unstable_by`, `partition_point`             | Normative | numeric comparator convention in 8.23.10                             |
+| `binary_search_by`, `binary_search_by_key`        | Normative | returns `Result<usize, usize>`                                       |
+| `swap_with_slice`                                 | Normative | equal-length slices only                                             |
+| `vec![...]` macro                                 | Normative | lowered to the shared array AST; both forms below                    |
+| `vec![a, b, ...]` / `vec![value; count]`          | Normative | `vec![value; count]` requires a `usize` count                        |
 
 ### 7.2.2 `String` (core)
 
-| Function                                                                   | Status                                        | Reference                        |
-| -------------------------------------------------------------------------- | --------------------------------------------- | -------------------------------- |
-| `len` (UTF-8 bytes), `chars`, `bytes`                                      | Normative                                     | —                                |
-| `split`, `join`                                                            | Normative                                     | —                                |
-| `replace`, `trim`, `starts_with`, `ends_with`                              | Normative                                     | —                                |
-| `to_uppercase`, `to_lowercase`                                             | Normative                                     | —                                |
-| `parse::<T>`                                                               | Normative; failure behaviour Platform-defined | 8.7                              |
-| slice `&s[a..b]` (UTF-8 byte offsets)                                      | Normative                                     | 8.8                              |
-| `==`, `<` and other comparisons                                            | Normative                                     | —                                |
-| `+` concatenation                                                          | Normative                                     | —                                |
-| `repeat`                                                                   | Normative                                     | negative-count behaviour per 8.8 |
-| `find`                                                                     | Normative                                     | —                                |
-| `is_empty`                                                                 | Normative                                     | —                                |
-| `trim_start`, `trim_end`, `is_ascii`                                       | Normative                                     | —                                |
-| `lines`, `split_whitespace`                                                | Normative                                     | —                                |
-| `as_bytes`, `is_char_boundary`, `to_ascii_lowercase`, `to_ascii_uppercase` | Normative                                     | —                                |
-| `rfind`, `strip_prefix`, `strip_suffix`, `split_once`, `rsplit_once`       | Normative                                     | —                                |
-| `replace_range`, `insert`, `insert_str`, `remove`, `truncate`              | Normative; Python mutators rebind the value   | 8.23.10                          |
-| `split_at`, `split_off`, `retain`                                          | Normative                                     | 8.23.10                          |
+| Function                                                                   | Status                                         | Reference                        |
+| -------------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------- |
+| `len` (UTF-8 bytes), `chars`, `bytes`                                      | Normative                                      | —                                |
+| `split`, `join`                                                            | Normative                                      | —                                |
+| `replace`, `trim`, `starts_with`, `ends_with`                              | Normative                                      | —                                |
+| `to_uppercase`, `to_lowercase`                                             | Normative                                      | —                                |
+| `parse::<T>`                                                               | Normative; failure behaviour Platform-defined  | 8.7                              |
+| slice `&s[a..b]` (UTF-8 byte offsets)                                      | Normative                                      | 8.8                              |
+| `==`, `<` and other comparisons                                            | Normative                                      | —                                |
+| `+` concatenation                                                          | Normative                                      | —                                |
+| `repeat`                                                                   | Normative                                      | negative-count behaviour per 8.8 |
+| `find`                                                                     | Normative                                      | —                                |
+| `is_empty`                                                                 | Normative                                      | —                                |
+| `trim_start`, `trim_end`, `is_ascii`                                       | Normative                                      | —                                |
+| `lines`, `split_whitespace`                                                | Normative                                      | —                                |
+| `as_bytes`, `is_char_boundary`, `to_ascii_lowercase`, `to_ascii_uppercase` | Normative                                      | —                                |
+| `rfind`, `strip_prefix`, `strip_suffix`, `split_once`, `rsplit_once`       | Normative                                      | —                                |
+| `replace_range`, `insert`, `insert_str`, `remove`, `truncate`              | Normative; Python mutators rebind the value    | 8.23.10                          |
+| `split_at`, `split_off`, `retain`                                          | Normative                                      | 8.23.10                          |
 | `match_indices`, `rmatch_indices`, `split_inclusive`, `rsplit_inclusive`   | Normative; iterators are materialized as lists | 8.23.10                          |
-| `String::from(...)`                                                        | Normative                                     | —                                |
+| `String::from(...)`                                                        | Normative                                      | —                                |
 
 ### 7.2.3 `Option<T>` (core)
 
@@ -297,16 +296,16 @@ Every row MUST have an entry in Section 8 and a cross-reference in Section 10.
 
 ### 7.2.7 `HashMap<K, V>` (collections)
 
-| Function                                                                                      | Status                                  | Reference     |
-| --------------------------------------------------------------------------------------------- | --------------------------------------- | ------------- |
-| `new`, `insert`, `get`, `remove`, `contains_key`, `len`, `is_empty`, `keys`, `values`, `iter` | Normative (N8)                          | 7.2.6, 8.10.1 |
-| `entry(k).or_insert(v)`                                                                       | Normative (N8 minimal entry subset)     | —             |
-| `entry(k).insert(v)`                                                                          | Normative; native uses explicit occupied/vacant lowering | 8.23.10 |
-| `get_mut`                                                                                     | Platform-defined at the Python boundary | 8.10.2        |
-| `entry(k).or_insert_with(f)`                                                                  | Normative (M3)                          | 7.2.6         |
-| `entry(k).and_modify(f)`                                                                      | Normative (M3)                          | 7.2.6         |
-| `entry(k).or_insert_with_key(f)`                                                              | Normative (M3)                          | 7.2.6         |
-| `entry(k).or_default()`                                                                       | Normative                               | 7.2.6         |
+| Function                                                                                      | Status                                                   | Reference     |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------- |
+| `new`, `insert`, `get`, `remove`, `contains_key`, `len`, `is_empty`, `keys`, `values`, `iter` | Normative (N8)                                           | 7.2.6, 8.10.1 |
+| `entry(k).or_insert(v)`                                                                       | Normative (N8 minimal entry subset)                      | —             |
+| `entry(k).insert(v)`                                                                          | Normative; native uses explicit occupied/vacant lowering | 8.23.10       |
+| `get_mut`                                                                                     | Platform-defined at the Python boundary                  | 8.10.2        |
+| `entry(k).or_insert_with(f)`                                                                  | Normative (M3)                                           | 7.2.6         |
+| `entry(k).and_modify(f)`                                                                      | Normative (M3)                                           | 7.2.6         |
+| `entry(k).or_insert_with_key(f)`                                                              | Normative (M3)                                           | 7.2.6         |
+| `entry(k).or_default()`                                                                       | Normative                                                | 7.2.6         |
 
 ### 7.2.8 `BTreeMap<K, V>` and `HashSet<T>` (collections)
 
@@ -314,7 +313,7 @@ Every row MUST have an entry in Section 8 and a cross-reference in Section 10.
 | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------- | --------- |
 | `BTreeMap::new`, `insert`, `get`, `remove`, `contains_key`, `len`, `is_empty`, `keys`, `values`, `iter`, `entry` | Normative (M3)                          | 7.2.6     |
 | `BTreeMap::get_mut`                                                                                              | Platform-defined at the Python boundary | 8.10.2    |
-| `BTreeMap::first_key_value`, `pop_first`, `range` (exclusive and inclusive)                                     | Normative                               | 8.23.10   |
+| `BTreeMap::first_key_value`, `pop_first`, `range` (exclusive and inclusive)                                      | Normative                               | 8.23.10   |
 | `HashSet::new`, `insert`, `contains`, `remove`, `len`, `is_empty`, `iter`                                        | Normative (M3)                          | 7.2.6     |
 | `HashSet::get_mut`                                                                                               | Platform-defined at the Python boundary | 8.10.2    |
 | `HashSet::is_subset`                                                                                             | Normative                               | 8.23.10   |
@@ -820,7 +819,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.84** `polyglot docs --generate PATH --out FILE` MUST document each declaration from the contiguous `///` block immediately above it, MUST end a block at a blank line, MUST rebuild the signature from the AST rather than repeating the doc text, and MUST list undocumented public items separately instead of silently omitting them. Blocks that are not attached to a declaration are not documentation. See 10.44.
 - **10.85** `tools/perf_regression.py` MUST compare the median of repeated runs of a fixed workload against `tools/perf-baseline.json` and MUST fail when the ratio exceeds the tolerance (1.35 by default). `--record` MUST write a baseline carrying the workload, the host description and the version; `--show` MUST print both numbers. It MUST NOT be presented as a cross-machine benchmark, and its numbers are informational in the sense of 10.63.
 - **10.86** Diagnostic prose MUST be extracted into `i18n/<lang>.yaml` with one entry per explainer field plus one per plain-language paragraph, `polyglot explain --lang` and `polyglot check --beginner --lang` MUST read from it, and an unknown language MUST exit 2 listing the available ones. A translation MUST cover prose only: the wrong/fixed code samples and the inline compiler messages stay English, and the output MUST say so. The `en` catalog MUST be generated from the source strings and a test MUST check that every code has a title, meaning and tip in every catalog. See 10.40 and 10.82.
-- **10.120** The shipped default message language MUST be `zh-Hant`, resolved in the order explicit `--lang`, then `POLYGLOT_LANG`, then the built-in default; `en` MUST remain reachable as an explicit choice because its catalog is the generated source of truth. Common spellings (`zh`, `zh-TW`, `zh-HK`, `zh-tw`, `繁體`, `traditional`, `en-US`) MUST alias onto the two catalog stems, an unknown name MUST still exit 2 listing the available catalogs, and the labels around an explainer MUST come from the catalog rather than being hard-coded English. The language server's diagnostics and the inline compiler messages are outside this default: they stay English until a separate extraction pipeline exists, and 10.120 MUST NOT be read as claiming otherwise. See 10.86.
+- **10.120** The shipped default message language MUST be `zh-Hant`, resolved in the order explicit `--lang`, then `POLYGLOT_LANG`, then the built-in default; `en` MUST remain reachable as an explicit choice because its catalog is the generated source of truth (`tools/extract_i18n.py`). Eight catalogs ship in `i18n/*.yaml` (`en`, `es`, `hi`, `ja`, `ru`, `yue`, `zh-Hans`, `zh-Hant`), each carrying all 60 keys across `E001`–`E013` (title, meaning, tip, plain-language paragraph, and CLI labels). Common spellings and locale tags (`zh`, `zh-TW`, `zh-HK`, `zh-Hant-TW`, `zhtw`, `tc`, `繁體`, `繁體中文`, `traditional`; `zh-CN`, `zh-SG`, `zh-Hans-CN`, `zhcn`, `sc`, `简体`, `简体中文`, `simplified`; `cantonese`, `yue-HK`, `粵語`, `廣東話`; `en-US`, `en-GB`, `english`; `hi-IN`, `hindi`, `हिन्दी`; `es-ES`, `es-419`, `es-MX`, `spanish`, `español`; `ru-RU`, `russian`, `русский`; `ja-JP`, `jp`, `japanese`, `日本語`) MUST alias onto their catalog stems; an unknown name MUST still exit 2 listing the available catalogs, and the labels around an explainer MUST come from the catalog rather than being hard-coded English. The language server's diagnostics and the inline compiler messages are outside this default: they stay English until a separate extraction pipeline exists, and 10.120 MUST NOT be read as claiming otherwise. See 10.86.
 - **10.121** In the C99 backend a struct parameter whose fields own no buffer (scalars and a borrowed `String`) crosses by value as the `pg_<Name>` typedef; the callee reads fields directly and no exit drop is emitted because nothing in the value needs releasing. A struct parameter with a `Vec` field, and any struct return, are refused by name: a by-value copy would duplicate a buffer pointer, and and a struct return transfers ownership only through 10.122. See 10.118 and 10.119.
 - **10.122** A struct may also be returned by value when its fields own a buffer: the generated `__poly_drop_<Name>` releases each owning field in declaration order (nested structs recurse), the callee moves the returned local out of its frame instead of dropping it, and the caller's `let` owns the result and drops it at scope exit. Building a struct field from an existing owned local (`Bag { xs: xs }`) is refused by name because the copy and the original would both release one buffer; the field must be built in place. A struct parameter still may not carry an owning field (10.121). See 10.118.
 - **10.123** A tagged-union variant MAY carry several scalar payload fields. The union member for such a variant is an anonymous `struct { t0 f0; t1 f1; }`, construction and destructuring take one argument per field in order, an arity mismatch is refused by name on both sides, and the variant's drop arms release each field that owns a buffer. A `Vec` field is allowed only in a single-field variant; aggregate (`struct`) payloads stay refused. See 10.63.
@@ -939,7 +938,6 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.222** `Option::filter` MUST accept a closure that receives the value by reference on the Rust lowering, as `filter`, `take_while` and `skip_while` already do for `Vec`: the Python lowering passes the value itself. A `match` arm bound by `Err(e)` MUST see the language `String` message, not the host exception: the Rust lowering converts the carried `PyErr` into its message at the binding, so `println!("{}", e)` prints `negative` on both backends rather than `RuntimeError: negative` on one.
 - **10.223** `?` MUST carry the same carrier on both sides. A function returning `Result` may not use `?` on an `Option`, and a function returning `Option` may not use `?` on a `Result`; the mixed program is rejected before code generation with `E003`, one message naming both carriers, and the same position on every backend. The rule is checked in `compiler/analysis/question_marks.py`, so the Python lowering no longer reaches the runtime with an `AttributeError` on `_Option.__try__`.
 
-
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
 - **10.100** An irrefutable `let` with a tuple or struct pattern MUST bind each name once, on both backends, instead of raising `E003`. A destructuring let without a value MUST remain `E003`, because there is nothing to destructure. See 6.4.
 - **10.101** `while let Some(x) = it.next()` MUST drain a `Vec` iterator and stop on exhaustion, on both backends. The Python backend MUST model `.iter()` as the host iterator and `.next()` as a helper that converts `StopIteration` into `None`; an expression cannot catch it. See 10.33.
@@ -989,7 +987,6 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 - **10.62** `polyglot doctor` MUST report the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) with the version line each reports, MUST exit 0 when the Python lane works regardless of the other lanes, and MUST NOT attempt to install anything. A missing tool is a disabled backend, not a broken installation. See 10.23 and 10.20.
 - **10.63** `polyglot bench` MUST time lex, parse, translation, and compile+run separately over a named sample, report the median of the requested rounds, and state in its own output that the numbers are informational. It MUST NOT gate on a wall-clock ratio, because such a gate measures the machine. See 10.12.
 - **10.64** `polyglot run --watch` MUST poll the file's modification time and size with the standard library only, re-run after each change, keep running after a run that fails (printing the same diagnostic the one-shot run prints), and exit 0 on Ctrl-C. `polyglot new --tutorial` MUST keep `main.poly` runnable and confine the deliberate error to `exercises/cast.poly`, and the tutorial text MUST name the broken line so the walkthrough is reproducible. See 10.61 and 10.62.
-
 
 ## 11. Versioning
 
@@ -1043,7 +1040,7 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 
 - **10.228** `docs --export DIR`, `docs --watch`, and `docs --serve --open`. `--export` writes one escaped HTML page per `docs/*.md` plus an `index.html` linking them, so the bundle opens from disk with no server and no renderer; markup in the markdown is escaped, not interpreted. `--watch` prints the listing and re-prints it whenever a markdown file appears, changes or is removed; it runs until interrupted. `--open` requires `--serve` and opens the bound URL in the default browser after the server is listening; combining `--open` without `--serve` is a usage error (exit `2`). `--serve`, `--port` and `--host` are unchanged (`10.94`).
 
-- **10.229** `Result::context(message)` attaches a layer to an error. On `Ok` it returns the receiver unchanged; on `Err` it yields an error whose text is `message: inner`, so repeated calls read outermost first (`outer: reading config: bad digit`). The method is available on both lowerings through one spelling, and an `Err(e)` binding in a `match` *expression* binds the error message exactly as it does in a `match` statement — the expression form previously bound the host exception and printed a type prefix on the Rust lowering.
+- **10.229** `Result::context(message)` attaches a layer to an error. On `Ok` it returns the receiver unchanged; on `Err` it yields an error whose text is `message: inner`, so repeated calls read outermost first (`outer: reading config: bad digit`). The method is available on both lowerings through one spelling, and an `Err(e)` binding in a `match` _expression_ binds the error message exactly as it does in a `match` statement — the expression form previously bound the host exception and printed a type prefix on the Rust lowering.
 
 - **10.230** `catch_unwind(|| expr)` recovers a panic. The argument is one
   parameterless `||` closure; a language `panic` inside it becomes
@@ -1148,7 +1145,7 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
   and `AtomicUsize` are scalar atomics. `AtomicX::new` builds one, `load`,
   `store`, `fetch_add` and `fetch_sub` take an `Ordering` token and `fetch_*`
   return the previous value. `Ordering::{Relaxed, Acquire, Release, AcqRel,
-  SeqCst}` is accepted by every backend and carried to the native atomic; with
+SeqCst}` is accepted by every backend and carried to the native atomic; with
   one thread it cannot reorder anything observable. A static may hold one.
 - **10.240** `Mutex<T>` and `RwLock<T>` hand out guards over one value:
   `Mutex::lock` and `RwLock::write` give exclusive access, `RwLock::read`
@@ -1213,6 +1210,7 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 - **11.39** `#[verify]` is consumed by a compile-time gate: the marked function must lie in Frame H's bounded scalar subset and its symbolic exploration must be complete and proved, otherwise compilation stops with `E002`/`E003`; the CLI now anchors sibling packages on `sys.path` so the formal frame is importable from any working directory (10.225). Fast baseline 3757 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.38** `test --generate --filter` narrows cases by function name and reports the functions it skipped for that reason (10.224). Fast baseline 3750 passed / 90 skipped, slow 658 passed / 4 skipped.
 - **11.37** v0.4.0 closes the Result/Option combinator tranche: `Option::filter` binds its closure by reference on the Rust lowering (10.222), `Err(e)` in a `match` arm binds the error text rather than the `PyErr` display, and `?` across mixed carriers is rejected by one shared check with the same `E003` text on both backends instead of a Python `AttributeError` and a rustc `E0277` (10.223). `tests/test_combinators.py` pins the chains, the message parity and the mixed rejection. Fast baseline 3747 passed / 90 skipped, slow 658 passed / 4 skipped.
+
 ## 12. Conformance Status
 
 This section records the conformance status of the reference implementation against the acceptance criteria in Sections 1–9. It is informative with respect to requirements and normative with respect to conformance reporting. It does not modify any requirement in Sections 1–9.
@@ -1280,7 +1278,7 @@ This table covers Tier 1 conformance and the Section 9 delivery criteria. Sectio
 | 6       | Async embedding test                                                                  | 6.4                       | Pass    | —                                                                                                                                                                                                                                                                                                                                                                   |
 | 6       | Python async free-function test                                                       | 6.4.1                     | Partial | Synchronous execution asserted indirectly                                                                                                                                                                                                                                                                                                                           |
 | 6       | Native async `&self` / `&mut self` impl-method tests                                  | 6.4                       | Pass    | `tests/test_native_n5.py::test_native_async_impl_method`; borrow-guard lowering in `tests/test_known_limitations.py::test_async_mut_self_method_native_codegen_uses_borrow_guard`                                                                                                                                                                                   |
-| 6       | Deferred items in Section 10                                                          | 6.4, 6.5                  | Pass    | 10.8 (by-value receivers); 10.7 retired because `while let` is supported                                                                                                                                                                                                                                                                                         |
+| 6       | Deferred items in Section 10                                                          | 6.4, 6.5                  | Pass    | 10.8 (by-value receivers); 10.7 retired because `while let` is supported                                                                                                                                                                                                                                                                                            |
 | 7       | Function table with status markers                                                    | 7.2                       | Pass    | 7.2.1–7.2.8                                                                                                                                                                                                                                                                                                                                                         |
 | 7       | No Platform-defined function lacks Section 10 entry                                   | 7.3                       | Pass    | 10.13–10.18, 10.20                                                                                                                                                                                                                                                                                                                                                  |
 | 7       | HashMap supported methods, type sets, and dictionary boundary                         | 7.2.6–7.2.7, 8.10.1       | Pass    | `tests/test_n8_hashmap.py`                                                                                                                                                                                                                                                                                                                                          |
@@ -1327,8 +1325,8 @@ This table covers Tier 1 conformance and the Section 9 delivery criteria. Sectio
 | M6      | Duplicate, `..`, absolute, include-only, block, and non-string includes               | 9.2                       | Pass    | `tests/test_m6_include.py::test_duplicate_include_is_allowed_and_splices_twice`, `::test_include_with_parent_directory_segments_is_allowed`, `::test_include_with_absolute_path_outside_repo_is_allowed`, `::test_include_only_file_produces_empty_program`, `::test_include_inside_block_is_parse_error`, `::test_include_with_non_string_argument_is_parse_error` |
 | M6      | Bundled `std:` namespace resolves, dedups, and ships                                  | 9.2.1–9.2.3, 10.35        | Pass    | `tests/test_std_include.py` covers resolution, traversal, cycles, and dedup; `tests/test_stdlib.py` covers every module on both backends, packaging, `E006`, and `NdArray` dedup                                                                                                                                                                                    |
 | M7      | Stable error codes and span-aware diagnostics                                         | 2.4.7, 9.3, 10.24         | Pass    | `tests/test_m7_diagnostics.py` covers E001–E009 span formatting, E007 native rejection, E008 literal span, E005 multi-file chain, E006 resolved path, and JSON diagnostics for E001/E002/E005                                                                                                                                                                       |
-| M7/LSP  | Recovered multi-diagnostics and UTF-16 positions                                      | 9.22, 10.40               | Pass    | `tests/test_lsp.py` covers multiple recovered syntax diagnostics and non-BMP position conversion in both directions                                                                                                                                                                                                                                                  |
-| 8.23    | Shared unreachable-after-return warning                                               | 9.23, 8.23.9              | Pass    | `tests/test_flow_diagnostics.py` covers the message and source position                                                                                                                                                                                                                                                                                              |
+| M7/LSP  | Recovered multi-diagnostics and UTF-16 positions                                      | 9.22, 10.40               | Pass    | `tests/test_lsp.py` covers multiple recovered syntax diagnostics and non-BMP position conversion in both directions                                                                                                                                                                                                                                                 |
+| 8.23    | Shared unreachable-after-return warning                                               | 9.23, 8.23.9              | Pass    | `tests/test_flow_diagnostics.py` covers the message and source position                                                                                                                                                                                                                                                                                             |
 | M4      | Additional integer types, `as` casts, and E001 boundaries                             | 2.5, 8.1, 10.26           | Pass    | `tests/test_m4_integers.py` covers the full Python/native integer matrix, literal and variable casts, E001 boundaries, `i128`/`u128` above 2^64, float/char/bool casts                                                                                                                                                                                              |
 | M3      | HashMap API completion, BTreeMap, HashSet, nested values, and `get_mut` semantics     | 7.2.6–7.2.8, 10.25, 10.27 | Pass    | `tests/test_m3_collections.py` covers Python and native `BTreeMap`, `HashSet`, entry methods, nested HashMap depth-1 values, sorted/unspecified iteration, and `get_mut` copy semantics                                                                                                                                                                             |
 
@@ -1423,7 +1421,7 @@ privileged operation they model is available only on one platform.
   source position instead of producing an invalid module. `String` is the one
   dynamic value the ABI carries, and it is an `i32` pointer, not an aggregate.
 - **13.2.8** A `String` value MUST be an `i32` pointer to `[i32 len][utf-8
-  bytes]`, `len` MUST be the UTF-8 byte length, `+` MUST copy both sides into a
+bytes]`, `len` MUST be the UTF-8 byte length, `+` MUST copy both sides into a
   fresh allocation, and `==`/`!=` MUST compare length then bytes. Literal offsets
   MUST live in the data segment at offset 8 or above and MUST be emitted before
   the heap is placed; the heap MUST start after the data segment, 8-byte aligned,
