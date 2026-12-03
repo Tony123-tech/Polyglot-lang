@@ -60,5 +60,5 @@ messages:
   "label.wrong": "錯誤寫法："
   "label.fixed": "正確寫法："
   "label.tip": "提示："
-  "label.partial": "只翻譯說明文字；程式碼範例與編譯器內嵌訊息仍然為英文。"
+  "label.partial": "只翻譯說明文字；程式碼範例與編譯器內嵌訊息仍然係英文。"
   "label.no_plain": "plain: 這個訊息暫時未有白話說明。上面技術區塊已經是完整描述；錯誤碼清單見 `polyglot explain`。"
