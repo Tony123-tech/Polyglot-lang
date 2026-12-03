@@ -1229,8 +1229,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4011 passed, 0 skipped, 808 deselected; the separate `-m jit`
-  (95) and `-m integration` (8) suites are deselected by default.
+- `pytest -q`: 4010 passed, 0 skipped, 809 deselected; the separate `-m jit`
+  (95) and `-m integration` (9) suites are deselected by default.
 - `pytest -q -m "slow and not jit and not integration"`: 701 passed, 4114 deselected
   (four environment-gated cases skip on this host).
 

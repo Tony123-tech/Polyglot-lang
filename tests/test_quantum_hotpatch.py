@@ -982,6 +982,7 @@ def test_rtld_default_carries_the_platform_value():
     assert (trampoline.RTLD_DEFAULT.value or 0) == expected
 
 
+@pytest.mark.integration
 def test_got_discovery_finds_a_bound_symbol():
     # `getpid` may be resolved through the vDSO on modern glibc and then has
     # no writable GOT/PLT slot. Probe libc symbols that are normally called
