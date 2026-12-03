@@ -7539,6 +7539,18 @@ class Translator:
                 if isinstance(closure.body, Block) and closure.body.tail is not None
                 else self.translate_expr(closure.body)
             )
+            if self._is_iterator_expr(e.receiver):
+                return ast.GeneratorExp(
+                    elt=body,
+                    generators=[
+                        ast.comprehension(
+                            target=target,
+                            iter=recv,
+                            ifs=[],
+                            is_async=0,
+                        ),
+                    ],
+                )
             return ast.ListComp(
                 elt=body,
                 generators=[
@@ -9419,7 +9431,27 @@ class Translator:
         if isinstance(expr, Ident):
             return self._binding_types.get(expr.name) == "Iterator"
         if isinstance(expr, MethodCall):
-            return expr.method in {"iter", "iter_mut", "into_iter"}
+            if expr.method in {
+                "iter",
+                "iter_mut",
+                "into_iter",
+                "map",
+                "filter",
+                "filter_map",
+                "take_while",
+                "skip_while",
+                "enumerate",
+                "zip",
+                "chain",
+                "rev",
+                "take",
+                "skip",
+                "step_by",
+            }:
+                if expr.method in {"iter", "iter_mut", "into_iter"}:
+                    return True
+                return self._is_iterator_expr(expr.receiver)
+            return False
         if isinstance(expr, Call) and isinstance(expr.func, Ident):
             return expr.func.name == "iter"
         return False

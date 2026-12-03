@@ -391,7 +391,7 @@ class Parser:
         if tok.type == TokenType.STRUCT:
             return self.parse_struct(is_pub, attributes=attrs)
         if tok.type == TokenType.ENUM:
-            return self.parse_enum(is_pub)
+            return self.parse_enum(is_pub, attributes=attrs)
         if tok.type == TokenType.IMPL:
             return self.parse_impl()
         if tok.type == TokenType.TRAIT:
@@ -617,7 +617,9 @@ class Parser:
             attributes or [],
         )
 
-    def parse_enum(self, is_pub: bool) -> EnumDecl:
+    def parse_enum(
+        self, is_pub: bool, *, attributes: list[Attr] | None = None
+    ) -> EnumDecl:
         tok = self.expect(TokenType.ENUM)
         name = self.expect(TokenType.IDENT).value
         generics = self.parse_generics()
@@ -648,7 +650,15 @@ class Parser:
             if not self.eat(TokenType.COMMA):
                 break
         self.expect(TokenType.RBRACE)
-        return EnumDecl(tok.line, tok.col, name, variants, generics, is_pub)
+        return EnumDecl(
+            tok.line,
+            tok.col,
+            name,
+            variants,
+            generics,
+            is_pub,
+            attributes or [],
+        )
 
     # ---- impl / trait ------------------------------------------------------
 

@@ -18,10 +18,8 @@ to work.
 | 101 | `#[repr(C)]` for structs | The language has one struct layout per backend (a dict in Python, a plain C struct in C99, a Zig struct elsewhere); no attribute selects a layout, and claiming C ordering means owning field offsets and padding in all four lowerings. |
 | 102 | `#[repr(transparent)]` validation | Same reason as 101: validation needs a layout that a single field can be proven to occupy, and no backend records layouts. |
 | 103 | `#[repr(packed)]` | `#[packed]` already means a Zig packed struct with a bit-size contract (8.12.16); accepting the Rust spelling `#[repr(packed)]` would imply the same guarantee on backends that cannot express it. |
-| 104 | `#[non_exhaustive]` enums | The runtime already has a non-exhaustive match fallback, but `EnumDecl` carries no attributes, so the attribute cannot be recorded, let alone enforced at match sites. |
 | 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
-| 132 | `Iterator::map` | `map` must be lazy: it needs an iterator object per backend that holds a closure. Closures already exist (M3k), but a heap-allocated lazy chain shared by four backends is new representation work, not a method. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
 | 171 | `async fn -> Result<T, E>` | Async already has one execution model (threads in Python); combining it with the tagged `Result` representation and awaiting across it needs a task return type in every backend. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
@@ -43,7 +41,6 @@ to work.
 | 235 | `Pin<P>` | Pinning is about move semantics of self-referential values; the language has no self-referential struct and no move-tracking beyond `E009`. |
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
-| 241 | `Fn`/`FnMut`/`FnOnce` traits | Closures exist as converted functions (M3k), but the three call traits need a callable type in the type checker and distinct borrow rules per trait. |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
 | 243 | `.await` inside closures | Same as 242. |
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |

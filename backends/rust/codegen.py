@@ -105,6 +105,8 @@ from compiler.core.ast_nodes import (
     Type,
     TypeAlias,
     TypeArray,
+    TypeBoundFn,
+    TypeHigherRanked,
     TypeName,
     TypeRef,
     TypeSlice,
@@ -2026,6 +2028,7 @@ class RustCodegen:
 
         params = [self.param_to_rust(p, as_method=as_method) for p in fn.params]
         param_str = ", ".join(params)
+        generic_sig, where_sig = self._generic_signature(fn)
 
         ret = ""
         if fn.ret is not None:
@@ -2086,7 +2089,7 @@ class RustCodegen:
 
         if not exported_slice_wrapper:
             if not as_method:
-                if self._module_depth == 0:
+                if self._module_depth == 0 and not generic_sig:
                     self.emit("#[pyfunction]")
                     self.exported_fns.append(fn.name)
             elif is_ctor:
@@ -2201,7 +2204,10 @@ class RustCodegen:
             self.emit("}")
             self.emit()
         else:
-            self.emit(f"{visibility}{unsafe_prefix}fn {impl_name}({param_str}){ret} {{")
+            self.emit(
+                f"{visibility}{unsafe_prefix}fn {impl_name}"
+                f"{generic_sig}({param_str}){ret}{where_sig} {{"
+            )
             self.indent()
             if fn.body is not None:
                 self.generate_block_body(fn.body, as_fn_body=True)
@@ -2313,6 +2319,8 @@ class RustCodegen:
 
     def generate_enum(self, e: EnumDecl) -> None:
         self.set_origin(e)
+        if any(attr.name == "non_exhaustive" for attr in e.attributes):
+            self.emit("#[non_exhaustive]")
         is_unit_enum = all(variant.fields is None for variant in e.variants)
         if is_unit_enum:
             self.exported_classes.append(e.name)
@@ -3746,6 +3754,9 @@ class RustCodegen:
                 option_kind = self._option_result_type(e.receiver)
                 if option_kind is not None:
                     return f"{recv}.map({self.expr_to_rust(e.args[0])})"
+                if self._is_iterator_chain(e.receiver):
+                    body = self._inline_closure_body(e.args[0], ("*__borrowed",))
+                    return f"{recv}.map(|__borrowed| {body})"
                 return (
                     f"{recv}.into_iter().map("
                     f"{self.expr_to_rust(e.args[0])})"
@@ -3772,12 +3783,16 @@ class RustCodegen:
                 # parameter is bound by value inside the body before the user
                 # expression sees it.
                 body = self._inline_closure_body(e.args[0], ("*__borrowed",))
+                if self._is_iterator_chain(e.receiver):
+                    return f"{recv}.{e.method}(|__borrowed| {body})"
                 return (
                     f"{recv}.into_iter().{e.method}(|__borrowed| {body})"
                     ".collect::<Vec<_>>()"
                 )
             if e.method == "collect" and not e.args and self._is_vec_expr(e.receiver):
                 return f"{recv}.clone()"
+            if e.method == "collect" and not e.args:
+                return f"{recv}.collect::<Vec<_>>()"
             if e.method == "fold" and len(e.args) == 2:
                 return (
                     f"{recv}.into_iter().fold("
@@ -4298,6 +4313,33 @@ class RustCodegen:
             return self._is_string_expr(expr.inner)
         return False
 
+    def _is_iterator_chain(self, expr: Expr) -> bool:
+        """True for `v.iter()` and chained iterator adapters."""
+        expr = expr.inner if isinstance(expr, Paren) else expr
+        if isinstance(expr, Call) and isinstance(expr.func, Ident):
+            return expr.func.name == "iter"
+        if isinstance(expr, MethodCall) and expr.method in {
+            "iter",
+            "iter_mut",
+            "into_iter",
+            "map",
+            "filter",
+            "filter_map",
+            "take_while",
+            "skip_while",
+            "enumerate",
+            "zip",
+            "chain",
+            "rev",
+            "take",
+            "skip",
+            "step_by",
+        }:
+            if expr.method in {"iter", "iter_mut", "into_iter"}:
+                return True
+            return self._is_iterator_chain(expr.receiver)
+        return False
+
     def _is_vec_expr(self, expr: Expr) -> bool:
         if isinstance(expr, Ident):
             return expr.name in self.vec_bindings or expr.name in self.slice_bindings
@@ -4684,6 +4726,39 @@ class RustCodegen:
 
     # ---- types & patterns -------------------------------------------------
 
+    def _generic_signature(self, fn: FnDecl) -> tuple[str, str]:
+        """Rust `<F>` plus a `where` clause for kept generic functions."""
+        params = [param for param in fn.generics if param.kind != "lifetime"]
+        if not params:
+            return "", ""
+        angle = "<" + ", ".join(param.name for param in params) + ">"
+        bounds: list[str] = []
+        for param in params:
+            for bound in param.bounds:
+                text = self._bound_to_rust(bound)
+                if text:
+                    bounds.append(f"{param.name}: {text}")
+            for bound in param.hrtb_bounds:
+                text = self._bound_to_rust(bound)
+                if text:
+                    bounds.append(f"{param.name}: {text}")
+        where = " where " + ", ".join(bounds) if bounds else ""
+        return angle, where
+
+    def _bound_to_rust(self, bound: object) -> str:
+        if isinstance(bound, TypeName):
+            args = ", ".join(self.type_to_rust(arg) for arg in bound.args)
+            return f"{bound.name}<{args}>" if args else bound.name
+        if isinstance(bound, TypeHigherRanked):
+            lifetimes = ", ".join(bound.lifetimes)
+            inner = self._bound_to_rust(bound.inner)
+            return f"for<{lifetimes}> {inner}"
+        if isinstance(bound, TypeBoundFn):
+            params = ", ".join(self.type_to_rust(param) for param in bound.params)
+            ret = self.type_to_rust(bound.ret)
+            return f"{bound.name}({params}) -> {ret}"
+        return ""
+
     def type_to_rust(self, ty: Type | None) -> str:
         if ty is None:
             return "()"
@@ -4753,6 +4828,12 @@ class RustCodegen:
             if len(ty.elems) == 1:
                 elems += ","
             return f"({elems})"
+        if isinstance(ty, TypeBoundFn):
+            params = ", ".join(self.type_to_rust(param) for param in ty.params)
+            return f"{ty.name}({params}) -> {self.type_to_rust(ty.ret)}"
+        if isinstance(ty, TypeHigherRanked):
+            lifetimes = ", ".join(ty.lifetimes)
+            return f"for<{lifetimes}> {self.type_to_rust(ty.inner)}"
         if isinstance(ty, TypeUnit):
             return "()"
         return "()"

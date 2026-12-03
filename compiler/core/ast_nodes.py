@@ -835,6 +835,8 @@ class EnumDecl(Node):
     variants: list[EnumVariant]
     generics: list[GenericParam] = field(default_factory=list)
     is_pub: bool = False
+    #: Declaration attributes, including `#[non_exhaustive]`.
+    attributes: list[Attr] = field(default_factory=list)
 
 
 @dataclass

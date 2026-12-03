@@ -183,6 +183,17 @@ def _type_mentions(ty: ast.Type | None, names: set[str]) -> bool:
     return False
 
 
+def _is_callable_param(param: ast.GenericParam) -> bool:
+    """True for a `Fn`/`FnMut`/`FnOnce` generic parameter."""
+    for bound in param.bounds:
+        if isinstance(bound, ast.TypeBoundFn):
+            return True
+    for bound in param.hrtb_bounds:
+        if isinstance(bound.inner, ast.TypeBoundFn):
+            return True
+    return False
+
+
 class Monomorphizer:
     """Walk a ``Program`` and emit concrete declarations for every instance."""
 
@@ -210,11 +221,20 @@ class Monomorphizer:
         self.generated_impls: list[ast.ImplBlock] = []
         self.root_items: list[ast.Item] = []
         self._default_alias: tuple[str, list[ast.Type]] | None = None
+        # Generic functions whose parameters are callable (`Fn`/`FnMut`/
+        # `FnOnce`). They stay generic so each backend can lower the bound
+        # instead of pretending the callable is a scalar type.
+        self.callable_fn_names: set[str] = set()
 
     # -- public -----------------------------------------------------------
 
     def run(self) -> ast.Program:
         self._collect()
+        self.callable_fn_names = {
+            decl.name
+            for decl in self.generic_fns.values()
+            if any(_is_callable_param(param) for param in decl.generics)
+        }
         # Preserve externally observable generic declarations for names that
         # do not collide with Rust prelude/runtime types.  This keeps the old
         # `GenericHolder` namespace entry while `Box<T>` only appears in its
@@ -227,6 +247,13 @@ class Monomorphizer:
                 self.request_enum(name, _default_args(decl.generics), 0, default=True)
 
         for item in self.program.items:
+            if (
+                isinstance(item, ast.FnDecl)
+                and item.generics
+                and item.name in self.callable_fn_names
+            ):
+                self.root_items.append(copy.deepcopy(item))
+                continue
             if isinstance(item, ast.StructDecl) and item.generics:
                 continue
             if isinstance(item, ast.FnDecl) and item.generics:
@@ -412,7 +439,7 @@ class Monomorphizer:
         node: ast.Node | None = None,
     ) -> str:
         decl = self.generic_fns.get(name)
-        if decl is None:
+        if decl is None or name in self.callable_fn_names:
             return name
         self._check_depth(depth, node or decl)
         params = decl.generics
@@ -1280,6 +1307,12 @@ class Monomorphizer:
         self_type: ast.TypeName | None,
     ) -> ast.Call:
         decl = self.generic_fns[name]
+        if name in self.callable_fn_names:
+            expr.args = [
+                self._transform_expr(arg, env, mapping, depth, self_type, None)
+                for arg in expr.args
+            ]
+            return expr
         params = decl.generics
         bindings: dict[str, ast.Type] = {}
         param_names = {param.name for param in params}

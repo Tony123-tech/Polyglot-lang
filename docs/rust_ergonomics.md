@@ -300,6 +300,37 @@ as `s.a.b` is tracked to the field, sibling paths do not conflict, and an
 ancestor/descendant pair still does. The source boundary reports those
 conflicts as `E009`; index expressions remain outside the place-path grammar.
 
+### Callable bounds, lazy maps and non-exhaustive enums
+
+The three closers that sat on the type-system boundary now behave as
+declarations rather than comments:
+
+- `#[non_exhaustive]` is stored on `EnumDecl.attributes` and emitted by the
+  Rust backend. Rust itself enforces the cross-crate restriction; the
+  non-Rust backends record the attribute without pretending to own a crate
+  boundary.
+- `v.iter().map(|x| f(x))` is an iterator chain. Python builds a generator;
+  Rust keeps `Map` and only calls `collect::<Vec<_>>()` when the program asks.
+  `v.map(...)` on a vector binding stays the eager vector operation.
+- A generic parameter bounded by `Fn`/`FnMut`/`FnOnce` stays generic. The
+  native backend emits `fn apply<F>(...) where F: Fn(i64) -> i64`, so passing a
+  closure runs it instead of treating it as `i64` (SPEC 10.249-10.251).
+
+```polyglot
+fn apply<F>(f: F, x: i64) -> i64 where F: for<'a> Fn(&'a i64) -> i64 {
+    f(&x)
+}
+
+fn main() -> i64 {
+    let v: Vec<i64> = vec![1, 2, 3];
+    v.iter().map(|x| x + 1).collect().len() as i64 + apply(|x| *x + 1, 41) - 42
+}
+```
+
+C99 and WASM do not have a generic callable representation; they keep their
+existing unsupported-construct errors instead of accepting the source and
+emitting a wrong call.
+
 ## What these plans do not do
 
 They do not solve traits, they do not evaluate associated-type equality, and

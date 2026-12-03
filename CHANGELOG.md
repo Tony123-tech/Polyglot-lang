@@ -4,6 +4,12 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `#[non_exhaustive]` survives parsing on `EnumDecl` and is emitted by the
+  Rust backend; `Iterator::map` on `v.iter()` is now a lazy generator/`Map`
+  that only runs on consumption, while `Vec::map` stays eager; and
+  `Fn`/`FnMut`/`FnOnce` generic bounds stay generic, lowering to real Rust
+  callable bounds instead of defaulting `F` to `i64` (SPEC 10.249-10.251).
+
 - Added the type-system foundations for higher-ranked bounds, generic
   associated types and field-level borrow splitting: `for<'a> Fn(&'a T)` and
   GAT signatures survive parsing, `check` validates unused binders and duplicate
