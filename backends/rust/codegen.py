@@ -2125,20 +2125,23 @@ class RustCodegen:
             self._self_field_aliases = aliases
 
             if receiver_kind == "mut":
-                impl_name = self._current_impl_type or "Self"
+                owner_name = self._current_impl_type or "Self"
                 self.emit(
                     "let __borrow_state = slf.borrow(py).__polyglot_borrow_state.clone();"
                 )
                 self.emit(
-                    f'let __borrow_guard = PolyglotBorrowGuard::acquire_mut(&__borrow_state, "{impl_name}")?;'
+                    f'let __borrow_guard = PolyglotBorrowGuard::acquire_mut(&__borrow_state, "{owner_name}")?;'
                 )
-                self.emit("{")
-                self.indent()
-                self.emit("let __this = slf.borrow(py);")
+                # Each field is cloned in its own short-lived read borrow so the
+                # aliases stay in the enclosing scope for the `async move`
+                # body; wrapping them in a block made them invisible there.
                 for name, alias in aliases.items():
-                    self.emit(f"let mut {alias} = __this.{name}.clone();")
-                self.dedent()
-                self.emit("}")
+                    self.emit(f"let mut {alias} = {{")
+                    self.indent()
+                    self.emit("let __this = slf.borrow(py);")
+                    self.emit(f"__this.{name}.clone()")
+                    self.dedent()
+                    self.emit("};")
             else:
                 for name, alias in aliases.items():
                     self.emit(f"let {alias} = self.{name}.clone();")
@@ -2166,13 +2169,27 @@ class RustCodegen:
                 self.emit("}.await;")
                 self.emit("if __async_res.is_ok() {")
                 self.indent()
-                self.emit("pyo3::Python::with_gil(|py| {")
+                self.emit("let __write_result = pyo3::Python::with_gil(")
                 self.indent()
-                self.emit("let mut __this = slf.borrow_mut(py);")
+                self.emit("|py| -> pyo3::PyResult<()> {")
+                self.indent()
+                self.emit("let mut __this = slf.try_borrow_mut(py).map_err(|_| {")
+                self.emit(
+                    f'    pyo3::exceptions::PyRuntimeError::new_err("{owner_name} is already borrowed; async mutations were not applied")'
+                )
+                self.emit("})?;")
                 for name, alias in aliases.items():
                     self.emit(f"__this.{name} = {alias};")
+                self.emit("Ok(())")
                 self.dedent()
-                self.emit("});")
+                self.emit("},")
+                self.dedent()
+                self.emit(");")
+                self.emit("if let Err(error) = __write_result {")
+                self.indent()
+                self.emit("return Err(error);")
+                self.dedent()
+                self.emit("}")
                 self.dedent()
                 self.emit("}")
                 self.emit("__async_res")

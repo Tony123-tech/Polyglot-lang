@@ -92,7 +92,8 @@ def test_async_mut_self_method_native_codegen_uses_borrow_guard():
         in method
     )
     assert 'PolyglotBorrowGuard::acquire_mut(&__borrow_state, "Counter")' in method
-    assert "let mut __self_mut_value = __this.value.clone();" in method
+    assert "let mut __self_mut_value = {" in method
+    assert "__this.value.clone()" in method
     assert "__this.value = __self_mut_value;" in method
     assert "not supported" not in method
 
