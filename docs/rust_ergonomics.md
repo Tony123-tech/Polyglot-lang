@@ -331,6 +331,15 @@ C99 and WASM do not have a generic callable representation; they keep their
 existing unsupported-construct errors instead of accepting the source and
 emitting a wrong call.
 
+### Multiple trait bounds on one object
+
+`Box<dyn Shape + Label>` is a single type with a merged method table: Python
+builds one dispatch object from both traits, C99 emits `pg_dyn_Shape__Label`
+with one slot per distinct method, and Zig emits `DynShape__Label`. A concrete
+struct must implement every bound before `Box::new` is accepted, and writing
+the same bound twice is rejected at parse time, and a method declared by two
+bounds is an ambiguity (E003) rather than a silently chosen slot (SPEC 10.252).
+
 ## What these plans do not do
 
 They do not solve traits, they do not evaluate associated-type equality, and

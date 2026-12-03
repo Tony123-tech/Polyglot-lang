@@ -101,6 +101,7 @@ from compiler.core.ast_nodes import (
     Path as AstPath,
 )
 from compiler.frontend.errors import PolyglotError
+from runtime.feature_gates import check_dyn_bound_ambiguity
 from zig.build import (
     ZigBuildError,
     build_dynamic_library,
@@ -410,7 +411,8 @@ class ZigCodegen:
         if name in {"Box", "Rc", "Arc"} and ty.args:
             inner = ty.args[0]
             if isinstance(inner, TypeDynTrait) and inner.bounds:
-                return "Dyn" + self._trait_name(inner.bounds[0])
+                names = sorted(self._trait_name(bound) for bound in inner.bounds)
+                return "Dyn" + "__".join(names)
             return f"*{self._zig_type(inner)}"
         if name == "HashMap" and len(ty.args) == 2:
             return f"std.AutoHashMap({self._zig_type(ty.args[0])}, {self._zig_type(ty.args[1])})"
@@ -1320,6 +1322,33 @@ fn PolyVec(comptime T: type) type {
     def _dyn_trait_names(self) -> list[str]:
         return sorted({trait for _, trait, _ in self._impls})
 
+    def _dyn_specs(
+        self,
+    ) -> list[tuple[tuple[str, ...], list[tuple[str, list[Any], Any]]]]:
+        owner_traits: dict[str, set[str]] = {}
+        for owner, trait, _methods in self._impls:
+            owner_traits.setdefault(owner, set()).add(trait)
+        specs: list[tuple[tuple[str, ...], list[tuple[str, list[Any], Any]]]] = []
+        seen: set[tuple[str, ...]] = set()
+        for trait in self._dyn_trait_names():
+            specs.append(((trait,), self._impl_methods(trait)))
+            seen.add((trait,))
+        for traits_set in owner_traits.values():
+            if len(traits_set) < 2:
+                continue
+            traits = tuple(sorted(traits_set))
+            if traits in seen:
+                continue
+            methods: dict[str, tuple[list[Any], Any]] = {}
+            for trait in traits:
+                for name, extra, ret in self._impl_methods(trait):
+                    methods.setdefault(name, (extra, ret))
+            specs.append(
+                (traits, [(name, extra, ret) for name, (extra, ret) in methods.items()])
+            )
+            seen.add(traits)
+        return specs
+
     def _impl_methods(self, trait: str) -> list[tuple[str, list[Any], Any]]:
         """Return (method, extra params, return type) for one trait.
 
@@ -1355,9 +1384,9 @@ fn PolyVec(comptime T: type) type {
         return []
 
     def _emit_dyn_types(self) -> None:
-        for trait in self._dyn_trait_names():
-            methods = self._impl_methods(trait)
-            dyn_name = "Dyn" + trait
+        for traits, methods in self._dyn_specs():
+            key = "__".join(traits)
+            dyn_name = "Dyn" + key
             signature_rows = []
             dispatch_rows = []
             for method_name, extra, ret in methods:
@@ -1403,38 +1432,64 @@ fn PolyVec(comptime T: type) type {
             self.indent -= 1
             self.emit("};\n")
 
-        for owner, trait, methods in self._impls:
-            dyn_name = "Dyn" + trait
-            field_rows = []
-            for method in methods:
-                shim = f"__poly_dyn_{trait}_{owner}_{method.name}"
-                extra: list[Any] = []
-                base_params = ["q: *anyopaque"]
-                call_args = [f"@as(*{owner}, @ptrCast(@alignCast(q))).*"]
-                for index, param in enumerate(method.params):
-                    name = None
-                    if isinstance(param.pattern, PatIdent):
-                        name = param.pattern.name
-                    if name == "self":
+        owner_traits: dict[str, set[str]] = {}
+        for owner, trait, _methods in self._impls:
+            owner_traits.setdefault(owner, set()).add(trait)
+        for traits, methods in self._dyn_specs():
+            key = "__".join(traits)
+            dyn_name = "Dyn" + key
+            for owner, implemented in sorted(owner_traits.items()):
+                if not all(trait in implemented for trait in traits):
+                    continue
+                field_rows = []
+                for method_name, _extra, _ret in methods:
+                    method = next(
+                        (
+                            candidate
+                            for candidate_owner, candidate_trait, rows in self._impls
+                            if candidate_owner == owner and candidate_trait in traits
+                            for candidate in rows
+                            if candidate.name == method_name
+                        ),
+                        None,
+                    )
+                    if method is None:
                         continue
-                    ztype = self._zig_type(param.ty) if param.ty else "anytype"
-                    base_params.append(f"a{len(extra)}: {ztype}")
-                    call_args.append(f"a{len(extra)}")
-                    extra.append(param)
-                retype = self._zig_type(method.ret)
-                impl_name = self._method_names.get(
-                    (owner, method.name), f"{owner}_{method.name}"
-                )
-                self.emit(
-                    f"fn {shim}({', '.join(base_params)}) {retype} {{"
-                    f" return {impl_name}({', '.join(call_args)}); }}"
-                )
-                field_rows.append(f".{method.name} = {shim},")
-            if field_rows:
-                self.emit(
-                    f"const __poly_dyn_{trait}_{owner}: {dyn_name}.VTable = "
-                    f".{{ {' '.join(field_rows)} }};"
-                )
+                    shim = f"__poly_dyn_{key}_{owner}_{method.name}"
+                    base_params = ["q: *anyopaque"]
+                    borrowed = any(
+                        isinstance(param.pattern, PatRef)
+                        and isinstance(param.pattern.inner, PatIdent)
+                        and param.pattern.inner.name == "self"
+                        for param in method.params
+                    )
+                    receiver = f"@as(*{owner}, @ptrCast(@alignCast(q)))"
+                    call_args = [receiver if borrowed else f"{receiver}.*"]
+                    extra: list[Any] = []
+                    for param in method.params:
+                        pattern = param.pattern
+                        if isinstance(pattern, PatRef):
+                            pattern = pattern.inner
+                        if isinstance(pattern, PatIdent) and pattern.name == "self":
+                            continue
+                        ztype = self._zig_type(param.ty) if param.ty else "anytype"
+                        base_params.append(f"a{len(extra)}: {ztype}")
+                        call_args.append(f"a{len(extra)}")
+                        extra.append(param)
+                    retype = self._zig_type(method.ret)
+                    impl_name = self._method_names.get(
+                        (owner, method.name), f"{owner}_{method.name}"
+                    )
+                    self.emit(
+                        f"fn {shim}({', '.join(base_params)}) {retype} {{"
+                        f" return {impl_name}({', '.join(call_args)}); }}"
+                    )
+                    field_rows.append(f".{method.name} = {shim},")
+                if field_rows:
+                    self.emit(
+                        f"const __poly_dyn_{key}_{owner}: {dyn_name}.VTable = "
+                        f".{{ {' '.join(field_rows)} }};"
+                    )
         self.emit("")
 
     def _emit_closure_fn(self, name: str, closure: Any) -> None:
@@ -1479,7 +1534,7 @@ fn PolyVec(comptime T: type) type {
         vtable generated for (trait, concrete type), so dispatch never
         depends on the static type of the binding.
         """
-        trait = dyn_type[len("Dyn") :]
+        traits = tuple(dyn_type[len("Dyn") :].split("__"))
         if isinstance(argument, StructLiteral):
             owner = self._emit_path_text(argument.path)
         else:
@@ -1490,16 +1545,19 @@ fn PolyVec(comptime T: type) type {
                 f"Box::new for the Zig backend needs a struct literal, got `{owner}`",
                 reason="the vtable is chosen from the concrete type",
             )
-        if not any(o == owner and t == trait for o, t, _ in self._impls):
+        if any(
+            not any(o == owner and t == trait for o, t, _ in self._impls)
+            for trait in traits
+        ):
             _fail(
                 "E008",
-                f"`{owner}` does not implement `{trait}`",
-                reason="a trait object needs an impl for its concrete type",
+                f"`{owner}` does not implement `dyn {' + '.join(traits)}`",
+                reason="a trait object needs an impl for every one of its bounds",
             )
         slot = self._next_label("__poly_slot")
         label = self._next_label("blk")
         value = self._emit_expr(argument)
-        table = f"__poly_dyn_{trait}_{owner}"
+        table = f"__poly_dyn_{'__'.join(traits)}_{owner}"
         return (
             f"{label}: {{"
             f' const {slot} = _poly_alloc.create({owner}) catch @panic("out of memory");'
@@ -2796,6 +2854,7 @@ class ZigBackend(BackendBase):
         **_: Any,
     ) -> Path:
         self._check_trust()
+        check_dyn_bound_ambiguity(program)
         codegen = ZigCodegen(module_name=module_name)
         zig_src = codegen.generate(program)
         self.last_codegen = codegen
@@ -2813,6 +2872,7 @@ class ZigBackend(BackendBase):
         self, program: Program, module_name: str = "polyglot_zig"
     ) -> dict[str, Any]:
         self._check_trust()
+        check_dyn_bound_ambiguity(program)
         codegen = ZigCodegen(module_name=module_name)
         zig_src = codegen.generate(program)
         self.last_codegen = codegen

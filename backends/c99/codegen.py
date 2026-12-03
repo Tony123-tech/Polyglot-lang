@@ -32,6 +32,7 @@ from typing import Any
 
 from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
+from runtime.feature_gates import check_dyn_bound_ambiguity
 
 #: Scalar types this backend can emit. Everything else is refused by name.
 C_TYPES = {
@@ -652,54 +653,105 @@ class CCodeGen:
             )
 
     def _dyn_type_of(self, ty: A.Type | None, line: int) -> str | None:
-        """The C type of `Box<dyn Trait>`, or None when `ty` is something else."""
+        """The C type of `Box<dyn A + B>`, or None when `ty` is something else."""
         if not isinstance(ty, A.TypeName) or ty.name != "Box" or len(ty.args) != 1:
             return None
         inner = ty.args[0]
         if not isinstance(inner, A.TypeDynTrait):
             return None
-        if len(inner.bounds) != 1:
-            raise C99UnsupportedError(
-                "`dyn` with more than one bound", inner.line or line
-            )
-        trait = inner.bounds[0].name
-        if trait not in self._dyn_targets:
-            raise C99UnsupportedError(
-                f"trait object over `{trait}`, which no struct implements", line
-            )
-        return f"pg_dyn_{trait}"
+        traits = tuple(sorted(bound.name for bound in inner.bounds))
+        if not traits:
+            raise C99UnsupportedError("`dyn` with no bounds", inner.line or line)
+        for trait in traits:
+            if trait not in self._dyn_targets:
+                raise C99UnsupportedError(
+                    f"trait object over `{trait}`, which no struct implements", line
+                )
+        return "pg_dyn_" + "__".join(traits)
+
+    @staticmethod
+    def _dyn_traits(dyn_type: str) -> tuple[str, ...]:
+        return tuple(dyn_type[len("pg_dyn_") :].split("__"))
+
+    def _dyn_methods(self, traits: tuple[str, ...], line: int) -> list[tuple[str, str]]:
+        methods: dict[str, str] = {}
+        for trait in traits:
+            for name, ret in self._traits[trait]:
+                previous = methods.get(name)
+                if previous is not None and previous != ret:
+                    raise C99UnsupportedError(
+                        f"traits in `dyn {' + '.join(traits)}` disagree on "
+                        f"`{name}`'s return type",
+                        line,
+                    )
+                methods[name] = ret
+        return list(methods.items())
+
+    def _dyn_specs(
+        self,
+    ) -> list[tuple[tuple[str, ...], list[str], list[tuple[str, str]]]]:
+        """Every single trait plus combinations implemented by one struct."""
+        target_traits: dict[str, set[str]] = {}
+        for trait, targets in self._dyn_targets.items():
+            for target in targets:
+                target_traits.setdefault(target, set()).add(trait)
+        specs: list[tuple[tuple[str, ...], list[str], list[tuple[str, str]]]] = []
+        seen: set[tuple[str, ...]] = set()
+        for trait in sorted(self._dyn_targets):
+            traits = (trait,)
+            methods = self._dyn_methods(traits, 0)
+            specs.append((traits, list(self._dyn_targets[trait]), methods))
+            seen.add(traits)
+        for target, traits_set in sorted(target_traits.items()):
+            if len(traits_set) < 2:
+                continue
+            traits = tuple(sorted(traits_set))
+            if traits in seen:
+                continue
+            targets = [
+                candidate
+                for candidate in sorted(target_traits)
+                if all(candidate in self._dyn_targets[trait] for trait in traits)
+            ]
+            specs.append((traits, targets, self._dyn_methods(traits, 0)))
+            seen.add(traits)
+        return specs
 
     def _emit_dyn_types(self) -> list[str]:
-        """Render the vtable, the boxed pair, one constructor per impl, and its drop."""
+        """Render vtables, boxed pairs, constructors and drops."""
         lines: list[str] = []
-        for trait, targets in self._dyn_targets.items():
-            methods = self._traits[trait]
-            dyn = f"pg_dyn_{trait}"
+        for traits, targets, methods in self._dyn_specs():
+            key = "__".join(traits)
+            dyn = f"pg_dyn_{key}"
+            vtable = f"pg_vt_{key}"
             lines.append("typedef struct {")
             for name, ret in methods:
                 lines.append(f"    {ret} (*{name})(void *);")
-            lines.append(f"}} pg_vt_{trait};")
+            lines.append(f"}} {vtable};")
             lines.append("")
-            lines.append(
-                f"typedef struct {{ void *self; const pg_vt_{trait} *vt; }} {dyn};"
-            )
+            lines.append(f"typedef struct {{ void *self; const {vtable} *vt; }} {dyn};")
             lines.append("")
             for target in targets:
+                implementing = {
+                    trait for trait in traits if target in self._dyn_targets[trait]
+                }
+                if len(implementing) != len(traits):
+                    continue
                 for name, ret in methods:
                     lines.append(f"{ret} pg_{target}__{name}(pg_{target});")
                 for name, ret in methods:
                     lines.append(
-                        f"static {ret} pg_vt_{trait}_{target}_{name}(void *__self) {{"
+                        f"static {ret} pg_vt_{key}_{target}_{name}(void *__self) {{"
                     )
                     lines.append(
                         f"    return pg_{target}__{name}(*(pg_{target} *)__self);"
                     )
                     lines.append("}")
                 entries = ", ".join(
-                    f"pg_vt_{trait}_{target}_{name}" for name, _ret in methods
+                    f"pg_vt_{key}_{target}_{name}" for name, _ret in methods
                 )
                 lines.append(
-                    f"static const pg_vt_{trait} pg_vt_{trait}_{target} = {{ {entries} }};"
+                    f"static const {vtable} pg_vt_{key}_{target} = {{ {entries} }};"
                 )
                 lines.append("")
                 lines.append(f"static {dyn} {dyn}_from_{target}(pg_{target} value) {{")
@@ -709,7 +761,7 @@ class CCodeGen:
                 lines.append("    *owned = value;")
                 lines.append(f"    {dyn} boxed;")
                 lines.append("    boxed.self = owned;")
-                lines.append(f"    boxed.vt = &pg_vt_{trait}_{target};")
+                lines.append(f"    boxed.vt = &pg_vt_{key}_{target};")
                 lines.append("    return boxed;")
                 lines.append("}")
                 lines.append("")
@@ -1927,7 +1979,7 @@ class CCodeGen:
         copy, so the scope exit of this `let` frees it through the same drop
         registry every other owning local uses.
         """
-        trait = dyn_type[len("pg_dyn_") :]
+        traits = self._dyn_traits(dyn_type)
         if not isinstance(stmt.pattern, A.PatIdent):
             raise C99UnsupportedError("destructuring a trait object", stmt.line)
         source = stmt.value
@@ -1940,14 +1992,15 @@ class CCodeGen:
             source = source.args[0]
         if not isinstance(source, A.StructLiteral):
             raise C99UnsupportedError(
-                f"`Box<dyn {trait}>` from this expression "
+                f"`Box<dyn {' + '.join(traits)}>` from this expression "
                 "(only `Box::new(Struct { .. })` allocates one)",
                 stmt.line,
             )
         target = source.path
-        if target not in self._dyn_targets.get(trait, []):
+        if any(target not in self._dyn_targets.get(trait, []) for trait in traits):
             raise C99UnsupportedError(
-                f"`{target}` does not implement `{trait}`", stmt.line
+                f"`{target}` does not implement `dyn {' + '.join(traits)}`",
+                stmt.line,
             )
         self._counter += 1
         c_name = f"v{self._counter}_{stmt.pattern.name}"
@@ -1964,20 +2017,23 @@ class CCodeGen:
         (`b.vt->area(b.self)`), so an arbitrary expression would be evaluated
         twice.
         """
-        trait = dyn_type[len("pg_dyn_") :]
+        traits = self._dyn_traits(dyn_type)
         if not isinstance(node.receiver, A.Ident):
             raise C99UnsupportedError(
-                f"`Box<dyn {trait}>` dispatch on a value that is not a local binding",
+                f"`Box<dyn {' + '.join(traits)}>` dispatch on a value that is not "
+                "a local binding",
                 node.line,
             )
-        methods = dict(self._traits[trait])
+        methods = dict(self._dyn_methods(traits, node.line))
         if node.method not in methods:
             raise C99UnsupportedError(
-                f"`{trait}` has no method `{node.method}`", node.line
+                f"`dyn {' + '.join(traits)}` has no method `{node.method}`",
+                node.line,
             )
         if node.args:
             raise C99UnsupportedError(
-                f"`{trait}::{node.method}` with arguments", node.line
+                f"`dyn {' + '.join(traits)}::{node.method}` with arguments",
+                node.line,
             )
         receiver = self._expr(node.receiver)
         return f"(({receiver}).vt->{node.method}(({receiver}).self))"
@@ -3449,6 +3505,7 @@ def emit(program: A.Program) -> str:
     ever sees concrete declarations: ``max<T>`` reaches it as ``max_i64`` and
     ``max_f64`` rather than as a type parameter it cannot represent.
     """
+    check_dyn_bound_ambiguity(program)
     return CCodeGen(program=monomorphize(program)).emit()
 
 

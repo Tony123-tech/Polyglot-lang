@@ -32,7 +32,6 @@ to work.
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
 | 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
-| 202 | `dyn Trait` with multiple bounds | The dyn lowering builds one vtable per trait; a `dyn A + B` vtable needs multiple dispatch slots and an upcast rule per backend. |
 | 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |

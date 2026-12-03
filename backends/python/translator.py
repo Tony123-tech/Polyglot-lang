@@ -788,20 +788,23 @@ class _DynValue:
         return f"dyn({self.value!r})"
 
 
-def _runtime_dyn(value, trait):
-    """Box `value` behind `trait`'s method names, bound to `value`'s class."""
+def _runtime_dyn(value, traits):
+    """Box `value` behind every trait in ``traits``, bound to its class."""
+    if not isinstance(traits, tuple):
+        traits = (traits,)
     table: dict = {}
-    for name in dir(trait):
-        if name.startswith("_"):
-            continue
-        method = getattr(type(value), name, None)
-        if method is not None:
-            table[name] = method
-            continue
-        # The concrete type does not provide this trait item. Answer with a
-        # named failure rather than a bare `AttributeError`, so the missing
-        # impl is traceable back to the trait (SPEC 10.139).
-        table[name] = _dyn_missing(trait, name)
+    for trait in traits:
+        for name in dir(trait):
+            if name.startswith("_"):
+                continue
+            method = getattr(type(value), name, None)
+            if method is not None:
+                table[name] = method
+                continue
+            # The concrete type does not provide this trait item. Answer with a
+            # named failure rather than a bare `AttributeError`, so the missing
+            # impl is traceable back to the trait (SPEC 10.139).
+            table.setdefault(name, _dyn_missing(trait, name))
     return _DynValue(value, table)
 
 
@@ -3726,19 +3729,24 @@ class Translator:
             self._current_impl_type = previous_impl_type
 
     @staticmethod
-    def _dyn_trait_name(ty) -> str | None:
-        """Trait name of a `Box<dyn Trait>` annotation, or None."""
+    def _dyn_trait_names(ty) -> tuple[str, ...]:
+        """Trait names of a `Box<dyn A + B>` annotation, or an empty tuple."""
         while isinstance(ty, TypeRef):
             ty = ty.inner
         if not isinstance(ty, TypeName) or ty.name != "Box" or len(ty.args) != 1:
-            return None
+            return ()
         inner = ty.args[0]
         if not isinstance(inner, TypeDynTrait) or not inner.bounds:
-            return None
-        bound = inner.bounds[0]
-        if isinstance(bound, TypeName):
-            return bound.name
-        return None
+            return ()
+        return tuple(
+            bound.name for bound in inner.bounds if isinstance(bound, TypeName)
+        )
+
+    @staticmethod
+    def _dyn_trait_name(ty) -> str | None:
+        """First trait name of a `Box<dyn Trait>` annotation, or None."""
+        names = Translator._dyn_trait_names(ty)
+        return names[0] if names else None
 
     @staticmethod
     def _vec_dyn_elem(ty):
@@ -3792,11 +3800,11 @@ class Translator:
         while isinstance(expected_ty, TypeRef):
             expected_ty = expected_ty.inner
         expected_ty = self._resolve_alias_type(expected_ty)
-        trait = self._dyn_trait_name(expected_ty)
-        if trait is not None:
+        traits = self._dyn_trait_names(expected_ty)
+        if traits:
             inner = self._box_new_value(node)
             return (
-                self._box_dyn(inner, trait)
+                self._box_dyn(inner, traits)
                 if inner is not None
                 else self.translate_expr(node)
             )
@@ -3823,11 +3831,19 @@ class Translator:
                     )
         return self.translate_expr(node)
 
-    def _box_dyn(self, value_node, trait: str) -> ast.expr:
+    def _box_dyn(self, value_node, traits: tuple[str, ...]) -> ast.expr:
         value = self.translate_expr(value_node)
+        trait_expr: ast.expr
+        if len(traits) == 1:
+            trait_expr = ast.Name(id=traits[0], ctx=ast.Load())
+        else:
+            trait_expr = ast.Tuple(
+                elts=[ast.Name(id=name, ctx=ast.Load()) for name in traits],
+                ctx=ast.Load(),
+            )
         return ast.Call(
             func=ast.Name(id="_dyn", ctx=ast.Load()),
-            args=[value, ast.Name(id=trait, ctx=ast.Load())],
+            args=[value, trait_expr],
             keywords=[],
         )
 

@@ -4,6 +4,11 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Box<dyn A + B>` keeps both bounds through parsing and lowers to one merged
+  vtable on Python, C99 and Zig; a concrete value must implement every bound
+  and a repeated bound or a method shared by two bounds is rejected
+  (SPEC 10.252).
+
 - `#[non_exhaustive]` survives parsing on `EnumDecl` and is emitted by the
   Rust backend; `Iterator::map` on `v.iter()` is now a lazy generator/`Map`
   that only runs on consumption, while `Vec::map` stays eager; and

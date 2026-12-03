@@ -258,6 +258,17 @@ class Parser:
         self.error(f"expected {want}, got {tok.type.name} {tok.value!r}", tok)
         raise AssertionError("unreachable")  # for type checkers
 
+    def _reject_duplicate_bounds(self, bounds: list[TypeName], context: str) -> None:
+        seen: set[str] = set()
+        for bound in bounds:
+            if bound.name in seen:
+                raise ParseError(
+                    f"duplicate bound `{bound.name}` in `{context}`",
+                    bound.line,
+                    bound.col,
+                )
+            seen.add(bound.name)
+
     def error(self, msg: str, tok: Token | None = None):
         tok = tok or self.peek()
         raise ParseError(msg, tok.line, tok.col)
@@ -847,6 +858,7 @@ class Parser:
             bounds = [self.parse_type_name()]
             while self.eat(TokenType.PLUS):
                 bounds.append(self.parse_type_name())
+            self._reject_duplicate_bounds(bounds, "impl")
             return TypeImplTrait(tok.line, tok.col, bounds)
 
         # dyn Trait
@@ -855,6 +867,7 @@ class Parser:
             bounds = [self.parse_type_name()]
             while self.eat(TokenType.PLUS):
                 bounds.append(self.parse_type_name())
+            self._reject_duplicate_bounds(bounds, "dyn")
             return TypeDynTrait(tok.line, tok.col, bounds)
 
         # ( ) or tuple
