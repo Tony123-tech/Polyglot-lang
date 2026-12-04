@@ -34,7 +34,7 @@ def _check_source(source: str) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "t.poly"
         path.write_text(source, encoding="utf-8")
-        return _run("check", str(path))
+        return _run("check", str(path), "--lang", "en")
 
 
 def test_every_public_code_has_a_wrong_and_a_fixed_example():

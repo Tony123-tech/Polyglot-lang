@@ -194,3 +194,9 @@ def test_include_with_non_string_argument_is_parse_error(tmp_path: Path):
     assert run.returncode == 1
     assert "include path string" in run.stderr
     assert "NUMBER" in run.stderr
+
+
+@pytest.fixture(autouse=True)
+def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
+    monkeypatch.setenv("POLYGLOT_LANG", "en")

@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from api.repl import ReplSession, repl_loop
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -113,3 +115,9 @@ def test_repl_command_pipes_lines_and_exits_zero():
     assert "42" in result.stdout
     assert "5" in result.stdout
     assert "error[E001]" in result.stderr
+
+
+@pytest.fixture(autouse=True)
+def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
+    monkeypatch.setenv("POLYGLOT_LANG", "en")

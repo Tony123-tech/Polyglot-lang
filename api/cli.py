@@ -115,7 +115,28 @@ def _load_program(path: str) -> Program:
     return program
 
 
+#: Language chosen for diagnostic blocks. ``None`` means "ask the resolver",
+#: which reads ``POLYGLOT_LANG`` and then the catalog default.
+_DIAG_LANG: str | None = None
+
+
+def _diag_lang() -> str:
+    """The language diagnostics print in: ``--lang``, env, then the default."""
+    from api.i18n import resolve_lang
+
+    return resolve_lang(_DIAG_LANG)
+
+
 def _format_five_line(error: Exception) -> str:
+    """Format an error for the terminal in the resolved language."""
+    block = _format_five_line_english(error)
+    from api.diag_lang import render
+
+    localised = render(block, _diag_lang())
+    return block if localised is None else localised
+
+
+def _format_five_line_english(error: Exception) -> str:
     """Format an error using the toolchain five-line/six-line format."""
     if isinstance(error, (TerminationError, IncludeCycleError, IncludeNotFoundError)):
         return error.format()
@@ -2876,6 +2897,8 @@ def main(argv: list[str] | None = None) -> int:
         values[key] = value
     configure(values)
     args = parser.parse_args(argv)
+    global _DIAG_LANG
+    _DIAG_LANG = getattr(args, "lang", None)
     try:
         return int(args.func(args))
     except UntrustedCompileError as error:

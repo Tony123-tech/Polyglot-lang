@@ -402,3 +402,9 @@ def test_public_codes_include_e009():
     assert error.code == "E009"
     assert "clone" in error.help_text
     assert "error[E009]" in error.format()
+
+
+@pytest.fixture(autouse=True)
+def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
+    monkeypatch.setenv("POLYGLOT_LANG", "en")

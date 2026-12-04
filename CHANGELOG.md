@@ -4,6 +4,15 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The diagnostic block `check`, `run`, `build` and `fix` print now defaults to
+  Traditional Chinese: the head comes from the catalog's own
+  title/meaning/tip, the frame (`錯誤`, `意思`, `提示`, `位置`) from
+  `api/diag_lang`, and the sentence the compiler raised is kept verbatim under
+  `原文`. `--lang en` / `POLYGLOT_LANG=en` reproduce the old English block byte
+  for byte; a catalog with no envelope keeps the English block whole. LSP
+  diagnostics, `--json` and exception text stay English (SPEC 8.23.13, 10.254,
+  and the revised 10.120).
+
 - `#[repr(C)]` and `#[repr(packed)]` now select declaration-order layout on the
   Rust, C99 and Zig lowerings; generic structs are rejected where no single
   layout exists. The stale `#[repr(C)]`, `#[repr(transparent)]` and
