@@ -335,9 +335,3 @@ def test_cli_subprocess_boundary_still_works():
     result = _run_cli_subprocess("run", "examples/hello.poly")
     assert result.returncode == 0
     assert result.stdout.strip() == "5"
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

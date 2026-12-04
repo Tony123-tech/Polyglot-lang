@@ -184,9 +184,3 @@ def test_new_without_tutorial_writes_only_the_starter(tmp_path: Path):
 @pytest.mark.parametrize("flag", ["--tutorial"])
 def test_tutorial_flag_is_documented_in_help(flag: str):
     assert flag in _run("new", "--help").stdout
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

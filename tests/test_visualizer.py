@@ -646,9 +646,3 @@ def test_server_post_accepts_same_origin_with_token():
         )
     assert status == 200
     assert payload["ok"] is True
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

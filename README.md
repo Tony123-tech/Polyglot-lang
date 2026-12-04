@@ -1,7 +1,7 @@
 # polyglot-lang
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4036%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4038%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -45,10 +45,10 @@ this month.
 - **A spec that admits what it hasn't done.** Section 13 is marked roadmap, the
   WASM backend is called compute-only, and 10.58 states exactly where backend
   parity stops.
-- **Chinese diagnostics by default.** The diagnostic block prints in Traditional
-  Chinese out of the box — the code's meaning and tip from the hand-written
-  catalog, the compiler's own sentence kept verbatim underneath — and
-  `--lang en` / `POLYGLOT_LANG=en` returns the English block byte for byte.
+- **English by default, eight catalogs on request.** The diagnostic block and
+  `explain` print English out of the box; `--lang zh-Hant` (or `zh-Hans`, `ja`,
+  `es`, `ru`, `hi`, `yue`) switches them, keeping the compiler's own sentence
+  verbatim underneath the translated frame.
 - Types are checked at compile time; bindings are immutable unless you write
   `let mut`. Stable codes `E001`, `E002`, `E003`, `E004`, `E005`, `E006`, `E007`,
   `E008`, `E009`, `E010`, `E011`, `E012` carry fix hints (`polyglot explain E001`),
@@ -79,7 +79,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4036 passed, 0 skipped, 809 deselected (`pytest -q`,
+**Current test status:** 4038 passed, 0 skipped, 809 deselected (`pytest -q`,
 305s on this two-core VM with `cargo` on `PATH`); 701 passed, 4114 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).

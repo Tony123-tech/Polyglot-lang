@@ -5,11 +5,14 @@ is valid YAML for any parser, and it is also readable by this module without
 PyYAML: the runtime dependency list has no YAML library and adding one to
 translate nine error codes would be a poor trade.
 
-What the catalog covers: the `explain` metadata (title, meaning, tip) and the
-plain-language paragraph per code. What it does not cover: the compiler's inline
-diagnostics, which are assembled from live values (types, spans, path names) at
-the raise site. Those stay English, and `polyglot explain` says so rather than
-implying a full translation.
+What the catalog covers: the `explain` metadata (title, meaning, tip), the
+plain-language paragraph per code, and the frame `api.diag_lang` puts around a
+printed diagnostic block. The compiler's sentence inside that block is still
+assembled from live values (types, spans, path names) at the raise site, so it
+is printed verbatim rather than translated.
+
+English is the default because it is the language most readers of a young
+compiler already have; every other catalog is one flag away.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from pathlib import Path
 CATALOG_DIR = Path(__file__).resolve().parent.parent / "i18n"
 
 #: Catalog served when no flag or environment override names one.
-DEFAULT_LANG = "zh-Hant"
+DEFAULT_LANG = "en"
 #: Environment override, checked after ``--lang`` and before the default.
 ENV_VAR = "POLYGLOT_LANG"
 

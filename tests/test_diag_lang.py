@@ -1,10 +1,11 @@
-"""SPEC 8.23.13: the CLI's diagnostic block defaults to Traditional Chinese.
+"""SPEC 8.23.13: the CLI's diagnostic block is English by default.
 
 The block itself is assembled at the raise site, so the localisation happens in
 ``api.diag_lang`` at the printing boundary: the code's hand-written
-title/meaning/tip plus a Chinese envelope, with the compiler's original sentence
-kept underneath. ``--lang en`` (or ``POLYGLOT_LANG=en``) must reproduce the old
-English block byte for byte.
+title/meaning/tip plus a translated envelope, with the compiler's original
+sentence kept underneath. English is the default, so no flag means the old block
+byte for byte; ``--lang zh-Hant`` (or ``POLYGLOT_LANG=zh-Hant``) asks for the
+Chinese frame.
 """
 
 from __future__ import annotations
@@ -62,9 +63,25 @@ def _source_file(directory: str) -> str:
     return str(path)
 
 
-def test_check_defaults_to_traditional_chinese_without_a_flag_or_env() -> None:
+def test_check_prints_the_english_block_without_a_flag_or_env() -> None:
     with tempfile.TemporaryDirectory() as d:
         result = _run("check", _source_file(d))
+    assert result.returncode == 1
+    assert ENGLISH_BLOCK in result.stderr
+    assert "錯誤" not in result.stderr
+
+
+def test_run_prints_the_english_block_by_default() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        result = _run("run", _source_file(d))
+    assert result.returncode == 1
+    assert ENGLISH_BLOCK in result.stderr
+    assert "錯誤" not in result.stderr
+
+
+def test_lang_flag_selects_traditional_chinese() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        result = _run("check", _source_file(d), "--lang", "zh-Hant")
     assert result.returncode == 1
     assert result.stderr.startswith("錯誤[E001]：型別不符\n")
     assert "  意思：" in result.stderr
@@ -72,41 +89,32 @@ def test_check_defaults_to_traditional_chinese_without_a_flag_or_env() -> None:
     assert "  位置：第 2 行，第 7 列" in result.stderr
 
 
+def test_lang_env_var_selects_traditional_chinese() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        result = _run("check", _source_file(d), lang="zh-Hant")
+    assert result.stderr.startswith("錯誤[E001]：型別不符\n")
+
+
 def test_localised_block_keeps_the_compiler_sentence_verbatim() -> None:
     with tempfile.TemporaryDirectory() as d:
-        result = _run("check", _source_file(d))
+        result = _run("check", _source_file(d), "--lang", "zh-Hant")
     assert "  原文：\n    type mismatch at line 2, column 7\n" in result.stderr
     assert "      found:    usize\n" in result.stderr
     assert "      expected: i64\n" in result.stderr
 
 
-def test_check_lang_en_restores_the_original_english_block() -> None:
+def test_run_honours_the_lang_flag_too() -> None:
     with tempfile.TemporaryDirectory() as d:
-        result = _run("check", _source_file(d), "--lang", "en")
-    assert result.returncode == 1
-    assert ENGLISH_BLOCK in result.stderr
-    assert "錯誤" not in result.stderr
-
-
-def test_lang_env_var_en_restores_the_original_english_block() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        result = _run("check", _source_file(d), lang="en")
-    assert ENGLISH_BLOCK in result.stderr
-    assert "錯誤" not in result.stderr
-
-
-def test_run_uses_the_same_default_block() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        result = _run("run", _source_file(d))
+        result = _run("run", _source_file(d), "--lang", "zh-Hant")
     assert result.returncode == 1
     assert result.stderr.startswith("錯誤[E001]：型別不符\n")
 
 
-def test_run_honours_the_environment_variable() -> None:
+def test_build_honours_the_lang_flag_too() -> None:
     with tempfile.TemporaryDirectory() as d:
-        result = _run("run", _source_file(d), lang="en")
-    assert ENGLISH_BLOCK in result.stderr
-    assert "錯誤" not in result.stderr
+        result = _run("build", _source_file(d), "--lang", "zh-Hant")
+    assert result.returncode == 1
+    assert result.stderr.startswith("錯誤[E001]：型別不符\n")
 
 
 def test_simplified_chinese_gets_its_own_envelope() -> None:
@@ -122,16 +130,26 @@ def test_a_catalog_without_an_envelope_keeps_the_english_block() -> None:
     assert ENGLISH_BLOCK in result.stderr
 
 
-def test_first_line_only_consumers_see_the_localised_head() -> None:
+def test_first_line_only_consumers_follow_the_flag() -> None:
     with tempfile.TemporaryDirectory() as d:
-        result = _run("check", "--quiet", _source_file(d))
-    assert result.stderr.strip() == "錯誤[E001]：型別不符"
+        english = _run("check", "--quiet", _source_file(d))
+    assert english.stderr.strip() == "error[E001]: type mismatch at line 2, column 7"
+
+    with tempfile.TemporaryDirectory() as d:
+        chinese = _run("check", "--quiet", _source_file(d), "--lang", "zh-Hant")
+    assert chinese.stderr.strip() == "錯誤[E001]：型別不符"
 
 
 def test_render_ignores_blocks_it_did_not_produce() -> None:
     traceback = 'Traceback (most recent call last):\n  File "x.py", line 1\n'
     assert diag_lang.render(traceback, "zh-Hant") is None
     assert diag_lang.render("", "zh-Hant") is None
+
+
+def test_render_leaves_an_uncoded_diagnostic_in_english() -> None:
+    """No code means no catalog entry to head the block with."""
+    block = "error: expected item, got IDENT 'include' at 1:1\n  at: line 1, column 1\n"
+    assert diag_lang.render(block, "zh-Hant") is None
 
 
 def test_render_reports_an_unknown_position_without_inventing_one() -> None:
@@ -158,5 +176,5 @@ def test_render_returns_none_for_english() -> None:
 @pytest.mark.parametrize("lang", ["zh-TW", "zh-HK", "繁體", "traditional"])
 def test_aliases_reach_the_traditional_chinese_envelope(lang: str) -> None:
     with tempfile.TemporaryDirectory() as d:
-        result = _run("check", _source_file(d), lang=lang)
+        result = _run("check", _source_file(d), "--lang", lang)
     assert result.stderr.startswith("錯誤[E001]：型別不符\n")

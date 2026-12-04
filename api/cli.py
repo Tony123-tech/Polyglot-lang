@@ -1889,6 +1889,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_p.add_argument("file", help="Path to the .poly file")
     run_p.add_argument(
+        "--lang",
+        default=None,
+        help=(
+            "Language for the printed diagnostic (see i18n/*.yaml; default en, "
+            "override with POLYGLOT_LANG or --lang zh-Hant)"
+        ),
+    )
+
+    run_p.add_argument(
         "--backend",
         choices=["python", "native", "wasm", "jit", "zig", "c99"],
         default="python",
@@ -2025,8 +2034,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--lang",
         default=None,
         help=(
-            "Message language (see i18n/*.yaml; default zh-Hant, "
-            "override with POLYGLOT_LANG or --lang en)"
+            "Message language (see i18n/*.yaml; default en, override with "
+            "POLYGLOT_LANG or --lang zh-Hant)"
         ),
     )
     explain_p.add_argument(
@@ -2073,6 +2082,15 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     build_p.add_argument("file", help="Path to the .poly file")
+    build_p.add_argument(
+        "--lang",
+        default=None,
+        help=(
+            "Language for the printed diagnostic (see i18n/*.yaml; default en, "
+            "override with POLYGLOT_LANG or --lang zh-Hant)"
+        ),
+    )
+
     build_p.add_argument(
         "--backend",
         choices=["python", "native", "wasm", "zig"],
@@ -2138,8 +2156,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--lang",
         default=None,
         help=(
-            "Language for --beginner text (see i18n/*.yaml; default zh-Hant, "
-            "override with POLYGLOT_LANG or --lang en)"
+            "Language for the printed diagnostic and --beginner text "
+            "(see i18n/*.yaml; default en, override with POLYGLOT_LANG or "
+            "--lang zh-Hant)"
         ),
     )
     check_p.add_argument(
@@ -2617,6 +2636,15 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     fix_p.add_argument("file", help="Path to the .poly file to fix in place")
+    fix_p.add_argument(
+        "--lang",
+        default=None,
+        help=(
+            "Language for the printed diagnostic (see i18n/*.yaml; default en, "
+            "override with POLYGLOT_LANG or --lang zh-Hant)"
+        ),
+    )
+
     fix_p.add_argument(
         "--cross-backend",
         action="store_true",

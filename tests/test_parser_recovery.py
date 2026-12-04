@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from compiler.core.ast_nodes import FnDecl
 from compiler.core.lexer import lex
 from compiler.core.parser import ParseError, parse, parse_recovering
@@ -92,9 +90,3 @@ fn f(a: i64) -> i64 {
     assert len(body.stmts) == 1
     assert body.tail is not None
     assert type(body.tail).__name__ == "Binary"
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

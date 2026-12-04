@@ -91,11 +91,11 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | Command | What it does |
 |---------|--------------|
 | `new` | Creates a directory with a runnable `main.poly` and a short README; refuses to overwrite a non-empty directory. `--tutorial` also writes `TUTORIAL.md` and `exercises/cast.poly`, a file broken on purpose on line 5 so the walkthrough can show `check`, the source frame, and `fix` on a real error. |
-| `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. `--lang <code>` serves translated prose from `i18n/*.yaml` (default `zh-Hant`; `--lang en` or `POLYGLOT_LANG=en` switches back) and states that the code samples stay English; `--wiki --out FILE` writes the static error-code page (`docs/error-codes.html`). `--example` prints only the recorded snippet and says whether it spans files or is a command line, rather than presenting a fragment as a runnable program. |
-| `run` | Compiles and executes a file; prints `main()`'s return value when present. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. `--watch` re-runs on every save, printing the diagnostic of a broken edit and staying up; Ctrl-C exits 0. |
-| `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--incremental` reuses per-function Rust fragments across native rebuilds. |
-| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error; `--beginner` appends a plain-language paragraph after each diagnostic without removing the technical block. `--lang` selects the language of that paragraph and of the diagnostic block itself (default `zh-Hant`; `--lang en` restores the English block byte for byte). |
-| `fix` | Applies the first diagnostic's fix hint in place — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. `--cross-backend` instead runs the file on both backends and, when Python accepts it and native rejects it, prints the native code and one verified next move; a missing toolchain exits 2 as unavailable. |
+| `explain` | Prints what an error code means plus a wrong and a fixed example; omit the code to list every code. Every code has both halves, and the `E001`, `E002` and `E009` examples are run through `check` by the test suite. `--lang <code>` serves translated prose from `i18n/*.yaml` (default `en`; `--lang zh-Hant` or `POLYGLOT_LANG=zh-Hant` switches) and states that the code samples stay English; `--wiki --out FILE` writes the static error-code page (`docs/error-codes.html`). `--example` prints only the recorded snippet and says whether it spans files or is a command line, rather than presenting a fragment as a runnable program. |
+| `run` | Compiles and executes a file; prints `main()`'s return value when present. `--lang` selects the diagnostic language. `--target-width 32\|64` simulates that `usize`/`isize` width on the Python backend only. `--watch` re-runs on every save, printing the diagnostic of a broken edit and staying up; Ctrl-C exits 0. |
+| `build` | Compiles only. Native emits an extension module, WASM writes a `.wat`, Zig copies a C-ABI dynamic library. All print the artifact path. `--lang` selects the diagnostic language. `--incremental` reuses per-function Rust fragments across native rebuilds. |
+| `check` | Parses, translates (Python path only — no `--backend`), and runs `#[terminates]` checks without executing. `--all-errors` reports every top-level parse error; `--beginner` appends a plain-language paragraph after each diagnostic without removing the technical block. `--lang` selects the language of that paragraph and of the diagnostic block itself (default `en`, so the block is byte-for-byte what the compiler raised; `--lang zh-Hant` prints the Chinese frame). |
+| `fix` | Applies the first diagnostic's fix hint in place (`--lang` selects the diagnostic language) — only the edits the compiler produced (the `E001` cast, the `E009` `.clone()`), never a guess. `--check` reports the edit without writing; a clean file is a no-op; a hint with no edit is printed and the file left alone. `--cross-backend` instead runs the file on both backends and, when Python accepts it and native rejects it, prints the native code and one verified next move; a missing toolchain exits 2 as unavailable. |
 | `lint` | Reports dead code and inline suggestions: a `let` whose name is never read in its function, a function never called from another function (`main`, `pub`, `#[no_mangle]`, and `_`-prefixed bindings are exempt), and a function at or below 20 AST nodes that two other call sites use — the last one suggests `#[inline]`. Warnings go to stderr, exit code stays 0. `--cross-file ROOT` decides uncalled functions from the union of calls over every `.poly` file under the root and prints `path:line:col`. `--no-inline` and `--inline-only` select the halves. A use inside a macro token counts as unused, and a function passed as a value counts as uncalled; both are limits of a name-level scan, not a resolver. |
 | `hoist` | Finds `let` declarations in a loop body's first level whose value cannot change across iterations and prints where they would move. `--apply` rewrites the file, `--check` exits 1 when there is work. Calls are never hoisted because they may have side effects, and neither is a value that reads the loop variable or a name assigned in the loop. |
 | `why` | With a file, prints the normal diagnostic, then for `E001` a three-step explanation: what the annotation asks for, what shape the initialiser has, and why the two types do not unify. The output says the checker records no unification steps — it is reconstructed from the diagnostic and the AST, not a recorded trace. Other codes get the diagnostic alone. `--file PATH` instead walks every typed binding and reports declared vs inferred type with the rule that produced it; literals that adapt to the annotation are marked as such, not as conflicts, and the output states that the walk is reconstructed because the checker records no unification steps. |
@@ -175,18 +175,19 @@ pytest -q tests/test_mojo_bridge.py
   test checks that every code has a title, meaning and tip in both catalogs.
 - The diagnostic block is localised at the printing boundary, not at the raise
   site: the catalog supplies the head, `api/diag_lang` supplies the frame, and
-  the compiler's sentence is reproduced verbatim under `原文`. `--lang en`,
-  `POLYGLOT_LANG=en` and any catalog without an envelope print the English block
-  unchanged; a diagnostic with no stable code stays English because no catalog
-  entry can head it; `run`, `build` and `fix` read `POLYGLOT_LANG` because they
-  carry no `--lang`.
+  the compiler's sentence is reproduced verbatim under `原文`. English is the
+  default, so the block is byte-for-byte what the compiler raised until a flag
+  asks otherwise: `--lang zh-Hant` on `explain`, `check`, `run`, `build` and
+  `fix`, or `POLYGLOT_LANG` for a whole shell. Any catalog without an envelope
+  keeps the English block, and a diagnostic with no stable code stays English
+  because no catalog entry can head it.
 - `python tools/release_gate.py --quick` (or `--full`, `--jobs N`) runs the
   unified 14-stage release gate (lint, drift, pytest, hard-frames-parity,
   research-frames, fuzz, cargo checks, docs, distribution, benchmarks) and emits
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 4036 passed, 0 skipped, 809 deselected (`pytest -q`,
+**Current test status:** 4038 passed, 0 skipped, 809 deselected (`pytest -q`,
 305s on two cores with `cargo` on `PATH`); 701 passed, 4114 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).

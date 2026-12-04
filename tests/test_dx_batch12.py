@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from backends.rust.codegen import RustCodegen
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
@@ -114,9 +112,3 @@ def test_rename_dry_run_does_not_write(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert "would rename" in result.stdout
     assert "add" in path.read_text()
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

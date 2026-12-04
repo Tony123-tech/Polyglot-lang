@@ -8,8 +8,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from api.frames import annotated_frame, code_frame, offset_to_line_col, ownership_frames
 from backends.borrow_checker import check_program_borrows
 from backends.move_check import MoveError
@@ -169,9 +167,3 @@ def test_cli_json_output_carries_no_frame():
     assert result.returncode == 1
     assert "moved here" not in result.stderr
     assert result.stderr.lstrip().startswith("{")
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

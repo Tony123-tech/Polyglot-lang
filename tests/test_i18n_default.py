@@ -1,9 +1,10 @@
-"""Traditional Chinese is the shipped default message language (SPEC 10.120).
+"""English is the shipped default message language (SPEC 10.120).
 
-The catalog layer already served `--lang`; what changed here is the resolution
-order: `--lang`, then `POLYGLOT_LANG`, then the default, which is now `zh-Hant`
-rather than `en`. `en` stays reachable as an explicit choice so the English
-catalog keeps its role as the generated source of truth.
+The catalog layer already served `--lang`; what the resolution order fixes is
+that `--lang` wins, then `POLYGLOT_LANG`, then the default, and the default is
+`en` because that is the language most readers of a young compiler arrive with.
+Every other catalog is one flag away, and `zh-Hant` stays hand-written rather
+than generated.
 """
 
 from __future__ import annotations
@@ -35,16 +36,16 @@ def _run_cli(*args: str, env_lang: str | None = None):
             os.environ["POLYGLOT_LANG"] = previous
 
 
-def test_default_language_is_traditional_chinese():
-    assert i18n.DEFAULT_LANG == "zh-Hant"
+def test_default_language_is_english():
+    assert i18n.DEFAULT_LANG == "en"
 
 
 def test_resolution_order_is_flag_then_env_then_default():
-    assert i18n.resolve_lang(None) == "zh-Hant"
-    os.environ["POLYGLOT_LANG"] = "en"
+    assert i18n.resolve_lang(None) == "en"
+    os.environ["POLYGLOT_LANG"] = "zh-Hant"
     try:
-        assert i18n.resolve_lang(None) == "en"
-        assert i18n.resolve_lang("zh-Hant") == "zh-Hant"
+        assert i18n.resolve_lang(None) == "zh-Hant"
+        assert i18n.resolve_lang("ja") == "ja"
     finally:
         os.environ.pop("POLYGLOT_LANG")
 
@@ -62,41 +63,39 @@ def test_unknown_language_is_still_refused():
     assert "zh-Hant" in str(caught.value)
 
 
-def test_explain_defaults_to_chinese_labels():
+def test_explain_defaults_to_english_labels():
     result = _run_cli("explain", "E001")
+    assert result.returncode == 0
+    assert "type mismatch" in result.stdout
+    assert "  Meaning:" in result.stdout
+    assert "意思：" not in result.stdout
+
+
+def test_explain_speaks_traditional_chinese_on_request():
+    result = _run_cli("explain", "E001", "--lang", "zh-Hant")
     assert result.returncode == 0
     assert "型別不符" in result.stdout
     assert "意思：" in result.stdout
     assert "錯誤寫法：" in result.stdout
-    assert "提示：" in result.stdout
-    assert "Meaning:" not in result.stdout
 
 
-def test_explain_still_speaks_english_on_request():
-    result = _run_cli("explain", "E001", "--lang", "en")
+def test_environment_variable_changes_the_language():
+    result = _run_cli("explain", "E001", env_lang="zh-Hant")
     assert result.returncode == 0
-    assert "type mismatch" in result.stdout
-    assert "  Meaning:" in result.stdout
-    assert "型別不符" not in result.stdout
-
-
-def test_environment_variable_flips_the_default():
-    result = _run_cli("explain", "E001", env_lang="en")
-    assert result.returncode == 0
-    assert "  Meaning:" in result.stdout
+    assert " 意思：" in result.stdout
 
 
 def test_the_flag_wins_over_the_environment():
-    result = _run_cli("explain", "E001", "--lang", "zh-Hant", env_lang="en")
+    result = _run_cli("explain", "E001", "--lang", "en", env_lang="zh-Hant")
     assert result.returncode == 0
-    assert "意思：" in result.stdout
+    assert "  Meaning:" in result.stdout
+    assert "意思：" not in result.stdout
 
 
-def test_code_list_is_translated_by_default():
+def test_code_list_is_english_by_default():
     result = _run_cli("explain")
     assert result.returncode == 0
-    assert "Polyglot 錯誤碼：" in result.stdout
-    assert "型別不符" in result.stdout
+    assert "Polyglot error codes:" in result.stdout
 
 
 def test_unknown_language_on_the_cli_exits_two_with_the_catalogs():
@@ -106,16 +105,20 @@ def test_unknown_language_on_the_cli_exits_two_with_the_catalogs():
     assert f"available: {expected}" in result.stderr
 
 
-def test_beginner_paragraph_defaults_to_chinese(tmp_path: Path):
+def test_beginner_paragraph_follows_the_flag(tmp_path: Path):
     file = tmp_path / "bad.poly"
     file.write_text(
         "fn main() -> i64 { let x: i64 = 1; assert_type::<f64>(x); x }\n",
         encoding="utf-8",
     )
-    result = _run_cli("check", str(file), "--beginner")
-    assert result.returncode == 1
-    assert "plain:" in result.stderr
-    assert "型別" in result.stderr
+    default = _run_cli("check", str(file), "--beginner")
+    assert default.returncode == 1
+    assert "plain:" in default.stderr
+    assert "型別" not in default.stderr
+
+    chinese = _run_cli("check", str(file), "--beginner", "--lang", "zh-Hant")
+    assert chinese.returncode == 1
+    assert "型別" in chinese.stderr
 
 
 def test_both_catalogs_carry_the_translated_labels():

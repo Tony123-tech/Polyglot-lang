@@ -329,9 +329,3 @@ def test_debug_command_reads_a_script_file(tmp_path: Path):
     )
     assert result.returncode == 0
     assert "base = 1" in result.stdout
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")

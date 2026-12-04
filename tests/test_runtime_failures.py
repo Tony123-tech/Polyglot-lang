@@ -247,9 +247,3 @@ def test_both_backends_agree_on_the_reported_failure(source: str, tmp_path: Path
     zig_lines = zig_run.stderr.strip().splitlines()
     assert python_lines[0] == zig_lines[0]
     assert python_lines[-1].strip() == zig_lines[-1].strip()
-
-
-@pytest.fixture(autouse=True)
-def _english_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the English diagnostic block these tests assert (SPEC 8.23)."""
-    monkeypatch.setenv("POLYGLOT_LANG", "en")
