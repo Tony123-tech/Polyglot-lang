@@ -2249,6 +2249,15 @@ class RustCodegen:
                     s.col,
                 )
             self.emit("#[repr(transparent)]")
+        elif "packed" in reprs:
+            if s.generics:
+                raise TranslateError(
+                    "#[repr(packed)] requires a concrete struct; generic layout "
+                    "depends on the instantiation",
+                    s.line,
+                    s.col,
+                )
+            self.emit("#[repr(C, packed)]")
         elif "C" in reprs:
             if s.generics:
                 raise TranslateError(

@@ -905,7 +905,7 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_struct(self, decl: StructDecl) -> None:
         name = decl.name
-        if _has_attr(decl, "packed"):
+        if _has_attr(decl, "packed") or _has_repr(decl, "packed"):
             self._emit_packed_struct(decl)
             return
         if _has_repr(decl, "C"):

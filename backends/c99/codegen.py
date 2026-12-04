@@ -332,6 +332,7 @@ class CCodeGen:
     #: Element C type -> the ``pg_vec_<slug>`` struct instantiated for it.
     _vecs: dict[str, str] = field(default_factory=dict)
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    _packed_structs: set[str] = field(default_factory=set)
     #: Top-level enums, mapped to their variants in declaration order. A unit
     #: enum renders a plain C ``typedef enum``; an enum with a payload variant
     #: renders a tag enum plus a tagged struct. Payload variants carry one
@@ -436,7 +437,8 @@ class CCodeGen:
         ]
         for name, fields in self._structs.items():
             members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
-            header.append(f"typedef struct {{ {members}; }} pg_{name};")
+            packed = " __attribute__((packed))" if name in self._packed_structs else ""
+            header.append(f"typedef struct{packed} {{ {members}; }} pg_{name};")
             header.append("")
             if self._struct_owns_heap(f"pg_{name}", 0):
                 header.extend(self._struct_drop_body(name, fields))
@@ -783,6 +785,13 @@ class CCodeGen:
                     (fname, self._type_of(fty, item.line))
                     for fname, fty, _pub in item.fields
                 ]
+                if any(
+                    attr.name == "repr"
+                    and "packed"
+                    in {part.strip() for part in (attr.args or "").split(",")}
+                    for attr in item.attributes
+                ):
+                    self._packed_structs.add(item.name)
             elif isinstance(item, A.EnumDecl):
                 if item.generics:
                     raise C99UnsupportedError("generic enum", item.line)

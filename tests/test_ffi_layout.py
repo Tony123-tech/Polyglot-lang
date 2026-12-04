@@ -28,6 +28,42 @@ fn pair_sum(pair: Pair) -> i64 {
 
 SOURCE = SOURCES["repr_c"]
 
+SOURCES["repr_packed"] = """\
+#[repr(packed)]
+struct PackedPair { left: i64, right: i64 }
+
+fn make_packed(left: i64, right: i64) -> PackedPair {
+    PackedPair { left: left, right: right }
+}
+
+fn packed_sum(pair: PackedPair) -> i64 {
+    pair.left + pair.right
+}
+"""
+
+
+def test_repr_packed_keeps_the_attribute_on_the_struct() -> None:
+    struct = parse(lex(SOURCES["repr_packed"])).items[0]
+    assert [(attr.name, attr.args) for attr in struct.attributes] == [
+        ("repr", "packed")
+    ]
+
+
+def test_rust_emits_repr_c_packed() -> None:
+    source = RustCodegen().generate(parse(lex(SOURCES["repr_packed"])))
+    assert "#[repr(C, packed)]" in source
+
+
+def test_c99_emits_packed_attribute() -> None:
+    backend = CCodeGen(program=parse(lex(SOURCES["repr_packed"])))
+    source = backend.emit()
+    assert "typedef struct __attribute__((packed))" in source
+
+
+def test_zig_emits_a_packed_struct() -> None:
+    source = ZigCodegen("t").generate(parse(lex(SOURCES["repr_packed"])))
+    assert "const PackedPair = packed struct {" in source
+
 
 def test_repr_c_keeps_the_attribute_on_the_struct() -> None:
     program = parse(lex(SOURCE))
@@ -58,6 +94,12 @@ def test_c99_keeps_declaration_order() -> None:
 def test_native_repr_c_round_trip(native_ns) -> None:
     pair = native_ns["make_pair"](2, 5)
     assert native_ns["pair_sum"](pair) == 7
+
+
+@pytest.mark.native
+def test_native_repr_packed_round_trip(native_ns) -> None:
+    pair = native_ns["make_packed"](2, 5)
+    assert native_ns["packed_sum"](pair) == 7
 
 
 def test_python_keeps_field_semantics() -> None:

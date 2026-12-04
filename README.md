@@ -36,7 +36,7 @@ this month.
 - **Six backends, one CLI.** Python runs anywhere with no toolchain; native
   compiles to a PyO3 extension; WASM, Zig and C99 are opt-in research modes whose
   limits are written down rather than glossed over.
-- **Layout attributes where they mean something.** `#[repr(C)]` selects
+- **Layout attributes where they mean something.** `#[repr(C)]` and `#[repr(packed)]` select
   declaration order on Rust, C99 and Zig; Python keeps its dict semantics, and
   `#[repr(transparent)]` is validated before either native backend emits it.
 - **Borrowed design, honestly labelled.** Gleam-style total ADTs, Elixir/OTP
@@ -75,7 +75,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4015 passed, 0 skipped, 809 deselected (`pytest -q`,
+**Current test status:** 4019 passed, 0 skipped, 809 deselected (`pytest -q`,
 305s on this two-core VM with `cargo` on `PATH`); 701 passed, 4114 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).

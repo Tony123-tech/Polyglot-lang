@@ -4,10 +4,10 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
-- `#[repr(C)]` now selects declaration-order layout on the Rust, C99 and Zig
-  lowerings; generic structs are rejected where no single layout exists. The
-  stale `#[repr(C)]` and `#[repr(transparent)]` rows leave the skip table
-  (SPEC 8.23.12, 10.253).
+- `#[repr(C)]` and `#[repr(packed)]` now select declaration-order layout on the
+  Rust, C99 and Zig lowerings; generic structs are rejected where no single
+  layout exists. The stale `#[repr(C)]`, `#[repr(transparent)]` and
+  `#[repr(packed)]` rows leave the skip table (SPEC 8.23.12, 10.253).
 
 - Test policy: JIT tests carry a `jit` marker and run in a dedicated macOS
   arm64 job that asserts the host before starting; external-checkout audits are
