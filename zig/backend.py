@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -131,6 +132,24 @@ from zig.intrinsics import (
 
 class ZigCompileError(RuntimeError):
     pass
+
+
+def _walk_ast(node: Any) -> Iterable[Any]:
+    """Yield every AST node under *node* (pre-order, dataclass fields only)."""
+    yield node
+    if node is None or isinstance(node, (str, bytes, int, float, bool)):
+        return
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _walk_ast(item)
+        return
+    fields_ = getattr(type(node), "__dataclass_fields__", None)
+    if not fields_:
+        return
+    for name in fields_:
+        if name in {"line", "col", "span"}:
+            continue
+        yield from _walk_ast(getattr(node, name, None))
 
 
 def _fail(
@@ -529,7 +548,49 @@ class ZigCodegen:
     # Module assembly
     # ------------------------------------------------------------------
 
+    #: The synchronisation layer needs a thread model; the zig backend emits a
+    #: single-threaded program, so name the construct instead of letting
+    #: `zig build-lib` report an undefined symbol.
+    _THREAD_LAYER_NAMES = frozenset(
+        {
+            "Condvar",
+            "Barrier",
+            "Mutex",
+            "RwLock",
+            "AtomicBool",
+            "AtomicI32",
+            "AtomicI64",
+            "AtomicU32",
+            "AtomicU64",
+            "AtomicUsize",
+            "Ordering",
+        }
+    )
+
+    def _reject_thread_layer(self, program: Program) -> None:
+        for item in program.items:
+            for node in _walk_ast(item):
+                path = getattr(node, "path", None)
+                segments = getattr(path, "segments", None) or getattr(
+                    node, "segments", None
+                )
+                if not segments:
+                    continue
+                head = segments[0]
+                if head in self._THREAD_LAYER_NAMES or (
+                    head == "thread" and len(segments) > 1
+                ):
+                    _fail(
+                        "E003",
+                        "the thread and lock layer "
+                        f"(`{'::'.join(segments)}`) is not supported: only the "
+                        "python and native backends have a thread model",
+                        reason="the zig backend emits a single-threaded program",
+                        help_text="run this program on the python or native backend",
+                    )
+
     def generate(self, program: Program) -> str:
+        self._reject_thread_layer(program)
         self.lines = []
         self.exported_fns = []
         self._helpers = []

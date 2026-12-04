@@ -12,7 +12,7 @@ and a test file per item, and the rows removed from the skip table.
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
-| Memory model | 223, 235 | No condition variable paired with a lock, and no move tracking for `Pin`. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
+| Memory model | 235 | `Condvar` now pairs with `Mutex` (SPEC 8.23.16, 10.257); what remains is move tracking for `Pin`. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
 | FFI and layout | 94, 95 | `#[repr(C)]`, `#[repr(packed)]`, unions, `#[no_mangle]` exports and `extern "C"` declarations have landed (SPEC 8.23.12, 8.23.14, 8.23.15); what remains is a vector type with masks and a register-allocation contract, and both are type-system work rather than more codegen. |
 | Derive codegen | 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, but custom variants and `Deref` remain: generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
@@ -20,7 +20,7 @@ and a test file per item, and the rows removed from the skip table.
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-35 item numbers are covered above; the skip table has 32 rows (35 item numbers, because the
+34 item numbers are covered above; the skip table has 31 rows (34 item numbers, because the
 `282-285` row names a range). Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
 The FFI/layout tranche is mostly landed: `#[repr(C)]`, `#[repr(packed)]`, `#[repr(transparent)]`
 validation, unions, `#[no_mangle]` and `extern "C"` declarations are done, and only the vector and

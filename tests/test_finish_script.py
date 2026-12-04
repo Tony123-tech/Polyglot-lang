@@ -31,9 +31,9 @@ def _runner(returncodes: dict[str, int] | None = None) -> object:
             if key in joined:
                 return code, "boom"
         if "-m slow" in joined:
-            return 0, "706 passed, 4 skipped in 74.65s"
+            return 0, "709 passed, 4 skipped in 74.65s"
         if "check_skips" in joined or "pytest" in joined:
-            return 0, "4083 passed, 0 skipped in 344.36s"
+            return 0, "4092 passed, 0 skipped in 672.18s"
         return 0, "ok"
 
     return run
@@ -66,7 +66,7 @@ def test_green_report_names_the_head_and_the_counts(
     assert status == 0
     assert "GREEN" in printed
     assert 'reply "ok"' in printed
-    assert "4083 passed, 0 skipped" in printed
+    assert "4092 passed, 0 skipped" in printed
 
 
 def test_a_failing_gate_turns_the_verdict_red(

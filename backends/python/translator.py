@@ -2555,7 +2555,7 @@ def _runtime_manual_new(value) -> _ManuallyDrop:
 
 
 def _runtime_deref_store(target, value) -> None:
-    if isinstance(target, _CellGuard):
+    if isinstance(target, (_CellGuard, _MutexGuard)):
         target.set(value)
         return
     raise TypeError("dereference assignment target is not a mutable slot")
@@ -2615,19 +2615,102 @@ def _runtime_atomic_new(value) -> _Atomic:
     return _Atomic(value)
 
 
+class _MutexGuard:
+    """The exclusive guard `Mutex::lock` hands out.
+
+    It carries the owning lock so `Condvar::wait` can give the mutex back while
+    the thread parks and take it again before returning (SPEC 10.257).
+    """
+
+    __slots__ = ("_live", "_mutex")
+
+    def __init__(self, mutex) -> None:
+        self._mutex = mutex
+        self._live = True
+
+    def get(self):
+        return self._mutex._value
+
+    def set(self, value) -> None:
+        self._mutex._value = value
+
+    def _release(self) -> None:
+        self._mutex._locked = False
+        self._live = False
+
+    def _acquire(self) -> None:
+        if self._mutex._locked:
+            raise RuntimeError("already locked")
+        self._mutex._locked = True
+        self._live = True
+
+    def __del__(self) -> None:
+        if self._live:
+            self._live = False
+            self._mutex._locked = False
+
+
 class _Mutex:
     """`Mutex<T>` in a single-threaded language: one exclusive guard."""
 
-    __slots__ = ("_cell",)
+    __slots__ = ("_locked", "_value")
 
     def __init__(self, value) -> None:
-        self._cell = _RefCell(value)
+        self._value = value
+        self._locked = False
 
-    def lock(self) -> _CellGuard:
-        try:
-            return self._cell.borrow_mut()
-        except RuntimeError:
-            raise RuntimeError("already locked") from None
+    def lock(self) -> _MutexGuard:
+        if self._locked:
+            raise RuntimeError("already locked")
+        self._locked = True
+        return _MutexGuard(self)
+
+
+class _Condvar:
+    """`Condvar`: a sticky notification a parked thread can consume.
+
+    `notify_one`/`notify_all` never go missing: a notification that arrives
+    before any thread waits is kept, and the next `wait` returns without
+    parking. That is the difference from a platform condition variable, and it
+    is what makes the four backends agree without a real scheduler (SPEC
+    10.257).
+    """
+
+    __slots__ = ("_condition", "_pending", "_waiting")
+
+    def __init__(self) -> None:
+        import threading
+
+        self._condition = threading.Condition()
+        self._pending = 0
+        self._waiting = 0
+
+    def wait(self, guard):
+        if not isinstance(guard, _MutexGuard):
+            raise TypeError("Condvar::wait needs a Mutex guard")
+        guard._release()
+        with self._condition:
+            if self._pending > 0:
+                self._pending -= 1
+            else:
+                self._waiting += 1
+                try:
+                    self._condition.wait()
+                finally:
+                    self._waiting -= 1
+        guard._acquire()
+        return guard
+
+    def notify_one(self) -> None:
+        with self._condition:
+            self._pending += 1
+            if self._waiting:
+                self._condition.notify(1)
+
+    def notify_all(self) -> None:
+        with self._condition:
+            self._pending += max(self._waiting, 1) if self._waiting else 1
+            self._condition.notify_all()
 
 
 class _RwLock:
@@ -2651,6 +2734,10 @@ def _runtime_mutex_new(value) -> _Mutex:
 
 def _runtime_rwlock_new(value) -> _RwLock:
     return _RwLock(value)
+
+
+def _runtime_condvar_new() -> _Condvar:
+    return _Condvar()
 
 
 _FREED = object()
@@ -2787,7 +2874,7 @@ def _runtime_channel_new() -> tuple[_Sender, _Receiver]:
 def _runtime_deref(value):
     if isinstance(value, _Strong):
         return value.value
-    if isinstance(value, _CellGuard):
+    if isinstance(value, (_CellGuard, _MutexGuard)):
         return value.get()
     if isinstance(value, _ManuallyDrop):
         return value.value
@@ -3162,6 +3249,7 @@ class Translator:
         ns["_Ordering"] = _Ordering
         ns["_mutex_new"] = _runtime_mutex_new
         ns["_rwlock_new"] = _runtime_rwlock_new
+        ns["_condvar_new"] = _runtime_condvar_new
         ns["_channel_new"] = _runtime_channel_new
         ns["_maybe_uninit_new"] = _runtime_maybe_uninit_new
         ns["_thread_spawn"] = _runtime_thread_spawn
@@ -4275,7 +4363,7 @@ class Translator:
             if (
                 isinstance(s.pattern, PatIdent)
                 and isinstance(s.value, MethodCall)
-                and s.value.method in {"borrow_mut", "get", "lock", "write"}
+                and s.value.method in {"borrow_mut", "get", "lock", "write", "wait"}
             ):
                 guards = getattr(self, "_cell_guard_bindings", None)
                 if guards is None:
@@ -8923,6 +9011,7 @@ class Translator:
                 ["ManuallyDrop", "new"],
                 ["Mutex", "new"],
                 ["RwLock", "new"],
+                ["Condvar", "new"],
                 ["MaybeUninit", "new"],
                 *[
                     [name, "new"]
@@ -8972,6 +9061,16 @@ class Translator:
                     return ast.Call(
                         func=ast.Name(id="_maybe_uninit_new", ctx=ast.Load()),
                         args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0] == "Condvar":
+                    if e.args:
+                        raise TranslateError(
+                            "`Condvar::new` takes no arguments", e.line, e.col
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_condvar_new", ctx=ast.Load()),
+                        args=[],
                         keywords=[],
                     )
                 if segment == "new" and e.func.segments[0] in {"Mutex", "RwLock"}:
@@ -9831,6 +9930,7 @@ class Translator:
             "get",
             "lock",
             "write",
+            "wait",
         }:
             return True
         return isinstance(expr, Ident) and expr.name in getattr(

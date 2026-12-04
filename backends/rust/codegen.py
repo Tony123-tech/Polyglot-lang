@@ -466,22 +466,125 @@ impl PolyglotChannelI64 {
 /// lock while a guard lives reports a conflict instead of blocking.
 #[allow(dead_code)]
 struct PolyglotMutex<T> {
-    cell: std::sync::RwLock<T>,
+    cell: std::sync::Mutex<T>,
 }
 
 #[allow(dead_code)]
 impl<T> PolyglotMutex<T> {
     fn new(value: T) -> Self {
         Self {
-            cell: std::sync::RwLock::new(value),
+            cell: std::sync::Mutex::new(value),
         }
     }
 
-    fn lock(&self) -> std::sync::RwLockWriteGuard<'_, T> {
-        match self.cell.try_write() {
+    fn lock(&self) -> PolyglotMutexGuard<'_, T> {
+        PolyglotMutexGuard {
+            guard: Some(self.take()),
+            owner: self,
+        }
+    }
+
+    fn take(&self) -> std::sync::MutexGuard<'_, T> {
+        match self.cell.try_lock() {
             Ok(guard) => guard,
             Err(_) => panic!("already locked"),
         }
+    }
+}
+
+/// The exclusive guard `Mutex::lock` hands out. It remembers the lock so
+/// `Condvar::wait` can hand the mutex back while the thread parks and take it
+/// again before returning (SPEC 10.257).
+#[allow(dead_code)]
+struct PolyglotMutexGuard<'a, T> {
+    guard: Option<std::sync::MutexGuard<'a, T>>,
+    owner: &'a PolyglotMutex<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotMutexGuard<'_, T> {
+    fn release(&mut self) {
+        self.guard = None;
+    }
+
+    fn reacquire(&mut self) {
+        self.guard = Some(self.owner.take());
+    }
+}
+
+impl<T> std::ops::Deref for PolyglotMutexGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self.guard.as_ref() {
+            Some(guard) => guard,
+            None => panic!("guard released"),
+        }
+    }
+}
+
+impl<T> std::ops::DerefMut for PolyglotMutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        match self.guard.as_mut() {
+            Some(guard) => guard,
+            None => panic!("guard released"),
+        }
+    }
+}
+
+/// `Condvar`: a sticky notification a parked thread can consume.
+///
+/// `notify_one`/`notify_all` never go missing: a notification that arrives
+/// before any thread waits is kept, and the next `wait` returns without
+/// parking. That is the difference from `std::sync::Condvar`, and it is what
+/// makes the backends agree without modelling a real scheduler (SPEC 10.257).
+#[allow(dead_code)]
+struct PolyglotCondvar {
+    pending: std::sync::Mutex<usize>,
+    signal: std::sync::Condvar,
+}
+
+#[allow(dead_code)]
+impl PolyglotCondvar {
+    fn new() -> Self {
+        Self {
+            pending: std::sync::Mutex::new(0),
+            signal: std::sync::Condvar::new(),
+        }
+    }
+
+    fn wait<'a, T>(&self, mut guard: PolyglotMutexGuard<'a, T>) -> PolyglotMutexGuard<'a, T> {
+        guard.release();
+        let mut pending = match self.pending.lock() {
+            Ok(pending) => pending,
+            Err(error) => error.into_inner(),
+        };
+        while *pending == 0 {
+            pending = match self.signal.wait(pending) {
+                Ok(pending) => pending,
+                Err(error) => error.into_inner(),
+            };
+        }
+        *pending -= 1;
+        drop(pending);
+        guard.reacquire();
+        guard
+    }
+
+    fn notify_one(&self) {
+        match self.pending.lock() {
+            Ok(mut pending) => *pending += 1,
+            Err(error) => *error.into_inner() += 1,
+        }
+        self.signal.notify_one();
+    }
+
+    fn notify_all(&self) {
+        match self.pending.lock() {
+            Ok(mut pending) => *pending += 1,
+            Err(error) => *error.into_inner() += 1,
+        }
+        self.signal.notify_all();
     }
 }
 
@@ -3254,6 +3357,8 @@ class RustCodegen:
                 return f"PolyglotRawPtr::{e.segments[1]}"
             if e.segments == ["Barrier", "new"]:
                 return "PolyglotBarrier::new"
+            if e.segments == ["Condvar", "new"]:
+                return "PolyglotCondvar::new"
             if e.segments == ["mpsc", "channel"]:
                 return "PolyglotChannelI64::new"
             if (

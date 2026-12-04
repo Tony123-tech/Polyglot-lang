@@ -187,8 +187,8 @@ pytest -q tests/test_mojo_bridge.py
   one pass/fail report; the research runner is injectable so verification never
   spawns native or JIT code.
 
-**Current test status:** 4083 passed, 0 skipped, 814 deselected (`pytest -q`,
-344s on two cores with `cargo` on `PATH`); 706 passed, 4184 deselected
+**Current test status:** 4092 passed, 0 skipped, 817 deselected (`pytest -q`,
+672s on two cores with `cargo` on `PATH`); 709 passed, 4196 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).
 Platform-only JIT and host-dependent suites are separate markers.

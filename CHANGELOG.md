@@ -4,6 +4,21 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Condvar` pairs with `Mutex`: `wait(guard)` hands the mutex back while the
+  thread parks and returns the guard re-acquired, so the caller keeps exclusive
+  access across the wait. The notification is sticky — `notify_one`/`notify_all`
+  increment a counter the next `wait` consumes — so a notify that arrives before
+  anyone waits is not lost and a `wait` with a pending notification returns
+  without parking. That is deliberately not the platform contract, and it is
+  what lets python and native agree without a scheduler (SPEC 8.23.16, 10.257).
+  The c99 and zig backends now refuse the whole thread and lock layer by name
+  instead of failing inside `cc`/`zig` with "unknown enum variant".
+
+- The native `Mutex` stopped wrapping `RwLock`: `*m.lock()` now reads and writes
+  through a guard over a real `std::sync::Mutex`, which is also the handle
+  `Condvar::wait` hands back. Before this the native backend failed to compile
+  any program that dereferenced a mutex guard.
+
 - `union` is one storage with several views, and the four backends agree on
   bits rather than on fields: `union U { a: i64, b: f64 }` written through `a`
   and read through `b` reinterprets the same bytes on Python (`bytearray` +

@@ -27,8 +27,9 @@ Two things make the emission less obvious than it looks:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
@@ -338,6 +339,24 @@ def _is_self_param(param: A.FnParam) -> bool:
     return isinstance(pat, A.PatIdent) and pat.name == "self"
 
 
+def _walk_ast(node: Any) -> Iterable[Any]:
+    """Yield every AST node under *node* (pre-order, dataclass fields only)."""
+    yield node
+    if node is None or isinstance(node, (str, bytes, int, float, bool)):
+        return
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _walk_ast(item)
+        return
+    fields_ = getattr(type(node), "__dataclass_fields__", None)
+    if not fields_:
+        return
+    for name in fields_:
+        if name in {"line", "col", "span"}:
+            continue
+        yield from _walk_ast(getattr(node, name, None))
+
+
 @dataclass
 class CCodeGen:
     """Translate one ``Program`` into a single C translation unit."""
@@ -423,6 +442,7 @@ class CCodeGen:
     # ---- entry -------------------------------------------------------------
 
     def emit(self) -> str:
+        self._reject_thread_layer()
         # `Vec<i64>` instantiates unconditionally: empty literals resolve to it.
         self._vecs = {VEC_ELEM_C_TYPE: VEC_C_TYPE}
         self._collect_signatures()
@@ -828,6 +848,41 @@ class CCodeGen:
             lines.append("}")
             lines.append("")
         return lines
+
+    #: The synchronisation layer runs on the two backends that have a thread
+    #: model (Python and native Rust). Naming it up front beats the generic
+    #: "unknown enum variant `Condvar::new`" the emitter would otherwise raise.
+    _THREAD_LAYER_NAMES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "Condvar",
+            "Barrier",
+            "Mutex",
+            "RwLock",
+            "AtomicBool",
+            "AtomicI32",
+            "AtomicI64",
+            "AtomicU32",
+            "AtomicU64",
+            "AtomicUsize",
+            "Ordering",
+        }
+    )
+
+    def _reject_thread_layer(self) -> None:
+        for item in self.program.items:
+            for node in _walk_ast(item):
+                if not isinstance(node, A.Path) or not node.segments:
+                    continue
+                head = node.segments[0]
+                if head in self._THREAD_LAYER_NAMES or (
+                    head == "thread" and len(node.segments) > 1
+                ):
+                    raise C99UnsupportedError(
+                        "the thread and lock layer "
+                        f"(`{'::'.join(node.segments)}`): only the python and "
+                        "native backends have a thread model",
+                        getattr(node, "line", 0),
+                    )
 
     def _collect_signatures(self) -> None:
         self._collect_traits()

@@ -26,12 +26,11 @@ to work.
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
 | 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
-| 223 | `Condvar` | Depends on 221 plus a wait/notify protocol across threads. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
 | 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
-| 235 | `Pin<P>` | Pinning is about move semantics of self-referential values; the language has no self-referential struct and no move-tracking beyond `E009`. |
+| 235 | `Pin<P>` | A pin is a promise about moves, and this language has no self-referential struct and no `Unpin` to opt out of the promise, so `Pin` would only restate the `E009` borrow rule. Giving it real meaning needs a move checker that tracks *places* rather than bindings (so `mem::swap` and `Vec::push` can be refused on a pinned slot), which is a type-system tranche of its own. |
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
