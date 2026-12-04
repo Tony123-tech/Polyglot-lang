@@ -4,6 +4,14 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- An annotated `[T; N]` binding now lowers to a Rust array on the native
+  backend: `vec![...]` is a `Vec` and never unified with `[T; N]`, so
+  `let a: [i64; 4] = [1, 2, 3, 4];` did not compile there and fixed-size
+  arrays existed on the Python backend alone. Indices that are not `usize`
+  are now converted instead of passed through, because Rust indexes with
+  `usize` only and `a[i]` with `i: i64` failed the same way. `Vec` bindings
+  are untouched (SPEC 10.258, 11.61).
+
 - `Condvar` pairs with `Mutex`: `wait(guard)` hands the mutex back while the
   thread parks and returns the guard re-acquired, so the caller keeps exclusive
   access across the wait. The notification is sticky — `notify_one`/`notify_all`

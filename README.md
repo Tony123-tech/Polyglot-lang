@@ -82,8 +82,8 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4092 passed, 0 skipped, 817 deselected (`pytest -q`,
-672s on this two-core VM with `cargo` on `PATH`); 709 passed, 4196 deselected
+**Current test status:** 4096 passed, 0 skipped, 819 deselected (`pytest -q`,
+335s on this two-core VM with `cargo` on `PATH`); 711 passed, 4200 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are

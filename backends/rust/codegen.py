@@ -1673,6 +1673,9 @@ class RustCodegen:
         self._origin_node: Node | None = None
         self._in_pymethods = False
         self._result_types: tuple[str, str] | None = None
+        #: True while an array literal is being emitted for an `[T; N]` binding,
+        #: where the length comes from the annotation and `vec![..]` would not unify.
+        self._want_array_value = False
         self._current_return_type: str | None = None
         self._self_field_aliases: dict[str, str] | None = None
         self._payload_enum_names: set[str] = set()
@@ -3064,7 +3067,12 @@ class RustCodegen:
                 self.type_to_rust(stmt.ty.args[1]),
             )
         if stmt.value is not None:
-            value = self.expr_to_rust(stmt.value)
+            previous_want_array = self._want_array_value
+            self._want_array_value = isinstance(stmt.ty, TypeArray)
+            try:
+                value = self.expr_to_rust(stmt.value)
+            finally:
+                self._want_array_value = previous_want_array
             if stmt.else_branch is not None:
                 self.emit(f"let {mut}{pat}{ty} = {value} else {{")
                 self.indent()
@@ -4318,6 +4326,10 @@ class RustCodegen:
                 e.index,
             )
             idx = self.expr_to_rust(e.index)
+            # Rust indexes with `usize` only; every other integer width has to be
+            # converted, or `a[i]` with `i: i64` does not compile on this backend.
+            if self._expr_type(e.index) != "usize":
+                return f"{recv}[({idx}) as usize]"
             return f"{recv}[{idx}]"
         if isinstance(e, TupleExpr):
             elems = ", ".join(self.expr_to_rust(x) for x in e.elems)
@@ -4326,9 +4338,17 @@ class RustCodegen:
             return f"({elems})"
         if isinstance(e, ArrayExpr):
             elems = ", ".join(self.expr_to_rust(x) for x in e.elems)
+            # An `[T; N]` annotation fixes the length, so the literal has to be
+            # a Rust array; `vec![...]` is a Vec and does not unify with `[T; N]`.
+            if self._want_array_value:
+                return f"[{elems}]"
             return f"vec![{elems}]"
         if isinstance(e, RepeatArray):
-            return f"vec![{self.expr_to_rust(e.elem)}; {self.expr_to_rust(e.count)}]"
+            repeat = f"[{self.expr_to_rust(e.elem)}; {self.expr_to_rust(e.count)}]"
+            if self._want_array_value:
+                return repeat
+            inner = self.expr_to_rust(e.elem)
+            return f"vec![{inner}; {self.expr_to_rust(e.count)}]"
         if isinstance(e, StructLiteral):
             name = e.path.split("::")[-1]
             field_items = [f"{k}: {self.expr_to_rust(v)}" for k, v in e.fields]
