@@ -87,6 +87,27 @@ def validate_program_features(program: Program) -> None:
     for node in _walk(program):
         if not isinstance(node, FnDecl):
             continue
+        exports_c = node.abi is not None or any(
+            attr.name == "no_mangle" for attr in node.attributes
+        )
+        if exports_c and node.generics:
+            raise PillarError(
+                "E003",
+                f"function `{node.name}` is exported with a C symbol, so it "
+                "cannot be generic",
+                reason=(
+                    "one C symbol has one machine-level signature, but a "
+                    "generic function has one instantiation per type argument"
+                ),
+                help_text=(
+                    "drop the type parameters, or remove `#[no_mangle]` / "
+                    '`extern "C"` and call the generic from a concrete wrapper'
+                ),
+                note="GenericCFunction",
+                line=node.line,
+                col=node.col,
+                span=node.span,
+            )
         for attr in node.attributes:
             if attr.name not in {"gpu", "npu"}:
                 continue

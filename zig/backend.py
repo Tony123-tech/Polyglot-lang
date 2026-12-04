@@ -93,6 +93,7 @@ from compiler.core.ast_nodes import (
     TypeTuple,
     TypeUnit,
     Unary,
+    UnionDecl,
     UseDecl,
     While,
     WhileLet,
@@ -313,6 +314,8 @@ class ZigCodegen:
         self._generic_fns: set[str] = set()
         self._generic_params: dict[str, list[str]] = {}
         self._struct_names: set[str] = set()
+        self._union_names: set[str] = set()
+        self._foreign_decls: set[tuple] = set()
         self._enum_names: set[str] = set()
         self._method_names: dict[tuple[str, str], str] = {}
         self._method_self_pointer: dict[tuple[str, str], bool] = {}
@@ -534,6 +537,8 @@ class ZigCodegen:
         self._vector_abi_types = {}
         self._generic_fns = set()
         self._struct_names = set()
+        self._union_names = set()
+        self._foreign_decls = set()
         self._enum_names = set()
         self._method_names = {}
         self._method_self_pointer = {}
@@ -573,7 +578,9 @@ class ZigCodegen:
         self._emit_zig_helpers()
 
         for item in program.items:
-            if isinstance(item, StructDecl):
+            if isinstance(item, UnionDecl):
+                self._emit_union(item)
+            elif isinstance(item, StructDecl):
                 self._emit_struct(item)
             elif isinstance(item, EnumDecl):
                 self._emit_enum(item)
@@ -633,6 +640,11 @@ class ZigCodegen:
                         self._link_libs.append(attr.args.strip().strip('"'))
             elif isinstance(item, StructDecl):
                 self._struct_names.add(item.name)
+                self._struct_fields[item.name] = {
+                    fname: self._zig_type(ftype) for fname, ftype, _ in item.fields
+                }
+            elif isinstance(item, UnionDecl):
+                self._union_names.add(item.name)
                 self._struct_fields[item.name] = {
                     fname: self._zig_type(ftype) for fname, ftype, _ in item.fields
                 }
@@ -946,6 +958,23 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("};\n")
 
+    def _emit_union(self, decl: UnionDecl) -> None:
+        """Emit a C-layout union: every field starts at offset 0 (SPEC 8.23.14)."""
+        public = "pub " if decl.is_pub else ""
+        self.emit(f"{public}const {decl.name} = extern union {{")
+        self.indent += 1
+        for field_name, field_type, _ in decl.fields:
+            ztype = self._zig_type(field_type)
+            if _vector_shape(ztype) is not None:
+                _fail(
+                    "E003",
+                    f"union {decl.name}: field `{field_name}` has vector type "
+                    f"`{ztype}`, which has no C union layout",
+                )
+            self.emit(f"{field_name}: {ztype},")
+        self.indent -= 1
+        self.emit("};\n")
+
     def _emit_packed_struct(self, decl: StructDecl) -> None:
         """Emit a Zig ``packed struct`` with a compile-time bit-size guarantee.
 
@@ -1115,6 +1144,24 @@ fn PolyVec(comptime T: type) type {
     def _emit_fn(self, fn: FnDecl, *, owner: str | None = None) -> None:
         if _has_attr(fn, "extern", "c_extern", "external"):
             return
+        if fn.body is None:
+            if fn.abi is None:
+                _fail(
+                    "E003",
+                    f"function `{fn.name}` has no body and no `extern` ABI; "
+                    "only a foreign declaration may omit its body",
+                    fn.line,
+                )
+            # A foreign declaration: the symbol is resolved by the host when
+            # the artifact is linked (SPEC 8.23.15). Two modules that declare
+            # the same C function must not produce two Zig declarations.
+            signature = (fn.name, tuple(self._params(fn)), self._zig_type(fn.ret))
+            if signature in self._foreign_decls:
+                return
+            self._foreign_decls.add(signature)
+            self._emit_extern_fn(fn)
+            self.emit("")
+            return
         self._self_type = owner
         self._fn_body = fn.body
         params = self._params(fn)
@@ -1150,9 +1197,15 @@ fn PolyVec(comptime T: type) type {
             for n, z in declared
         ]
         param_text = generic_prefix + ", ".join(f"{n}: {z}" for n, z in oparams)
+        c_abi = owner is None and (fn.abi is not None or _has_attr(fn, "no_mangle"))
         public = "pub " if fn.is_pub else ""
+        if c_abi:
+            # `export` is Zig's unmangled, externally visible symbol; the
+            # calling convention has to say `C` for another language to call it.
+            public = "export "
         emitted_name = f"{owner}_{fn.name}" if owner else fn.name
-        self.emit(f"{public}fn {emitted_name}({param_text}) {ret} {{")
+        convention = " callconv(.c)" if c_abi else ""
+        self.emit(f"{public}fn {emitted_name}({param_text}){convention} {ret} {{")
         self.indent += 1
         if _has_attr(fn, "unchecked"):
             # Zig's safety checks (overflow, integer bounds) are disabled for

@@ -62,6 +62,7 @@ class TokenType(Enum):
     TRUE = auto()
     FALSE = auto()
     STRUCT = auto()
+    UNION = auto()
     ENUM = auto()
     IMPL = auto()
     TRAIT = auto()
@@ -77,6 +78,7 @@ class TokenType(Enum):
     UNSAFE = auto()
     ASYNC = auto()
     AWAIT = auto()
+    EXTERN = auto()
     DYN = auto()
 
     # arithmetic
@@ -194,6 +196,7 @@ KEYWORDS: dict[str, TokenType] = {
     "true": TokenType.TRUE,
     "false": TokenType.FALSE,
     "struct": TokenType.STRUCT,
+    "union": TokenType.UNION,
     "enum": TokenType.ENUM,
     "impl": TokenType.IMPL,
     "trait": TokenType.TRAIT,
@@ -207,6 +210,7 @@ KEYWORDS: dict[str, TokenType] = {
     "where": TokenType.WHERE,
     "self": TokenType.SELF,
     "unsafe": TokenType.UNSAFE,
+    "extern": TokenType.EXTERN,
     "async": TokenType.ASYNC,
     "await": TokenType.AWAIT,
     "dyn": TokenType.DYN,

@@ -49,6 +49,7 @@ from compiler.core.ast_nodes import (
     Type,
     TypeName,
     Unary,
+    UnionDecl,
     While,
 )
 
@@ -176,6 +177,7 @@ class WasmCodegen:
         # Diagnostics are a frontend concern and must match the Python/native
         # E-code + normalized message before any backend-specific lowering.
         wasm_preflight_validate(program)
+        self._reject_unsupported_items(program)
 
         # Generic containers are instantiated once, then aggregate shapes are
         # specialized into the scalar expressions the WAT emitter understands.
@@ -232,6 +234,28 @@ class WasmCodegen:
 
     # ---- signatures --------------------------------------------------------
 
+    def _reject_unsupported_items(self, program: Program) -> None:
+        """Refuse what this backend cannot model, before any lowering guesses.
+
+        Aggregate lowering rewrites struct declarations into scalar shapes, so a
+        union reaching the expression emitter would be read as the wrong field
+        offsets instead of failing. Refuse it here, where the diagnosis is still
+        attached to the declaration the user wrote.
+        """
+        for item in program.items:
+            if isinstance(item, FnDecl) and item.body is None:
+                raise WasmUnsupportedError(
+                    f"foreign declaration {item.name!r} needs a linker, which the "
+                    "wasm backend does not have",
+                    item,
+                )
+            if isinstance(item, UnionDecl):
+                raise WasmUnsupportedError(
+                    f"union {item.name!r} is not supported: the wasm backend has "
+                    "no byte-addressable storage model for overlapping fields",
+                    item,
+                )
+
     def _collect_signatures(self, program: Program) -> None:
         for item in program.items:
             if isinstance(item, FnDecl):
@@ -246,6 +270,14 @@ class WasmCodegen:
                 if item.body is None:
                     raise WasmUnsupportedError(
                         "functions without a body are not supported", item
+                    )
+                if item.abi is not None or any(
+                    attr.name == "no_mangle" for attr in item.attributes
+                ):
+                    raise WasmUnsupportedError(
+                        "C-ABI exports and `#[no_mangle]` need a native linker, "
+                        "which the wasm backend does not have",
+                        item,
                     )
                 if item.name in self._signatures:
                     raise WasmUnsupportedError(

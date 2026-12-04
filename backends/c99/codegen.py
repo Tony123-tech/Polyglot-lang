@@ -220,6 +220,23 @@ _EXPR_LABELS = {
 }
 
 
+#: C types a union field may have: shared storage needs a fixed byte width.
+_UNION_FIELD_C_TYPES = frozenset(
+    {
+        "signed char",
+        "short",
+        "int",
+        "long long",
+        "unsigned char",
+        "unsigned short",
+        "unsigned int",
+        "unsigned long long",
+        "float",
+        "double",  # bool lowers to int on this backend
+    }
+)
+
+
 class C99UnsupportedError(NotImplementedError):
     """The AST contains a construct this backend does not emit.
 
@@ -333,6 +350,9 @@ class CCodeGen:
     _vecs: dict[str, str] = field(default_factory=dict)
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     _packed_structs: set[str] = field(default_factory=set)
+    #: Union declarations, kept in their own map because their fields overlap.
+    _unions: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    _foreign_names: set[str] = field(default_factory=set)
     #: Top-level enums, mapped to their variants in declaration order. A unit
     #: enum renders a plain C ``typedef enum``; an enum with a payload variant
     #: renders a tag enum plus a tagged struct. Payload variants carry one
@@ -412,10 +432,22 @@ class CCodeGen:
             body_lines.append("")
         for item in self.program.items:
             if isinstance(item, A.FnDecl):
+                if item.body is None:
+                    # A foreign declaration contributes its prototype above and
+                    # nothing else: the symbol comes from the host at load time.
+                    continue
                 body_lines.extend(self._emit_fn(item))
                 body_lines.append("")
             elif isinstance(
-                item, (A.StructDecl, A.ConstDecl, A.EnumDecl, A.TraitDecl, A.ImplBlock)
+                item,
+                (
+                    A.StructDecl,
+                    A.UnionDecl,
+                    A.ConstDecl,
+                    A.EnumDecl,
+                    A.TraitDecl,
+                    A.ImplBlock,
+                ),
             ):
                 continue
             else:
@@ -435,6 +467,10 @@ class CCodeGen:
             "",
             *self._vec_prelude(),
         ]
+        for name, fields in self._unions.items():
+            members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
+            header.append(f"typedef union {{ {members}; }} pg_{name};")
+            header.append("")
         for name, fields in self._structs.items():
             members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
             packed = " __attribute__((packed))" if name in self._packed_structs else ""
@@ -472,12 +508,30 @@ class CCodeGen:
     # ---- signatures --------------------------------------------------------
 
     def signatures(self) -> list[tuple[str, str, list[str], str]]:
-        """Return ``(name, c_name, param_types, ret_type)`` for every function."""
+        """Return ``(name, c_name, param_types, ret_type)`` for every function
+        that ctypes can express.
+
+        A union or a struct passed by value is a perfectly good C value and
+        stays callable from C, but there is no ``ctypes`` type for it, so it is
+        left out of the Python binding instead of failing at load time. A
+        foreign declaration is left out too: its definition lives in the host.
+        """
         self._collect_signatures()
         return [
-            (name, sig.c_name, list(sig.param_types), sig.ret_type)
-            for name, sig in self._sigs.items()
+            (
+                name,
+                self._sigs[name].c_name,
+                list(self._sigs[name].param_types),
+                self._sigs[name].ret_type,
+            )
+            for name in self._sigs
+            if name not in self._foreign_names and self._is_bindable(self._sigs[name])
         ]
+
+    def _is_bindable(self, sig: _FnSig) -> bool:
+        from backends.c99.compiler import _CTYPES
+
+        return all(c_type in _CTYPES for c_type in [*sig.param_types, sig.ret_type])
 
     # ---- trait objects -----------------------------------------------------
 
@@ -792,6 +846,18 @@ class CCodeGen:
                     for attr in item.attributes
                 ):
                     self._packed_structs.add(item.name)
+            elif isinstance(item, A.UnionDecl):
+                unions: list[tuple[str, str]] = []
+                for fname, fty, _pub in item.fields:
+                    ctype = self._type_of(fty, item.line)
+                    if ctype not in _UNION_FIELD_C_TYPES:
+                        raise C99UnsupportedError(
+                            f"union field `{fname}` of type `{_type_label(fty)}` "
+                            "(a union field must be an integer, float or bool)",
+                            item.line,
+                        )
+                    unions.append((fname, ctype))
+                self._unions[item.name] = unions
             elif isinstance(item, A.EnumDecl):
                 if item.generics:
                     raise C99UnsupportedError("generic enum", item.line)
@@ -824,7 +890,10 @@ class CCodeGen:
                 raise C99UnsupportedError("generic function", item.line)
             if item.is_async or item.is_unsafe:
                 raise C99UnsupportedError("async/unsafe function", item.line)
-            if item.body is None:
+            is_foreign = item.body is None
+            if is_foreign:
+                self._foreign_names.add(item.name)
+            if is_foreign and item.abi is None:
                 raise C99UnsupportedError("function without a body", item.line)
             params: list[str] = []
             ptr_params: list[int] = []
@@ -885,8 +954,29 @@ class CCodeGen:
                         "struct parameter with an owning field", item.line
                     )
 
+            # `#[no_mangle]` and `extern "C"` both mean "this symbol is part of
+            # the C ABI": the name is used verbatim so another translation unit
+            # can find it (SPEC 8.23.15).
+            exports_c = item.abi is not None or any(
+                attr.name == "no_mangle" for attr in item.attributes
+            )
+            wanted = item.name if exports_c else f"pg_{item.name}"
+            upstream = next(
+                (
+                    other
+                    for other_name, other in self._sigs.items()
+                    if other_name != item.name and other.c_name == wanted
+                ),
+                None,
+            )
+            if upstream is not None:
+                raise C99UnsupportedError(
+                    f"symbol `{upstream.c_name}` is claimed twice; "
+                    "rename one of the functions",
+                    item.line,
+                )
             self._sigs[item.name] = _FnSig(
-                c_name=f"pg_{item.name}",
+                c_name=item.name if exports_c else f"pg_{item.name}",
                 param_types=params,
                 ret_type=ret,
                 owned_ret=owned_ret,
@@ -1655,6 +1745,8 @@ class CCodeGen:
         if isinstance(ty, A.TypeUnit):
             return "void"
         if isinstance(ty, A.TypeName):
+            if ty.name in self._unions:
+                return f"pg_{ty.name}"
             if ty.name in self._structs:
                 return f"pg_{ty.name}"
             if ty.name in self._enums:
@@ -2930,6 +3022,18 @@ class CCodeGen:
         raise C99UnsupportedError("field access on a non-struct", line)
 
     def _struct_literal(self, node: A.StructLiteral) -> str:
+        union_fields = self._unions.get(node.path)
+        if union_fields is not None:
+            if len(node.fields) != 1:
+                raise C99UnsupportedError(
+                    f"union {node.path} literal with {len(node.fields)} fields "
+                    "(a union literal names exactly one field)",
+                    node.line,
+                )
+            fname, expr = node.fields[0]
+            if fname not in dict(union_fields):
+                raise C99UnsupportedError(f"field `{node.path}.{fname}`", node.line)
+            return f"((pg_{node.path}){{ .{fname} = {self._expr(expr)} }})"
         fields = self._structs.get(node.path)
         if fields is None:
             raise C99UnsupportedError(f"unknown struct `{node.path}`", node.line)
@@ -2952,6 +3056,12 @@ class CCodeGen:
     def _field(self, node: A.Field) -> str:
         receiver_type = self._infer(node.receiver)
         struct_name = self._struct_name(receiver_type, node.line)
+        if struct_name in self._unions:
+            if node.name not in dict(self._unions[struct_name]):
+                raise C99UnsupportedError(
+                    f"field `{struct_name}.{node.name}`", node.line
+                )
+            return f"({self._expr(node.receiver)}.{node.name})"
         fields = dict(self._structs[struct_name])
         if node.name not in fields:
             raise C99UnsupportedError(f"field `{struct_name}.{node.name}`", node.line)
@@ -3413,7 +3523,7 @@ class CCodeGen:
         if isinstance(node, A.Index):
             return C_TYPES["i64"]
         if isinstance(node, A.StructLiteral):
-            if node.path in self._structs:
+            if node.path in self._structs or node.path in self._unions:
                 return f"pg_{node.path}"
             return None
         if isinstance(node, A.Field):

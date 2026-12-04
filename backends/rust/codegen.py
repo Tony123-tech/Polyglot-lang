@@ -113,6 +113,7 @@ from compiler.core.ast_nodes import (
     TypeTuple,
     TypeUnit,
     Unary,
+    UnionDecl,
     UseDecl,
     While,
     WhileLet,
@@ -1545,6 +1546,9 @@ class RustCodegen:
         self.exported_fns: list[str] = []
         self.exported_classes: list[str] = []
         self.struct_names: set[str] = set()
+        self.union_names: set[str] = set()
+        self.foreign_fns: dict[str, tuple[list[str], str | None]] = {}
+        self._foreign_decls: set[tuple] = set()
         self.pyclass_names: set[str] = set()
         self.generic_struct_names: set[str] = set()
         self.generic_type_names: set[str] = set()
@@ -1659,6 +1663,9 @@ class RustCodegen:
         self.exported_classes = []
         self._module_depth = 0
         self.struct_names = set()
+        self.union_names = set()
+        self.foreign_fns = {}
+        self._foreign_decls = set()
         self.iterator_types: set[str] = set()
         self._iter_temps = 0
         self.pyclass_names = set()
@@ -1732,6 +1739,13 @@ class RustCodegen:
                     self.generic_type_names.update(
                         param.name for param in item.generics
                     )
+            elif isinstance(item, UnionDecl):
+                self.union_names.add(item.name)
+                self.struct_field_types[item.name] = {
+                    name: ty.name
+                    for name, ty, _is_pub in item.fields
+                    if isinstance(ty, TypeName)
+                }
             elif isinstance(item, FnDecl):
                 self._function_signatures[item.name] = [
                     self._binding_type_name(param.ty) for param in item.params
@@ -1832,6 +1846,8 @@ class RustCodegen:
         self.set_origin(item)
         if isinstance(item, FnDecl):
             self.generate_fn(item, as_method=False)
+        elif isinstance(item, UnionDecl):
+            self.generate_union(item)
         elif isinstance(item, StructDecl):
             self.generate_struct(item)
         elif isinstance(item, EnumDecl):
@@ -1944,10 +1960,57 @@ class RustCodegen:
     def generate_fn(self, fn: FnDecl, *, as_method: bool) -> None:
         from compiler.analysis.termination import check_function
 
+        if not as_method and self._module_depth == 0 and self.union_names:
+            # pyo3 cannot convert a Rust union: it has no `FromPyObject` and no
+            # `IntoPyObject` impl, and a union is not a `#[pyclass]`. The value
+            # stays usable inside the program; the signature is where it stops
+            # (SPEC 8.23.14).
+            signature = [self._binding_type_name(param.ty) for param in fn.params]
+            signature.append(self._binding_type_name(fn.ret))
+            for union in sorted(self.union_names):
+                if union in signature:
+                    raise TranslateError(
+                        f"function '{fn.name}' passes union '{union}' across the "
+                        "module boundary, which the native backend cannot do; "
+                        "read a field and return that instead",
+                        fn.line,
+                        fn.col,
+                    )
         check_function(
             fn, proven_terminating=getattr(self, "_proven_terminating", None)
         )
         self.set_origin(fn)
+        if fn.body is None and fn.abi is not None and not as_method:
+            # A foreign declaration (SPEC 8.23.15): declare the symbol, do not
+            # define it. Resolution is the linker's business.
+            params = ", ".join(
+                f"{param.pattern.name}: {self.type_to_rust(param.ty)}"
+                for param in fn.params
+                if isinstance(param.pattern, PatIdent)
+            )
+            ret_type = self.type_to_rust(fn.ret) if fn.ret is not None else "()"
+            signature = (fn.name, params, ret_type)
+            if signature in self._foreign_decls:
+                # Two modules may declare the same C function; one Rust
+                # `extern` block is enough, and two would not compile.
+                self.foreign_fns[fn.name] = (
+                    [self.type_to_rust(param.ty) for param in fn.params],
+                    ret_type,
+                )
+                return
+            self._foreign_decls.add(signature)
+            ret = "" if fn.ret is None else f" -> {ret_type}"
+            self.emit(f'unsafe extern "{fn.abi}" {{')
+            self.indent()
+            self.emit(f"pub fn {fn.name}({params}){ret};")
+            self.dedent()
+            self.emit("}")
+            self.emit()
+            self.foreign_fns[fn.name] = (
+                [self.type_to_rust(param.ty) for param in fn.params],
+                ret_type,
+            )
+            return
         previous_string_bindings = self.string_bindings
         self.string_bindings = set(previous_string_bindings)
         previous_binding_types = self.binding_types
@@ -2204,10 +2267,44 @@ class RustCodegen:
             self.emit("}")
             self.emit()
         else:
-            self.emit(
-                f"{visibility}{unsafe_prefix}fn {impl_name}"
-                f"{generic_sig}({param_str}){ret}{where_sig} {{"
+            c_abi = not as_method and (
+                fn.abi is not None or any(a.name == "no_mangle" for a in fn.attributes)
             )
+            if c_abi:
+                if generic_sig or where_sig:
+                    raise TranslateError(
+                        f"function '{fn.name}' is exported with a C symbol, so it "
+                        "cannot be generic: the symbol has one layout",
+                        fn.line,
+                        fn.col,
+                    )
+                if fn.is_async:
+                    raise TranslateError(
+                        f"function '{fn.name}' is exported with a C symbol, so it "
+                        "cannot be async",
+                        fn.line,
+                        fn.col,
+                    )
+                if (
+                    fn.ret is not None
+                    and not _is_unit_type(fn.ret)
+                    and self._binding_type_name(fn.ret) == "String"
+                ):
+                    raise TranslateError(
+                        f"function '{fn.name}' is exported with a C symbol but "
+                        "returns String; a C symbol cannot own a Rust String",
+                        fn.line,
+                        fn.col,
+                    )
+                # `#[no_mangle] pub extern "C"` is the Rust spelling of "this
+                # symbol is part of the C ABI" (SPEC 8.23.15).
+                self.emit("#[no_mangle]")
+                self.emit(f'pub extern "C" fn {fn.name}({param_str}){ret} {{')
+            else:
+                self.emit(
+                    f"{visibility}{unsafe_prefix}fn {impl_name}"
+                    f"{generic_sig}({param_str}){ret}{where_sig} {{"
+                )
             self.indent()
             if fn.body is not None:
                 self.generate_block_body(fn.body, as_fn_body=True)
@@ -2229,6 +2326,33 @@ class RustCodegen:
         self.binding_types = previous_binding_types
         self._result_types = previous_result_types
         self._current_return_type = previous_return_type
+
+    def generate_union(self, u: UnionDecl) -> None:
+        """Emit a C-layout union.
+
+        A union cannot be a `#[pyclass]`, and pyo3 cannot convert one across
+        the module boundary, so the type stays Rust-side: it is usable inside a
+        program and refused at an exported signature (SPEC 8.23.14).
+        """
+        self.set_origin(u)
+        for _name, ty, _is_pub in u.fields:
+            rust_type = self.type_to_rust(ty)
+            if rust_type not in _COPY_FIELD_TYPES:
+                raise TranslateError(
+                    f"union {u.name}: field `{_name}` lowers to `{rust_type}`, "
+                    "which a Rust union cannot hold; union fields must be "
+                    "integers, floats or bool",
+                    u.line,
+                    u.col,
+                )
+        self.emit("#[repr(C)]")
+        self.emit("#[derive(Clone, Copy)]")
+        self.emit(f"pub union {u.name} {{")
+        self.indent()
+        for name, ty, _is_pub in u.fields:
+            self.emit(f"pub {name}: {self.type_to_rust(ty)},")
+        self.dedent()
+        self.emit("}")
 
     def generate_struct(self, s: StructDecl) -> None:
         self.set_origin(s)
@@ -2491,10 +2615,13 @@ class RustCodegen:
                         self.binding_types.get(expr.target.name),
                         expr.value,
                     )
-                self.emit(
-                    f"{self.expr_to_rust(expr.target)} = "
-                    f"{self.expr_to_rust(expr.value)};"
-                )
+                target = expr.target
+                value = self.expr_to_rust(expr.value)
+                place = self._union_place(target)
+                if place is not None:
+                    self.emit(f"unsafe {{ {place} = {value}; }}")
+                else:
+                    self.emit(f"{self.expr_to_rust(target)} = {value};")
             elif isinstance(expr, CompoundAssign):
                 self.emit(
                     f"{self.expr_to_rust(expr.target)} {expr.op} "
@@ -3214,7 +3341,11 @@ class RustCodegen:
                 )
             return f"({self.expr_to_rust(e.left)} {e.op} {self.expr_to_rust(e.right)})"
         if isinstance(e, Assign):
-            return f"({self.expr_to_rust(e.target)} = {self.expr_to_rust(e.value)})"
+            value = self.expr_to_rust(e.value)
+            place = self._union_place(e.target)
+            if place is not None:
+                return f"(unsafe {{ {place} = {value} }})"
+            return f"({self.expr_to_rust(e.target)} = {value})"
         if isinstance(e, CompoundAssign):
             return (
                 f"({self.expr_to_rust(e.target)} {e.op} {self.expr_to_rust(e.value)})"
@@ -3288,6 +3419,10 @@ class RustCodegen:
             ):
                 return self.expr_to_rust(e.args[0])
             args = ", ".join(self.expr_to_rust(a) for a in e.args)
+            if isinstance(e.func, Ident) and e.func.name in self.foreign_fns:
+                # A foreign call is an unsafe operation in Rust, exactly as it
+                # is in C: the compiler cannot see the callee's contract.
+                return f"unsafe {{ {e.func.name}({args}) }}"
             return f"{self.expr_to_rust(e.func)}({args})"
         if isinstance(e, MethodCall):
             recv = self._slice_receiver(e.receiver, self.expr_to_rust(e.receiver))
@@ -4046,6 +4181,11 @@ class RustCodegen:
             args = ", ".join(self.expr_to_rust(a) for a in e.args)
             return f"{self.expr_to_rust(e.receiver)}.{e.method}({args})"
         if isinstance(e, Field):
+            union_owner = self._expr_struct_type(e.receiver)
+            if union_owner in self.union_names:
+                # Reading a union field is unsafe in Rust for the same reason
+                # it is unsafe in C: the bytes may not hold this type.
+                return f"unsafe {{ {self.expr_to_rust(e.receiver)}.{e.name} }}"
             if (
                 self._self_field_aliases is not None
                 and isinstance(e.receiver, Ident)
@@ -4582,6 +4722,14 @@ class RustCodegen:
         if isinstance(ty, TypeName):
             return ty.name
         return None
+
+    def _union_place(self, target: Expr) -> str | None:
+        """Render a union field as an assignment place (no `unsafe` wrapper)."""
+        if not isinstance(target, Field):
+            return None
+        if self._expr_struct_type(target.receiver) not in self.union_names:
+            return None
+        return f"{self.expr_to_rust(target.receiver)}.{target.name}"
 
     def _expr_struct_type(self, expr: Expr) -> str | None:
         if isinstance(expr, Ident):

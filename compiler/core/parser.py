@@ -132,6 +132,7 @@ from compiler.core.ast_nodes import (
     TypeTuple,
     TypeUnit,
     Unary,
+    UnionDecl,
     UseDecl,
     While,
     WhileLet,
@@ -389,6 +390,19 @@ class Parser:
             else:
                 break
 
+        abi: str | None = None
+        if self.check(TokenType.EXTERN):
+            extern_tok = self.advance()
+            abi = "C"
+            if self.check(TokenType.STRING):
+                abi = self.advance().value
+            if not self.check(TokenType.FN):
+                raise ParseError(
+                    "`extern` must be followed by a `fn` declaration",
+                    extern_tok.line,
+                    extern_tok.col,
+                )
+
         tok = self.peek()
 
         if tok.type == TokenType.FN:
@@ -398,9 +412,12 @@ class Parser:
                 is_unsafe,
                 terminates=terminates,
                 attributes=attrs,
+                abi=abi,
             )
         if tok.type == TokenType.STRUCT:
             return self.parse_struct(is_pub, attributes=attrs)
+        if tok.type == TokenType.UNION:
+            return self.parse_union(is_pub, attributes=attrs)
         if tok.type == TokenType.ENUM:
             return self.parse_enum(is_pub, attributes=attrs)
         if tok.type == TokenType.IMPL:
@@ -439,6 +456,7 @@ class Parser:
         *,
         terminates: bool = False,
         attributes: list[Attr] | None = None,
+        abi: str | None = None,
     ) -> FnDecl:
         tok = self.expect(TokenType.FN)
         name = self.expect(TokenType.IDENT).value
@@ -475,6 +493,7 @@ class Parser:
             terminates,
             attributes or [],
             span=span,
+            abi=abi,
         )
 
     def parse_where(self, generics: list[GenericParam]) -> list[GenericParam]:
@@ -627,6 +646,31 @@ class Parser:
             is_pub,
             attributes or [],
         )
+
+    def parse_union(
+        self, is_pub: bool, *, attributes: list[Attr] | None = None
+    ) -> UnionDecl:
+        tok = self.expect(TokenType.UNION)
+        name = self.expect(TokenType.IDENT).value
+        if self.check(TokenType.LT):
+            self.error(
+                f"union {name} cannot be generic: a union has one layout, so "
+                "there is nothing to instantiate"
+            )
+        self.expect(TokenType.LBRACE)
+        fields: list[tuple[str, Type, bool]] = []
+        while not self.check(TokenType.RBRACE):
+            field_pub = bool(self.eat(TokenType.PUB))
+            fname = self.expect(TokenType.IDENT).value
+            self.expect(TokenType.COLON)
+            fty = self.parse_type()
+            fields.append((fname, fty, field_pub))
+            if not self.eat(TokenType.COMMA):
+                break
+        self.expect(TokenType.RBRACE)
+        if not fields:
+            self.error(f"union {name} needs at least one field")
+        return UnionDecl(tok.line, tok.col, name, fields, is_pub, attributes or [])
 
     def parse_enum(
         self, is_pub: bool, *, attributes: list[Attr] | None = None

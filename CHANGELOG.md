@@ -4,6 +4,36 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `union` is one storage with several views, and the four backends agree on
+  bits rather than on fields: `union U { a: i64, b: f64 }` written through `a`
+  and read through `b` reinterprets the same bytes on Python (`bytearray` +
+  `struct`), C99 (`typedef union`), Zig (`extern union`) and Rust
+  (`#[repr(C)] pub union`, field access in `unsafe`). Fields are scalars only —
+  a `String` field would turn the overlap into an ownership question with no
+  shared answer — unions cannot be generic, and a union value cannot cross the
+  Python module boundary: C99 keeps the symbol but drops it from its `ctypes`
+  binding and Rust refuses the signature. The wasm backend has no overlapping
+  storage and now refuses the declaration instead of reading the wrong offset
+  (SPEC 8.23.14, 10.255).
+
+- `#[no_mangle]` and `extern "C"` make a symbol part of the C ABI, and the test
+  is another translation unit linking against the artifact: C99 drops its `pg_`
+  prefix, Zig emits `export fn ... callconv(.c)`, Rust emits
+  `#[no_mangle] pub extern "C" fn`, and `nm -D` shows the plain name. A
+  body-less `extern "C" fn llabs(x: i64) -> i64;` is the import half — C99 and
+  Zig emit a prototype, Rust an `unsafe extern "C"` block with `unsafe` calls,
+  and the program resolves the real libc symbol at load time. Python has no
+  linker, so it type-checks the call (including arity) and raises at run time;
+  `check` still catches `llabs(1, 2)`. Two functions cannot claim one symbol and
+  a generic function cannot be a C export. The wasm backend refuses both a
+  foreign declaration and a C-ABI export at the declaration (SPEC 8.23.15,
+  10.256).
+
+- SIMD masking and inline assembly stay on the skip list with sharper reasons:
+  both need a type-system-level answer (vector and mask types; a register
+  allocation contract) that Python and C99 cannot express, and a Zig/Rust-only
+  version would break backend parity.
+
 - English is the shipped default for `explain` and for the diagnostic block, and
   `--lang` is the switch everywhere it matters: `check`, `run`, `build` and
   `fix` now all carry the flag that only `explain` and `check` had, with

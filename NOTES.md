@@ -37,7 +37,7 @@
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 4038 passed, 0 skipped, 809 deselected (fast suite, after the skip allowlist gate split the platform lanes); slow suite 701 passed, 4 skipped, 4114 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4083 passed, 0 skipped, 814 deselected (fast suite, after unions, `#[no_mangle]` and `extern "C"` landed); slow suite 706 passed, 4 skipped, 4184 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /

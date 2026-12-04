@@ -49,6 +49,7 @@ from backends.python.runtime import (
     HOST_TARGET_WIDTH,
     _iflet_match,
     _iter_next,
+    _UnionBase,
     btreemap_contains,
     btreemap_entry,
     btreemap_first_key_value,
@@ -179,6 +180,7 @@ from compiler.core.ast_nodes import (
     TypeTuple,
     TypeUnit,
     Unary,
+    UnionDecl,
     UseDecl,
     While,
     WhileLet,
@@ -2128,6 +2130,24 @@ _COPY_FIELD_TYPES = frozenset(
     }
 )
 
+#: Byte width of each scalar a union field may have. `usize`/`isize` are
+#: replaced by the target width when a union is registered.
+_UNION_FIELD_WIDTHS: dict[str, int] = {
+    "i8": 1,
+    "i16": 2,
+    "i32": 4,
+    "i64": 8,
+    "u8": 1,
+    "u16": 2,
+    "u32": 4,
+    "u64": 8,
+    "usize": 8,
+    "isize": 8,
+    "f32": 4,
+    "f64": 8,
+    "bool": 1,
+}
+
 
 class _Result:
     __slots__ = ("_is_ok", "_value")
@@ -2836,6 +2856,11 @@ class Translator:
     def __init__(self) -> None:
         self.namespace: dict = {}
         self.struct_names: set[str] = set()
+        self.union_names: set[str] = set()
+        # name -> declared parameter type names, for `extern "C"` declarations.
+        self.foreign_fns: dict[str, list[str | None]] = {}
+        self.union_field_kinds: dict[str, dict[str, tuple[str, int]]] = {}
+        self.union_field_type_nodes: dict[str, dict[str, Type]] = {}
         self.struct_fields: dict[str, set[str]] = {}
         self.struct_field_types: dict[str, dict[str, str]] = {}
         self.struct_field_type_nodes: dict[str, dict[str, Type]] = {}
@@ -2950,6 +2975,28 @@ class Translator:
                     self.generic_type_names.update(
                         param.name for param in item.generics
                     )
+            elif isinstance(item, UnionDecl):
+                self.union_names.add(item.name)
+                kinds: dict[str, tuple[str, int]] = {}
+                nodes: dict[str, Type] = {}
+                for name, ty, _is_pub in item.fields:
+                    kind = getattr(ty, "name", None)
+                    if kind not in _UNION_FIELD_WIDTHS:
+                        raise TranslateError(
+                            f"union {item.name}: field `{name}` is "
+                            f"{kind or 'not a scalar'}; a union field must be an "
+                            "integer, float or bool so every backend can share "
+                            "the same bytes",
+                            item.line,
+                            item.col,
+                        )
+                    width = _UNION_FIELD_WIDTHS[kind]
+                    if kind in {"usize", "isize"}:
+                        width = self.target_width // 8
+                    kinds[name] = (kind, width)
+                    nodes[name] = ty
+                self.union_field_kinds[item.name] = kinds
+                self.union_field_type_nodes[item.name] = nodes
             elif isinstance(item, EnumDecl):
                 self.enum_names.add(item.name)
                 self.enum_variants[item.name] = {
@@ -2963,6 +3010,10 @@ class Translator:
             elif isinstance(item, ConstDecl):
                 self.constant_names.add(item.name)
             elif isinstance(item, FnDecl):
+                if item.body is None and item.abi is not None:
+                    self.foreign_fns[item.name] = [
+                        self._binding_type_name(param.ty) for param in item.params
+                    ]
                 self._function_param_types[item.name] = [
                     param.ty for param in item.params
                 ]
@@ -3008,12 +3059,18 @@ class Translator:
         for item in order_struct_declarations(struct_items):
             body.append(self.translate_struct(item))
             emitted_classes.add(item.name)
+        for item in program.items:
+            if isinstance(item, UnionDecl):
+                body.append(self.translate_union(item))
+                emitted_classes.add(item.name)
 
         self._proven_terminating = check_program(program)
         for item in program.items:
             if isinstance(item, ImplBlock):
                 continue
             if isinstance(item, StructDecl):
+                continue
+            if isinstance(item, UnionDecl):
                 continue
             elif isinstance(item, EnumDecl):
                 body.append(self.translate_enum(item))
@@ -3084,6 +3141,7 @@ class Translator:
         ns: dict = {
             "__name__": module_name,
             "dataclass": _import_dataclass(),
+            "_UnionBase": _UnionBase,
             "Enum": _import_enum(),
             "auto": _import_auto(),
         }
@@ -3332,8 +3390,53 @@ class Translator:
 
     # ---- items -------------------------------------------------------------
 
+    def _foreign_stub(self, item: FnDecl) -> ast.stmt:
+        """Emit a stub that refuses at run time (SPEC 8.23.15).
+
+        python has no linker, so the declaration cannot be honoured. Refusing
+        when the function is *called* keeps `polyglot check` honest: the
+        program is well formed, it just cannot run on this backend.
+        """
+        params = ast.arguments(
+            posonlyargs=[],
+            args=[
+                ast.arg(arg=param.pattern.name)
+                for param in item.params
+                if isinstance(param.pattern, PatIdent)
+            ],
+            vararg=None,
+            kwonlyargs=[],
+            kw_defaults=[],
+            kwarg=None,
+            defaults=[],
+        )
+        message = (
+            f"polyglot: '{item.name}' is a foreign declaration; the python "
+            "backend has no linker. Run this program on the c99, zig or rust "
+            "backend."
+        )
+        func = ast.FunctionDef(
+            name=item.name,
+            args=params,
+            body=[
+                ast.Raise(
+                    exc=ast.Call(
+                        func=ast.Name(id="RuntimeError", ctx=ast.Load()),
+                        args=[ast.Constant(value=message)],
+                        keywords=[],
+                    ),
+                    cause=None,
+                )
+            ],
+            decorator_list=[],
+            returns=None,
+        )
+        return func
+
     def translate_item(self, item: Item) -> list[ast.stmt]:
         if isinstance(item, FnDecl):
+            if item.body is None and item.abi is not None:
+                return [self._foreign_stub(item)]
             return [self.translate_fn(item)]
         if isinstance(item, StructDecl):
             return [self.translate_struct(item)]
@@ -3629,6 +3732,27 @@ class Translator:
                 if copyable:
                     self._copy_struct_types.add(name)
                     changed = True
+
+    def translate_union(self, decl: UnionDecl) -> ast.ClassDef:
+        """Emit a buffer-backed class whose properties share one byte range."""
+        kinds = self.union_field_kinds[decl.name]
+        size = max(width for _kind, width in kinds.values())
+        lines = [
+            f"class {decl.name}(_UnionBase):",
+            "    __slots__ = ()",
+            "    _KINDS = {"
+            + ", ".join(f"{name!r}: {kind!r}" for name, (kind, _w) in kinds.items())
+            + "}",
+            f"    _SIZE = {size}",
+        ]
+        for name in kinds:
+            lines.append(
+                f"    {name} = property("
+                f'lambda self: self._read("{name}"), '
+                f'lambda self, value: self._write("{name}", value))'
+            )
+        module = ast.parse("\n".join(lines) + "\n")
+        return module.body[0]
 
     def translate_struct(self, s: StructDecl) -> ast.ClassDef:
         for attr in s.attributes:
@@ -8700,6 +8824,23 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if isinstance(e.func, Ident) and e.func.name in self.foreign_fns:
+                # A foreign declaration carries a signature but no body. The
+                # call is checked here, at the one place its shape is known,
+                # and then refused at run time: python has no linker.
+                declared = self.foreign_fns[e.func.name]
+                if len(e.args) != len(declared):
+                    raise TranslateError(
+                        f"`{e.func.name}` is a foreign declaration and takes "
+                        f"{len(declared)} argument(s), but {len(e.args)} were given",
+                        e.line,
+                        e.col,
+                    )
+                return ast.Call(
+                    func=ast.Name(id=e.func.name, ctx=ast.Load()),
+                    args=[self.translate_expr(a) for a in e.args],
+                    keywords=[],
+                )
             if isinstance(e.func, Path) and e.func.segments == [
                 "thread",
                 "spawn",
@@ -9290,6 +9431,34 @@ class Translator:
                     ),
                 ],
                 keywords=[],
+            )
+        if name in self.union_names:
+            kinds = self.union_field_kinds[name]
+            if len(e.fields) != 1:
+                raise TranslateError(
+                    f"union {name} literal needs exactly one field, got "
+                    f"{len(e.fields)}",
+                    e.line,
+                    e.col,
+                )
+            key, value = e.fields[0]
+            if key not in kinds:
+                raise TranslateError(
+                    f"union {name} has no field {key!r}; fields: "
+                    + ", ".join(sorted(kinds)),
+                    e.line,
+                    e.col,
+                )
+            node = self.union_field_type_nodes[name].get(key)
+            return ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()),
+                args=[],
+                keywords=[
+                    ast.keyword(
+                        arg=key,
+                        value=self._lower_to_type(value, node),
+                    )
+                ],
             )
         if name in self.struct_names:
             field_types = self.struct_field_type_nodes.get(name, {})

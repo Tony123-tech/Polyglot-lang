@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import struct
+from typing import ClassVar
+
 
 def panic(msg: str = "") -> None:
     raise RuntimeError(msg or "panic")
@@ -472,3 +475,77 @@ def _saturating_op(
     if raw > hi:
         return hi
     return raw
+
+
+#: Scalar storage of a union field: kind -> (byte width, struct code).
+_UNION_KINDS: dict[str, tuple[int, str]] = {
+    "i8": (1, "b"),
+    "i16": (2, "h"),
+    "i32": (4, "i"),
+    "i64": (8, "q"),
+    "u8": (1, "B"),
+    "u16": (2, "H"),
+    "u32": (4, "I"),
+    "u64": (8, "Q"),
+    "usize": (8, "Q"),
+    "isize": (8, "q"),
+    "f32": (4, "f"),
+    "f64": (8, "d"),
+    "bool": (1, "?"),
+}
+
+
+class _UnionBase:
+    """Byte storage for a C-style union on the Python backend (SPEC 8.23.14).
+
+    Every field starts at offset 0, so a write stores the field's bytes and a
+    read reinterprets them. That is the same contract C gives: reading a field
+    other than the one last written is not a conversion, it is a reinterpretation
+    of the same bytes. Implementing it this way keeps the Python backend honest
+    instead of storing fields side by side as if they were independent.
+    """
+
+    __slots__ = ("_buf",)
+
+    _KINDS: ClassVar[dict] = {}
+    _SIZE: ClassVar[int] = 0
+
+    def __init__(self, **values: object) -> None:
+        object.__setattr__(self, "_buf", bytearray(type(self)._SIZE))
+        if len(values) != 1:
+            raise TypeError(
+                f"union {type(self).__name__} needs exactly one field, "
+                f"got {len(values)}"
+            )
+        for name, value in values.items():
+            self._write(name, value)
+
+    def _write(self, name: str, value: object) -> None:
+        kind = type(self)._KINDS.get(name)
+        if kind is None:
+            raise TypeError(f"union {type(self).__name__} has no field {name!r}")
+        _width, code = _UNION_KINDS[kind]
+        if kind == "bool":
+            value = bool(value)
+        packed = struct.pack("<" + code, value)
+        buf = object.__getattribute__(self, "_buf")
+        buf[0 : len(packed)] = packed
+
+    def _read(self, name: str) -> object:
+        kind = type(self)._KINDS.get(name)
+        if kind is None:
+            raise TypeError(f"union {type(self).__name__} has no field {name!r}")
+        _width, code = _UNION_KINDS[kind]
+        buf = object.__getattribute__(self, "_buf")
+        return struct.unpack_from("<" + code, buf, 0)[0]
+
+    def _copy(self) -> _UnionBase:
+        clone = object.__new__(type(self))
+        object.__setattr__(
+            clone, "_buf", bytearray(object.__getattribute__(self, "_buf"))
+        )
+        return clone
+
+    def __repr__(self) -> str:
+        fields = ", ".join(f"{name}=?" for name in type(self)._KINDS)
+        return f"{type(self).__name__}({fields})"

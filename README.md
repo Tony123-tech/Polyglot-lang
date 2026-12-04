@@ -36,9 +36,12 @@ this month.
 - **Six backends, one CLI.** Python runs anywhere with no toolchain; native
   compiles to a PyO3 extension; WASM, Zig and C99 are opt-in research modes whose
   limits are written down rather than glossed over.
-- **Layout attributes where they mean something.** `#[repr(C)]` and `#[repr(packed)]` select
-  declaration order on Rust, C99 and Zig; Python keeps its dict semantics, and
-  `#[repr(transparent)]` is validated before either native backend emits it.
+- **Layout attributes and a real C ABI where they mean something.** `#[repr(C)]` and
+  `#[repr(packed)]` select declaration order on Rust, C99 and Zig; `union` gives one storage
+  several views with scalar fields; `#[no_mangle]` and `extern "C"` export and import actual
+  C symbols, and the tests hold that to `nm -D` plus a second translation unit. Python keeps
+  its dict semantics, WASM refuses what it cannot model, and `#[repr(transparent)]` is
+  validated before either native backend emits it.
 - **Borrowed design, honestly labelled.** Gleam-style total ADTs, Elixir/OTP
   actors and Mojo-style value semantics are modelled and tested in pure Python.
   They do not invoke real Gleam, Mojo or MLIR toolchains, and the docs say so.
@@ -79,8 +82,8 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4038 passed, 0 skipped, 809 deselected (`pytest -q`,
-305s on this two-core VM with `cargo` on `PATH`); 701 passed, 4114 deselected
+**Current test status:** 4083 passed, 0 skipped, 814 deselected (`pytest -q`,
+344s on this two-core VM with `cargo` on `PATH`); 706 passed, 4184 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are

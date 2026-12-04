@@ -102,6 +102,7 @@ __all__ = [
     "TypeTuple",
     "TypeUnit",
     "Unary",
+    "UnionDecl",
     "UseDecl",
     "While",
     "WhileLet",
@@ -810,6 +811,9 @@ class FnDecl(Node):
     is_unsafe: bool = False
     terminates: bool = False
     attributes: list[Attr] = field(default_factory=list)
+    # `extern "C" fn`: the ABI string. A declaration with no body is a foreign
+    # import, a declaration with a body is a C-ABI export (SPEC 8.23.15).
+    abi: str | None = None
 
 
 @dataclass
@@ -820,6 +824,21 @@ class StructDecl(Node):
     is_pub: bool = False
     # Attributes are kept on the declaration so a backend can honour
     # `#[packed]` without a parser-side special case (SPEC 8.12.16).
+    attributes: list[Attr] = field(default_factory=list)
+
+
+@dataclass
+class UnionDecl(Node):
+    """A C-style union: every field starts at offset 0 (SPEC 8.23.14).
+
+    Fields are scalar-only, so the storage has no drop story and Python can
+    emulate the overlap with a byte buffer instead of pretending the values
+    are independent.
+    """
+
+    name: str
+    fields: list[tuple[str, Type, bool]]  # (name, type, is_pub)
+    is_pub: bool = False
     attributes: list[Attr] = field(default_factory=list)
 
 
@@ -932,6 +951,7 @@ class Attr(Node):
 Item = (
     FnDecl
     | StructDecl
+    | UnionDecl
     | EnumDecl
     | ImplBlock
     | TraitDecl
