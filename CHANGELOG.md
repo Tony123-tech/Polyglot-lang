@@ -4,6 +4,15 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The three-way parity stage refuses to report on a backend it cannot run. CI
+  installed `.[dev]`, which excludes `wasmtime`, while the stage asked for `wasm`
+  on all four fixed seeds: each case recorded `E007` as an outcome, the
+  comparison read `14` against `None` as a divergence, and the run looked like a
+  nondeterministic numeric bug rather than a missing dependency (issue #5).
+  `run_three_way_parity` now names the requirement before the first case —
+  `the wasm backend needs wasmtime; install polyglot-lang[wasm]` — and the CLI
+  exits 2 with that line instead of exiting 1 with a mismatch (SPEC 9.20, 11.67).
+
 - `pylint -E` becomes a gate next to ruff, in `tools/finish.py`, `make check`
   and CI. The repository had listed pylint as a dev dependency for months and
   had never run it; turning it on with errors and fatals only — no convention,

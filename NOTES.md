@@ -37,7 +37,7 @@
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 4122 passed, 0 skipped, 822 deselected (fast suite, after the `pylint -E` gate landed); slow suite 714 passed, 4 skipped, 4226 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4125 passed, 0 skipped, 822 deselected (fast suite, after the parity requirement check landed); slow suite 714 passed, 4 skipped, 4229 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **The CI host is not the development host.** Every green figure above was
 measured on a Linux x86_64 box, while the `test` job and one leg of the release
@@ -4423,3 +4423,39 @@ through a local alias (a pattern cannot match an alias) and the `api` package's
 `__getattr__` runs. There is no `disable` key in `pyproject.toml`, and
 `tests/test_finish_script.py` asserts that, so a future contributor cannot
 quietly turn the gate back into a policy nobody executes.
+
+## Issue #5 — the parity stage checked a backend it had never installed
+
+The report was "wasm disagrees with python on CI but not locally, and the value
+changes between runs". Two weeks of looking at the harness found neither
+explanation, because neither was true: the runner had no `wasmtime`, the WASM
+leg returned `E007` ("the wasm backend needs wasmtime") as an *error outcome*,
+and the comparison reported a divergence between `14` and `None`. The
+"changing value" was two entries in one truncated list.
+
+### What made it legible
+
+Both CI jobs installed `.[dev]`, which does not include the `wasm` extra, while
+the stage ran a backend named `wasm`. Nothing in the harness said "this backend
+could not start" — it said "these two backends disagree", which is the one
+sentence guaranteed to send the reader into the wrong file.
+
+`66c1fe1` installs `.[dev,wasm]` in both jobs and the release-gate matrix.
+`21dfb4a` pins `scalar-add` at seed 2026 to the number arithmetic gives (14)
+rather than only comparing the backends to each other — two backends agreeing on
+a wrong value had been a passing test — and prints one line per mismatch with
+both backend names.
+
+### What now cannot recur
+
+`run_three_way_parity` checks the backends it was asked for before the first
+case: a missing runtime raises `ParityRequirementError`, the CLI prints one
+`error:` line and exits 2, and no case executes. The alternative — the harness
+records a skip when `wasmtime` is absent — was rejected on purpose: on 2026-11
+CI was exactly that shape, a gate reporting on a backend it never ran, and the
+skip is what would have made it green.
+
+**Lesson:** when a stage names a backend, the backend's absence is a
+configuration error with a one-line answer, not a data point to reconcile. The
+most expensive mistake in this issue was not the missing extra; it was letting
+the missing extra be expressed as an integer difference.

@@ -108,6 +108,41 @@ def test_python_and_wasm_parity_with_isolated_cache(tmp_path: Path) -> None:
     assert not (tmp_path / "artifacts").exists()
 
 
+def test_a_requested_backend_that_cannot_run_is_named_before_any_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #5: CI ran the WASM leg without wasmtime and called it divergence.
+
+    A backend the caller asked for and this host cannot run is a broken gate, so
+    it is named up front — the run never starts and never reports a mismatch
+    between an integer and a missing dependency.
+    """
+    monkeypatch.setattr(twp, "_wasmtime_available", lambda: False)
+
+    def _never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a case ran before the requirement was checked")
+
+    monkeypatch.setattr(twp, "_execute", _never)
+    with pytest.raises(twp.ParityRequirementError) as failure:
+        twp.run_three_way_parity(2026, backends=("python", "wasm"))
+    assert "polyglot-lang[wasm]" in str(failure.value)
+
+
+def test_the_cli_names_the_requirement_and_exits_two(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(twp, "_wasmtime_available", lambda: False)
+    assert twp.main(["--seed", "2026"]) == 2
+    printed = capsys.readouterr().err
+    assert "polyglot-lang[wasm]" in printed
+    assert "wasmtime" in printed
+
+
+def test_the_python_backend_requires_no_runtime() -> None:
+    # The hint is about the backend that was named, not about every backend.
+    assert twp.missing_requirement(["python"]) is None
+
+
 def test_syntax_diagnostic_parity_is_consistent(tmp_path: Path) -> None:
     cases = [
         case

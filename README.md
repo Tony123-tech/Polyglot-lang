@@ -1,7 +1,7 @@
 # polyglot-lang
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4122%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4125%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -82,8 +82,8 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4122 passed, 0 skipped, 822 deselected (`pytest -q`,
-358s on this two-core VM with `cargo` on `PATH`); 714 passed, 4226 deselected
+**Current test status:** 4125 passed, 0 skipped, 822 deselected (`pytest -q`,
+361s on this two-core VM with `cargo` on `PATH`); 714 passed, 4229 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
