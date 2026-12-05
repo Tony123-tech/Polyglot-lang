@@ -28,9 +28,12 @@ machine saying it 400 times is not a gate.
 
 ## Attributes declared rather than papered over
 
-`pyproject.toml` under `[tool.pylint.typecheck]` lists the dynamic members
-(`inspect.CO_*`, `sys.monitoring.*`) so that a message about them is a real
-message rather than noise. Where the receiver is a local name no pattern can
+`pyproject.toml` under `[tool.pylint.typecheck]` lists the dynamic members by
+name — `inspect.CO_*` and the five `sys.monitoring` entry points this repository
+calls — so that a message about them is a real message rather than noise. A
+wildcard (`sys.monitoring.*`) was the first version and it hid the interesting
+half: a planted `sys.monitoring.bogus(1)` passed silently, where the named list
+reports `E1101` and exits 2. Where the receiver is a local name no pattern can
 match, the suppression is scoped to the function that needs it and names its
 reason: `runtime/hotpatch/frames.py` keeps one pair for `install()` and one for
 `uninstall()`, because the two methods reach the same 3.12+-only API through a
