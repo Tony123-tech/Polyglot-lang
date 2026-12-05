@@ -4,6 +4,15 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `#[derive(Hash)]` and `#[derive(Ord)]` join `Copy`, `Debug`, `Clone`,
+  `PartialEq` and `Eq`: a hashed struct is a `HashMap` key on both backends and
+  `Ord` compares fields in declaration order. `Ord` pulls in `PartialEq`, `Eq`
+  and `PartialOrd`; a `f64` field is refused by name, because `NaN` would make
+  the hash and the order disagree with Rust. A trait the program also
+  implements by hand is dropped from the derive instead of duplicated, so a
+  written `.clone()`, `{:?}` (`impl Debug` returning `String` from `fmt`) and
+  `hash()` are what run (SPEC 8.23.19, 10.261).
+
 - `asm!("template", [outputs], [inputs], [clobbers])` runs on three backends
   from one contract: the template is AT&T with `{k}` placeholders numbered
   outputs first, every output is read-write, and only `cc` and `memory` are

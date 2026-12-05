@@ -13,7 +13,7 @@ and a test file per item, and the rows removed from the skip table.
 | ------- | ----- | -------------------------- |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
 | Memory model | 235 | `Condvar` now pairs with `Mutex` (SPEC 8.23.16, 10.257); what remains is move tracking for `Pin`. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
-| Derive codegen | 195, 281, 282, 283, 284, 285 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, but custom variants and `Deref` remain: generating them means a per-backend emitter, and `Deref` has no `*T` value to coerce from. |
+| Derive codegen | 195 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, and `Hash`/`Ord` plus written-impl precedence since 10.261; what remains is `Deref`, which has no `*T` value to coerce from and would need the deref operator to carry a type. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
@@ -30,4 +30,5 @@ Suggested order, cheapest first while the representation work is still small:
 
 1. Memory model — allocation, drop and atomics across four backends.
 2. Async — needs the memory model for suspended frames.
-3. FFI and layout, then derive codegen, then the tooling tranches.
+3. `Deref` (the last derive-adjacent item), then the tooling tranches; the FFI and
+   layout tranche has landed in full.

@@ -63,7 +63,7 @@ fn main() -> i64 {
 """
 
 UNSUPPORTED = """\
-#[derive(Hash)]
+#[derive(Display)]
 struct Q {
     x: i64,
 }
@@ -120,4 +120,4 @@ def test_derived_debug_matches_rust_shape(tmp_path: Path, backend: str) -> None:
 def test_an_unsupported_derive_names_the_trait(tmp_path: Path) -> None:
     result = _run(tmp_path, UNSUPPORTED, "python")
     assert result.returncode != 0
-    assert "unsupported: Hash" in result.stderr
+    assert "unsupported: Display" in result.stderr

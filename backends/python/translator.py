@@ -579,6 +579,12 @@ def _runtime_debug(value) -> str:
         if len(value) == 1:
             return "(" + _runtime_debug(value[0]) + ",)"
         return "(" + ", ".join(_runtime_debug(item) for item in value) + ")"
+    # A written `impl Debug` supply the `{:?}` text: the Rust side forwards it
+    # through a real `Debug` implementation, so the interpreter must not print
+    # its own struct shape on top of the user's string.
+    written_fmt = getattr(type(value), "__dict__", {}).get("fmt")
+    if callable(written_fmt):
+        return value.fmt()
     fields = getattr(type(value), "__dataclass_fields__", None)
     if fields:
         parts = ", ".join(
@@ -2107,7 +2113,13 @@ class _Option:
         return "None"
 
 
-_SUPPORTED_DERIVES = frozenset({"Copy", "Debug", "Clone", "PartialEq", "Eq"})
+# `derive(Hash)` and `derive(Ord)` promise a total order and a hash, and a
+# `f64` has neither: NaN breaks both, and Rust has no `Ord` for it at all.
+_ORDERED_FIELD_TYPES = frozenset({"i64", "bool", "String"})
+
+_SUPPORTED_DERIVES = frozenset(
+    {"Copy", "Debug", "Clone", "PartialEq", "Eq", "Hash", "Ord"}
+)
 
 # `derive(Copy)` is only honest for a struct the language can duplicate bit for
 # bit; a String field owns a heap value on every backend.
@@ -2413,6 +2425,11 @@ def _runtime_strong_count(handle: _Strong) -> int:
 
 def _runtime_clone(value):
     if isinstance(value, _Strong):
+        return value.clone()
+    written = getattr(type(value), "clone", None)
+    if callable(written):
+        # A hand-written `impl Clone` wins over the derive, exactly as an
+        # inherent `clone` shadows the derived trait method on the Rust side.
         return value.clone()
     import copy as _copy
 
@@ -3109,6 +3126,8 @@ class Translator:
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
         self._copy_struct_types: set[str] = set()
+        self._hash_struct_types: set[str] = set()
+        self._ord_struct_types: set[str] = set()
         self._drop_struct_types: set[str] = set()
         self._map_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
@@ -3152,6 +3171,8 @@ class Translator:
         self._temp_counter = 0
         self._binding_types.clear()
         self._copy_struct_types.clear()
+        self._hash_struct_types.clear()
+        self._ord_struct_types.clear()
         self._drop_struct_types.clear()
         self._map_value_types.clear()
         self._immutable_bindings.clear()
@@ -3984,6 +4005,7 @@ class Translator:
         return module.body[0]
 
     def translate_struct(self, s: StructDecl) -> ast.ClassDef:
+        requested: set[str] = set()
         for attr in s.attributes:
             if attr.name != "derive":
                 continue
@@ -3991,11 +4013,37 @@ class Translator:
             unknown = requested - _SUPPORTED_DERIVES
             if unknown:
                 raise TranslateError(
-                    "derive supports Copy, Debug, Clone, PartialEq and Eq on "
-                    "every backend; unsupported: " + ", ".join(sorted(unknown)),
+                    "derive supports Copy, Debug, Clone, PartialEq, Eq, Hash "
+                    "and Ord on every backend; unsupported: "
+                    + ", ".join(sorted(unknown)),
                     attr.line,
                     attr.col,
                 )
+            for trait, attr_set in (
+                ("Hash", self._hash_struct_types),
+                ("Ord", self._ord_struct_types),
+            ):
+                if trait not in requested:
+                    continue
+                bad = [
+                    (name, ty)
+                    for name, ty, _is_pub in s.fields
+                    if getattr(ty, "name", None) != "PhantomData"
+                    and getattr(ty, "name", None) not in _ORDERED_FIELD_TYPES
+                    and getattr(ty, "name", None) not in attr_set
+                ]
+                if bad:
+                    raise TranslateError(
+                        f"#[derive({trait})] requires every field to be "
+                        f"{trait}-able; "
+                        + ", ".join(
+                            f"`{name}` is {getattr(ty, 'name', 'not a scalar')}"
+                            for name, ty in bad
+                        ),
+                        attr.line,
+                        attr.col,
+                    )
+                attr_set.add(s.name)
             if "Copy" in requested:
                 self._copy_struct_types.add(s.name)
                 bad = [
@@ -4015,8 +4063,55 @@ class Translator:
                         attr.line,
                         attr.col,
                     )
+        # A written impl wins over the derive for the same trait: the class
+        # body already defines the method, so the generated one must not be
+        # added on top of it.
+        manual = {
+            impl.trait.name
+            for impl in self.impl_blocks.get(s.name, [])
+            if isinstance(impl.trait, TypeName)
+        }
+        effective = requested - manual
+        if "PartialEq" in manual:
+            effective -= {"Eq", "Ord"}
+        if "Hash" in manual:
+            effective -= {"Hash"}
+
         decorators: list[ast.expr] = [ast.Name(id="dataclass", ctx=ast.Load())]
+        if "Hash" in effective:
+            # `@dataclass` makes a struct unhashable because its fields may
+            # mutate; a derived Hash says the fields are the hash, in order.
+            decorators[0] = ast.Call(
+                func=ast.Name(id="dataclass", ctx=ast.Load()),
+                args=[],
+                keywords=[
+                    ast.keyword(arg="unsafe_hash", value=ast.Constant(value=True))
+                ],
+            )
         body: list[ast.stmt] = []
+        if "Ord" in effective and s.fields:
+            # Field order is the order: the first pair that differs decides,
+            # which is the same lexicographic rule a Rust `derive(Ord)` uses.
+            names = [name for name, _ty, _pub in s.fields]
+            mine = ", ".join(f"self.{name}" for name in names)
+            theirs = ", ".join(f"other.{name}" for name in names)
+            if len(names) == 1:
+                mine += ","
+                theirs += ","
+            for method, op in (
+                ("__lt__", "<"),
+                ("__le__", "<="),
+                ("__gt__", ">"),
+                ("__ge__", ">="),
+            ):
+                body.extend(
+                    ast.parse(
+                        f"def {method}(self, other):\n"
+                        f"    if not isinstance(other, {s.name}):\n"
+                        f"        return NotImplemented\n"
+                        f"    return ({mine}) {op} ({theirs})\n"
+                    ).body
+                )
         for fname, fty, _pub in s.fields:
             body.append(
                 ast.AnnAssign(
@@ -4029,6 +4124,10 @@ class Translator:
         impls = self.impl_blocks.get(s.name, [])
         for impl in impls:
             body.extend(self._impl_methods(impl))
+        if "Debug" in manual:
+            # The written `fmt` is the `{:?}` text, exactly as the Rust side
+            # forwards it through a real `Debug` implementation.
+            body.extend(ast.parse("def __repr__(self):\n    return self.fmt()\n").body)
         if any(
             isinstance(impl.trait, TypeName) and impl.trait.name == "Iterator"
             for impl in impls

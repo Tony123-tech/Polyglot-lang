@@ -1718,7 +1718,9 @@ def _iterator_receiver_names(root: object) -> set[str]:
     return names
 
 
-_DERIVE_TRAITS = frozenset({"Copy", "Debug", "Clone", "PartialEq", "Eq"})
+_ORDERED_FIELD_TYPES = frozenset({"i64", "bool", "String"})
+
+_DERIVE_TRAITS = frozenset({"Copy", "Debug", "Clone", "PartialEq", "Eq", "Hash", "Ord"})
 
 # A struct may only derive `Copy` when every field is itself `Copy`. These are
 # the scalar types both backends spell identically when rendered.
@@ -1754,6 +1756,24 @@ _ATOMIC_TYPE_NAMES = frozenset(
         "AtomicUsize",
     }
 )
+
+
+def _written_traits(program: Program) -> dict[str, set[str]]:
+    """Trait names a struct implements by hand, keyed by the struct's name.
+
+    A hand-written impl and the same name in `#[derive(...)]` would be two
+    implementations of one trait: Rust refuses that outright, and the language
+    rule is that the written one wins, so the derive drops the name.
+    """
+    out: dict[str, set[str]] = {}
+    for item in program.items:
+        if not isinstance(item, ImplBlock):
+            continue
+        trait = getattr(item, "trait", None)
+        target = getattr(item, "ty", None)
+        if isinstance(trait, TypeName) and isinstance(target, TypeName):
+            out.setdefault(target.name, set()).add(trait.name)
+    return out
 
 
 class RustCodegen:
@@ -1870,6 +1890,9 @@ class RustCodegen:
     def generate(self, program: Program) -> str:
         validate_program_features(program)
         program = monomorphize(program)
+        self._written_traits = _written_traits(program)
+        self._hash_struct_names: set[str] = set()
+        self._ord_struct_names: set[str] = set()
         # `check_moves` is the one ownership entry point (host arity scan ->
         # borrow/drop pass -> move pass), so a direct call to the borrow pass
         # here would let E009 preempt the E003 arity diagnostic. Re-running it
@@ -2672,14 +2695,49 @@ class RustCodegen:
             unknown = names - _DERIVE_TRAITS
             if unknown:
                 raise TranslateError(
-                    "derive supports Copy, Debug, Clone, PartialEq and Eq on "
-                    "every backend; unsupported: " + ", ".join(sorted(unknown)),
+                    "derive supports Copy, Debug, Clone, PartialEq, Eq, Hash "
+                    "and Ord on every backend; unsupported: "
+                    + ", ".join(sorted(unknown)),
                     attr.line,
                     attr.col,
                 )
+            for trait, known in (
+                ("Hash", self._hash_struct_names),
+                ("Ord", self._ord_struct_names),
+            ):
+                if trait not in names:
+                    continue
+                bad = [
+                    (name, ty)
+                    for name, ty, _is_pub in s.fields
+                    if not (isinstance(ty, TypeName) and ty.name == "PhantomData")
+                    and self.type_to_rust(ty) not in _ORDERED_FIELD_TYPES
+                    and not (isinstance(ty, TypeName) and ty.name in known)
+                ]
+                if bad:
+                    raise TranslateError(
+                        f"#[derive({trait})] requires every field to be "
+                        f"{trait}-able; "
+                        + ", ".join(
+                            f"`{name}` is {self.type_to_rust(ty)}" for name, ty in bad
+                        ),
+                        attr.line,
+                        attr.col,
+                    )
+                known.add(s.name)
             derives |= names
-            if "Eq" in names:
-                derives.add("PartialEq")
+        # A written impl wins: the derive drops the name it would duplicate,
+        # and a trait that depends on one of those names drops with it.
+        manual = self._written_traits.get(s.name, set())
+        derives -= manual
+        if "PartialEq" in manual:
+            derives -= {"Eq", "Ord", "PartialOrd"}
+        if "Eq" in manual:
+            derives -= {"Ord", "PartialOrd"}
+        if "Ord" in derives:
+            derives |= {"PartialOrd", "Eq", "PartialEq"}
+        if "Eq" in derives:
+            derives.add("PartialEq")
         if "Copy" in derives:
             self.copy_struct_names.add(s.name)
             derives.add("Clone")
@@ -2784,6 +2842,26 @@ class RustCodegen:
         self.dedent()
         self.emit("}")
         self.emit()
+        # A written `impl Debug` supplies the `{:?}` text: the language method
+        # returns the string, so the trait implementation only forwards it. A
+        # derived `Debug` is dropped for such a struct (see `_written_traits`),
+        # which is what keeps the two from colliding.
+        trait_name = (
+            impls[0].trait.name if isinstance(impls[0].trait, TypeName) else None
+        )
+        if trait_name == "Debug":
+            self.emit(f"impl core::fmt::Debug for {target} {{")
+            self.indent()
+            self.emit(
+                "fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {"
+            )
+            self.indent()
+            self.emit('write!(f, "{}", self.fmt())')
+            self.dedent()
+            self.emit("}")
+            self.dedent()
+            self.emit("}")
+            self.emit()
         owner = impls[0].ty.name if isinstance(impls[0].ty, TypeName) else None
         has_drop = any(
             isinstance(item, FnDecl) and item.name == "drop"
