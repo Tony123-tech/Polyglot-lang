@@ -1,7 +1,7 @@
 # polyglot-lang
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4038%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4117%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
