@@ -39,6 +39,22 @@
 
 **Latest baseline:** 4118 passed, 0 skipped, 821 deselected (fast suite, after the derive tranche landed); slow suite 713 passed, 4 skipped, 4198 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
+**The CI host is not the development host.** Every green figure above was
+measured on a Linux x86_64 box, while the `test` job and one leg of the release
+gate run on `macos-latest` (arm64). Two constructs had quietly become
+Linux-only and kept the runner red for a dozen commits: the C-linkage tests read
+`nm` with GNU flags (`-D --defined-only`) and expected no leading underscore,
+and a Mach-O artifact is looked up by its `install_name`, which had been stamped
+with the temporary path the library was built under before the atomic rename.
+Neither failure was visible from the development machine, because neither
+exists there. Three checks now encode the rule: a Darwin build stamps
+`@rpath/<name>`, the symbol table is read the way each host spells it, and
+`asm!` — whose template is the caller's own AT&T text — is refused by name on a
+host without AT&T rather than handed to an assembler that answers with `%rax`.
+Before claiming a slice is green, run the six static gates plus both suites on
+Darwin too; 181 s for the fast lane on an M-series laptop is cheaper than a red
+run nobody reads.
+
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
 648 deselected. The first full run said 2998 passed with five
