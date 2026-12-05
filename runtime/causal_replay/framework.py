@@ -33,7 +33,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from runtime.diagnostics import ERROR_CODES, PillarError
 
@@ -68,7 +68,7 @@ def _fail(
     reason: str | None = None,
     help_text: str | None = None,
     note: str = "runtime.causal_replay",
-) -> None:
+) -> NoReturn:
     raise PillarError(
         code,
         message,

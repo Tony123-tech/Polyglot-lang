@@ -226,18 +226,15 @@ def default_contract(*, word: int = 8) -> Contract:
     enums: dict[str, EnumLayout] = {}
     for name, (tag, variants) in _DEFAULT_ENUMS.items():
         variant_items: list[tuple[str, int]] = []
+        variant_specs: list[str | tuple[str, int]] = []
         for index, item in enumerate(variants):
             if isinstance(item, str):
+                variant_specs.append(item)
                 variant_items.append((item, index))
             else:
+                variant_specs.append((item[0], item[1]))
                 variant_items.append((item[0], item[1]))
-        computed = zig.zabi_enum_repr(
-            [
-                item if isinstance(item, str) else (item[0], item[1])
-                for item in variants
-            ],
-            tag=tag,
-        )
+        computed = zig.zabi_enum_repr(variant_specs, tag=tag)
         enums[name] = EnumLayout(
             name=name,
             tag_type=computed["tag"],

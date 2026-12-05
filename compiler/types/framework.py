@@ -738,7 +738,7 @@ class _ExpressionInferrer:
                 self._infer(expr.value, env)
                 if expr.guard is not None:
                     self._infer(expr.guard, env)
-                self._infer_block(expr.body, env)
+                self._walk_block(expr.body, env)
             elif isinstance(expr, ast.For):
                 self._infer(expr.iter, env)
             return _atomic("()")

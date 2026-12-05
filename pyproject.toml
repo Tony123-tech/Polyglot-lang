@@ -20,6 +20,7 @@ dev = [
     "fastapi",
     "ccloc>=0.1.6",
     "pre-commit>=3.0",
+    "pylint>=4.0",
     "pytest>=9.0",
     "pytest-xdist>=3.0",
     "ruff>=0.8",
@@ -88,6 +89,35 @@ markers = [
 # repository and off the default system temp, so a stale cache is easy to
 # purge (`rm -rf /tmp/polyglot-pytest`) and never shows up in `git status`.
 addopts = "-m 'not slow and not generated_heavy and not jit and not integration' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
+
+[tool.pylint.main]
+# Only `pylint -E` runs: error and fatal messages are the ones ruff's pyflakes
+# half does not reach in this codebase, where a symbol that exists only at run
+# time (`sys.monitoring`, `ctypes`, a `__getattr__` on the package) reads as
+# `no-member` to a static checker and as a crash to a user. Convention, refactor
+# and warning classes stay with ruff and the formatter, so a full `pylint` run is
+# not a gate and is not expected to be clean; there is no `disable` list here
+# because a policy that is never executed is worse than one that is documented.
+# deferred-pylint.md records what is out of scope and why.
+ignore = ["venv", ".venv", "env", ".env", "CVS", ".git", "__pycache__"]
+ignore-paths = [
+    "(^|.*/)\\.venv(/.*|$)",
+    "(^|.*/)venv(/.*|$)",
+    "(^|.*/)env(/.*|$)",
+    "(^|.*/)\\.env(/.*|$)",
+    "(^|.*/)build(/.*|$)",
+    "(^|.*/)bootstrap/build(/.*|$)",
+    "(^|.*/)polyglot_lang\\.egg-info(/.*|$)",
+]
+score = false
+reports = false
+
+[tool.pylint.typecheck]
+# Attributes whose existence a static brain cannot settle, named once here
+# instead of papered over per call site: `inspect`'s CO_* constants (astroid's
+# inspect brain never learned them) and `sys.monitoring` (3.12+ only, imported
+# lazily by the hotpatch layer, absent on an older interpreter by design).
+generated-members = ["inspect.CO_*", "sys.monitoring.*"]
 
 [tool.ruff]
 # The floor is Python 3.10, matching `requires-python`: the source is parsed

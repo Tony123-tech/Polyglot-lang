@@ -37,7 +37,7 @@
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 4118 passed, 0 skipped, 821 deselected (fast suite, after the derive tranche landed); slow suite 713 passed, 4 skipped, 4198 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4122 passed, 0 skipped, 822 deselected (fast suite, after the `pylint -E` gate landed); slow suite 714 passed, 4 skipped, 4226 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **The CI host is not the development host.** Every green figure above was
 measured on a Linux x86_64 box, while the `test` job and one leg of the release
@@ -4361,3 +4361,65 @@ a field can hold the pointer without pyo3 insisting it become a Python object.
 C99 already emits declaration order, and Python has no field-offset consumer. A generic
 struct is rejected where no single layout exists. `#[repr(transparent)]` was already
 validated on Rust (8.23.7); all three rows leave the skip table.
+
+## A policy that is never executed — `pylint -E`
+
+`pylint` had been in the dev extras since the first tranche and had never been
+run once: not by a script, not by CI, not by anyone's habit. A linter in that
+state is worse than a documented gap, because the dependency list reads as a
+promise and the repository behaves as if it were kept. The fix was the narrower
+one — run `-E`, errors and fatals only — and the gate paid for itself on the
+first run with two defects that no test had ever touched.
+
+### Bug 1 — `while let` raised `AttributeError` instead of inferring
+
+**Symptom:** a `while let` loop never reached a diagnostic; type inference
+raised `AttributeError: '_ExpressionInferrer' object has no attribute
+'_infer_block'`.
+
+**Cause:** the inferrer has `_walk_block`, `_infer_branch` and `_infer_expr`;
+one call site spelled the first of those `_infer_block`. Nothing exercised a
+`while let` body through expression inference, so the suite stayed green.
+
+**Fix:** the call now names `_walk_block`, and
+`tests/test_types_rollout.py::test_while_let_body_is_inferred` drives a
+`while let Some(x) = xs.pop()` loop and asserts no diagnostics.
+
+**Lesson:** a name that is only read at run time is exactly what a second
+static checker is for. Ruff's pyflakes half resolves ordinary attributes; the
+one class it cannot resolve is also the class a test forgets to cover.
+
+### Bug 2 — a bodyless function without `extern` raised `TypeError`
+
+**Symptom:** a function with a declaration and no body, and no `extern "C"`,
+took the diagnostic path that reports `E003` and raised `TypeError: _fail()
+takes 2 positional arguments but 3 were given` instead.
+
+**Cause:** `_fail` switched to keyword-only parameters for `reason` and
+`help_text`, and one call site still passed `fn.line` third.
+
+**Fix:** `_fail` takes `line: int = 0` and forwards it to `PolyglotError`, and
+the call site says `line=fn.line`. The diagnostic now carries `at: line 1,
+column 0`, and `tests/test_zig_backend.py` asserts the code, the location and
+the fact that it is an `E003` rather than a host exception.
+
+**Lesson:** keyword-only parameters move a mistake from "wrong value" to
+"crash", which is fine only if something runs the call.
+
+### What the gate retired by being true
+
+The remaining findings were statements about the code that were accurate and
+unnecessary to live with: nine `_fail` helpers annotated `-> None` although
+every path raises (now `NoReturn`); a protocol method whose implementations
+accept two more keywords (now declared with `@overload` on the registry that
+knows the concrete class); and four tests reading a dictionary value they never
+asserted the type of (now `isinstance` assertions, which is a better test than
+the suppression would have been).
+
+Two suppressions survive, each inside the function that needs it and each with
+its reason written down: the two hotpatch methods that reach `sys.monitoring`
+through a local alias (a pattern cannot match an alias) and the `api` package's
+`__all__`, which names a PEP 562 lazy attribute that exists only after
+`__getattr__` runs. There is no `disable` key in `pyproject.toml`, and
+`tests/test_finish_script.py` asserts that, so a future contributor cannot
+quietly turn the gate back into a policy nobody executes.

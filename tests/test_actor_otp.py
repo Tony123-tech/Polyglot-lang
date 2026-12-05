@@ -219,70 +219,59 @@ def test_strategy_from_name():
 # ---------------------------------------------------------------------------
 
 
-def test_classify_fault_value_error():
+def _raised(exc: BaseException) -> BaseException:
+    """Return ``exc`` after raising it, so the crash report has a traceback."""
     try:
-        raise ValueError("bad input")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="worker1")
+        raise exc
+    except BaseException:
+        return exc
+
+
+def test_classify_fault_value_error():
+    report = classify_fault(_raised(ValueError("bad input")), actor_name="worker1")
     assert report.code == "E001"
     assert report.actor_name == "worker1"
     assert report.boundary_safe is True
 
 
 def test_classify_fault_type_error():
-    try:
-        raise TypeError("wrong type")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="worker2")
+    report = classify_fault(_raised(TypeError("wrong type")), actor_name="worker2")
     assert report.code == "E001"
 
 
 def test_classify_fault_import_error():
-    try:
-        raise ImportError("no module")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="worker3")
+    report = classify_fault(_raised(ImportError("no module")), actor_name="worker3")
     assert report.code == "E006"
 
 
 def test_classify_fault_memory_error():
-    try:
-        raise MemoryError("oom")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="worker4")
+    report = classify_fault(_raised(MemoryError("oom")), actor_name="worker4")
     assert report.code == "E004"
 
 
 def test_classify_fault_boundary_violation():
-    try:
-        raise ValueError("attempted to access MAP_JIT region")
-    except Exception as exc:
-        with pytest.raises(PolyglotError) as boundary:
-            classify_fault(exc, actor_name="worker5")
+    exc = _raised(ValueError("attempted to access MAP_JIT region"))
+    with pytest.raises(PolyglotError) as boundary:
+        classify_fault(exc, actor_name="worker5")
     assert boundary.value.code == "E007"
 
 
 def test_classify_fault_recursion_error():
-    try:
-        raise RecursionError("deep recursion")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="worker6")
+    report = classify_fault(
+        _raised(RecursionError("deep recursion")), actor_name="worker6"
+    )
     assert report.code == "E002"
 
 
 def test_classify_fault_preserves_polyglot_error_code():
-    try:
-        raise PolyglotError("E003", "api misuse")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="worker7")
+    report = classify_fault(
+        _raised(PolyglotError("E003", "api misuse")), actor_name="worker7"
+    )
     assert report.code == "E003"
 
 
 def test_crash_report_format():
-    try:
-        raise ValueError("test message")
-    except Exception as exc:
-        report = classify_fault(exc, actor_name="actor1")
+    report = classify_fault(_raised(ValueError("test message")), actor_name="actor1")
     formatted = report.format()
     assert "actor1" in formatted
     assert "E001" in formatted

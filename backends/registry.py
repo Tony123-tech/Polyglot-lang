@@ -15,10 +15,11 @@ restores a single direction: concrete backend -> ``backends.base``.
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, overload
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard, typing only
     from backends.base import Backend
+    from backends.rust.compiler import NativeBackend
 
 
 def _trusted_from_env() -> bool:
@@ -26,6 +27,25 @@ def _trusted_from_env() -> bool:
     return os.environ.get("POLYGLOT_TRUSTED", "0") == "1"
 
 
+# The protocol below declares ``compile(program)`` and nothing else, but the
+# native backend also takes a module name and the two cache keywords every
+# caller of a Rust build needs. Without the overload, a ``get_backend("native")``
+# caller reads as calling a protocol method with unexpected keywords; the
+# registry knows which concrete class answers each name, so it says so.
+@overload
+def get_backend(
+    name: Literal["native"],
+    *,
+    trusted: bool | None = None,
+    target_width: None = None,
+) -> NativeBackend: ...
+@overload
+def get_backend(
+    name: str = "python",
+    *,
+    trusted: bool | None = None,
+    target_width: int | None = None,
+) -> Backend: ...
 def get_backend(
     name: str = "python",
     *,

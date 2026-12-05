@@ -166,10 +166,16 @@ def _fail(
     *,
     reason: str | None = None,
     help_text: str | None = None,
+    line: int = 0,
 ) -> NoReturn:
     """Raise a structured Zig-backend diagnostic (E001–E008)."""
     raise PolyglotError(
-        code, message, reason=reason, help_text=help_text, phase="zig-backend"
+        code,
+        message,
+        reason=reason,
+        help_text=help_text,
+        line=line,
+        phase="zig-backend",
     )
 
 
@@ -1237,7 +1243,7 @@ fn PolyVec(comptime T: type) type {
                     "E003",
                     f"function `{fn.name}` has no body and no `extern` ABI; "
                     "only a foreign declaration may omit its body",
-                    fn.line,
+                    line=fn.line,
                 )
             # A foreign declaration: the symbol is resolved by the host when
             # the artifact is linked (SPEC 8.23.15). Two modules that declare

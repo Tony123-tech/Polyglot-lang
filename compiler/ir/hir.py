@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import replace
-from typing import Any
+from typing import Any, NoReturn
 
 import compiler.core.ast_nodes as ast
 from compiler.core.lexer import LexError, lex
@@ -92,7 +92,7 @@ _NON_BINDING = frozenset({"_", "self", "Self", "true", "false", "mut", "ref", "b
 # ---------------------------------------------------------------------------
 
 
-def _fail(code: str, message: str, **context: Any) -> None:
+def _fail(code: str, message: str, **context: Any) -> NoReturn:
     """Raise a structured IR diagnostic with optional context keys."""
     details = ", ".join(f"{key}={value!r}" for key, value in sorted(context.items()))
     raise PolyglotError(

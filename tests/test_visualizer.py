@@ -83,11 +83,17 @@ def test_analyze_returns_json_trees_and_concrete_source():
 
     assert result["ok"] is True
     assert result["diagnostics"] == []
-    assert result["original"]["item_count"] == 4
-    assert result["original"]["generic_count"] == 3
-    assert result["monomorphized"]["item_count"] > result["original"]["item_count"]
+    # The payload's two halves default to null on a failed analysis, so the
+    # shape is asserted here rather than read as a dict by assumption.
+    original = result["original"]
+    assert isinstance(original, dict)
+    monomorphized = result["monomorphized"]
+    assert isinstance(monomorphized, dict)
+    assert original["item_count"] == 4
+    assert original["generic_count"] == 3
+    assert monomorphized["item_count"] > original["item_count"]
 
-    concrete = result["monomorphized"]["source"]
+    concrete = monomorphized["source"]
     assert "struct Box_i64" in concrete
     assert "struct Box_String" in concrete
     assert "impl Box_i64" in concrete
@@ -97,7 +103,7 @@ def test_analyze_returns_json_trees_and_concrete_source():
 
     instantiations = {
         (item["base"], item["concrete"], item["kind"])
-        for item in result["monomorphized"]["instantiations"]
+        for item in monomorphized["instantiations"]
     }
     assert ("Box", "Box_i64", "struct") in instantiations
     assert ("Box", "Box_String", "struct") in instantiations
@@ -110,7 +116,9 @@ def test_analyze_returns_json_trees_and_concrete_source():
 
 def test_analyze_tree_is_colour_categorised():
     result = analyze(GENERIC_SOURCE)
-    tree = result["original"]["tree"]
+    original = result["original"]
+    assert isinstance(original, dict)
+    tree = original["tree"]
 
     assert tree["category"] == "program"
     categories = _tree_categories(tree)

@@ -26,7 +26,7 @@ import time
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from runtime.diagnostics import PillarError
 
@@ -80,7 +80,7 @@ def _fail(
     reason: str | None = None,
     help_text: str | None = None,
     note: str = "compiler.session_types",
-) -> None:
+) -> NoReturn:
     raise PillarError(
         code,
         message,

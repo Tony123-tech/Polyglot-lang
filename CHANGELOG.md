@@ -4,6 +4,21 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `pylint -E` becomes a gate next to ruff, in `tools/finish.py`, `make check`
+  and CI. The repository had listed pylint as a dev dependency for months and
+  had never run it; turning it on with errors and fatals only — no convention,
+  refactor or warning class, and no repository-wide disable list — found two
+  real bugs on the first run. A `while let` loop called `self._infer_block`,
+  which is named `_walk_block`, so every `while let` raised `AttributeError`
+  before it could report a diagnostic; and a function with a declaration but no
+  body and no `extern "C"` reached a diagnostic path that passed the line
+  position for a keyword-only parameter, so it raised `TypeError` instead of
+  `E003`. Turning the gate on also retired nine messages that were true
+  statements about the code: `_fail` helpers annotated `-> None` although they
+  always raise (now `NoReturn`), a protocol method whose implementations take
+  two more keywords (now an overload), and four tests that assumed a dictionary
+  value's type instead of asserting it (SPEC 9.24, 11.66).
+
 - A c99 artifact loads on Darwin. The linker stamps the output path into a
   Mach-O library as its `install_name`, and the build wrote the library under
   a temporary name and renamed it, so the stamp named a file that never

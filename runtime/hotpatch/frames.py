@@ -539,6 +539,7 @@ class SafepointDispatcher:
                 code="E007",
                 reason="bytecode safepoints require CPython 3.12+",
             )
+        # pylint: disable=no-member  # sys.monitoring is 3.12+: dynamic, version-gated
         for candidate in (3, 4, 5, 2, 1, 0):
             try:
                 monitoring.use_tool_id(candidate, "polyglot-hotpatch")
@@ -567,11 +568,13 @@ class SafepointDispatcher:
                 code="E007",
                 reason=str(error),
             ) from None
+        # pylint: enable=no-member
 
     def uninstall(self) -> None:
         if self._tool_id is None:
             return
         monitoring = sys.monitoring
+        # pylint: disable=no-member  # the same dynamic, version-gated API as install()
         tool_id = self._tool_id
         try:
             with contextlib.suppress(Exception):
@@ -583,6 +586,7 @@ class SafepointDispatcher:
             with contextlib.suppress(Exception):
                 monitoring.free_tool_id(tool_id)
             self._tool_id = None
+        # pylint: enable=no-member
 
     def defer(self, code: types.CodeType, action: Callable[[], None]) -> None:
         with self._lock:

@@ -1,4 +1,4 @@
-.PHONY: core test test-slow lint format format-check docs-sync check finish
+.PHONY: core test test-slow lint lint-errors format format-check docs-sync check finish
 
 # Front end, analysis, diagnostics and CLI: no Rust or Zig toolchain needed.
 core:
@@ -16,6 +16,9 @@ skip-check:
 lint:
 	ruff check .
 
+lint-errors:
+	pylint -E .
+
 format:
 	ruff format .
 
@@ -25,7 +28,7 @@ format-check:
 docs-sync:
 	python3 tools/check_docs_sync.py
 
-check: lint format-check docs-sync skip-check
+check: lint lint-errors format-check docs-sync skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
@@ -33,10 +34,40 @@ def _runner(returncodes: dict[str, int] | None = None) -> object:
         if "-m slow" in joined:
             return 0, "711 passed, 4 skipped in 74.65s"
         if "check_skips" in joined or "pytest" in joined:
-            return 0, "4118 passed, 0 skipped in 329.11s"
+            return 0, "4122 passed, 0 skipped in 358.36s"
         return 0, "ok"
 
     return run
+
+
+def test_the_error_gate_is_pylint_errors_only() -> None:
+    names = [name for name, _ in GATES]
+    assert names.index("errors") == names.index("lint") + 1
+    assert dict(GATES)["errors"][1:] == ["-m", "pylint", "-E", "."]
+
+
+def test_every_list_of_gates_names_the_error_gate() -> None:
+    # A gate the scripts and CI disagree about is the gate that goes red on main.
+    root = Path(__file__).resolve().parents[1]
+    recipe = next(
+        line
+        for line in (root / "Makefile").read_text().splitlines()
+        if line.startswith("check:")
+    )
+    assert "lint-errors" in recipe
+    assert "pylint -E ." in (root / ".github" / "workflows" / "ci.yml").read_text()
+
+
+def test_the_linter_is_not_switched_off_in_configuration() -> None:
+    # A repository-wide disable list is a policy nobody executes: if a class of
+    # message is not wanted, the reason belongs in deferred-pylint.md, not here.
+    text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    region = text.split("[tool.pylint", 1)[1].split("\n[tool.ruff]", 1)[0]
+    settings = "\n".join(
+        line for line in region.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "disable" not in settings
+    assert "enable" not in settings
 
 
 def test_counts_are_read_from_the_pytest_output() -> None:
@@ -66,7 +97,7 @@ def test_green_report_names_the_head_and_the_counts(
     assert status == 0
     assert "GREEN" in printed
     assert 'reply "ok"' in printed
-    assert "4118 passed, 0 skipped" in printed
+    assert "4122 passed, 0 skipped" in printed
 
 
 def test_a_failing_gate_turns_the_verdict_red(
