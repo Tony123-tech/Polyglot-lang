@@ -652,7 +652,7 @@ def capture_python_frame(frame: types.FrameType | None = None) -> dict[str, Any]
             del current
     return {
         "__frame__": frame.f_code.co_name,
-        **{name: value for name, value in frame.f_locals.items()},
+        **dict(frame.f_locals),
     }
 
 

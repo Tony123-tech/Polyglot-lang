@@ -430,7 +430,7 @@ def test_error_code_surface_is_fixed():
     with pytest.raises(TypeError):
         ERROR_CODES["E010"] = "not allowed"  # type: ignore[index]
     with pytest.raises(ValueError):
-        PillarError("E010", "unknown code")
+        PillarError("E010", "unknown code")  # constructor validates and raises
 
 
 def test_pillar_error_drops_a_malformed_span_instead_of_crashing():

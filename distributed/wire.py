@@ -193,7 +193,7 @@ class Reader:
     def varint(self) -> int:
         result = 0
         shift = 0
-        for index in range(MAX_VARINT_BYTES):
+        for _index in range(MAX_VARINT_BYTES):
             byte = self.u8()
             result |= (byte & 0x7F) << shift
             if not byte & 0x80:

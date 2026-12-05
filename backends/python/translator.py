@@ -8913,7 +8913,6 @@ class Translator:
         attr = ast.Attribute(value=recv, attr=e.method, ctx=ast.Load())
         args = [self.translate_expr(a) for a in e.args]
         return ast.Call(func=attr, args=args, keywords=[])
-        return None
 
     def _translate_block_expr(self, block: Block) -> ast.expr:
         """Translate ``{ stmt* tail? }`` used in expression position.

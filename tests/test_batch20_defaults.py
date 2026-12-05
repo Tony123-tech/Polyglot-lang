@@ -48,7 +48,7 @@ def test_send_and_sync_hold_for_primitives_only() -> None:
 
 
 def test_skip_list_rows_carry_a_reason() -> None:
-    text = Path("docs/skipped-items.md").read_text()
+    text = Path("docs/skipped-items.md").read_text(encoding="utf-8")
     rows = [line for line in text.splitlines() if re.match(r"\|\s*\d+\s*\|", line)]
     assert rows, "the skip table should not be empty"
     for row in rows:

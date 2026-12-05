@@ -444,7 +444,7 @@ def test_quick_full_and_default_fuzz_budgets(tmp_path: Path) -> None:
     for mode, mode_calls in calls.items():
         events: list[object] = []
 
-        def fuzz_stub(
+        def fuzz_stub(  # intentional capture of per-mode call log
             seed: int, cases: int, mode_calls: list[tuple[int, int]] = mode_calls
         ) -> dict[str, Any]:
             mode_calls.append((seed, cases))
@@ -635,7 +635,7 @@ def test_parallel_jobs_preserve_order_and_fuzz_pairs(tmp_path: Path) -> None:
     for jobs in (1, 3):
         calls: list[tuple[int, int]] = []
 
-        def fuzz_stub(
+        def fuzz_stub(  # intentional capture of per-jobs call log
             seed: int, cases: int, calls: list[tuple[int, int]] = calls
         ) -> dict[str, Any]:
             calls.append((seed, cases))
@@ -901,7 +901,7 @@ def test_failing_check_shows_the_fault_block_not_its_tail(tmp_path: Path) -> Non
     assert "Binary file" not in outcome.tail.splitlines()[:6]
 
     path = Path(release_gate._write_failure_log(tmp_path, outcome, check))
-    saved = path.read_text()
+    saved = path.read_text(encoding="utf-8")
     assert saved.startswith("### stderr")
     assert "test_got_discovery" in saved
     assert path.name == "pytest-full.log"

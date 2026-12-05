@@ -461,7 +461,7 @@ def dtele_histogram(
         elif value >= edges[-1]:
             overflow += 1
         else:
-            for index, bucket in enumerate(buckets):
+            for bucket in buckets:
                 if bucket["lower"] <= value < bucket["upper"]:
                     bucket["count"] += 1
                     break

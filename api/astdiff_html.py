@@ -91,7 +91,7 @@ def _cards(source: str) -> list[Card]:
     program = parse(lex(source))
     table = declarations(program)
     out: list[Card] = []
-    for key, decl in sorted(table.items()):
+    for _key, decl in sorted(table.items()):
         meta = f"{decl.kind}"
         if decl.body_size is not None:
             meta += f" · {decl.body_size} AST nodes"

@@ -200,7 +200,7 @@ def test_native_unit_enum_variants(native_ns):
     choice = native_ns["NativeChoiceForBatch3"]
 
     assert choice.A != choice.B
-    assert choice.A == choice.A
+    assert choice.A == choice.A  # intentional identity check
     assert choice.A.code() == 7
 
 

@@ -1589,12 +1589,12 @@ def lower_program(program: Program) -> LoweredProgram:
         if isinstance(item, ConstDecl):
             try:
                 value = _evaluate_const(item.value, constants)
-            except JITUnsupportedError:
+            except JITUnsupportedError as exc:
                 raise JITUnsupportedError(
                     f"JIT cannot lower constant `{item.name}`",
                     item.line,
                     item.col,
-                )
+                ) from exc
             if item.ty is not None:
                 declared = type_from_ast(item.ty)
                 if declared.is_float:

@@ -17,8 +17,8 @@ from compiler.core.parser import parse
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run_source_cli(
-    source: str, cmd: str = "check", *args: str
+def _run_source_cli(  # preserves existing positional call shape
+    source: str, cmd: str = "check", *extra_args: str
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     pythonpath = str(ROOT)
@@ -29,7 +29,7 @@ def _run_source_cli(
         path = Path(d) / "t.poly"
         path.write_text(source, encoding="utf-8")
         return subprocess.run(
-            [sys.executable, "-m", "api.cli", cmd, *args, str(path)],
+            [sys.executable, "-m", "api.cli", cmd, *extra_args, str(path)],
             cwd=str(ROOT),
             env=env,
             capture_output=True,

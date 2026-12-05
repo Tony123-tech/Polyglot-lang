@@ -87,7 +87,7 @@ class BorrowError(MoveError):
 
     code = "E009"
 
-    def __init__(
+    def __init__(  # custom message/fields; bypasses MoveError.__init__
         self,
         fn_name: str,
         reason: str,
@@ -118,6 +118,8 @@ class BorrowError(MoveError):
         # JSON `fix` payload insert `.clone()` at that spot, the same way
         # `MoveError.move_span` does for the move pass.
         self.move_span = move_span
+        # Base Exception is initialised directly: the text is built by format(),
+        # not by the usual args -> str path the parent would use.
         Exception.__init__(self, self.format())
 
     def format(self) -> str:
@@ -485,9 +487,10 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     v_expr(a)
             return
         if isinstance(e, MethodCall):
-            readable(e.receiver.name, e.receiver) if isinstance(
-                e.receiver, Ident
-            ) else v_expr(e.receiver)
+            if isinstance(e.receiver, Ident):
+                readable(e.receiver.name, e.receiver)
+            else:
+                v_expr(e.receiver)
             for a in e.args:
                 if isinstance(a, Unary) and a.op in {"&", "&mut"}:
                     v_expr(a)
@@ -497,9 +500,10 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     v_expr(a)
             return
         if isinstance(e, Index):
-            readable(e.receiver.name, e.receiver) if isinstance(
-                e.receiver, Ident
-            ) else v_expr(e.receiver)
+            if isinstance(e.receiver, Ident):
+                readable(e.receiver.name, e.receiver)
+            else:
+                v_expr(e.receiver)
             return v_expr(e.index)
         if isinstance(e, Assign):
             v_expr(e.value)

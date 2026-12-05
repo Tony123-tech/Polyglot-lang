@@ -667,8 +667,8 @@ def dviz_timeline(
         first = min(columns - 1, int(span["start"] / max(total, 1e-9) * columns))
         size = max(1, int((span["end"] - span["start"]) * factor))
         size = min(size, columns - first)
-        bar = "." * first + "#" * size + "." * (columns - first - size)
-        lines.append(f"{span['label']:<12} | {bar}")
+        bar_text = "." * first + "#" * size + "." * (columns - first - size)
+        lines.append(f"{span['label']:<12} | {bar_text}")
     return {"lines": lines, "text": "\n".join(lines), "width": columns, "total": total}
 
 

@@ -234,7 +234,7 @@ def default_contract(*, word: int = 8) -> Contract:
                 variant_items.append((variant_name, variant_value))
         computed = zig.zabi_enum_repr(
             [
-                item if isinstance(item, str) else (item[0], item[1])
+                item if isinstance(item, str) else (item[0], item[1])  # pylint: disable=unsubscriptable-object  # guarded by isinstance branch
                 for item in variants
             ],
             tag=tag,

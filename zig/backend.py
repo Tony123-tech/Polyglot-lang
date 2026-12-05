@@ -279,11 +279,11 @@ def _has_attr(fn: FnDecl, *names: str) -> bool:
 
 
 def _error_expr(value: Any, emit: Any) -> str:
+    """Map an ``Err(n)`` payload to a structured ``PillarError`` member."""
     if isinstance(value, AstPath) and value.segments[-1] in _PILLAR_ERRORS:
         return f"error.{value.segments[-1]}"
     if isinstance(value, Ident) and value.name in _PILLAR_ERRORS:
         return f"error.{value.name}"
-    """Map an ``Err(n)`` payload to a structured ``PillarError`` member."""
     if isinstance(value, LitInt) and 1 <= value.value <= 8:
         return f"error.E{value.value:03d}"
     return f"error.{_PILLAR_ERRORS[3]}"

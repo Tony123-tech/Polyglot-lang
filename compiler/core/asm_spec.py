@@ -112,7 +112,7 @@ def parse_asm(call: MacroCall) -> AsmForm:
     """
 
     if not isinstance(call.args, list) or len(call.args) != 4:
-        raise AsmError(
+        raise AsmError(  # pylint: disable=raising-format-tuple  # custom exception takes (message, line)
             "`asm!` takes four parts: template, outputs, inputs and clobbers, "
             'as in asm!("mov {1}, {0}", [x], [y], ["cc"])',
             call.line,
@@ -154,7 +154,7 @@ def parse_asm(call: MacroCall) -> AsmForm:
                 call.line,
             )
     if "{" in _PLACEHOLDER.sub("", template) or "}" in _PLACEHOLDER.sub("", template):
-        raise AsmError(
+        raise AsmError(  # pylint: disable=raising-format-tuple  # custom exception takes (message, line)
             "`asm!` has an unterminated placeholder; write `{0}`, `{1}` …",
             call.line,
         )

@@ -1551,7 +1551,7 @@ def _epidemic_broadcast(
     frontier = [issuer]
     for round_index in range(1, rounds + 1):
         next_frontier: list[str] = []
-        for node in frontier:
+        for _node in frontier:
             pending = [target for target in recipients if target not in infected]
             for target in pending[:fanout]:
                 infected.add(target)

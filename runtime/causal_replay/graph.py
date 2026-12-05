@@ -197,7 +197,7 @@ class CausalGraph:
         return (
             left != right
             and not self.happens_before(left, right)
-            and not self.happens_before(right, left)
+            and not self.happens_before(right, left)  # pylint: disable=arguments-out-of-order  # intentional reverse-order happens-before check
         )
 
     def ancestors(

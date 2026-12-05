@@ -2,7 +2,7 @@
 
 from api.config import get_config
 
-__all__ = ["app", "get_config"]
+__all__ = ["app", "get_config"]  # pylint: disable=undefined-all-variable  # app is lazily provided by __getattr__
 
 
 def __getattr__(name: str):

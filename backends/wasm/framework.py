@@ -72,7 +72,7 @@ def _normalize_span(span: Span) -> Span:
     except (TypeError, ValueError, IndexError) as error:
         raise _fail(
             "E003", "invalid source span for WASM diagnostic", reason=str(error)
-        )
+        ) from error
     if start < 0 or end < start:
         raise _fail(
             "E003", "WASM source span must satisfy 0 <= start <= end", span=span

@@ -86,7 +86,7 @@ def run_polyglot(workload: str, backend: str, reps: int) -> tuple[float, float, 
             raise RuntimeError(
                 f"{workload}/{backend} failed:\n{proc.stdout}{proc.stderr}"
             )
-        payload = json.loads(out_path.read_text())
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
         out_path.unlink(missing_ok=True)
         run_ms = payload.get("run_ms") or 0.0
         compile_ms = payload.get("compile_ms") or 0.0

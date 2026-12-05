@@ -154,7 +154,7 @@ def test_every_backend_error_carries_a_public_code():
 
 def test_pillar_error_rejects_unknown_codes():
     with pytest.raises(ValueError):
-        PillarError("E999", "out of band code")
+        PillarError("E999", "out of band code")  # constructor validates and raises
 
 
 # ---------------------------------------------------------------------------

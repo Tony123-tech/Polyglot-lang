@@ -123,7 +123,7 @@ def test_span_contains_touching_boundaries():
     inner = spans.span_make(SOURCE, 1, 3)["char_span"]
     assert spans.span_contains(outer, inner) is True
     assert SOURCE[0:4] == "aé日🙂"
-    assert spans.span_contains(inner, outer) is False
+    assert spans.span_contains(inner, outer) is False  # pylint: disable=arguments-out-of-order  # intentional inner-vs-outer containment check
     assert spans.span_contains((1, 3), (1, 3)) is True
     assert spans.span_contains((1, 3), (2, 3)) is True
     assert spans.span_contains((1, 3), (3, 4)) is False

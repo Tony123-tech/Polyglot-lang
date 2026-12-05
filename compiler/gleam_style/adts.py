@@ -156,7 +156,7 @@ def _variant_from_pattern(pattern: Pattern) -> str | None:
     return pattern[0]
 
 
-def _witness_for(pattern: Pattern, adt: AdtDef) -> str:
+def _witness_for(pattern: Pattern, _adt: AdtDef) -> str:
     if isinstance(pattern, str):
         return pattern
     name, payloads = pattern

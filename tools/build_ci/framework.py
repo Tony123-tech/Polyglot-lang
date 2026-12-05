@@ -986,7 +986,7 @@ def ci_verify_benchmark_regression(
     del runner, python_executable
     root_path = _resolve_root(root)
     limit = float(threshold)
-    if not limit > 0:
+    if not limit > 0:  # preserves NaN rejection semantics
         raise ValueError("threshold must be positive")
     baseline_path = _benchmark_baseline_path(root_path, cache_root)
     current = int(

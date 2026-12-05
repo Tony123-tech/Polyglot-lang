@@ -19,7 +19,7 @@ from __future__ import annotations
 import operator
 import re
 from dataclasses import replace
-from typing import Any
+from typing import Any, NoReturn
 
 from compiler.frontend.errors import PolyglotError
 from compiler.ir.framework import (
@@ -129,7 +129,7 @@ _TEMP_RE = re.compile(r"^t([0-9]+)$")
 # ---------------------------------------------------------------------------
 
 
-def _fail(code: str, message: str, **context: Any) -> None:
+def _fail(code: str, message: str, **context: Any) -> NoReturn:
     """Raise a structured IR diagnostic with optional context keys."""
     details = ", ".join(f"{key}={value!r}" for key, value in sorted(context.items()))
     raise PolyglotError(

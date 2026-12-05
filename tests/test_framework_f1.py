@@ -35,7 +35,7 @@ def test_lex_raw_and_interpolated_strings_handles_hashes_and_nested_braces():
     result = framework.lex_raw_and_interpolated_strings(source)
 
     assert result["diagnostics"] == []
-    raw, interpolated = result["tokens"]
+    raw, interpolated = result["tokens"]  # pylint: disable=unbalanced-tuple-unpacking  # framework returns a 2-item token list here
     assert raw["kind"] == "raw"
     assert raw["value"] == r"C:\temp\n {raw}"
     assert raw["interpolations"] == []
@@ -140,7 +140,7 @@ def test_parse_pattern_match_arms_nested_patterns_guards_and_full_match():
     )
 
     assert result["arm_count"] == 3
-    first, second, third = result["arms"]
+    first, second, third = result["arms"]  # pylint: disable=unbalanced-tuple-unpacking  # framework returns a 3-item arm list here
     assert first["pattern"]["kind"] == "PatEnum"
     assert first["pattern"]["args"][0]["kind"] == "PatStruct"
     assert [name for name, _pattern in first["pattern"]["args"][0]["fields"]] == [

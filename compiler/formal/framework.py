@@ -508,7 +508,7 @@ def _find_witness(
         return found
     for name in names:
         interval = ranges.get(name, Interval(-8, 8))
-        for candidate in {interval.lo, interval.hi, 0, 1, -1}:
+        for candidate in (interval.lo, interval.hi, 0, 1, -1):
             attempt = dict(baseline)
             attempt[name] = candidate
             found = verify(attempt)
@@ -1294,7 +1294,7 @@ def _sample_inputs(
 ) -> tuple[dict[str, int], ...]:
     rng = random.Random(f"polyglot-formal-rel:{seed}")
     results: list[dict[str, int]] = []
-    for index in range(max(samples, 0)):
+    for _index in range(max(samples, 0)):
         assignment: dict[str, int] = {}
         for name in names:
             lo, hi = intervals.get(name, (-8, 8))

@@ -1005,7 +1005,7 @@ class IRPass:
 
 
 def identity_pass() -> IRPass:
-    return IRPass("identity", lambda nodes: tuple(nodes), "no-op pass")
+    return IRPass("identity", tuple, "no-op pass")
 
 
 def constant_fold_pass() -> IRPass:

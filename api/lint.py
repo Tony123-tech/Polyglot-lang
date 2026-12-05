@@ -31,7 +31,7 @@ INLINE_CALL_THRESHOLD = 2
 
 
 @dataclass(frozen=True)
-class Warning:
+class Warning:  # pylint: disable=redefined-builtin  # project diagnostic type name used across API modules
     kind: str
     message: str
     line: int
