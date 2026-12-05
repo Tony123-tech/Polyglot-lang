@@ -24,6 +24,7 @@ reports the same sentence for the same mistake.
 
 from __future__ import annotations
 
+import platform
 import re
 from dataclasses import dataclass
 
@@ -36,6 +37,11 @@ ALLOWED_CLOBBERS = frozenset({"cc", "memory"})
 #: An instruction with more than this many operands needs a register file the
 #: caller cannot see; refuse instead of emitting something that spills.
 MAX_OPERANDS = 8
+
+#: The machines whose assembler reads AT&T syntax. aarch64 has no AT&T mode at
+#: all: `%rax` and `{0}` name registers that do not exist there, and the same
+#: sentence cannot be translated, because the template is the caller's text.
+X86_64_MACHINES = frozenset({"x86_64", "amd64"})
 
 _PLACEHOLDER = re.compile(r"\{(\d+)\}")
 
@@ -67,6 +73,23 @@ class AsmForm:
         """Return the template with each `{k}` replaced by `render(k)`."""
 
         return _PLACEHOLDER.sub(lambda m: render(int(m.group(1))), self.template)
+
+
+def require_assembler(machine: str | None = None) -> None:
+    """Refuse `asm!` on a host whose assembler does not read AT&T syntax.
+
+    The contract is one sentence in one dialect, which is worth keeping only
+    while every backend can say it. aarch64 cannot, so the three host-compiler
+    backends refuse the call by name on such a host instead of handing the
+    assembler text it will reject with a message about `%rax`.
+    """
+    host = (machine or platform.machine() or "unknown").lower()
+    if host not in X86_64_MACHINES:
+        raise AsmError(
+            f"`asm!` templates are x86-64 AT&T syntax, and this host is "
+            f"`{host}`: the instruction text would not assemble there",
+            None,
+        )
 
 
 def _string_list(node: Expr, what: str, line: int) -> list[str]:

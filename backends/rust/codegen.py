@@ -29,7 +29,7 @@ from backends.errors import (
 from compiler.analysis.match_diagnostics import warn_match_issues
 from compiler.analysis.monomorph import monomorphize
 from compiler.analysis.struct_order import order_struct_declarations
-from compiler.core.asm_spec import AsmError, parse_asm
+from compiler.core.asm_spec import AsmError, parse_asm, require_assembler
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -2206,6 +2206,7 @@ class RustCodegen:
     def _asm_to_rust(self, e: MacroCall) -> str:
         """One `asm!` statement, with the operand contract from `asm_spec`."""
         try:
+            require_assembler()
             form = parse_asm(e)
         except AsmError as exc:
             raise TranslateError(exc.message, exc.line or e.line, e.col) from None

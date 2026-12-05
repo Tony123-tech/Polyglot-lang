@@ -33,7 +33,7 @@ from typing import Any, ClassVar
 
 from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
-from compiler.core.asm_spec import AsmError, parse_asm
+from compiler.core.asm_spec import AsmError, parse_asm, require_assembler
 from runtime.feature_gates import check_dyn_bound_ambiguity
 
 #: Scalar types this backend can emit. Everything else is refused by name.
@@ -3066,6 +3066,7 @@ class CCodeGen:
     def _asm(self, node: A.MacroCall) -> str:
         """One `asm!` statement: gcc speaks the same AT&T dialect as the rest."""
         try:
+            require_assembler()
             form = parse_asm(node)
         except AsmError as exc:
             raise C99UnsupportedError(exc.message, exc.line or node.line) from None

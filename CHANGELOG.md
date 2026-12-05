@@ -4,12 +4,27 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
-- The C-linkage symbol assertions read `nm` the way each host spells it:
-  GNU binutils wants `-D --defined-only`, Apple's `nm` has no `-D` and wants
-  `-gU`, and the Mach-O spelling of the symbol carries a leading underscore.
-  The test could only ever pass on a Linux runner, so the macOS CI job saw an
-  empty symbol table and the gate was red for reasons that had nothing to do
-  with the code under test.
+- A c99 artifact loads on Darwin. The linker stamps the output path into a
+  Mach-O library as its `install_name`, and the build wrote the library under
+  a temporary name and renamed it, so the stamp named a file that never
+  existed: a second translation unit linked and then aborted in the loader
+  with a path no one had heard of. The build now stamps
+  `-Wl,-install_name,@rpath/libpolyglot_c99.so`, the library's own name, and
+  lets `-rpath` supply the directory — the same shape ELF already gets by
+  recording no soname at all (SPEC 10.262).
+
+- The C-linkage symbol assertions read `nm` the way each host spells it: GNU
+  binutils wants `-D --defined-only`, Apple's `nm` has no `-D` and wants `-gU`,
+  and Mach-O prefixes every C symbol with an underscore. Asking one way made
+  the test pass only on a Linux runner, so the macOS job compared against an
+  empty table (SPEC 10.262).
+
+- `asm!` is scoped to x86-64 hosts. The template is the caller's text in AT&T
+  syntax, and aarch64 has no AT&T mode, so the three host-compiler backends
+  emit text the assembler rejects with a message about `%rax` — which is what
+  the macOS arm64 runner saw from c99, zig and rust alike. `require_assembler`
+  now refuses the call by name, naming the host, before any code is emitted
+  (SPEC 8.23.18, 10.260).
 
 - `#[derive(Hash)]` and `#[derive(Ord)]` join `Copy`, `Debug`, `Clone`,
   `PartialEq` and `Eq`: a hashed struct is a `HashMap` key on both backends and

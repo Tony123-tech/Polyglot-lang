@@ -181,10 +181,12 @@ def test_c99_refuses_two_functions_with_one_symbol() -> None:
 )
 def test_c99_no_mangle_is_visible_to_another_translation_unit(tmp_path: Path) -> None:
     """The real test of `#[no_mangle]`: a second .c file finds the symbol."""
-    library = tmp_path / "libpolyglot_c_export.so"
-    library.write_bytes(
-        Path(compile_c99(parse(lex(EXPORT)))["ffi_add"].c99_artifact).read_bytes()
-    )
+    # The copy keeps the library's own name: on Darwin the install_name is
+    # `@rpath/<name>`, so a rename would send dyld looking for a file that is
+    # not there. `-rpath` below points at this directory either way.
+    artifact = Path(compile_c99(parse(lex(EXPORT)))["ffi_add"].c99_artifact)
+    library = tmp_path / artifact.name
+    library.write_bytes(artifact.read_bytes())
     caller = tmp_path / "caller.c"
     caller.write_text(
         "#include <stdio.h>\n"
@@ -270,7 +272,7 @@ def test_native_no_mangle_exports_the_symbol(native_backend) -> None:
     assert namespace["ffi_add"](2, 3) == 5
     artifact = native_backend.build(program)
     symbols = _read_symbols(artifact)
-    assert " T ffi_add" in symbols or " T _ffi_add" in symbols
+    assert _defines(symbols, "ffi_add")
 
 
 @pytest.mark.native
@@ -293,6 +295,15 @@ def _nm_defined_only(artifact: Path) -> list[str]:
     return ["nm", "-D", "--defined-only", str(artifact)]
 
 
+def _defines(symbols: str, name: str) -> bool:
+    """Whether `name` is a defined code symbol in an `nm` table.
+
+    Mach-O prefixes every C symbol with an underscore, so one name has two
+    spellings in the table and the assertion should not care which host wrote it.
+    """
+    return f" T {name}" in symbols or f" T _{name}" in symbols
+
+
 def _read_symbols(artifact: Path) -> str:
     return subprocess.run(
         _nm_defined_only(artifact),
@@ -307,8 +318,8 @@ def test_c99_artifact_exports_the_plain_name() -> None:
     """`nm` is the ground truth: the prefix is gone from the object file."""
     namespace = compile_c99(parse(lex(EXPORT)))
     symbols = _read_symbols(Path(namespace["ffi_add"].c99_artifact))
-    assert " T ffi_add" in symbols
-    assert "pg_add" not in symbols
+    assert _defines(symbols, "ffi_add")
+    assert not _defines(symbols, "pg_add")
 
 
 def test_c99_can_load_its_own_export(tmp_path: Path) -> None:

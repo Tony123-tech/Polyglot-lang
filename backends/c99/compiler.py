@@ -22,6 +22,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from backends.base import BackendBase
@@ -97,7 +98,17 @@ def build_c_source(
     different compiler never reuses another compiler's artifact.
     """
     compiler = cc or find_cc()
-    flags = ("-std=c99", "-O2", "-fPIC", "-shared")
+    # On Darwin the linker stamps the output path into the library as its
+    # `install_name`, and that is what dyld looks for at load time. The file is
+    # built under a temporary name and renamed into the cache, so an
+    # install_name of the temporary path names a file that never exists: a
+    # second translation unit links fine and then aborts on launch. Naming the
+    # library after itself and leaving the directory to `-rpath` is the form
+    # that survives the rename, and matches how ELF records only the soname.
+    shared = ["-shared"]
+    if sys.platform == "darwin":
+        shared.append(f"-Wl,-install_name,@rpath/lib{module_name}.so")
+    flags = ("-std=c99", "-O2", "-fPIC", *shared)
     key = hashlib.sha256(
         ("\n".join(flags) + "\n" + compiler + "\n" + source).encode()
     ).hexdigest()[:16]

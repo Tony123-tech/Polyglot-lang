@@ -9,15 +9,31 @@ by name rather than lowering it into something else.
 
 from __future__ import annotations
 
+import platform
 import shutil
 
 import pytest
 
-from backends.c99 import compile_c99, emit
+from backends.c99 import C99UnsupportedError, compile_c99, emit
 from backends.python.translator import TranslateError, compile_rust
+from compiler.core import asm_spec
 from compiler.core.asm_spec import AsmError, parse_asm
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
+
+#: The template below is x86-64 AT&T, so only an x86-64 host can assemble it.
+AT_AND_T = platform.machine().lower() in asm_spec.X86_64_MACHINES
+
+
+@pytest.fixture
+def x86_64_host(monkeypatch):
+    """Pin the host for tests that only read the text a backend emits.
+
+    Code generation is a pure function of the program and the target, so naming
+    the target makes these tests say the same thing on a laptop and on a runner.
+    """
+    monkeypatch.setattr(asm_spec.platform, "machine", lambda: "x86_64")
+
 
 ASM = """\
 fn moved() -> i64 {
@@ -87,7 +103,7 @@ def test_more_than_eight_operands_is_refused() -> None:
 # ---- the three backends that run the template ------------------------------
 
 
-def test_c99_speaks_gcc_asm() -> None:
+def test_c99_speaks_gcc_asm(x86_64_host) -> None:
     """gcc numbers operands with `%`, and keeps clobbers in a third section."""
     source = emit(parse(lex(ASM)))
     assert '__asm__ volatile ("mov %1, %0" : "+r"(v1_x) : "r"(v2_y));' in source
@@ -95,18 +111,27 @@ def test_c99_speaks_gcc_asm() -> None:
 
 
 def test_c99_runs_the_template() -> None:
+    """Where the host can assemble AT&T the template runs; elsewhere it says so."""
+    if not AT_AND_T:
+        with pytest.raises(C99UnsupportedError, match="x86-64 AT&T syntax"):
+            compile_c99(parse(lex(ASM)))
+        return
     namespace = compile_c99(parse(lex(ASM)))
     assert namespace["moved"]() == 5
     assert namespace["added"]() == 3
 
 
 def test_native_runs_the_template(native_backend) -> None:
+    if not AT_AND_T:
+        with pytest.raises(TranslateError, match="x86-64 AT&T syntax"):
+            native_backend.compile(parse(lex(ASM)))
+        return
     namespace = native_backend.compile(parse(lex(ASM)))
     assert namespace["moved"]() == 5
     assert namespace["added"]() == 3
 
 
-def test_zig_speaks_its_own_asm_syntax() -> None:
+def test_zig_speaks_its_own_asm_syntax(x86_64_host) -> None:
     """Zig names operands and spells clobbers as a struct of flags."""
     from zig.backend import ZigCodegen
 
@@ -119,9 +144,37 @@ def test_zig_runs_the_template() -> None:
     zig = pytest.importorskip("zig")
     if shutil.which("zig") is None:
         pytest.skip("zig toolchain not installed")
+    if not AT_AND_T:
+        with pytest.raises(Exception, match="x86-64 AT&T syntax"):
+            zig.compile_zig(parse(lex(ASM)))
+        return
     namespace = zig.compile_zig(parse(lex(ASM)))
     assert namespace["moved"]() == 5
     assert namespace["added"]() == 3
+
+
+def test_a_host_without_at_and_t_refuses_the_template(monkeypatch) -> None:
+    """One sentence, three backends: an arm64 host cannot assemble the text.
+
+    The template is the caller's, so there is nothing to translate into the
+    host dialect. Refusing by name beats handing the assembler `%rax` on a
+    machine whose registers are `x0`, which is what the macOS runner used to
+    get: three red backends and a message about an unmet constraint.
+    """
+    from backends.c99 import C99UnsupportedError, emit
+    from backends.python.translator import TranslateError
+    from backends.rust.codegen import RustCodegen
+    from zig.backend import ZigCodegen
+
+    monkeypatch.setattr(asm_spec.platform, "machine", lambda: "arm64")
+    program = parse(lex(ASM))
+
+    with pytest.raises(C99UnsupportedError, match="x86-64 AT&T syntax"):
+        emit(program)
+    with pytest.raises(TranslateError, match="x86-64 AT&T syntax"):
+        RustCodegen("t").generate(program)
+    with pytest.raises(Exception, match="x86-64 AT&T syntax"):
+        ZigCodegen("t").generate(program)
 
 
 # ---- the two backends that refuse it ---------------------------------------

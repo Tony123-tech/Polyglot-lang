@@ -20,7 +20,12 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from backends.base import BackendBase
-from compiler.core.asm_spec import AsmError, parse_asm, zig_template
+from compiler.core.asm_spec import (
+    AsmError,
+    parse_asm,
+    require_assembler,
+    zig_template,
+)
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -2530,6 +2535,7 @@ fn PolyVec(comptime T: type) type {
         instruction text and the read-write output convention are unchanged.
         """
         try:
+            require_assembler()
             form = parse_asm(expr)
         except AsmError as exc:
             _fail("E003", exc.message)
