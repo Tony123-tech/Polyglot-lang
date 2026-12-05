@@ -20,6 +20,7 @@ dev = [
     "fastapi",
     "ccloc>=0.1.6",
     "pre-commit>=3.0",
+    "pylint>=4.0",
     "pytest>=9.0",
     "pytest-xdist>=3.0",
     "ruff>=0.8",
@@ -99,6 +100,66 @@ ignore-paths = [
     "(^|.*/)build(/.*|$)",
     "(^|.*/)bootstrap/build(/.*|$)",
     "(^|.*/)polyglot_lang\\.egg-info(/.*|$)",
+]
+score = true
+reports = false
+
+[tool.pylint.typecheck]
+# Dynamic/runtime attributes that static analysis cannot resolve reliably.
+generated-members = ["inspect.CO_*", "sys.monitoring.*"]
+
+[tool.pylint."messages control"]
+# Project-policy disables for noisy/non-actionable categories in this compiler
+# codebase. Structural refactors and case-by-case cleanups are tracked in
+# deferred-pylint.md.
+disable = [
+    "missing-module-docstring",
+    "missing-class-docstring",
+    "missing-function-docstring",
+    "duplicate-code",
+    "too-many-locals",
+    "too-many-branches",
+    "too-many-return-statements",
+    "too-many-arguments",
+    "too-many-instance-attributes",
+    "too-many-statements",
+    "too-many-lines",
+    "too-many-positional-arguments",
+    "too-many-nested-blocks",
+    "too-many-boolean-expressions",
+    "too-many-public-methods",
+    "too-few-public-methods",
+    "cyclic-import",
+    "import-outside-toplevel",
+    "line-too-long",
+    "protected-access",
+    "broad-exception-caught",
+    "unused-argument",
+    "redefined-outer-name",
+    "attribute-defined-outside-init",
+    "wrong-import-position",
+    "invalid-name",
+    "global-statement",
+    "use-implicit-booleaness-not-comparison",
+    "unidiomatic-typecheck",
+    "consider-using-with",
+    "exec-used",
+    "eval-used",
+    "reimported",
+    "unnecessary-comprehension",
+    "unnecessary-lambda",
+    "unnecessary-lambda-assignment",
+    "consider-using-in",
+    "consider-using-enumerate",
+    "consider-using-dict-items",
+    "superfluous-parens",
+    "use-maxsplit-arg",
+    "useless-return",
+    "no-else-return",
+    "no-else-continue",
+    "chained-comparison",
+    "bad-chained-comparison",
+    "inconsistent-return-statements",
 ]
 
 [tool.ruff]
