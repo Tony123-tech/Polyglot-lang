@@ -28,7 +28,6 @@ to work.
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
 | 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
-| 235 | `Pin<P>` | A pin is a promise about moves, and this language has no self-referential struct and no `Unpin` to opt out of the promise, so `Pin` would only restate the `E009` borrow rule. Giving it real meaning needs a move checker that tracks *places* rather than bindings (so `mem::swap` and `Vec::push` can be refused on a pinned slot), which is a type-system tranche of its own. |
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |

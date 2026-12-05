@@ -37,7 +37,7 @@
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 4125 passed, 0 skipped, 822 deselected (fast suite, after the parity requirement check landed); slow suite 714 passed, 4 skipped, 4229 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4135 passed, 0 skipped, 825 deselected (fast suite, after `Pin` landed); slow suite 717 passed, 4239 deselected (four environment-gated cases skip). The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **The CI host is not the development host.** Every green figure above was
 measured on a Linux x86_64 box, while the `test` job and one leg of the release
@@ -4459,3 +4459,46 @@ skip is what would have made it green.
 configuration error with a one-line answer, not a data point to reconcile. The
 most expensive mistake in this issue was not the missing extra; it was letting
 the missing extra be expressed as an integer difference.
+
+## `Pin<T>` — a promise the language can keep
+
+Row 235 sat in the skip table for one reason: a pin is a promise about moves,
+and this language had no rule about places to hang the promise on. `Pin` would
+have restated `E009` on bindings and taught nobody anything.
+
+What it can honestly mean here is what `Pin<Box<T>>` means in Rust, and that is
+one rule, not a trait: the wrapper is an ordinary owned value that moves; the
+value inside is a place that may be read when it is `Copy` and may not be moved
+out. `Pin::new` moves a value in; `*p` reads an `i64` and refuses a `String` with
+E009; `&mut *p` has no meaning, because the surface has one access path.
+
+### Bug 1 — the rule matched the value, not the place
+
+The first version of the mutable check tested the type the deref *produced*. By
+then `_deref` had already reduced `Pin<String>` to `String`, so the branch never
+matched and `&mut *p` went through. The fix was to ask the operand, not the
+result: the place is `p`, and `p` is the one that is pinned.
+
+**Lesson:** a checker that inspects what it computed instead of what it was
+given will pass exactly the case it was written for. Both are "the type of an
+expression"; only one is the type of the place.
+
+### Bug 2 — zig emitted a type it could not honour
+
+The zig backend accepted `let p: Pin<i64>`, emitted locals, and let the compiler
+fail with "Zig build-lib failed" — a message about a toolchain, not about a type
+the backend never modelled. It now refuses `Pin` by name, the way c99 and wasm
+already did, before emitting anything.
+
+**Lesson:** the boundary between "this backend does not model that" and "the
+compiler broke" has to be stated by us, because nobody else knows which one it
+is.
+
+### Why the wrapper exists at all
+
+The native side is `PolyglotPin<T>`: a boxed value with `Deref` and no
+`DerefMut`. That is deliberate — it makes Rust say E0507 at build time if the
+checker ever misses a move out, so the promise has two enforcers of different
+kinds. The python side is `_Pin`, which carries the value and proxies the reads
+Rust reaches through `Deref`; nothing there can write, because a write to a
+pinned value is the one thing the pin is for.

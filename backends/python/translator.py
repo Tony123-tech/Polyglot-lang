@@ -2590,6 +2590,63 @@ _ATOMIC_TYPES = (
 )
 
 
+class _Pin:
+    """`Pin<T>` on a runtime without addresses to pin.
+
+    The promise is enforced statically, by `backends.move_check`: `*p` may copy
+    a Copy value and may not move anything else out. At run time the wrapper
+    only carries its value, because there is no place for a move to break.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    # Rust reaches these through `Deref`, so Python proxies them to the value.
+    # Reads only: no `__setattr__` delegation, because a write to a pinned
+    # value is the mutation the pin exists to refuse.
+    def __len__(self) -> int:
+        return len(self.value)
+
+    def __getitem__(self, key):
+        return self.value[key]
+
+    def __iter__(self):
+        return iter(self.value)
+
+    def __contains__(self, item) -> bool:
+        return item in self.value
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _Pin):
+            return self.value == other.value
+        return self.value == other
+
+    def __hash__(self) -> int:
+        return hash(self.value)
+
+    def __getattr__(self, name: str):
+        """Read through to the pinned value, as Rust's `Deref` autoderef does.
+
+        A method such as `len()` reads the value; nothing here can write to it,
+        because a write would be the mutation the pin exists to refuse.
+        """
+        if name == "value":
+            raise AttributeError(name)
+        return getattr(self.value, name)
+
+    def __repr__(self) -> str:
+        return f"Pin({self.value!r})"
+
+
+def _runtime_pin_new(value) -> _Pin:
+    return _Pin(value)
+
+
 class _Ordering:
     """`Ordering` is a token on the Python backend; nothing is reordered."""
 
@@ -3026,6 +3083,8 @@ def _runtime_deref(value):
         return value.get()
     if isinstance(value, _ManuallyDrop):
         return value.value
+    if isinstance(value, _Pin):
+        return value.value
     return value
 
 
@@ -3423,6 +3482,7 @@ class Translator:
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
+        ns["_pin_new"] = _runtime_pin_new
         ns["_phantom_data"] = _runtime_phantom_data
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
@@ -9273,6 +9333,7 @@ class Translator:
                 ["ManuallyDrop", "new"],
                 ["Mutex", "new"],
                 ["RwLock", "new"],
+                ["Pin", "new"],
                 ["Condvar", "new"],
                 ["MaybeUninit", "new"],
                 *[
@@ -9333,6 +9394,16 @@ class Translator:
                     return ast.Call(
                         func=ast.Name(id="_condvar_new", ctx=ast.Load()),
                         args=[],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0] == "Pin":
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            "`Pin::new` takes one argument", e.line, e.col
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_pin_new", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
                         keywords=[],
                     )
                 if segment == "new" and e.func.segments[0] in {"Mutex", "RwLock"}:

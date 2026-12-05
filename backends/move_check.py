@@ -206,6 +206,32 @@ class MoveError(Exception):
                     f"(`&{self.name}[i]`)"
                 ),
             )
+        if self.kind == "pinned-mut":
+            return (
+                f"cannot borrow the pinned value `{self.name}` mutably",
+                (
+                    "a `Pin<T>` promises the value will not move or be replaced, "
+                    "so it has no mutable access path; `*p` reads but never lends "
+                    "`&mut`"
+                ),
+                (
+                    "read the value through `*p` (when its type is Copy) or build "
+                    "the pinned type in place and mutate it before `Pin::new`"
+                ),
+            )
+        if self.kind == "pinned":
+            return (
+                f"cannot move out of pinned value: `{self.name}`",
+                (
+                    "`*p` on a `Pin<T>` is a place, not a value: the value was "
+                    "pinned by `Pin::new`, so moving it out would undo the promise"
+                ),
+                (
+                    f"read through `&*{self.name}` instead, or `*{self.name}` only "
+                    "when the type is Copy; a type that must be taken out by value "
+                    "does not belong in a `Pin`"
+                ),
+            )
         if self.kind == "field":
             return (
                 f"use of partially moved value: `{self.name}`",
@@ -595,6 +621,37 @@ class MoveChecker:
         info.moved_at = node.line
         info.moved_span = (int(node.span[0]), int(node.span[1])) if node.span else None
 
+    def _place_name(self, node: Expr) -> str:
+        """The name a diagnostic points at: the binding, or `*` as a fallback."""
+        if isinstance(node, Unary) and isinstance(node.operand, Ident):
+            return node.operand.name
+        if isinstance(node, Ident):
+            return node.name
+        return "*"
+
+    def _deref(self, expr: Unary, consume: bool) -> str | None:
+        """`*p` on a `Pin<T>` reads a Copy value and refuses to move the rest.
+
+        A pinned value is a place, so a by-value use would move it out of the
+        promise. Rust refuses that with E0507 on `Pin<Box<T>>` as well, which is
+        why the same program is rejected here before either backend sees it.
+        """
+        operand = self._eval(expr.operand)
+        base, args = _split_generic(operand or "")
+        if base != "Pin" or not args:
+            return operand
+        if consume and not self._is_copy(args[0]):
+            name = self._place_name(expr.operand)
+            raise MoveError(
+                name,
+                expr.line,
+                expr.line,
+                expr.col,
+                span=expr.span,
+                kind="pinned",
+            )
+        return args[0]
+
     # -- statements --------------------------------------------------------
 
     def _block(self, block: Block) -> str | None:
@@ -653,7 +710,23 @@ class MoveChecker:
         if isinstance(expr, Path):
             return None
         if isinstance(expr, Unary):
+            if expr.op == "*":
+                return self._deref(expr, consume)
             if expr.op in {"&", "&mut"}:
+                if (
+                    expr.op == "&mut"
+                    and isinstance(expr.operand, Unary)
+                    and expr.operand.op == "*"
+                    and _type_base(self._eval(expr.operand.operand)) == "Pin"
+                ):
+                    raise MoveError(
+                        self._place_name(expr.operand.operand),
+                        expr.line,
+                        expr.line,
+                        expr.col,
+                        span=expr.span,
+                        kind="pinned-mut",
+                    )
                 inner = self._eval(expr.operand)
                 return f"&{inner or '?'}"
             return self._eval(expr.operand)

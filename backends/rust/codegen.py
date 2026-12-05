@@ -731,6 +731,33 @@ impl<T> std::ops::Deref for PolyglotManualDrop<T> {
     }
 }
 
+/// `Pin<T>`: a value read in place, never moved out of.
+///
+/// The language models it as `Pin<Box<T>>`: the wrapper itself moves like any
+/// other owned value (`let q = p;` is fine), while `*p` reads a `Copy` value
+/// and is refused for anything else — the same line Rust draws with E0507.
+#[allow(dead_code)]
+struct PolyglotPin<T> {
+    value: Box<T>,
+}
+
+#[allow(dead_code)]
+impl<T> PolyglotPin<T> {
+    fn new(value: T) -> Self {
+        Self {
+            value: Box::new(value),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for PolyglotPin<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
 /// `PhantomData<T>` as the language exposes it: a marker that carries no
 /// value. `Debug` prints one word so `{:?}` reads the same on both backends
 /// instead of exposing a fully-qualified Rust type path.
@@ -3728,7 +3755,8 @@ class RustCodegen:
             if (
                 isinstance(e.func, Path)
                 and len(e.func.segments) == 2
-                and e.func.segments[0] in {"RefCell", "UnsafeCell", "ManuallyDrop"}
+                and e.func.segments[0]
+                in {"RefCell", "UnsafeCell", "ManuallyDrop", "Pin"}
                 and e.func.segments[1] == "new"
             ):
                 if len(e.args) != 1:
@@ -3741,6 +3769,7 @@ class RustCodegen:
                     "RefCell": "PolyglotRefCell",
                     "UnsafeCell": "PolyglotUnsafeCell",
                     "ManuallyDrop": "PolyglotManualDrop",
+                    "Pin": "PolyglotPin",
                 }[e.func.segments[0]]
                 return f"{wrapper}::new({self.expr_to_rust(e.args[0])})"
             if (
@@ -5330,11 +5359,12 @@ class RustCodegen:
                 if name in {"Mutex", "RwLock"}:
                     wrapper = "PolyglotMutex" if name == "Mutex" else "PolyglotRwLock"
                     return f"{wrapper}<{args}>"
-                if name in {"RefCell", "UnsafeCell", "ManuallyDrop"}:
+                if name in {"RefCell", "UnsafeCell", "ManuallyDrop", "Pin"}:
                     wrapper = {
                         "RefCell": "PolyglotRefCell",
                         "UnsafeCell": "PolyglotUnsafeCell",
                         "ManuallyDrop": "PolyglotManualDrop",
+                        "Pin": "PolyglotPin",
                     }[name]
                     return f"{wrapper}<{args}>"
                 if name in {"Rc", "Arc"}:

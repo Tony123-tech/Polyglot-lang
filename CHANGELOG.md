@@ -4,6 +4,16 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Pin<T>` lands with the one rule it can honestly keep: `Pin::new(value)` moves
+  a value in, `*p` reads a `Copy` value and refuses to move anything else out
+  with a five-line `E009`, and `&mut *p` is refused with its own sentence
+  (SPEC 8.23.20, 10.263). The rule is one branch in the shared move checker, so
+  the python and native backends reject the same program with the same text;
+  native backs it with `PolyglotPin<T>` (`Deref`, no `DerefMut`, so Rust's
+  E0507 says the same thing) and python with a `_Pin` that proxies reads. c99
+  and wasm refused the type by name already; zig accepted it, reached its
+  emitter and failed as "Zig build-lib failed", and now refuses it by name too.
+
 - The three-way parity stage refuses to report on a backend it cannot run. CI
   installed `.[dev]`, which excludes `wasmtime`, while the stage asked for `wasm`
   on all four fixed seeds: each case recorded `E007` as an outcome, the

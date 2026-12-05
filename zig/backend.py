@@ -598,6 +598,28 @@ class ZigCodegen:
                     "instead (SPEC 8.12.8)",
                 )
 
+    def _reject_pin_layer(self, program: Program) -> None:
+        """`Pin<T>` needs a place rule this backend has no place to enforce.
+
+        The promise is checked in the shared front end and carried by the python
+        and native backends; zig emits by-value locals and has no deref-copy
+        distinction to hang it on, so it is refused by name instead of building
+        a program whose `*p` would quietly be another local.
+        """
+        for node in _walk_ast(program):
+            name = getattr(getattr(node, "ty", None), "name", None)
+            path = getattr(node, "path", None)
+            head = getattr(path, "segments", None) or getattr(node, "segments", None)
+            named = name == "Pin" or (head and head[0] == "Pin")
+            if named:
+                _fail(
+                    "E003",
+                    "`Pin<T>` is not modelled by this backend; the pin promise "
+                    "is enforced by the python and native backends",
+                    reason="zig emits by-value locals and has no pinned place",
+                    help_text="run this program on the python or native backend",
+                )
+
     def _reject_thread_layer(self, program: Program) -> None:
         for item in program.items:
             for node in _walk_ast(item):
@@ -623,6 +645,7 @@ class ZigCodegen:
     def generate(self, program: Program) -> str:
         self._reject_thread_layer(program)
         self._reject_lane_layer(program)
+        self._reject_pin_layer(program)
         self.lines = []
         self.exported_fns = []
         self._helpers = []
