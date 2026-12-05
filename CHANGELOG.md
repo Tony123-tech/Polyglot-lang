@@ -4,6 +4,8 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `pylint -E` becomes a gate. Ruff's pyflakes half cannot see a symbol that only exists at run time, and this repository is built out of them, so a `no-member` typo reached the user as an `AttributeError` instead of a lint failure. The gate runs in `tools/finish.py`, `make check` and CI, covers error and fatal messages only, and carries no repository-wide `disable` list: the dynamic attributes are declared in `[tool.pylint.typecheck]` and one call site keeps a scoped suppression because its receiver is a local name. Ten suppressions of classes nothing runs are gone, with their reasons kept as comments, and a test fails if the three gate lists drift apart or a blanket disable returns (SPEC 9.24, 11.66).
+
 - A c99 artifact loads on Darwin. The linker stamps the output path into a
   Mach-O library as its `install_name`, and the build wrote the library under
   a temporary name and renamed it, so the stamp named a file that never

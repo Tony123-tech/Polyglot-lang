@@ -1,7 +1,7 @@
 # polyglot-lang
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4118%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4121%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -82,7 +82,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4118 passed, 0 skipped, 821 deselected (`pytest -q`,
+**Current test status:** 4121 passed, 0 skipped, 821 deselected (`pytest -q`,
 329s on this two-core VM with `cargo` on `PATH`); 713 passed, 4198 deselected
 (`pytest -q -m "slow and not jit and not integration"`; four environment-gated
 slow cases skip on this host).

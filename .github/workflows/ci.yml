@@ -58,6 +58,9 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
+      - name: Lint errors and fatals
+        run: python3 -m pylint -E .
+
       - name: Lint docs
         run: python3 tools/lint_docs.py
 

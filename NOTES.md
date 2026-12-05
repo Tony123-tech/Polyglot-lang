@@ -37,7 +37,7 @@
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 4118 passed, 0 skipped, 821 deselected (fast suite, after the derive tranche landed); slow suite 713 passed, 4 skipped, 4198 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4121 passed, 0 skipped, 821 deselected (fast suite, on the macOS development host, after the `pylint -E` gate landed); slow suite 713 passed, 4 skipped, 4198 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **The CI host is not the development host.** Every green figure above was
 measured on a Linux x86_64 box, while the `test` job and one leg of the release
@@ -54,6 +54,22 @@ host without AT&T rather than handed to an assembler that answers with `%rax`.
 Before claiming a slice is green, run the six static gates plus both suites on
 Darwin too; 181 s for the fast lane on an M-series laptop is cheaper than a red
 run nobody reads.
+
+**A policy that is never executed is worse than one that is documented.**
+An unfinished branch had added pylint to the tree with a `disable` list of
+thirty-two checks and a `deferred-pylint.md` explaining the rest. Nothing ran it:
+not `tools/finish.py`, not `make check`, not CI. That is a third style authority
+nobody consults, and a `disable` list is where a rule goes to be forgotten. The
+decision taken was smaller — `pylint -E`, error and fatal messages only, which is
+the class ruff's pyflakes half genuinely cannot reach here, because
+`sys.monitoring`, `ctypes` bindings and a package `__getattr__` are symbols that
+exist at run time and read as `no-member` to a static brain. Ten further
+suppressions in the tree turned out to cover warning and refactor classes that
+nothing runs any more; they were deleted and their reasons kept as comments. The
+`disable` list is gone, the dynamic attributes are declared once in
+`[tool.pylint.typecheck]`, and three tests now fail if the gate lists in
+`tools/finish.py`, the Makefile and CI ever disagree again — which is how the
+previous round of gates went red on a host no one was watching.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /

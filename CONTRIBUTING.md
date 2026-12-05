@@ -104,15 +104,27 @@ intentional). `pytest -q -m jit` runs the 95 JIT cases on macOS Apple Silicon;
 `pytest -q -m integration` needs the sibling checkouts named in
 `tests/test_third_party_audit.py`.
 
+Static checks are ruff plus `pylint -E`:
+
+    ruff check .
+    ruff format --check .
+    pylint -E .
+
+Ruff owns style; `pylint -E` owns the error and fatal classes ruff's pyflakes
+half cannot reach in code that resolves symbols at run time (`sys.monitoring`,
+`ctypes`, a package `__getattr__`). A full `pylint` run is not a gate and is not
+expected to be clean — see `deferred-pylint.md`.
+
 Or use the Makefile:
 
     make test          # pytest -q
     make test-slow     # slow tests without JIT/integration
     make lint          # ruff check .
+    make lint-errors   # pylint -E .
     make format        # ruff format .
     make format-check  # ruff format --check .
     make docs-sync     # README/SPEC test-baseline agreement
-    make check         # lint + format-check + docs-sync + fast tests
+    make check         # lint + lint-errors + format-check + docs-sync + fast tests
 
 ### Running without a Rust or Zig toolchain
 

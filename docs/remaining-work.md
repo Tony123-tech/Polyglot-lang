@@ -5,9 +5,9 @@ groups those rows into tranches that can each land as one reviewed change: a tra
 shares one representation decision, so implementing it piecemeal would mean rewriting
 the piece four times.
 
-Every tranche ends the same way: `pytest -q` and `pytest -q -m slow` green, `ruff check .`
-and `ruff format --check .` green, the docs-sync and lint-docs gates green, a SPEC clause
-and a test file per item, and the rows removed from the skip table.
+Every tranche ends the same way: `pytest -q` and `pytest -q -m slow` green, `ruff check .`,
+`ruff format --check .` and `pylint -E .` green, the docs-sync and lint-docs gates green, a
+SPEC clause and a test file per item, and the rows removed from the skip table.
 
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
