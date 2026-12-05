@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The C-linkage symbol assertions read `nm` the way each host spells it:
+  GNU binutils wants `-D --defined-only`, Apple's `nm` has no `-D` and wants
+  `-gU`, and the Mach-O spelling of the symbol carries a leading underscore.
+  The test could only ever pass on a Linux runner, so the macOS CI job saw an
+  empty symbol table and the gate was red for reasons that had nothing to do
+  with the code under test.
+
 - `#[derive(Hash)]` and `#[derive(Ord)]` join `Copy`, `Debug`, `Clone`,
   `PartialEq` and `Eq`: a hashed struct is a `HashMap` key on both backends and
   `Ord` compares fields in declaration order. `Ord` pulls in `PartialEq`, `Eq`

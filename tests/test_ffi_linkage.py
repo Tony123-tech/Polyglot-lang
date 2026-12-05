@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -268,14 +269,8 @@ def test_native_no_mangle_exports_the_symbol(native_backend) -> None:
     namespace = native_backend.compile(program)
     assert namespace["ffi_add"](2, 3) == 5
     artifact = native_backend.build(program)
-    symbols = subprocess.run(
-        ["nm", "-D", "--defined-only", str(artifact)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    ).stdout
-    assert " T ffi_add" in symbols
+    symbols = _read_symbols(artifact)
+    assert " T ffi_add" in symbols or " T _ffi_add" in symbols
 
 
 @pytest.mark.native
@@ -284,9 +279,23 @@ def test_native_calls_a_libc_symbol(native_backend) -> None:
     assert namespace["ffi_llabs"](0 - 7) == 7
 
 
+def _nm_defined_only(artifact: Path) -> list[str]:
+    """`nm` arguments that list the defined external symbols of a library.
+
+    GNU binutils spells that `-D --defined-only`; Apple's `nm` has no `-D` at
+    all and spells the same query `-gU` (external symbols, undefined ones
+    omitted). Asking for `-D` on a macOS runner yields an empty table, so the
+    test would fail there without ever seeing the symbol it is looking for.
+    The leading underscore is the Mach-O spelling of a C symbol.
+    """
+    if sys.platform == "darwin":
+        return ["nm", "-gU", str(artifact)]
+    return ["nm", "-D", "--defined-only", str(artifact)]
+
+
 def _read_symbols(artifact: Path) -> str:
     return subprocess.run(
-        ["nm", "-D", "--defined-only", str(artifact)],
+        _nm_defined_only(artifact),
         capture_output=True,
         text=True,
         timeout=60,
