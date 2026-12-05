@@ -117,7 +117,16 @@ reports = false
 # instead of papered over per call site: `inspect`'s CO_* constants (astroid's
 # inspect brain never learned them) and `sys.monitoring` (3.12+ only, imported
 # lazily by the hotpatch layer, absent on an older interpreter by design).
-generated-members = ["inspect.CO_*", "sys.monitoring.*"]
+# Named members, not a wildcard: "sys.monitoring.*" would also hide a typo in
+# one of them, which is the whole reason a second checker is worth running.
+generated-members = [
+    "inspect.CO_*",
+    "sys.monitoring.events",
+    "sys.monitoring.set_events",
+    "sys.monitoring.register_callback",
+    "sys.monitoring.use_tool_id",
+    "sys.monitoring.free_tool_id",
+]
 
 [tool.ruff]
 # The floor is Python 3.10, matching `requires-python`: the source is parsed
