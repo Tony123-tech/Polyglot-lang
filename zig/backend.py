@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from backends.base import BackendBase
+from compiler.core.asm_spec import AsmError, parse_asm, zig_template
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -88,11 +89,13 @@ from compiler.core.ast_nodes import (
     TypeDynTrait,
     TypeFn,
     TypeImplTrait,
+    TypeMask,
     TypeName,
     TypeRef,
     TypeSlice,
     TypeTuple,
     TypeUnit,
+    TypeVector,
     Unary,
     UnionDecl,
     UseDecl,
@@ -567,6 +570,23 @@ class ZigCodegen:
         }
     )
 
+    def _reject_lane_layer(self, program: Program) -> None:
+        """Lanes are named here rather than half-emitted.
+
+        This backend's own `SimdN<T>` intrinsics live in the opt-in zig mode
+        (SPEC 8.12.8); the parity lane type would need a lane-count and element
+        table the emitter does not carry, so it is refused with a pointer to
+        the spelling that does work.
+        """
+        for node in _walk_ast(program):
+            if isinstance(node, (TypeVector, TypeMask)):
+                _fail(
+                    "E003",
+                    "`Vector<T, N>`/`Mask<N>` are not modelled by this backend; "
+                    "use the opt-in `Simd4<T>` intrinsics of the zig mode "
+                    "instead (SPEC 8.12.8)",
+                )
+
     def _reject_thread_layer(self, program: Program) -> None:
         for item in program.items:
             for node in _walk_ast(item):
@@ -591,6 +611,7 @@ class ZigCodegen:
 
     def generate(self, program: Program) -> str:
         self._reject_thread_layer(program)
+        self._reject_lane_layer(program)
         self.lines = []
         self.exported_fns = []
         self._helpers = []
@@ -2472,6 +2493,8 @@ fn PolyVec(comptime T: type) type {
         return f"{receiver}.{method}({args})"
 
     def _emit_macro(self, expr: MacroCall) -> str:
+        if expr.path == "asm":
+            return self._emit_asm(expr)
         if isinstance(expr.args, str):
             return f"@{expr.path}({expr.args})"
         if shape_for(expr.path) is not None:
@@ -2498,6 +2521,34 @@ fn PolyVec(comptime T: type) type {
         if expr.path == "vec":
             return f".{{ {args} }}"
         return f"@{expr.path}({args})"
+
+    def _emit_asm(self, expr: MacroCall) -> str:
+        """Zig's own asm syntax, with the operand contract from `asm_spec`.
+
+        Zig names its operands (`%[o0]`) instead of numbering them, so the
+        shared `{k}` template is rewritten rather than reused verbatim; the
+        instruction text and the read-write output convention are unchanged.
+        """
+        try:
+            form = parse_asm(expr)
+        except AsmError as exc:
+            _fail("E003", exc.message)
+        template = zig_template(form)
+        outs = ", ".join(
+            f'[o{index}] "+r" ({self._emit_expr(operand)})'
+            for index, operand in enumerate(form.outputs)
+        )
+        ins = ", ".join(
+            f'[i{index + len(form.outputs)}] "r" ({self._emit_expr(operand)})'
+            for index, operand in enumerate(form.inputs)
+        )
+        sections = [f": {outs}" if outs else ":", f": {ins}" if ins else ":"]
+        if form.clobbers:
+            # Zig spells the clobber list as a struct of flags, not a list of
+            # strings: `.{ .cc = true }` is the same contract `["cc"]` means.
+            flags = ", ".join(f".{name} = true" for name in form.clobbers)
+            sections.append(": .{ " + flags + " }")
+        return f'asm volatile ("{template}" ' + " ".join(sections) + ")"
 
     def _emit_fail(self, expr: MacroCall, args: str) -> str:
         """Lower ``panic!`` onto the guarded failure helper."""

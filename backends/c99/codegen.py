@@ -33,6 +33,7 @@ from typing import Any, ClassVar
 
 from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
+from compiler.core.asm_spec import AsmError, parse_asm
 from runtime.feature_gates import check_dyn_bound_ambiguity
 
 #: Scalar types this backend can emit. Everything else is refused by name.
@@ -443,6 +444,7 @@ class CCodeGen:
 
     def emit(self) -> str:
         self._reject_thread_layer()
+        self._reject_lane_layer()
         # `Vec<i64>` instantiates unconditionally: empty literals resolve to it.
         self._vecs = {VEC_ELEM_C_TYPE: VEC_C_TYPE}
         self._collect_signatures()
@@ -867,6 +869,19 @@ class CCodeGen:
             "Ordering",
         }
     )
+
+    def _reject_lane_layer(self) -> None:
+        """Refuse lanes and inline asm before the emitter misreads them.
+
+        The c99 backend has no fixed-length lane struct, so the lane layer is
+        named here instead of failing inside `cc`; `asm!` is supported because
+        gcc speaks the same AT&T dialect.
+        """
+        for item in self.program.items:
+            for node in _walk_ast(item):
+                if isinstance(node, (A.TypeVector, A.TypeMask)):
+                    label = "Vector::" if isinstance(node, A.TypeVector) else "Mask::"
+                    raise C99UnsupportedError(f"the lane layer (`{label}…`)", node.line)
 
     def _reject_thread_layer(self) -> None:
         for item in self.program.items:
@@ -2342,6 +2357,10 @@ class CCodeGen:
             return [
                 f"{indent}{self._lvalue(expr.target)} {op}= {self._expr(expr.value)};"
             ]
+        if isinstance(expr, A.MacroCall) and expr.path == "asm":
+            # `__asm__` is a statement in C, not an expression, so it cannot be
+            # wrapped in the usual `(void)(...)` discard.
+            return [f"{indent}{self._asm(expr)};"]
         return [f"{indent}(void)({self._expr(expr)});"]
 
     # ---- control flow ------------------------------------------------------
@@ -2791,6 +2810,10 @@ class CCodeGen:
             return "1" if node.value else "0"
         if isinstance(node, A.LitStr):
             return _c_string_literal(node.value)
+        if isinstance(node, A.MacroCall):
+            if node.path == "asm":
+                return self._asm(node)
+            raise C99UnsupportedError(f"`{node.path}!` macro", node.line)
         if isinstance(node, A.MethodCall):
             return self._method_call(node)
         if isinstance(node, A.ArrayExpr):
@@ -3039,6 +3062,24 @@ class CCodeGen:
         rendered = ", ".join(self._expr(elem) for elem in node.elems)
         count = len(node.elems)
         return f"{vec_type}_from(({elem_ct}[]){{ {rendered} }}, {count})"
+
+    def _asm(self, node: A.MacroCall) -> str:
+        """One `asm!` statement: gcc speaks the same AT&T dialect as the rest."""
+        try:
+            form = parse_asm(node)
+        except AsmError as exc:
+            raise C99UnsupportedError(exc.message, exc.line or node.line) from None
+        outs = ", ".join(f'"+r"({self._expr(o)})' for o in form.outputs)
+        ins = ", ".join(f'"r"({self._expr(o)})' for o in form.inputs)
+        # gcc separates the three sections with colons; an empty one is legal.
+        sections = [f": {outs}" if outs else ":", f": {ins}" if ins else ":"]
+        if form.clobbers:
+            sections.append(": " + ", ".join(f'"{c}"' for c in form.clobbers))
+        outs_in = " ".join(sections)
+        # gcc numbers operands `%0`, `%1`, … in the same order the language
+        # does, so the shared `{k}` template only needs the sigil changed.
+        template = form.template_with(lambda index: f"%{index}")
+        return f'__asm__ volatile ("{template}" {outs_in})'
 
     def _vec_index(self, node: A.Index) -> str:
         if not self._is_vec_type(self._infer(node.receiver)):

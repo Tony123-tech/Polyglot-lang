@@ -126,11 +126,13 @@ from compiler.core.ast_nodes import (
     TypeFn,
     TypeHigherRanked,
     TypeImplTrait,
+    TypeMask,
     TypeName,
     TypeRef,
     TypeSlice,
     TypeTuple,
     TypeUnit,
+    TypeVector,
     Unary,
     UnionDecl,
     UseDecl,
@@ -937,6 +939,14 @@ class Parser:
             self.expect(TokenType.RBRACKET)
             return TypeSlice(tok.line, tok.col, inner)
 
+        # Vector<T, N> / Mask<N>
+        if (
+            self.check(TokenType.IDENT)
+            and self.peek().value in ("Vector", "Mask")
+            and self.peek(1).type == TokenType.LT
+        ):
+            return self.parse_lane_type()
+
         # fn pointer
         if self.check(TokenType.FN):
             self.advance()
@@ -953,6 +963,30 @@ class Parser:
             return TypeFn(tok.line, tok.col, params, ret)
 
         return self.parse_type_name()
+
+    def parse_lane_count(self) -> Expr:
+        """A lane count is a literal or a const name, never `a > b`."""
+        return self.parse_prefix()
+
+    def parse_lane_type(self) -> Type:
+        """`Vector<T, N>` and `Mask<N>`: a lane count is a value, not a type.
+
+        Generic arguments here are parsed as types everywhere else, and a lane
+        count is an expression, so both spellings are recognised before
+        `parse_type_name` would try to read `4` as a type name.
+        """
+        tok = self.advance()
+        name = tok.value
+        self.expect(TokenType.LT)
+        if name == "Mask":
+            size = self.parse_lane_count()
+            self.expect(TokenType.GT)
+            return TypeMask(tok.line, tok.col, size)
+        elem = self.parse_type()
+        self.expect(TokenType.COMMA)
+        size = self.parse_lane_count()
+        self.expect(TokenType.GT)
+        return TypeVector(tok.line, tok.col, elem, size)
 
     def parse_type_name(self) -> TypeName:
         # `Self` is a keyword, and `Self::Item` names an associated type.

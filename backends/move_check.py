@@ -90,11 +90,13 @@ from compiler.core.ast_nodes import (
     TypeDynTrait,
     TypeFn,
     TypeImplTrait,
+    TypeMask,
     TypeName,
     TypeRef,
     TypeSlice,
     TypeTuple,
     TypeUnit,
+    TypeVector,
     Unary,
     While,
     WhileLet,
@@ -298,6 +300,11 @@ def render_type(ty: Type | None, aliases: dict[str, str] | None = None) -> str |
         return f"[{render_type(ty.inner, aliases) or '?'}]"
     if isinstance(ty, TypeArray):
         return f"[{render_type(ty.inner, aliases) or '?'}; {ty.size}]"
+    if isinstance(ty, TypeVector):
+        count = ty.size.value if isinstance(ty.size, LitInt) else "?"
+        return f"Vector<{render_type(ty.elem, aliases) or '?'}, {count}>"
+    if isinstance(ty, TypeMask):
+        return f"Mask<{ty.size}>"
     if isinstance(ty, (TypeFn, TypeImplTrait, TypeDynTrait)):
         return None
     return None
@@ -328,6 +335,13 @@ def is_copy(text: str | None, extra: frozenset[str] = frozenset()) -> bool:
     if base == "PhantomData":
         # A marker is Copy whatever it marks.
         return True
+    if base == "Mask":
+        # A lane predicate is N booleans: copying it copies bits.
+        return True
+    if base == "Vector":
+        # Lanes are copied, so a vector is copied when its element is; the
+        # lane count is a number, not a type, and never decides this.
+        return bool(args) and is_copy(args[0], extra)
     if base in COPY_WHEN_ARGS_COPY:
         return all(is_copy(arg, extra) for arg in args)
     return False

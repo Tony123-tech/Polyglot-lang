@@ -174,11 +174,13 @@ from compiler.core.ast_nodes import (
     TypeDynTrait,
     TypeFn,
     TypeImplTrait,
+    TypeMask,
     TypeName,
     TypeRef,
     TypeSlice,
     TypeTuple,
     TypeUnit,
+    TypeVector,
     Unary,
     UnionDecl,
     UseDecl,
@@ -2779,7 +2781,136 @@ def _runtime_ptr_write(pointer: _RawPtr, value) -> None:
     pointer.write(value)
 
 
+_LANE_ELEMS = frozenset({"i32", "i64", "u32", "u64", "f32", "f64", "bool"})
+
+
+def _lane_round(value, elem: str):
+    """Round a lane to its element type, so python agrees with a 32-bit lane."""
+    import struct
+
+    if elem == "f32":
+        return struct.unpack("<f", struct.pack("<f", float(value)))[0]
+    if elem == "bool":
+        return bool(value)
+    if elem.startswith(("i", "u")):
+        return int(value)
+    return float(value)
+
+
+class _Lanes:
+    """`Vector<T, N>` on the python backend: N rounded scalars, in order."""
+
+    __slots__ = ("count", "elem", "lanes")
+
+    def __init__(self, lanes, elem: str) -> None:
+        self.lanes = list(lanes)
+        self.elem = elem
+        self.count = len(self.lanes)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index):
+        return self.lanes[index]
+
+    def __setitem__(self, index, value) -> None:
+        self.lanes[index] = _lane_round(value, self.elem)
+
+    def __repr__(self) -> str:
+        return "Vector(" + ", ".join(str(v) for v in self.lanes) + ")"
+
+
+class _LaneMask:
+    """`Mask<N>` on the python backend: N booleans, one per lane."""
+
+    __slots__ = ("bits", "count")
+
+    def __init__(self, bits) -> None:
+        self.bits = [bool(bit) for bit in bits]
+        self.count = len(self.bits)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index):
+        return self.bits[index]
+
+    def __repr__(self) -> str:
+        return "Mask(" + ", ".join("1" if bit else "0" for bit in self.bits) + ")"
+
+
+def _runtime_lanes_splat(value, count, elem):
+    return _Lanes([_lane_round(value, elem) for _ in range(count)], elem)
+
+
+def _runtime_lanes_binop(a, b, op):
+    if not isinstance(a, _Lanes) or not isinstance(b, _Lanes):
+        raise TypeError(f"`Vector::{op}` needs two vectors")
+    if a.count != b.count:
+        raise RuntimeError(
+            f"`Vector::{op}` needs the same lane count on both sides "
+            f"({a.count} and {b.count})"
+        )
+    fn = {
+        "add": lambda x, y: x + y,
+        "sub": lambda x, y: x - y,
+        "mul": lambda x, y: x * y,
+    }[op]
+    return _Lanes(
+        [_lane_round(fn(x, y), a.elem) for x, y in zip(a.lanes, b.lanes)], a.elem
+    )
+
+
+def _runtime_lanes_cmp(a, b, op):
+    if not isinstance(a, _Lanes) or not isinstance(b, _Lanes):
+        raise TypeError(f"`Vector::{op}` needs two vectors")
+    if a.count != b.count:
+        raise RuntimeError(
+            f"`Vector::{op}` needs the same lane count on both sides "
+            f"({a.count} and {b.count})"
+        )
+    fn = {
+        "lt": lambda x, y: x < y,
+        "gt": lambda x, y: x > y,
+        "eq": lambda x, y: x == y,
+    }[op]
+    return _LaneMask([fn(x, y) for x, y in zip(a.lanes, b.lanes)])
+
+
+def _runtime_mask_select(mask, a, b):
+    if (
+        not isinstance(mask, _LaneMask)
+        or not isinstance(a, _Lanes)
+        or not isinstance(b, _Lanes)
+    ):
+        raise TypeError("`Mask::select` needs a mask and two vectors")
+    if mask.count != a.count or a.count != b.count:
+        raise RuntimeError("`Mask::select` needs the same lane count everywhere")
+    return _Lanes(
+        [a.lanes[i] if mask.bits[i] else b.lanes[i] for i in range(mask.count)], a.elem
+    )
+
+
+def _runtime_mask_any(mask):
+    if not isinstance(mask, _LaneMask):
+        raise TypeError("`Mask::any` needs a mask")
+    return any(mask.bits)
+
+
+def _runtime_mask_all(mask):
+    if not isinstance(mask, _LaneMask):
+        raise TypeError("`Mask::all` needs a mask")
+    return all(mask.bits)
+
+
+def _runtime_mask_count(mask):
+    if not isinstance(mask, _LaneMask):
+        raise TypeError("`Mask::count` needs a mask")
+    return sum(1 for bit in mask.bits if bit)
+
+
 def _runtime_ptr_free(pointer: _RawPtr) -> None:
+
     pointer.free()
 
 
@@ -2973,6 +3104,7 @@ class Translator:
         self.type_aliases: dict[str, Type] = {}
         self.type_alias_params: dict[str, list[str]] = {}
         self._vec_dyn_bindings: dict[str, str] = {}
+        self._lane_hint: tuple[str, int, str | None] | None = None
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
@@ -3258,6 +3390,15 @@ class Translator:
         ns["_ptr_read"] = _runtime_ptr_read
         ns["_ptr_write"] = _runtime_ptr_write
         ns["_ptr_free"] = _runtime_ptr_free
+        ns["_lanes_splat"] = _runtime_lanes_splat
+        ns["_lanes_binop"] = _runtime_lanes_binop
+        ns["_lanes_cmp"] = _runtime_lanes_cmp
+        ns["_mask_select"] = _runtime_mask_select
+        ns["_mask_any"] = _runtime_mask_any
+        ns["_mask_all"] = _runtime_mask_all
+        ns["_mask_count"] = _runtime_mask_count
+        ns["_Lanes"] = _Lanes
+        ns["_LaneMask"] = _LaneMask
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
         ns["_polyglot_deref"] = _runtime_deref
@@ -4781,9 +4922,23 @@ class Translator:
                 value=None,
                 simple=1,
             )
-        value = (
-            value_expr if value_expr is not None else self._lower_to_type(s.value, s.ty)
-        )
+        lane_ty = self._resolve_alias_type(s.ty) if s.ty is not None else None
+        previous_hint = self._lane_hint
+        if isinstance(lane_ty, TypeVector):
+            elem = lane_ty.elem.name if isinstance(lane_ty.elem, TypeName) else ""
+            self._lane_hint = ("Vector", self._lane_count(lane_ty.size), elem)
+        elif isinstance(lane_ty, TypeMask):
+            self._lane_hint = ("Mask", self._lane_count(lane_ty.size), None)
+        else:
+            self._lane_hint = None
+        try:
+            value = (
+                value_expr
+                if value_expr is not None
+                else self._lower_to_type(s.value, s.ty)
+            )
+        finally:
+            self._lane_hint = previous_hint
         vec_elem = self._vec_dyn_elem(s.ty)
         if vec_elem is not None:
             self._vec_dyn_bindings[s.pattern.name] = vec_elem
@@ -8929,6 +9084,14 @@ class Translator:
                     args=[self.translate_expr(a) for a in e.args],
                     keywords=[],
                 )
+            if (
+                isinstance(e.func, Path)
+                and len(e.func.segments) == 2
+                and e.func.segments[0] in {"Vector", "Mask"}
+            ):
+                lane = self._lane_call(e)
+                if lane is not None:
+                    return lane
             if isinstance(e.func, Path) and e.func.segments == [
                 "thread",
                 "spawn",
@@ -10034,7 +10197,77 @@ class Translator:
 
     # ---- macros ------------------------------------------------------------
 
+    #: `Vector::op` / `Mask::op` → (helper, arity).
+    _LANE_OPS: ClassVar[dict[tuple[str, str], tuple[str, int]]] = {
+        ("Vector", "splat"): ("_lanes_splat", 1),
+        ("Vector", "add"): ("_lanes_binop", 2),
+        ("Vector", "sub"): ("_lanes_binop", 2),
+        ("Vector", "mul"): ("_lanes_binop", 2),
+        ("Vector", "lt"): ("_lanes_cmp", 2),
+        ("Vector", "gt"): ("_lanes_cmp", 2),
+        ("Vector", "eq"): ("_lanes_cmp", 2),
+        ("Mask", "select"): ("_mask_select", 3),
+        ("Mask", "any"): ("_mask_any", 1),
+        ("Mask", "all"): ("_mask_all", 1),
+        ("Mask", "count"): ("_mask_count", 1),
+    }
+
+    def _lane_count(self, size: Expr) -> int:
+        if isinstance(size, LitInt):
+            return int(size.value)
+        raise TranslateError(
+            "a lane count is a literal here; `Vector<T, N>` needs `N` as a "
+            "number, not a value computed at run time",
+            getattr(size, "line", 0),
+            getattr(size, "col", 0),
+        )
+
+    def _lane_call(self, e: Call) -> ast.expr | None:
+        """Translate a `Vector::`/`Mask::` call into its runtime helper."""
+        assert isinstance(e.func, Path)
+        key = (e.func.segments[0], e.func.segments[1])
+        entry = self._LANE_OPS.get(key)
+        if entry is None:
+            return None
+        helper, arity = entry
+        if len(e.args) != arity:
+            raise TranslateError(
+                f"`{key[0]}::{key[1]}` takes {arity} argument(s), but "
+                f"{len(e.args)} were given",
+                e.line,
+                e.col,
+            )
+        args = [self.translate_expr(a) for a in e.args]
+        if key == ("Vector", "splat"):
+            if not self._lane_hint or self._lane_hint[0] != "Vector":
+                raise TranslateError(
+                    "`Vector::splat` needs the lane count and element type, so "
+                    "the binding has to say them: `let a: Vector<f64, 4> = "
+                    "Vector::splat(1.0);`",
+                    e.line,
+                    e.col,
+                )
+            _, count, elem = self._lane_hint
+            args = [args[0], ast.Constant(value=count), ast.Constant(value=elem)]
+        elif (
+            len(args) == 2
+            and key[0] == "Vector"
+            and key[1] in {"add", "sub", "mul", "lt", "gt", "eq"}
+        ):
+            args.append(ast.Constant(value=key[1]))
+        return ast.Call(
+            func=ast.Name(id=helper, ctx=ast.Load()), args=args, keywords=[]
+        )
+
     def _translate_macro(self, m: MacroCall) -> ast.expr:
+        if m.path == "asm":
+            raise TranslateError(
+                "`asm!` needs a register file, and this backend compiles to "
+                "another interpreter's bytecode: only the c99, zig and native "
+                "backends keep a host CPU to run the template on",
+                m.line,
+                m.col,
+            )
         if m.path == "vec":
             if isinstance(m.args, str):
                 from compiler.core.lexer import TokenType

@@ -41,13 +41,16 @@ from compiler.core.ast_nodes import (
     LitBool,
     LitInt,
     LitStr,
+    MacroCall,
     Paren,
     PatIdent,
     PatWildcard,
     Program,
     Return,
     Type,
+    TypeMask,
     TypeName,
+    TypeVector,
     Unary,
     UnionDecl,
     While,
@@ -157,6 +160,25 @@ def _is_value(ty: str | None) -> bool:
     return ty is not None
 
 
+def _nodes_of(node: Any):
+    """Yield *node* and its dataclass children (pre-order)."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current is None or isinstance(current, (str, bytes, bool, int, float)):
+            continue
+        if isinstance(current, (list, tuple)):
+            stack.extend(reversed(current))
+            continue
+        if not hasattr(type(current), "__dataclass_fields__"):
+            continue
+        yield current
+        for name in type(current).__dataclass_fields__:
+            if name in {"line", "col", "span"}:
+                continue
+            stack.append(getattr(current, name, None))
+
+
 class WasmCodegen:
     """Lower a Polyglot program to a WAT module string."""
 
@@ -255,6 +277,19 @@ class WasmCodegen:
                     "no byte-addressable storage model for overlapping fields",
                     item,
                 )
+            for node in _nodes_of(item):
+                if isinstance(node, (TypeVector, TypeMask)):
+                    raise WasmUnsupportedError(
+                        "`Vector<T, N>`/`Mask<N>` need one register per lane, and "
+                        "the wasm stack machine exposes no registers to address",
+                        node,
+                    )
+                if isinstance(node, MacroCall) and node.path == "asm":
+                    raise WasmUnsupportedError(
+                        "`asm!` needs a host CPU and a register file; wasm has "
+                        "neither, so the template has nowhere to run",
+                        node,
+                    )
 
     def _collect_signatures(self, program: Program) -> None:
         for item in program.items:

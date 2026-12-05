@@ -37,10 +37,12 @@ from compiler.core.ast_nodes import (
     StructDecl,
     StructLiteral,
     TupleExpr,
+    TypeMask,
     TypeName,
     TypeRef,
     TypeTuple,
     TypeUnit,
+    TypeVector,
     Unary,
     While,
     WhileLet,
@@ -151,6 +153,12 @@ def _is_copy(ty: Any) -> bool:
         return True
     if isinstance(ty, TypeTuple):
         return all(_is_copy(e) for e in ty.elems)
+    if isinstance(ty, TypeMask):
+        # N booleans: copying a mask copies bits.
+        return True
+    if isinstance(ty, TypeVector):
+        # Lanes are copied, so the vector is copied when its element is.
+        return _is_copy(ty.elem)
     return isinstance(ty, TypeName) and (
         ty.name in _COPY_TYPES or ty.name in _extra_copy() or ty.name == "PhantomData"
     )

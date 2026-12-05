@@ -4,6 +4,23 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `asm!("template", [outputs], [inputs], [clobbers])` runs on three backends
+  from one contract: the template is AT&T with `{k}` placeholders numbered
+  outputs first, every output is read-write, and only `cc` and `memory` are
+  legal clobbers. gcc spells it `__asm__ volatile ("add %1, %0" : "+r"(z) :
+  "r"(w) : "cc")`, zig names its operands `%[o0]`/`%[i1]` and passes clobbers
+  as `.{ .cc = true }`, rust keeps `{k}` and adds `options(att_syntax)`.
+  Python and wasm refuse the call by name, because neither owns a register
+  file (SPEC 8.23.18, 10.260).
+
+- Lanes and masks arrive as `Vector<T, N>` and `Mask<N>`: the lane count is a
+  value in the type, the binding must be annotated, and the surface is eleven
+  static calls (`Vector::{splat,add,sub,mul,lt,gt,eq}`, `Mask::{select,any,all,count}`)
+  plus the existing index forms. Python and native agree lane for lane; c99,
+  zig and wasm refuse the type by name, zig pointing at its `SimdN<T>` mode.
+  Masked loads and stores over memory are out of scope, because a `ptr` does
+  not promise contiguous element layout (SPEC 8.23.17, 10.259).
+
 - An annotated `[T; N]` binding now lowers to a Rust array on the native
   backend: `vec![...]` is a `Vec` and never unified with `[T; N]`, so
   `let a: [i64; 4] = [1, 2, 3, 4];` did not compile there and fixed-size

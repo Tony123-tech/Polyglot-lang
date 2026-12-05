@@ -16,6 +16,7 @@ import hashlib
 import re
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
+from typing import ClassVar
 
 from backends.errors import (
     HOST_CALL_ARITIES,
@@ -28,6 +29,7 @@ from backends.errors import (
 from compiler.analysis.match_diagnostics import warn_match_issues
 from compiler.analysis.monomorph import monomorphize
 from compiler.analysis.struct_order import order_struct_declarations
+from compiler.core.asm_spec import AsmError, parse_asm
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -107,11 +109,13 @@ from compiler.core.ast_nodes import (
     TypeArray,
     TypeBoundFn,
     TypeHigherRanked,
+    TypeMask,
     TypeName,
     TypeRef,
     TypeSlice,
     TypeTuple,
     TypeUnit,
+    TypeVector,
     Unary,
     UnionDecl,
     UseDecl,
@@ -1578,6 +1582,119 @@ fn await_with_timeout(
         }
     }
 }
+
+/// `Vector<T, N>` is N lanes of T, and `Mask<N>` is N booleans: the lane count
+/// is part of the type, so a mismatched pair is a type error rather than a
+/// truncated loop. Ops are lane loops here; the point of the construct is the
+/// masking contract, not which instruction the optimiser picks (SPEC 8.23.17).
+#[allow(dead_code)]
+fn pg_vec_splat<const N: usize, T: Copy>(value: T) -> [T; N] {
+    [value; N]
+}
+
+#[allow(dead_code)]
+fn pg_vec_map2<const N: usize, T: Copy, U: Copy, F: Fn(T, T) -> U>(
+    a: [T; N],
+    b: [T; N],
+    f: F,
+) -> [U; N] {
+    let mut out = [f(a[0], b[0]); N];
+    let mut i = 0;
+    while i < N {
+        out[i] = f(a[i], b[i]);
+        i += 1;
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn pg_vec_add<const N: usize, T>(a: [T; N], b: [T; N]) -> [T; N]
+where
+    T: Copy + std::ops::Add<Output = T>,
+{
+    pg_vec_map2(a, b, |x, y| x + y)
+}
+
+#[allow(dead_code)]
+fn pg_vec_sub<const N: usize, T>(a: [T; N], b: [T; N]) -> [T; N]
+where
+    T: Copy + std::ops::Sub<Output = T>,
+{
+    pg_vec_map2(a, b, |x, y| x - y)
+}
+
+#[allow(dead_code)]
+fn pg_vec_mul<const N: usize, T>(a: [T; N], b: [T; N]) -> [T; N]
+where
+    T: Copy + std::ops::Mul<Output = T>,
+{
+    pg_vec_map2(a, b, |x, y| x * y)
+}
+
+#[allow(dead_code)]
+fn pg_vec_lt<const N: usize, T: Copy + PartialOrd>(a: [T; N], b: [T; N]) -> [bool; N] {
+    pg_vec_map2(a, b, |x, y| x < y)
+}
+
+#[allow(dead_code)]
+fn pg_vec_gt<const N: usize, T: Copy + PartialOrd>(a: [T; N], b: [T; N]) -> [bool; N] {
+    pg_vec_map2(a, b, |x, y| x > y)
+}
+
+#[allow(dead_code)]
+fn pg_vec_eq<const N: usize, T: Copy + PartialEq>(a: [T; N], b: [T; N]) -> [bool; N] {
+    pg_vec_map2(a, b, |x, y| x == y)
+}
+
+#[allow(dead_code)]
+fn pg_mask_select<const N: usize, T: Copy>(m: [bool; N], a: [T; N], b: [T; N]) -> [T; N] {
+    let mut out = b;
+    let mut i = 0;
+    while i < N {
+        if m[i] {
+            out[i] = a[i];
+        }
+        i += 1;
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn pg_mask_any<const N: usize>(m: [bool; N]) -> bool {
+    let mut i = 0;
+    while i < N {
+        if m[i] {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[allow(dead_code)]
+fn pg_mask_all<const N: usize>(m: [bool; N]) -> bool {
+    let mut i = 0;
+    while i < N {
+        if !m[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[allow(dead_code)]
+fn pg_mask_count<const N: usize>(m: [bool; N]) -> i64 {
+    let mut n = 0;
+    let mut i = 0;
+    while i < N {
+        if m[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
 """
 
 
@@ -2062,6 +2179,55 @@ class RustCodegen:
                 )
             aliases[name] = f"__self_{name}"
         return aliases
+
+    def _asm_to_rust(self, e: MacroCall) -> str:
+        """One `asm!` statement, with the operand contract from `asm_spec`."""
+        try:
+            form = parse_asm(e)
+        except AsmError as exc:
+            raise TranslateError(exc.message, exc.line or e.line, e.col) from None
+        parts = [f'"{form.template}"']
+        for operand in form.outputs:
+            parts.append(f"inout(reg) {self.expr_to_rust(operand)}")
+        for operand in form.inputs:
+            parts.append(f"in(reg) {self.expr_to_rust(operand)}")
+        # AT&T syntax is the dialect the c99 and zig backends speak natively,
+        # so the same template means the same instruction on all three.
+        parts.append("options(att_syntax)")
+        return "unsafe { core::arch::asm!(" + ", ".join(parts) + ") }"
+
+    #: `Vector::op` / `Mask::op` name the helper that implements it.
+    _LANE_OPS: ClassVar[dict[tuple[str, str], tuple[str, int]]] = {
+        ("Vector", "splat"): ("pg_vec_splat", 1),
+        ("Vector", "add"): ("pg_vec_add", 2),
+        ("Vector", "sub"): ("pg_vec_sub", 2),
+        ("Vector", "mul"): ("pg_vec_mul", 2),
+        ("Vector", "lt"): ("pg_vec_lt", 2),
+        ("Vector", "gt"): ("pg_vec_gt", 2),
+        ("Vector", "eq"): ("pg_vec_eq", 2),
+        ("Mask", "select"): ("pg_mask_select", 3),
+        ("Mask", "any"): ("pg_mask_any", 1),
+        ("Mask", "all"): ("pg_mask_all", 1),
+        ("Mask", "count"): ("pg_mask_count", 1),
+    }
+
+    def _lane_call(self, e: Call) -> str | None:
+        """Fold a `Vector::`/`Mask::` call into its lane helper."""
+        assert isinstance(e.func, Path)
+        key = (e.func.segments[0], e.func.segments[1])
+        entry = self._LANE_OPS.get(key)
+        if entry is None:
+            return None
+        helper, arity = entry
+        if len(e.args) != arity:
+            raise TranslateError(
+                f"`{key[0]}::{key[1]}` takes {arity} argument(s), but "
+                f"{len(e.args)} were given",
+                e.line,
+                e.col,
+            )
+        args = ", ".join(self.expr_to_rust(a) for a in e.args)
+        return f"{helper}({args})"
 
     def generate_fn(self, fn: FnDecl, *, as_method: bool) -> None:
         from compiler.analysis.termination import check_function
@@ -3465,6 +3631,10 @@ class RustCodegen:
             )
         if isinstance(e, Call):
             self._check_call_arguments(e)
+            if isinstance(e.func, Path) and len(e.func.segments) == 2:
+                lane = self._lane_call(e)
+                if lane is not None:
+                    return lane
             if isinstance(e.func, Path) and e.func.segments == ["thread", "spawn"]:
                 if len(e.args) != 1 or not isinstance(e.args[0], Closure):
                     raise TranslateError(
@@ -4503,6 +4673,8 @@ class RustCodegen:
             label = f" '{e.label}" if e.label else ""
             return f"continue{label}"
         if isinstance(e, MacroCall):
+            if e.path == "asm":
+                return self._asm_to_rust(e)
             if isinstance(e.args, str):
                 return f"{e.path}!({e.args})"
             if e.path in ("println", "print", "eprintln", "eprint", "format"):
@@ -5119,6 +5291,10 @@ class RustCodegen:
             return f"[{self.type_to_rust(ty.inner)}]"
         if isinstance(ty, TypeArray):
             return f"[{self.type_to_rust(ty.inner)}; {self.expr_to_rust(ty.size)}]"
+        if isinstance(ty, TypeVector):
+            return f"[{self.type_to_rust(ty.elem)}; {self.expr_to_rust(ty.size)}]"
+        if isinstance(ty, TypeMask):
+            return f"[bool; {self.expr_to_rust(ty.size)}]"
         if isinstance(ty, TypeTuple):
             elems = ", ".join(self.type_to_rust(t) for t in ty.elems)
             if len(ty.elems) == 1:

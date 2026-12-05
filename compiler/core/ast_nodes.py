@@ -176,6 +176,21 @@ class TypeArray(Node):
 
 
 @dataclass
+class TypeVector(Node):
+    """Lane type: `Vector<T, N>` — N lanes of T (SPEC 8.23.17)."""
+
+    elem: Type
+    size: Expr
+
+
+@dataclass
+class TypeMask(Node):
+    """Per-lane predicate: `Mask<N>` — N booleans, one per lane (SPEC 8.23.17)."""
+
+    size: Expr
+
+
+@dataclass
 class TypeTuple(Node):
     """Tuple type: (A, B)."""
 
