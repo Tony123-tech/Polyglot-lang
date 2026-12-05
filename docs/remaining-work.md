@@ -19,7 +19,7 @@ and a test file per item, and the rows removed from the skip table.
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-34 item numbers are covered above; the skip table has 31 rows (34 item numbers, because the
+32 item numbers are covered above; the skip table has 29 rows (32 item numbers, because the
 `282-285` row names a range). Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
 The FFI/layout tranche has landed in full: `#[repr(C)]`, `#[repr(packed)]`,
 `#[repr(transparent)]` validation, unions, `#[no_mangle]` and `extern "C"` declarations, the lane
