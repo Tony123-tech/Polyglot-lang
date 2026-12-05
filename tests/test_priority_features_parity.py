@@ -242,7 +242,7 @@ def test_python_fs_roundtrip(tmp_path: Path):
 def test_native_fs_roundtrip(tmp_path: Path):
     from backends import get_backend
 
-    ns = get_backend("native", trusted=True).compile(
+    ns = get_backend("native", trusted=True).compile(  # pylint: disable=unexpected-keyword-arg  # native backend extends base signature
         _fs_program(tmp_path),
         incremental=True,
         cache_scope="priority-fs-parity",

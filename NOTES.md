@@ -4361,3 +4361,7 @@ a field can hold the pointer without pyo3 insisting it become a Python object.
 C99 already emits declaration order, and Python has no field-offset consumer. A generic
 struct is rejected where no single layout exists. `#[repr(transparent)]` was already
 validated on Rust (8.23.7); all three rows leave the skip table.
+
+## Pylint cleanup
+
+- Internal `_fail(...)` helpers that always raise are annotated `-> NoReturn`; pylint otherwise treats post-`_fail` code as reachable (false `possibly-used-before-assignment`).

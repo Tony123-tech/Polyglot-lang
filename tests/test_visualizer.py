@@ -79,6 +79,7 @@ def _tree_types(node: dict[str, Any]) -> set[str]:
 
 
 def test_analyze_returns_json_trees_and_concrete_source():
+    # pylint: disable=unsubscriptable-object  # analyze() returns a dynamic JSON dict
     result = analyze(GENERIC_SOURCE)
 
     assert result["ok"] is True
@@ -109,6 +110,7 @@ def test_analyze_returns_json_trees_and_concrete_source():
 
 
 def test_analyze_tree_is_colour_categorised():
+    # pylint: disable=unsubscriptable-object  # analyze() returns a dynamic JSON dict
     result = analyze(GENERIC_SOURCE)
     tree = result["original"]["tree"]
 

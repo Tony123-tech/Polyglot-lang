@@ -230,7 +230,8 @@ def default_contract(*, word: int = 8) -> Contract:
             if isinstance(item, str):
                 variant_items.append((item, index))
             else:
-                variant_items.append((item[0], item[1]))
+                variant_name, variant_value = item
+                variant_items.append((variant_name, variant_value))
         computed = zig.zabi_enum_repr(
             [
                 item if isinstance(item, str) else (item[0], item[1])

@@ -324,9 +324,10 @@ def cluster_handle_partition_and_split_brain(
     quorum = total // 2 + 1
     winner: int | None = None
     for index, members in enumerate(normalized):
-        if len(members) >= quorum and (
-            winner is None or len(members) > len(normalized[winner])
-        ):
+        if len(members) < quorum:
+            continue
+        current_best = -1 if winner is None else len(normalized[winner])
+        if len(members) > current_best:
             winner = index
 
     if winner is None:

@@ -220,69 +220,85 @@ def test_strategy_from_name():
 
 
 def test_classify_fault_value_error():
+    report = None
     try:
         raise ValueError("bad input")
     except Exception as exc:
         report = classify_fault(exc, actor_name="worker1")
+    assert report is not None
     assert report.code == "E001"
     assert report.actor_name == "worker1"
     assert report.boundary_safe is True
 
 
 def test_classify_fault_type_error():
+    report = None
     try:
         raise TypeError("wrong type")
     except Exception as exc:
         report = classify_fault(exc, actor_name="worker2")
+    assert report is not None
     assert report.code == "E001"
 
 
 def test_classify_fault_import_error():
+    report = None
     try:
         raise ImportError("no module")
     except Exception as exc:
         report = classify_fault(exc, actor_name="worker3")
+    assert report is not None
     assert report.code == "E006"
 
 
 def test_classify_fault_memory_error():
+    report = None
     try:
         raise MemoryError("oom")
     except Exception as exc:
         report = classify_fault(exc, actor_name="worker4")
+    assert report is not None
     assert report.code == "E004"
 
 
 def test_classify_fault_boundary_violation():
+    boundary = None
     try:
         raise ValueError("attempted to access MAP_JIT region")
     except Exception as exc:
         with pytest.raises(PolyglotError) as boundary:
             classify_fault(exc, actor_name="worker5")
+    assert boundary is not None
     assert boundary.value.code == "E007"
 
 
 def test_classify_fault_recursion_error():
+    report = None
     try:
         raise RecursionError("deep recursion")
     except Exception as exc:
         report = classify_fault(exc, actor_name="worker6")
+    assert report is not None
     assert report.code == "E002"
 
 
 def test_classify_fault_preserves_polyglot_error_code():
+    report = None
     try:
         raise PolyglotError("E003", "api misuse")
     except Exception as exc:
         report = classify_fault(exc, actor_name="worker7")
+    assert report is not None
     assert report.code == "E003"
 
 
 def test_crash_report_format():
+    report = None
     try:
         raise ValueError("test message")
     except Exception as exc:
         report = classify_fault(exc, actor_name="actor1")
+    assert report is not None
     formatted = report.format()
     assert "actor1" in formatted
     assert "E001" in formatted

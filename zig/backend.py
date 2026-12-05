@@ -1237,7 +1237,6 @@ fn PolyVec(comptime T: type) type {
                     "E003",
                     f"function `{fn.name}` has no body and no `extern` ABI; "
                     "only a foreign declaration may omit its body",
-                    fn.line,
                 )
             # A foreign declaration: the symbol is resolved by the host when
             # the artifact is linked (SPEC 8.23.15). Two modules that declare

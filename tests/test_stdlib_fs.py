@@ -226,7 +226,7 @@ def test_native_backend_compiles_program_including_std_fs(tmp_path: Path):
 
     path = _write_main(tmp_path)
     try:
-        namespace = get_backend("native", trusted=True).compile(
+        namespace = get_backend("native", trusted=True).compile(  # pylint: disable=unexpected-keyword-arg  # native backend extends base signature
             load_program(path),
             incremental=True,
             cache_scope="stdlib-fs-include",

@@ -38,9 +38,11 @@ from runtime.hotpatch.errors import HotpatchError, abi_error
 from runtime.hotpatch.events import emit
 
 _GENERATOR_FLAGS = (
-    inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
+    getattr(inspect, "CO_GENERATOR")
+    | getattr(inspect, "CO_COROUTINE")
+    | getattr(inspect, "CO_ASYNC_GENERATOR")
 )
-_VARIADIC_FLAGS = inspect.CO_VARARGS | inspect.CO_VARKEYWORDS
+_VARIADIC_FLAGS = getattr(inspect, "CO_VARARGS") | getattr(inspect, "CO_VARKEYWORDS")
 
 
 @dataclass(frozen=True)
@@ -541,7 +543,7 @@ class SafepointDispatcher:
             )
         for candidate in (3, 4, 5, 2, 1, 0):
             try:
-                monitoring.use_tool_id(candidate, "polyglot-hotpatch")
+                monitoring.use_tool_id(candidate, "polyglot-hotpatch")  # pylint: disable=no-member  # sys.monitoring is dynamic
             except ValueError:
                 continue
             self._tool_id = candidate
@@ -553,14 +555,14 @@ class SafepointDispatcher:
                 help_text="another profiler/debugger owns every monitoring slot",
             )
         try:
-            monitoring.register_callback(
+            monitoring.register_callback(  # pylint: disable=no-member  # sys.monitoring is dynamic
                 self._tool_id, monitoring.events.LINE, self._on_line
             )
-            monitoring.set_events(self._tool_id, monitoring.events.LINE)
+            monitoring.set_events(self._tool_id, monitoring.events.LINE)  # pylint: disable=no-member  # sys.monitoring is dynamic
         except Exception as error:
             # Never leave a half-installed tool id behind on a failed install.
             with contextlib.suppress(Exception):
-                monitoring.free_tool_id(self._tool_id)
+                monitoring.free_tool_id(self._tool_id)  # pylint: disable=no-member  # sys.monitoring is dynamic
             self._tool_id = None
             raise HotpatchError(
                 "cannot install the bytecode safepoint callback",
@@ -575,13 +577,13 @@ class SafepointDispatcher:
         tool_id = self._tool_id
         try:
             with contextlib.suppress(Exception):
-                monitoring.set_events(tool_id, 0)
+                monitoring.set_events(tool_id, 0)  # pylint: disable=no-member  # sys.monitoring is dynamic
             with contextlib.suppress(Exception):
-                monitoring.register_callback(tool_id, monitoring.events.LINE, None)
+                monitoring.register_callback(tool_id, monitoring.events.LINE, None)  # pylint: disable=no-member  # sys.monitoring is dynamic
         finally:
             # Even if deregistration failed, release the global tool id.
             with contextlib.suppress(Exception):
-                monitoring.free_tool_id(tool_id)
+                monitoring.free_tool_id(tool_id)  # pylint: disable=no-member  # sys.monitoring is dynamic
             self._tool_id = None
 
     def defer(self, code: types.CodeType, action: Callable[[], None]) -> None:
