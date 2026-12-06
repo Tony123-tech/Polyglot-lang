@@ -86,6 +86,15 @@ The shared helpers live in `backends/errors.py` (`scalar_family_mismatch`,
 `literal_type_name`, `LiteralTypeError`); each backend calls them rather than
 keeping a private copy. A private copy is how the two backends drift.
 
+## Trait conformance
+
+An `impl` that does not match its trait, a higher-ranked binder that is never
+used, and a generic call whose argument type is written down but does not
+implement the bound are all `E001`, and they are checked once in
+`backends/trait_conformance.py` before either backend lowers the program, so
+both lanes report the same headline and the same line. The rules and their
+exact wording are in `docs/traits-and-bounds.md`.
+
 ## Awaitables
 
 `async fn` returns an awaitable in both backends, so the function's result is

@@ -47,5 +47,13 @@
   {
     "name": "reference returned to a local",
     "source": "fn f() -> &i64 {\n    let x = 1;\n    &x\n}\n\nfn main() { }"
+  },
+  {
+    "name": "trait bound not satisfied by a concrete argument",
+    "source": "trait Speak {\n    fn speak(&self) -> i64;\n}\n\nstruct Rock { }\n\nfn talk<T: Speak>(t: T) -> i64 {\n    t.speak()\n}\n\nfn main() {\n    let r = Rock { };\n    print(talk(r));\n}\n"
+  },
+  {
+    "name": "impl declares an associated type the trait does not",
+    "source": "trait Container {\n    type Item;\n    fn get(&self) -> i64;\n}\n\nstruct Boxed { value: i64 }\n\nimpl Container for Boxed {\n    type Wrong = i64;\n    fn get(&self) -> i64 { 1 }\n}\n"
   }
 ]

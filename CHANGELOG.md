@@ -4,6 +4,19 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Trait conformance is now a shared pre-pass (`backends/trait_conformance.py`),
+  so an impl that does not match its trait and a call that cannot satisfy a
+  bound are `E001` on both lanes, with the same headline and the same line:
+  an associated type the trait never declared, a GAT whose lifetime arity
+  differs from the declaration, a required associated type the impl omits, a
+  `for<'a>` binder the bound never uses (or binds twice), a generic call whose
+  argument type is written down but has no `impl`, and a closure whose declared
+  parameter does not match `for<'a> Fn(&'a T) -> R`.
+
+- `Self::Item<'a>` parses: a lifetime may occupy a type-argument slot, and a
+  parameter may write `&'a self`. Before this, a GAT use site failed with
+  "expected pattern, got LIFETIME" even though the declaration itself parsed.
+
 - The borrow check now refuses the four shapes it used to pass by. A second
   `&mut` of a place with a live borrow, any use of a place under a live `&mut`,
   a `&local` returned from a function, and a parameter returned under a

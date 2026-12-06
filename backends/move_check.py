@@ -1291,7 +1291,9 @@ def check_moves(program: Program) -> None:
     The move checker then adds its partial-move and field diagnostics.
     """
     from backends.borrow_checker import check_program_borrows
+    from backends.trait_conformance import check_trait_conformance
 
     _check_host_arity(program)
+    check_trait_conformance(program)
     check_program_borrows(program)
     MoveChecker(program).check(program)

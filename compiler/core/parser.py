@@ -1026,7 +1026,15 @@ class Parser:
         if self.check(TokenType.LT):
             self.advance()
             while not self.check(TokenType.GT):
-                args.append(self.parse_type())
+                # A lifetime argument (`Self::Item<'a>`, `Foo<'a, T>`) is not a
+                # type, but it occupies the same slot. Keeping it as a `TypeName`
+                # whose name is the lifetime lets the arity check count it
+                # without a new node that every pass would have to learn.
+                if self.check(TokenType.LIFETIME):
+                    life = self.advance()
+                    args.append(TypeName(life.line, life.col, life.value, []))
+                else:
+                    args.append(self.parse_type())
                 if not self.eat(TokenType.COMMA):
                     break
             self.expect(TokenType.GT)
@@ -1210,6 +1218,11 @@ class Parser:
 
         if self.check(TokenType.AMP):
             self.advance()
+            if self.check(TokenType.LIFETIME):
+                # `&'a self` / `&'a x`: a parameter may name the lifetime of the
+                # reference it binds. The pattern does not need the name; the
+                # type side already carries it for the signature.
+                self.advance()
             mutable = bool(self.eat(TokenType.MUT))
             inner = self.parse_pattern()
             return PatRef(tok.line, tok.col, inner, mutable)

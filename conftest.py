@@ -53,6 +53,7 @@ CORE_ONLY_MODULES = frozenset(
         "test_cross_consistency",
         "test_tier2_borrow_regions",
         "test_tier2_container_construction",
+        "test_tier2_traits",
         "test_tier1_option_result_map",
         "test_types_rollout",
         "test_ownership_drop",

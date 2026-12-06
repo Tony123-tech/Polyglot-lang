@@ -1260,7 +1260,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4088 passed, 62 skipped, 842 deselected (about eight minutes on
+- `pytest -q`: 4099 passed, 62 skipped, 842 deselected (about eight minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
