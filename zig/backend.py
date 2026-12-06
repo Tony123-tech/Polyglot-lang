@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -3016,7 +3017,11 @@ class ZigBackend(BackendBase):
         use_build_graph: bool = False,
     ) -> None:
         super().__init__(trusted=trusted)
-        self.cache_dir = Path(cache_dir or Path.home() / ".cache" / "polyglot-zig")
+        self.cache_dir = Path(
+            cache_dir
+            or os.environ.get("POLYGLOT_CACHE_DIR")
+            or Path.home() / ".cache" / "polyglot-zig"
+        )
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.scope = scope or "default"
         self.optimize = normalize_optimize(optimize)

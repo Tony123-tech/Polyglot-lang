@@ -141,6 +141,15 @@ def _format_five_line_english(error: Exception) -> str:
     if isinstance(error, (TerminationError, IncludeCycleError, IncludeNotFoundError)):
         return error.format()
 
+    # Any error that owns a code and a `format()` producing the shared block
+    # should print that block: the parser and lexer now do, so a syntax error
+    # carries E003 instead of a codeless `error:` line.
+    formatter = getattr(error, "format", None)
+    if callable(formatter):
+        rendered = formatter()
+        if isinstance(rendered, str) and rendered.startswith("error["):
+            return rendered
+
     message = str(error).strip() or error.__class__.__name__
     if message.startswith(("error:", "error[")):
         return message
@@ -168,6 +177,39 @@ def _format_five_line_english(error: Exception) -> str:
     note = error.__class__.__name__
     runtime_failure = getattr(error, "runtime_failure", False)
     code = getattr(error, "code", None) if runtime_failure else None
+    # A Python exception that reaches the CLI has no code only because the
+    # language check did not catch it first. Surface it as E003 with a
+    # language-shaped headline instead of leaking `name 'x' is not defined`
+    # and `note: NameError`; keep the host text in `hint` so it is still
+    # debuggable. This is the last line of defence, not a licence to skip a
+    # check at the point where the span is still known.
+    # Only NameError and AttributeError are unambiguously a missed language
+    # check. TypeError is also how the runtime guards report a violated
+    # invariant ("Condvar::wait needs a Mutex guard"), and rewriting that to a
+    # generic E003 headline hides the one sentence the user needs.
+    if code is None and isinstance(
+        error, (NameError, AttributeError, UnboundLocalError)
+    ):
+        code = "E003"
+        note = "a check that should have run before execution did not recognise this"
+        if isinstance(error, (NameError, UnboundLocalError)):
+            reason = "unknown name: the identifier was never declared"
+            help_text = "declare the binding with `let`, or fix the spelling"
+        else:
+            reason = "unknown method or field on this value"
+            help_text = "check the member name against the value's methods and fields"
+    # An async function returns an awaitable in both backends, so arithmetic on
+    # its result is a misuse, not an interpreter failure. Say what to do with
+    # the value instead of printing `unsupported operand type(s) for +:
+    # 'coroutine' and 'int'` under `note: TypeError`.
+    if code is None and isinstance(error, TypeError) and "coroutine" in message.lower():
+        code = "E003"
+        reason = "the value is an awaitable, not the async function's result"
+        help_text = (
+            "await the call, or hand it to `asyncio.run` when the call is the "
+            "whole program's work"
+        )
+        note = "async functions return an awaitable in both backends"
     if isinstance(error, FileNotFoundError):
         help_text = "check that the path exists and is readable"
     elif isinstance(

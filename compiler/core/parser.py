@@ -147,11 +147,23 @@ from compiler.core.lexer import Token, TokenType
 
 
 class ParseError(Exception):
+    code = "E003"
+
     def __init__(self, msg: str, line: int, col: int):
         super().__init__(f"{msg} at {line}:{col}")
         self.msg = msg
         self.line = line
         self.col = col
+
+    def format(self) -> str:
+        """The shared five-line block, so a syntax error has a code too."""
+        return (
+            f"error[{self.code}]: {self.msg}\n"
+            f"  reason: {self.msg}\n"
+            "  help: check the syntax at the reported location\n"
+            "  note: the parser stopped where the grammar expected the next item\n"
+            f"  at: line {self.line}, column {self.col}"
+        )
 
 
 # ---------------------------------------------------------------------------

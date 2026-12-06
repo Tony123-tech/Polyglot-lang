@@ -21,10 +21,14 @@ from typing import ClassVar
 from backends.errors import (
     HOST_CALL_ARITIES,
     InvalidIntegerParseLiteralError,
+    LiteralTypeError,
     TranslateError,
     UnsupportedNativePatternError,
     check_host_call_arity,
+    is_valid_i64_literal,
+    literal_type_name,
     reject_pattern_macro,
+    scalar_family_mismatch,
 )
 from compiler.analysis.match_diagnostics import warn_match_issues
 from compiler.analysis.monomorph import monomorphize
@@ -216,15 +220,6 @@ def _is_immutable_ref_to(ty: Type | None, name: str) -> bool:
         and isinstance(ty.inner, TypeName)
         and ty.inner.name == name
     )
-
-
-def _is_valid_i64_literal(value: str) -> bool:
-    if re.fullmatch(r"[+-]?[0-9]+", value) is None:
-        return False
-    negative = value.startswith("-")
-    digits = value.lstrip("+-").lstrip("0") or "0"
-    limit = "9223372036854775808" if negative else "9223372036854775807"
-    return len(digits) < len(limit) or (len(digits) == len(limit) and digits <= limit)
 
 
 _RUNTIME_PREFIX = r"""
@@ -1803,6 +1798,11 @@ def _written_traits(program: Program) -> dict[str, set[str]]:
     return out
 
 
+_COLLECTION_ANNOTATIONS = frozenset(
+    {"Vec", "HashMap", "BTreeMap", "HashSet", "Option", "Result"}
+)
+
+
 class RustCodegen:
     """Generate Rust source (with PyO3) from a Polyglot Program."""
 
@@ -3228,7 +3228,7 @@ class RustCodegen:
                     known.append(arm_type)
             if len(known) == 1:
                 return known[0]
-        return None
+        return literal_type_name(expr)
 
     def _check_call_arguments(self, call: Call) -> None:
         if isinstance(call.func, Ident):
@@ -3247,6 +3247,15 @@ class RustCodegen:
         parameter_types = self._function_signatures.get(name)
         if parameter_types is None:
             return
+        if len(call.args) != len(parameter_types):
+            expected = len(parameter_types)
+            plural = "" if expected == 1 else "s"
+            raise TranslateError(
+                f"{name} expects {expected} argument{plural}, got {len(call.args)}",
+                call.line,
+                call.col,
+                getattr(call, "span", None),
+            )
         for argument, expected_type in zip(call.args, parameter_types):
             self._check_type_boundary(
                 self._expr_type(argument),
@@ -3317,6 +3326,15 @@ class RustCodegen:
                 self.source_lines.get(node.line),
                 span=getattr(node, "span", None),
             )
+            return
+        if scalar_family_mismatch(source_type, expected_type):
+            raise LiteralTypeError(
+                source_type,
+                expected_type,
+                node.line,
+                node.col,
+                span=getattr(node, "span", None),
+            )
 
     def emit_let(self, stmt: LetStmt) -> None:
         bound = stmt.pattern.name if isinstance(stmt.pattern, PatIdent) else None
@@ -3326,6 +3344,19 @@ class RustCodegen:
         ty = f": {self.type_to_rust(stmt.ty)}" if stmt.ty else ""
         inferred_type = self._expr_type(stmt.value) if stmt.value is not None else None
         expected_type = self._binding_type_name(stmt.ty)
+        # Mirror the Python lane: a scalar literal bound to a collection
+        # annotation is an E001 at the annotation, not a runtime failure later.
+        if expected_type in _COLLECTION_ANNOTATIONS and isinstance(
+            stmt.value, (LitInt, LitFloat)
+        ):
+            literal = "integer literal" if isinstance(stmt.value, LitInt) else "f64"
+            raise LiteralTypeError(
+                literal,
+                expected_type,
+                stmt.line,
+                stmt.col,
+                span=getattr(stmt.value, "span", None),
+            )
         self._check_type_boundary(inferred_type, expected_type, stmt)
         previous_result_types = self._result_types
         if (
@@ -4162,7 +4193,7 @@ class RustCodegen:
                 if (
                     target == "i64"
                     and isinstance(e.receiver, LitStr)
-                    and not _is_valid_i64_literal(e.receiver.value)
+                    and not is_valid_i64_literal(e.receiver.value)
                 ):
                     raise InvalidIntegerParseLiteralError(
                         e.receiver.value,

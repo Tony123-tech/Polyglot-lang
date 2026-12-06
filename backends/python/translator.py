@@ -44,7 +44,16 @@ from functools import cmp_to_key, reduce
 from typing import ClassVar
 
 from backends.base import BackendBase
-from backends.errors import TranslateError, check_host_call_arity, reject_pattern_macro
+from backends.errors import (
+    InvalidIntegerParseLiteralError,
+    LiteralTypeError,
+    TranslateError,
+    check_host_call_arity,
+    is_valid_i64_literal,
+    literal_type_name,
+    reject_pattern_macro,
+    scalar_family_mismatch,
+)
 from backends.python.runtime import (
     HOST_TARGET_WIDTH,
     _iflet_match,
@@ -309,6 +318,11 @@ class TypeAssertionError(Exception):
 
     def __str__(self) -> str:
         return self.format()
+
+
+_COLLECTION_ANNOTATIONS = frozenset(
+    {"Vec", "HashMap", "BTreeMap", "HashSet", "Option", "Result"}
+)
 
 
 class TypeErrorForBoundary(Exception):
@@ -5117,6 +5131,20 @@ class Translator:
             if isinstance(s.ty, TypeName)
             else self._expr_variant_type(s.value)
         )
+        # A scalar literal bound to a collection annotation compiles and then
+        # fails on the first method call, far from the mistake. Reject it here
+        # where the annotation still names the intent.
+        if binding_type in _COLLECTION_ANNOTATIONS and isinstance(
+            s.value, (LitInt, LitFloat)
+        ):
+            literal = "integer literal" if isinstance(s.value, LitInt) else "f64"
+            raise LiteralTypeError(
+                literal,
+                binding_type,
+                s.line,
+                s.col,
+                getattr(s.value, "span", None),
+            )
         if (
             binding_type is None
             and s.value is not None
@@ -6572,7 +6600,7 @@ class Translator:
             )
         if isinstance(expr, Paren):
             return self._known_expr_type(expr.inner)
-        return None
+        return literal_type_name(expr)
 
     def _check_call_arguments(self, call: Call) -> None:
         if isinstance(call.func, Ident):
@@ -6591,6 +6619,18 @@ class Translator:
         parameter_types = self._function_signatures.get(name)
         if parameter_types is None:
             return
+        # A call with the wrong number of arguments has no safe lowering; the
+        # host seam's arity table only covers reserved names, so a user `fn`
+        # would otherwise reach Python with `takes N positional arguments`.
+        if len(call.args) != len(parameter_types):
+            expected = len(parameter_types)
+            plural = "" if expected == 1 else "s"
+            raise TranslateError(
+                f"{name} expects {expected} argument{plural}, got {len(call.args)}",
+                call.line,
+                call.col,
+                getattr(call, "span", None),
+            )
         for argument, expected_type in zip(call.args, parameter_types):
             self._check_type_boundary(
                 self._known_expr_type(argument),
@@ -6651,6 +6691,9 @@ class Translator:
                 col,
                 span,
             )
+            return
+        if scalar_family_mismatch(source_type, expected_type):
+            raise LiteralTypeError(source_type, expected_type, line, col, span)
 
     def _check_usize_method_args(self, expr: MethodCall) -> None:
         if expr.method in {"repeat", "is_char_boundary"}:
@@ -8861,6 +8904,17 @@ class Translator:
                     "Python backend",
                     e.line,
                     e.col,
+                )
+            if (
+                target == "i64"
+                and isinstance(e.receiver, LitStr)
+                and not is_valid_i64_literal(e.receiver.value)
+            ):
+                raise InvalidIntegerParseLiteralError(
+                    e.receiver.value,
+                    e.receiver.line,
+                    e.receiver.col,
+                    getattr(e.receiver, "span", None),
                 )
             return ast.Call(
                 func=ast.Name(id=constructor, ctx=ast.Load()),

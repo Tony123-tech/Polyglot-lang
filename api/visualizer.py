@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 import compiler.core.ast_nodes as ast
+from backends.errors import is_numeric_cast
 from compiler.analysis.monomorph import MonomorphizationError, monomorphize
 from compiler.core.lexer import LexError, lex
 from compiler.core.parser import ParseError, parse
@@ -90,6 +91,11 @@ def _token_span_at(source: str, offset: int) -> tuple[int, int]:
 
 
 def _extract_code(error: BaseException) -> str | None:
+    # The editor payload keeps its own phase labels: a parse failure is
+    # SYNTAX there, because the LSP maps it to a severity family, while the
+    # CLI prints the public E003. Both mean "the grammar stopped".
+    if type(error).__name__ in {"LexError", "ParseError"}:
+        return "SYNTAX"
     code = getattr(error, "code", None)
     if isinstance(code, str) and code:
         return code
@@ -335,7 +341,12 @@ def fix_hint(error: BaseException, source: str) -> FixHint | None:
         expected = getattr(error, "expected_type", None) or _detail_field(
             detail, "expected"
         )
-        if expected:
+        # Only a numeric pair converts with `as`. A string literal into `i64`
+        # is fixed by changing the literal, not by appending a cast, so the
+        # hint is withheld rather than wrong. An error that never carried a
+        # source type keeps the old behaviour: nothing here can prove it wrong.
+        source_type = getattr(error, "source_type", None)
+        if expected and (source_type is None or is_numeric_cast(source_type, expected)):
             insert = dict(span_to_lsp_range(source, span, line=line, col=col)["end"])
             return FixHint(
                 message=f"Write `as {expected}` to make the integer cast explicit.",
