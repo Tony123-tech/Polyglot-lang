@@ -676,8 +676,8 @@ def _runtime_mem_forget(value):
     except AttributeError:
         # A slot-only object cannot carry the flag; the value has no
         # destructor to skip, so forgetting it needs no marker.
-        return None
-    return None
+        return
+    return
 
 
 def _runtime_non_exhaustive_match(scrutinee_type: str) -> None:
@@ -5153,16 +5153,17 @@ class Translator:
             return
         droppable = False
         if (
-            isinstance(annotation, TypeName)
-            and annotation.name in self._drop_struct_types
+            (
+                isinstance(annotation, TypeName)
+                and annotation.name in self._drop_struct_types
+            )
+            or (
+                isinstance(value, StructLiteral)
+                and value.path.split("::")[-1] in self._drop_struct_types
+            )
+            or isinstance(value, Ident)
+            and self._binding_is_droppable(value.name)
         ):
-            droppable = True
-        elif (
-            isinstance(value, StructLiteral)
-            and value.path.split("::")[-1] in self._drop_struct_types
-        ):
-            droppable = True
-        elif isinstance(value, Ident) and self._binding_is_droppable(value.name):
             droppable = True
         elif (
             isinstance(value, MethodCall)

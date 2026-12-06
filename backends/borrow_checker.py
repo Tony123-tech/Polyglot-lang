@@ -651,7 +651,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                                 f"`{place}` for its whole body, and "
                                 f"`{e.method}` needs it mutably",
                                 "collect the changes and apply them after the "
-                                f"loop, or iterate over a copy",
+                                "loop, or iterate over a copy",
                                 e,
                                 name=place,
                                 moved_at=e.line,
