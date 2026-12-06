@@ -82,10 +82,10 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4135 passed, 0 skipped, 825 deselected (`pytest -q`,
-350s on this two-core VM with `cargo` on `PATH`); 717 passed, 4239 deselected
-(`pytest -q -m "slow and not jit and not integration"`; four environment-gated
-slow cases skip on this host).
+**Current test status:** 4076 passed, 62 skipped, 842 deselected (`pytest -q`,
+about eight minutes on this VM; the 62 skips are `native` cases on a host
+without `cargo`, and a host with cargo runs them instead). The slow lane selects 726
+cases here; the last measurement on a host with both toolchains was 717 passed, 4239 deselected, and this host reports it as informational only.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
 deselected by default and run in their own jobs.
 

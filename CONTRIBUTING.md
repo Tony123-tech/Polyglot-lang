@@ -17,9 +17,9 @@ this file. The long form of every step is below.
    without a covering test has to say so in `NOTES.md`.
 4. Run the quick gate: `make core` — the front end, analysis, diagnostics and
    CLI, no Rust or Zig toolchain, about twenty seconds.
-5. Run the full gate before pushing: `make check` — ruff, `ruff format --check`,
-   the docs-sync check and the whole pytest suite. A pull request is expected to
-   pass it.
+5. Run the full gate before pushing: `make check` — format, ruff, docs-sync,
+   cross-backend diagnostic parity, `pylint -E` and the skip gate. A pull
+   request is expected to pass it.
 6. Commit using the shape in [COMMIT_GUIDE.md](COMMIT_GUIDE.md), staging files
    by explicit path (`git add compiler/core/lexer.py tests/test_frontend_lexing.py`)
    and never `git add .` or `git add -A`.
@@ -100,7 +100,10 @@ external-checkout `integration` suite, so it ends with `0 skipped`. Run
 `python tools/check_skips.py` before pushing: it executes the default suite and
 fails if any test skips without a reviewed entry in
 `tools/expected-skips.json` (use `--update` only after deciding that the skip is
-intentional). `pytest -q -m jit` runs the 95 JIT cases on macOS Apple Silicon;
+intentional). A skip whose reason is a missing toolchain (or a test that
+carries the `native` marker on a host without cargo) is reported as an
+environment fact and does not fail the gate; on a host with cargo it is
+strict again. `pytest -q -m jit` runs the 95 JIT cases on macOS Apple Silicon;
 `pytest -q -m integration` needs the sibling checkouts named in
 `tests/test_third_party_audit.py`.
 
@@ -124,11 +127,13 @@ Or use the Makefile:
     make format        # ruff format .
     make format-check  # ruff format --check .
     make docs-sync     # README/SPEC test-baseline agreement
-    make check         # lint + lint-errors + format-check + docs-sync + fast tests
+    make cross-consistency  # both backends, same bad source, same code
+    make check         # format + lint + docs-sync + parity + pylint + skips
 
 ### Running without a Rust or Zig toolchain
 
-`make core` (`pytest -q -m core_only`) runs 486 tests in about twenty seconds
+`make core` (`pytest -q -m core_only`) runs about 470 tests in about thirty
+seconds
 using nothing outside the Python standard library: the lexer, parser, AST
 utilities, span tracking, parser recovery, type and enum checking, monomorph
 planning, the move and borrow passes, the diagnostics code table, the inline
@@ -144,15 +149,20 @@ This is a local development gate, not a replacement for CI: the full suite still
 runs in CI with both toolchains installed, and `make check` is still the
 pre-push requirement.
 
-Native tests compile Rust; the first run is slow, subsequent runs hit
-the cache under `~/.cache/polyglot-native`. Zig tests build a dynamic library
-and cache it under `~/.cache/polyglot-zig`, keyed by a hash of the generated
-source. To clear both:
+Native tests compile Rust; the first run is slow, subsequent runs hit the
+cache. A `make` target puts that cache under `build/cache` (the Makefile
+exports `POLYGLOT_CACHE_DIR`), so `make clean-all` removes it with everything
+else. A bare `pytest` or `polyglot` outside this repo uses the user cache:
+`~/.cache/polyglot-native` and `~/.cache/polyglot-zig`, keyed by a hash of the
+generated source. To clear the user copies:
 
     rm -rf ~/.cache/polyglot-native ~/.cache/polyglot-zig
 
 Slow tests are deselected by default via `addopts = "-m 'not slow'"`.
-Run them explicitly with `make test-slow` or `pytest -q -m slow`.
+Run them explicitly with `make test-slow` or `pytest -q -m slow`. That lane is
+authoritative only on a host with Rust, Zig and wasmtime installed, which is
+what CI provides; on a machine missing one of them its red is the environment
+talking, and the fast lane plus `make core` are the gates to trust locally.
 The full-suite baseline recorded in `README.md` and SPEC 12.1 is the
 authoritative count; update both together when tests change.
 

@@ -14,11 +14,11 @@ to work.
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
-| 171 | `async fn -> Result<T, E>` | Async already has one execution model (threads in Python); combining it with the tagged `Result` representation and awaiting across it needs a task return type in every backend. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
+| 171 | `async fn -> Result<T, E>` | The signature is accepted and both backends return an awaitable, so what is missing is the transfer of a `Result` out of the awaitable: a task return type in every backend, and tests that await one. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
 | 172 | `select!` over futures | No future object exists to select on; Python threads plus channels would need a non-blocking poll protocol. |
-| 173 | `join!` over futures | Same missing future object as 172. |
+| 173 | `join!` over futures | No future value exists to collect either; concurrent work is joined by scope exit, not by a value a macro could assemble. |
 | 174 | `spawn` returning a handle | Threads exist, but a handle with join/await semantics is not modelled in the language surface. |
-| 175 | `sleep` with timeout on async work | Needs 171-174. |
+| 175 | `sleep` with timeout on async work | A timer raced against work needs the future object missing for 172; a plain blocking sleep exists as `sleep_ms`. |
 | 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. |
 | 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. |
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
@@ -31,6 +31,26 @@ to work.
 | 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
 | 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
-| 243 | `.await` inside closures | Same as 242. |
+| 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. |
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |
-| 245 | `impl Trait` async return | Depends on 241-244. |
+| 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. |
+
+## Audit, 2026-12-06
+
+Every row was re-read against the tree rather than trusted: 27 rows, no duplicate
+item number, no placeholder reason, and each reason names a missing
+representation rather than a missing effort. Four rows (173, 175, 243, 245) only
+said "same as" or "depends on", so they now name the gap themselves.
+
+The claimed absences were spot-checked at the CLI: `lint` has no `--fix`,
+`refactor` has no `--apply`, `debug` has no `--attach`, `--break-on-panic`,
+`--watch-locals`, `--trace-calls`, `--profile` or `--record`, `test` has no
+`--timeout` or `--parallel`, `visualizer` has no `--export`, `--diff` or
+`--explain` (it does have `--theme`). `yield` and `select!` are refused at
+parse/check time. One row was inaccurate: `async fn -> Result<T, E>` (171) is
+accepted by the parser and the checker, and both backends return an awaitable,
+so the gap is the transfer of a `Result` out of the awaitable, not the
+signature. The row's reason now says so. A misuse that the check cannot catch
+(arithmetic on the awaitable) used to print a bare host `TypeError`; the CLI
+now reports it as `E003` with an `await` hint, pinned by
+`tests/test_diagnostic_contract.py`.
