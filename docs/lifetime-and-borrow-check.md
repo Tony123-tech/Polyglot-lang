@@ -1,0 +1,47 @@
+# The borrow check, and what it refuses
+
+`check_moves` runs one ownership pass before either backend lowers a program
+(`backends/borrow_checker.py`, then `backends/move_check.py`). Because the pass
+is shared, the Python lane and the native lane refuse the same program with the
+same `E009`, at the same line and column.
+
+## What the pass tracks
+
+A binding is alive, moved, dropped, or a borrow of a place. A borrow is live
+while the binding that holds it is still used: the pass computes each holder's
+last use line, so a borrow ends where its holder does.
+
+Places are dotted paths (`p`, `p.left`, `v.items[0]` keeps the receiver). Two
+places overlap when they are equal or one is the other's ancestor. Overlap is
+what decides a conflict, so `&p.left` and `&mut p.right` coexist while
+`&mut p` and `&p.left` do not.
+
+## What it refuses
+
+| Shape | Headline |
+| --- | --- |
+| Second `&mut` of a place with a live borrow | `cannot borrow `v` twice` |
+| Any use, move, drop or assignment of a place under a live `&mut` | `cannot use `v` while it is mutably borrowed` |
+| `&local` returned from a function | `cannot return a reference to a local` |
+| A parameter returned under a lifetime the return type does not promise | `lifetime mismatch in the return type` |
+| An elided return lifetime with two input lifetimes | `cannot infer the lifetime of the returned reference` |
+| Move then use, double drop, assignment while borrowed | `use of moved value`, `cannot drop twice`, `cannot assign while borrowed` |
+
+Two shared borrows of one place are legal. A single mutable borrow alongside
+disjoint fields is legal. Returning the parameter whose lifetime matches the
+promise is legal, and so is the single-input elision case
+(`fn f(x: &i64) -> &i64 { x }`).
+
+## What it does not decide
+
+Regions are not inferred: an elided signature is accepted only when the rule
+leaves one answer, and a named lifetime must match exactly. Interior mutability
+(`RefCell`) is not modelled here; it is a run-time rule, checked in the cell.
+When the guard refuses (`already borrowed` / `already mutably borrowed`), the
+CLI reports it as the same `E009` five-line shape rather than a bare
+`RuntimeError`, so the cell and the pass speak one language. `Pin` carries its
+own place rule. Neither is part of this pass.
+
+`compiler/types/lifetimes.py` holds richer region helpers (outlives solving,
+generativity, erasure) behind the framework registry. They are not the gate;
+`check_moves` is, and this document describes what the gate actually decides.

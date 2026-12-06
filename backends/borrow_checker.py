@@ -34,6 +34,7 @@ from compiler.core.ast_nodes import (
     RepeatArray,
     ResultErr,
     ResultOk,
+    Return,
     StructDecl,
     StructLiteral,
     TupleExpr,
@@ -243,6 +244,56 @@ def _last_use_lines(node: Any, out: dict[str, int]) -> None:
         _last_use_lines(getattr(node, f.name), out)
 
 
+def _return_nodes(root: Any) -> list[Any]:
+    """Every `Return` under `root`, not descending into nested fns."""
+    found: list[Any] = []
+    stack: list[Any] = [root]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, Return):
+            found.append(node)
+        if isinstance(node, FnDecl):
+            continue
+        if is_dataclass(node):
+            for f in fields(node):
+                if f.name in {"line", "col", "span"}:
+                    continue
+                value = getattr(node, f.name)
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, Node):
+                        stack.append(item)
+    return found
+
+
+def _let_bound_names(block: Any) -> set[str]:
+    """Names bound by `let` anywhere in the body, for the dangling-return rule."""
+    bound: set[str] = set()
+    stack: list[Any] = [block]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, LetStmt) and isinstance(
+            node.pattern, (PatIdent, PatBinding)
+        ):
+            bound.add(node.pattern.name)
+        if is_dataclass(node):
+            for f in fields(node):
+                if f.name in {"line", "col", "span"}:
+                    continue
+                value = getattr(node, f.name)
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, Node):
+                        stack.append(item)
+    return bound
+
+
 def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) -> None:
     if fn.body is None:
         return
@@ -336,7 +387,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             if not borrows[t]:
                 del borrows[t]
 
-    def readable(n: str, node: Node) -> None:
+    def readable(n: str, node: Node, *, new_borrow: bool = False) -> None:
         state = states.get(n)
         moved_line = state_at.get(n, 0)
         if state == "dropped":
@@ -366,6 +417,34 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 headline=f"use of moved value: `{n}`",
                 move_span=state_span.get(n),
             )
+
+        # A place under a live `&mut` belongs to that borrow: reading it, let
+        # alone borrowing it again, is the conflict rustc calls E0499/E0502.
+        # `new_borrow` marks the creation site (`&mut v`), where the headline
+        # has to say "cannot borrow twice" rather than "cannot use".
+        for holder in live_borrows(n, node.line):
+            if borrow_mut.get(holder, False) and holder != n:
+                if new_borrow:
+                    fail(
+                        f"`{n}` is already mutably borrowed by `{holder}`, "
+                        f"which is still live here "
+                        f"(last use at line {last_use.get(holder, 0)})",
+                        f"end the borrow `{holder}` before borrowing `{n}` again",
+                        node,
+                        name=n,
+                        moved_at=node.line,
+                        headline=f"cannot borrow `{n}` twice",
+                    )
+                fail(
+                    f"`{n}` is mutably borrowed by `{holder}`, which is still "
+                    f"live here (last use at line {last_use.get(holder, 0)})",
+                    f"move the use after line {last_use.get(holder, 0)}, or end "
+                    f"the borrow `{holder}` first",
+                    node,
+                    name=n,
+                    moved_at=node.line,
+                    headline=f"cannot use `{n}` while it is mutably borrowed",
+                )
 
     def consume(n: str, act: str, node: Node) -> None:
         if act == "drop" and states.get(n) == "dropped":
@@ -424,7 +503,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             return readable(e.name, e)
         if isinstance(e, Unary):
             if e.op in {"&", "&mut"} and isinstance(e.operand, Ident):
-                return readable(e.operand.name, e)
+                return readable(e.operand.name, e, new_borrow=True)
             return v_expr(e.operand)
         if isinstance(e, Call):
             if isinstance(e.func, Ident) and e.func.name == "drop":
@@ -635,7 +714,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     and (place := place_path(v.operand)) is not None
                 ):
                     root = place.split(".", 1)[0]
-                    readable(root, v)
+                    readable(root, v, new_borrow=True)
                     held = [
                         h
                         for h in live_borrows(place, v.line)
@@ -709,6 +788,84 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             else:
                 owned.discard(k)
 
+    # A returned reference has to outlive the call. Two shapes break that
+    # rule and neither used to reach a diagnostic: `&local` hands back a
+    # place that dies with the frame, and a parameter whose lifetime differs
+    # from the one the return type promises hands back the wrong region.
+    def check_returned_references() -> None:
+        locals_ = _let_bound_names(fn.body)
+        params = {
+            p.pattern.name: p
+            for p in fn.params
+            if isinstance(p.pattern, PatIdent) and p.pattern.name != "self"
+        }
+        values: list[Any] = []
+        for ret in _return_nodes(fn.body):
+            if ret.value is not None:
+                values.append(ret.value)
+        if fn.body.tail is not None:
+            values.append(fn.body.tail)
+        for value in values:
+            if isinstance(value, Unary) and value.op in {"&", "&mut"}:
+                inner = value.operand
+                place = place_path(inner)
+                if place is None:
+                    continue
+                root = place.split(".", 1)[0]
+                if root in locals_ or root in params:
+                    fail(
+                        f"`{value.op if value.op == '&' else '&mut '}{place}` returns a reference to "
+                        f"`{root}`, which stops existing when the function "
+                        f"returns",
+                        "return a value the caller owns, or a reference that "
+                        "was passed in as a parameter",
+                        value,
+                        name=root,
+                        moved_at=value.line,
+                        headline="cannot return a reference to a local",
+                    )
+                continue
+            if not isinstance(value, Ident):
+                continue
+            param = params.get(value.name)
+            if param is None or param.ty is None or fn.ret is None:
+                continue
+            if not isinstance(fn.ret, TypeRef) or not isinstance(param.ty, TypeRef):
+                continue
+            promised = fn.ret.lifetime
+            actual = param.ty.lifetime
+            if promised is None:
+                # Elision has one rule: one input lifetime means the output
+                # borrows from it. Two inputs and no annotation leave the
+                # region unstated, and guessing it is how a dangling reference
+                # gets a clean compile.
+                inputs = [p for name, p in params.items() if isinstance(p.ty, TypeRef)]
+                if len(inputs) > 1:
+                    fail(
+                        f"the return type has no lifetime, and there are "
+                        f"{len(inputs)} input lifetimes to choose from",
+                        f"write one lifetime on both the return type and "
+                        f"`{value.name}`, for example `-> &'a T` and "
+                        f"`{value.name}: &'a T`",
+                        value,
+                        name=value.name,
+                        moved_at=value.line,
+                        headline="cannot infer the lifetime of the returned reference",
+                    )
+                continue
+            if promised and actual and promised != actual and promised != "'static":
+                fail(
+                    f"the return type promises `{promised}`, but "
+                    f"`{value.name}` has lifetime `{actual}`",
+                    f"return the parameter declared with `{promised}`, or "
+                    f"change the return type to `{actual}`",
+                    value,
+                    name=value.name,
+                    moved_at=value.line,
+                    headline="lifetime mismatch in the return type",
+                )
+
+    check_returned_references()
     v_blk(fn.body)
 
 

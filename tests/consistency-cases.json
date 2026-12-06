@@ -39,5 +39,13 @@
   {
     "name": "malformed integer parse",
     "source": "fn bad() -> i64 { \"nope\".parse::<i64>() }"
+  },
+  {
+    "name": "two mutable borrows of one place",
+    "source": "fn main() {\n    let mut v: Vec<i64> = Vec::new();\n    let a = &mut v;\n    let b = &mut v;\n    print(a.len());\n    print(b.len());\n}"
+  },
+  {
+    "name": "reference returned to a local",
+    "source": "fn f() -> &i64 {\n    let x = 1;\n    &x\n}\n\nfn main() { }"
   }
 ]

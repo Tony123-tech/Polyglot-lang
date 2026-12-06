@@ -4,6 +4,27 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The borrow check now refuses the four shapes it used to pass by. A second
+  `&mut` of a place with a live borrow, any use of a place under a live `&mut`,
+  a `&local` returned from a function, and a parameter returned under a
+  lifetime the return type does not promise each get a five-line `E009`;
+  two-input elision without a named lifetime is refused as "cannot infer" rather
+  than guessed. The rule is one branch in the shared pass, so both backends
+  refuse the same program with the same text; `tests/test_tier2_borrow_regions.py`
+  covers ten shapes and `tests/consistency-cases.json` grew to twelve cases.
+
+- `RefCell`'s run-time guard speaks the same `E009` as the pass. A refused
+  `borrow` or `borrow_mut` used to surface as `error: already borrowed` plus a
+  `RuntimeError` note; the CLI now maps it to a five-line diagnostic that names
+  the earlier guard and tells you to drop it first.
+
+- `Vec::new()` lowers to an empty list on the python lane. `HashMap::new` and
+  `HashSet::new` had lowering branches; `Vec::new` did not, so a program that
+  compiled produced `name 'new' is not defined` at run time — every
+  `let mut v: Vec<i64> = Vec::new(); v.push(x);` in the docs was broken on
+  execution while `check` stayed green. `Vec::with_capacity(n)` takes the same
+  branch, since the list has no capacity to honour.
+
 - `Pin<T>` lands with the one rule it can honestly keep: `Pin::new(value)` moves
   a value in, `*p` reads a `Copy` value and refuses to move anything else out
   with a five-line `E009`, and `&mut *p` is refused with its own sentence

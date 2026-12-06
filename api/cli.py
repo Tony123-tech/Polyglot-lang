@@ -198,6 +198,29 @@ def _format_five_line_english(error: Exception) -> str:
         else:
             reason = "unknown method or field on this value"
             help_text = "check the member name against the value's methods and fields"
+    # A cell's runtime borrow state reports a conflict as a host phrase
+    # ("already borrowed"); the two lanes word it identically, so the CLI can
+    # name the rule once instead of letting `note: RuntimeError` through.
+    if (
+        code is None
+        and isinstance(error, RuntimeError)
+        and message.strip()
+        in {
+            "already borrowed",
+            "already mutably borrowed",
+            "already locked",
+        }
+    ):
+        mutable = message.strip() != "already mutably borrowed"
+        code = "E009"
+        reason = (
+            "cannot borrow the cell mutably: another borrow is still held"
+            if mutable
+            else "cannot borrow the cell: it is already mutably borrowed"
+        )
+        help_text = "end the earlier guard first (let it drop), then take the borrow"
+        note = "interior mutability is checked when the guard is taken"
+
     # An async function returns an awaitable in both backends, so arithmetic on
     # its result is a misuse, not an interpreter failure. Say what to do with
     # the value instead of printing `unsupported operand type(s) for +:
