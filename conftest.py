@@ -8,6 +8,9 @@ once, and exposes the resulting namespace via the `native_ns` fixture.
 
 from __future__ import annotations
 
+import os
+import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -46,6 +49,8 @@ CORE_ONLY_MODULES = frozenset(
         "test_borrow_ergo",
         "test_generics",
         "test_m7_diagnostics",
+        "test_diagnostic_contract",
+        "test_cross_consistency",
         "test_tier1_option_result_map",
         "test_types_rollout",
         "test_ownership_drop",
@@ -78,6 +83,39 @@ TOOLCHAIN_SLOW_MODULES = frozenset(
 
 
 def pytest_configure(config):
+    # --basetemp points inside build/, so the test trees sit next to the work
+    # that produced them. pytest creates the leaf directory but not its parent,
+    # so a bare `pytest` on a fresh clone would fail with FileNotFoundError.
+    basetemp = getattr(config.option, "basetemp", None)
+    if basetemp:
+        directory = Path(basetemp)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        # A previous run leaves the xdist worker directories behind, and pytest
+        # then raises FileExistsError before the session starts. Clear the
+        # leftovers once, in the controller only: an xdist worker runs the same
+        # hook and would otherwise wipe a sibling's files. `workerinput` is not
+        # wired yet when this hook runs, so the worker is identified by the
+        # environment variable xdist sets before it starts.
+        worker = os.environ.get("PYTEST_XDIST_WORKER")
+        if directory.is_dir() and not worker:
+            for child in directory.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
+
+    # The native backend keeps built extensions under $POLYGLOT_CACHE_DIR,
+    # which `make` points at build/cache so `make clean-all` clears it. Every
+    # xdist worker in one session shares that directory, and two workers
+    # building the same source hash race on the same folder: one can read a
+    # half-written manifest, and a clean case turns into an intermittent
+    # mismatch. Give each worker its own cache and clear the tree once, in the
+    # controller, so a run never inherits the previous one's artefacts.
+    if basetemp:
+        cache_root = Path(basetemp) / "pytest-cache"
+        if worker:
+            os.environ["POLYGLOT_CACHE_DIR"] = str(cache_root / worker)
+
     config.addinivalue_line("markers", "native: requires cargo on PATH")
     config.addinivalue_line(
         "markers",
@@ -116,8 +154,16 @@ def pytest_collection_modifyitems(config, items):
         module = getattr(item, "module", None)
         if module is None:
             continue
-        if module.__name__.rsplit(".", 1)[-1] in CORE_ONLY_MODULES:
-            item.add_marker(pytest.mark.core_only)
+        if module.__name__.rsplit(".", 1)[-1] not in CORE_ONLY_MODULES:
+            continue
+        # core_only promises "no Rust and no Zig toolchain". A test that needs
+        # one of them carries `slow` or `native`, and must stay out: `-m
+        # core_only` replaces the default `-m`, so marking it core_only would
+        # drag a cargo build into the no-toolchain gate and fail outright on a
+        # machine that has no cargo.
+        if "slow" in item.keywords or "native" in item.keywords:
+            continue
+        item.add_marker(pytest.mark.core_only)
 
     # Demote every native test to `slow` except the toolchain canary. A native
     # item costs a cargo build, so it belongs in the slow lane; the canary keeps

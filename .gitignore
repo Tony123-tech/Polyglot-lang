@@ -8,6 +8,10 @@ venv/
 .ruff_cache/
 .mypy_cache/
 
+# Build output: test temp trees, generated sources, compiled artifacts.
+# Everything the build writes lands here so `make clean` is one directory.
+build/
+
 # Native build cache
 .cache/
 **/target/

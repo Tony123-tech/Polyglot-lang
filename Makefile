@@ -1,35 +1,87 @@
-.PHONY: core test test-slow lint lint-errors format format-check docs-sync check finish
+# Every tool goes through uv so the run uses the locked environment: `make`
+# works on a fresh clone with only uv installed, and never picks up a
+# system-wide pytest or ruff of a different version. `--frozen` refuses to
+# rewrite uv.lock mid-run: a gate that silently upgrades a dependency is not a
+# gate. Refresh the lock deliberate with `uv lock`.
+UV ?= uv
+UV_RUN ?= $(UV) run --frozen
+# Every artifact a make target creates lives under build/, including the
+# native and Zig caches that otherwise default to ~/.cache.
+export POLYGLOT_CACHE_DIR := $(abspath $(BUILD))/cache
+PYTHON ?= $(UV) run --frozen python
+PYTEST ?= $(UV) run --frozen pytest
+RUFF ?= $(UV) run --frozen ruff
+PYLINT ?= $(UV) run --frozen pylint
+
+# Everything the build writes lands here; `make clean` is one rm.
+BUILD ?= build
+ARTIFACTS ?= .artifacts
+
+.PHONY: help core test test-slow lint lint-errors format format-check \
+        docs-sync skip-check cross-consistency check finish clean clean-all \
+        distclean
+
+help:
+	@echo "make core         front end + analysis only (no Rust, no Zig)"
+	@echo "make test         the default lane (excludes slow, jit, integration)"
+	@echo "make test-slow    the slow lane (native and toolchain tests)"
+	@echo "make check        the gate: format, lint, docs, parity, skips"
+	@echo "make cross-consistency  both backends on the same bad source"
+	@echo "make finish       the gate plus a verdict line and head commit"
+	@echo "make clean        remove build output"
+	@echo "make clean-all    also remove caches, test temp trees, artifacts"
+	@echo "make distclean    also remove .venv (rebuild with 'uv sync')"
 
 # Front end, analysis, diagnostics and CLI: no Rust or Zig toolchain needed.
 core:
-	pytest -q -m core_only
+	$(PYTEST) -q -m core_only
 
 test:
-	pytest -q
+	$(PYTEST) -q
 
 test-slow:
-	pytest -q -m "slow and not jit and not integration"
+	$(PYTEST) -q -m "slow and not jit and not integration"
 
 skip-check:
-	python3 tools/check_skips.py
+	$(PYTHON) tools/check_skips.py
 
 lint:
-	ruff check .
+	$(RUFF) check .
 
 lint-errors:
-	pylint -E .
+	$(PYLINT) -E .
 
 format:
-	ruff format .
+	$(RUFF) format .
 
 format-check:
-	ruff format --check .
+	$(RUFF) format --check .
 
 docs-sync:
-	python3 tools/check_docs_sync.py
+	$(PYTHON) tools/check_docs_sync.py
 
-check: lint lint-errors format-check docs-sync skip-check
+cross-consistency:
+	$(PYTHON) tools/cross_consistency.py
+
+# Ordered cheapest first, so a formatting slip fails in a second instead of
+# after pylint and the full fast suite. skip-check is last because it re-runs
+# every default-lane test to record the skips; cross-consistency sits before
+# it because it is ten compiles, not four thousand.
+check: format-check lint docs-sync cross-consistency lint-errors skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:
-	python3 tools/finish.py
+	$(PYTHON) tools/finish.py
+
+# Build output only. Safe to run at any time: nothing here is source.
+clean:
+	rm -rf $(BUILD)
+
+# Build output plus every cache and test tree this repo can create.
+clean-all:
+	rm -rf $(BUILD) $(ARTIFACTS) .pytest_cache .ruff_cache .mypy_cache .cache
+	find . -name "__pycache__" -type d -prune -exec rm -rf {} +
+
+# Adds the virtualenv and the editable-install metadata. `uv sync` rebuilds.
+distclean: clean-all
+	rm -rf .venv *.egg-info

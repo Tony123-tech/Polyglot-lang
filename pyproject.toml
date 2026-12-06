@@ -32,6 +32,12 @@ wasm = [
 [project.scripts]
 polyglot = "api.cli:main"
 
+[tool.uv]
+# The lock file is the authority for tool versions; `make` runs with
+# `--frozen` so a gate never rewrites it. uv 0.9 or newer understands the
+# lock revision in the repository.
+required-version = ">=0.9"
+
 [tool.setuptools]
 # Top-level modules shipped in the wheel. Test modules (tests/) and developer
 # tooling (tools/) are intentionally excluded: package discovery below only
@@ -85,10 +91,15 @@ markers = [
 # (pytest-xdist is a dev dependency). `--dist worksteal` hands idle workers
 # more work as they finish, which matters because the native/cargo tests vary
 # a lot in cost; `--dist load` can leave a worker stuck on one long module
-# while the others drain. `--basetemp` keeps every worker's tmp_path out of the
-# repository and off the default system temp, so a stale cache is easy to
-# purge (`rm -rf /tmp/polyglot-pytest`) and never shows up in `git status`.
-addopts = "-m 'not slow and not generated_heavy and not jit and not integration' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
+# while the others drain.
+#
+# `--basetemp` lives under build/ rather than the system temp directory. Test
+# trees are the largest thing this suite writes, and keeping them inside the
+# repository means `make clean` reclaims them in one step, the space they use is
+# visible next to the work that produced it, and a full system temp on a CI host
+# can no longer turn a passing test into `OSError: [Errno 28]`. build/ is
+# ignored by git.
+addopts = "-m 'not slow and not generated_heavy and not jit and not integration' -n auto --dist worksteal --basetemp=build/pytest-tmp"
 
 [tool.pylint.main]
 # Only `pylint -E` runs: error and fatal messages are the ones ruff's pyflakes
