@@ -9569,6 +9569,21 @@ class Translator:
                 )
             if (
                 isinstance(e.func, Path)
+                and e.func.segments == ["Vec", "new"]
+                and not e.args
+            ):
+                # `Vec<T>` lowers to a Python list; without this branch the
+                # call reached the generic path as a bare `new()`, which no
+                # module defines, and `Vec::new()` failed at run time.
+                return ast.List(elts=[], ctx=ast.Load())
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["Vec", "with_capacity"]
+                and len(e.args) == 1
+            ):
+                return ast.List(elts=[], ctx=ast.Load())
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments == ["HashMap", "new"]
                 and not e.args
             ):
