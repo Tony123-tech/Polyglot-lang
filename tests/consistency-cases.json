@@ -59,5 +59,9 @@
   {
     "name": "an Rc captured by a spawned thread",
     "source": "use std::thread;\n\nfn main() {\n    let a = Rc::new(5);\n    let h = thread::spawn(|| {\n        print(a.strong_count());\n    });\n    h.join();\n}\n"
+  },
+  {
+    "name": "a push inside a for loop over &v",
+    "source": "fn main() {\n    let mut v: Vec<i64> = Vec::new();\n    v.push(1);\n    for x in &v {\n        v.push(2);\n    }\n}\n"
   }
 ]

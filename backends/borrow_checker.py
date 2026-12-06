@@ -49,6 +49,31 @@ from compiler.core.ast_nodes import (
     WhileLet,
 )
 
+# Methods that need `&mut self`. Calling one while a shared borrow of the same
+# place is live is rustc's E0502, and the `for x in &v` case made it visible:
+# the loop's borrow, not any binding, is what forbids the call.
+_MUTATING_METHODS = frozenset(
+    {
+        "push",
+        "pop",
+        "insert",
+        "remove",
+        "clear",
+        "sort",
+        "sort_by",
+        "extend",
+        "truncate",
+        "retain",
+        "dedup",
+        "resize",
+        "append",
+        "reverse",
+        "swap",
+        "fill",
+        "drain",
+    }
+)
+
 _COPY_TYPES = frozenset(
     {
         "i8",
@@ -219,6 +244,22 @@ def _is_owned(expr: Any, owned: set[str], ret_types: dict[str, Any]) -> bool:
         "clone",
         "new",
     }
+
+
+def _max_line(node: Any) -> int:
+    """The largest `line` anywhere under `node`, for a loop-body borrow span."""
+    best = getattr(node, "line", 0) or 0
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            best = max(best, _max_line(item))
+        return best
+    if not is_dataclass(node) or isinstance(node, type):
+        return best
+    for field in fields(node):
+        if field.name in {"line", "col", "span"}:
+            continue
+        best = max(best, _max_line(getattr(node, field.name)))
+    return best
 
 
 def _last_use_lines(node: Any, out: dict[str, int]) -> None:
@@ -424,6 +465,20 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         # has to say "cannot borrow twice" rather than "cannot use".
         for holder in live_borrows(n, node.line):
             if borrow_mut.get(holder, False) and holder != n:
+                if holder.startswith("__for_borrow_"):
+                    loop_line = holder.rsplit("_", 1)[-1]
+                    fail(
+                        f"the `for` loop at line {loop_line} borrows `{n}` "
+                        f"mutably for its whole body, so nothing else may "
+                        f"touch it inside the loop",
+                        "end the loop before using the value again, or iterate "
+                        "over an index instead of a borrow",
+                        node,
+                        name=n,
+                        moved_at=node.line,
+                        headline=f"cannot use `{n}` while the `for` loop "
+                        f"borrows it mutably",
+                    )
                 if new_borrow:
                     fail(
                         f"`{n}` is already mutably borrowed by `{holder}`, "
@@ -580,6 +635,42 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     v_expr(a)
             return
         if isinstance(e, MethodCall):
+            if e.method in _MUTATING_METHODS:
+                place = place_path(e.receiver)
+                if place is not None:
+                    shared = [
+                        h
+                        for h in live_borrows(place, e.line)
+                        if not borrow_mut.get(h, False)
+                    ]
+                    if shared:
+                        if shared[0].startswith("__for_borrow_"):
+                            fail(
+                                f"the `for` loop at line "
+                                f"{shared[0].rsplit('_', 1)[-1]} borrows "
+                                f"`{place}` for its whole body, and "
+                                f"`{e.method}` needs it mutably",
+                                "collect the changes and apply them after the "
+                                f"loop, or iterate over a copy",
+                                e,
+                                name=place,
+                                moved_at=e.line,
+                                headline=f"cannot borrow `{place}` as mutable "
+                                f"while the `for` loop borrows it",
+                            )
+                        until = last_use.get(shared[0], 0)
+                        fail(
+                            f"`{place}` is borrowed by `{shared[0]}`, which is "
+                            f"still live here (last use at line {until}), and "
+                            f"`{e.method}` needs it mutably",
+                            f"end the borrow before line {e.line}, or move the "
+                            f"`{e.method}` after line {until}",
+                            e,
+                            name=place,
+                            moved_at=e.line,
+                            headline=f"cannot borrow `{place}` as mutable "
+                            f"because it is also borrowed as immutable",
+                        )
             readable(e.receiver.name, e.receiver) if isinstance(
                 e.receiver, Ident
             ) else v_expr(e.receiver)
@@ -666,6 +757,22 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     release(n)
                     states[n] = "alive"
                     owned.discard(n)
+            for_holder: str | None = None
+            if (
+                isinstance(e, For)
+                and isinstance(e.iter, Unary)
+                and e.iter.op in {"&", "&mut"}
+            ):
+                place = place_path(e.iter.operand)
+                if place is not None:
+                    for_holder = f"__for_borrow_{e.line}"
+                    release(for_holder)
+                    borrows.setdefault(place, []).append(for_holder)
+                    borrow_mut[for_holder] = e.iter.op == "&mut"
+                    holder_of[for_holder] = place
+                    # `live_borrows` asks `last_use > at`, so the last line of
+                    # the body needs one extra to still count as live there.
+                    last_use[for_holder] = (_max_line(e.body) or e.line) + 1
             pre = dict(states)
             v_blk(e.body)
             tail = dict(states)
@@ -690,6 +797,8 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 v_blk(e.body)
             finally:
                 loop_reentry = False
+                if for_holder is not None:
+                    release(for_holder)
             return
         if isinstance(e, Block):
             return v_blk(e)

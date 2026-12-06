@@ -32,6 +32,31 @@ disjoint fields is legal. Returning the parameter whose lifetime matches the
 promise is legal, and so is the single-input elision case
 (`fn f(x: &i64) -> &i64 { x }`).
 
+## Borrows that come from control flow
+
+`for x in &v` does not name a binding, so the pass used to miss the borrow
+entirely and `for x in &v { v.push(1); }` was accepted. It is rustc's E0502:
+the loop borrows `v` for its whole body. The pass now opens a synthetic holder
+(`__for_borrow_<line>`) that lives from the loop header to the end of the body
+and closes with it, so the NLL cases stay legal — reading `v` inside the loop
+and mutating it after the loop are both accepted, and a nested `for x in &v`
+inside another is fine.
+
+A method call needs `&mut self`, so it conflicts with a live shared borrow
+whatever created it. The list is explicit rather than derived:
+`push`, `pop`, `insert`, `remove`, `clear`, `sort`, `sort_by`, `extend`,
+`truncate`, `retain`, `dedup`, `resize`, `append`, `reverse`, `swap`, `fill`,
+`drain`. A method outside the list is treated as a read, which is the same
+conservative direction the rest of the pass takes.
+
+## Drop happens at the scope exit
+
+A block's own bindings drop at its exit, innermost last and in reverse
+declaration order; a `break` or `continue` drops the locals of every scope it
+leaves before the jump, and the same holds for `return`. `mem::forget(x)` is a
+move: the destructor never runs, and a later use of `x` is `E009`, not a
+silent second drop.
+
 ## What it does not decide
 
 Regions are not inferred: an elided signature is accepted only when the rule

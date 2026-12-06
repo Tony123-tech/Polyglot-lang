@@ -13,6 +13,12 @@ Version history derived from SPECIFICATION.md Section 11.
   `break`/`continue` that leaves it. `mem::forget(x)` is supported and is a
   move: the destructor never runs, and using `x` afterwards is `E009`.
 
+- `for x in &v { v.push(1); }` is refused. The loop's borrow has no binding, so
+  the pass never saw it and the mutation went through, although rustc answers
+  E0502. The synthetic holder covers the whole body and closes with the loop,
+  and a list of `&mut self` methods now conflicts with a live shared borrow
+  however that borrow was made.
+
 - Trait conformance is now a shared pre-pass (`backends/trait_conformance.py`),
   so an impl that does not match its trait and a call that cannot satisfy a
   bound are `E001` on both lanes, with the same headline and the same line:
