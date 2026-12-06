@@ -7,12 +7,12 @@ from typeck import TypeChecker
 
 
 def compile_source(source: str) -> str:
-    # 先建立 Lexer 實例，唔好直接傳 token list
+    # The parser drives the lexer, so hand it the instance, not tokens.
     lexer = Lexer(source)
     parser = Parser(lexer)
     program = parser.parse_program()
 
-    # 型別檢查先行，避免把壞程式丟給 LLVM verifier
+    # Type-check first so bad programs never reach the LLVM verifier.
     TypeChecker().check(program)
 
     generator = IRGen()
