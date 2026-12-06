@@ -4,6 +4,20 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `sleep_ms(ms)` is a future, not a stall. Awaiting it suspends the frame and
+  hands the loop to another task; the value is clamped at zero like the native
+  helper.
+
+- `spawn(future)` returns a handle. The task starts when the loop next runs and
+  `handle.await` gives its value; calling it with no loop running is refused by
+  name instead of returning a dead object.
+
+- `select! { name = future => handler, ... }` waits for the first arm to settle,
+  runs its handler and cancels the rest. Handlers are expressions.
+
+- `async fn -> Result<T, E>` carries the `Result` through the awaitable, so a
+  chain of `f().await?` works.
+
 - `expr.await` parses. `await` is a keyword token, and the postfix `.` branch
   only accepted an identifier, so `work().await` was `expected field or method
   name after '.'` and the only usable spelling was the prefix `await work()`.

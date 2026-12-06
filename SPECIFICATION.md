@@ -933,6 +933,15 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.17** `Vector<T, N>` and `Mask<N>` MUST be the lane surface: a fixed number of scalar lanes with one mask bit per lane, and the lane count MUST be a value, not a type, so `Vector<f64, 4>` names four lanes of one type. A binding of a lane type MUST write the annotation, because the element type and the width both come from the annotation and `Vector::splat(1.0)` cannot infer either. The operations MUST be the eleven static calls `Vector::{splat, add, sub, mul, lt, gt, eq}` and `Mask::{select, any, all, count}`, dispatched by path rather than by method so no struct method can collide with them; lane reads and writes use the existing index and assignment forms (`v[i]`, `v[i] = x`). `Mask::select(m, a, b)` takes the value for a set lane from the first argument. The python and native backends implement this and MUST agree lane for lane; the c99, zig and wasm backends MUST refuse the type by name, zig pointing at the `SimdN<T>` intrinsics of its opt-in mode (8.12.8). Masked loads and stores over memory are deliberately NOT part of this surface: a `ptr` does not promise contiguous element layout, so a masked access could not state which lanes it touched. See 10.259.
 - **8.23.18** `asm!("template", [outputs], [inputs], [clobbers])` MUST be the inline-assembly surface, and all four parts MUST be written: a forgotten clobber list is a compile error, never an assumption that the template touches nothing. The template MUST be AT&T syntax with `{k}` placeholders numbered outputs first and inputs after, and every output MUST carry read-write semantics, so `add {1}, {0}` is meaningful without an extra keyword. A clobber MUST be `cc` or `memory`: a named register would let the template destroy the register the compiler chose for another operand. A call MUST NOT name more than eight operands, because the host assembler would spill them and the language cannot say which register it chose, and an output MUST be a bound name rather than an expression. The c99, zig and native backends MUST run the same sentence with their own spelling (`%k` and `__asm__ volatile` on gcc, `%[ok]`/`%[ik]` and a clobber struct on zig, `{k}` and `options(att_syntax)` on rust); the python and wasm backends MUST refuse the call by name, because neither owns a register file. Because the template is the caller's text, the dialect belongs to the target rather than to the compiler: a backend whose host assembler does not read AT&T (aarch64 has no such mode) MUST refuse the call by name too, naming the host, since there is nothing to translate. See 10.260.
 - **8.23.19** `#[derive(...)]` MUST accept exactly `Copy`, `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` and `Ord`, and MUST refuse every other name at the attribute with that list. `Hash` and `Ord` require fields with a hash and a total order, so a field MUST be `i64`, `bool`, `String`, `PhantomData`, or a struct that itself derives the same trait; `f64` MUST be refused because `NaN` breaks equality and order alike. `Ord` implies `PartialEq`, `Eq` and `PartialOrd`, and `Eq` implies `PartialEq`. A trait the program also implements by hand MUST be dropped from the derive rather than duplicated, because two implementations of one trait are a compile error: the written method is what runs on every backend — `.clone()` calls the written `clone`, `{:?}` prints the written `fmt`, and a derived `Hash` fills in only when no `hash` method is written. A written `impl Debug` MUST return `String` from `fmt` and becomes the host's debug formatting: a real `Debug` implementation on Rust, `__repr__` and `_rust_debug` on Python. See 10.261.
+- **8.23.24** A suspended frame MUST have something to wait for and a way to
+  run beside itself: `sleep_ms(ms)` MUST be a future that suspends rather than a
+  thread stall, `spawn(future)` MUST hand back a handle that can be awaited and
+  MUST refuse to run when no loop exists, and `select! { name = future =>
+  handler, ... }` MUST run the handler of the first arm that settles and cancel
+  the rest. An `async fn -> Result<T, E>` MUST transfer its `Result` out of the
+  awaitable, so `?` works on an awaited call. These MUST hold on the python
+  lane; the native lane keeps its own reactor and does NOT expose these names
+  yet, and the skip table says so rather than claiming parity (See 10.267).
 - **8.23.23** An `async fn` MUST produce a frame that can suspend, and `await`
   MUST be spelled where Rust spells it: `expr.await` is a postfix operator and
   MUST parse, binding to the value on its left (`work().await`, not only
@@ -1011,6 +1020,24 @@ This section is normative. Each entry MUST reference the requirement or platform
   concurrency is two frames on one thread, not a scheduler. The c99 and zig
   backends still refuse `.await` by name (E007) and the native backend already
   emits `.await`. See 8.23.23.
+- **10.267** The drivers are four runtime helpers plus one macro reader.
+  `_runtime_sleep_ms(ms)` is an `async def` over `asyncio.sleep`, clamped at
+  zero, so awaiting it yields the loop; `_runtime_spawn(future)` is deliberately
+  a plain function, because an `async def` would return a coroutine whose value
+  is the task and `h.await` would then hand back the handle instead of the
+  value — the first version did exactly that and the test read a task where it
+  expected an int. It closes the future on the no-loop path so a refused
+  `spawn` does not leave an unawaited coroutine behind. `select!` arrives as an
+  opaque brace token stream, so `_parse_macro_fragment` re-parses each arm in
+  the shape it would have had inside a `let` and returns the already-lowered
+  expression; `_split_top_level` splits on commas and `=>` without descending
+  into brackets, so a call inside an arm is one piece. The arm's handler becomes
+  a one-argument lambda, which is what gives the winning value its name, and the
+  whole macro lowers to `await _select([...])` because Rust's `select!` awaits
+  internally and the source has no `.await`. `_runtime_select` waits with
+  `FIRST_COMPLETED`, takes the settled task in list order, cancels the others and
+  calls the handler. Handlers must be expressions: a statement block inside an
+  arm is refused by name. See 8.23.24.
 - **10.264** Tier 2 lives in two shared passes so both lanes report one sentence.
   `backends/borrow_checker.py` keeps the region rules: a `&mut` is recorded per
   place with a `last_use`, `new_borrow=True` at the creation site keeps a borrow
@@ -1312,6 +1339,13 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
 - **11.66** `pylint -E` becomes the third static gate (9.24), after ruff's lint and format checks, in `tools/finish.py`, `make check` and CI. `pylint` had been a declared dev dependency that nothing ran: enabling errors and fatals only, with no repository-wide disable list and with `inspect.CO_*` and the five `sys.monitoring` entry points declared by name as generated members, produced 45 findings across twelve files once the vendored `.venv` and build trees were excluded. Two were real defects: the type inferrer called `self._infer_block` on a `while let` body, a method that is named `_walk_block`, so every `while let` raised `AttributeError` before it could report a diagnostic; and the Zig backend passed the source line to a keyword-only `_fail` positionally, so a bodyless function without an `extern` ABI raised `TypeError` instead of a located `E003`. The rest were true statements about the code and were fixed rather than muted: `_fail` helpers that always raise are now `NoReturn`, `get_backend` declares the two keywords its native half accepts through `@overload`, four tests assert the type they had been assuming of a dictionary value, and two suppressions remain, each scoped to a function and each naming its reason. Three tests in `tests/test_finish_script.py` keep the gate from drifting out of the three lists, and `pyproject.toml` is asserted to carry no `disable` key. Fast baseline 4122 passed / 0 skipped, slow 714 passed / 4 skipped.
 - **11.67** The three-way parity stage names a backend it cannot run instead of reporting a divergence on it (9.20, issue #5). The stage had been asking for `wasm` while both CI jobs installed `.[dev]`, which excludes `wasmtime`: every case recorded `E007` as an error outcome, the comparison read `14` against `None` as a mismatch, and two weeks of investigation went into the harness instead of the install line. CI now installs `.[dev,wasm]`, `scalar-add` at seed 2026 is pinned to the number arithmetic gives rather than only compared across backends, and `run_three_way_parity` raises `ParityRequirementError` before the first case when a requested backend's runtime is absent — the CLI prints one line and exits 2, so the absence cannot be expressed as an integer difference and cannot be recorded as a skip that lets the job pass. Fast baseline 4125 passed / 0 skipped, slow 714 passed / 4 skipped (at the parity check).
 - **11.68** `Pin<T>` lands with the place rule it needs (8.23.20, 10.263): `Pin::new` moves a value in, `*p` reads a `Copy` value and refuses to move anything else out with `E009`, and `&mut *p` is refused with its own sentence. The rule lives in the shared move checker, so the python and native backends reject the same program with the same five lines, and the type is refused by name on c99, zig and wasm — zig used to accept the declaration, reach its emitter and fail as "Zig build-lib failed", which named nothing. Fast baseline 4135 passed / 0 skipped, slow 717 passed / 4 skipped.
+- **11.72** The frame now has drivers (8.23.24, 10.267): `sleep_ms(30).await` really
+  sleeps (measured), `spawn` hands back a handle whose value arrives through
+  `await`, `select!` returns the first arm and cancels the loser (its trailing
+  print never runs), and `async fn -> Result` carries a `Result` through `?`
+  (`Ok(3)`). Six cases in `tests/test_tier3_async_drivers.py` pin them. The
+  native lane is unchanged: its reactor exists but the language surface does not
+  map these names, which the skip table now says per row.
 - **11.71** The async frame is real on the python lane (8.23.23, 10.266). `expr.await`
   parses (it was `expected field or method name after '.'`), `await` inside an
   `async fn` lowers to `ast.Await` instead of the old unconditional refusal, and
@@ -1344,7 +1378,7 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   `test_tier2_drop_order`, `test_tier2_memory_model`, `test_tier2_control_flow_borrows`)
   and two fixes (`test_tier2_traits`, `test_tier2_container_construction`) run in the
   core lane; `tests/consistency-cases.json` grew from 10 to 16 cases with both lanes in
-  agreement. Fast baseline 4134 passed, 62 skipped (`pytest -q`), core 529 passed / 22
+  agreement. Fast baseline 4140 passed, 62 skipped (`pytest -q`), core 535 passed / 22
   skipped; slow 717 passed.
 - **11.63** `asm!` now runs on three backends from one contract (8.23.18, 10.260): the template, the placeholder numbering and the read-write output convention are shared, and only the spelling differs — gcc's `%k`, zig's `%[ok]` with a clobber struct, rust's `{k}` with `options(att_syntax)`. The python and wasm backends refuse the call by name. Fast baseline 4117 passed / 0 skipped, slow 713 passed / 4 skipped.
 - **11.62** Lanes and masks land as `Vector<T, N>` / `Mask<N>` on the python and native backends, which agree lane for lane (8.23.17, 10.259); the other three refuse the type by name instead of lowering it into something else. Masked memory accesses are explicitly out of scope. Fast baseline 4117 passed / 0 skipped, slow 713 passed / 4 skipped.
@@ -1383,7 +1417,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4134 passed, 62 skipped, 842 deselected (about eight minutes on
+- `pytest -q`: 4140 passed, 62 skipped, 842 deselected (about eight minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.

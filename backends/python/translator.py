@@ -201,6 +201,8 @@ from compiler.core.ast_nodes import (
     is_isize_type,
     is_usize_type,
 )
+from compiler.core.lexer import lex
+from compiler.core.parser import parse
 from runtime.feature_gates import validate_program_features
 
 _SAFE_BUILTINS = frozenset(
@@ -1085,6 +1087,58 @@ def _runtime_block_on(value):
         return loop.run_until_complete(value)
     finally:
         loop.close()
+
+
+async def _runtime_sleep_ms(ms: int):
+    """A language-level timer: `sleep_ms(ms)` is a future, not a stall.
+
+    Awaiting it suspends the frame and hands the loop to someone else, which
+    is the difference between this and `time.sleep`. Negative values are
+    clamped to zero, the same rule the native lane applies.
+    """
+
+    await asyncio.sleep(max(0, ms) / 1000)
+
+
+def _runtime_spawn(future):
+    """Put a future on the current loop and hand back its handle.
+
+    The handle is an asyncio task, so `handle.await` is already meaningful:
+    the awaiting frame suspends until the task settles and receives its value.
+    `spawn` needs a running loop, which only exists inside `block_on` or
+    `join!`, and outside one it says so instead of returning a dead object.
+    """
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        if inspect.iscoroutine(future):
+            future.close()
+        raise RuntimeError(
+            "`spawn` needs an event loop: call it inside `block_on` or `join!`"
+        ) from None
+    if inspect.iscoroutine(future):
+        return asyncio.ensure_future(future)
+    if inspect.isawaitable(future):
+        return asyncio.ensure_future(future)
+    raise RuntimeError("`spawn` needs a future, not a settled value")
+
+
+async def _runtime_select(arms):
+    """Wait for the first of several futures and run its handler.
+
+    `arms` is a list of `(future, handler)` pairs; the handler receives the
+    winning value. The losing futures are cancelled, because a `select!` that
+    left them running would keep doing work whose result nobody reads.
+    """
+
+    tasks = [asyncio.ensure_future(pair[0]) for pair in arms]
+    done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    winner = next(index for index, task in enumerate(tasks) if task in done)
+    for index, task in enumerate(tasks):
+        if index != winner:
+            task.cancel()
+    return arms[winner][1](tasks[winner].result())
 
 
 async def _runtime_yield_now():
@@ -3716,6 +3770,9 @@ class Translator:
         ns["_block_on"] = _runtime_block_on
         ns["_join"] = _runtime_join
         ns["_yield_now"] = _runtime_yield_now
+        ns["_sleep_ms"] = _runtime_sleep_ms
+        ns["_spawn"] = _runtime_spawn
+        ns["_select"] = _runtime_select
         ns["_vec_flat_map"] = _runtime_vec_flat_map
         ns["_vec_step_by"] = _runtime_vec_step_by
         ns["_vec_split_first"] = _runtime_vec_split_first
@@ -9913,6 +9970,22 @@ class Translator:
                 return ast.Call(
                     func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
                 )
+            if len(e.args) == 1 and (
+                isinstance(e.func, Ident) and e.func.name == "sleep_ms"
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_sleep_ms", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if len(e.args) == 1 and (
+                isinstance(e.func, Ident) and e.func.name == "spawn"
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_spawn", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
             if not e.args and (
                 (isinstance(e.func, Ident) and e.func.name == "yield_now")
                 or (
@@ -10852,7 +10925,115 @@ class Translator:
             func=ast.Name(id=helper, ctx=ast.Load()), args=args, keywords=[]
         )
 
+    def _parse_macro_fragment(self, text: str, m: MacroCall, what: str) -> ast.expr:
+        """Parse an expression out of an opaque macro token stream.
+
+        Braced macros arrive as raw text, so the only way to give an arm a real
+        AST (and therefore the backend's own lowering) is to parse it again in
+        the shape it would have had inside a `let`.
+        """
+
+        source = f"fn __macro_fragment() {{ let __fragment = {text}; }}"
+        try:
+            program = parse(lex(source))
+        except Exception as error:
+            raise TranslateError(
+                f"`{m.path}!` cannot read the {what} `{text}`: {error}",
+                m.line,
+                m.col,
+            ) from None
+        statement = program.items[0].body.stmts[0]
+        return self.translate_expr(statement.value)
+
+    def _split_top_level(self, text: str, separator: str) -> list[str]:
+        """Split on a separator that is not nested in brackets."""
+
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        index = 0
+        while index < len(text):
+            character = text[index]
+            if character in "([{":
+                depth += 1
+            elif character in ")]}":
+                depth -= 1
+            elif depth == 0 and text.startswith(separator, index):
+                parts.append(text[start:index])
+                index += len(separator)
+                start = index
+                continue
+            index += 1
+        parts.append(text[start:])
+        return [part.strip() for part in parts if part.strip()]
+
+    def _translate_select(self, m: MacroCall) -> ast.expr:
+        """`select! { name = future => handler, ... }`, first arm to settle wins."""
+
+        raw = m.args if isinstance(m.args, str) else None
+        if raw is None:
+            raise TranslateError(
+                "`select!` takes braces: `select! { name = future => handler }`",
+                m.line,
+                m.col,
+            )
+        arms = []
+        for arm in self._split_top_level(raw, ","):
+            halves = self._split_top_level(arm, "=>")
+            if len(halves) != 2:
+                raise TranslateError(
+                    f"`select!` arm `{arm}` has no `=>` handler",
+                    m.line,
+                    m.col,
+                )
+            binding, future_text = self._split_top_level(halves[0], "=")
+            if not future_text or not binding.isidentifier():
+                raise TranslateError(
+                    f"`select!` arm `{arm}` must bind a name: `name = future => ...`",
+                    m.line,
+                    m.col,
+                )
+            future_expr = self._parse_macro_fragment(future_text, m, "future")
+            handler_expr = self._parse_macro_fragment(halves[1], m, "handler")
+            arms.append(
+                ast.Tuple(
+                    elts=[
+                        future_expr,
+                        ast.Lambda(
+                            args=ast.arguments(
+                                posonlyargs=[],
+                                args=[ast.arg(arg=binding, annotation=None)],
+                                vararg=None,
+                                kwonlyargs=[],
+                                kw_defaults=[],
+                                kwarg=None,
+                                defaults=[],
+                            ),
+                            body=handler_expr,
+                        ),
+                    ],
+                    ctx=ast.Load(),
+                )
+            )
+        if not arms:
+            raise TranslateError(
+                "`select!` needs at least one arm",
+                m.line,
+                m.col,
+            )
+        # `select!` is used without an explicit `.await` in Rust, because the
+        # macro awaits internally; lowering to a suspension keeps that shape.
+        return ast.Await(
+            value=ast.Call(
+                func=ast.Name(id="_select", ctx=ast.Load()),
+                args=[ast.List(elts=arms, ctx=ast.Load())],
+                keywords=[],
+            )
+        )
+
     def _translate_macro(self, m: MacroCall) -> ast.expr:
+        if m.path == "select":
+            return self._translate_select(m)
         if m.path == "join":
             return ast.Call(
                 func=ast.Name(id="_join", ctx=ast.Load()),

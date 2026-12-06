@@ -62,11 +62,12 @@ frame (SPEC 8.23.23, 10.266): `expr.await` parses, `await` lowers inside an
 
 Not landed, and not "done" in any other sense:
 
-- A task scheduler. The frame suspends and two frames take turns on one thread,
-  but there is no `spawn`, no `JoinHandle`, no cancellation, no `select!` and no
-  timer (`sleep`), so nothing can wait on the outside world or be stopped early.
-  `join!` is a single `gather` on one private loop, not a scheduler with a
-  queue.
+- A scheduler on more than one lane. The python lane now has `spawn`, a handle
+  that awaits, `select!` with cancellation and `sleep_ms` as a future (SPEC
+  8.23.24), but it is still one loop on one thread: no work stealing, no
+  multi-threaded executor, and the native lane's reactor is not wired to these
+  names. A cancelled arm is cancelled, not asked to clean up — there is no
+  `Drop`-on-cancel path.
 - `try { ... }` blocks. `?` propagates and `Result` carries the error, but a
   scoped try block is a parse error.
 - `const fn` and compile-time evaluation beyond literal folding.
