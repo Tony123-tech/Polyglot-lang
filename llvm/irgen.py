@@ -88,6 +88,15 @@ class IRGen:
     def pop_scope(self) -> None:
         self.scopes.pop()
 
+    @staticmethod
+    def err(message: str, node=None) -> SemanticError:
+        """Build a SemanticError pointing at the node being lowered."""
+        return SemanticError(
+            message,
+            getattr(node, "line", 0),
+            getattr(node, "col", 0),
+        )
+
     def declare(self, name: str, slot: str, type_name: str) -> None:
         """Bind a name in the innermost scope, shadowing outer bindings."""
         self.scopes[-1][name] = (slot, type_name)
@@ -97,7 +106,7 @@ class IRGen:
         for scope in reversed(self.scopes):
             if expr.name in scope:
                 return scope[expr.name]
-        raise SemanticError(f"undeclared variable '{expr.name}'")
+        raise self.err(f"undeclared variable '{expr.name}'", expr)
 
     # ------------------------------------------------------------------
     # type helpers
@@ -117,12 +126,13 @@ class IRGen:
         fields = ", ".join(self.llvm_type(t) for _, t in struct.fields)
         self.emit(f"%{struct.name} = type {{ {fields} }}")
 
-    def field_index(self, struct_name: str, field_name: str) -> int:
+    def field_index(self, struct_name: str, field_name: str,
+                    node=None) -> int:
         for idx, (name, _) in enumerate(self.struct_defs[struct_name]):
             if name == field_name:
                 return idx
-        raise SemanticError(
-            f"struct {struct_name} has no field '{field_name}'")
+        raise self.err(
+            f"struct {struct_name} has no field '{field_name}'", node)
 
     def type_of(self, expr: Expr) -> str:
         """Best-effort static type of an expression."""
@@ -135,7 +145,8 @@ class IRGen:
             for name, ty in self.struct_defs[base]:
                 if name == expr.field:
                     return ty
-            raise SemanticError(f"struct {base} has no field '{expr.field}'")
+            raise self.err(
+                f"struct {base} has no field '{expr.field}'", expr)
         return "i64"
 
     # ------------------------------------------------------------------
@@ -148,15 +159,15 @@ class IRGen:
         if isinstance(expr, FieldAccess):
             base_ptr = self.addr_of(expr.target)
             base_ty = self.type_of(expr.target)
-            idx = self.field_index(base_ty, expr.field)
+            idx = self.field_index(base_ty, expr.field, expr)
             ptr = self.fresh()
             self.emit(
                 f"  {ptr} = getelementptr inbounds %{base_ty}, ptr {base_ptr}, "
                 f"i32 0, i32 {idx}"
             )
             return ptr
-        raise SemanticError(
-            f"expression is not addressable: {type(expr).__name__}")
+        raise self.err(
+            f"expression is not addressable: {type(expr).__name__}", expr)
 
     # ------------------------------------------------------------------
     # expressions
@@ -197,7 +208,7 @@ class IRGen:
                 out = self.fresh()
                 self.emit(f"  {out} = {ARITH_OPS[expr.op]} i64 {lhs}, {rhs}")
                 return out
-            raise SemanticError(f"unsupported operator '{expr.op}'")
+            raise self.err(f"unsupported operator '{expr.op}'", expr)
 
         if isinstance(expr, StructInit):
             # build the aggregate where it is written; only the slot is hoisted
@@ -222,12 +233,14 @@ class IRGen:
 
         if isinstance(expr, Call):
             if expr.callee not in self.fn_sigs:
-                raise SemanticError(f"call to undefined function '{expr.callee}'")
+                raise self.err(
+                    f"call to undefined function '{expr.callee}'", expr)
             param_tys, ret_ty = self.fn_sigs[expr.callee]
             if len(expr.args) != len(param_tys):
-                raise SemanticError(
+                raise self.err(
                     f"'{expr.callee}' expects {len(param_tys)} argument(s), "
-                    f"got {len(expr.args)}"
+                    f"got {len(expr.args)}",
+                    expr,
                 )
             args: list[str] = []
             for want, arg in zip(param_tys, expr.args):
@@ -245,7 +258,7 @@ class IRGen:
             )
             return out
 
-        raise SemanticError(f"expression {type(expr).__name__}")
+        raise self.err(f"expression {type(expr).__name__}", expr)
 
     def gen_cond(self, expr: Expr) -> str:
         """Evaluate an expression and reduce it to an i1 for branching."""
@@ -294,9 +307,11 @@ class IRGen:
         elif isinstance(stmt, FieldAssign):
             slot, base_ty = self.lookup(Var(stmt.var_name))
             if not self.is_struct(base_ty):
-                raise SemanticError(
-                    f"'{stmt.var_name}' is not a struct, cannot assign a field")
-            idx = self.field_index(base_ty, stmt.field_name)
+                raise self.err(
+                    f"'{stmt.var_name}' is not a struct, cannot assign a field",
+                    stmt,
+                )
+            idx = self.field_index(base_ty, stmt.field_name, stmt)
             fty = self.struct_defs[base_ty][idx][1]
             fptr = self.fresh()
             self.emit(
@@ -368,7 +383,7 @@ class IRGen:
             self.terminated = False
 
         else:
-            raise SemanticError(f"statement {type(stmt).__name__}")
+            raise self.err(f"statement {type(stmt).__name__}", stmt)
 
     # ------------------------------------------------------------------
     # functions / module

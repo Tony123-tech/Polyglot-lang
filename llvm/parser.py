@@ -17,6 +17,7 @@ from ast_nodes import (
     Var,
     While,
 )
+from errors import where
 from lexer import Lexer, Token
 
 
@@ -32,9 +33,20 @@ class Parser:
     def advance(self):
         self.tok = self.lex.next_token()
 
+    def fail(self, message: str) -> SyntaxError:
+        """Build a SyntaxError carrying the current token's position."""
+        return SyntaxError(f"{message}{where(self.tok.line, self.tok.col)}")
+
+    @staticmethod
+    def stamp(node, token: Token):
+        """Record where a node began so later passes can point at source."""
+        node.line = token.line
+        node.col = token.col
+        return node
+
     def expect(self, kind: str):
         if self.tok.kind != kind:
-            raise SyntaxError(f"expected {kind}, got {self.tok.kind}")
+            raise self.fail(f"expected {kind}, got {self.tok.kind}")
         self.advance()
 
     def parse_program(self) -> Program:
@@ -46,10 +58,11 @@ class Parser:
             elif self.tok.kind == "FN":
                 funcs.append(self.parse_fn())
             else:
-                raise SyntaxError(f"unexpected top-level token {self.tok.kind}")
+                raise self.fail(f"unexpected top-level token {self.tok.kind}")
         return Program(structs=structs, functions=funcs)
 
     def parse_struct(self) -> StructDef:
+        start = self.tok
         self.expect("STRUCT")
         name = self.tok.value
         self.expect("IDENT")
@@ -65,9 +78,10 @@ class Parser:
             if self.tok.kind == "COMMA":
                 self.advance()
         self.expect("RBRACE")
-        return StructDef(name=name, fields=fields)
+        return self.stamp(StructDef(name=name, fields=fields), start)
 
     def parse_fn(self) -> FnDef:
+        start = self.tok
         self.expect("FN")
         name = self.tok.value
         self.expect("IDENT")
@@ -91,10 +105,13 @@ class Parser:
         while self.tok.kind != "RBRACE":
             body.append(self.parse_stmt())
         self.expect("RBRACE")
-        return FnDef(name=name, params=params, ret_type=ret_type, body=body)
+        return self.stamp(
+            FnDef(name=name, params=params, ret_type=ret_type, body=body), start
+        )
 
     def parse_stmt(self):
         if self.tok.kind == "LET":
+            start = self.tok
             self.expect("LET")
             var_name = self.tok.value
             self.expect("IDENT")
@@ -104,13 +121,17 @@ class Parser:
             self.expect("EQ")
             expr = self.parse_expr()
             self.expect("SEMI")
-            return Let(name=var_name, type_name=type_name, init=expr)
+            return self.stamp(
+                Let(name=var_name, type_name=type_name, init=expr), start
+            )
         if self.tok.kind == "RETURN":
+            start = self.tok
             self.expect("RETURN")
             e = self.parse_expr()
             self.expect("SEMI")
-            return Return(expr=e)
+            return self.stamp(Return(expr=e), start)
         if self.tok.kind == "IF":
+            start = self.tok
             self.expect("IF")
             self.suppress_struct_init = True
             cond = self.parse_expr()
@@ -128,8 +149,11 @@ class Parser:
                 while self.tok.kind != "RBRACE":
                     else_body.append(self.parse_stmt())
                 self.expect("RBRACE")
-            return If(cond=cond, then_body=then_body, else_body=else_body)
+            return self.stamp(
+                If(cond=cond, then_body=then_body, else_body=else_body), start
+            )
         if self.tok.kind == "WHILE":
+            start = self.tok
             self.expect("WHILE")
             self.suppress_struct_init = True
             cond = self.parse_expr()
@@ -139,21 +163,27 @@ class Parser:
             while self.tok.kind != "RBRACE":
                 body.append(self.parse_stmt())
             self.expect("RBRACE")
-            return While(cond=cond, body=body)
+            return self.stamp(While(cond=cond, body=body), start)
 
         # Assignment / field assignment
+        start = self.tok
         lhs = self.parse_expr()
         self.expect("EQ")
         rhs = self.parse_expr()
         self.expect("SEMI")
 
         if isinstance(lhs, Var):
-            return Assign(name=lhs.name, value=rhs)
+            return self.stamp(Assign(name=lhs.name, value=rhs), start)
         elif isinstance(lhs, FieldAccess):
             if not isinstance(lhs.target, Var):
-                raise TypeError("only variable.field assignment is supported")
-            return FieldAssign(var_name=lhs.target.name, field_name=lhs.field, value=rhs)
-        raise SyntaxError("cannot assign to this expression")
+                raise self.fail("only variable.field assignment is supported")
+            return self.stamp(
+                FieldAssign(
+                    var_name=lhs.target.name, field_name=lhs.field, value=rhs
+                ),
+                start,
+            )
+        raise self.fail("cannot assign to this expression")
 
     def parse_expr(self):
         return self.parse_cmp()
@@ -168,39 +198,44 @@ class Parser:
     }
 
     def parse_cmp(self):
+        start = self.tok
         node = self.parse_add()
         while self.tok.kind in self.CMP_TOKENS:
             op = self.CMP_TOKENS[self.tok.kind]
             self.advance()
             right = self.parse_add()
-            node = BinOp(op=op, left=node, right=right)
+            node = self.stamp(BinOp(op=op, left=node, right=right), start)
         return node
 
     def parse_add(self):
+        start = self.tok
         node = self.parse_mul()
         while self.tok.kind in ("PLUS", "MINUS"):
             op = self.tok.value
             self.advance()
             right = self.parse_mul()
-            node = BinOp(op=op, left=node, right=right)
+            node = self.stamp(BinOp(op=op, left=node, right=right), start)
         return node
 
     def parse_mul(self):
+        start = self.tok
         node = self.parse_primary()
         while self.tok.kind in ("STAR", "SLASH"):
             op = self.tok.value
             self.advance()
             right = self.parse_primary()
-            node = BinOp(op=op, left=node, right=right)
+            node = self.stamp(BinOp(op=op, left=node, right=right), start)
         return node
 
     def parse_primary(self):
         if self.tok.kind == "INT_LIT":
-            val = int(self.tok.value)
+            start = self.tok
+            val = int(start.value)
             self.advance()
-            return IntLit(value=val)
+            return self.stamp(IntLit(value=val), start)
         if self.tok.kind == "IDENT":
-            name = self.tok.value
+            start = self.tok
+            name = start.value
             self.advance()
             # function call
             if self.tok.kind == "LPAREN":
@@ -211,7 +246,7 @@ class Parser:
                     if self.tok.kind == "COMMA":
                         self.advance()
                 self.expect("RPAREN")
-                return Call(callee=name, args=args)
+                return self.stamp(Call(callee=name, args=args), start)
             # struct init
             if self.tok.kind == "LBRACE" and not self.suppress_struct_init:
                 self.expect("LBRACE")
@@ -225,19 +260,21 @@ class Parser:
                     if self.tok.kind == "COMMA":
                         self.advance()
                 self.expect("RBRACE")
-                return StructInit(struct_name=name, fields=fields)
+                return self.stamp(
+                    StructInit(struct_name=name, fields=fields), start
+                )
             # plain variable
-            node = Var(name=name)
+            node = self.stamp(Var(name=name), start)
             # field access chain
             while self.tok.kind == "DOT":
                 self.expect("DOT")
                 field = self.tok.value
                 self.expect("IDENT")
-                node = FieldAccess(target=node, field=field)
+                node = self.stamp(FieldAccess(target=node, field=field), start)
             return node
         if self.tok.kind == "LPAREN":
             self.expect("LPAREN")
             inner = self.parse_expr()
             self.expect("RPAREN")
             return inner
-        raise SyntaxError(f"unexpected token in expression: {self.tok.kind}")
+        raise self.fail(f"unexpected token in expression: {self.tok.kind}")
