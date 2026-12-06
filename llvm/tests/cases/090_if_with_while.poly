@@ -1,0 +1,12 @@
+// expect: 6
+fn main(): i64 {
+    let a: i64 = 0;
+    if 1 {
+        let i: i64 = 0;
+        while i < 3 {
+            a = a + 2;
+            i = i + 1;
+        }
+    }
+    return a;
+}

@@ -1,0 +1,16 @@
+// expect: 9
+fn c(a: i64): i64 {
+    return a + 1;
+}
+
+fn b(a: i64): i64 {
+    return c(a) + 1;
+}
+
+fn a(a: i64): i64 {
+    return b(a) + 1;
+}
+
+fn main(): i64 {
+    return a(6);
+}

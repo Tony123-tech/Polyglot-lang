@@ -1,0 +1,14 @@
+// expect: 6
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn five(): i64 {
+    return 5;
+}
+
+fn main(): i64 {
+    let p: Point = Point { x = five(), y = 1 };
+    return p.x + p.y;
+}

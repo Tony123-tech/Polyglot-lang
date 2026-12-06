@@ -1,0 +1,10 @@
+// expect: 24
+fn main(): i64 {
+    let p: i64 = 1;
+    let i: i64 = 1;
+    while i <= 4 {
+        p = p * i;
+        i = i + 1;
+    }
+    return p;
+}

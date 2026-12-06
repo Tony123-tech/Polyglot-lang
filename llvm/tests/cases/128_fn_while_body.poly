@@ -1,0 +1,14 @@
+// expect: 10
+fn total(): i64 {
+    let s: i64 = 0;
+    let i: i64 = 0;
+    while i < 5 {
+        s = s + i;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main(): i64 {
+    return total();
+}

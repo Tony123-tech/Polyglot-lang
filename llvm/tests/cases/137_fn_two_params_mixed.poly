@@ -1,0 +1,8 @@
+// expect: 9
+fn mix(a: i64, b: i64): i64 {
+    return a * 2 + b;
+}
+
+fn main(): i64 {
+    return mix(3, 3);
+}

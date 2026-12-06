@@ -1,0 +1,13 @@
+// expect: 15
+struct Five {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64
+}
+
+fn main(): i64 {
+    let f: Five = Five { a = 1, b = 2, c = 3, d = 4, e = 5 };
+    return f.a + f.b + f.c + f.d + f.e;
+}

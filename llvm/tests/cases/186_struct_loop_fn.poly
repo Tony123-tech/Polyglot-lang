@@ -1,0 +1,20 @@
+// expect: 9
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn sum(p: Point): i64 {
+    return p.x + p.y;
+}
+
+fn main(): i64 {
+    let p: Point = Point { x = 0, y = 0 };
+    let i: i64 = 0;
+    while i < 3 {
+        p.x = p.x + 1;
+        p.y = p.y + 2;
+        i = i + 1;
+    }
+    return sum(p);
+}

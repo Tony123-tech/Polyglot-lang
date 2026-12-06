@@ -1,0 +1,14 @@
+// expect: 3
+fn bump(a: i64): i64 {
+    return a + 1;
+}
+
+fn main(): i64 {
+    let a: i64 = 0;
+    let i: i64 = 0;
+    while i < 3 {
+        a = bump(a);
+        i = i + 1;
+    }
+    return a;
+}

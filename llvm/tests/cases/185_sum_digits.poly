@@ -1,0 +1,10 @@
+// expect: 10
+fn main(): i64 {
+    let n: i64 = 1234;
+    let s: i64 = 0;
+    while n > 0 {
+        s = s + (n - n / 10 * 10);
+        n = n / 10;
+    }
+    return s;
+}

@@ -1,0 +1,16 @@
+// expect: 1
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn clobber(p: Point): i64 {
+    p.x = 100;
+    return p.x;
+}
+
+fn main(): i64 {
+    let q: Point = Point { x = 1, y = 2 };
+    let t: i64 = clobber(q);
+    return q.x;
+}

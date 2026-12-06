@@ -1,0 +1,7 @@
+// expect: 10
+fn main(): i64 {
+    let a: i64 = 5;
+    let b: i64 = 1;
+    b = a * 2;
+    return b;
+}

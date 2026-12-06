@@ -1,0 +1,14 @@
+// expect: 7
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn pass(p: Point): i64 {
+    return p.y;
+}
+
+fn main(): i64 {
+    let q: Point = Point { x = 1, y = 7 };
+    return pass(q);
+}

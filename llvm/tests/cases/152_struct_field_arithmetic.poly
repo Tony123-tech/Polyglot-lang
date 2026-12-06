@@ -1,0 +1,10 @@
+// expect: 8
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn main(): i64 {
+    let p: Point = Point { x = 2, y = 3 };
+    return p.x + p.y * 2;
+}

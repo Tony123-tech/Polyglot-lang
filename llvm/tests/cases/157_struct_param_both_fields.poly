@@ -1,0 +1,14 @@
+// expect: 7
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn take(p: Point): i64 {
+    return p.x + p.y;
+}
+
+fn main(): i64 {
+    let q: Point = Point { x = 3, y = 4 };
+    return take(q);
+}

@@ -1,0 +1,10 @@
+// expect: 9
+fn main(): i64 {
+    let a: i64 = 4;
+    let b: i64 = 9;
+    if a > b {
+        return a;
+    } else {
+        return b;
+    }
+}

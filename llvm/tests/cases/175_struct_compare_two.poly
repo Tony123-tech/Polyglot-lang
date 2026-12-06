@@ -1,0 +1,15 @@
+// expect: 1
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn main(): i64 {
+    let p: Point = Point { x = 3, y = 0 };
+    let q: Point = Point { x = 3, y = 9 };
+    if p.x == q.x {
+        return 1;
+    } else {
+        return 0;
+    }
+}

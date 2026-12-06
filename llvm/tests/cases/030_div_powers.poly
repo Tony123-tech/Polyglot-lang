@@ -1,0 +1,4 @@
+// expect: 100
+fn main(): i64 {
+    return 1000 / 10;
+}

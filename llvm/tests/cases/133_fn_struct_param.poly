@@ -1,0 +1,14 @@
+// expect: 9
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn getx(p: Point): i64 {
+    return p.x;
+}
+
+fn main(): i64 {
+    let q: Point = Point { x = 9, y = 0 };
+    return getx(q);
+}

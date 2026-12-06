@@ -1,0 +1,19 @@
+// expect: 3
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn bump(a: i64): i64 {
+    return a + 1;
+}
+
+fn main(): i64 {
+    let p: Point = Point { x = 0, y = 0 };
+    let i: i64 = 0;
+    while i < 3 {
+        p.x = bump(p.x);
+        i = i + 1;
+    }
+    return p.x;
+}

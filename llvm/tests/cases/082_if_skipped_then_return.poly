@@ -1,0 +1,7 @@
+// expect: 12
+fn main(): i64 {
+    if 0 {
+        return 99;
+    }
+    return 12;
+}

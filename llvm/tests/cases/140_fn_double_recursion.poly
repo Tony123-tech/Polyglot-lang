@@ -1,0 +1,11 @@
+// expect: 8
+fn tree(n: i64): i64 {
+    if n == 0 {
+        return 1;
+    }
+    return tree(n - 1) + tree(n - 1);
+}
+
+fn main(): i64 {
+    return tree(3);
+}

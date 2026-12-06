@@ -1,0 +1,13 @@
+define i64 @main() {
+  %v1 = alloca i64
+  store i64 0, ptr %v1
+  %v2 = load i64, ptr %v1
+  %v3 = icmp ne i64 %v2, 0
+  br i1 %v3, label %then1, label %else2
+then1:
+  ret i64 1
+else2:
+  ret i64 2
+merge3:
+  unreachable
+}

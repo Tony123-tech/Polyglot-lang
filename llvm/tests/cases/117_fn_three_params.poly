@@ -1,0 +1,8 @@
+// expect: 6
+fn add3(a: i64, b: i64, c: i64): i64 {
+    return a + b + c;
+}
+
+fn main(): i64 {
+    return add3(1, 2, 3);
+}

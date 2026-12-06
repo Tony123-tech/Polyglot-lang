@@ -1,0 +1,14 @@
+// expect: 33
+fn main(): i64 {
+    let s: i64 = 0;
+    let i: i64 = 0;
+    while i < 6 {
+        if i < 3 {
+            s = s + 1;
+        } else {
+            s = s + 10;
+        }
+        i = i + 1;
+    }
+    return s;
+}

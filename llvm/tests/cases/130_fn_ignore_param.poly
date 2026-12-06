@@ -1,0 +1,8 @@
+// expect: 5
+fn const5(a: i64): i64 {
+    return 5;
+}
+
+fn main(): i64 {
+    return const5(99);
+}

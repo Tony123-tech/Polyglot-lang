@@ -1,0 +1,9 @@
+// expect: 10
+fn inc2(a: i64): i64 {
+    a = a + 1;
+    return a;
+}
+
+fn main(): i64 {
+    return inc2(9);
+}

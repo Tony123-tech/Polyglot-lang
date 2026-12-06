@@ -1,0 +1,8 @@
+// expect: 8
+fn eight(): i64 {
+    return 8;
+}
+
+fn main(): i64 {
+    return eight();
+}

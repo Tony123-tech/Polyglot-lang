@@ -1,0 +1,4 @@
+// expect: 24
+fn main(): i64 {
+    return 2 * 3 * 4;
+}

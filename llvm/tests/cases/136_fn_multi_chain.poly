@@ -1,0 +1,16 @@
+// expect: 4
+fn f1(a: i64): i64 {
+    return a + 1;
+}
+
+fn f2(a: i64): i64 {
+    return f1(a) + 1;
+}
+
+fn f3(a: i64): i64 {
+    return f2(a) + 1;
+}
+
+fn main(): i64 {
+    return f3(1);
+}

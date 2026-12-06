@@ -1,0 +1,10 @@
+// expect: 6
+fn main(): i64 {
+    let v: i64 = 1;
+    let c: i64 = 0;
+    while v < 50 {
+        v = v * 2;
+        c = c + 1;
+    }
+    return c;
+}

@@ -1,0 +1,8 @@
+// expect: 5
+fn main(): i64 {
+    let i: i64 = 0;
+    while i < 5 {
+        i = i + 1;
+    }
+    return i;
+}

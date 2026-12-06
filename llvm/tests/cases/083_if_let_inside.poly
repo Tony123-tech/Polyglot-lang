@@ -1,0 +1,8 @@
+// expect: 9
+fn main(): i64 {
+    if 1 {
+        let t: i64 = 9;
+        return t;
+    }
+    return 0;
+}

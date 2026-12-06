@@ -1,0 +1,10 @@
+// expect: 1
+fn main(): i64 {
+    let a: i64 = 5;
+    let b: i64 = 5;
+    if a == b {
+        return 1;
+    } else {
+        return 0;
+    }
+}

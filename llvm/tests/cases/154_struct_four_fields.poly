@@ -1,0 +1,12 @@
+// expect: 10
+struct Quad {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64
+}
+
+fn main(): i64 {
+    let q: Quad = Quad { a = 1, b = 2, c = 3, d = 4 };
+    return q.a + q.b + q.c + q.d;
+}

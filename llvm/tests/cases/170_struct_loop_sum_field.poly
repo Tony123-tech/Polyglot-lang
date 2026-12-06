@@ -1,0 +1,15 @@
+// expect: 6
+struct Point {
+    x: i64,
+    y: i64
+}
+
+fn main(): i64 {
+    let p: Point = Point { x = 0, y = 0 };
+    let i: i64 = 0;
+    while i < 4 {
+        p.x = p.x + i;
+        i = i + 1;
+    }
+    return p.x;
+}

@@ -1,0 +1,5 @@
+// expect: 7
+fn main(): i64 {
+    let x: i64 = 7;
+    return x;
+}

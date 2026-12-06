@@ -1,0 +1,8 @@
+// expect: 12
+fn scale(a: i64): i64 {
+    return a * 3 + a;
+}
+
+fn main(): i64 {
+    return scale(3);
+}

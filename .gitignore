@@ -25,3 +25,7 @@ venv/
 .env
 .aider*
 typescript
+
+# LLVM backend scratch output (regenerate with `make bench` / `make syntax`)
+llvm/build/
+llvm/out.ll

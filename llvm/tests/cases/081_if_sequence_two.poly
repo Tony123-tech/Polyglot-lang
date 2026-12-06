@@ -1,0 +1,11 @@
+// expect: 7
+fn main(): i64 {
+    let a: i64 = 0;
+    if 1 {
+        a = a + 3;
+    }
+    if 1 {
+        a = a + 4;
+    }
+    return a;
+}

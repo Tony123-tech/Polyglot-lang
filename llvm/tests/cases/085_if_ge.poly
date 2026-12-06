@@ -1,0 +1,8 @@
+// expect: 70
+fn main(): i64 {
+    let a: i64 = 7;
+    if a >= 7 {
+        return 70;
+    }
+    return 0;
+}

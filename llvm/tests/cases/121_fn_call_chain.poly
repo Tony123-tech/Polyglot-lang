@@ -1,0 +1,12 @@
+// expect: 6
+fn g(a: i64): i64 {
+    return a + 1;
+}
+
+fn f(a: i64): i64 {
+    return a * 2;
+}
+
+fn main(): i64 {
+    return f(g(2));
+}

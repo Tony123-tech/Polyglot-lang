@@ -1,0 +1,11 @@
+// expect: 62
+fn two(): i64 {
+    return 2;
+}
+
+fn main(): i64 {
+    if two() == 2 {
+        return 62;
+    }
+    return 0;
+}
