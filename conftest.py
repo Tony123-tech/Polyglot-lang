@@ -60,6 +60,7 @@ CORE_ONLY_MODULES = frozenset(
         "test_tier3_collections_and_patterns",
         "test_tier3_async_frame",
         "test_tier3_async_drivers",
+        "test_tier3_deref",
         "test_tier1_option_result_map",
         "test_types_rollout",
         "test_ownership_drop",

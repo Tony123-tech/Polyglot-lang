@@ -23,7 +23,7 @@ to work.
 | 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. |
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
-| 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
+| 195 | `Deref` | Landed for the operator: `*value` calls the type's own `deref` after the owned runtime wrappers (SPEC 8.23.25). Not modelled: auto-deref of method calls (`w.len()` where `Wrapper: Deref<Target = Vec<_>>`), deref coercion at call sites, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |

@@ -4,6 +4,13 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `*value` projects through `impl Deref`. The runtime helper returned every user
+  type unchanged, so a wrapper read as itself under the operator; it now calls
+  the type's own `deref` after the wrappers it already owned (`Rc`, `Cell`,
+  `Pin`, `ManuallyDrop`). Auto-deref of method calls is still not modelled, and
+  `*p` on a type without `Deref` still returns the value instead of being
+  refused.
+
 - `sleep_ms(ms)` is a future, not a stall. Awaiting it suspends the frame and
   hands the loop to another task; the value is clamped at zero like the native
   helper.

@@ -3299,6 +3299,11 @@ def _runtime_deref(value):
         return value.value
     if isinstance(value, _Pin):
         return value.value
+    # A user type with `impl Deref` carries its own projection; a reference is
+    # the identity on this lane, so anything else falls through unchanged.
+    deref = getattr(type(value), "deref", None)
+    if deref is not None:
+        return deref(value)
     return value
 
 
