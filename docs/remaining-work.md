@@ -31,3 +31,22 @@ Suggested order, cheapest first while the representation work is still small:
    needed.
 2. `Deref` (the last derive-adjacent item), then the tooling tranches; the FFI and
    layout tranche has landed in full.
+
+## Gaps left by the Tier 2 semantic pass
+
+The pass closes the shapes it names (SPEC 8.23.21, 10.264); these neighbouring
+shapes stay open and are recorded here so a later change does not rediscover
+them as bugs.
+
+- A borrow in value position, `let r = loop { break &v; };`, fails as
+  `unsupported expression Loop`. The loop-as-value lowering has no result slot
+  yet, so the borrow inside it is never seen; the borrow rule itself is not the
+  blocker.
+- The Rust lane keeps its own `panic!("already borrowed")` text for a `RefCell`
+  conflict. Only the Python lane and the CLI map the guard to the `E009`
+  five-line shape, because there is no `cargo` on this host to read what the
+  native runtime prints. Aligning the native panic message is the remaining
+  half, and it is unverifiable here.
+- `thread::spawn` accepts the zero-argument `||` closure only; `move ||` is
+  refused by name. The `Send` check reads captures from the same closure shape,
+  so relaxing one means teaching the other.
