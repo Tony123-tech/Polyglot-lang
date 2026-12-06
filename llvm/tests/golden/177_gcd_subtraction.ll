@@ -1,7 +1,7 @@
 define i64 @main() {
   %v1 = alloca i64
-  store i64 48, ptr %v1
   %v2 = alloca i64
+  store i64 48, ptr %v1
   store i64 18, ptr %v2
   br label %while.cond1
 while.cond1:

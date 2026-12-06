@@ -25,9 +25,22 @@ ARITH_OPS = {"+": "add", "-": "sub", "*": "mul", "/": "sdiv"}
 CMP_OPS = {"==": "eq", "!=": "ne", "<": "slt", "<=": "sle", ">": "sgt", ">=": "sge"}
 
 
+class SemanticError(Exception):
+    """Raised when a program parses but violates a language rule."""
+
+
 @dataclass
 class IRGen:
-    """Textual LLVM IR generator for the polyglot AST."""
+    """Textual LLVM IR generator for the polyglot AST.
+
+    Two rules keep the emitted module valid:
+
+    * Every local lives in a scope stack, so a `let` inside a block disappears
+      when the block ends and may shadow an outer name without clobbering it.
+    * Every `alloca` is hoisted to the function's entry block. LLVM requires a
+      static allocation to dominate all of its uses, which a block-local alloca
+      would not do once control flow merges.
+    """
 
     def __init__(self) -> None:
         self.lines: list[str] = []
@@ -37,10 +50,10 @@ class IRGen:
         self.struct_defs: dict[str, list[tuple[str, str]]] = {}
         # function name -> ([param types], return type)
         self.fn_sigs: dict[str, tuple[list[str], str]] = {}
-        # local variable name -> stack slot (%vN)
-        self.local_vars: dict[str, str] = {}
-        # local variable name -> declared type name
-        self.var_types: dict[str, str] = {}
+        # scope stack: innermost scope last, each maps name -> (slot, type)
+        self.scopes: list[dict[str, tuple[str, str]]] = []
+        # allocation lines waiting to be placed in the entry block
+        self.entry: list[str] = []
         # whether the current basic block already has a terminator
         self.terminated: bool = False
 
@@ -58,10 +71,36 @@ class IRGen:
         return f"{prefix}{self.label_counter}"
 
     def emit(self, text: str, terminates: bool = False) -> None:
-        """Append one IR line; optionally mark the block as terminated."""
+        """Append one body line; optionally mark the block as terminated."""
         self.lines.append(text)
         if terminates:
             self.terminated = True
+
+    def alloca(self, ty: str) -> str:
+        """Reserve a stack slot and queue its alloca for the entry block."""
+        ptr = self.fresh()
+        self.entry.append(f"  {ptr} = alloca {ty}")
+        return ptr
+
+    # ------------------------------------------------------------------
+    # scopes
+    # ------------------------------------------------------------------
+    def push_scope(self) -> None:
+        self.scopes.append({})
+
+    def pop_scope(self) -> None:
+        self.scopes.pop()
+
+    def declare(self, name: str, slot: str, type_name: str) -> None:
+        """Bind a name in the innermost scope, shadowing outer bindings."""
+        self.scopes[-1][name] = (slot, type_name)
+
+    def lookup(self, expr: Var) -> tuple[str, str]:
+        """Resolve a variable through the scope stack."""
+        for scope in reversed(self.scopes):
+            if expr.name in scope:
+                return scope[expr.name]
+        raise SemanticError(f"undeclared variable '{expr.name}'")
 
     # ------------------------------------------------------------------
     # type helpers
@@ -85,12 +124,13 @@ class IRGen:
         for idx, (name, _) in enumerate(self.struct_defs[struct_name]):
             if name == field_name:
                 return idx
-        raise KeyError(f"struct {struct_name} has no field {field_name}")
+        raise SemanticError(
+            f"struct {struct_name} has no field '{field_name}'")
 
     def type_of(self, expr: Expr) -> str:
         """Best-effort static type of an expression."""
         if isinstance(expr, Var):
-            return self.var_types[expr.name]
+            return self.lookup(expr)[1]
         if isinstance(expr, StructInit):
             return expr.struct_name
         if isinstance(expr, FieldAccess):
@@ -98,7 +138,7 @@ class IRGen:
             for name, ty in self.struct_defs[base]:
                 if name == expr.field:
                     return ty
-            raise KeyError(f"struct {base} has no field {expr.field}")
+            raise SemanticError(f"struct {base} has no field '{expr.field}'")
         return "i64"
 
     # ------------------------------------------------------------------
@@ -107,7 +147,7 @@ class IRGen:
     def addr_of(self, expr: Expr) -> str:
         """Return an LLVM pointer to the storage of an lvalue expression."""
         if isinstance(expr, Var):
-            return self.local_vars[expr.name]
+            return self.lookup(expr)[0]
         if isinstance(expr, FieldAccess):
             base_ptr = self.addr_of(expr.target)
             base_ty = self.type_of(expr.target)
@@ -118,7 +158,8 @@ class IRGen:
                 f"i32 0, i32 {idx}"
             )
             return ptr
-        raise ValueError(f"expression is not addressable: {type(expr).__name__}")
+        raise SemanticError(
+            f"expression is not addressable: {type(expr).__name__}")
 
     # ------------------------------------------------------------------
     # expressions
@@ -129,13 +170,12 @@ class IRGen:
             return str(expr.value)
 
         if isinstance(expr, Var):
-            ty = self.var_types[expr.name]
-            ptr = self.local_vars[expr.name]
+            slot, ty = self.lookup(expr)
             if self.is_struct(ty):
                 # aggregate values travel as their pointer
-                return ptr
+                return slot
             out = self.fresh()
-            self.emit(f"  {out} = load i64, ptr {ptr}")
+            self.emit(f"  {out} = load i64, ptr {slot}")
             return out
 
         if isinstance(expr, FieldAccess):
@@ -160,13 +200,12 @@ class IRGen:
                 out = self.fresh()
                 self.emit(f"  {out} = {ARITH_OPS[expr.op]} i64 {lhs}, {rhs}")
                 return out
-            raise NotImplementedError(f"operator {expr.op}")
+            raise SemanticError(f"unsupported operator '{expr.op}'")
 
         if isinstance(expr, StructInit):
-            # build the aggregate on the stack and hand back its address
+            # build the aggregate where it is written; only the slot is hoisted
             sty = f"%{expr.struct_name}"
-            ptr = self.fresh()
-            self.emit(f"  {ptr} = alloca {sty}")
+            ptr = self.alloca(sty)
             for fname, fexpr in expr.fields:
                 idx = self.field_index(expr.struct_name, fname)
                 fty = self.struct_defs[expr.struct_name][idx][1]
@@ -180,11 +219,17 @@ class IRGen:
             return ptr
 
         if isinstance(expr, Call):
-            param_tys, ret_ty = self.fn_sigs.get(expr.callee, ([], "i64"))
+            if expr.callee not in self.fn_sigs:
+                raise SemanticError(f"call to undefined function '{expr.callee}'")
+            param_tys, ret_ty = self.fn_sigs[expr.callee]
+            if len(expr.args) != len(param_tys):
+                raise SemanticError(
+                    f"'{expr.callee}' expects {len(param_tys)} argument(s), "
+                    f"got {len(expr.args)}"
+                )
             args: list[str] = []
-            for i, a in enumerate(expr.args):
-                want = param_tys[i] if i < len(param_tys) else "i64"
-                val = self.gen_expr(a)
+            for want, arg in zip(param_tys, expr.args):
+                val = self.gen_expr(arg)
                 if self.is_struct(want):
                     loaded = self.fresh()
                     self.emit(f"  {loaded} = load %{want}, ptr {val}")
@@ -198,7 +243,7 @@ class IRGen:
             )
             return out
 
-        raise NotImplementedError(f"expression {type(expr).__name__}")
+        raise SemanticError(f"expression {type(expr).__name__}")
 
     def gen_cond(self, expr: Expr) -> str:
         """Evaluate an expression and reduce it to an i1 for branching."""
@@ -211,11 +256,13 @@ class IRGen:
     # statements
     # ------------------------------------------------------------------
     def gen_block(self, stmts: list) -> None:
-        """Emit statements, stopping once the block is terminated."""
+        """Emit statements in a fresh scope, stopping once the block ends."""
+        self.push_scope()
         for stmt in stmts:
             if self.terminated:
                 break
             self.gen_stmt(stmt)
+        self.pop_scope()
 
     def gen_stmt(self, stmt) -> None:
         if isinstance(stmt, Let):
@@ -224,36 +271,35 @@ class IRGen:
                 declared = stmt.init.struct_name
             if self.is_struct(declared):
                 # the aggregate already lives on the stack, reuse its address
-                ptr = self.gen_expr(stmt.init)
-                self.local_vars[stmt.name] = ptr
-                self.var_types[stmt.name] = declared
+                slot = self.gen_expr(stmt.init)
+                self.declare(stmt.name, slot, declared)
                 return
             val = self.gen_expr(stmt.init)
-            ptr = self.fresh()
-            self.emit(f"  {ptr} = alloca i64")
-            self.emit(f"  store i64 {val}, ptr {ptr}")
-            self.local_vars[stmt.name] = ptr
-            self.var_types[stmt.name] = "i64"
+            slot = self.alloca("i64")
+            self.emit(f"  store i64 {val}, ptr {slot}")
+            self.declare(stmt.name, slot, "i64")
 
         elif isinstance(stmt, Assign):
-            ty = self.var_types[stmt.name]
+            slot, ty = self.lookup(Var(stmt.name))
             val = self.gen_expr(stmt.value)
-            ptr = self.local_vars[stmt.name]
             if self.is_struct(ty):
                 loaded = self.fresh()
                 self.emit(f"  {loaded} = load %{ty}, ptr {val}")
-                self.emit(f"  store %{ty} {loaded}, ptr {ptr}")
+                self.emit(f"  store %{ty} {loaded}, ptr {slot}")
             else:
-                self.emit(f"  store i64 {val}, ptr {ptr}")
+                self.emit(f"  store i64 {val}, ptr {slot}")
 
         elif isinstance(stmt, FieldAssign):
-            base_ty = self.var_types[stmt.var_name]
+            slot, base_ty = self.lookup(Var(stmt.var_name))
+            if not self.is_struct(base_ty):
+                raise SemanticError(
+                    f"'{stmt.var_name}' is not a struct, cannot assign a field")
             idx = self.field_index(base_ty, stmt.field_name)
             fty = self.struct_defs[base_ty][idx][1]
             fptr = self.fresh()
             self.emit(
                 f"  {fptr} = getelementptr inbounds %{base_ty}, "
-                f"ptr {self.local_vars[stmt.var_name]}, i32 0, i32 {idx}"
+                f"ptr {slot}, i32 0, i32 {idx}"
             )
             val = self.gen_expr(stmt.value)
             self.emit(f"  store {self.llvm_type(fty)} {val}, ptr {fptr}")
@@ -316,15 +362,15 @@ class IRGen:
             self.terminated = False
 
         else:
-            raise NotImplementedError(f"statement {type(stmt).__name__}")
+            raise SemanticError(f"statement {type(stmt).__name__}")
 
     # ------------------------------------------------------------------
     # functions / module
     # ------------------------------------------------------------------
     def gen_fn(self, fn: FnDef) -> None:
         """Emit one function definition."""
-        self.local_vars.clear()
-        self.var_types.clear()
+        self.scopes = [{}]
+        self.entry = []
         self.value_counter = 0
         self.label_counter = 0
         self.terminated = False
@@ -333,19 +379,21 @@ class IRGen:
             f"{self.llvm_type(t)} %arg{i}" for i, (_, t) in enumerate(fn.params)
         )
         self.emit(f"define {self.llvm_type(fn.ret_type)} @{fn.name}({params}) {{")
+        entry_insert_at = len(self.lines)
 
         for i, (name, t) in enumerate(fn.params):
             ty = self.llvm_type(t)
-            ptr = self.fresh()
-            self.emit(f"  {ptr} = alloca {ty}")
-            self.emit(f"  store {ty} %arg{i}, ptr {ptr}")
-            self.local_vars[name] = ptr
-            self.var_types[name] = t
+            slot = self.alloca(ty)
+            self.entry.append(f"  store {ty} %arg{i}, ptr {slot}")
+            self.declare(name, slot, t)
 
         self.gen_block(fn.body)
         if not self.terminated:
             self.emit("  ret i64 0", terminates=True)
         self.emit("}")
+
+        # place every alloca at the top of the entry block
+        self.lines[entry_insert_at:entry_insert_at] = self.entry
 
     def generate(self, program: Program) -> str:
         """Generate the full IR module for a parsed program."""

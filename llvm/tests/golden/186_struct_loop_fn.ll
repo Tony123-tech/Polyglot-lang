@@ -11,11 +11,11 @@ define i64 @sum(%Point %arg0) {
 }
 define i64 @main() {
   %v1 = alloca %Point
+  %v4 = alloca i64
   %v2 = getelementptr inbounds %Point, ptr %v1, i32 0, i32 0
   store i64 0, ptr %v2
   %v3 = getelementptr inbounds %Point, ptr %v1, i32 0, i32 1
   store i64 0, ptr %v3
-  %v4 = alloca i64
   store i64 0, ptr %v4
   br label %while.cond1
 while.cond1:

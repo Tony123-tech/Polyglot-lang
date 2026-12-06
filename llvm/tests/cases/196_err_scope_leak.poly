@@ -1,0 +1,7 @@
+// expect: error
+fn main(): i64 {
+    if 1 {
+        let y: i64 = 5;
+    }
+    return y;
+}

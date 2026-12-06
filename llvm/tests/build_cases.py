@@ -404,7 +404,24 @@ case("nested_call_args", 6, "fn add(a: i64, b: i64): i64 {\n    return a + b;\n}
 case("let_from_call", 9, "fn nine(): i64 {\n    return 9;\n}\n\n" + main_only(
     "    let a: i64 = nine();\n    return a;"))
 
+# ----------------------------------------------------------- block scoping
+case("scope_shadow_if", 1, main_only(
+    "    let x: i64 = 1;\n    if 1 {\n        let x: i64 = 9;\n    }\n    return x;"))
+case("scope_shadow_while", 1, main_only(
+    "    let x: i64 = 1;\n    let i: i64 = 0;\n"
+    "    while i < 3 {\n        let x: i64 = 9;\n        i = i + 1;\n    }\n    return x;"))
+case("scope_nested_shadow", 1, main_only(
+    "    let x: i64 = 1;\n    if 1 {\n        let x: i64 = 2;\n"
+    "        if 1 {\n            let x: i64 = 3;\n        }\n    }\n    return x;"))
+case("scope_inner_visible", 5, main_only(
+    "    if 1 {\n        let y: i64 = 5;\n        if 1 {\n            return y;\n        }\n    }\n    return 0;"))
+case("scope_loop_local", 6, main_only(
+    "    let s: i64 = 0;\n    let i: i64 = 0;\n"
+    "    while i < 3 {\n        let t: i64 = i * 2;\n        s = s + t;\n        i = i + 1;\n    }\n    return s;"))
+
 # ------------------------------------------------------- rejection cases
+case("err_scope_leak", "error", main_only(
+    "    if 1 {\n        let y: i64 = 5;\n    }\n    return y;"))
 case("err_missing_semicolon", "error", main_only("    return 42"))
 case("err_unknown_character", "error", main_only("    return 42 @ 1;"))
 case("err_missing_close_brace", "error", "fn main(): i64 {\n    return 0;\n")
@@ -419,8 +436,8 @@ case("err_unterminated_struct", "error", "struct S {\n    x: i64\n")
 
 
 def main() -> None:
-    if len(CASES) != 200:
-        raise SystemExit(f"expected 200 cases, got {len(CASES)}")
+    if len(CASES) != 206:
+        raise SystemExit(f"expected 206 cases, got {len(CASES)}")
     CASES_DIR.mkdir(parents=True, exist_ok=True)
     for old in CASES_DIR.glob("*.poly"):
         old.unlink()

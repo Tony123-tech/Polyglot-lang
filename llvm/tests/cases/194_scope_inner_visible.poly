@@ -1,0 +1,10 @@
+// expect: 5
+fn main(): i64 {
+    if 1 {
+        let y: i64 = 5;
+        if 1 {
+            return y;
+        }
+    }
+    return 0;
+}

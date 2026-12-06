@@ -2,9 +2,9 @@
 %B = type { i64 }
 define i64 @main() {
   %v1 = alloca %A
+  %v3 = alloca %B
   %v2 = getelementptr inbounds %A, ptr %v1, i32 0, i32 0
   store i64 2, ptr %v2
-  %v3 = alloca %B
   %v4 = getelementptr inbounds %B, ptr %v3, i32 0, i32 0
   store i64 3, ptr %v4
   %v5 = getelementptr inbounds %A, ptr %v1, i32 0, i32 0

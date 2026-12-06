@@ -1,12 +1,12 @@
 define i64 @main() {
   %v1 = alloca i64
-  store i64 7, ptr %v1
   %v2 = alloca i64
-  store i64 2, ptr %v2
   %v3 = alloca i64
+  %v5 = alloca i64
+  store i64 7, ptr %v1
+  store i64 2, ptr %v2
   store i64 5, ptr %v3
   %v4 = load i64, ptr %v1
-  %v5 = alloca i64
   store i64 %v4, ptr %v5
   %v6 = load i64, ptr %v2
   %v7 = load i64, ptr %v5

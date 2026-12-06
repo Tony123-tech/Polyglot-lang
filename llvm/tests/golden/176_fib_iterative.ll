@@ -1,9 +1,10 @@
 define i64 @main() {
   %v1 = alloca i64
-  store i64 0, ptr %v1
   %v2 = alloca i64
-  store i64 1, ptr %v2
   %v3 = alloca i64
+  %v11 = alloca i64
+  store i64 0, ptr %v1
+  store i64 1, ptr %v2
   store i64 0, ptr %v3
   br label %while.cond1
 while.cond1:
@@ -16,7 +17,6 @@ while.body2:
   %v8 = load i64, ptr %v1
   %v9 = load i64, ptr %v2
   %v10 = add i64 %v8, %v9
-  %v11 = alloca i64
   store i64 %v10, ptr %v11
   %v12 = load i64, ptr %v2
   store i64 %v12, ptr %v1

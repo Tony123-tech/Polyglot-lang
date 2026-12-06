@@ -188,13 +188,17 @@ def main() -> int:
 
     # A snapshot without a matching case means a case file was renamed away.
     stale: list[str] = []
-    if args.check_golden and not args.filter:
+    if not args.filter:
         case_stems = {c.stem for c in CASES_DIR.glob("*.poly")}
-        for snap in sorted(GOLDEN_DIR.glob("*.ll")):
-            if snap.stem not in case_stems:
-                stale.append(snap.name)
-        for name in stale:
-            print(f"STALE golden {name}: no matching case")
+        orphans = [s for s in sorted(GOLDEN_DIR.glob("*.ll"))
+                   if s.stem not in case_stems]
+        if args.update_golden:
+            for snap in orphans:
+                snap.unlink()
+        elif args.check_golden:
+            stale = [snap.name for snap in orphans]
+            for name in stale:
+                print(f"STALE golden {name}: no matching case")
 
     elapsed = time.perf_counter() - started
     total = len(cases)

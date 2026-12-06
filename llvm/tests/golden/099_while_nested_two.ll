@@ -1,7 +1,8 @@
 define i64 @main() {
   %v1 = alloca i64
-  store i64 0, ptr %v1
   %v2 = alloca i64
+  %v7 = alloca i64
+  store i64 0, ptr %v1
   store i64 0, ptr %v2
   br label %while.cond1
 while.cond1:
@@ -11,7 +12,6 @@ while.cond1:
   %v6 = icmp ne i64 %v5, 0
   br i1 %v6, label %while.body2, label %while.end3
 while.body2:
-  %v7 = alloca i64
   store i64 0, ptr %v7
   br label %while.cond4
 while.cond4:

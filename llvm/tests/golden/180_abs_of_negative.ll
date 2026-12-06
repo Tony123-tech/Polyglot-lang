@@ -1,6 +1,6 @@
 define i64 @main() {
-  %v1 = sub i64 3, 10
   %v2 = alloca i64
+  %v1 = sub i64 3, 10
   store i64 %v1, ptr %v2
   %v3 = load i64, ptr %v2
   %v4 = icmp slt i64 %v3, 0

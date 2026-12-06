@@ -7,8 +7,8 @@ define i64 @bump(i64 %arg0) {
 }
 define i64 @main() {
   %v1 = alloca i64
-  store i64 0, ptr %v1
   %v2 = alloca i64
+  store i64 0, ptr %v1
   store i64 0, ptr %v2
   br label %while.cond1
 while.cond1:
