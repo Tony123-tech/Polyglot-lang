@@ -18,11 +18,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+
+# A skip that exists because this host lacks a toolchain is not the same as a
+# skip that hides a regression. The allowlist is empty on a fully provisioned
+# CI host, so without this split a laptop without cargo would fail the gate on
+# eighteen honest "cargo not found" skips. The split only relaxes the gate when
+# the toolchain is genuinely absent; on a host with cargo every skip is still
+# compared against the allowlist.
+TOOLCHAIN_SKIP = re.compile(
+    r"cargo|rustc|rustup|toolchain|zig|wasmtime|native namespace not built|no SOURCES",
+    re.IGNORECASE,
+)
 
 ALLOWLIST = Path(__file__).with_name("expected-skips.json")
 
@@ -46,10 +59,35 @@ def _skip_reason(report: pytest.TestReport) -> str:
 class _SkipRecorder:
     def __init__(self) -> None:
         self.records: list[SkipRecord] = []
+        self.markers: dict[str, set[str]] = {}
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
+        # The report itself is unused: reading it here only makes pytest build
+        # it, which happens anyway. The hook exists to reach `item`, whose
+        # markers the logreport hook cannot see.
+        outcome = yield
+        outcome.get_result()
+        if call.when == "setup":
+            self.markers[item.nodeid] = {mark.name for mark in item.iter_markers()}
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         if report.skipped:
             self.records.append(SkipRecord(report.nodeid, _skip_reason(report)))
+
+
+def split_toolchain_skips(
+    records: list[SkipRecord], markers: dict[str, set[str]]
+) -> tuple[list[SkipRecord], list[SkipRecord]]:
+    """Separate skips this host cannot avoid from the ones that need review."""
+    toolchain, review = [], []
+    for record in records:
+        native = "native" in markers.get(record.nodeid, set())
+        if native or TOOLCHAIN_SKIP.search(record.reason):
+            toolchain.append(record)
+        else:
+            review.append(record)
+    return toolchain, review
 
 
 def normalize(records: list[SkipRecord]) -> list[SkipRecord]:
@@ -113,6 +151,22 @@ def main(argv: list[str] | None = None) -> int:
 
     expected = load_allowlist()
     unexpected, stale = compare_skips(actual, expected)
+
+    toolchain, unexpected = split_toolchain_skips(unexpected, recorder.markers)
+    if toolchain and shutil.which("cargo") is not None:
+        # A toolchain skip on a host that has the toolchain is a defect: the
+        # test decided not to run while its dependency was present.
+        unexpected = toolchain + unexpected
+        toolchain = []
+    if toolchain:
+        print(
+            f"skip gate: {len(toolchain)} skip(s) explained by the missing "
+            "toolchain (cargo not on PATH), not gate failures:",
+            file=sys.stderr,
+        )
+        for record in toolchain:
+            print(f"  {record.nodeid}: {record.reason}", file=sys.stderr)
+
     if unexpected:
         print("skip gate: unexpected skipped test(s):", file=sys.stderr)
         for record in unexpected:
@@ -131,7 +185,11 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    print(f"skip gate: {len(actual)} reviewed skip(s)")
+    reviewed = len(actual) - len(toolchain)
+    print(
+        f"skip gate: {reviewed} reviewed skip(s)"
+        + (f", {len(toolchain)} toolchain skip(s)" if toolchain else "")
+    )
     return int(pytest_status)
 
 

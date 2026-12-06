@@ -21,6 +21,10 @@ from backends.rust.compiler import NativeBackend
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
+# Caches belong under build/, next to every other artifact this repo writes.
+_BUILD = pathlib.Path(__file__).resolve().parents[1] / "build"
+_BUILD.mkdir(parents=True, exist_ok=True)
+
 # (name, source, expected value of main)
 ALLOWED = [
     (
@@ -109,6 +113,7 @@ def test_allowed_pin_programs_pass_the_shared_check(
     check_moves(_program(source))
 
 
+@pytest.mark.native
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "name,source,expected", ALLOWED, ids=[case[0] for case in ALLOWED]
@@ -116,9 +121,7 @@ def test_allowed_pin_programs_pass_the_shared_check(
 def test_allowed_pin_programs_build_and_run_natively(
     name: str, source: str, expected: int
 ) -> None:
-    namespace = NativeBackend(
-        cache_dir=pathlib.Path("/tmp/polyglot-pin-native")
-    ).compile(_program(source))
+    namespace = NativeBackend(cache_dir=_BUILD / "pin-native").compile(_program(source))
     assert namespace["main"]() == expected
 
 
@@ -134,7 +137,7 @@ def test_both_backends_reject_with_the_same_e009(
         PythonBackend(trusted=True).compile(program)
 
     with pytest.raises(MoveError) as native_error:
-        NativeBackend(cache_dir=pathlib.Path("/tmp/polyglot-pin-native")).build(program)
+        NativeBackend(cache_dir=_BUILD / "pin-native").build(program)
 
     assert str(python_error.value) == str(native_error.value)
     assert str(python_error.value).splitlines()[0] == f"error[E009]: {headline}"

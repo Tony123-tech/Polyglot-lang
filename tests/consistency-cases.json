@@ -1,0 +1,43 @@
+[
+  {
+    "name": "string literal into i64",
+    "source": "fn main() -> i64 {\n    let x: i64 = \"text\";\n    x\n}"
+  },
+  {
+    "name": "bool literal into i64",
+    "source": "fn main() -> i64 {\n    let x: i64 = true;\n    x\n}"
+  },
+  {
+    "name": "char literal into i64",
+    "source": "fn main() -> i64 {\n    let x: i64 = 'a';\n    x\n}"
+  },
+  {
+    "name": "string literal into f64",
+    "source": "fn main() -> f64 {\n    let x: f64 = \"pi\";\n    x\n}"
+  },
+  {
+    "name": "scalar into a collection",
+    "source": "fn main() -> i64 {\n    let v: Vec<i64> = 5;\n    0\n}"
+  },
+  {
+    "name": "wrong argument count",
+    "source": "fn f(a: i64) -> i64 { a }\nfn main() -> i64 {\n    f(1, 2)\n}"
+  },
+  {
+    "name": "implicit pointer-width cast",
+    "source": "fn main() -> i64 {\n    let n: usize = 5;\n    let x: i64 = n;\n    x\n}"
+  },
+  {
+    "name": "use after move",
+    "source": "fn main() -> i64 {\n    let s = \"a\".to_string();\n    let t = s;\n    s.len() as i64 + t.len() as i64\n}"
+  },
+  {
+    "name": "unsupported box pattern",
+    "source": "fn f(x: Box<i64>) -> i64 { match x { box value => *value } }",
+    "divergence": true
+  },
+  {
+    "name": "malformed integer parse",
+    "source": "fn bad() -> i64 { \"nope\".parse::<i64>() }"
+  }
+]

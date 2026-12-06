@@ -73,7 +73,9 @@ def test_check_all_errors_reports_each_error(tmp_path, capsys) -> None:
 
     assert main(["check", str(path), "--all-errors"]) == 1
     stderr = capsys.readouterr().err
-    assert stderr.count("error:") == 2
+    # Every parse error carries E003 (docs/diagnostic-spec.md), so the count
+    # is over the coded headline, not the old codeless `error:` prefix.
+    assert stderr.count("error[E003]:") == 2
 
 
 def test_if_statement_followed_by_parenthesized_expression() -> None:

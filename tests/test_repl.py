@@ -64,7 +64,7 @@ def test_the_reported_location_is_the_line_the_user_typed():
     session, _, err = _session()
     assert not session.feed("drop(")
     assert "line 1" in err[0]
-    assert "at 1:" in err[0]
+    assert "at: line 1" in err[0]
 
 
 def test_statements_do_not_echo_a_value_but_expressions_do():

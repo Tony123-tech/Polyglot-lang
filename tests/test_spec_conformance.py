@@ -71,12 +71,17 @@ def test_native_dynamic_parse_failure_remains_a_runtime_error(native_ns):
     )
 
 
-def test_python_invalid_literal_parse_raises_value_error():
-    namespace = _run_python(
-        'fn spec_invalid_literal() -> i64 { "not an integer".parse::<i64>() }'
-    )
-    with pytest.raises(ValueError):
-        namespace["spec_invalid_literal"]()
+def test_python_invalid_literal_parse_is_e008_before_execution():
+    # Both backends reject a literal that cannot parse as i64 at check time:
+    # the Python lane used to defer to `int()` and raise ValueError from inside
+    # execution, which taught a different lesson than the native lane's E008.
+    from backends.errors import InvalidIntegerParseLiteralError
+
+    with pytest.raises(InvalidIntegerParseLiteralError) as caught:
+        _run_python(
+            'fn spec_invalid_literal() -> i64 { "not an integer".parse::<i64>() }'
+        )
+    assert caught.value.code == "E008"
 
 
 def test_python_dynamic_parse_failure_raises_value_error():

@@ -37,7 +37,7 @@ fn probe() -> i64 {
     if counter.top_key().unwrap_or("".to_string()) == "x".to_string() { score = score + 40; }
 
     // 80: fs::read_lines drops exactly one trailing newline
-    let path = "/tmp/polyglot_stdlib_unicode_test.txt";
+    let path = "__DATA_FILE__";
     write_text(path.clone(), "a\\nb\\n".to_string()).unwrap();
     let lines = read_lines(path).unwrap_or([].to_vec());
     if (lines.len() as i64) == 2 { score = score + 80; }
@@ -54,7 +54,10 @@ EXPECTED = 155
 
 def _compile_probe(tmp_path: Path, backend: str) -> int:
     source_path = tmp_path / "probe.poly"
-    source_path.write_text(PROBE, encoding="utf-8")
+    source_path.write_text(
+        PROBE.replace("__DATA_FILE__", str(tmp_path / "unicode.txt")),
+        encoding="utf-8",
+    )
     namespace = get_backend(backend, trusted=True).compile(
         load_program(str(source_path))
     )
@@ -65,6 +68,7 @@ def test_stdlib_unicode_probe_python(tmp_path: Path) -> None:
     assert _compile_probe(tmp_path, "python") == EXPECTED
 
 
+@pytest.mark.native
 @pytest.mark.slow
 def test_stdlib_unicode_probe_native(tmp_path: Path) -> None:
     assert _compile_probe(tmp_path, "native") == EXPECTED

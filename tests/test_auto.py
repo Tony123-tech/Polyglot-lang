@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import cast
 
+import pytest
+
 from backends import get_backend
 from backends.auto import AutoBackend
 from compiler.core.lexer import lex
@@ -83,6 +85,7 @@ def test_auto_compiles_saturating_program() -> None:
     assert "sat_add" in ns
 
 
+@pytest.mark.native
 def test_auto_compiles_parallel_program() -> None:
     source = """
     #[parallel]

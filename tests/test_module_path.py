@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._native_parity import parity_backends
 from tests.test_interpolation import ROOT
 
 
@@ -40,7 +41,7 @@ def _write_two_files(tmp_path: Path) -> Path:
 
 def test_each_file_reports_its_own_stem(tmp_path: Path) -> None:
     main = _write_two_files(tmp_path)
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(main, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         lines = [line for line in completed.stdout.splitlines() if line.strip()]

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._native_parity import parity_backends
 from tests.test_interpolation import ROOT
 
 RESULT_CHAIN = """
@@ -99,7 +100,7 @@ def _run(body: str, tmp_path: Path, backend: str) -> subprocess.CompletedProcess
 
 def _outputs(body: str, tmp_path: Path) -> dict[str, list[str]]:
     seen: dict[str, list[str]] = {}
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(body, tmp_path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         seen[backend] = [line for line in completed.stdout.splitlines() if line.strip()]
@@ -178,7 +179,7 @@ fn main() -> i64 {
 
 def test_mixed_question_mark_is_rejected(tmp_path: Path) -> None:
     messages = []
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(MIXED, tmp_path, backend)
         assert completed.returncode != 0, backend
         assert "MixedQuestionMark" in completed.stderr, (backend, completed.stderr)

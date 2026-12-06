@@ -175,7 +175,9 @@ def test_cargo_error_maps_rust_line_to_source_origin():
 
 
 def test_pretty_includes_original_and_generated_lines():
-    source = "\nfn bad() -> i64 { true }"
+    # The body must type-check: codegen now rejects `true` returned as i64
+    # before any cargo error exists (docs/diagnostic-spec.md).
+    source = "\nfn bad() -> i64 { 0 }"
     program = parse(lex(source))
     codegen = RustCodegen()
     generated = codegen.generate(program)
@@ -197,7 +199,7 @@ def test_pretty_includes_original_and_generated_lines():
     pretty = error.pretty()
 
     assert error.source_line == 2
-    assert "fn bad() -> i64 { true }" in pretty
+    assert "fn bad() -> i64 { 0 }" in pretty
     assert generated.splitlines()[rust_line - 1] in pretty
 
 
@@ -240,6 +242,7 @@ def test_pretty_includes_original_and_generated_lines():
         ),
     ],
 )
+@pytest.mark.native
 def test_native_errors_map_back_to_polyglot_source(
     source,
     expected_message,

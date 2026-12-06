@@ -15,6 +15,10 @@ from compiler.core.parser import parse
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Native caches land under build/, next to the rest of the build output.
+_BUILD = ROOT / "build"
+_BUILD.mkdir(parents=True, exist_ok=True)
+
 
 def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
@@ -197,7 +201,7 @@ def test_native_unsupported_pattern_reports_e007_not_e003():
 
     source = "fn f(x: Box<i64>) -> i64 { match x { box value => *value } }"
     with pytest.raises(UnsupportedNativePatternError) as exc_info:
-        NativeBackend(cache_dir="/tmp/m7_e007").compile(parse(lex(source)))
+        NativeBackend(cache_dir=str(_BUILD / "m7_e007")).compile(parse(lex(source)))
     text = str(exc_info.value)
     assert "error[E007]:" in text
     assert "error[E003]:" not in text
@@ -208,7 +212,7 @@ def test_e008_includes_literal_and_span():
 
     source = 'fn bad() -> i64 { "not an integer".parse::<i64>() }'
     with pytest.raises(RustCompileError) as exc_info:
-        NativeBackend(cache_dir="/tmp/m7_e008").compile(parse(lex(source)))
+        NativeBackend(cache_dir=str(_BUILD / "m7_e008")).compile(parse(lex(source)))
     text = str(exc_info.value)
     assert "error[E008]:" in text
     assert "not an integer" in text
