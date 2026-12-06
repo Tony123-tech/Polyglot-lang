@@ -321,7 +321,7 @@ class TypeAssertionError(Exception):
 
 
 _COLLECTION_ANNOTATIONS = frozenset(
-    {"Vec", "HashMap", "BTreeMap", "HashSet", "Option", "Result"}
+    {"Vec", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Option", "Result"}
 )
 
 
@@ -1057,6 +1057,17 @@ def _runtime_vec_flatten(values: list) -> list:
 
 def _runtime_vec_chain(left: list, right: list) -> list:
     return list(left) + list(right)
+
+
+def _runtime_vec_count(values: list) -> int:
+    return len(list(values))
+
+
+def _runtime_vec_flat_map(values: list, fn) -> list:
+    flat: list = []
+    for value in values:
+        flat.extend(fn(value))
+    return flat
 
 
 def _runtime_vec_step_by(values: list, step: int) -> list:
@@ -3630,6 +3641,8 @@ class Translator:
         ns["_option_xor"] = _runtime_option_xor
         ns["_vec_flatten"] = _runtime_vec_flatten
         ns["_vec_chain"] = _runtime_vec_chain
+        ns["_vec_count"] = _runtime_vec_count
+        ns["_vec_flat_map"] = _runtime_vec_flat_map
         ns["_vec_step_by"] = _runtime_vec_step_by
         ns["_vec_split_first"] = _runtime_vec_split_first
         ns["_vec_split_last"] = _runtime_vec_split_last
@@ -5184,6 +5197,11 @@ class Translator:
         resolved = self._resolve_alias_type(ty)
         if isinstance(resolved, TypeName):
             ty = resolved
+        if ty.name == "BTreeSet":
+            # The python lane has one ordered-agnostic set: a `BTreeSet` is the
+            # same `set` as a `HashSet`, so the binding type is normalised here
+            # and every set method below reaches the same lowering.
+            return "HashSet"
         if ty.name in {"HashMap", "BTreeMap"} and len(ty.args) >= 2:
             value_ty = ty.args[1]
             if isinstance(value_ty, TypeName) and value_ty.name in {
@@ -7153,6 +7171,14 @@ class Translator:
             "_handle_tail_methods",
         ),
         "first_key_value": ("_handle_collection_methods",),
+        "count": (
+            "_handle_vec_iterator_methods",
+            "_handle_tail_methods",
+        ),
+        "flat_map": (
+            "_handle_vec_iterator_methods",
+            "_handle_tail_methods",
+        ),
         "flatten": (
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
@@ -7992,6 +8018,22 @@ class Translator:
             return ast.Call(
                 func=ast.Name(id="_vec_sum", ctx=ast.Load()),
                 args=[recv],
+                keywords=[],
+            )
+        if e.method == "count" and not e.args and self._is_vec_expr(e.receiver):
+            return ast.Call(
+                func=ast.Name(id="_vec_count", ctx=ast.Load()),
+                args=[recv],
+                keywords=[],
+            )
+        if (
+            e.method == "flat_map"
+            and len(e.args) == 1
+            and self._is_vec_expr(e.receiver)
+        ):
+            return ast.Call(
+                func=ast.Name(id="_vec_flat_map", ctx=ast.Load()),
+                args=[recv, self.translate_expr(e.args[0])],
                 keywords=[],
             )
         if e.method == "product" and not e.args:
@@ -9796,6 +9838,14 @@ class Translator:
                 )
             if (
                 isinstance(e.func, Path)
+                and e.func.segments == ["BTreeSet", "new"]
+                and not e.args
+            ):
+                return ast.Call(
+                    func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
+                )
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments == ["BTreeMap", "new"]
                 and not e.args
             ):
@@ -10382,7 +10432,7 @@ class Translator:
         if (
             isinstance(expr, Call)
             and isinstance(expr.func, Path)
-            and expr.func.segments == ["HashSet", "new"]
+            and expr.func.segments in (["HashSet", "new"], ["BTreeSet", "new"])
         ):
             return "HashSet"
         if isinstance(expr, MethodCall):
@@ -10447,7 +10497,7 @@ class Translator:
         if (
             isinstance(expr, Call)
             and isinstance(expr.func, Path)
-            and expr.func.segments == ["HashSet", "new"]
+            and expr.func.segments in (["HashSet", "new"], ["BTreeSet", "new"])
         ):
             return True
         if isinstance(expr, Paren):

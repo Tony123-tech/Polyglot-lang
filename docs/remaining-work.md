@@ -50,3 +50,21 @@ them as bugs.
 - `thread::spawn` accepts the zero-argument `||` closure only; `move ||` is
   refused by name. The `Send` check reads captures from the same closure shape,
   so relaxing one means teaching the other.
+
+## Tier 3 scope: what this tranche did and did not do
+
+Landed (SPEC 8.23.22, 10.265): `count`, `flat_map`, `BTreeSet` and named rest
+patterns, with `tests/test_tier3_collections_and_patterns.py`.
+
+Not landed, and not "done" in any other sense:
+
+- A real async runtime. `async fn`, `await`, `select!` and `join!` are still the
+  suspended-frame tranche in the table above; this tree runs an async body to
+  completion on a thread.
+- `try { ... }` blocks. `?` propagates and `Result` carries the error, but a
+  scoped try block is a parse error.
+- `const fn` and compile-time evaluation beyond literal folding.
+- `VecDeque` and `LinkedList`: absent, so a program naming them fails at the
+  declaration.
+- Tuple rest with a name (`(a, ..tail)`): refused, while the slice and struct
+  forms work.

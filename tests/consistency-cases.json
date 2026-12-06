@@ -63,5 +63,13 @@
   {
     "name": "a push inside a for loop over &v",
     "source": "fn main() {\n    let mut v: Vec<i64> = Vec::new();\n    v.push(1);\n    for x in &v {\n        v.push(2);\n    }\n}\n"
+  },
+  {
+    "name": "an iterator counted and flat-mapped",
+    "source": "fn main() {\n    let v: Vec<i64> = vec![1, 2, 3];\n    print(v.iter().filter(|x| *x > 1).count());\n    let out: Vec<i64> = v.iter().flat_map(|x| vec![*x, *x]).collect();\n    print(out.len());\n}\n"
+  },
+  {
+    "name": "a named rest binds the tail of an array pattern",
+    "source": "fn main() {\n    let a: [i64; 3] = [1, 2, 3];\n    match a {\n        [first, ..rest] => {\n            print(first);\n            print(rest.len());\n        }\n        _ => { print(0); }\n    }\n}\n"
   }
 ]

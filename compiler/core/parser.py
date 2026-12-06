@@ -1056,7 +1056,15 @@ class Parser:
 
         if self.check(TokenType.DOTDOT):
             self.advance()
-            return PatRest(tok.line, tok.col)
+            rest = PatRest(tok.line, tok.col)
+            # `..rest` binds the tail instead of discarding it. The backends
+            # already read `PatBinding(inner=PatRest)`; every `..` used to be a
+            # bare rest, so the name was never consumed and `[a, ..rest]` was a
+            # parse error.
+            if self.check(TokenType.IDENT):
+                name = self.advance().value
+                return PatBinding(tok.line, tok.col, name, rest)
+            return rest
 
         if self.check(TokenType.DOTDOTEQ):
             inclusive = self.advance().type == TokenType.DOTDOTEQ

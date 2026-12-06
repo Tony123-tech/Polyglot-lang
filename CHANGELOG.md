@@ -4,6 +4,20 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `iter().count()` and `iter().flat_map(f)` are iterator operations. Neither
+  name was in the method registry, so translation fell through to the receiver
+  and Python ran `list_iterator.count()`, which asks for an argument; `flat_map`
+  did not exist at all.
+
+- `BTreeSet::new()` is a `set()`, not a bare `new()`. `HashSet` already worked,
+  so the ordered set was the only collection whose constructor reached the
+  undefined name; its binding type is normalised to `HashSet` on the python lane,
+  which does not model ordering.
+
+- `[first, ..rest]` parses and binds the tail. Every `..` used to become a bare
+  rest pattern without consuming the name, so the shape was a parse error even
+  though both backends already knew how to bind it.
+
 - Scope exits drop, on the Python lane. `drop(x)`, an `impl Drop` at the end of
   a block, the field order inside a dropping struct and the drop before
   `return` were already right, but `break` and `continue` left the loop body's
