@@ -1,0 +1,14 @@
+// expect: 7
+struct A {
+    x: i64
+}
+
+struct B {
+    a: A,
+    n: i64
+}
+
+fn main(): i64 {
+    let b: B = B { a = A { x = 3 }, n = 4 };
+    return b.a.x + b.n;
+}

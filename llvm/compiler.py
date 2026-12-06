@@ -3,6 +3,7 @@ from __future__ import annotations
 from irgen import IRGen
 from lexer import Lexer
 from parser import Parser
+from typeck import TypeChecker
 
 
 def compile_source(source: str) -> str:
@@ -10,6 +11,9 @@ def compile_source(source: str) -> str:
     lexer = Lexer(source)
     parser = Parser(lexer)
     program = parser.parse_program()
+
+    # 型別檢查先行，避免把壞程式丟給 LLVM verifier
+    TypeChecker().check(program)
 
     generator = IRGen()
     llvm_ir = generator.generate(program)

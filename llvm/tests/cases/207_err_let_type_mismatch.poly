@@ -1,0 +1,10 @@
+// expect: error
+struct P {
+    x: i64
+}
+
+fn main(): i64 {
+    let p: P = P { x = 3 };
+    let n: i64 = p;
+    return n;
+}

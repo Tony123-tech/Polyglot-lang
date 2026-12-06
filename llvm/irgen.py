@@ -20,13 +20,10 @@ from ast_nodes import (
     Var,
     While,
 )
+from errors import SemanticError
 
 ARITH_OPS = {"+": "add", "-": "sub", "*": "mul", "/": "sdiv"}
 CMP_OPS = {"==": "eq", "!=": "ne", "<": "slt", "<=": "sle", ">": "sgt", ">=": "sge"}
-
-
-class SemanticError(Exception):
-    """Raised when a program parses but violates a language rule."""
 
 
 @dataclass
@@ -210,6 +207,11 @@ class IRGen:
                 idx = self.field_index(expr.struct_name, fname)
                 fty = self.struct_defs[expr.struct_name][idx][1]
                 val = self.gen_expr(fexpr)
+                if self.is_struct(fty):
+                    # aggregates are represented by their address; store the value
+                    loaded = self.fresh()
+                    self.emit(f"  {loaded} = load %{fty}, ptr {val}")
+                    val = loaded
                 fptr = self.fresh()
                 self.emit(
                     f"  {fptr} = getelementptr inbounds {sty}, ptr {ptr}, "
@@ -302,6 +304,10 @@ class IRGen:
                 f"ptr {slot}, i32 0, i32 {idx}"
             )
             val = self.gen_expr(stmt.value)
+            if self.is_struct(fty):
+                loaded = self.fresh()
+                self.emit(f"  {loaded} = load %{fty}, ptr {val}")
+                val = loaded
             self.emit(f"  store {self.llvm_type(fty)} {val}, ptr {fptr}")
 
         elif isinstance(stmt, Return):

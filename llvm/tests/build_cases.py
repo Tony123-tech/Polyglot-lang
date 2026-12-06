@@ -434,10 +434,47 @@ case("err_unbalanced_paren", "error", main_only("    return (1 + 2;"))
 case("err_assign_to_literal", "error", main_only("    1 = 2;"))
 case("err_unterminated_struct", "error", "struct S {\n    x: i64\n")
 
+# ------------------------------------------------------ type-checking cases
+case("err_let_type_mismatch", "error", "struct P {\n    x: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 3 };\n    let n: i64 = p;\n    return n;"))
+case("err_assign_type_mismatch", "error", "struct P {\n    x: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 3 };\n    let a: i64 = 1;\n    a = p;\n    return a;"))
+case("err_unknown_type_name", "error", main_only("    let x: Foo = 1;\n    return x;"))
+case("err_return_type_mismatch", "error", "struct P {\n    x: i64\n}\n\n"
+    "fn f(p: P): i64 {\n    return p;\n}\n\n" + main_only(
+    "    let q: P = P { x = 1 };\n    return f(q);"))
+case("err_cond_struct", "error", "struct P {\n    x: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 1 };\n    if p {\n        return 1;\n    }\n    return 0;"))
+case("err_call_arg_type", "error", "struct P {\n    x: i64\n}\n\n"
+    "fn f(a: i64): i64 {\n    return a;\n}\n\n" + main_only(
+    "    let p: P = P { x = 1 };\n    return f(p);"))
+case("err_struct_missing_field", "error", "struct P {\n    x: i64,\n    y: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 1 };\n    return p.x;"))
+case("err_struct_unknown_field", "error", "struct P {\n    x: i64,\n    y: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 1, y = 2, z = 3 };\n    return p.x;"))
+case("err_struct_dup_field", "error", "struct P {\n    x: i64,\n    y: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 1, x = 2, y = 3 };\n    return p.x;"))
+case("err_struct_return_unsupported", "error", "struct P {\n    x: i64\n}\n\n"
+    "fn f(): P {\n    let p: P = P { x = 1 };\n    return p;\n}\n\n" + main_only(
+    "    return 0;"))
+case("err_binop_struct_operand", "error", "struct P {\n    x: i64\n}\n\n" + main_only(
+    "    let p: P = P { x = 1 };\n    return p + 1;"))
+case("err_div_by_zero_literal", "error", main_only("    return 7 / 0;"))
+case("err_undefined_function", "error", main_only("    return missing(1);"))
+case("err_param_count", "error", "fn f(a: i64): i64 {\n    return a;\n}\n\n" + main_only(
+    "    return f(1, 2);"))
+case("err_no_main", "error", "fn helper(): i64 {\n    return 1;\n}\n")
+
+# ------------------------------------------------------------- nested structs
+case("nested_struct_init", 7, "struct A {\n    x: i64\n}\n\nstruct B {\n    a: A,\n    n: i64\n}\n\n" + main_only(
+    "    let b: B = B { a = A { x = 3 }, n = 4 };\n    return b.a.x + b.n;"))
+case("nested_struct_field_assign", 13, "struct A {\n    x: i64\n}\n\nstruct B {\n    a: A,\n    n: i64\n}\n\n" + main_only(
+    "    let b: B = B { a = A { x = 3 }, n = 4 };\n    b.a = A { x = 9 };\n    return b.a.x + b.n;"))
+
 
 def main() -> None:
-    if len(CASES) != 206:
-        raise SystemExit(f"expected 206 cases, got {len(CASES)}")
+    if len(CASES) != 223:
+        raise SystemExit(f"expected 223 cases, got {len(CASES)}")
     CASES_DIR.mkdir(parents=True, exist_ok=True)
     for old in CASES_DIR.glob("*.poly"):
         old.unlink()

@@ -1,0 +1,5 @@
+// expect: error
+fn main(): i64 {
+    let x: Foo = 1;
+    return x;
+}
