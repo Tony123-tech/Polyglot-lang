@@ -1506,6 +1506,14 @@ class Parser:
                         if part:
                             left = Field(tok.line, tok.col, left, part)
                     continue
+                # `expr.await` is a postfix operator, so `work().await` binds
+                # the await to the call result. Without this branch `await`
+                # (a keyword token, not an IDENT) was a parse error and the
+                # only working form was the prefix `await expr`.
+                if self.check(TokenType.AWAIT):
+                    self.advance()
+                    left = Await(tok.line, tok.col, left)
+                    continue
                 if not self.check(TokenType.IDENT):
                     self.error("expected field or method name after '.'")
                 m = self.advance()

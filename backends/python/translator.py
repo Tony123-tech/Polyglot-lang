@@ -35,6 +35,8 @@ In expression position they raise TranslateError (Rust semantics).
 from __future__ import annotations
 
 import ast
+import asyncio
+import inspect
 import itertools
 import math
 import re
@@ -1057,6 +1059,70 @@ def _runtime_vec_flatten(values: list) -> list:
 
 def _runtime_vec_chain(left: list, right: list) -> list:
     return list(left) + list(right)
+
+
+def _runtime_block_on(value):
+    """Drive a coroutine to completion on a private event loop.
+
+    The awaited frame really suspends and the loop resumes it, which is what
+    `block_on` promises. Two frames cannot run *at once* yet: nothing here
+    yields to another task, so `join!` will need a scheduler rather than a
+    second call to this function.
+    """
+
+    if not inspect.iscoroutine(value):
+        return value
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError(
+            "`block_on` cannot run inside an event loop; await the value instead"
+        )
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(value)
+    finally:
+        loop.close()
+
+
+async def _runtime_yield_now():
+    """Give the event loop a chance to resume another frame."""
+
+    await asyncio.sleep(0)
+
+
+def _runtime_join(*values):
+    """Run every future to completion on one loop and return their results.
+
+    This is `join!`: the frames interleave, so a `yield_now` inside one frame
+    lets the other make progress. Anything that is not a coroutine is passed
+    through as an already-settled value.
+    """
+
+    coros = [value for value in values if inspect.iscoroutine(value)]
+    if not coros:
+        return list(values)
+    if len(coros) != len(values):
+        for extra in coros:
+            extra.close()
+        raise RuntimeError("`join!` needs a future in every position")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("`join!` cannot run inside an event loop")
+
+    async def gather_all():
+        return list(await asyncio.gather(*values))
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(gather_all())
+    finally:
+        loop.close()
 
 
 def _runtime_vec_count(values: list) -> int:
@@ -3276,6 +3342,10 @@ class Translator:
         self._vec_dyn_bindings: dict[str, str] = {}
         self._lane_hint: tuple[str, int, str | None] | None = None
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
+        # How many `async fn` bodies enclose the expression being translated.
+        # `await` is only legal at a depth above zero, and the Python lane needs
+        # the depth to decide between `await` and a refusal.
+        self._async_fn_depth = 0
         # One entry per open block scope: the droppable bindings that scope
         # owns, as (name, declaration line). CPython's refcount runs `__del__`
         # at frame exit, which is far too late for `break` out of a loop body
@@ -3328,6 +3398,7 @@ class Translator:
         self.type_alias_params.clear()
         self._vec_dyn_bindings.clear()
         self._loop_contexts.clear()
+        self._async_fn_depth = 0
         self._drop_scopes = []
         self._loop_scope_depths = []
         self._temp_counter = 0
@@ -3642,6 +3713,9 @@ class Translator:
         ns["_vec_flatten"] = _runtime_vec_flatten
         ns["_vec_chain"] = _runtime_vec_chain
         ns["_vec_count"] = _runtime_vec_count
+        ns["_block_on"] = _runtime_block_on
+        ns["_join"] = _runtime_join
+        ns["_yield_now"] = _runtime_yield_now
         ns["_vec_flat_map"] = _runtime_vec_flat_map
         ns["_vec_step_by"] = _runtime_vec_step_by
         ns["_vec_split_first"] = _runtime_vec_split_first
@@ -3968,6 +4042,8 @@ class Translator:
         previous_return_numeric = self._return_numeric_type
         self._return_numeric_type = self._numeric_type_name(fn.ret)
         previous_return_type_name = self._return_type_name
+        previous_async_depth = self._async_fn_depth
+        self._async_fn_depth = previous_async_depth + (1 if fn.is_async else 0)
         previous_return_type = getattr(self, "_return_type", None)
         self._return_type = fn.ret
         self._return_type_name = (
@@ -4002,6 +4078,7 @@ class Translator:
             self._return_numeric_type = previous_return_numeric
             self._return_type_name = previous_return_type_name
             self._return_type = previous_return_type
+            self._async_fn_depth = previous_async_depth
             self._vec_dyn_bindings = previous_vec_dyn
         if not body:
             body = [ast.Pass()]
@@ -9836,6 +9913,32 @@ class Translator:
                 return ast.Call(
                     func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
                 )
+            if not e.args and (
+                (isinstance(e.func, Ident) and e.func.name == "yield_now")
+                or (
+                    isinstance(e.func, Path)
+                    and e.func.segments[-1:] == ["yield_now"]
+                    and e.func.segments[0] in ("yield_now", "task", "std")
+                )
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_yield_now", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if len(e.args) == 1 and (
+                (isinstance(e.func, Ident) and e.func.name == "block_on")
+                or (
+                    isinstance(e.func, Path)
+                    and e.func.segments[-1:] == ["block_on"]
+                    and e.func.segments[0] in ("block_on", "future", "std")
+                )
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_block_on", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
             if (
                 isinstance(e.func, Path)
                 and e.func.segments == ["BTreeSet", "new"]
@@ -10052,11 +10155,14 @@ class Translator:
         if isinstance(e, MacroCall):
             return self._translate_macro(e)
         if isinstance(e, Await):
-            raise TranslateError(
-                "Await requires async context",
-                e.line,
-                e.col,
-            )
+            if self._async_fn_depth <= 0:
+                raise TranslateError(
+                    "`await` outside an `async fn`: wrap the caller in `async fn` "
+                    "and drive it with `block_on`",
+                    e.line,
+                    e.col,
+                )
+            return ast.Await(value=self.translate_expr(e.expr))
         if isinstance(e, Try):
             if isinstance(e.expr, MethodCall) and e.expr.method == "parse":
                 value = self.translate_expr(e.expr.receiver)
@@ -10747,6 +10853,12 @@ class Translator:
         )
 
     def _translate_macro(self, m: MacroCall) -> ast.expr:
+        if m.path == "join":
+            return ast.Call(
+                func=ast.Name(id="_join", ctx=ast.Load()),
+                args=[self.translate_expr(a) for a in m.args],
+                keywords=[],
+            )
         if m.path == "asm":
             raise TranslateError(
                 "`asm!` needs a register file, and this backend compiles to "

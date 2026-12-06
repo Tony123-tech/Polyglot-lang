@@ -4,6 +4,22 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `expr.await` parses. `await` is a keyword token, and the postfix `.` branch
+  only accepted an identifier, so `work().await` was `expected field or method
+  name after '.'` and the only usable spelling was the prefix `await work()`.
+
+- `await` inside an `async fn` lowers to `await`. The `Await` branch refused
+  every occurrence with `Await requires async context`, including the legal
+  ones, so an `async fn` body could not await anything; the translator now
+  tracks how deep inside `async fn` it is, and the refusal only fires below
+  that, naming `async fn` and `block_on`.
+
+- `block_on(future)`, `join!(a, b)` and `yield_now().await` drive frames. An
+  `async fn` called from `main` used to hand back a coroutine object that
+  nothing could run; `block_on` runs one on a private loop, `join!` runs two and
+  returns their results, and `yield_now` is the suspension point that makes the
+  interleaving visible.
+
 - `iter().count()` and `iter().flat_map(f)` are iterator operations. Neither
   name was in the method registry, so translation fell through to the receiver
   and Python ran `list_iterator.count()`, which asks for an argument; `flat_map`

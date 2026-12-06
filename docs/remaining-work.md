@@ -54,13 +54,19 @@ them as bugs.
 ## Tier 3 scope: what this tranche did and did not do
 
 Landed (SPEC 8.23.22, 10.265): `count`, `flat_map`, `BTreeSet` and named rest
-patterns, with `tests/test_tier3_collections_and_patterns.py`.
+patterns, with `tests/test_tier3_collections_and_patterns.py`. Then the async
+frame (SPEC 8.23.23, 10.266): `expr.await` parses, `await` lowers inside an
+`async fn`, `block_on` drives one frame, `join!(a, b)` interleaves two, and
+`yield_now().await` is a suspension point, with
+`tests/test_tier3_async_frame.py`.
 
 Not landed, and not "done" in any other sense:
 
-- A real async runtime. `async fn`, `await`, `select!` and `join!` are still the
-  suspended-frame tranche in the table above; this tree runs an async body to
-  completion on a thread.
+- A task scheduler. The frame suspends and two frames take turns on one thread,
+  but there is no `spawn`, no `JoinHandle`, no cancellation, no `select!` and no
+  timer (`sleep`), so nothing can wait on the outside world or be stopped early.
+  `join!` is a single `gather` on one private loop, not a scheduler with a
+  queue.
 - `try { ... }` blocks. `?` propagates and `Result` carries the error, but a
   scoped try block is a parse error.
 - `const fn` and compile-time evaluation beyond literal folding.
