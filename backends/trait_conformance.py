@@ -367,6 +367,91 @@ def _check_one_call(
             )
 
 
+_NOT_SEND = {"Rc", "Cell", "RefCell"}
+
+
+def _initialiser_type(init: ast.Expr) -> str | None:
+    """The type name a `let` initialiser constructs, when it names one."""
+    if isinstance(init, ast.Call) and isinstance(init.func, ast.Path):
+        segments = init.func.segments
+        if segments and segments[-1] == "new" and len(segments) > 1:
+            return segments[-2]
+        if (
+            segments
+            and segments[-1] in {"clone", "from", "default"}
+            and len(segments) > 1
+        ):
+            return segments[-2]
+        if segments:
+            return segments[-1]
+    if isinstance(init, ast.StructLiteral):
+        return init.path.split("::")[-1]
+    return None
+
+
+def _binding_types(block: ast.Block) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for node in _walk(block, set()):
+        if not isinstance(node, ast.LetStmt):
+            continue
+        name = getattr(node.pattern, "name", None)
+        if not isinstance(name, str):
+            continue
+        if isinstance(node.ty, ast.TypeName) and not node.ty.args:
+            found[name] = node.ty.name
+            continue
+        inferred = _initialiser_type(node.value)
+        if inferred is not None:
+            found[name] = inferred
+    return found
+
+
+def _spawn_closure(call: ast.Call) -> ast.Closure | None:
+    if not isinstance(call.func, ast.Path):
+        return None
+    if call.func.segments not in (["thread", "spawn"], ["spawn"]):
+        return None
+    if len(call.args) != 1 or not isinstance(call.args[0], ast.Closure):
+        return None
+    return call.args[0]
+
+
+def _check_thread_send(items: list[ast.Item]) -> None:
+    """A closure handed to `thread::spawn` may not carry a `!Send` handle.
+
+    `Rc`, `Cell` and `RefCell` are single-threaded by construction: sharing one
+    across threads is the data race their counters do not guard. The Python
+    backend copies captured values, so it cannot notice; the rule has to be
+    static, and it is a property of the trait, so it lives here.
+    """
+    for fn in (item for item in items if isinstance(item, ast.FnDecl) and item.body):
+        locals_ = _binding_types(fn.body)
+        for node in _walk(fn.body, set()):
+            if not isinstance(node, ast.Call):
+                continue
+            closure = _spawn_closure(node)
+            if closure is None:
+                continue
+            captured: dict[str, int] = {}
+            for inner in _walk(closure.body, set()):
+                if isinstance(inner, ast.Ident) and inner.name in locals_:
+                    captured.setdefault(inner.name, inner.line)
+            for name in sorted(captured):
+                type_name = locals_[name]
+                if type_name not in _NOT_SEND:
+                    continue
+                raise TraitConformanceError(
+                    headline=f"`{type_name}<_>` cannot be sent between threads safely",
+                    reason=f"the closure passed to `thread::spawn` captures "
+                    f"`{name}`, whose type is `{type_name}`, and `{type_name}` "
+                    f"is not `Send`",
+                    help_text="use `Arc` for shared ownership across threads, "
+                    "or keep the value on one thread",
+                    line=captured[name],
+                    col=0,
+                )
+
+
 def _callee_name(func: ast.Expr) -> str | None:
     if isinstance(func, ast.Ident):
         return func.name
@@ -476,3 +561,4 @@ def check_trait_conformance(program: ast.Program) -> None:
     _check_impl_associated_types(items)
     _check_higher_ranked_bounds(items)
     _check_call_bounds(items)
+    _check_thread_send(items)

@@ -4,6 +4,15 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Scope exits drop, on the Python lane. `drop(x)`, an `impl Drop` at the end of
+  a block, the field order inside a dropping struct and the drop before
+  `return` were already right, but `break` and `continue` left the loop body's
+  locals alive until the function returned, so their destructors ran in the
+  wrong order. The translator now records the droppable bindings of every open
+  block and emits the reverse-order drop at the block tail and before a
+  `break`/`continue` that leaves it. `mem::forget(x)` is supported and is a
+  move: the destructor never runs, and using `x` afterwards is `E009`.
+
 - Trait conformance is now a shared pre-pass (`backends/trait_conformance.py`),
   so an impl that does not match its trait and a call that cannot satisfy a
   bound are `E001` on both lanes, with the same headline and the same line:

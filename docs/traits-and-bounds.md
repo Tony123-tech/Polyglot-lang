@@ -62,6 +62,22 @@ error[E001]: the closure parameter `v` does not match `for<'a> Fn(&'a i64) -> i6
 A closure with an unannotated parameter is not checked: its type is inferred by
 the backend, and this pass does not infer.
 
+## `Send`: a closure handed to a thread may not carry a `!Send` handle
+
+`Rc`, `Cell` and `RefCell` are single-threaded by construction, so a closure
+passed to `thread::spawn` that captures one is refused:
+
+```
+error[E001]: `Rc<_>` cannot be sent between threads safely
+  reason: the closure passed to `thread::spawn` captures `a`, whose type is `Rc`, and `Rc` is not `Send`
+  help: use `Arc` for shared ownership across threads, or keep the value on one thread
+```
+
+The captured type is read from the binding's initialiser (`Rc::new(...)`,
+`Cell::new(...)`, `RefCell::new(...)`) or from a bare annotation. The Python
+lane copies captured values and so cannot notice this at run time; the rule has
+to be static, and it is a property of the trait, so it lives in the same pass.
+
 ## GAT use sites
 
 `Self::Item<'a>` parses because a lifetime may occupy a type-argument slot

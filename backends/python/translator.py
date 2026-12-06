@@ -652,6 +652,34 @@ def _runtime_drop(*values) -> None:
         hook()
 
 
+def _scope_drop(value) -> None:
+    """Run a binding's destructor at the end of its scope, as Rust does.
+
+    CPython would wait for the frame to die, which is the wrong moment for a
+    `break` out of a loop body or a nested block. `_runtime_drop` is idempotent,
+    so a value already dropped or moved is left alone.
+    """
+
+    _runtime_drop(value)
+
+
+def _runtime_mem_forget(value):
+    """`mem::forget(value)`: the destructor never runs.
+
+    The value is not leaked in the Rust sense (Python still owns the object),
+    but the observable contract is the same one the checker enforces: the
+    binding is gone, and no `impl Drop` runs for it.
+    """
+
+    try:
+        value._polyglot_dropped = True
+    except AttributeError:
+        # A slot-only object cannot carry the flag; the value has no
+        # destructor to skip, so forgetting it needs no marker.
+        return None
+    return None
+
+
 def _runtime_non_exhaustive_match(scrutinee_type: str) -> None:
     raise RuntimeError(f"non-exhaustive {scrutinee_type} match reached at runtime")
 
@@ -2420,6 +2448,11 @@ class _Strong:
         self.count += 1
         return self
 
+    def strong_count(self) -> int:
+        # `a.strong_count()` on the handle. Without this method the attribute
+        # lookup fell through to the owned value, which has no such name.
+        return self.count
+
     def __getattr__(self, name):
         # An owner handle forwards method calls to the value it owns, so
         # `Arc::new(Mutex::new(x)).lock()` reaches the lock.
@@ -2427,6 +2460,42 @@ class _Strong:
 
     def __repr__(self) -> str:
         return repr(self.value)
+
+
+class _Cell:
+    """`Cell<T>` on the Python backend: interior mutability with no guard.
+
+    Rust only lets `get` out a `Copy` value and `replace`/`take` hand the old
+    one back by value; there is no borrow to check, which is the whole point of
+    the type. The Python object just holds the value, so a `set` is visible to
+    every holder of the handle.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value) -> None:
+        self.value = value
+
+    def replace(self, value):
+        old = self.value
+        self.value = value
+        return old
+
+    def take(self):
+        return self.replace(None)
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
+def _runtime_cell_new(value) -> _Cell:
+    return _Cell(value)
 
 
 def _runtime_strong_new(value) -> _Strong:
@@ -3196,6 +3265,13 @@ class Translator:
         self._vec_dyn_bindings: dict[str, str] = {}
         self._lane_hint: tuple[str, int, str | None] | None = None
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
+        # One entry per open block scope: the droppable bindings that scope
+        # owns, as (name, declaration line). CPython's refcount runs `__del__`
+        # at frame exit, which is far too late for `break` out of a loop body
+        # or for a nested block; these lists let the translator emit the drop
+        # where Rust would.
+        self._drop_scopes: list[list[tuple[str, int]]] = []
+        self._loop_scope_depths: list[int] = []
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
         self._copy_struct_types: set[str] = set()
@@ -3241,6 +3317,8 @@ class Translator:
         self.type_alias_params.clear()
         self._vec_dyn_bindings.clear()
         self._loop_contexts.clear()
+        self._drop_scopes = []
+        self._loop_scope_depths = []
         self._temp_counter = 0
         self._binding_types.clear()
         self._copy_struct_types.clear()
@@ -3495,6 +3573,9 @@ class Translator:
         ns["_LaneMask"] = _LaneMask
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
+        ns["_cell_new"] = _runtime_cell_new
+        ns["_mem_forget"] = _runtime_mem_forget
+        ns["_scope_drop"] = _scope_drop
         ns["_polyglot_deref"] = _runtime_deref
         ns["_pin_new"] = _runtime_pin_new
         ns["_phantom_data"] = _runtime_phantom_data
@@ -4674,6 +4755,9 @@ class Translator:
 
     def translate_stmt(self, s: Stmt) -> list[ast.stmt]:
         if isinstance(s, LetStmt):
+            pattern = s.pattern
+            if isinstance(pattern, PatIdent):
+                self._note_droppable_binding(pattern.name, s.ty, s.value)
             if (
                 isinstance(s.pattern, PatIdent)
                 and isinstance(s.value, MethodCall)
@@ -5006,6 +5090,7 @@ class Translator:
         previous_slots = set(self._slot_bindings)
         previous_immutable = set(self._immutable_bindings)
         previous_numeric = dict(self._numeric_types)
+        self._drop_scopes.append([])
         try:
             body: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -5021,13 +5106,77 @@ class Translator:
                         body.append(ast.Expr(value=self.translate_expr(block.tail)))
                 else:
                     body.append(ast.Expr(value=self.translate_expr(block.tail)))
+            # A block's own bindings drop at its exit, innermost last, in
+            # reverse declaration order. `_runtime_drop` is idempotent, so a
+            # value already moved or dropped elsewhere is skipped there.
+            for name, _line in reversed(self._drop_scopes[-1]):
+                body.append(self._scope_drop(name))
             if not body:
                 body = [ast.Pass()]
             return body
         finally:
+            self._drop_scopes.pop()
             self._slot_bindings = previous_slots
             self._immutable_bindings = previous_immutable
             self._numeric_types = previous_numeric
+
+    def _scope_drop(self, name: str) -> ast.stmt:
+        return ast.Expr(
+            value=ast.Call(
+                func=ast.Name(id="_scope_drop", ctx=ast.Load()),
+                args=[ast.Name(id=name, ctx=ast.Load())],
+                keywords=[],
+            )
+        )
+
+    def _scope_drop_statements(
+        self, from_depth: int, before_line: int
+    ) -> list[ast.stmt]:
+        """Drops for every open scope at or below `from_depth`.
+
+        Used by `break`/`continue`: the bindings those scopes own are live at
+        the jump, and Rust drops them there. A binding declared after the jump
+        cannot be live, so its declaration line filters it out.
+        """
+        statements: list[ast.stmt] = []
+        for scope in reversed(self._drop_scopes[from_depth:]):
+            for name, line in reversed(scope):
+                if line and before_line and line >= before_line:
+                    continue
+                statements.append(self._scope_drop(name))
+        return statements
+
+    def _note_droppable_binding(
+        self, name: str, annotation: Type | None, value: Expr | None
+    ) -> None:
+        if not self._drop_scopes:
+            return
+        droppable = False
+        if (
+            isinstance(annotation, TypeName)
+            and annotation.name in self._drop_struct_types
+        ):
+            droppable = True
+        elif (
+            isinstance(value, StructLiteral)
+            and value.path.split("::")[-1] in self._drop_struct_types
+        ):
+            droppable = True
+        elif isinstance(value, Ident) and self._binding_is_droppable(value.name):
+            droppable = True
+        elif (
+            isinstance(value, MethodCall)
+            and value.method == "clone"
+            and isinstance(value.receiver, Ident)
+        ):
+            droppable = self._binding_is_droppable(value.receiver.name)
+        if droppable:
+            self._drop_scopes[-1].append(
+                (name, getattr(annotation, "line", 0) or getattr(value, "line", 0))
+            )
+
+    def _binding_is_droppable(self, name: str) -> bool:
+        return any(name == held for scope in self._drop_scopes for held, _ in scope)
 
     def _binding_type_with_nested(self, ty: TypeName) -> str:
         """Encode a TypeName preserving nested collection kinds (one level)."""
@@ -5335,12 +5484,18 @@ class Translator:
             if not matches:
                 raise TranslateError(f"unknown loop label `{label}`", line, col)
             index = matches[-1]
+        depth = (
+            self._loop_scope_depths[index]
+            if index < len(self._loop_scope_depths)
+            else len(self._drop_scopes)
+        )
+        drops = self._scope_drop_statements(depth, line)
         if index == len(self._loop_contexts) - 1:
-            return [ast.Break() if kind == "break" else ast.Continue()]
+            return drops + [ast.Break() if kind == "break" else ast.Continue()]
         flag = self._loop_contexts[index][1 if kind == "break" else 2]
         if flag is None:
             raise TranslateError(f"loop label `{label}` has no control flag", line, col)
-        return [self._assign_flag(flag), ast.Break()]
+        return drops + [self._assign_flag(flag), ast.Break()]
 
     def _flag_check_statements(self) -> list[ast.stmt]:
         """Emit checks after a loop for control targeting an enclosing loop."""
@@ -5401,10 +5556,12 @@ class Translator:
     ) -> ast.While:
         test = self.translate_expr(w.cond)
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             body = self.translate_block_as_body(w.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
         return ast.While(test=test, body=body, orelse=[])
 
     def translate_while_let(
@@ -5429,10 +5586,12 @@ class Translator:
                 w.pattern.col,
             )
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             body = self.translate_block_as_body(w.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
         for name, value in reversed(list(bindings.items())):
             body.insert(
                 0,
@@ -5499,6 +5658,7 @@ class Translator:
         if slot_name is not None:
             self._slot_bindings.add(slot_name)
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             if isinstance(f.pattern, PatIdent):
                 name = f.pattern.name
@@ -5525,6 +5685,7 @@ class Translator:
                 body = self.translate_block_as_body(f.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
             if slot_name is not None and not slot_was_bound:
                 self._slot_bindings.discard(slot_name)
         return ast.For(target=target, iter=iter_expr, body=body, orelse=[])
@@ -5581,10 +5742,12 @@ class Translator:
         context: tuple[str | None, str | None, str | None] = (None, None, None),
     ) -> ast.While:
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             body = self.translate_block_as_body(lp.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
         return ast.While(test=ast.Constant(value=True), body=body, orelse=[])
 
     def translate_if_stmt(self, ifx: IfExpr) -> ast.If:
@@ -9382,6 +9545,9 @@ class Translator:
                 ["Arc", "new"],
                 ["Rc", "strong_count"],
                 ["Arc", "strong_count"],
+                ["Rc", "clone"],
+                ["Arc", "clone"],
+                ["Cell", "new"],
                 ["RefCell", "new"],
                 ["UnsafeCell", "new"],
                 ["ManuallyDrop", "new"],
@@ -9487,6 +9653,24 @@ class Translator:
                         args=[self.translate_expr(e.args[0])],
                         keywords=[],
                     )
+                if segment == "clone" and len(e.args) == 1:
+                    # `Rc::clone(&a)` is the associated-function spelling of
+                    # `a.clone()`; both must raise the count once.
+                    return ast.Call(
+                        func=ast.Name(id="_clone", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0] == "Cell":
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            "`Cell::new` takes one argument", e.line, e.col
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_cell_new", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
                 if segment == "new" and len(e.args) == 1:
                     return ast.Call(
                         func=ast.Name(id="_strong_new", ctx=ast.Load()),
@@ -9503,6 +9687,19 @@ class Translator:
                     f"`{e.func.segments[0]}::{segment}` takes one argument",
                     e.line,
                     e.col,
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments in (["mem", "forget"], ["std", "mem", "forget"])
+                and len(e.args) == 1
+            ):
+                # `mem::forget(x)` ends the value's life without running its
+                # destructor. On Python that means marking it dropped so the
+                # frame-exit `__del__` stays quiet, and running nothing else.
+                return ast.Call(
+                    func=ast.Name(id="_mem_forget", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
                 )
             if (
                 isinstance(e.func, Path)

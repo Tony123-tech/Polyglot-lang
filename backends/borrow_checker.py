@@ -506,6 +506,22 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 return readable(e.operand.name, e, new_borrow=True)
             return v_expr(e.operand)
         if isinstance(e, Call):
+            if isinstance(e.func, Path) and e.func.segments in (
+                ["mem", "forget"],
+                ["std", "mem", "forget"],
+            ):
+                # `mem::forget(x)` takes `x` by value like `drop(x)`: the
+                # binding ends here, and using it afterwards is a move error.
+                if len(e.args) != 1:
+                    fail(
+                        "`mem::forget` expects 1 argument",
+                        "call `mem::forget(x)`",
+                        e,
+                    )
+                a = e.args[0]
+                if isinstance(a, Ident):
+                    return consume(a.name, "move", e)
+                return v_expr(a)
             if isinstance(e.func, Ident) and e.func.name == "drop":
                 if len(e.args) != 1:
                     fail("`drop` expects 1 argument", "call `drop(x)`", e)

@@ -55,5 +55,9 @@
   {
     "name": "impl declares an associated type the trait does not",
     "source": "trait Container {\n    type Item;\n    fn get(&self) -> i64;\n}\n\nstruct Boxed { value: i64 }\n\nimpl Container for Boxed {\n    type Wrong = i64;\n    fn get(&self) -> i64 { 1 }\n}\n"
+  },
+  {
+    "name": "an Rc captured by a spawned thread",
+    "source": "use std::thread;\n\nfn main() {\n    let a = Rc::new(5);\n    let h = thread::spawn(|| {\n        print(a.strong_count());\n    });\n    h.join();\n}\n"
   }
 ]
