@@ -4,6 +4,42 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `f64::NAN`, `f64::INFINITY`, `f64::NEG_INFINITY`, `f64::EPSILON`, `f64::MAX`
+  and `f64::MIN` are constants, and `is_nan()`, `is_infinite()`, `is_finite()`
+  answer for a float without a comparison, because `NaN == NaN` cannot ask the
+  question. `f64::NAN.is_nan()` is `true`; printing still says `nan`.
+
+- `LinkedList`, `FrozenSet` and `BitSet` exist. A list pushes and pops at both
+  ends, reads `front`/`back` as `Option`, and has no index, because the real
+  container has none. A frozen set is built by `set.freeze()` and is hashable;
+  a bit set holds indices and counts set bits. `LinkedList` lowers to
+  `std::collections::LinkedList`; the native lane refuses the other two and
+  `freeze()` by name with `E007`.
+
+- `a..<b` parses as the half-open range wherever `..` does, and `(1..<4).count()`
+  is `3` — an argument-less `count()` is a length, not python's two-argument
+  `range.count`.
+
+- `f"hi {name}, n={n}"` splices values into a string. Holes are expressions,
+  `{{`/`}}` are literal braces, and a bool renders as `true`/`false`. The value
+  lowers to plain string concatenation, so the native lane needs only
+  `format!("{}", ..)`. Format specifications are not part of it.
+
+- `42.to_string()` lexes as an integer, a dot and a name, instead of a float
+  literal with a stray name, which used to be `E003 expected RPAREN`. `1.` is
+  still a float and `1..5` is still a range.
+
+- Exceptions are declarable and catchable: `exception Name { field: Type }`,
+  `raise expr;` and `catch { .. } handle e: T { .. }`, with `e.field` readable,
+  `raise e;` rethrowing, and `e.cause()` returning the handled exception through
+  `__context__`. An exception that escapes is `E002` at the line and column of
+  the `raise`; `panic` now carries its position too, so `at: <unknown>` is gone.
+  Native, zig, wasm and c99 refuse the declaration, the `raise` or the `catch`
+  by name instead of failing inside their toolchains.
+
+- `transpose()` moves the nesting both ways: `Ok(Some(1))`, `Ok(None)`,
+  `Some(Ok(2))`, `None`, refusing a value whose inner type is the wrong shape.
+
 - `try { ... }` is an expression of `Result<T, E>`. A `?` inside it failed the
   whole enclosing function before; the block now catches its own error and
   yields `Err(e)`. `try { Ok(1) }` is `Ok(1)`, not `Ok(Ok(1))`. `return`,

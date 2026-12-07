@@ -2,7 +2,7 @@
 Recursive-descent + Pratt parser for Polyglot.
 
 Imports the lexer from compiler/core/lexer.py:
-    from compiler.core.lexer import Token, TokenType
+    from compiler.core.lexer import Token, TokenType, lex as lex_source
 
 Covers roadmap layer 2:
 
@@ -36,8 +36,10 @@ Type layer:
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
+from typing import NoReturn
 
 from compiler.core.ast_nodes import (
     ArrayExpr,
@@ -49,6 +51,7 @@ from compiler.core.ast_nodes import (
     Break,
     Call,
     Cast,
+    CatchBlock,
     Closure,
     CompoundAssign,
     ConstDecl,
@@ -57,6 +60,7 @@ from compiler.core.ast_nodes import (
     EnumDecl,
     EnumVariant,
     ErrDeferStmt,
+    ExceptionDecl,
     Expr,
     ExprStmt,
     Field,
@@ -106,6 +110,7 @@ from compiler.core.ast_nodes import (
     PatTuple,
     PatWildcard,
     Program,
+    Raise,
     Range,
     RepeatArray,
     ResultErr,
@@ -141,6 +146,7 @@ from compiler.core.ast_nodes import (
     WhileLet,
 )
 from compiler.core.lexer import Token, TokenType
+from compiler.core.lexer import lex as lex_source
 
 # ---------------------------------------------------------------------------
 # Errors
@@ -214,6 +220,7 @@ class Parser:
         {
             TokenType.FN,
             TokenType.STRUCT,
+            TokenType.EXCEPTION,
             TokenType.ENUM,
             TokenType.IMPL,
             TokenType.TRAIT,
@@ -285,7 +292,7 @@ class Parser:
                 )
             seen.add(bound.name)
 
-    def error(self, msg: str, tok: Token | None = None):
+    def error(self, msg: str, tok: Token | None = None) -> NoReturn:
         tok = tok or self.peek()
         raise ParseError(msg, tok.line, tok.col)
 
@@ -438,6 +445,8 @@ class Parser:
             )
         if tok.type == TokenType.STRUCT:
             return self.parse_struct(is_pub, attributes=attrs)
+        if tok.type == TokenType.EXCEPTION:
+            return self.parse_exception()
         if tok.type == TokenType.UNION:
             return self.parse_union(is_pub, attributes=attrs)
         if tok.type == TokenType.ENUM:
@@ -670,6 +679,25 @@ class Parser:
             is_pub,
             attributes or [],
         )
+
+    def parse_exception(self) -> ExceptionDecl:
+        """`exception Name { field: Type, .. }`; the body must have a field."""
+        tok = self.expect(TokenType.EXCEPTION)
+        name = self.expect(TokenType.IDENT).value
+        fields: list[tuple[str, Type, bool]] = []
+        self.expect(TokenType.LBRACE)
+        while not self.check(TokenType.RBRACE):
+            field_pub = bool(self.eat(TokenType.PUB))
+            fname = self.expect(TokenType.IDENT).value
+            self.expect(TokenType.COLON)
+            fty = self.parse_type()
+            fields.append((fname, fty, field_pub))
+            if not self.eat(TokenType.COMMA):
+                break
+        self.expect(TokenType.RBRACE)
+        if not fields:
+            self.error("an exception needs at least one field", tok)
+        return ExceptionDecl(tok.line, tok.col, name, fields)
 
     def parse_union(
         self, is_pub: bool, *, attributes: list[Attr] | None = None
@@ -1213,7 +1241,14 @@ class Parser:
         ):
             start = self.parse_prefix()
             if self.check(TokenType.DOTDOT) or self.check(TokenType.DOTDOTEQ):
-                inclusive = self.advance().type == TokenType.DOTDOTEQ
+                dot = self.advance()
+                inclusive = dot.type == TokenType.DOTDOTEQ
+                if (
+                    not inclusive
+                    and self.check(TokenType.LT)
+                    and self.tokens[self.i].pos == dot.pos + 2
+                ):
+                    self.advance()
                 end = None if self._pattern_ends_here() else self.parse_prefix()
                 return PatRange(tok.line, tok.col, start, end, inclusive)
             return PatLiteral(tok.line, tok.col, start)
@@ -1290,6 +1325,17 @@ class Parser:
 
     # ---- statements --------------------------------------------------------
 
+    def parse_catch(self) -> CatchBlock:
+        """`catch { body } handle name: T { handler }`."""
+        tok = self.expect(TokenType.CATCH)
+        body = self.parse_block()
+        self.expect(TokenType.HANDLE)
+        name = self.expect(TokenType.IDENT).value
+        self.expect(TokenType.COLON)
+        ty = self.parse_type()
+        handler = self.parse_block()
+        return CatchBlock(tok.line, tok.col, body, name, ty, handler)
+
     def parse_block(self) -> Block:
         tok = self.expect(TokenType.LBRACE)
         stmts: list[Stmt] = []
@@ -1323,6 +1369,10 @@ class Parser:
 
             if self.check(TokenType.DEFER):
                 stmts.append(self.parse_defer())
+                continue
+
+            if self.check(TokenType.CATCH):
+                stmts.append(self.parse_catch())
                 continue
 
             e = self.parse_expr()
@@ -1416,6 +1466,96 @@ class Parser:
 
     # ---- expressions (Pratt) ----------------------------------------------
 
+    def _parse_format_string(self, tok: Token) -> Expr:
+        """Turn `f"hi {name}, {n}"` into `"hi " + _fmt(name) + ", " + _fmt(n)`.
+
+        Each hole is source text, so it is lexed and parsed as a normal
+        expression and the result is an ordinary string concatenation that
+        every backend already lowers.
+        """
+        text = tok.value
+        parts: list[tuple[str, str]] = []
+        buf: list[str] = []
+        index = 0
+        while index < len(text):
+            ch = text[index]
+            if ch == "{":
+                if index + 1 < len(text) and text[index + 1] == "{":
+                    buf.append("{")
+                    index += 2
+                    continue
+                depth = 1
+                cursor = index + 1
+                in_string = False
+                while cursor < len(text):
+                    ch2 = text[cursor]
+                    if in_string:
+                        if ch2 == "\\":
+                            cursor += 2
+                            continue
+                        if ch2 == '"':
+                            in_string = False
+                    elif ch2 == '"':
+                        in_string = True
+                    elif ch2 == "{":
+                        depth += 1
+                    elif ch2 == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    cursor += 1
+                if depth != 0:
+                    self.error("unterminated `{` in format string", tok)
+                source = text[index + 1 : cursor]
+                if not source.strip():
+                    self.error("empty `{}` in format string", tok)
+                if buf:
+                    parts.append(("lit", "".join(buf)))
+                    buf = []
+                parts.append(("expr", source))
+                index = cursor + 1
+                continue
+            if ch == "}" and index + 1 < len(text) and text[index + 1] == "}":
+                buf.append("}")
+                index += 2
+                continue
+            buf.append(ch)
+            index += 1
+        if buf:
+            parts.append(("lit", "".join(buf)))
+
+        result: Expr | None = None
+        for kind, value in parts:
+            piece: Expr = (
+                LitStr(tok.line, tok.col, value)
+                if kind == "lit"
+                else self._parse_hole(value, tok)
+            )
+            if result is None:
+                result = piece
+            else:
+                result = Binary(tok.line, tok.col, "+", result, piece)
+        if result is None:
+            result = LitStr(tok.line, tok.col, "")
+        return result
+
+    def _parse_hole(self, source: str, tok: Token) -> Expr:
+        """Parse one hole's source as an expression, and wrap it for printing."""
+        inner = Parser(lex_source(source))
+        if not inner.tokens:
+            self.error("empty `{}` in format string", tok)
+        try:
+            expr = inner.parse_expr()
+        except ParseError as exc:
+            self.error(f"in format string hole: {exc.msg}", tok)
+        while (
+            inner.i < len(inner.tokens) and inner.tokens[inner.i].type == TokenType.EOF
+        ):
+            inner.i += 1
+        if inner.i < len(inner.tokens):
+            self.error("trailing tokens in format string hole", tok)
+        return Call(tok.line, tok.col, Ident(tok.line, tok.col, "_fmt"), [expr])
+
     def parse_expr(self, min_prec: int = 0) -> Expr:
         left = self.parse_prefix()
 
@@ -1485,6 +1625,15 @@ class Parser:
             if tok.type in (TokenType.DOTDOT, TokenType.DOTDOTEQ) and min_prec <= 1:
                 self.advance()
                 inclusive = tok.type == TokenType.DOTDOTEQ
+                # `a..<b` is the half-open range: the lexer produces DOTDOT
+                # followed by LT, and only the adjacent spelling counts, so a
+                # later comparison is never mistaken for a range end.
+                if (
+                    not inclusive
+                    and self.check(TokenType.LT)
+                    and self.tokens[self.i].pos == tok.pos + 2
+                ):
+                    self.advance()
                 end = None
                 if not self._at_expr_end():
                     end = self.parse_expr(2)
@@ -1524,9 +1673,16 @@ class Parser:
                     self.advance()
                     left = Await(tok.line, tok.col, left)
                     continue
-                if not self.check(TokenType.IDENT):
+                if self.check(TokenType.IDENT):
+                    m = self.advance()
+                elif _is_word_like(self.tokens[self.i]):
+                    # A keyword such as `union`, `type` or `move` is still a
+                    # legal member name after `.`: the position decides, so
+                    # `set.union(other)` must not be a parse error just because
+                    # `union` is also how a tagged union is declared.
+                    m = self.advance()
+                else:
                     self.error("expected field or method name after '.'")
-                m = self.advance()
                 generic_args: list[Type] = []
                 if self.eat(TokenType.COLONCOLON):
                     self.expect(TokenType.LT)
@@ -1788,6 +1944,11 @@ class Parser:
             return self.parse_block()
 
         # `try { ... }`: a block whose `?` returns from the block, not the fn.
+        if tok.type == TokenType.RAISE:
+            self.advance()
+            value = self.parse_expr()
+            return Raise(tok.line, tok.col, value)
+
         if tok.type == TokenType.TRY:
             self.advance()
             if not self.check(TokenType.LBRACE):
@@ -1922,6 +2083,10 @@ class Parser:
             self.advance()
             span = (tok.pos, tok.pos + len(tok.value) + 2)
             return LitStr(tok.line, tok.col, tok.value, span=span)
+
+        if tok.type == TokenType.FSTRING:
+            self.advance()
+            return self._parse_format_string(tok)
 
         if tok.type == TokenType.BYTES:
             self.advance()
@@ -2288,6 +2453,14 @@ def _fill_node_spans(node) -> None:
     spans = [child.span for child in children if child.span is not None]
     if spans:
         node.span = (min(span[0] for span in spans), max(span[1] for span in spans))
+
+
+_WORD_LIKE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _is_word_like(token: Token) -> bool:
+    """True when a token still carries a word-shaped spelling."""
+    return bool(_WORD_LIKE_RE.fullmatch(str(token.value or "")))
 
 
 def parse(tokens: list[Token]) -> Program:

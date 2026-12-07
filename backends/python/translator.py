@@ -119,11 +119,13 @@ from compiler.core.ast_nodes import (
     Break,
     Call,
     Cast,
+    CatchBlock,
     Closure,
     CompoundAssign,
     ConstDecl,
     Continue,
     EnumDecl,
+    ExceptionDecl,
     Expr,
     ExprStmt,
     Field,
@@ -170,6 +172,7 @@ from compiler.core.ast_nodes import (
     PatTuple,
     PatWildcard,
     Program,
+    Raise,
     Range,
     RepeatArray,
     ResultErr,
@@ -427,6 +430,9 @@ _COLLECTION_ANNOTATIONS = frozenset(
     {
         "Vec",
         "VecDeque",
+        "LinkedList",
+        "FrozenSet",
+        "BitSet",
         "HashMap",
         "BTreeMap",
         "HashSet",
@@ -2272,6 +2278,61 @@ class _ResultErrSentinel(Exception):
         self.result = result
 
 
+def _hashset_new():
+    """A fresh set through a helper, so a binding named `set` cannot capture it."""
+    return set()
+
+
+def _raise(value, *, line=None, col=None):
+    """`raise err;` needs a statement, so the expression calls this.
+
+    The position rides on the value: an exception that escapes to the CLI is
+    reported with the line that raised it, not with `<unknown>`.
+    """
+    try:
+        value.rust_line = line
+        value.rust_col = col
+        if not getattr(value, "runtime_failure", False):
+            value.runtime_failure = True
+            value.code = "E002"
+            value.help_text = "handle the exception, or stop raising it"
+    except AttributeError:
+        pass
+    raise value
+
+
+def _fmt(value):
+    """The text a format-string hole contributes, matching how print shows it."""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return str(value)
+
+
+def _seq_remove(container, value):
+    """Index removal for a list, value removal for everything set-like."""
+    if isinstance(container, list):
+        return container.pop(int(value))
+    method = getattr(container, "remove", None)
+    if method is not None:
+        return method(value)
+    return container.pop(int(value))
+
+
+def _f64_is_nan(value):
+    """`math.isnan` is the builtin form of the one test only NaN passes."""
+    return math.isnan(float(value))
+
+
+def _f64_is_infinite(value):
+    return value == float("inf") or value == float("-inf")
+
+
+def _f64_is_finite(value):
+    return not _f64_is_nan(value) and not _f64_is_infinite(value)
+
+
 def _result_block(body):
     """Run a `try { ... }` body and keep its `?` errors inside the block.
 
@@ -2337,6 +2398,17 @@ class _Option:
 
     def filter(self, predicate):
         return self if self._is_some and predicate(self._value) else _Option.none()
+
+    def transpose(self):
+        """`Option<Result<T, E>>` becomes `Result<Option<T>, E>`."""
+        if not self._is_some:
+            return _Result.from_ok(_Option.none())
+        inner = self._value
+        if not isinstance(inner, _Result):
+            raise TypeError("Option::transpose expects an Option<Result<T, E>>")
+        if inner._is_ok:
+            return _Result.from_ok(_Option.some(inner._value))
+        return _Result.from_err(inner._value)
 
     def zip(self, other):
         if not isinstance(other, _Option):
@@ -2564,6 +2636,212 @@ class _VecDeque:
         return f"VecDeque({self._items!r})"
 
 
+class _LinkedList:
+    """A sequence with cheap ends; `LinkedList<T>` lowers to it.
+
+    Python lists make `push_front` linear, so this model is a list whose
+    contract only promises what a real linked list promises: both ends stay
+    cheap, and there is no indexed access, because the real container has none.
+    """
+
+    __slots__ = ("_items",)
+
+    def __init__(self, items=None):
+        self._items = list(items or [])
+
+    def push_back(self, value):
+        self._items.append(value)
+
+    def push_front(self, value):
+        self._items.insert(0, value)
+
+    def pop_back(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items.pop())
+
+    def pop_front(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items.pop(0))
+
+    def front(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items[0])
+
+    def back(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items[-1])
+
+    def is_empty(self):
+        return not self._items
+
+    def contains(self, value):
+        return value in self._items
+
+    def remove(self, value):
+        for index, item in enumerate(self._items):
+            if item == value:
+                return _Option.some(self._items.pop(index))
+        return _Option.none()
+
+    def extend(self, values):
+        self._items.extend(list(values))
+
+    def append(self, value):
+        self._items.append(value)
+
+    def clear(self):
+        self._items.clear()
+
+    def iter(self):
+        return iter(list(self._items))
+
+    def into_iter(self):
+        return iter(list(self._items))
+
+    def __len__(self):
+        return len(self._items)
+
+    def __iter__(self):
+        return iter(list(self._items))
+
+    def __repr__(self):
+        return f"LinkedList({self._items!r})"
+
+
+def _frozenset_items(value):
+    """The element set of anything set-like, so `union` accepts both flavours."""
+    if isinstance(value, _FrozenSet):
+        return value._items
+    if isinstance(value, (set, frozenset)):
+        return frozenset(value)
+    return frozenset(value)
+
+
+class _FrozenSet:
+    """An immutable set; `FrozenSet<T>` lowers to python's `frozenset`.
+
+    Being immutable makes it hashable, which is the point: a `FrozenSet` may
+    be a map key, while a `HashSet` may not.
+    """
+
+    __slots__ = ("_items",)
+
+    def __init__(self, items=()):
+        self._items = frozenset(items)
+
+    @classmethod
+    def from_vec(cls, values):
+        return cls(values)
+
+    def contains(self, value):
+        return value in self._items
+
+    def is_empty(self):
+        return not self._items
+
+    def len(self):
+        return len(self._items)
+
+    def iter(self):
+        return iter(sorted(self._items, key=repr))
+
+    def union(self, other):
+        return _FrozenSet(self._items | _frozenset_items(other))
+
+    def intersection(self, other):
+        return _FrozenSet(self._items & _frozenset_items(other))
+
+    def difference(self, other):
+        return _FrozenSet(self._items - _frozenset_items(other))
+
+    def __len__(self):
+        return len(self._items)
+
+    def __iter__(self):
+        return iter(sorted(self._items, key=repr))
+
+    def __hash__(self):
+        return hash(self._items)
+
+    def __eq__(self, other):
+        if isinstance(other, _FrozenSet):
+            return self._items == other._items
+        return NotImplemented
+
+    def __repr__(self):
+        return f"FrozenSet({sorted(self._items, key=repr)!r})"
+
+
+def _bitset_items(value):
+    """The index set of anything bitset-like, for `union` and `intersection`."""
+    if isinstance(value, _BitSet):
+        return value._bits
+    return {int(bit) for bit in value}
+
+
+class _BitSet:
+    """A set of non-negative integers; `BitSet` lowers to a set of indices.
+
+    The bit lives in the index, so membership is `index in bits` and the number
+    of set bits is the size. Python keeps this as a real set of integers, which
+    also gives ascending iteration for free.
+    """
+
+    __slots__ = ("_bits",)
+
+    def __init__(self, bits=None):
+        self._bits = {int(bit) for bit in (bits or ())}
+
+    def set(self, index):
+        self._bits.add(int(index))
+
+    def insert(self, index):
+        self._bits.add(int(index))
+
+    def remove(self, index):
+        self._bits.discard(int(index))
+
+    def clear_bit(self, index):
+        self._bits.discard(int(index))
+
+    def test(self, index):
+        return int(index) in self._bits
+
+    def contains(self, index):
+        return int(index) in self._bits
+
+    def count(self):
+        return len(self._bits)
+
+    def is_empty(self):
+        return not self._bits
+
+    def clear(self):
+        self._bits.clear()
+
+    def iter(self):
+        return iter(sorted(self._bits))
+
+    def union(self, other):
+        return _BitSet(self._bits | _bitset_items(other))
+
+    def intersection(self, other):
+        return _BitSet(self._bits & _bitset_items(other))
+
+    def __len__(self):
+        return len(self._bits)
+
+    def __iter__(self):
+        return iter(sorted(self._bits))
+
+    def __repr__(self):
+        return f"BitSet({sorted(self._bits)!r})"
+
+
 class _Result:
     __slots__ = ("_is_ok", "_value")
 
@@ -2590,6 +2868,17 @@ class _Result:
 
     def err(self):
         return _Option.none() if self._is_ok else _Option.some(self._value)
+
+    def transpose(self):
+        """`Result<Option<T>, E>` becomes `Option<Result<T, E>>`."""
+        if not self._is_ok:
+            return _Option.some(self)
+        inner = self._value
+        if not isinstance(inner, _Option):
+            raise TypeError("Result::transpose expects a Result<Option<T>, E>")
+        if inner._is_some:
+            return _Option.some(_Result.from_ok(inner._value))
+        return _Option.none()
 
     def and_then(self, f):
         return f(self._value) if self._is_ok else self
@@ -3652,6 +3941,7 @@ class Translator:
         # pass 1 so an expression translated before the struct can still ask.
         self._declared_traits: dict[str, set[str]] = {}
         self._manual_traits: dict[str, set[str]] = {}
+        self._exception_names: set[str] = set()
         self._drop_struct_types: set[str] = set()
         self._map_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
@@ -3702,6 +3992,7 @@ class Translator:
         self._ord_struct_types.clear()
         self._declared_traits.clear()
         self._manual_traits.clear()
+        self._exception_names.clear()
         self._drop_struct_types.clear()
         self._map_value_types.clear()
         self._immutable_bindings.clear()
@@ -3754,6 +4045,23 @@ class Translator:
                     self.generic_type_names.update(
                         param.name for param in item.generics
                     )
+            elif isinstance(item, ExceptionDecl):
+                # An exception is a struct that python may raise, so it joins
+                # the same registries: field types, literals and `e.field` all
+                # work without a second set of rules.
+                self._exception_names.add(item.name)
+                self.struct_names.add(item.name)
+                self.struct_fields[item.name] = {
+                    name for name, _ty, _is_pub in item.fields
+                }
+                self.struct_field_types[item.name] = {
+                    name: ty.name
+                    for name, ty, _is_pub in item.fields
+                    if isinstance(ty, TypeName)
+                }
+                self.struct_field_type_nodes[item.name] = {
+                    name: ty for name, ty, _is_pub in item.fields
+                }
             elif isinstance(item, UnionDecl):
                 self.union_names.add(item.name)
                 kinds: dict[str, tuple[str, int]] = {}
@@ -3846,6 +4154,10 @@ class Translator:
             body.append(self.translate_struct(item))
             emitted_classes.add(item.name)
         for item in program.items:
+            if isinstance(item, ExceptionDecl):
+                body.append(self.translate_exception(item))
+                emitted_classes.add(item.name)
+        for item in program.items:
             if isinstance(item, UnionDecl):
                 body.append(self.translate_union(item))
                 emitted_classes.add(item.name)
@@ -3855,6 +4167,8 @@ class Translator:
             if isinstance(item, ImplBlock):
                 continue
             if isinstance(item, StructDecl):
+                continue
+            if isinstance(item, ExceptionDecl):
                 continue
             if isinstance(item, UnionDecl):
                 continue
@@ -3986,7 +4300,17 @@ class Translator:
         ns["_OptionTypes"] = (_Option, _RuntimeOption)
         ns["_iflet_match"] = _iflet_match
         ns["_VecDeque"] = _VecDeque
+        ns["_LinkedList"] = _LinkedList
+        ns["_FrozenSet"] = _FrozenSet
+        ns["_BitSet"] = _BitSet
         ns["_result_block"] = _result_block
+        ns["_fmt"] = _fmt
+        ns["_hashset_new"] = _hashset_new
+        ns["_raise"] = _raise
+        ns["_seq_remove"] = _seq_remove
+        ns["_f64_is_nan"] = _f64_is_nan
+        ns["_f64_is_infinite"] = _f64_is_infinite
+        ns["_f64_is_finite"] = _f64_is_finite
         ns["_Result"] = _Result
         ns["_ResultErrSentinel"] = _ResultErrSentinel
         ns["_PythonEnumVariant"] = _PythonEnumVariant
@@ -4566,6 +4890,38 @@ class Translator:
             )
         module = ast.parse("\n".join(lines) + "\n")
         return module.body[0]
+
+    def translate_exception(self, e: ExceptionDecl) -> ast.ClassDef:
+        """Emit the exception class as a dataclass that python can raise."""
+        body: list[ast.stmt] = []
+        for fname, fty, _pub in e.fields:
+            body.append(
+                ast.AnnAssign(
+                    target=ast.Name(id=fname, ctx=ast.Store()),
+                    annotation=self._type_or_object(fty),
+                    value=None,
+                    simple=1,
+                )
+            )
+        first = e.fields[0][0]
+        body.extend(
+            ast.parse(
+                "def __str__(self):\n"
+                f"    return str(self.{first})\n"
+                "\n"
+                "def cause(self):\n"
+                "    # python keeps the exception that was being handled as\n"
+                "    # __context__, so a raise inside a handler chains for free.\n"
+                "    return self.__cause__ or self.__context__\n"
+            ).body
+        )
+        return ast.ClassDef(
+            name=e.name,
+            bases=[ast.Name(id="Exception", ctx=ast.Load())],
+            keywords=[],
+            body=body,
+            decorator_list=[ast.Name(id="dataclass", ctx=ast.Load())],
+        )
 
     def translate_struct(self, s: StructDecl) -> ast.ClassDef:
         requested: set[str] = set()
@@ -5161,6 +5517,29 @@ class Translator:
 
     # ---- statements --------------------------------------------------------
 
+    def translate_catch(self, s: CatchBlock) -> ast.Try:
+        """`catch { .. } handle e: T { .. }` becomes a python `try`/`except`."""
+        caught = s.ty.name if isinstance(s.ty, TypeName) else None
+        if caught is None or caught not in self._exception_names:
+            raise TranslateError(
+                "`handle` must name a declared exception type; "
+                f"got `{caught or 'an anonymous type'}`",
+                s.line,
+                s.col,
+            )
+        return ast.Try(
+            body=self.translate_block_as_body(s.body),
+            handlers=[
+                ast.ExceptHandler(
+                    type=ast.Name(id=caught, ctx=ast.Load()),
+                    name=s.name,
+                    body=self.translate_block_as_body(s.handler),
+                )
+            ],
+            orelse=[],
+            finalbody=[],
+        )
+
     def translate_stmt(self, s: Stmt) -> list[ast.stmt]:
         if isinstance(s, LetStmt):
             pattern = s.pattern
@@ -5244,6 +5623,8 @@ class Translator:
                     statements, _ = lowered
                     return statements
             return [ast.Expr(value=self.translate_expr(expr))]
+        if isinstance(s, CatchBlock):
+            return [self.translate_catch(s)]
         if isinstance(s, ItemStmt):
             return self.translate_item(s.item)
         raise TranslateError(
@@ -8582,6 +8963,15 @@ class Translator:
                 args=[recv],
                 keywords=[],
             )
+        if e.method == "count" and not e.args:
+            # `count()` never takes an argument in this language, so an
+            # argument-less call is a length, even when python's own range
+            # object would have offered a two-argument `count`.
+            return ast.Call(
+                func=ast.Name(id="_rust_len", ctx=ast.Load()),
+                args=[recv],
+                keywords=[],
+            )
         if (
             e.method == "flat_map"
             and len(e.args) == 1
@@ -8834,13 +9224,13 @@ class Translator:
                 keywords=[],
             )
         if e.method == "remove" and len(e.args) == 1:
+            # `Vec::remove` takes an index and python's list.pop matches it, but
+            # a bitset, a linked list and a deque all remove by value. One
+            # helper decides from the value it was handed, so no type
+            # annotation is needed at the call site.
             return ast.Call(
-                func=ast.Attribute(
-                    value=recv,
-                    attr="pop",
-                    ctx=ast.Load(),
-                ),
-                args=[self.translate_expr(e.args[0])],
+                func=ast.Name(id="_seq_remove", ctx=ast.Load()),
+                args=[recv, self.translate_expr(e.args[0])],
                 keywords=[],
             )
         if e.method == "fold" and len(e.args) == 2:
@@ -9546,6 +9936,23 @@ class Translator:
         return None
 
     def _handle_tail_methods(self, e: MethodCall, recv: ast.expr) -> ast.expr | None:
+        if e.method == "freeze" and not e.args:
+            # `set.freeze()` is the one spelling that turns a mutable set into
+            # a hashable one, so the call site says which of the two it holds.
+            return ast.Call(
+                func=ast.Name(id="_FrozenSet", ctx=ast.Load()),
+                args=[recv],
+                keywords=[],
+            )
+        if e.method in {"is_nan", "is_infinite", "is_finite"} and not e.args:
+            # `NaN == NaN` is false, so the predicate cannot be spelled with a
+            # comparison in the source; it maps to a helper that knows the
+            # three special values by name.
+            return ast.Call(
+                func=ast.Name(id=f"_f64_{e.method}", ctx=ast.Load()),
+                args=[recv],
+                keywords=[],
+            )
         if e.method == "repeat" and len(e.args) == 1:
             return ast.Call(
                 func=ast.Name(id="_string_repeat", ctx=ast.Load()),
@@ -9986,6 +10393,25 @@ class Translator:
                     args=[],
                     keywords=[],
                 )
+            if (
+                len(e.segments) == 2
+                and e.segments[0] in {"f64", "f32"}
+                and e.segments[1]
+                in {"INFINITY", "NEG_INFINITY", "NAN", "EPSILON", "MAX", "MIN"}
+            ):
+                # The value is known at translation time, so it becomes a
+                # literal; nothing about infinity needs a runtime object.
+                import sys
+
+                values = {
+                    "INFINITY": float("inf"),
+                    "NEG_INFINITY": float("-inf"),
+                    "NAN": float("nan"),
+                    "EPSILON": sys.float_info.epsilon,
+                    "MAX": sys.float_info.max,
+                    "MIN": sys.float_info.min,
+                }
+                return ast.Constant(value=values[e.segments[1]])
             # A::B::C -> if A is a known struct/enum, emit A.B (or A.B.C)
             if len(e.segments) >= 2:
                 first = e.segments[0]
@@ -10430,6 +10856,41 @@ class Translator:
                 )
             if (
                 isinstance(e.func, Path)
+                and e.func.segments in (["LinkedList", "new"], ["BitSet", "new"])
+                and not e.args
+            ):
+                # Both containers start empty; the class carries the methods,
+                # so the generic method path reaches them by name.
+                runtime = (
+                    "_LinkedList" if e.func.segments[0] == "LinkedList" else "_BitSet"
+                )
+                return ast.Call(
+                    func=ast.Name(id=runtime, ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["FrozenSet", "new"]
+                and not e.args
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_FrozenSet", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["FrozenSet", "from_vec"]
+                and len(e.args) == 1
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_FrozenSet", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments == ["VecDeque", "with_capacity"]
                 and len(e.args) == 1
             ):
@@ -10452,7 +10913,9 @@ class Translator:
                 and not e.args
             ):
                 return ast.Call(
-                    func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
+                    func=ast.Name(id="_hashset_new", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
                 )
             if len(e.args) == 1 and (
                 isinstance(e.func, Ident) and e.func.name == "sleep_ms"
@@ -10502,7 +10965,9 @@ class Translator:
                 and not e.args
             ):
                 return ast.Call(
-                    func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
+                    func=ast.Name(id="_hashset_new", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
                 )
             if (
                 isinstance(e.func, Path)
@@ -10517,8 +10982,15 @@ class Translator:
             self._check_call_arguments(e)
             if isinstance(e.func, Ident) and e.func.name == "panic":
                 args = [self.translate_expr(a) for a in e.args]
+                # The position travels with the call, so the five-line block
+                # can report the line the panic came from.
                 return ast.Call(
-                    func=ast.Name(id="_panic", ctx=ast.Load()), args=args, keywords=[]
+                    func=ast.Name(id="_panic", ctx=ast.Load()),
+                    args=args,
+                    keywords=[
+                        ast.keyword(arg="line", value=ast.Constant(value=e.line)),
+                        ast.keyword(arg="col", value=ast.Constant(value=e.col)),
+                    ],
                 )
             if isinstance(e.func, Ident) and e.func.name == "catch_unwind":
                 if len(e.args) != 1 or not isinstance(e.args[0], Closure):
@@ -10738,6 +11210,15 @@ class Translator:
                 ),
                 args=[],
                 keywords=[],
+            )
+        if isinstance(e, Raise):
+            return ast.Call(
+                func=ast.Name(id="_raise", ctx=ast.Load()),
+                args=[self.translate_expr(e.value)],
+                keywords=[
+                    ast.keyword(arg="line", value=ast.Constant(value=e.line)),
+                    ast.keyword(arg="col", value=ast.Constant(value=e.col)),
+                ],
             )
         if isinstance(e, TryBlock):
             # `try { ... }` is `Result<T, E>`: `?` inside raises the sentinel,

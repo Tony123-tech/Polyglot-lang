@@ -76,9 +76,11 @@ Not landed, and not "done" in any other sense:
   a depth of 32. A `const` item initialised by a `const fn` call is folded on
   the python lane, but the fold does not run `loop`, `if let` or method calls,
   so an expression outside that slice stays a call.
-- `LinkedList` is still absent; a program naming it fails at the declaration.
-  `VecDeque` landed (SPEC 8.23.27) on the python and native lanes and is
-  refused by name on c99, zig and wasm.
+- `VecDeque` landed (SPEC 8.23.27) on the python and native lanes and is
+  refused by name on c99, zig and wasm. `LinkedList` followed it on the same two
+  lanes (SPEC 8.23.29); `FrozenSet` and `BitSet` are python-lane only and are
+  refused on native with `E007`, because Rust's std has no frozen set and no bit
+  set.
 - `#[derive(Ord)]` feeds `<`, `<=`, `>`, `>=` and a derived `Hash` makes a
   struct usable as a map key. A hand-written `impl Ord` or `impl Hash` does
   not: there is no operator synthesis from a user `cmp`/`hash`, so both are
@@ -86,6 +88,11 @@ Not landed, and not "done" in any other sense:
 
 Landed after that tranche: the async drivers (SPEC 8.23.24), `*value` through
 `impl Deref` (8.23.25), and `test --timeout` / `--parallel` on a killable worker
-(8.23.26). Still open in the tooling: the debugger tranche (attach, break on
+(8.23.26), then the Batch B surfaces (8.23.28-8.23.34): float predicates and
+constants, the three containers, `..<`, format strings, a method call on an
+integer literal, exceptions with `raise`/`catch`/`cause`, and `transpose()`.
+Open on purpose: a format specification inside a hole (`{x:>5}`), a
+`Drop`-on-cancel path for a cancelled async arm, and exception lowering on any
+lane but python. Still open in the tooling: the debugger tranche (attach, break on
 panic, watch, trace, profile/record) has no source-line map, and the visualizer
 export/diff/explain rows are frontend work on a single-program page.

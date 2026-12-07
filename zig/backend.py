@@ -36,6 +36,7 @@ from compiler.core.ast_nodes import (
     Break,
     Call,
     Cast,
+    CatchBlock,
     Closure,
     CompoundAssign,
     ConstDecl,
@@ -43,6 +44,7 @@ from compiler.core.ast_nodes import (
     DeferStmt,
     EnumDecl,
     ErrDeferStmt,
+    ExceptionDecl,
     ExprStmt,
     Field,
     FnDecl,
@@ -81,6 +83,7 @@ from compiler.core.ast_nodes import (
     PatTuple,
     PatWildcard,
     Program,
+    Raise,
     Range,
     RepeatArray,
     ResultErr,
@@ -715,6 +718,13 @@ class ZigCodegen:
         self.emit()
         self._emit_zig_helpers()
 
+        for item in program.items:
+            if isinstance(item, ExceptionDecl):
+                raise ZigUnsupportedError(
+                    "`exception` declarations are python-lane only: zig errors "
+                    "are a closed set per function, not a value that travels",
+                    item,
+                )
         for item in program.items:
             if isinstance(item, UnionDecl):
                 self._emit_union(item)
@@ -1394,6 +1404,12 @@ fn PolyVec(comptime T: type) type {
         self._locals = saved_locals
 
     def _emit_stmt(self, statement: Any) -> None:
+        if isinstance(statement, CatchBlock):
+            raise ZigUnsupportedError(
+                "`catch ... handle ...` is python-lane only; use `try { }` and "
+                "a Result on this lane",
+                statement,
+            )
         if isinstance(statement, LetStmt):
             self._emit_let(statement)
         elif isinstance(statement, ExprStmt):
@@ -2087,6 +2103,12 @@ fn PolyVec(comptime T: type) type {
         return ""
 
     def _emit_expr(self, expr: Any) -> str:
+        if isinstance(expr, Raise):
+            raise ZigUnsupportedError(
+                "`raise` is python-lane only; zig errors are declared per "
+                "function and returned with `try`",
+                expr,
+            )
         if isinstance(expr, Paren):
             return f"({self._emit_expr(expr.inner)})"
         if isinstance(expr, Cast):
@@ -2311,6 +2333,15 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_call(self, expr: Call) -> str:
         func = expr.func
+        if isinstance(func, Ident) and func.name == "_fmt":
+            # A format-string hole has no zig spelling yet: the python lane
+            # renders it with `str()`, and guessing at printf would silently
+            # change how a bool or a float prints.
+            raise ZigUnsupportedError(
+                'format-string holes (f"...{x}...") are python-lane only; '
+                "write the concatenation explicitly",
+                expr,
+            )
         fn_name = ""
         if isinstance(func, Ident):
             fn_name = func.name

@@ -44,11 +44,13 @@ from compiler.core.ast_nodes import (
     Break,
     Call,
     Cast,
+    CatchBlock,
     Closure,
     CompoundAssign,
     ConstDecl,
     Continue,
     EnumDecl,
+    ExceptionDecl,
     Expr,
     ExprStmt,
     Field,
@@ -97,6 +99,7 @@ from compiler.core.ast_nodes import (
     PatTuple,
     PatWildcard,
     Program,
+    Raise,
     Range,
     RepeatArray,
     ResultErr,
@@ -2118,6 +2121,14 @@ class RustCodegen:
 
     def generate_item(self, item: Item) -> None:
         self.set_origin(item)
+        if isinstance(item, ExceptionDecl):
+            raise UnsupportedNativePatternError(
+                "`exception` declarations are python-lane only: stable Rust has "
+                "no exception type to raise or catch",
+                item.line,
+                item.col,
+                getattr(item, "span", None),
+            )
         if isinstance(item, FnDecl):
             self.generate_fn(item, as_method=False)
         elif isinstance(item, UnionDecl):
@@ -2975,6 +2986,14 @@ class RustCodegen:
 
     def generate_stmt(self, stmt: Stmt) -> None:
         self.set_origin(stmt)
+        if isinstance(stmt, CatchBlock):
+            raise UnsupportedNativePatternError(
+                "`catch ... handle ...` is python-lane only: stable Rust has no "
+                "exception unwinding for a generated crate to catch",
+                stmt.line,
+                stmt.col,
+                getattr(stmt, "span", None),
+            )
         if isinstance(stmt, LetStmt):
             self.emit_let(stmt)
         elif isinstance(stmt, ExprStmt):
@@ -3751,6 +3770,14 @@ class RustCodegen:
                 )
             op = "&mut " if e.op == "&mut" else e.op
             return f"({op}{self.expr_to_rust(e.operand)})"
+        if isinstance(e, Raise):
+            raise UnsupportedNativePatternError(
+                "`raise` is python-lane only: stable Rust has no exception "
+                "unwinding for a generated crate to raise",
+                e.line,
+                e.col,
+                getattr(e, "span", None),
+            )
         if isinstance(e, Binary):
             folded = _fold_literal_comparison(e)
             if folded is not None:
@@ -3775,6 +3802,24 @@ class RustCodegen:
             )
         if isinstance(e, Call):
             self._check_call_arguments(e)
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments
+                and e.func.segments[0] in {"FrozenSet", "BitSet"}
+            ):
+                raise UnsupportedNativePatternError(
+                    f"`{e.func.segments[0]}` is python-lane only: Rust has no "
+                    "frozen set and no bit set in std, so the call would not "
+                    "compile",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
+            if isinstance(e.func, Ident) and e.func.name == "_fmt" and len(e.args) == 1:
+                # A format-string hole is a value that must render as text; the
+                # python lane expressed it as `_fmt(x)`, and `format!("{}", x)`
+                # is the native spelling of the same thing.
+                return f'format!("{{}}", {self.expr_to_rust(e.args[0])})'
             if isinstance(e.func, Path) and len(e.func.segments) == 2:
                 lane = self._lane_call(e)
                 if lane is not None:
@@ -3854,6 +3899,14 @@ class RustCodegen:
                 return f"unsafe {{ {e.func.name}({args}) }}"
             return f"{self.expr_to_rust(e.func)}({args})"
         if isinstance(e, MethodCall):
+            if e.method == "freeze":
+                raise UnsupportedNativePatternError(
+                    "`freeze()` is python-lane only: Rust has no frozen set, "
+                    "and a `HashSet` used as a key would not compile",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             recv = self._slice_receiver(e.receiver, self.expr_to_rust(e.receiver))
             if self._is_user_method_call(e):
                 args = ", ".join(self.expr_to_rust(a) for a in e.args)
@@ -4887,6 +4940,8 @@ class RustCodegen:
             owner = (self.binding_types.get(expr.receiver.name) or "").split("<")[0]
             return self.struct_field_types.get(owner, {}).get(expr.name) == "String"
         if isinstance(expr, Call) and isinstance(expr.func, Ident):
+            if expr.func.name == "_fmt":
+                return True
             return self._function_return_types.get(expr.func.name) == "String"
         if isinstance(expr, MethodCall) and expr.method == "clone":
             return self._is_string_expr(expr.receiver)

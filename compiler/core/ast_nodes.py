@@ -604,6 +604,23 @@ class Block(Node):
 
 
 @dataclass
+class Raise(Node):
+    """`raise err;`: leave the current frame with a thrown exception value."""
+
+    value: Expr
+
+
+@dataclass
+class CatchBlock(Node):
+    """`catch { .. } handle e: T { .. }`: run the body, catch one error type."""
+
+    body: Block
+    name: str
+    ty: Type
+    handler: Block
+
+
+@dataclass
 class TryBlock(Node):
     """`try { ... }`: a block whose `?` returns `Err` from the block itself.
 
@@ -810,7 +827,7 @@ class DeferStmt(Node):
     body: Block | Expr
 
 
-Stmt = LetStmt | ExprStmt | ItemStmt | ErrDeferStmt | DeferStmt
+Stmt = LetStmt | ExprStmt | ItemStmt | ErrDeferStmt | DeferStmt | CatchBlock
 
 
 # ---------------------------------------------------------------------------
@@ -855,6 +872,18 @@ class StructDecl(Node):
     # Attributes are kept on the declaration so a backend can honour
     # `#[packed]` without a parser-side special case (SPEC 8.12.16).
     attributes: list[Attr] = field(default_factory=list)
+
+
+@dataclass
+class ExceptionDecl(Node):
+    """`exception Name { field: Type, .. }`: a catchable failure type.
+
+    It has the same shape as a struct on purpose: constructing one is an
+    ordinary struct literal, and `raise` only adds the transfer of control.
+    """
+
+    name: str
+    fields: list[tuple[str, Type, bool]]
 
 
 @dataclass
@@ -981,6 +1010,7 @@ class Attr(Node):
 Item = (
     FnDecl
     | StructDecl
+    | ExceptionDecl
     | UnionDecl
     | EnumDecl
     | ImplBlock
