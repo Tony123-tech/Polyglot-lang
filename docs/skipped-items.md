@@ -28,8 +28,8 @@ to work.
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
 | 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
-| 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
-| 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
+| 237 | `test --timeout` | Landed: the cases run in killable child processes and a shard that misses the deadline is killed with its process group and reported as a timeout (SPEC 8.23.26). `--parallel` shares the mechanism. |
+| 238 | `test --parallel` | Landed: the cases are sharded across child processes and the merged output matches a serial run, including failure order (SPEC 8.23.26). |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. |
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |

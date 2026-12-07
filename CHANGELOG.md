@@ -4,6 +4,14 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot test --timeout SECONDS` runs the generated cases in child processes
+  and kills a shard that misses the deadline, so a looping function becomes a
+  timeout instead of a skip. A run without a deadline still skips it.
+
+- `polyglot test --parallel N` splits the same cases across N processes and
+  prints the serial output, failure order included; a source error still prints
+  the checker's five-line diagnostic.
+
 - `*value` projects through `impl Deref`. The runtime helper returned every user
   type unchanged, so a wrapper read as itself under the operator; it now calls
   the type's own `deref` after the wrappers it already owned (`Rc`, `Cell`,

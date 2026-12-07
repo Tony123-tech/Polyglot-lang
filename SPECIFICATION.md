@@ -933,6 +933,15 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.17** `Vector<T, N>` and `Mask<N>` MUST be the lane surface: a fixed number of scalar lanes with one mask bit per lane, and the lane count MUST be a value, not a type, so `Vector<f64, 4>` names four lanes of one type. A binding of a lane type MUST write the annotation, because the element type and the width both come from the annotation and `Vector::splat(1.0)` cannot infer either. The operations MUST be the eleven static calls `Vector::{splat, add, sub, mul, lt, gt, eq}` and `Mask::{select, any, all, count}`, dispatched by path rather than by method so no struct method can collide with them; lane reads and writes use the existing index and assignment forms (`v[i]`, `v[i] = x`). `Mask::select(m, a, b)` takes the value for a set lane from the first argument. The python and native backends implement this and MUST agree lane for lane; the c99, zig and wasm backends MUST refuse the type by name, zig pointing at the `SimdN<T>` intrinsics of its opt-in mode (8.12.8). Masked loads and stores over memory are deliberately NOT part of this surface: a `ptr` does not promise contiguous element layout, so a masked access could not state which lanes it touched. See 10.259.
 - **8.23.18** `asm!("template", [outputs], [inputs], [clobbers])` MUST be the inline-assembly surface, and all four parts MUST be written: a forgotten clobber list is a compile error, never an assumption that the template touches nothing. The template MUST be AT&T syntax with `{k}` placeholders numbered outputs first and inputs after, and every output MUST carry read-write semantics, so `add {1}, {0}` is meaningful without an extra keyword. A clobber MUST be `cc` or `memory`: a named register would let the template destroy the register the compiler chose for another operand. A call MUST NOT name more than eight operands, because the host assembler would spill them and the language cannot say which register it chose, and an output MUST be a bound name rather than an expression. The c99, zig and native backends MUST run the same sentence with their own spelling (`%k` and `__asm__ volatile` on gcc, `%[ok]`/`%[ik]` and a clobber struct on zig, `{k}` and `options(att_syntax)` on rust); the python and wasm backends MUST refuse the call by name, because neither owns a register file. Because the template is the caller's text, the dialect belongs to the target rather than to the compiler: a backend whose host assembler does not read AT&T (aarch64 has no such mode) MUST refuse the call by name too, naming the host, since there is nothing to translate. See 10.260.
 - **8.23.19** `#[derive(...)]` MUST accept exactly `Copy`, `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` and `Ord`, and MUST refuse every other name at the attribute with that list. `Hash` and `Ord` require fields with a hash and a total order, so a field MUST be `i64`, `bool`, `String`, `PhantomData`, or a struct that itself derives the same trait; `f64` MUST be refused because `NaN` breaks equality and order alike. `Ord` implies `PartialEq`, `Eq` and `PartialOrd`, and `Eq` implies `PartialEq`. A trait the program also implements by hand MUST be dropped from the derive rather than duplicated, because two implementations of one trait are a compile error: the written method is what runs on every backend — `.clone()` calls the written `clone`, `{:?}` prints the written `fmt`, and a derived `Hash` fills in only when no `hash` method is written. A written `impl Debug` MUST return `String` from `fmt` and becomes the host's debug formatting: a real `Debug` implementation on Rust, `__repr__` and `_rust_debug` on Python. See 10.261.
+- **8.23.26** `polyglot test --generate` MUST be able to run a case it cannot
+  interrupt: with `--timeout SECONDS` the cases MUST run in child processes, a
+  shard that misses the deadline MUST be killed with its process group and
+  reported as a timeout, and the command MUST exit non-zero. A looping or
+  recursive function MUST stay skipped when no deadline exists, and MUST be
+  probed when one does, because the deadline is what makes the probe honest.
+  `--parallel N` MUST produce exactly the output of a serial run, including the
+  order of failures, and a source error MUST still print the checker's five-line
+  diagnostic rather than a child's exit code. See 10.269.
 - **8.23.25** `*value` MUST project a user type through its `impl Deref`, so a
   wrapper whose `Target` is `i64` reads as `i64` under the operator instead of
   reading as itself. A reference MUST keep dereferencing to its referent, and
@@ -1055,6 +1064,19 @@ This section is normative. Each entry MUST reference the requirement or platform
   `deref` method on the value's class and calls it, after the owned wrappers and
   before the identity fallback; the projection is therefore the type's own
   `impl` rather than a second copy of the trait in the backend. See 8.23.25.
+- **10.269** The runner is in-process, so it cannot stop itself; that is why a
+  loop was skipped. `api/proptest_runner.py` gives it a process: `plan()` in
+  `api/proptest.py` builds the case list without running it, each child takes
+  `cases[index::count]` of that same list (so the split does not depend on how
+  many functions were skipped), and the parent starts every child in its own
+  session so a deadline kills the whole group. A missed deadline is a timeout
+  outcome, not a crash. The parent compiles the program once before dispatching,
+  because a child that dies on E001 would reduce the five lines to an exit code.
+  Findings are shipped as JSON with an `order` list — each outcome's position in
+  the whole plan — so the merge prints exactly what a serial run prints instead
+  of grouping by shard. Args and values travel through a `__repr__` escape, so a
+  boundary value the JSON encoder cannot express still renders as itself. See
+  8.23.26.
 - **10.264** Tier 2 lives in two shared passes so both lanes report one sentence.
   `backends/borrow_checker.py` keeps the region rules: a `&mut` is recorded per
   place with a `last_use`, `new_borrow=True` at the creation site keeps a borrow
@@ -1356,6 +1378,14 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
 - **11.66** `pylint -E` becomes the third static gate (9.24), after ruff's lint and format checks, in `tools/finish.py`, `make check` and CI. `pylint` had been a declared dev dependency that nothing ran: enabling errors and fatals only, with no repository-wide disable list and with `inspect.CO_*` and the five `sys.monitoring` entry points declared by name as generated members, produced 45 findings across twelve files once the vendored `.venv` and build trees were excluded. Two were real defects: the type inferrer called `self._infer_block` on a `while let` body, a method that is named `_walk_block`, so every `while let` raised `AttributeError` before it could report a diagnostic; and the Zig backend passed the source line to a keyword-only `_fail` positionally, so a bodyless function without an `extern` ABI raised `TypeError` instead of a located `E003`. The rest were true statements about the code and were fixed rather than muted: `_fail` helpers that always raise are now `NoReturn`, `get_backend` declares the two keywords its native half accepts through `@overload`, four tests assert the type they had been assuming of a dictionary value, and two suppressions remain, each scoped to a function and each naming its reason. Three tests in `tests/test_finish_script.py` keep the gate from drifting out of the three lists, and `pyproject.toml` is asserted to carry no `disable` key. Fast baseline 4122 passed / 0 skipped, slow 714 passed / 4 skipped.
 - **11.67** The three-way parity stage names a backend it cannot run instead of reporting a divergence on it (9.20, issue #5). The stage had been asking for `wasm` while both CI jobs installed `.[dev]`, which excludes `wasmtime`: every case recorded `E007` as an error outcome, the comparison read `14` against `None` as a mismatch, and two weeks of investigation went into the harness instead of the install line. CI now installs `.[dev,wasm]`, `scalar-add` at seed 2026 is pinned to the number arithmetic gives rather than only compared across backends, and `run_three_way_parity` raises `ParityRequirementError` before the first case when a requested backend's runtime is absent — the CLI prints one line and exits 2, so the absence cannot be expressed as an integer difference and cannot be recorded as a skip that lets the job pass. Fast baseline 4125 passed / 0 skipped, slow 714 passed / 4 skipped (at the parity check).
 - **11.68** `Pin<T>` lands with the place rule it needs (8.23.20, 10.263): `Pin::new` moves a value in, `*p` reads a `Copy` value and refuses to move anything else out with `E009`, and `&mut *p` is refused with its own sentence. The rule lives in the shared move checker, so the python and native backends reject the same program with the same five lines, and the type is refused by name on c99, zig and wasm — zig used to accept the declaration, reach its emitter and fail as "Zig build-lib failed", which named nothing. Fast baseline 4135 passed / 0 skipped, slow 717 passed / 4 skipped.
+- **11.74** `polyglot test --generate` can now run what it used to skip (8.23.26,
+  10.269). `--timeout 1` on a `while` loop that never returns kills the shard and
+  prints `TIMEOUT shard 0`, exiting 1 in about a second; `--parallel 4` on a
+  four-function file prints the same `21 case(s) … 21 passed` line as a serial
+  run, and a file with a failing case prints the same `FAIL` lines in the same
+  order under `--parallel 3` (the test compares the whole rendered report, not
+  just the counts). An E001 still prints its five lines under `--parallel`.
+  Seven cases in `tests/test_tier3_test_worker.py`.
 - **11.73** `*value` now projects through `impl Deref` (8.23.25, 10.268). `*w` on a
   wrapper with `Target = i64` printed `Wrap(inner=5)` before this and `5` now;
   `*w + 1` prints `6`. A reference and the owned wrappers are unchanged. Four

@@ -91,8 +91,14 @@ def parameter_types(fn: FnDecl) -> list[str] | None:
     return [ty for ty in types if ty is not None]
 
 
-def skip_reason(fn: FnDecl) -> str | None:
-    """Why this function cannot be probed, or None when it can."""
+def skip_reason(fn: FnDecl, *, run_looping: bool = False) -> str | None:
+    """Why this function cannot be probed, or None when it can.
+
+    ``run_looping`` is true when the caller has a worker it can kill, so a loop
+    that does not terminate costs one deadline instead of the whole run. Without
+    a worker the skip is the honest answer, because the runner is in-process and
+    cannot interrupt itself.
+    """
     if fn.generics:
         return "generic parameters have no concrete type to probe"
     types = parameter_types(fn)
@@ -102,9 +108,9 @@ def skip_reason(fn: FnDecl) -> str | None:
     if body is None:
         return "no body"
     nodes = list(iter_nodes(body))
-    if any(isinstance(node, LOOPING) for node in nodes):
+    if not run_looping and any(isinstance(node, LOOPING) for node in nodes):
         return "contains a loop; a boundary case could not be bounded"
-    if any(
+    if not run_looping and any(
         isinstance(node, Call)
         and isinstance(node.func, Ident)
         and node.func.name == fn.name
@@ -209,12 +215,26 @@ def run_cases(
     return outcomes
 
 
-def generate(
+@dataclass
+class Plan:
+    """The cases a run would execute, separated from the execution itself.
+
+    A worker needs the plan before it can take its shard, and building it must
+    not run anything: the whole point of the worker is that a case which never
+    returns is killed, so a shard cannot be discovered by running.
+    """
+
+    cases: list[Case]
+    considered: list[str]
+    skipped: dict[str, str]
+    declared: dict[str, str | None]
+
+
+def plan(
     program,
-    namespace: dict,
-    fail_fast: bool = False,
     name_filter: str | None = None,
-) -> Report:
+    run_looping: bool = False,
+) -> Plan:
     considered: list[str] = []
     skipped: dict[str, str] = {}
     cases: list[Case] = []
@@ -228,16 +248,97 @@ def generate(
         if name_filter is not None and name_filter not in item.name:
             skipped[item.name] = f"filtered out by --filter {name_filter}"
             continue
-        reason = skip_reason(item)
+        reason = skip_reason(item, run_looping=run_looping)
         if reason is not None:
             skipped[item.name] = reason
             continue
         considered.append(item.name)
         declared[item.name] = render_type(item.ret) if item.ret is not None else "()"
         cases.extend(cases_for(item))
+    return Plan(cases, considered, skipped, declared)
 
-    outcomes = run_cases(namespace, cases, declared, fail_fast=fail_fast)
-    return Report(outcomes, considered, skipped)
+
+def generate(
+    program,
+    namespace: dict,
+    fail_fast: bool = False,
+    name_filter: str | None = None,
+    run_looping: bool = False,
+) -> Report:
+    planned = plan(program, name_filter=name_filter, run_looping=run_looping)
+    outcomes = run_cases(
+        namespace, planned.cases, planned.declared, fail_fast=fail_fast
+    )
+    return Report(outcomes, planned.considered, planned.skipped)
+
+
+def _encode_value(value: object) -> object:
+    """A boundary value as JSON, keeping the exact repr for anything exotic."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return {"__repr__": repr(value)}
+
+
+class _Repr:
+    """A stand-in that renders exactly as the value it was encoded from."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def __repr__(self) -> str:
+        return self._text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Repr) and other._text == self._text
+
+    def __hash__(self) -> int:
+        return hash(self._text)
+
+
+def _decode_value(value: object) -> object:
+    if isinstance(value, dict) and set(value) == {"__repr__"}:
+        return _Repr(str(value["__repr__"]))
+    return value
+
+
+def to_payload(report: Report) -> dict:
+    """The report as JSON-safe data, for a worker handing results back."""
+    return {
+        "outcomes": [
+            {
+                "function": outcome.case.function,
+                "args": [_encode_value(arg) for arg in outcome.case.args],
+                "label": outcome.case.label,
+                "status": outcome.status,
+                "detail": outcome.detail,
+                "value": _encode_value(outcome.value),
+            }
+            for outcome in report.outcomes
+        ],
+        "considered": list(report.considered),
+        "skipped": dict(report.skipped),
+    }
+
+
+def from_payload(payload: dict) -> Report:
+    outcomes = [
+        Outcome(
+            Case(
+                str(row["function"]),
+                tuple(_decode_value(arg) for arg in row["args"]),
+                str(row["label"]),
+            ),
+            str(row["status"]),
+            str(row.get("detail", "")),
+            _decode_value(row.get("value")),
+        )
+        for row in payload.get("outcomes", [])
+    ]
+    return Report(
+        outcomes,
+        [str(name) for name in payload.get("considered", [])],
+        {str(name): str(reason) for name, reason in payload.get("skipped", {}).items()},
+    )
 
 
 def render(report: Report) -> list[str]:

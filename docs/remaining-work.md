@@ -75,3 +75,9 @@ Not landed, and not "done" in any other sense:
   declaration.
 - Tuple rest with a name (`(a, ..tail)`): refused, while the slice and struct
   forms work.
+
+Landed after that tranche: the async drivers (SPEC 8.23.24), `*value` through
+`impl Deref` (8.23.25), and `test --timeout` / `--parallel` on a killable worker
+(8.23.26). Still open in the tooling: the debugger tranche (attach, break on
+panic, watch, trace, profile/record) has no source-line map, and the visualizer
+export/diff/explain rows are frontend work on a single-program page.
