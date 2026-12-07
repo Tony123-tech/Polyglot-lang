@@ -89,6 +89,7 @@ from compiler.core.ast_nodes import (
     StructDecl,
     StructLiteral,
     Try,
+    TryBlock,
     TupleExpr,
     TypeAlias,
     TypeArray,
@@ -137,6 +138,26 @@ from zig.intrinsics import (
     require_value_operand,
     shape_for,
 )
+
+
+class ZigUnsupportedError(RuntimeError):
+    """A construct the zig backend will not lower, reported before zigc runs.
+
+    The expression emitter falls back to ``0`` for anything it does not know,
+    which is a miscompile rather than a failure. Constructs that would land
+    there are named here instead, with the source position attached.
+    """
+
+    def __init__(self, message: str, node: Any | None = None) -> None:
+        self.node = node
+        self.line = getattr(node, "line", None)
+        self.col = getattr(node, "col", None)
+        location = (
+            f" at line {self.line}, column {self.col}"
+            if self.line is not None and self.col is not None
+            else ""
+        )
+        super().__init__(f"zig backend: {message}{location}")
 
 
 class ZigCompileError(RuntimeError):
@@ -2148,6 +2169,15 @@ fn PolyVec(comptime T: type) type {
             return self._emit_match(expr)
         if isinstance(expr, Block):
             return self._render_block_expr(expr)
+        if isinstance(expr, TryBlock):
+            # Without this the fallback at the end of this method lowers any
+            # unknown expression to `0`, which would compile and then mean
+            # something else entirely.
+            raise ZigUnsupportedError(
+                "`try { .. }` is lowered on the python lane only; the zig "
+                "backend has no `Result`-carrying block",
+                expr,
+            )
         if isinstance(expr, Range):
             start = self._emit_expr(expr.start) if expr.start else ""
             end = self._emit_expr(expr.end) if expr.end else ""
@@ -2307,6 +2337,12 @@ fn PolyVec(comptime T: type) type {
                 return _error_expr(expr.args[0], None)
             if segments[:1] == ["Simd"]:
                 return self._emit_simd(name, expr.args)
+            if segments[:1] == ["VecDeque"]:
+                raise ZigUnsupportedError(
+                    "`VecDeque` is lowered on the python and native lanes only; "
+                    "the zig backend has no double-ended queue",
+                    expr,
+                )
             if segments[:1] == ["Vec"] and name in {"new", "with_capacity"}:
                 return "&.{}"
             if segments[:1] == ["String"] and name == "from" and expr.args:

@@ -604,6 +604,18 @@ class Block(Node):
 
 
 @dataclass
+class TryBlock(Node):
+    """`try { ... }`: a block whose `?` returns `Err` from the block itself.
+
+    The value of the block is `Result<T, E>`, so `try { f()? }` is `Ok(v)` on
+    success and `Err(e)` where `f()` failed, instead of leaving the enclosing
+    function.
+    """
+
+    block: Block
+
+
+@dataclass
 class Loop(Node):
     body: Block
     label: str | None = None
@@ -829,6 +841,9 @@ class FnDecl(Node):
     # `extern "C" fn`: the ABI string. A declaration with no body is a foreign
     # import, a declaration with a body is a C-ABI export (SPEC 8.23.15).
     abi: str | None = None
+    # `const fn`: the body is a constant expression, so a call whose arguments
+    # are literals folds at translation time (SPEC 8.23.27).
+    is_const: bool = False
 
 
 @dataclass

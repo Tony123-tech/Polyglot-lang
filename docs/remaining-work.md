@@ -68,13 +68,21 @@ Not landed, and not "done" in any other sense:
   multi-threaded executor, and the native lane's reactor is not wired to these
   names. A cancelled arm is cancelled, not asked to clean up — there is no
   `Drop`-on-cancel path.
-- `try { ... }` blocks. `?` propagates and `Result` carries the error, but a
-  scoped try block is a parse error.
-- `const fn` and compile-time evaluation beyond literal folding.
-- `VecDeque` and `LinkedList`: absent, so a program naming them fails at the
-  declaration.
-- Tuple rest with a name (`(a, ..tail)`): refused, while the slice and struct
-  forms work.
+- `try { ... }` blocks are lowered on the python lane only (SPEC 8.23.27). The
+  native lane refuses them with `E007`, zig with a named refusal, and c99 and
+  wasm refuse the `Result` they produce. A `return` inside the block is still
+  refused: the block is a lambda, and a lambda cannot leave the frame.
+- Compile-time evaluation is literal folding over `const fn` bodies, capped at
+  a depth of 32. A `const` item initialised by a `const fn` call is folded on
+  the python lane, but the fold does not run `loop`, `if let` or method calls,
+  so an expression outside that slice stays a call.
+- `LinkedList` is still absent; a program naming it fails at the declaration.
+  `VecDeque` landed (SPEC 8.23.27) on the python and native lanes and is
+  refused by name on c99, zig and wasm.
+- `#[derive(Ord)]` feeds `<`, `<=`, `>`, `>=` and a derived `Hash` makes a
+  struct usable as a map key. A hand-written `impl Ord` or `impl Hash` does
+  not: there is no operator synthesis from a user `cmp`/`hash`, so both are
+  refused with a message naming the derive. That synthesis is the open item.
 
 Landed after that tranche: the async drivers (SPEC 8.23.24), `*value` through
 `impl Deref` (8.23.25), and `test --timeout` / `--parallel` on a killable worker

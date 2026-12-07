@@ -45,6 +45,7 @@ class TokenType(Enum):
 
     # keywords
     IF = auto()
+    TRY = auto()
     ERRDEFER = auto()
     DEFER = auto()
     ELSE = auto()
@@ -193,6 +194,7 @@ class LexError(Exception):
 
 KEYWORDS: dict[str, TokenType] = {
     "if": TokenType.IF,
+    "try": TokenType.TRY,
     "else": TokenType.ELSE,
     "while": TokenType.WHILE,
     "for": TokenType.FOR,

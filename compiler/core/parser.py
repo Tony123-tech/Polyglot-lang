@@ -117,6 +117,7 @@ from compiler.core.ast_nodes import (
     TraitDecl,
     TraitItem,
     Try,
+    TryBlock,
     TupleExpr,
     Type,
     TypeAlias,
@@ -394,6 +395,7 @@ class Parser:
 
         is_async = False
         is_unsafe = False
+        is_const = False
         while True:
             if self.check(TokenType.ASYNC):
                 self.advance()
@@ -401,6 +403,11 @@ class Parser:
             elif self.check(TokenType.UNSAFE):
                 self.advance()
                 is_unsafe = True
+            elif self.check(TokenType.CONST) and self.peek(1).type == TokenType.FN:
+                # `const fn` is a function item, not a `const NAME = value`
+                # declaration; the `fn` token decides which one this is.
+                self.advance()
+                is_const = True
             else:
                 break
 
@@ -427,6 +434,7 @@ class Parser:
                 terminates=terminates,
                 attributes=attrs,
                 abi=abi,
+                is_const=is_const,
             )
         if tok.type == TokenType.STRUCT:
             return self.parse_struct(is_pub, attributes=attrs)
@@ -471,6 +479,7 @@ class Parser:
         terminates: bool = False,
         attributes: list[Attr] | None = None,
         abi: str | None = None,
+        is_const: bool = False,
     ) -> FnDecl:
         tok = self.expect(TokenType.FN)
         name = self.expect(TokenType.IDENT).value
@@ -508,6 +517,7 @@ class Parser:
             attributes or [],
             span=span,
             abi=abi,
+            is_const=is_const,
         )
 
     def parse_where(self, generics: list[GenericParam]) -> list[GenericParam]:
@@ -1776,6 +1786,14 @@ class Parser:
         # block expression
         if tok.type == TokenType.LBRACE:
             return self.parse_block()
+
+        # `try { ... }`: a block whose `?` returns from the block, not the fn.
+        if tok.type == TokenType.TRY:
+            self.advance()
+            if not self.check(TokenType.LBRACE):
+                self.error("expected a block after `try`")
+            block = self.parse_block()
+            return TryBlock(tok.line, tok.col, block)
 
         # closure
         if tok.type in (TokenType.PIPE, TokenType.OROR):

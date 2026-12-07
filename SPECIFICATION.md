@@ -933,6 +933,23 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.17** `Vector<T, N>` and `Mask<N>` MUST be the lane surface: a fixed number of scalar lanes with one mask bit per lane, and the lane count MUST be a value, not a type, so `Vector<f64, 4>` names four lanes of one type. A binding of a lane type MUST write the annotation, because the element type and the width both come from the annotation and `Vector::splat(1.0)` cannot infer either. The operations MUST be the eleven static calls `Vector::{splat, add, sub, mul, lt, gt, eq}` and `Mask::{select, any, all, count}`, dispatched by path rather than by method so no struct method can collide with them; lane reads and writes use the existing index and assignment forms (`v[i]`, `v[i] = x`). `Mask::select(m, a, b)` takes the value for a set lane from the first argument. The python and native backends implement this and MUST agree lane for lane; the c99, zig and wasm backends MUST refuse the type by name, zig pointing at the `SimdN<T>` intrinsics of its opt-in mode (8.12.8). Masked loads and stores over memory are deliberately NOT part of this surface: a `ptr` does not promise contiguous element layout, so a masked access could not state which lanes it touched. See 10.259.
 - **8.23.18** `asm!("template", [outputs], [inputs], [clobbers])` MUST be the inline-assembly surface, and all four parts MUST be written: a forgotten clobber list is a compile error, never an assumption that the template touches nothing. The template MUST be AT&T syntax with `{k}` placeholders numbered outputs first and inputs after, and every output MUST carry read-write semantics, so `add {1}, {0}` is meaningful without an extra keyword. A clobber MUST be `cc` or `memory`: a named register would let the template destroy the register the compiler chose for another operand. A call MUST NOT name more than eight operands, because the host assembler would spill them and the language cannot say which register it chose, and an output MUST be a bound name rather than an expression. The c99, zig and native backends MUST run the same sentence with their own spelling (`%k` and `__asm__ volatile` on gcc, `%[ok]`/`%[ik]` and a clobber struct on zig, `{k}` and `options(att_syntax)` on rust); the python and wasm backends MUST refuse the call by name, because neither owns a register file. Because the template is the caller's text, the dialect belongs to the target rather than to the compiler: a backend whose host assembler does not read AT&T (aarch64 has no such mode) MUST refuse the call by name too, naming the host, since there is nothing to translate. See 10.260.
 - **8.23.19** `#[derive(...)]` MUST accept exactly `Copy`, `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` and `Ord`, and MUST refuse every other name at the attribute with that list. `Hash` and `Ord` require fields with a hash and a total order, so a field MUST be `i64`, `bool`, `String`, `PhantomData`, or a struct that itself derives the same trait; `f64` MUST be refused because `NaN` breaks equality and order alike. `Ord` implies `PartialEq`, `Eq` and `PartialOrd`, and `Eq` implies `PartialEq`. A trait the program also implements by hand MUST be dropped from the derive rather than duplicated, because two implementations of one trait are a compile error: the written method is what runs on every backend — `.clone()` calls the written `clone`, `{:?}` prints the written `fmt`, and a derived `Hash` fills in only when no `hash` method is written. A written `impl Debug` MUST return `String` from `fmt` and becomes the host's debug formatting: a real `Debug` implementation on Rust, `__repr__` and `_rust_debug` on Python. See 10.261.
+- **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
+  a `const fn`, a tuple rest pattern, `VecDeque`, and the derive list must
+  behave the same way wherever they are lowered or refused. `try { stmt* tail? }`
+  MUST be an expression of `Result<T, E>` whose `?` binds to that block and not
+  to the enclosing function; the tail MUST be used as the block's value when it
+  is already a `Result`, so `try { Ok(1) }` is `Ok(1)` and not `Ok(Ok(1))`, and
+  `return`, `break` and `continue` inside it MUST be refused by name because a
+  block expression cannot leave a frame. `const fn` MUST parse, MUST keep its
+  qualifier on the native lane, and a call whose arguments are all literals
+  MUST be folded at translation time — in the generated source, not at run time.
+  `(a, ..rest)` MUST bind `rest` to the remaining elements, and an element after
+  the rest MUST read from the end. `VecDeque` MUST be a real queue on the python
+  and native lanes and MUST be refused by name on c99, zig and wasm. A
+  comparison that needs `Ord`, or a map key that needs `Hash`, MUST be `E001`
+  naming the derive, because the python lane no longer answers a bare
+  `TypeError` at run time; a hand-written `impl Ord`/`impl Hash` does NOT
+  provide the operators, and is refused by that name too. See 10.270.
 - **8.23.26** `polyglot test --generate` MUST be able to run a case it cannot
   interrupt: with `--timeout SECONDS` the cases MUST run in child processes, a
   shard that misses the deadline MUST be killed with its process group and
@@ -1077,6 +1094,30 @@ This section is normative. Each entry MUST reference the requirement or platform
   of grouping by shard. Args and values travel through a `__repr__` escape, so a
   boundary value the JSON encoder cannot express still renders as itself. See
   8.23.26.
+- **10.270** The six Batch A surfaces are one change in the translator plus one
+  refusal in every other lane. `TryBlock` is a new node lowered to
+  `_result_block(lambda: ..)`: the lambda is the frame boundary that makes `?`
+  raise the sentinel inside the block instead of returning from the function,
+  and the helper returns the body's value unchanged when it already is a
+  `_Result` — the first version wrapped it and `match` on the block bound the
+  inner `Result`, which is how `print(Ok(5))` appeared where `5` was meant.
+  `const fn` is `FnDecl.is_const`, and `_fold_const_call` needs the argument
+  list to be literal after translation before it runs the body through
+  `_eval_const_node`, so `square(4)` is `16` in the generated source while
+  `square(v)` stays a call; depth is capped at 32 and nested const calls fold
+  inside out. The tuple rest fix mirrors the slice branch: `fixed_count` minus
+  the rest, a `GtE` length test, a slice for the rest slot, and a negative index
+  for anything after it — `(a, ..mid, d)` bound `3` for `d` before that line
+  because the trailing index was still the pattern index. `_VecDeque` is a list
+  with `push_back`/`push_front`/`pop_*`/`front`/`back`/`get`, since a Python
+  list already has both ends cheap. `TraitBoundError` is the new E001: the
+  derive list is collected in pass 1, so `<` on a struct that never promised
+  `Ord` and a `HashMap<K, V>` whose `K` never promised `Hash` are refused at the
+  expression instead of reaching `'<' not supported` and `unhashable type`.
+  `rust/codegen.py` emits `const fn` and `VecDeque` as themselves and refuses
+  `try` with `E007`; `zig` gained `ZigUnsupportedError` because its emitter
+  falls back to `0` for an unknown expression, which compiled a `try` block into
+  a `const` of zero; `wasm` refuses `try` and `VecDeque` by name. See 8.23.27.
 - **10.264** Tier 2 lives in two shared passes so both lanes report one sentence.
   `backends/borrow_checker.py` keeps the region rules: a `&mut` is recorded per
   place with a `last_use`, `new_borrow=True` at the creation site keeps a borrow
@@ -1378,6 +1419,17 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
 - **11.66** `pylint -E` becomes the third static gate (9.24), after ruff's lint and format checks, in `tools/finish.py`, `make check` and CI. `pylint` had been a declared dev dependency that nothing ran: enabling errors and fatals only, with no repository-wide disable list and with `inspect.CO_*` and the five `sys.monitoring` entry points declared by name as generated members, produced 45 findings across twelve files once the vendored `.venv` and build trees were excluded. Two were real defects: the type inferrer called `self._infer_block` on a `while let` body, a method that is named `_walk_block`, so every `while let` raised `AttributeError` before it could report a diagnostic; and the Zig backend passed the source line to a keyword-only `_fail` positionally, so a bodyless function without an `extern` ABI raised `TypeError` instead of a located `E003`. The rest were true statements about the code and were fixed rather than muted: `_fail` helpers that always raise are now `NoReturn`, `get_backend` declares the two keywords its native half accepts through `@overload`, four tests assert the type they had been assuming of a dictionary value, and two suppressions remain, each scoped to a function and each naming its reason. Three tests in `tests/test_finish_script.py` keep the gate from drifting out of the three lists, and `pyproject.toml` is asserted to carry no `disable` key. Fast baseline 4122 passed / 0 skipped, slow 714 passed / 4 skipped.
 - **11.67** The three-way parity stage names a backend it cannot run instead of reporting a divergence on it (9.20, issue #5). The stage had been asking for `wasm` while both CI jobs installed `.[dev]`, which excludes `wasmtime`: every case recorded `E007` as an error outcome, the comparison read `14` against `None` as a mismatch, and two weeks of investigation went into the harness instead of the install line. CI now installs `.[dev,wasm]`, `scalar-add` at seed 2026 is pinned to the number arithmetic gives rather than only compared across backends, and `run_three_way_parity` raises `ParityRequirementError` before the first case when a requested backend's runtime is absent — the CLI prints one line and exits 2, so the absence cannot be expressed as an integer difference and cannot be recorded as a skip that lets the job pass. Fast baseline 4125 passed / 0 skipped, slow 714 passed / 4 skipped (at the parity check).
 - **11.68** `Pin<T>` lands with the place rule it needs (8.23.20, 10.263): `Pin::new` moves a value in, `*p` reads a `Copy` value and refuses to move anything else out with `E009`, and `&mut *p` is refused with its own sentence. The rule lives in the shared move checker, so the python and native backends reject the same program with the same five lines, and the type is refused by name on c99, zig and wasm — zig used to accept the declaration, reach its emitter and fail as "Zig build-lib failed", which named nothing. Fast baseline 4135 passed / 0 skipped, slow 717 passed / 4 skipped.
+- **11.75** Six surfaces now agree across the lanes (8.23.27, 10.270): a
+  `try { .. }` block yields `Result` and keeps its own `?`, `const fn` parses
+  and folds a literal call into the generated source, `(a, ..rest)` binds the
+  tail and `(a, ..mid, d)` reads `d` from the end, `VecDeque` is a real queue
+  on the python and native lanes, and a struct used for `<` or as a map key
+  without the matching derive is `E001` at the expression instead of a
+  positionless `TypeError`. Verified by `tests/test_tier3_batch_a.py` (22
+  cases); `make core` reports 568 passed, 22 skipped; the four refusals were each
+  checked against a deliberately broken translator (the `Ok(Ok(5))` wrap, the
+  trailing tuple index, and the disabled const fold each turn that module red).
+
 - **11.74** `polyglot test --generate` can now run what it used to skip (8.23.26,
   10.269). `--timeout 1` on a `while` loop that never returns kills the shard and
   prints `TIMEOUT shard 0`, exiting 1 in about a second; `--parallel 4` on a
@@ -1470,7 +1522,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4144 passed, 62 skipped, 842 deselected (about eight minutes on
+- `pytest -q`: 4173 passed, 62 skipped, 842 deselected (about eight minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.

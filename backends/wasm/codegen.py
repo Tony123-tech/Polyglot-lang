@@ -47,6 +47,7 @@ from compiler.core.ast_nodes import (
     PatWildcard,
     Program,
     Return,
+    TryBlock,
     Type,
     TypeMask,
     TypeName,
@@ -508,6 +509,12 @@ class WasmCodegen:
             return None
         if isinstance(expr, While):
             return None
+        if isinstance(expr, TryBlock):
+            raise WasmUnsupportedError(
+                "`try { .. }` is lowered on the python lane only; the wasm "
+                "subset has no `Result`-carrying block",
+                expr,
+            )
         raise WasmUnsupportedError(
             f"expression {type(expr).__name__} is not supported", expr
         )
@@ -660,6 +667,12 @@ class WasmCodegen:
             return f"(return {value})", None
         if isinstance(expr, While):
             return self._while(expr), None
+        if isinstance(expr, TryBlock):
+            raise WasmUnsupportedError(
+                "`try { .. }` is lowered on the python lane only; the wasm "
+                "subset has no `Result`-carrying block",
+                expr,
+            )
         raise WasmUnsupportedError(
             f"expression {type(expr).__name__} is not supported", expr
         )

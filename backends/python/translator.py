@@ -39,6 +39,7 @@ import asyncio
 import inspect
 import itertools
 import math
+import operator
 import re
 import struct
 import sys
@@ -49,6 +50,7 @@ from backends.base import BackendBase
 from backends.errors import (
     InvalidIntegerParseLiteralError,
     LiteralTypeError,
+    TraitBoundError,
     TranslateError,
     check_host_call_arity,
     is_valid_i64_literal,
@@ -178,6 +180,7 @@ from compiler.core.ast_nodes import (
     StructLiteral,
     TraitDecl,
     Try,
+    TryBlock,
     TupleExpr,
     Type,
     TypeAlias,
@@ -324,8 +327,113 @@ class TypeAssertionError(Exception):
         return self.format()
 
 
+class _ConstEvalUnsupported(Exception):
+    """Raised when a const body uses a construct the folder cannot read.
+
+    The fold is an optimisation, not a requirement: a body with anything the
+    evaluator does not know (a call to a non-const function, a field, a loop,
+    a method) raises this, and the caller emits an ordinary call instead.
+    """
+
+
+_BINARY_FOLDERS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.BitAnd: operator.and_,
+    ast.BitOr: operator.or_,
+    ast.BitXor: operator.xor,
+    ast.LShift: operator.lshift,
+    ast.RShift: operator.rshift,
+}
+
+_COMPARE_FOLDERS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+
+
+def _eval_const_node(node: ast.expr, env: dict[str, object], fold_call=None) -> object:
+    """Evaluate one already-lowered expression over literal values.
+
+    The node is a Python AST built by this translator, which is why a `const
+    fn` body folds with the same lowering the runtime would use: comparisons,
+    integer division, shifts and short-circuit `&&` all go through one path.
+    """
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return env[node.id]
+        raise _ConstEvalUnsupported(node.id)
+    if isinstance(node, ast.UnaryOp):
+        value = _eval_const_node(node.operand, env, fold_call)
+        if isinstance(node.op, ast.USub):
+            return -value
+        if isinstance(node.op, ast.UAdd):
+            return +value
+        if isinstance(node.op, ast.Not):
+            return not value
+        if isinstance(node.op, ast.Invert):
+            return ~value
+        raise _ConstEvalUnsupported("unary operator")
+    if isinstance(node, ast.BinOp):
+        folder = _BINARY_FOLDERS.get(type(node.op))
+        if folder is None:
+            raise _ConstEvalUnsupported("binary operator")
+        left = _eval_const_node(node.left, env, fold_call)
+        right = _eval_const_node(node.right, env, fold_call)
+        try:
+            return folder(left, right)
+        except (TypeError, ZeroDivisionError, ValueError):
+            raise _ConstEvalUnsupported("arithmetic that does not fold") from None
+    if isinstance(node, ast.BoolOp):
+        values = [_eval_const_node(v, env, fold_call) for v in node.values]
+        if isinstance(node.op, ast.And):
+            return all(values)
+        return any(values)
+    if isinstance(node, ast.Compare):
+        left = _eval_const_node(node.left, env, fold_call)
+        for op, comparator in zip(node.ops, node.comparators):
+            folder = _COMPARE_FOLDERS.get(type(op))
+            if folder is None:
+                raise _ConstEvalUnsupported("comparison operator")
+            right = _eval_const_node(comparator, env, fold_call)
+            if not folder(left, right):
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.Call):
+        if fold_call is None or not isinstance(node.func, ast.Name) or node.keywords:
+            raise _ConstEvalUnsupported("a call")
+        values = [_eval_const_node(a, env, fold_call) for a in node.args]
+        return fold_call(node.func.id, values)
+    if isinstance(node, ast.IfExp):
+        branch = (
+            node.body if _eval_const_node(node.test, env, fold_call) else node.orelse
+        )
+        return _eval_const_node(branch, env, fold_call)
+    raise _ConstEvalUnsupported(type(node).__name__)
+
+
 _COLLECTION_ANNOTATIONS = frozenset(
-    {"Vec", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Option", "Result"}
+    {
+        "Vec",
+        "VecDeque",
+        "HashMap",
+        "BTreeMap",
+        "HashSet",
+        "BTreeSet",
+        "Option",
+        "Result",
+    }
 )
 
 
@@ -2164,6 +2272,26 @@ class _ResultErrSentinel(Exception):
         self.result = result
 
 
+def _result_block(body):
+    """Run a `try { ... }` body and keep its `?` errors inside the block.
+
+    The body is a lambda, so `?` raises the same sentinel the enclosing
+    function would have caught; catching it here is what makes the block
+    produce `Err(e)` instead of returning from the function.
+    """
+    try:
+        value = body()
+    except _ResultErrSentinel as sentinel:
+        return sentinel.result
+    # The block tail is already a `Result` whenever the source writes `Ok(..)`
+    # or `Err(..)` there; wrapping that again produced `Ok(Ok(5))` and every
+    # `match` on the block bound the inner `Result`. A non-`Result` tail is
+    # still lifted, because a plain value in a `try` block is `Ok(value)`.
+    if isinstance(value, _Result):
+        return value
+    return _Result.from_ok(value)
+
+
 class _Option:
     __slots__ = ("_is_some", "_value")
 
@@ -2334,6 +2462,106 @@ _UNION_FIELD_WIDTHS: dict[str, int] = {
     "f64": 8,
     "bool": 1,
 }
+
+
+class _VecDeque:
+    """A double-ended queue; `VecDeque<T>` lowers to it on the python lane.
+
+    `push_front` is `list.insert(0, ...)` and is linear, which is the honest
+    cost of modelling a ring buffer with a Python list. The methods that
+    return `Option` return the same `_Option` the rest of the lane uses, so
+    `while let Some(x) = q.pop_front()` reads identically to a `Vec`.
+    """
+
+    __slots__ = ("_items",)
+
+    def __init__(self, items=None):
+        self._items = list(items or [])
+
+    def push_back(self, value):
+        self._items.append(value)
+
+    def push_front(self, value):
+        self._items.insert(0, value)
+
+    def pop_back(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items.pop())
+
+    def pop_front(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items.pop(0))
+
+    def front(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items[0])
+
+    def back(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(self._items[-1])
+
+    def get(self, index):
+        position = int(index)
+        if 0 <= position < len(self._items):
+            return _Option.some(self._items[position])
+        return _Option.none()
+
+    def get_mut(self, index):
+        return self.get(index)
+
+    def __len__(self):
+        return len(self._items)
+
+    def __getitem__(self, index):
+        return self._items[index]
+
+    def __setitem__(self, index, value):
+        self._items[index] = value
+
+    def __iter__(self):
+        return iter(list(self._items))
+
+    def iter(self):
+        return iter(list(self._items))
+
+    def into_iter(self):
+        return iter(list(self._items))
+
+    def clear(self):
+        self._items.clear()
+
+    def contains(self, value):
+        return value in self._items
+
+    def remove(self, value):
+        for index, item in enumerate(self._items):
+            if item == value:
+                return _Option.some(self._items.pop(index))
+        return _Option.none()
+
+    def extend(self, values):
+        self._items.extend(list(values))
+
+    def append(self, value):
+        self._items.append(value)
+
+    def rotate_left(self, n):
+        count = int(n) % len(self._items) if self._items else 0
+        self._items = self._items[count:] + self._items[:count]
+
+    def rotate_right(self, n):
+        count = int(n) % len(self._items) if self._items else 0
+        self._items = (
+            self._items[len(self._items) - count :]
+            + self._items[: len(self._items) - count]
+        )
+
+    def __repr__(self):
+        return f"VecDeque({self._items!r})"
 
 
 class _Result:
@@ -3390,6 +3618,9 @@ class Translator:
         #: one fails at the call with NotImplementedError rather than an
         #: AttributeError naming the struct (SPEC 10.138).
         self.trait_abstract: dict[str, list[ast.FnDecl]] = {}
+        #: `const fn` bodies by name, so a call with literal arguments folds.
+        self._const_fn_bodies: dict[str, FnDecl] = {}
+        self._const_fold_depth = 0
         self._function_signatures: dict[str, list[str | None]] = {}
         self._function_param_types: dict[str, list[Type | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
@@ -3417,6 +3648,10 @@ class Translator:
         self._copy_struct_types: set[str] = set()
         self._hash_struct_types: set[str] = set()
         self._ord_struct_types: set[str] = set()
+        # Every trait a struct promises, derive or written impl, collected in
+        # pass 1 so an expression translated before the struct can still ask.
+        self._declared_traits: dict[str, set[str]] = {}
+        self._manual_traits: dict[str, set[str]] = {}
         self._drop_struct_types: set[str] = set()
         self._map_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
@@ -3465,6 +3700,8 @@ class Translator:
         self._copy_struct_types.clear()
         self._hash_struct_types.clear()
         self._ord_struct_types.clear()
+        self._declared_traits.clear()
+        self._manual_traits.clear()
         self._drop_struct_types.clear()
         self._map_value_types.clear()
         self._immutable_bindings.clear()
@@ -3473,6 +3710,7 @@ class Translator:
         self._return_numeric_type = None
         self._return_type_name = None
         self._return_type = None
+        self._const_fn_bodies.clear()
         self._function_signatures.clear()
         self._function_param_types.clear()
         self._function_return_types.clear()
@@ -3502,6 +3740,15 @@ class Translator:
                 self.struct_field_type_nodes[item.name] = {
                     name: ty for name, ty, _is_pub in item.fields
                 }
+                for attr in item.attributes:
+                    if attr.name != "derive":
+                        continue
+                    for part in attr.args.split(","):
+                        trait = part.strip()
+                        if trait:
+                            self._declared_traits.setdefault(item.name, set()).add(
+                                trait
+                            )
                 if item.generics:
                     self.generic_struct_names.add(item.name)
                     self.generic_type_names.update(
@@ -3558,6 +3805,8 @@ class Translator:
                 self._function_return_types[item.name] = self._binding_type_name(
                     item.ret
                 )
+                if item.is_const and item.body is not None:
+                    self._const_fn_bodies[item.name] = item
             elif isinstance(item, TraitDecl):
                 # Recorded in the pre-scan because struct classes are emitted
                 # before the trait item itself is translated (SPEC 10.138).
@@ -3573,6 +3822,11 @@ class Translator:
             elif isinstance(item, ImplBlock):
                 target = self._type_name_of(item.ty)
                 self.impl_blocks.setdefault(target, []).append(item)
+                if isinstance(item.trait, TypeName):
+                    # A hand-written `impl Ord`/`impl Hash` does not lower to
+                    # `<` or to `__hash__` on this lane, so it must not count
+                    # as the promise; it is recorded only to explain why.
+                    self._manual_traits.setdefault(target, set()).add(item.trait.name)
                 for method in item.items:
                     if isinstance(method, FnDecl):
                         self._method_return_types[(target, method.name)] = (
@@ -3731,6 +3985,8 @@ class Translator:
         ns["_iter_next"] = _iter_next
         ns["_OptionTypes"] = (_Option, _RuntimeOption)
         ns["_iflet_match"] = _iflet_match
+        ns["_VecDeque"] = _VecDeque
+        ns["_result_block"] = _result_block
         ns["_Result"] = _Result
         ns["_ResultErrSentinel"] = _ResultErrSentinel
         ns["_PythonEnumVariant"] = _PythonEnumVariant
@@ -5366,6 +5622,47 @@ class Translator:
             value = value.inner
         return value.name if isinstance(value, TypeName) else None
 
+    def _check_map_key(self, ty: Type | None, line: int, col: int) -> None:
+        """A `HashMap<K, V>` key must be Hash + Eq, exactly as in Rust.
+
+        The python lane keys a dict by the dataclass, so a struct without a
+        derived `Hash` compiled fine and died at `m.insert` with
+        `unhashable type` and no position. Refuse it at the annotation.
+        """
+        resolved = self._resolve_alias_type(ty) if ty is not None else None
+        if not isinstance(resolved, TypeName) or resolved.name not in {
+            "HashMap",
+            "BTreeMap",
+        }:
+            return
+        if len(resolved.args) < 2:
+            return
+        key = resolved.args[0]
+        if isinstance(key, TypeRef):
+            key = key.inner
+        if not isinstance(key, TypeName) or key.name not in self.struct_names:
+            return
+        traits = self._declared_traits.get(key.name, set())
+        if "Hash" in traits and ("Eq" in traits or "PartialEq" in traits):
+            return
+        if "Hash" in self._manual_traits.get(key.name, set()):
+            raise TraitBoundError(
+                f"`{key.name}` cannot be a map key: a hand-written `impl Hash` "
+                "does not give the lane a hash",
+                line,
+                col,
+                f"write `#[derive(PartialEq, Eq, Hash)]` on `struct {key.name}` "
+                "instead of an `impl Hash` body",
+            )
+        raise TraitBoundError(
+            f"`{key.name}` cannot be a map key: a key needs `Hash` + `Eq`, and "
+            f"`{key.name}` derives no hash",
+            line,
+            col,
+            f"add `#[derive(PartialEq, Eq, Hash)]` to `struct {key.name}`; "
+            "both `HashMap` and `BTreeMap` key the same way on this lane",
+        )
+
     def translate_let(
         self, s: LetStmt, *, value_expr: ast.expr | None = None
     ) -> ast.stmt:
@@ -5382,6 +5679,7 @@ class Translator:
             self._immutable_bindings.add(s.pattern.name)
         numeric_type = self._numeric_type_name(s.ty)
         inferred_type = self._known_expr_type(s.value) if s.value is not None else None
+        self._check_map_key(s.ty, s.line, s.col)
         self._check_type_boundary(
             inferred_type,
             None if self._dyn_trait_name(s.ty) else self._binding_type_name(s.ty),
@@ -6282,6 +6580,19 @@ class Translator:
                 )
             return self._and_pattern_tests(tests), {}
         if isinstance(pat, PatTuple):
+            rest_index = next(
+                (
+                    index
+                    for index, elem in enumerate(pat.elems)
+                    if isinstance(elem, PatRest)
+                    or (
+                        isinstance(elem, PatBinding) and isinstance(elem.inner, PatRest)
+                    )
+                ),
+                None,
+            )
+            has_rest = rest_index is not None
+            fixed_count = len(pat.elems) - int(has_rest)
             tests: list[ast.expr] = [
                 ast.Call(
                     func=ast.Name(id="isinstance", ctx=ast.Load()),
@@ -6294,17 +6605,52 @@ class Translator:
                         args=[subject],
                         keywords=[],
                     ),
-                    ops=[ast.Eq()],
-                    comparators=[ast.Constant(value=len(pat.elems))],
+                    ops=[ast.Eq() if not has_rest else ast.GtE()],
+                    comparators=[ast.Constant(value=fixed_count)],
                 ),
             ]
             bindings: dict[str, ast.expr] = {}
+            trailing_count = (
+                len(pat.elems) - rest_index - 1 if rest_index is not None else 0
+            )
             for index, child in enumerate(pat.elems):
+                if isinstance(child, PatRest) or (
+                    isinstance(child, PatBinding) and isinstance(child.inner, PatRest)
+                ):
+                    # `(a, ..rest)` binds a tuple of the remaining elements, the
+                    # same way `[a, ..rest]` binds a list. Binding the single
+                    # element under the rest used to print the second of
+                    # `(1, 2, 3)`, which is not the tail.
+                    upper = (
+                        ast.UnaryOp(
+                            op=ast.USub(),
+                            operand=ast.Constant(value=trailing_count),
+                        )
+                        if trailing_count
+                        else None
+                    )
+                    rest_value: ast.expr = ast.Subscript(
+                        value=subject,
+                        slice=ast.Slice(
+                            lower=ast.Constant(value=index),
+                            upper=upper,
+                            step=None,
+                        ),
+                        ctx=ast.Load(),
+                    )
+                    if isinstance(child, PatBinding):
+                        bindings[child.name] = rest_value
+                    continue
+                # Elements after the rest count from the end: `(a, ..mid, d)`
+                # must bind the last element, not the one at the rest slot.
+                tuple_index = index
+                if rest_index is not None and index > rest_index:
+                    tuple_index = index - len(pat.elems)
                 child_test, child_bindings = self._pattern_test_bindings(
                     child,
                     ast.Subscript(
                         value=subject,
-                        slice=ast.Constant(value=index),
+                        slice=ast.Constant(value=tuple_index),
                         ctx=ast.Load(),
                     ),
                 )
@@ -6922,6 +7268,77 @@ class Translator:
         if isinstance(expr, Paren):
             return self._known_expr_type(expr.inner)
         return literal_type_name(expr)
+
+    def _fold_const_call(self, e: Call) -> ast.expr | None:
+        """Fold a call to a `const fn` whose arguments are all literals.
+
+        A folder that cannot read the body returns ``None`` and the ordinary
+        call is emitted, so a body using something outside the folder's reach
+        still runs correctly — it just runs at run time instead of folding.
+        """
+        name = e.func.name
+        decl = self._const_fn_bodies.get(name)
+        if decl is None or decl.body is None or len(e.args) != len(decl.params):
+            return None
+        values: list[object] = []
+        for arg in e.args:
+            node = self.translate_expr(arg)
+            if not isinstance(node, ast.Constant):
+                return None
+            values.append(node.value)
+        env: dict[str, object] = {}
+        for param, value in zip(decl.params, values):
+            pattern = param.pattern
+            if not isinstance(pattern, PatIdent):
+                return None
+            env[pattern.name] = value
+        if self._const_fold_depth > 32:
+            return None
+        self._const_fold_depth += 1
+        try:
+            folded = self._eval_const_block(decl.body, env)
+        except _ConstEvalUnsupported:
+            return None
+        finally:
+            self._const_fold_depth -= 1
+        if isinstance(folded, (bool, int, float, str)) or folded is None:
+            return ast.Constant(value=folded)
+        return None
+
+    def _eval_const_block(self, block: Block, env: dict[str, object]) -> object:
+        for stmt in block.stmts:
+            if (
+                not isinstance(stmt, LetStmt)
+                or not isinstance(stmt.pattern, PatIdent)
+                or stmt.value is None
+            ):
+                raise _ConstEvalUnsupported("a statement that is not `let x = ...`")
+            env[stmt.pattern.name] = _eval_const_node(
+                self.translate_expr(stmt.value), env, self._fold_const_values
+            )
+        if block.tail is None:
+            raise _ConstEvalUnsupported("a body with no tail expression")
+        return _eval_const_node(
+            self.translate_expr(block.tail), env, self._fold_const_values
+        )
+
+    def _fold_const_values(self, name: str, values: list[object]) -> object:
+        """Evaluate a nested `const fn` call inside a const body."""
+        decl = self._const_fn_bodies.get(name)
+        if decl is None or decl.body is None or len(decl.params) != len(values):
+            raise _ConstEvalUnsupported("a call to a function that does not fold")
+        if self._const_fold_depth > 32:
+            raise _ConstEvalUnsupported("a const call nested too deep")
+        env: dict[str, object] = {}
+        for param, value in zip(decl.params, values):
+            if not isinstance(param.pattern, PatIdent):
+                raise _ConstEvalUnsupported("a parameter that is not a name")
+            env[param.pattern.name] = value
+        self._const_fold_depth += 1
+        try:
+            return self._eval_const_block(decl.body, env)
+        finally:
+            self._const_fold_depth -= 1
 
     def _check_call_arguments(self, call: Call) -> None:
         if isinstance(call.func, Ident):
@@ -9374,12 +9791,41 @@ class Translator:
         return ast.Call(func=attr, args=args, keywords=[])
         return None
 
-    def _translate_block_expr(self, block: Block) -> ast.expr:
+    _STMT_KEYWORDS: ClassVar[dict[str, str]] = {
+        "Return": "return",
+        "Break": "break",
+        "Continue": "continue",
+        "While": "while",
+        "For": "for",
+        "Loop": "loop",
+        "LetStmt": "let",
+        "Assign": "assignment",
+        "CompoundAssign": "assignment",
+        "ExprStmt": "expression",
+        "IfExpr": "if",
+        "MatchExpr": "match",
+    }
+
+    def _stmt_keyword(self, stmt: object) -> str:
+        """Name a statement the way the source would spell it."""
+        if type(stmt).__name__ == "ExprStmt":
+            # `return x;` inside a block arrives wrapped: the statement is an
+            # expression statement whose expression is the `return`, and the
+            # reader needs the inner keyword, not "expression".
+            inner = getattr(stmt, "expr", None)
+            if inner is not None and type(inner).__name__ in self._STMT_KEYWORDS:
+                return self._STMT_KEYWORDS[type(inner).__name__]
+        return self._STMT_KEYWORDS.get(type(stmt).__name__, type(stmt).__name__.lower())
+
+    def _translate_block_expr(
+        self, block: Block, context: str = "block expression"
+    ) -> ast.expr:
         """Translate ``{ stmt* tail? }`` used in expression position.
 
         Python has no block expressions, so statement results are chained with
         the walrus operator inside a tuple, and the final element yields the
-        block's tail value.
+        block's tail value. ``context`` names the construct in the refusal, so
+        a `return` inside `try { ... }` says which block it cannot leave.
         """
         if not block.stmts:
             if block.tail is None:
@@ -9402,7 +9848,9 @@ class Translator:
                 translated = self.translate_stmt(stmt)
                 if len(translated) != 1:
                     raise TranslateError(
-                        "unsupported statement in block expression",
+                        f"`{self._stmt_keyword(stmt)}` cannot appear in a "
+                        f"{context}: the block has to produce one value, and "
+                        "that statement produces none",
                         stmt.line,
                         stmt.col,
                     )
@@ -9431,7 +9879,9 @@ class Translator:
                     values.append(node.value)
                 else:
                     raise TranslateError(
-                        "unsupported statement in block expression",
+                        f"`{self._stmt_keyword(stmt)}` cannot appear in a "
+                        f"{context}: only `let`, assignment and expression "
+                        "statements carry a value here",
                         stmt.line,
                         stmt.col,
                     )
@@ -9625,6 +10075,10 @@ class Translator:
                 e.col,
             )
         if isinstance(e, Call):
+            if isinstance(e.func, Ident) and e.func.name in self._const_fn_bodies:
+                folded = self._fold_const_call(e)
+                if folded is not None:
+                    return folded
             if isinstance(e.func, Ident) and e.func.name in self.foreign_fns:
                 # A foreign declaration carries a signature but no body. The
                 # call is checked here, at the one place its shape is known,
@@ -9963,6 +10417,31 @@ class Translator:
                 return ast.List(elts=[], ctx=ast.Load())
             if (
                 isinstance(e.func, Path)
+                and e.func.segments in (["VecDeque", "new"],)
+                and not e.args
+            ):
+                # A deque is the runtime `_VecDeque`: `push_front`, `pop_front`
+                # and `front` exist on the class, so the generic method path
+                # reaches them by name.
+                return ast.Call(
+                    func=ast.Name(id="_VecDeque", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["VecDeque", "with_capacity"]
+                and len(e.args) == 1
+            ):
+                # A queue has no capacity to honour in Python; the argument is
+                # evaluated and the queue starts empty.
+                return ast.Call(
+                    func=ast.Name(id="_VecDeque", ctx=ast.Load()),
+                    args=[ast.List(elts=[], ctx=ast.Load())],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments == ["HashMap", "new"]
                 and not e.args
             ):
@@ -10260,6 +10739,30 @@ class Translator:
                 args=[],
                 keywords=[],
             )
+        if isinstance(e, TryBlock):
+            # `try { ... }` is `Result<T, E>`: `?` inside raises the sentinel,
+            # `_result_block` turns it into `Err(e)` and the tail into `Ok(v)`.
+            # `return`, `break` and `continue` cannot cross the lambda that
+            # carries the body, and are refused by name rather than escaping
+            # the wrong function.
+            return ast.Call(
+                func=ast.Name(id="_result_block", ctx=ast.Load()),
+                args=[
+                    ast.Lambda(
+                        args=ast.arguments(
+                            posonlyargs=[],
+                            args=[],
+                            vararg=None,
+                            kwonlyargs=[],
+                            kw_defaults=[],
+                            kwarg=None,
+                            defaults=[],
+                        ),
+                        body=self._translate_block_expr(e.block, "`try` block"),
+                    )
+                ],
+                keywords=[],
+            )
         if isinstance(e, Block):
             return self._translate_block_expr(e)
         raise TranslateError(
@@ -10304,7 +10807,49 @@ class Translator:
                     )
         return node
 
+    def _check_orderable(self, e: Binary) -> None:
+        """Refuse `a < b` on a struct that never promised an order.
+
+        Python answers a bare `TypeError` at run time with no source position;
+        Rust refuses at compile time. The struct's derive list is known from
+        pass 1, so the refusal can name the missing trait and the fix.
+        """
+        if e.op not in {"<", ">", "<=", ">="}:
+            return
+        for side in (e.left, e.right):
+            try:
+                struct = self._known_expr_type(side)
+            except TranslateError:
+                # An operand the type pass cannot name keeps its old path: a
+                # missing static type is not evidence of a missing `Ord`.
+                continue
+            if struct is None or struct not in self.struct_names:
+                continue
+            traits = self._declared_traits.get(struct, set())
+            if {"Ord", "PartialOrd"} & traits:
+                continue
+            manual = {"Ord", "PartialOrd"} & self._manual_traits.get(struct, set())
+            if manual:
+                raise TraitBoundError(
+                    f"cannot order `{struct}`: `{e.op}` needs `Ord`, and a "
+                    f"hand-written `impl Ord` does not lower to `{e.op}`",
+                    e.line,
+                    e.col,
+                    f"write `#[derive(Ord)]` on `struct {struct}` instead of "
+                    "an `impl Ord` body",
+                    getattr(e, "span", None),
+                )
+            raise TraitBoundError(
+                f"cannot order `{struct}`: `{e.op}` needs `Ord`, and `{struct}` "
+                "derives no order",
+                e.line,
+                e.col,
+                f"add `#[derive(Ord)]` to `struct {struct}`",
+                getattr(e, "span", None),
+            )
+
     def _translate_binary_raw(self, e: Binary) -> ast.expr:
+        self._check_orderable(e)
         left = self.translate_expr(e.left)
         right = self.translate_expr(e.right)
         if e.op == "+":

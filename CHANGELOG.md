@@ -4,6 +4,31 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `try { ... }` is an expression of `Result<T, E>`. A `?` inside it failed the
+  whole enclosing function before; the block now catches its own error and
+  yields `Err(e)`. `try { Ok(1) }` is `Ok(1)`, not `Ok(Ok(1))`. `return`,
+  `break` and `continue` are refused inside it by name, because a block
+  expression cannot leave a frame.
+
+- `const fn` parses, and a call whose arguments are all literals is folded at
+  translation time: `square(4)` appears as `16` in the generated source.
+  `square(v)` still calls. Compile-time evaluation is still literal folding and
+  arithmetic over literals, not a general constant evaluator.
+
+- `(a, ..rest)` binds a tuple of the remaining elements instead of the single
+  element under the rest, and `(a, ..mid, d)` reads `d` from the end.
+
+- `VecDeque` exists on the python lane (`push_back`, `push_front`, `pop_back`,
+  `pop_front`, `front`, `back`, `get`, iteration, `rotate_*`), and the native
+  lane emits `std::collections::VecDeque` as itself. c99, zig and wasm refuse it
+  by name; zig used to reach its emitter and fail as a build error.
+
+- Comparing two structs with `<` without `#[derive(Ord)]`, or using one as a
+  `HashMap` key without `#[derive(Hash)]`, is `E001` at the expression, naming
+  the derive. It used to be a bare `TypeError` at run time with no position.
+  A hand-written `impl Ord` or `impl Hash` does not provide the operators and
+  is refused by that name.
+
 - `polyglot test --timeout SECONDS` runs the generated cases in child processes
   and kills a shard that misses the deadline, so a looping function becomes a
   timeout instead of a skip. A run without a deadline still skips it.

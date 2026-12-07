@@ -107,6 +107,7 @@ from compiler.core.ast_nodes import (
     StructLiteral,
     TraitDecl,
     Try,
+    TryBlock,
     TupleExpr,
     Type,
     TypeAlias,
@@ -2624,8 +2625,14 @@ class RustCodegen:
                 self.emit("#[no_mangle]")
                 self.emit(f'pub extern "C" fn {fn.name}({param_str}){ret} {{')
             else:
+                # `const fn` in the source is `const fn` here: the body is the
+                # same, and a constant context (a `const` item) needs the
+                # qualifier to compile. A body Rust rejects as const is a
+                # native-lane failure at the source line, not a silent
+                # downgrade to a plain `fn`.
+                const_prefix = "const " if fn.is_const else ""
                 self.emit(
-                    f"{visibility}{unsafe_prefix}fn {impl_name}"
+                    f"{visibility}{const_prefix}{unsafe_prefix}fn {impl_name}"
                     f"{generic_sig}({param_str}){ret}{where_sig} {{"
                 )
             self.indent()
@@ -4838,6 +4845,18 @@ class RustCodegen:
             if e.path == "vec":
                 return f"vec![{args}]"
             return f"{e.path}!({args})"
+        if isinstance(e, TryBlock):
+            # A `try` block is the python lane's Result surface: it catches the
+            # sentinel `?` raises and turns it into `Err`. Stable Rust has no
+            # try blocks to emit (`try_blocks` is unstable), and emitting a
+            # comment here would fail inside the generated crate instead of at
+            # the source line.
+            raise UnsupportedNativePatternError(
+                "`try` blocks are lowered on the python lane only; the native "
+                "lane has no stable `try {}` to emit",
+                e.line,
+                e.col,
+            )
         if isinstance(e, Block):
             return f"{{ {self._block_as_expr(e)} }}"
         return f"/* expr {type(e).__name__} */"
