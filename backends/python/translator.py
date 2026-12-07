@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import builtins
+import heapq
 import inspect
 import itertools
 import math
@@ -2353,6 +2355,77 @@ def _result_block(body):
     return _Result.from_ok(value)
 
 
+class _StaticBox:
+    """A `static mut` binding: one box per declaration, read and written in place."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+class _BinaryHeap:
+    """Max-heap: `heapq` is a min-heap, so values are stored negated."""
+
+    __slots__ = ("_items",)
+
+    def __init__(self):
+        self._items = []
+
+    def push(self, value):
+        heapq.heappush(self._items, -value)
+
+    def pop(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(-heapq.heappop(self._items))
+
+    def peek(self):
+        if not self._items:
+            return _Option.none()
+        return _Option.some(-self._items[0])
+
+    def len(self):
+        return len(self._items)
+
+    def __len__(self):
+        # `.len()` lowers to the host `len()` builtin, so the container also
+        # has to answer the protocol.
+        return len(self._items)
+
+    def is_empty(self):
+        return not self._items
+
+    def clear(self):
+        self._items.clear()
+
+    def into_sorted_vec(self):
+        return sorted(-value for value in self._items)
+
+
+class _OnceLock:
+    """A static cell initialised exactly once, first caller wins."""
+
+    __slots__ = ("_init", "_value")
+
+    _UNSET = object()
+
+    def __init__(self):
+        self._value = _OnceLock._UNSET
+        self._init = None
+
+    def get_or_init(self, init):
+        if self._value is _OnceLock._UNSET:
+            self._value = init()
+            self._init = init
+        return self._value
+
+    def get(self):
+        if self._value is _OnceLock._UNSET:
+            return _Option.none()
+        return _Option.some(self._value)
+
+
 class _Option:
     __slots__ = ("_is_some", "_value")
 
@@ -3882,6 +3955,20 @@ def _import_auto():
 # ---------------------------------------------------------------------------
 
 
+class _RenameLoads(ast.NodeTransformer):
+    """Rewrite `Name` loads for a `move` closure's snapshotted captures."""
+
+    def __init__(self, mapping: dict[str, str]) -> None:
+        self.mapping = mapping
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        if isinstance(node.ctx, ast.Load) and node.id in self.mapping:
+            return ast.copy_location(
+                ast.Name(id=self.mapping[node.id], ctx=ast.Load()), node
+            )
+        return node
+
+
 class Translator:
     def __init__(self) -> None:
         self.namespace: dict = {}
@@ -3899,6 +3986,9 @@ class Translator:
         self.enum_variants: dict[str, set[str]] = {}
         self.enum_variant_fields: dict[str, dict[str, list[Type]]] = {}
         self.constant_names: set[str] = set()
+        # `static mut NAME` becomes a module-level box; reads and writes go
+        # through `.value`, so an inner function needs no `global` statement.
+        self._static_slots: dict[str, str] = {}
         self.impl_blocks: dict[str, list[ImplBlock]] = {}
         #: Trait default methods, by trait name, kept so an `impl` that
         #: omits one can still answer the call (SPEC 10.138).
@@ -3976,6 +4066,7 @@ class Translator:
         self.enum_variants.clear()
         self.enum_variant_fields.clear()
         self.constant_names.clear()
+        self._static_slots.clear()
         self.generic_struct_names.clear()
         self.generic_type_names.clear()
         self.type_aliases.clear()
@@ -4306,6 +4397,9 @@ class Translator:
         ns["_result_block"] = _result_block
         ns["_fmt"] = _fmt
         ns["_hashset_new"] = _hashset_new
+        ns["_StaticBox"] = _StaticBox
+        ns["_BinaryHeap"] = _BinaryHeap
+        ns["_OnceLock"] = _OnceLock
         ns["_raise"] = _raise
         ns["_seq_remove"] = _seq_remove
         ns["_f64_is_nan"] = _f64_is_nan
@@ -5510,8 +5604,20 @@ class Translator:
 
     def translate_const(self, c: ConstDecl) -> ast.Assign:
         value = self.translate_expr(c.value)
+        name = c.name
+        if c.is_static and c.is_mut:
+            slot = f"__static_{c.name}"
+            self._static_slots[c.name] = slot
+            return ast.Assign(
+                targets=[ast.Name(id=slot, ctx=ast.Store())],
+                value=ast.Call(
+                    func=ast.Name(id="_StaticBox", ctx=ast.Load()),
+                    args=[value],
+                    keywords=[],
+                ),
+            )
         return ast.Assign(
-            targets=[ast.Name(id=c.name, ctx=ast.Store())],
+            targets=[ast.Name(id=name, ctx=ast.Store())],
             value=value,
         )
 
@@ -10359,6 +10465,13 @@ class Translator:
         if isinstance(e, LitBool):
             return ast.Constant(value=e.value)
         if isinstance(e, Ident):
+            slot = self._static_slots.get(e.name)
+            if slot is not None:
+                return ast.Attribute(
+                    value=ast.Name(id=slot, ctx=ast.Load()),
+                    attr="value",
+                    ctx=ast.Load(),
+                )
             return ast.Name(id=e.name, ctx=ast.Load())
         if isinstance(e, Path):
             if e.segments == ["PhantomData"]:
@@ -10851,6 +10964,27 @@ class Translator:
                 # reaches them by name.
                 return ast.Call(
                     func=ast.Name(id="_VecDeque", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["OnceLock", "new"]
+                and not e.args
+            ):
+                # A fresh lock starts uninitialised; `get_or_init` fills it.
+                return ast.Call(
+                    func=ast.Name(id="_OnceLock", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["BinaryHeap", "new"]
+                and not e.args
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_BinaryHeap", ctx=ast.Load()),
                     args=[],
                     keywords=[],
                 )
@@ -11444,6 +11578,13 @@ class Translator:
         e: Expr,
     ) -> ast.Name | ast.Attribute | ast.Subscript:
         if isinstance(e, Ident):
+            slot = self._static_slots.get(e.name)
+            if slot is not None:
+                return ast.Attribute(
+                    value=ast.Name(id=slot, ctx=ast.Load()),
+                    attr="value",
+                    ctx=ast.Store(),
+                )
             return ast.Name(id=e.name, ctx=ast.Store())
         if isinstance(e, Field):
             recv = self.translate_expr(e.receiver)
@@ -11879,6 +12020,22 @@ class Translator:
                 )
         finally:
             self._slot_bindings = previous_slot_bindings
+        defaults: list[ast.expr] = []
+        if c.is_move:
+            # `move` captures by value at creation. A Python closure reads the
+            # variable cell later, so the value is snapshotted into a default
+            # argument and the body reads the snapshot: `|| n` becomes
+            # `lambda __cap0, __cap0=n: __cap0`.
+            captures = self._free_closure_names(body_expr, set(param_names))
+            if captures:
+                mapping = {
+                    name: self._move_capture_arg(index)
+                    for index, name in enumerate(captures)
+                }
+                body_expr = _RenameLoads(mapping).visit(body_expr)
+                for index, name in enumerate(captures):
+                    args.append(ast.arg(arg=self._move_capture_arg(index)))
+                    defaults.append(ast.Name(id=name, ctx=ast.Load()))
         return ast.Lambda(
             args=ast.arguments(
                 posonlyargs=[],
@@ -11887,10 +12044,37 @@ class Translator:
                 kwonlyargs=[],
                 kw_defaults=[],
                 kwarg=None,
-                defaults=[],
+                defaults=list(defaults),
             ),
             body=body_expr,
         )
+
+    @staticmethod
+    def _move_capture_arg(index: int) -> str:
+        return f"__cap{index}"
+
+    def _free_closure_names(self, body: ast.expr, params: set[str]) -> list[str]:
+        """Names a closure reads but does not bind, in a stable order."""
+        loads: set[str] = set()
+        binds: set[str] = set()
+
+        class _Scan(ast.NodeVisitor):
+            def visit_Name(self, node: ast.Name) -> None:
+                if isinstance(node.ctx, ast.Load):
+                    loads.add(node.id)
+                else:
+                    binds.add(node.id)
+
+            def visit_Lambda(self, node: ast.Lambda) -> None:
+                # A nested closure has its own captures; the outer snapshot
+                # only needs what it reads itself.
+                for arg in node.args.args:
+                    binds.add(arg.arg)
+                self.generic_visit(node.body)
+
+        _Scan().visit(body)
+        candidates = loads - binds - params - set(dir(builtins))
+        return sorted(name for name in candidates if not name.startswith("__"))
 
     # ---- macros ------------------------------------------------------------
 

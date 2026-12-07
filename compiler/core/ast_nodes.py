@@ -669,6 +669,7 @@ class Closure(Node):
     params: list[tuple[Pattern, Type | None]]
     body: Expr
     ret: Type | None = None
+    is_move: bool = False
 
 
 @dataclass
@@ -965,6 +966,7 @@ class ConstDecl(Node):
     value: Expr
     is_static: bool = False
     is_pub: bool = False
+    is_mut: bool = False
 
 
 @dataclass

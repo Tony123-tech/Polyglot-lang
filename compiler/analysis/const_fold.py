@@ -69,10 +69,19 @@ def _fold_binary(node: ast.Binary, constants: dict[str, int]) -> ast.Expr:
 
 
 def program_constants(program: ast.Program) -> dict[str, int]:
-    """Map top-level integer ``const`` declarations to their values."""
+    """Map top-level integer ``const`` declarations to their values.
+
+    A ``static`` is storage, not a compile-time constant: it is read at the
+    point of use, and a ``static mut`` changes while the program runs, so
+    folding its initial value into an expression would freeze the first one.
+    """
     values: dict[str, int] = {}
     for item in program.items:
-        if isinstance(item, ast.ConstDecl) and isinstance(item.value, ast.LitInt):
+        if (
+            isinstance(item, ast.ConstDecl)
+            and not item.is_static
+            and isinstance(item.value, ast.LitInt)
+        ):
             values[item.name] = item.value.value
     return values
 

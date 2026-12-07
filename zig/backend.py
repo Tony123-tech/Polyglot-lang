@@ -1277,6 +1277,18 @@ fn PolyVec(comptime T: type) type {
         self.emit(f"{public}const {decl.name} = {self._zig_type(decl.ty)};\n")
 
     def _emit_const(self, decl: ConstDecl) -> None:
+        if decl.is_static and decl.is_mut:
+            raise ZigUnsupportedError(
+                "`static mut` is not lowered on the zig backend: a mutable "
+                "global needs explicit synchronization there",
+                decl,
+            )
+        if getattr(decl.ty, "name", None) == "OnceLock":
+            raise ZigUnsupportedError(
+                "`OnceLock` is not lowered on the zig backend: use a "
+                "`var` plus explicit synchronisation there",
+                decl,
+            )
         public = "pub " if decl.is_pub else ""
         self.emit(f"{public}const {decl.name} = {self._emit_expr(decl.value)};\n")
 

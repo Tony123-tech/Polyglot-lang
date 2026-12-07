@@ -1001,6 +1001,31 @@ This section is normative. Each entry MUST reference the requirement or platform
   inner type is the wrong shape MUST be refused at the call with a message
   naming the expected nesting, not with a `TypeError` from an attribute read.
   See 10.277.
+- **8.23.35** A `static` item MUST declare storage, not a constant:
+  `static LIMIT: i64 = 10;` is readable as a module global from any function,
+  and `static mut COUNTER: i64 = 0;` MUST be assignable from any function,
+  including one nested below `main`, with each write visible to every later
+  read. A `static` MUST NOT be folded as a compile-time constant even when its
+  initialiser is a literal, because a `static mut` value changes at run time.
+  `static mut` is python-lane only: the native lane refuses it with `E007`, zig
+  with a named `ZigUnsupportedError`, c99 names `static mut` in its refusal, and
+  wasm reports the global it cannot resolve. See 10.278.
+- **8.23.36** `move |args| body` MUST parse wherever `|args| body` parses, with
+  or without parameter types, and MUST capture by value at creation: a later
+  write to the captured binding MUST be invisible inside the closure, while the
+  binding itself MUST stay readable outside it. A closure without `move` keeps
+  capturing the variable itself, so it sees later writes. See 10.279.
+- **8.23.37** `BinaryHeap<T>` MUST be a max-heap: `push` inserts, `pop` removes
+  and returns the greatest element, `peek` reads it without removing it, and
+  both answer `Option` — an empty heap is `None`, never a failure. `len`,
+  `is_empty`, `clear` and `into_sorted_vec` MUST agree with the other
+  containers, and `into_sorted_vec` MUST sort ascending. `BTreeMap` MUST stay
+  ordered: `keys`, `values` and `iter` follow key order, not insertion order.
+  See 10.280.
+- **8.23.38** `static CACHE: OnceLock<T> = OnceLock::new();` MUST declare a
+  static cell, `get_or_init(|| body)` MUST run its initialiser at most once —
+  the first value is kept and returned by every later call — and `get()` MUST
+  answer `Option<T>`, `None` before initialisation. See 10.281.
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
   a `const fn`, a tuple rest pattern, `VecDeque`, and the derive list must
   behave the same way wherever they are lowered or refused. `try { stmt* tail? }`
@@ -1227,6 +1252,40 @@ This section is normative. Each entry MUST reference the requirement or platform
   `_Result.transpose` reads an `_Option` and returns `None`, `Some(Ok(x))` or
   `Some(Err(e))`. The refusal for the wrong nesting names the expected shape
   instead of letting an attribute read fail later. See 8.23.34.
+- **10.278** A mutable `static` lowered to `__static_NAME = _StaticBox(value)`,
+  and `_static_slots` records the mapping so the `Ident` load and store paths
+  read and write `__static_NAME.value`; that is why a nested function needs no
+  `global` declaration. The folder had been treating every `static`, mutable
+  ones included, as a compile-time constant, so `bump()` lowered `COUNTER + 1`
+  to `1` and two of three bumps were lost on the CLI path while the same source
+  through the API counted correctly. `program_constants` now skips any item
+  whose `is_static` is set. The native lane raises `E007` naming the unsafe
+  rule, zig raises `ZigUnsupportedError`, and c99 distinguishes `static mut`
+  from `static const` in its message. See 8.23.35.
+- **10.279** `move` stays an ordinary identifier everywhere else: the parser
+  looks one token ahead and only treats it as a closure introducer when the next
+  token opens the parameter list. `Closure.is_move` carries the flag; the python
+  translator snapshots the free names the body reads into `__capN` default
+  arguments (`lambda __cap0, __cap0=n: __cap0`), which is a value captured at
+  creation rather than a cell read at call time, and the rust emitter prefixes
+  the same closure with `move`. Free names are the loads not bound by the body,
+  its parameters or the host builtins; a nested closure keeps its own captures.
+  See 8.23.36.
+- **10.280** `_BinaryHeap` stores negated values in `heapq`, which is a min-heap,
+  so `push` and `pop` negate back and the visible order is greatest first.
+  `__len__` exists because `.len()` lowers to the host `len()` builtin rather
+  than to the method, so a container that only had `len()` raised `TypeError`.
+  `BinaryHeap::new` is dispatched to `_BinaryHeap()` by path, the same way
+  `LinkedList::new` and `BitSet::new` are. `btreemap_keys` and
+  `btreemap_values` return the mapping sorted by key, which is what makes the
+  ordered map observable. See 8.23.37.
+- **10.281** `_OnceLock` holds a sentinel plus the initialiser; `get_or_init`
+  fills it only while the sentinel is present, so later initialisers are not
+  called, and `get` returns `_Option` from the stored value. `OnceLock::new` is
+  dispatched by path like the containers. The native lane already emits the real
+  `std::sync::OnceLock`, so the same source compiles there without a new
+  lowering; zig refuses the declaration by name instead of reaching a build
+  error. See 8.23.38.
 - **10.270** The six Batch A surfaces are one change in the translator plus one
   refusal in every other lane. `TryBlock` is a new node lowered to
   `_result_block(lambda: ..)`: the lambda is the frame boundary that makes `?`
@@ -1561,6 +1620,13 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.77** Batch C opened the advanced language surface (8.23.35-8.23.38,
+  10.278-10.281): `static` as storage with a working `static mut`, `move`
+  closures that snapshot at creation, `BinaryHeap` as a max-heap beside the
+  ordered `BTreeMap`, and `OnceLock` for a once-initialised static. The batch
+  also fixed a real folder defect — a `static mut` had been folded into a
+  constant, so the CLI counted `0, 1, 1`. `static mut` is python-lane only and
+  every other lane names it. See 10.278-10.281.
 - **11.75** Six surfaces now agree across the lanes (8.23.27, 10.270): a
   `try { .. }` block yields `Result` and keeps its own `?`, `const fn` parses
   and folds a literal call into the generated source, `(a, ..rest)` binds the
@@ -1664,7 +1730,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4206 passed, 62 skipped, 842 deselected (about ten minutes on
+- `pytest -q`: 4232 passed, 62 skipped, 842 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.

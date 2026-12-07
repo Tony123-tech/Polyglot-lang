@@ -59,6 +59,7 @@ CORE_ONLY_MODULES = frozenset(
         "test_tier2_control_flow_borrows",
         "test_tier3_batch_a",
         "test_tier3_batch_b",
+        "test_tier3_batch_c",
         "test_tier3_collections_and_patterns",
         "test_tier3_async_frame",
         "test_tier3_async_drivers",
@@ -125,7 +126,13 @@ def pytest_configure(config):
     # mismatch. Give each worker its own cache and clear the tree once, in the
     # controller, so a run never inherits the previous one's artefacts.
     if basetemp:
-        cache_root = Path(basetemp) / "pytest-cache"
+        # The cache root is a sibling of the worker's basetemp, never inside it:
+        # pytest creates `build/pytest-tmp/popen-gwN` itself with
+        # `exist_ok=False`, so a cache directory built with `parents=True` under
+        # that name makes the worker's first `tmp_path` request fail with
+        # FileExistsError. Keeping the cache beside it removes the race.
+        directory = Path(basetemp)
+        cache_root = directory.parent / f"{directory.name}-cache"
         if worker:
             os.environ["POLYGLOT_CACHE_DIR"] = str(cache_root / worker)
 

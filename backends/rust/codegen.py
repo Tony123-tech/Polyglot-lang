@@ -2937,6 +2937,15 @@ class RustCodegen:
         self._in_pymethods = False
 
     def generate_const(self, c: ConstDecl) -> None:
+        if c.is_static and c.is_mut:
+            raise UnsupportedNativePatternError(
+                "`static mut` is python-lane only: a mutable global in Rust "
+                "needs an unsafe block at every read and write, which the "
+                "language surface does not carry",
+                c.line,
+                c.col,
+                getattr(c, "span", None),
+            )
         ty = self.type_to_rust(c.ty) if c.ty else "_"
         val = self.expr_to_rust(c.value)
         keyword = "static" if c.is_static else "const"
@@ -4837,7 +4846,8 @@ class RustCodegen:
             ret = ""
             if e.ret is not None:
                 ret = f" -> {self.type_to_rust(e.ret)}"
-            return f"|{', '.join(params)}|{ret} {{ {body} }}"
+            prefix = "move " if e.is_move else ""
+            return f"{prefix}|{', '.join(params)}|{ret} {{ {body} }}"
         if isinstance(e, Range):
             start = self.expr_to_rust(e.start) if e.start is not None else ""
             end = self.expr_to_rust(e.end) if e.end is not None else ""

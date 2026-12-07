@@ -4,6 +4,28 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `static` declares storage: `static LIMIT: i64 = 10;` reads as a module global
+  from any function, and `static mut COUNTER: i64 = 0;` can be written from one,
+  including a nested one, with each write visible to the next read. The folder
+  had been treating a `static` as a compile-time constant, which froze
+  `COUNTER = COUNTER + 1` into `COUNTER = 1` and lost every bump after the
+  first. `static mut` is python-lane only: native refuses it with `E007`, zig
+  with a named refusal, c99 names `static mut`, wasm names the global.
+
+- `move |args| body` parses with or without parameter types and captures by
+  value when the closure is created: a later write to the binding is invisible
+  inside it, and the binding stays readable outside. A plain closure keeps
+  reading the variable, so it sees the write. The native lane emits `move`.
+
+- `BinaryHeap<T>` is a max-heap: `push`, `pop` and `peek` work on the greatest
+  element, `pop` and `peek` answer `Option` (`None` when empty), and `len`,
+  `is_empty`, `clear` and `into_sorted_vec` match the other containers. `.len()`
+  used to raise `TypeError` because it lowers to the host `len()` builtin.
+
+- `OnceLock<T>` holds a static that is initialised once: `get_or_init(|| ..)`
+  keeps the first value and skips later initialisers, `get()` is `Option`. The
+  native lane already has the real type; zig refuses the declaration by name.
+
 - `f64::NAN`, `f64::INFINITY`, `f64::NEG_INFINITY`, `f64::EPSILON`, `f64::MAX`
   and `f64::MIN` are constants, and `is_nan()`, `is_infinite()`, `is_finite()`
   answer for a float without a comparison, because `NaN == NaN` cannot ask the

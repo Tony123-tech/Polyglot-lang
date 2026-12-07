@@ -854,7 +854,7 @@ class Parser:
 
     def parse_const(self, is_static: bool, is_pub: bool) -> ConstDecl:
         tok = self.advance()  # CONST or STATIC
-        self.eat(TokenType.MUT)
+        is_mut = self.eat(TokenType.MUT)
         name = self.expect(TokenType.IDENT).value
         ty = None
         if self.eat(TokenType.COLON):
@@ -862,7 +862,7 @@ class Parser:
         self.expect(TokenType.EQ)
         value = self.parse_expr()
         self.expect(TokenType.SEMI)
-        return ConstDecl(tok.line, tok.col, name, ty, value, is_static, is_pub)
+        return ConstDecl(tok.line, tok.col, name, ty, value, is_static, is_pub, is_mut)
 
     def parse_type_alias(self, is_pub: bool) -> TypeAlias:
         tok = self.expect(TokenType.TYPE)
@@ -1956,7 +1956,14 @@ class Parser:
             block = self.parse_block()
             return TryBlock(tok.line, tok.col, block)
 
-        # closure
+        # closure, optionally introduced by `move`
+        if (
+            tok.type == TokenType.IDENT
+            and tok.value == "move"
+            and self.tokens[self.i + 1].type in (TokenType.PIPE, TokenType.OROR)
+        ):
+            self.advance()
+            return self.parse_closure(is_move=True)
         if tok.type in (TokenType.PIPE, TokenType.OROR):
             return self.parse_closure()
 
@@ -2394,7 +2401,7 @@ class Parser:
             for _name, child in pattern.fields:
                 self._validate_rest_pattern(child)
 
-    def parse_closure(self) -> Closure:
+    def parse_closure(self, *, is_move: bool = False) -> Closure:
         tok = self.peek()
         params: list[tuple[Pattern, Type | None]] = []
         if self.check(TokenType.OROR):
@@ -2416,7 +2423,7 @@ class Parser:
         body: Expr = (
             self.parse_block() if self.check(TokenType.LBRACE) else self.parse_expr()
         )
-        return Closure(tok.line, tok.col, params, body, ret)
+        return Closure(tok.line, tok.col, params, body, ret, is_move)
 
 
 # ---------------------------------------------------------------------------
