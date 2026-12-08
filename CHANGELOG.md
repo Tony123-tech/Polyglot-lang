@@ -22,6 +22,18 @@ Version history derived from SPECIFICATION.md Section 11.
   `String` for text and a sequence for elements, so `let v = ...; v.slice(1)`
   works for either without the type being guessed.
 
+- `take(n)`, `drop(n)` and `to_array()` read from an iterator chain or a list
+  and answer one: `v.iter().take(2)` is `[1, 2]` without draining the rest of
+  the source, and `v.iter().drop(2)` is what is left. A count at or past the
+  ends clamps instead of raising. `take` keeps Rust's lazy iterator on the
+  native lane, so there it wants a `.collect()`; `drop`/`to_array` are named
+  and refused there, because they materialise and `std` has no such member.
+
+- `encode_uri_component` / `decode_uri_component` quote every reserved
+  character, which is what one path segment or query value needs, while
+  `encode_uri` / `decode_uri` keep the delimiters that structure a URI
+  (`/ : ? # & =`) literal. All four answer `String`.
+
 - `f64::PI`, `E`, `TAU`, `SQRT2`, `SQRT1_2`, `LN2`, `LN10`, `LOG2E` and
   `LOG10E` fold to literals beside the existing `NAN`, `INFINITY`, `EPSILON`,
   `MAX` and `MIN`. Scalars gain `floor`, `ceil`, `round`, `trunc`, `sqrt`,

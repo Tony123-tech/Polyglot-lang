@@ -299,6 +299,62 @@ def test_ambiguous_names_resolve_on_the_value():
     assert "_vec_join" in lowered
 
 
+# ---- iterator helpers ------------------------------------------------------
+
+ITER_TAKE_DROP = """
+fn main() {
+    let v = [1, 2, 3, 4];
+    print(v.iter().take(2).collect());
+    print(v.iter().drop(2).collect());
+    print(v.iter().map(|x| x * 2).to_array());
+}
+"""
+
+
+def test_iterator_helpers_read_from_a_chain(capsys):
+    assert _run(ITER_TAKE_DROP, capsys) == ["[1, 2]", "[3, 4]", "[2, 4, 6, 8]"]
+
+
+ITER_TAKE_ZERO = """
+fn main() {
+    let v = [1, 2, 3];
+    print(v.iter().take(0));
+    print(v.iter().drop(0));
+    print(v.iter().drop(9));
+}
+"""
+
+
+def test_iterator_helpers_clamp_at_the_ends(capsys):
+    assert _run(ITER_TAKE_ZERO, capsys) == ["[]", "[1, 2, 3]", "[]"]
+
+
+# ---- URL codec -------------------------------------------------------------
+
+
+def test_uri_component_quotes_every_reserved_character(capsys):
+    source = """
+fn main() {
+    print(encode_uri_component("a b&c"));
+    print(decode_uri_component("a%20b%26c"));
+}
+"""
+    assert _run(source, capsys) == ["a%20b%26c", "a b&c"]
+
+
+def test_uri_keeps_the_delimiters_that_structure_a_uri(capsys):
+    source = """
+fn main() {
+    print(encode_uri("https://x.test/a b?q=1&r=2"));
+    print(decode_uri("https://x.test/a%20b?q=1&r=2"));
+}
+"""
+    assert _run(source, capsys) == [
+        "https://x.test/a%20b?q=1&r=2",
+        "https://x.test/a b?q=1&r=2",
+    ]
+
+
 # ---- the lane that does not have them --------------------------------------
 
 

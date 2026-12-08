@@ -53,6 +53,8 @@ PYTHON_LANE_ONLY_METHODS = frozenset(
         "find_last",
         "find_last_index",
         "reduce_right",
+        "drop",
+        "to_array",
         "sign",
         "pow",
         "to_string_base",

@@ -923,6 +923,19 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.247** An associated type in a trait MAY declare parameters, as in `type Item<'a, T>;`, and an impl MAY bind the same shape in `type Item<'a, T> = &'a T;`. Parameter names and kinds (`lifetime`, `type`) MUST survive parsing, duplicate names are `E003`, and substitution with a missing argument is `E006`. The canonical signature is `type Item<'a, T> = &'a T`; lowering erases the parameters, so a GAT is a checked type-level declaration, not a separate runtime representation.
 - **10.249** An enum MAY carry `#[non_exhaustive]`. The attribute MUST survive parsing on `EnumDecl.attributes`, and the Rust backend MUST emit `#[non_exhaustive]` on the generated enum. Same-crate matches remain exhaustive by rustc's own rule; the attribute becomes a cross-crate construction/match restriction, not a language-level wildcard requirement. The Python and Zig lowerings record the attribute but do not invent a crate boundary, so they claim no extra runtime check.
 - **10.250** `Iterator::map` MUST be lazy: `v.iter().map(|x| f(x))` builds an iterator whose closure runs only when the chain is consumed, and `.collect()` materializes a `Vec`. The Python backend lowers a non-Option iterator map to a generator expression; the Rust backend keeps `.map(...)` without an eager `.collect::<Vec<_>>()` and adds one when `.collect()` is written. A direct `Vec::map` on a vector binding stays the eager list/`Vec` operation it was, so the two spellings do not silently converge.
+- **10.283** Iterator helpers MUST answer a value, not a host object:
+  `take(n)` MUST pull at most `n` elements from a chain or a list and stop
+  reading the source once full, `drop(n)` MUST discard the first `n` and
+  answer the rest, and `to_array()` MUST materialise the whole chain. A count
+  below zero or past the ends MUST clamp rather than raise. All three answer
+  a `Vec`, so a following `.collect()` is redundant but harmless. On the
+  native lane `take(n)` keeps Rust's lazy iterator and therefore expects a
+  `.collect()`; `drop` and `to_array` MUST be refused by name there, because
+  they materialise and `std` has no such member. `encode_uri_component`
+  and `decode_uri_component` MUST quote and unquote every reserved
+  character for a single path segment or query value; `encode_uri` and
+  `decode_uri` MUST leave the delimiters that structure a URI (`/ : ? # [ ]
+  @ ! $ & ' ( ) * + , ; =`) literal. All four answer `String`.
 - **10.251** Generic parameters bounded by `Fn`, `FnMut` or `FnOnce` MUST stay generic through monomorphization instead of being defaulted to `i64`. The Rust backend emits `fn f<F>(...) where F: Fn(A) -> B` (and the `FnMut`/`FnOnce` spellings), so the closure is a real callable argument; the Python backend keeps its dynamic callable. `for<'a> Fn(&'a T)` bounds lower to `for<'a> Fn(&'a T)`. The C99 and WASM lowerings do not represent generic callables and MUST report their existing unsupported-construct error rather than claim support.
 - **10.252** `Box<dyn A + B>` MUST parse as one `TypeDynTrait` carrying both bounds and display as `Box<dyn A + B>`; a repeated bound is a parse error (E001). The Python backend builds one method table from every bound, and C99/Zig emit one merged vtable named `pg_dyn_A__B` / `DynA__B` with one slot per distinct method. A concrete type must implement every bound before `Box::new` is accepted. A method name declared by two bounds is ambiguous and MUST be rejected (E003), because a `dyn A + B` value has no upcast to choose an implementation. Native and WASM have no trait-object lowering and keep their existing unsupported-construct errors.
 - **10.253** `#[repr(C)]` selects a declaration-order layout without promising a full ABI: Rust emits `#[repr(C)]`, C99 already lays fields in declaration order, and Zig emits `extern struct`. The attribute is lowered only on a concrete struct; a generic one is rejected because layout depends on the instantiation. `#[repr(packed)]` reuses the same declaration-order rule with no padding: Rust emits `#[repr(C, packed)]`, C99 adds `__attribute__((packed))`, and Zig uses its `packed struct`; only integer and bool fields are accepted, because floats and pointers have no byte contract here. Python has no field-offset consumer and keeps its dict, so both attributes are metadata there. `#[repr(transparent)]` remains the stricter single-field check in 8.23.7 and is not combined with `#[repr(C)]` emission. See 8.23.12.
@@ -1756,7 +1769,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4255 passed, 62 skipped, 842 deselected (about ten minutes on
+- `pytest -q`: 4259 passed, 62 skipped, 842 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.

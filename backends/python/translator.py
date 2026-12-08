@@ -47,6 +47,8 @@ import struct
 import sys
 from functools import cmp_to_key, reduce
 from typing import ClassVar
+from urllib.parse import quote as _urllib_quote
+from urllib.parse import unquote as _urllib_unquote
 
 from backends.base import BackendBase
 from backends.errors import (
@@ -2250,6 +2252,53 @@ def _poly_upper(value):
     if not isinstance(value, str):
         raise TypeError("to_upper needs a String receiver")
     return value.upper()
+
+
+def _runtime_iter_take(values, count):
+    """``take`` reads lazily: the source stops being pulled once it is full."""
+    if count <= 0:
+        return []
+    taken = []
+    for value in values:
+        taken.append(value)
+        if len(taken) >= count:
+            break
+    return taken
+
+
+def _runtime_iter_drop(values, count):
+    """``drop`` still drains the skipped prefix, then materialises the rest."""
+    remaining = count
+    dropped = []
+    for value in values:
+        if remaining > 0:
+            remaining -= 1
+            continue
+        dropped.append(value)
+    return dropped
+
+
+def _runtime_iter_to_array(values):
+    return list(values)
+
+
+def _runtime_uri_encode_component(value):
+    # `safe=""` quotes every reserved character, which is what a single path
+    # segment or query value needs.
+    return _urllib_quote(str(value), safe="")
+
+
+def _runtime_uri_decode_component(value):
+    return _urllib_unquote(str(value))
+
+
+def _runtime_uri_encode(value):
+    # A whole URI keeps its structure, so the reserved delimiters stay literal.
+    return _urllib_quote(str(value), safe="/:?#[]@!$&'()*+,;=")
+
+
+def _runtime_uri_decode(value):
+    return _urllib_unquote(str(value))
 
 
 def _runtime_vec_at(values, index):
@@ -4770,6 +4819,13 @@ class Translator:
         ns["_poly_pad"] = _poly_pad
         ns["_poly_lower"] = _poly_lower
         ns["_poly_upper"] = _poly_upper
+        ns["_iter_take"] = _runtime_iter_take
+        ns["_iter_drop"] = _runtime_iter_drop
+        ns["_iter_to_array"] = _runtime_iter_to_array
+        ns["encode_uri_component"] = _runtime_uri_encode_component
+        ns["decode_uri_component"] = _runtime_uri_decode_component
+        ns["encode_uri"] = _runtime_uri_encode
+        ns["decode_uri"] = _runtime_uri_decode
         ns["_number_to_base"] = _runtime_number_to_base
         ns["_number_to_fixed"] = _runtime_number_to_fixed
         ns["_number_to_exponential"] = _runtime_number_to_exponential
@@ -8680,6 +8736,18 @@ class Translator:
             "_handle_tail_methods",
         ),
         "hypot": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "drop": (
+            "_handle_iterator_helpers",
+            "_handle_tail_methods",
+        ),
+        "take": (
+            "_handle_iterator_helpers",
+            "_handle_tail_methods",
+        ),
+        "to_array": (
+            "_handle_iterator_helpers",
+            "_handle_tail_methods",
+        ),
         "includes": (
             "_handle_polymorphic_methods",
             "_handle_sequence_alias_methods",
@@ -10249,6 +10317,29 @@ class Translator:
             else temp
         )
         return statements, result
+
+    def _handle_iterator_helpers(
+        self, e: MethodCall, recv: ast.expr
+    ) -> ast.expr | None:
+        """The three iterator helpers that read from either a chain or a list.
+
+        `take` and `drop` keep pulling lazily from whatever they are given, so
+        a generator source is consumed only as far as asked; the result is a
+        list, which is what a following `.collect()` would produce anyway.
+        """
+        if not (self._is_vec_expr(e.receiver) or self._is_iterator_expr(e.receiver)):
+            return None
+
+        def call(name: str, args: list[ast.expr]) -> ast.expr:
+            return ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()), args=args, keywords=[]
+            )
+
+        if e.method in ("take", "drop") and len(e.args) == 1:
+            return call(f"_iter_{e.method}", [recv, self.translate_expr(e.args[0])])
+        if e.method == "to_array" and not e.args:
+            return call("_iter_to_array", [recv])
+        return None
 
     def _handle_polymorphic_methods(
         self, e: MethodCall, recv: ast.expr
