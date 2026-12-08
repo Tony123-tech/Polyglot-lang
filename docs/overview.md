@@ -95,6 +95,7 @@ Python 3.10 or later is required.
 ```sh
 make core           # front end, analysis, diagnostics: no Rust, no Zig
 make check          # format, lint, docs, cross-backend parity, skip gate
+make matrix         # cross-backend value parity on every buildable lane
 make test-slow      # native/slow suite
 python3 tools/check_docs_sync.py
 ```
@@ -106,6 +107,14 @@ re-runs the default suite to record skips, and treats a skip whose reason is a
 missing toolchain as an environment fact rather than a gate failure — on a
 host with cargo it is as strict as before. See
 [diagnostic-spec.md](diagnostic-spec.md).
+
+`make matrix` is separate from `make check` because it needs four toolchains
+(cargo, wasmtime, cc, zig) that most hosts do not all have. It compiles one
+`matrix/cases/*.poly` per case on every lane it can build, calls the manifest's
+functions, and compares against the python lane; a lane that cannot express a
+case is *unsupported*, and `--strict` (the default) only tolerates it when the
+case owns an `EX-nnn` id in `matrix/exclusions.json`. A lane with a missing
+toolchain is reported `unavailable` and never counted as agreement.
 
 CI runs the same checks, including `ruff format --check .` and a check
 that the README and SPEC 12.1 pytest baselines agree.

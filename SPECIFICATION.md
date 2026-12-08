@@ -957,8 +957,17 @@ This section is normative. Each entry MUST reference the requirement or platform
   in the parser — so `Map::new()` compiles and the native lane emits
   `HashMap::new()`. On the native lane `json::parse`, `json::stringify`,
   `ArrayBuffer::new`, `DataView::new`, `Buffer::new` and the seven error
-  constructors MUST be refused by name (E007), because `std` has no such item
-  under that spelling.
+- **10.285** The numeric surface above MUST answer the same values on every
+  lane that can build it: the `f64`/`f32` constants are translation-time
+  literals with the golden digits, `round` is half-up (`floor(x + 0.5)`) on
+  every lane rather than C's half-away-from-zero, and a 1-ulp difference in a
+  root stays acceptable under the matrix tolerance (`isclose(rel_tol=1e-9)`).
+  The cross-backend matrix (`make matrix`, `tools/matrix_runner.py`) makes the
+  python lane the golden set, compares every buildable lane call by call, and
+  treats a lane that cannot express a case as *unsupported* — never as a pass —
+  with `--strict` requiring an `EX-nnn` id from `docs/backend-exclusions.md`
+  before a skip is legal. A lane whose generated-artifact cache is unwritable
+  MUST fail as that lane's error, not as a hidden "unsupported" verdict.
 - **10.251** Generic parameters bounded by `Fn`, `FnMut` or `FnOnce` MUST stay generic through monomorphization instead of being defaulted to `i64`. The Rust backend emits `fn f<F>(...) where F: Fn(A) -> B` (and the `FnMut`/`FnOnce` spellings), so the closure is a real callable argument; the Python backend keeps its dynamic callable. `for<'a> Fn(&'a T)` bounds lower to `for<'a> Fn(&'a T)`. The C99 and WASM lowerings do not represent generic callables and MUST report their existing unsupported-construct error rather than claim support.
 - **10.252** `Box<dyn A + B>` MUST parse as one `TypeDynTrait` carrying both bounds and display as `Box<dyn A + B>`; a repeated bound is a parse error (E001). The Python backend builds one method table from every bound, and C99/Zig emit one merged vtable named `pg_dyn_A__B` / `DynA__B` with one slot per distinct method. A concrete type must implement every bound before `Box::new` is accepted. A method name declared by two bounds is ambiguous and MUST be rejected (E003), because a `dyn A + B` value has no upcast to choose an implementation. Native and WASM have no trait-object lowering and keep their existing unsupported-construct errors.
 - **10.253** `#[repr(C)]` selects a declaration-order layout without promising a full ABI: Rust emits `#[repr(C)]`, C99 already lays fields in declaration order, and Zig emits `extern struct`. The attribute is lowered only on a concrete struct; a generic one is rejected because layout depends on the instantiation. `#[repr(packed)]` reuses the same declaration-order rule with no padding: Rust emits `#[repr(C, packed)]`, C99 adds `__attribute__((packed))`, and Zig uses its `packed struct`; only integer and bool fields are accepted, because floats and pointers have no byte contract here. Python has no field-offset consumer and keeps its dict, so both attributes are metadata there. `#[repr(transparent)]` remains the stricter single-field check in 8.23.7 and is not combined with `#[repr(C)]` emission. See 8.23.12.
@@ -1792,14 +1801,14 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4277 passed, 62 skipped, 842 deselected (about ten minutes on
+- `pytest -q`: 4278 passed, 62 skipped, 841 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
-- `pytest -q -m "slow and not jit and not integration"`: 738 selected on this
+- `pytest -q -m "slow and not jit and not integration"`: 740 selected on this
   tree, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped —
   the failures are `FileNotFoundError: cargo`, the environment, not the code.
-  The last measurement on a host with both toolchains was 717 passed, 4239 deselected.
+  The last measurement on a host with both toolchains was 719 passed, 4239 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

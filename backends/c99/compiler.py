@@ -108,7 +108,7 @@ def build_c_source(
     shared = ["-shared"]
     if sys.platform == "darwin":
         shared.append(f"-Wl,-install_name,@rpath/lib{module_name}.so")
-    flags = ("-std=c99", "-O2", "-fPIC", *shared)
+    flags = ("-std=c99", "-O2", "-fPIC", *shared, "-lm")
     key = hashlib.sha256(
         ("\n".join(flags) + "\n" + compiler + "\n" + source).encode()
     ).hexdigest()[:16]

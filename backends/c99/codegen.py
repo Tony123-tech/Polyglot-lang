@@ -47,6 +47,62 @@ C_TYPES = {
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
 SCALAR_C_TYPES = {"i64": "long long", "f64": "double", "bool": "int"}
 
+# `f64::PI` and friends are known at translation time, so the python lane turns
+# them into literals; spelling them out here is the same answer without a
+# runtime object, and it keeps the digits identical to the golden lane.
+_F64_CONSTANTS: dict[str, str] = {
+    "INFINITY": "INFINITY",
+    "NEG_INFINITY": "(-INFINITY)",
+    "NAN": "NAN",
+    "EPSILON": "2.220446049250313e-16",
+    "MAX": "1.7976931348623157e308",
+    "MIN": "2.2250738585072014e-308",
+    "PI": "3.141592653589793",
+    "E": "2.718281828459045",
+    "TAU": "6.283185307179586",
+    "SQRT2": "1.4142135623730951",
+    "SQRT1_2": "0.7071067811865476",
+    "LN2": "0.6931471805599453",
+    "LN10": "2.302585092994046",
+    "LOG2E": "1.4426950408889634",
+    "LOG10E": "0.4342944819032518",
+}
+
+# One-argument libm calls. `round` is deliberately absent: the python lane
+# rounds half up (floor(x + 0.5)), while C `round` rounds half away from zero.
+_F64_LIBM_CALLS: dict[str, str] = {
+    "floor": "floor",
+    "ceil": "ceil",
+    "trunc": "trunc",
+    "sqrt": "sqrt",
+    "cbrt": "cbrt",
+    "exp": "exp",
+    "log": "log",
+    "log2": "log2",
+    "log10": "log10",
+    "sin": "sin",
+    "cos": "cos",
+    "tan": "tan",
+    "asin": "asin",
+    "acos": "acos",
+    "atan": "atan",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "asinh": "asinh",
+    "acosh": "acosh",
+    "atanh": "atanh",
+}
+
+_MATH_PRELUDE = (
+    "static double pg_num_round(double x) { return floor(x + 0.5); }",
+    "static double pg_num_clamp_f64(double v, double lo, double hi) "
+    "{ return v < lo ? lo : (v > hi ? hi : v); }",
+    "static double pg_num_min_f64(double a, double b) { return a < b ? a : b; }",
+    "static double pg_num_max_f64(double a, double b) { return a > b ? a : b; }",
+    "static long long pg_num_abs_i64(long long v) { return v < 0 ? -v : v; }",
+)
+
 #: Base scalar C type -> its pointer form, used for by-ref closure captures.
 _SCALAR_PTR_TYPES: dict[str, str] = {
     "long long": "long long *",
@@ -486,6 +542,9 @@ class CCodeGen:
             "#include <stdint.h>",
             "#include <stdlib.h>",
             "#include <string.h>",
+            "#include <math.h>",
+            "",
+            *_MATH_PRELUDE,
             "",
             *self._vec_prelude(),
         ]
@@ -1264,6 +1323,20 @@ class CCodeGen:
             "",
             "static inline int pg_string_contains(const char *s, const char *p) {",
             "    return strstr(s, p) != 0;",
+            "}",
+            "",
+            "static inline long long pg_string_index_of(const char *s, const char *p) {",
+            "    const char *hit = strstr(s, p);",
+            "    return hit ? (long long)(hit - s) : -1;",
+            "}",
+            "",
+            "static inline long long pg_string_last_index_of(const char *s, const char *p) {",
+            "    long long n = (long long)strlen(s), m = (long long)strlen(p), best = -1;",
+            "    if (m == 0) return n;",
+            "    for (long long i = 0; i + m <= n; i++) {",
+            "        if (memcmp(s + i, p, (size_t)m) == 0) best = i;",
+            "    }",
+            "    return best;",
             "}",
             "",
         ]
@@ -2828,6 +2901,9 @@ class CCodeGen:
         if isinstance(node, A.Ident):
             return self._lookup(node.name, node.line).c_name
         if isinstance(node, A.Path):
+            constant = self._f64_constant(node)
+            if constant is not None:
+                return constant
             return self._enum_path_value(node)
         if isinstance(node, A.OptionSome):
             return self._option_some(node)
@@ -2893,14 +2969,70 @@ class CCodeGen:
             raise C99UnsupportedError(f"binary operator `{node.op}`", node.line)
         return f"({self._expr(node.left)} {c_op} {self._expr(node.right)})"
 
+    def _f64_constant(self, node: A.Path) -> str | None:
+        """`f64::PI` and the rest of the constant table, as a C literal."""
+        segments = node.segments
+        if len(segments) != 2 or segments[0] not in ("f64", "f32"):
+            return None
+        return _F64_CONSTANTS.get(segments[1])
+
+    def _numeric_method(
+        self, node: A.MethodCall, receiver: str, receiver_type: str | None
+    ) -> str | None:
+        """The numeric surface both lanes agree on, written as C calls."""
+        if receiver_type not in ("double", "long long"):
+            return None
+        method = node.method
+        args = [self._expr(arg) for arg in node.args]
+        is_float = receiver_type == "double"
+        if is_float and method in _F64_LIBM_CALLS and not args:
+            return f"{_F64_LIBM_CALLS[method]}({receiver})"
+        if method == "round" and not args:
+            if not is_float:
+                raise C99UnsupportedError("`round()` on an integer", node.line)
+            return f"pg_num_round({receiver})"
+        if method == "abs" and not args:
+            return f"fabs({receiver})" if is_float else f"pg_num_abs_i64({receiver})"
+        if method == "clamp" and len(args) == 2:
+            if not is_float:
+                raise C99UnsupportedError("`clamp()` on an integer", node.line)
+            return f"pg_num_clamp_f64({receiver}, {args[0]}, {args[1]})"
+        if method == "pow" and len(args) == 1:
+            if not is_float:
+                raise C99UnsupportedError("`pow()` on an integer", node.line)
+            return f"pow({receiver}, {args[0]})"
+        if method == "hypot" and len(args) == 1:
+            if not is_float:
+                raise C99UnsupportedError("`hypot()` on an integer", node.line)
+            return f"hypot({receiver}, {args[0]})"
+        if method in ("min", "max") and len(args) == 1:
+            if not is_float:
+                raise C99UnsupportedError(f"`{method}()` on an integer", node.line)
+            helper = "pg_num_min_f64" if method == "min" else "pg_num_max_f64"
+            return f"{helper}({receiver}, {args[0]})"
+        return None
+
     def _method_call(self, node: A.MethodCall) -> str:
         receiver_type = self._infer(node.receiver)
         if receiver_type is not None and receiver_type.startswith("pg_dyn_"):
             return self._dyn_method_call(node, receiver_type)
         receiver = self._expr(node.receiver)
+        numeric = self._numeric_method(node, receiver, receiver_type)
+        if numeric is not None:
+            return numeric
         if receiver_type == STRING_C_TYPE:
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
+            if (
+                node.method in ("index_of", "last_index_of", "find")
+                and len(node.args) == 1
+            ):
+                mapped = {
+                    "index_of": "index_of",
+                    "find": "index_of",
+                    "last_index_of": "last_index_of",
+                }[node.method]
+                return f"pg_string_{mapped}({receiver}, {self._expr(node.args[0])})"
             if (
                 node.method in ("starts_with", "ends_with", "contains")
                 and len(node.args) == 1

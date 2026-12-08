@@ -1,0 +1,42 @@
+fn m_floor(x: f64) -> f64 { x.floor() }
+fn m_ceil(x: f64) -> f64 { x.ceil() }
+fn m_round(x: f64) -> f64 { x.round() }
+fn m_trunc(x: f64) -> f64 { x.trunc() }
+fn m_sqrt(x: f64) -> f64 { x.sqrt() }
+fn m_cbrt(x: f64) -> f64 { x.cbrt() }
+fn m_abs(x: f64) -> f64 { x.abs() }
+fn m_pow(x: f64, y: f64) -> f64 { x.pow(y) }
+fn m_hypot(x: f64, y: f64) -> f64 { x.hypot(y) }
+fn m_min(x: f64, y: f64) -> f64 { x.min(y) }
+fn m_max(x: f64, y: f64) -> f64 { x.max(y) }
+fn m_clamp(x: f64, lo: f64, hi: f64) -> f64 { x.clamp(lo, hi) }
+fn m_exp(x: f64) -> f64 { x.exp() }
+fn m_log(x: f64) -> f64 { x.log() }
+fn m_log2(x: f64) -> f64 { x.log2() }
+fn m_log10(x: f64) -> f64 { x.log10() }
+fn m_sin(x: f64) -> f64 { x.sin() }
+fn m_cos(x: f64) -> f64 { x.cos() }
+fn m_tan(x: f64) -> f64 { x.tan() }
+fn m_asin(x: f64) -> f64 { x.asin() }
+fn m_acos(x: f64) -> f64 { x.acos() }
+fn m_atan(x: f64) -> f64 { x.atan() }
+fn m_sinh(x: f64) -> f64 { x.sinh() }
+fn m_cosh(x: f64) -> f64 { x.cosh() }
+fn m_tanh(x: f64) -> f64 { x.tanh() }
+fn m_asinh(x: f64) -> f64 { x.asinh() }
+fn m_acosh(x: f64) -> f64 { x.acosh() }
+fn m_atanh(x: f64) -> f64 { x.atanh() }
+fn m_abs_i(v: i64) -> i64 { v.abs() }
+
+fn c_pi() -> f64 { f64::PI }
+fn c_e() -> f64 { f64::E }
+fn c_tau() -> f64 { f64::TAU }
+fn c_sqrt2() -> f64 { f64::SQRT2 }
+fn c_sqrt1_2() -> f64 { f64::SQRT1_2 }
+fn c_ln2() -> f64 { f64::LN2 }
+fn c_ln10() -> f64 { f64::LN10 }
+fn c_log2e() -> f64 { f64::LOG2E }
+fn c_log10e() -> f64 { f64::LOG10E }
+fn c_epsilon() -> f64 { f64::EPSILON }
+fn c_max_value() -> f64 { f64::MAX }
+fn c_min_value() -> f64 { f64::MIN }

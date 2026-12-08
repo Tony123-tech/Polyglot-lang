@@ -1239,6 +1239,21 @@ existing generic bound list (SPEC 10.203).
   parser, so `Map::new()` compiles on both lanes and the native lane emits
   `HashMap::new()`.
 
+- Cross-backend matrix (`tools/matrix_runner.py`, `make matrix`): one source
+  case, a JSON manifest of calls, the python lane as the golden set, and every
+  lane this host can build compared against it. A lane that cannot express a
+  case is *unsupported*, and `--strict` makes that a failure unless the case
+  owns an `EX-nnn` id in `matrix/exclusions.json`.
+
+- The numeric surface now reaches `c99` and `zig`: `f64`/`f32` constants
+  (`PI`/`E`/`TAU`/`SQRT2`/`SQRT1_2`/`LN2`/`LN10`/`LOG2E`/`LOG10E`/`EPSILON`/
+  `MAX`/`MIN`/`NAN`/`INFINITY`), `floor`/`ceil`/`round`/`trunc`/`sqrt`/`cbrt`/
+  `exp`/`log`/`log2`/`log10`, the trig and hyperbolic families, `abs`, `clamp`,
+  `pow`, `hypot`, `min`, `max`. `round` is `floor(x + 0.5)` on every lane, so
+  the half-up rule matches instead of C's half-away-from-zero. Zig 0.17 removed
+  `@asin`/`@acos`/`@atan`, so those go through `std.math`, and `@abs` widens to
+  unsigned, so the integer case casts back.
+
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

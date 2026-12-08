@@ -243,6 +243,24 @@ fn g() -> f64 { pick(1.5, 0.5) }
     assert c99["max_f64"](2.5, 7.5) == p["max_f64"](2.5, 7.5) == 7.5
 
 
+def test_math_prelude_names_never_capture_a_generic_instantiation():
+    # A user generic called `max` monomorphizes to `pg_max_f64`; the prelude
+    # helper behind `a.max(b)` must therefore live in its own namespace.
+    source = """
+fn max<T>(a: T, b: T) -> T { if a > b { a } else { b } }
+fn f() -> f64 { max(3.5, 1.5) }
+fn g() -> f64 { 3.5.max(1.5) }
+fn h() -> f64 { (7.25).round() }
+"""
+    c99 = _c99(source)
+    assert c99["f"]() == 3.5
+    assert c99["g"]() == 3.5
+    assert c99["h"]() == 7.0
+    text = emit(_program(source))
+    assert "double pg_max_f64(double a0, double a1)" in text
+    assert "pg_num_max_f64" in text
+
+
 def test_generic_struct_instantiations_are_monomorphized():
     # A struct return is still refused across the FFI boundary, so the case
     # keeps the instantiated struct local and reads a field instead.
