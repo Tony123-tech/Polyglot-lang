@@ -604,6 +604,35 @@ class Block(Node):
 
 
 @dataclass
+class Raise(Node):
+    """`raise err;`: leave the current frame with a thrown exception value."""
+
+    value: Expr
+
+
+@dataclass
+class CatchBlock(Node):
+    """`catch { .. } handle e: T { .. }`: run the body, catch one error type."""
+
+    body: Block
+    name: str
+    ty: Type
+    handler: Block
+
+
+@dataclass
+class TryBlock(Node):
+    """`try { ... }`: a block whose `?` returns `Err` from the block itself.
+
+    The value of the block is `Result<T, E>`, so `try { f()? }` is `Ok(v)` on
+    success and `Err(e)` where `f()` failed, instead of leaving the enclosing
+    function.
+    """
+
+    block: Block
+
+
+@dataclass
 class Loop(Node):
     body: Block
     label: str | None = None
@@ -640,6 +669,7 @@ class Closure(Node):
     params: list[tuple[Pattern, Type | None]]
     body: Expr
     ret: Type | None = None
+    is_move: bool = False
 
 
 @dataclass
@@ -798,7 +828,7 @@ class DeferStmt(Node):
     body: Block | Expr
 
 
-Stmt = LetStmt | ExprStmt | ItemStmt | ErrDeferStmt | DeferStmt
+Stmt = LetStmt | ExprStmt | ItemStmt | ErrDeferStmt | DeferStmt | CatchBlock
 
 
 # ---------------------------------------------------------------------------
@@ -829,6 +859,9 @@ class FnDecl(Node):
     # `extern "C" fn`: the ABI string. A declaration with no body is a foreign
     # import, a declaration with a body is a C-ABI export (SPEC 8.23.15).
     abi: str | None = None
+    # `const fn`: the body is a constant expression, so a call whose arguments
+    # are literals folds at translation time (SPEC 8.23.27).
+    is_const: bool = False
 
 
 @dataclass
@@ -840,6 +873,18 @@ class StructDecl(Node):
     # Attributes are kept on the declaration so a backend can honour
     # `#[packed]` without a parser-side special case (SPEC 8.12.16).
     attributes: list[Attr] = field(default_factory=list)
+
+
+@dataclass
+class ExceptionDecl(Node):
+    """`exception Name { field: Type, .. }`: a catchable failure type.
+
+    It has the same shape as a struct on purpose: constructing one is an
+    ordinary struct literal, and `raise` only adds the transfer of control.
+    """
+
+    name: str
+    fields: list[tuple[str, Type, bool]]
 
 
 @dataclass
@@ -921,6 +966,7 @@ class ConstDecl(Node):
     value: Expr
     is_static: bool = False
     is_pub: bool = False
+    is_mut: bool = False
 
 
 @dataclass
@@ -966,6 +1012,7 @@ class Attr(Node):
 Item = (
     FnDecl
     | StructDecl
+    | ExceptionDecl
     | UnionDecl
     | EnumDecl
     | ImplBlock

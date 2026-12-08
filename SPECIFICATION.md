@@ -933,6 +933,142 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.17** `Vector<T, N>` and `Mask<N>` MUST be the lane surface: a fixed number of scalar lanes with one mask bit per lane, and the lane count MUST be a value, not a type, so `Vector<f64, 4>` names four lanes of one type. A binding of a lane type MUST write the annotation, because the element type and the width both come from the annotation and `Vector::splat(1.0)` cannot infer either. The operations MUST be the eleven static calls `Vector::{splat, add, sub, mul, lt, gt, eq}` and `Mask::{select, any, all, count}`, dispatched by path rather than by method so no struct method can collide with them; lane reads and writes use the existing index and assignment forms (`v[i]`, `v[i] = x`). `Mask::select(m, a, b)` takes the value for a set lane from the first argument. The python and native backends implement this and MUST agree lane for lane; the c99, zig and wasm backends MUST refuse the type by name, zig pointing at the `SimdN<T>` intrinsics of its opt-in mode (8.12.8). Masked loads and stores over memory are deliberately NOT part of this surface: a `ptr` does not promise contiguous element layout, so a masked access could not state which lanes it touched. See 10.259.
 - **8.23.18** `asm!("template", [outputs], [inputs], [clobbers])` MUST be the inline-assembly surface, and all four parts MUST be written: a forgotten clobber list is a compile error, never an assumption that the template touches nothing. The template MUST be AT&T syntax with `{k}` placeholders numbered outputs first and inputs after, and every output MUST carry read-write semantics, so `add {1}, {0}` is meaningful without an extra keyword. A clobber MUST be `cc` or `memory`: a named register would let the template destroy the register the compiler chose for another operand. A call MUST NOT name more than eight operands, because the host assembler would spill them and the language cannot say which register it chose, and an output MUST be a bound name rather than an expression. The c99, zig and native backends MUST run the same sentence with their own spelling (`%k` and `__asm__ volatile` on gcc, `%[ok]`/`%[ik]` and a clobber struct on zig, `{k}` and `options(att_syntax)` on rust); the python and wasm backends MUST refuse the call by name, because neither owns a register file. Because the template is the caller's text, the dialect belongs to the target rather than to the compiler: a backend whose host assembler does not read AT&T (aarch64 has no such mode) MUST refuse the call by name too, naming the host, since there is nothing to translate. See 10.260.
 - **8.23.19** `#[derive(...)]` MUST accept exactly `Copy`, `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` and `Ord`, and MUST refuse every other name at the attribute with that list. `Hash` and `Ord` require fields with a hash and a total order, so a field MUST be `i64`, `bool`, `String`, `PhantomData`, or a struct that itself derives the same trait; `f64` MUST be refused because `NaN` breaks equality and order alike. `Ord` implies `PartialEq`, `Eq` and `PartialOrd`, and `Eq` implies `PartialEq`. A trait the program also implements by hand MUST be dropped from the derive rather than duplicated, because two implementations of one trait are a compile error: the written method is what runs on every backend — `.clone()` calls the written `clone`, `{:?}` prints the written `fmt`, and a derived `Hash` fills in only when no `hash` method is written. A written `impl Debug` MUST return `String` from `fmt` and becomes the host's debug formatting: a real `Debug` implementation on Rust, `__repr__` and `_rust_debug` on Python. See 10.261.
+- **8.23.28** The float special values MUST be nameable and testable: `f64::NAN`,
+  `f64::INFINITY`, `f64::NEG_INFINITY`, `f64::EPSILON`, `f64::MAX` and
+  `f64::MIN` MUST be constants, and `is_nan()`, `is_infinite()` and
+  `is_finite()` MUST answer for a float value without a comparison, because
+  `NaN == NaN` is false and cannot be used to ask the question. A constant MUST
+  be folded at translation time, so nothing about infinity reaches the runtime
+  as an object. Printing is unchanged: `nan` and `inf` are the text, `NaN`
+  compares unequal to itself, and `f64::NEG_INFINITY < f64::INFINITY` is true.
+  The python lane lowers the three predicates to helpers; the native lane emits
+  the same method names, which Rust defines on `f64`. See 10.271.
+- **8.23.29** Three containers MUST exist: `LinkedList`, `FrozenSet` and
+  `BitSet`. `LinkedList` MUST offer `push_back`, `push_front`, `pop_back`,
+  `pop_front`, `front`, `back`, `contains`, `remove`, `extend`, `clear`, `len`,
+  `is_empty` and `iter`, with the four reading operations returning `Option`,
+  and MUST NOT offer indexed access, because the real container has none.
+  `FrozenSet` MUST be immutable and therefore hashable, built by
+  `HashSet::freeze()` or `FrozenSet::from_vec(vec![..])`, offering `contains`,
+  `len`, `is_empty`, `iter`, `union`, `intersection`, `difference`, and equality
+  by contents. `BitSet` MUST be a set of non-negative indices: `set`, `insert`,
+  `remove`, `clear_bit`, `test`, `contains`, `count`, `clear`, `is_empty` and
+  ascending `iter`, where the count is the number of set bits. The python lane
+  implements all three; the native lane lowers `LinkedList` to
+  `std::collections::LinkedList` and refuses `FrozenSet`, `BitSet` and
+  `freeze()` by name with `E007`, because Rust's std has no frozen set and a
+  `HashSet` key would not compile. See 10.272.
+- **8.23.30** `a..<b` MUST parse as the half-open range wherever `..` parses:
+  in `for`, in a pattern and in an expression. It is the explicit spelling of
+  `..`, which stays half-open, while `..=` remains inclusive; only the adjacent
+  spelling counts, so a later comparison is never read as a range end.
+  An argument-less `count()` on a range MUST be its length, not python's
+  two-argument `range.count`, and `len()` stays the same number. See 10.273.
+- **8.23.31** `f"..{expr}.."` MUST splice values into a string. A hole is an
+  expression, lexed and parsed with the normal rules, so a call, an operator and
+  a nested string all work inside it; `{{` and `}}` are literal braces; a value
+  renders as `print` renders it, so a bool is `true` or `false` and not Python's
+  `True`. The literal MUST lower to ordinary string concatenation of literal
+  pieces and formatted holes, so no backend needs a new expression node: the
+  python lane calls `_fmt`, and the native lane emits `format!("{}", ..)`.
+  Format specifications (`{x:>5}`) are not part of this surface and are rejected
+  as a hole that does not parse. The zig and wasm lanes refuse a hole by name,
+  since neither has a rendering that would keep a bool spelled the same. See
+  10.274.
+- **8.23.32** A method call MUST be allowed directly on an integer literal:
+  `42.to_string()` MUST lex as the integer `42`, a `.` and the name, not as the
+  float literal `42.` followed by a stray name, because the latter made a
+  perfectly ordinary call `E003 expected RPAREN`. A fractional part is therefore
+  read only when the `.` is not followed by another `.` and not followed by an
+  identifier start, so `1..5` stays a range, `42.to_string()` is a call, and
+  `1.` still reads as a float because nothing follows it. See 10.275.
+- **8.23.33** Exceptions MUST be declarable and catchable: `exception Name { field:
+  Type, .. }` MUST declare at least one field, constructing one MUST be an
+  ordinary struct literal, `raise expr;` MUST leave the frame, and
+  `catch { .. } handle name: T { .. }` MUST run the body and catch only a
+  declared exception type, with the handler binding the value so `e.field`
+  reads. A `raise` inside a handler MUST chain: `e.cause()` returns the
+  exception that was being handled, which python already records as
+  `__context__`, so no extra plumbing is invented. Rethrowing a caught value is
+  `raise e;`. An exception that escapes MUST be reported as `E002` at the line
+  and column of the `raise`, which is the same position the `panic` block now
+  carries, replacing `at: <unknown>`. The python lane implements this surface; a
+  native, zig, wasm or c99 lane MUST refuse the declaration, the `raise` or the
+  `catch` by name instead of failing inside its toolchain. See 10.276.
+- **8.23.34** `transpose()` MUST move the nesting in both directions:
+  `Option<Result<T, E>>` to `Result<Option<T>, E>` and back, with the four
+  outcomes `Ok(Some(x))`, `Ok(None)`, `Some(Ok(x))` and `None`. A value whose
+  inner type is the wrong shape MUST be refused at the call with a message
+  naming the expected nesting, not with a `TypeError` from an attribute read.
+  See 10.277.
+- **8.23.35** A `static` item MUST declare storage, not a constant:
+  `static LIMIT: i64 = 10;` is readable as a module global from any function,
+  and `static mut COUNTER: i64 = 0;` MUST be assignable from any function,
+  including one nested below `main`, with each write visible to every later
+  read. A `static` MUST NOT be folded as a compile-time constant even when its
+  initialiser is a literal, because a `static mut` value changes at run time.
+  `static mut` is python-lane only: the native lane refuses it with `E007`, zig
+  with a named `ZigUnsupportedError`, c99 names `static mut` in its refusal, and
+  wasm reports the global it cannot resolve. See 10.278.
+- **8.23.36** `move |args| body` MUST parse wherever `|args| body` parses, with
+  or without parameter types, and MUST capture by value at creation: a later
+  write to the captured binding MUST be invisible inside the closure, while the
+  binding itself MUST stay readable outside it. A closure without `move` keeps
+  capturing the variable itself, so it sees later writes. See 10.279.
+- **8.23.37** `BinaryHeap<T>` MUST be a max-heap: `push` inserts, `pop` removes
+  and returns the greatest element, `peek` reads it without removing it, and
+  both answer `Option` — an empty heap is `None`, never a failure. `len`,
+  `is_empty`, `clear` and `into_sorted_vec` MUST agree with the other
+  containers, and `into_sorted_vec` MUST sort ascending. `BTreeMap` MUST stay
+  ordered: `keys`, `values` and `iter` follow key order, not insertion order.
+  See 10.280.
+- **8.23.38** `static CACHE: OnceLock<T> = OnceLock::new();` MUST declare a
+  static cell, `get_or_init(|| body)` MUST run its initialiser at most once —
+  the first value is kept and returned by every later call — and `get()` MUST
+  answer `Option<T>`, `None` before initialisation. See 10.281.
+- **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
+  a `const fn`, a tuple rest pattern, `VecDeque`, and the derive list must
+  behave the same way wherever they are lowered or refused. `try { stmt* tail? }`
+  MUST be an expression of `Result<T, E>` whose `?` binds to that block and not
+  to the enclosing function; the tail MUST be used as the block's value when it
+  is already a `Result`, so `try { Ok(1) }` is `Ok(1)` and not `Ok(Ok(1))`, and
+  `return`, `break` and `continue` inside it MUST be refused by name because a
+  block expression cannot leave a frame. `const fn` MUST parse, MUST keep its
+  qualifier on the native lane, and a call whose arguments are all literals
+  MUST be folded at translation time — in the generated source, not at run time.
+  `(a, ..rest)` MUST bind `rest` to the remaining elements, and an element after
+  the rest MUST read from the end. `VecDeque` MUST be a real queue on the python
+  and native lanes and MUST be refused by name on c99, zig and wasm. A
+  comparison that needs `Ord`, or a map key that needs `Hash`, MUST be `E001`
+  naming the derive, because the python lane no longer answers a bare
+  `TypeError` at run time; a hand-written `impl Ord`/`impl Hash` does NOT
+  provide the operators, and is refused by that name too. See 10.270.
+- **8.23.26** `polyglot test --generate` MUST be able to run a case it cannot
+  interrupt: with `--timeout SECONDS` the cases MUST run in child processes, a
+  shard that misses the deadline MUST be killed with its process group and
+  reported as a timeout, and the command MUST exit non-zero. A looping or
+  recursive function MUST stay skipped when no deadline exists, and MUST be
+  probed when one does, because the deadline is what makes the probe honest.
+  `--parallel N` MUST produce exactly the output of a serial run, including the
+  order of failures, and a source error MUST still print the checker's five-line
+  diagnostic rather than a child's exit code. See 10.269.
+- **8.23.25** `*value` MUST project a user type through its `impl Deref`, so a
+  wrapper whose `Target` is `i64` reads as `i64` under the operator instead of
+  reading as itself. A reference MUST keep dereferencing to its referent, and
+  the runtime wrappers the lane owns (`Rc`, `Cell`/`Mutex` guards, `Pin`,
+  `ManuallyDrop`) MUST keep their own projections. Auto-deref of method calls
+  and coercions is NOT modelled, and dereferencing a type with no `Deref` still
+  returns the value where Rust would refuse it; the decision is recorded in
+  `docs/skipped-items.md` rather than left implicit. See 10.268.
+- **8.23.24** A suspended frame MUST have something to wait for and a way to
+  run beside itself: `sleep_ms(ms)` MUST be a future that suspends rather than a
+  thread stall, `spawn(future)` MUST hand back a handle that can be awaited and
+  MUST refuse to run when no loop exists, and `select! { name = future =>
+  handler, ... }` MUST run the handler of the first arm that settles and cancel
+  the rest. An `async fn -> Result<T, E>` MUST transfer its `Result` out of the
+  awaitable, so `?` works on an awaited call. These MUST hold on the python
+  lane; the native lane keeps its own reactor and does NOT expose these names
+  yet, and the skip table says so rather than claiming parity (See 10.267).
 - **8.23.23** An `async fn` MUST produce a frame that can suspend, and `await`
   MUST be spelled where Rust spells it: `expr.await` is a postfix operator and
   MUST parse, binding to the value on its left (`work().await`, not only
@@ -1011,6 +1147,169 @@ This section is normative. Each entry MUST reference the requirement or platform
   concurrency is two frames on one thread, not a scheduler. The c99 and zig
   backends still refuse `.await` by name (E007) and the native backend already
   emits `.await`. See 8.23.23.
+- **10.267** The drivers are four runtime helpers plus one macro reader.
+  `_runtime_sleep_ms(ms)` is an `async def` over `asyncio.sleep`, clamped at
+  zero, so awaiting it yields the loop; `_runtime_spawn(future)` is deliberately
+  a plain function, because an `async def` would return a coroutine whose value
+  is the task and `h.await` would then hand back the handle instead of the
+  value — the first version did exactly that and the test read a task where it
+  expected an int. It closes the future on the no-loop path so a refused
+  `spawn` does not leave an unawaited coroutine behind. `select!` arrives as an
+  opaque brace token stream, so `_parse_macro_fragment` re-parses each arm in
+  the shape it would have had inside a `let` and returns the already-lowered
+  expression; `_split_top_level` splits on commas and `=>` without descending
+  into brackets, so a call inside an arm is one piece. The arm's handler becomes
+  a one-argument lambda, which is what gives the winning value its name, and the
+  whole macro lowers to `await _select([...])` because Rust's `select!` awaits
+  internally and the source has no `.await`. `_runtime_select` waits with
+  `FIRST_COMPLETED`, takes the settled task in list order, cancels the others and
+  calls the handler. Handlers must be expressions: a statement block inside an
+  arm is refused by name. See 8.23.24.
+- **10.268** `_runtime_deref` already owned the wrappers it had built — `_Strong`
+  unwraps the `Rc`, the `Cell` and `Mutex` guards read through `get`, `_Pin` and
+  `_ManuallyDrop` unwrap themselves — and returned everything else unchanged,
+  which is the right answer for a reference on a lane where references are the
+  identity. A user type was in that "everything else", so `*w` on a
+  `impl Deref` wrapper handed back the wrapper. The helper now looks for a
+  `deref` method on the value's class and calls it, after the owned wrappers and
+  before the identity fallback; the projection is therefore the type's own
+  `impl` rather than a second copy of the trait in the backend. See 8.23.25.
+- **10.269** The runner is in-process, so it cannot stop itself; that is why a
+  loop was skipped. `api/proptest_runner.py` gives it a process: `plan()` in
+  `api/proptest.py` builds the case list without running it, each child takes
+  `cases[index::count]` of that same list (so the split does not depend on how
+  many functions were skipped), and the parent starts every child in its own
+  session so a deadline kills the whole group. A missed deadline is a timeout
+  outcome, not a crash. The parent compiles the program once before dispatching,
+  because a child that dies on E001 would reduce the five lines to an exit code.
+  Findings are shipped as JSON with an `order` list — each outcome's position in
+  the whole plan — so the merge prints exactly what a serial run prints instead
+  of grouping by shard. Args and values travel through a `__repr__` escape, so a
+  boundary value the JSON encoder cannot express still renders as itself. See
+  8.23.26.
+- **10.271** The float predicates are three helpers in the python lane —
+  `_f64_is_nan` is `value != value`, `_f64_is_infinite` compares against the two
+  infinities, `_f64_is_finite` is the negation of both — and one branch in
+  `_handle_tail_methods` that turns the three names into those calls. The
+  constants are folded in the `Path` branch of `translate_expr` from
+  `sys.float_info` and `float("inf")`, so `f64::MAX` is a literal in the
+  generated source. The native lane needs none of this: `is_nan`, `is_infinite`
+  and `is_finite` are real `f64` methods, and the emitted source keeps the
+  names. See 8.23.28.
+- **10.272** `_LinkedList`, `_FrozenSet` and `_BitSet` are runtime classes next
+  to `_VecDeque`, and `LinkedList::new()`/`BitSet::new()`/`FrozenSet::new()`/
+  `FrozenSet::from_vec(..)` are path branches beside the existing `VecDeque`
+  ones, so the generic method path finds the methods by name. `set.freeze()` is
+  one tail-method branch; because `union` is also a keyword, the parser now
+  accepts a word-shaped keyword as a member name after `.`, which is what makes
+  `set.union(other)` parse. `remove` is one shared helper `_seq_remove`: a list
+  removes by index (`Vec::remove`), everything set-like removes by value, and
+  the value decides instead of an annotation. `_FrozenSet` keeps a `frozenset`,
+  so it is hashable and `__eq__` compares contents; `_BitSet` keeps the indices,
+  so iteration is ascending for free. On the native lane `LinkedList` is a real
+  `std::collections::LinkedList`, while `FrozenSet`, `BitSet` and `freeze()` are
+  refused with `E007` by name. See 8.23.29.
+- **10.273** `..<` is not a new token: the lexer still produces `DOTDOT` and
+  `LT`, and the range branch of `parse_expr` consumes the `LT` only when it is
+  adjacent (same line, position `dot.pos + 2`), so `a..<b` is a range and `a..`
+  followed later by a comparison is not. The usage detail that surfaced with it
+  was `count()`: `_handle_tail_methods` maps every argument-less `count()` to
+  `_rust_len`, because python's own `range.count` takes an argument and the
+  language's never does. See 8.23.30.
+- **10.274** A format string is lexed as one `FSTRING` token: `lex_string` keeps
+  the braces when `formatted=True`, keeps `{{`/`}}` doubled for the parser to
+  collapse, and copies a string nested in a hole verbatim so `f"a {"b" + c}"`
+  is one token. `_parse_format_string` splits the value into literal and hole
+  pieces, runs each hole through `Parser(lex_source(hole))` and requires it to
+  consume its input, then builds a left-nested `Binary("+")` of literals and
+  `_fmt(hole)` calls. That keeps the AST ordinary: the python lane already
+  concatenates strings, and the native lane maps `_fmt` to `format!("{}", ..)`
+  and treats it as a string operand, which is what keeps a four-piece
+  concatenation from falling back to a raw `+`. See 8.23.31.
+- **10.275** The integer-literal call is one condition in `lex_number`: a
+  fractional part is read only when `.` is followed by something that is not
+  another `.` and not an identifier start. `1.` still reads as a float because
+  nothing follows it, `1..5` stays a range, and `42.to_string()` reaches the
+  parser as `NUMBER DOT IDENT` instead of as a float literal with a trailing
+  name, which used to be `E003 expected RPAREN, got IDENT 'to_string'`. See
+  8.23.32.
+- **10.276** An exception declaration is a `ExceptionDecl` item that joins the
+  struct registries (`struct_names`, `struct_fields`, `struct_field_types`,
+  `struct_field_type_nodes`), so a struct literal and `e.field` need no second
+  rule; `translate_exception` emits a `@dataclass` subclass of `Exception` with
+  a `__str__` over the first field and a `cause()` over `__cause__`/`__context__`.
+  `Raise` lowers to `_raise(value, line=.., col=..)`, which stamps the position
+  and the `E002` code onto the value before raising it; `CatchBlock` lowers to
+  `ast.Try` with one `ExceptHandler`, and a `handle` naming anything that is not
+  a declared exception is `E003` at the clause. `panic` gained the same
+  `line`/`col` keywords, which is why an uncaught failure stopped reporting
+  `at: <unknown>`. The native lane refuses the declaration, `raise` and `catch`
+  with `E007`; zig refuses them with `ZigUnsupportedError`; wasm names `Raise`;
+  c99 names the item. See 8.23.33.
+- **10.277** `transpose()` is a method on both `_Option` and `_Result`, and each
+  validates the inner type before moving it: `_Option.transpose` reads a
+  `_Result` and returns `Ok(None)`, `Ok(Some(x))` or the error, while
+  `_Result.transpose` reads an `_Option` and returns `None`, `Some(Ok(x))` or
+  `Some(Err(e))`. The refusal for the wrong nesting names the expected shape
+  instead of letting an attribute read fail later. See 8.23.34.
+- **10.278** A mutable `static` lowered to `__static_NAME = _StaticBox(value)`,
+  and `_static_slots` records the mapping so the `Ident` load and store paths
+  read and write `__static_NAME.value`; that is why a nested function needs no
+  `global` declaration. The folder had been treating every `static`, mutable
+  ones included, as a compile-time constant, so `bump()` lowered `COUNTER + 1`
+  to `1` and two of three bumps were lost on the CLI path while the same source
+  through the API counted correctly. `program_constants` now skips any item
+  whose `is_static` is set. The native lane raises `E007` naming the unsafe
+  rule, zig raises `ZigUnsupportedError`, and c99 distinguishes `static mut`
+  from `static const` in its message. See 8.23.35.
+- **10.279** `move` stays an ordinary identifier everywhere else: the parser
+  looks one token ahead and only treats it as a closure introducer when the next
+  token opens the parameter list. `Closure.is_move` carries the flag; the python
+  translator snapshots the free names the body reads into `__capN` default
+  arguments (`lambda __cap0, __cap0=n: __cap0`), which is a value captured at
+  creation rather than a cell read at call time, and the rust emitter prefixes
+  the same closure with `move`. Free names are the loads not bound by the body,
+  its parameters or the host builtins; a nested closure keeps its own captures.
+  See 8.23.36.
+- **10.280** `_BinaryHeap` stores negated values in `heapq`, which is a min-heap,
+  so `push` and `pop` negate back and the visible order is greatest first.
+  `__len__` exists because `.len()` lowers to the host `len()` builtin rather
+  than to the method, so a container that only had `len()` raised `TypeError`.
+  `BinaryHeap::new` is dispatched to `_BinaryHeap()` by path, the same way
+  `LinkedList::new` and `BitSet::new` are. `btreemap_keys` and
+  `btreemap_values` return the mapping sorted by key, which is what makes the
+  ordered map observable. See 8.23.37.
+- **10.281** `_OnceLock` holds a sentinel plus the initialiser; `get_or_init`
+  fills it only while the sentinel is present, so later initialisers are not
+  called, and `get` returns `_Option` from the stored value. `OnceLock::new` is
+  dispatched by path like the containers. The native lane already emits the real
+  `std::sync::OnceLock`, so the same source compiles there without a new
+  lowering; zig refuses the declaration by name instead of reaching a build
+  error. See 8.23.38.
+- **10.270** The six Batch A surfaces are one change in the translator plus one
+  refusal in every other lane. `TryBlock` is a new node lowered to
+  `_result_block(lambda: ..)`: the lambda is the frame boundary that makes `?`
+  raise the sentinel inside the block instead of returning from the function,
+  and the helper returns the body's value unchanged when it already is a
+  `_Result` — the first version wrapped it and `match` on the block bound the
+  inner `Result`, which is how `print(Ok(5))` appeared where `5` was meant.
+  `const fn` is `FnDecl.is_const`, and `_fold_const_call` needs the argument
+  list to be literal after translation before it runs the body through
+  `_eval_const_node`, so `square(4)` is `16` in the generated source while
+  `square(v)` stays a call; depth is capped at 32 and nested const calls fold
+  inside out. The tuple rest fix mirrors the slice branch: `fixed_count` minus
+  the rest, a `GtE` length test, a slice for the rest slot, and a negative index
+  for anything after it — `(a, ..mid, d)` bound `3` for `d` before that line
+  because the trailing index was still the pattern index. `_VecDeque` is a list
+  with `push_back`/`push_front`/`pop_*`/`front`/`back`/`get`, since a Python
+  list already has both ends cheap. `TraitBoundError` is the new E001: the
+  derive list is collected in pass 1, so `<` on a struct that never promised
+  `Ord` and a `HashMap<K, V>` whose `K` never promised `Hash` are refused at the
+  expression instead of reaching `'<' not supported` and `unhashable type`.
+  `rust/codegen.py` emits `const fn` and `VecDeque` as themselves and refuses
+  `try` with `E007`; `zig` gained `ZigUnsupportedError` because its emitter
+  falls back to `0` for an unknown expression, which compiled a `try` block into
+  a `const` of zero; `wasm` refuses `try` and `VecDeque` by name. See 8.23.27.
 - **10.264** Tier 2 lives in two shared passes so both lanes report one sentence.
   `backends/borrow_checker.py` keeps the region rules: a `&mut` is recorded per
   place with a `last_use`, `new_borrow=True` at the creation site keeps a borrow
@@ -1312,6 +1611,54 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
 - **11.66** `pylint -E` becomes the third static gate (9.24), after ruff's lint and format checks, in `tools/finish.py`, `make check` and CI. `pylint` had been a declared dev dependency that nothing ran: enabling errors and fatals only, with no repository-wide disable list and with `inspect.CO_*` and the five `sys.monitoring` entry points declared by name as generated members, produced 45 findings across twelve files once the vendored `.venv` and build trees were excluded. Two were real defects: the type inferrer called `self._infer_block` on a `while let` body, a method that is named `_walk_block`, so every `while let` raised `AttributeError` before it could report a diagnostic; and the Zig backend passed the source line to a keyword-only `_fail` positionally, so a bodyless function without an `extern` ABI raised `TypeError` instead of a located `E003`. The rest were true statements about the code and were fixed rather than muted: `_fail` helpers that always raise are now `NoReturn`, `get_backend` declares the two keywords its native half accepts through `@overload`, four tests assert the type they had been assuming of a dictionary value, and two suppressions remain, each scoped to a function and each naming its reason. Three tests in `tests/test_finish_script.py` keep the gate from drifting out of the three lists, and `pyproject.toml` is asserted to carry no `disable` key. Fast baseline 4122 passed / 0 skipped, slow 714 passed / 4 skipped.
 - **11.67** The three-way parity stage names a backend it cannot run instead of reporting a divergence on it (9.20, issue #5). The stage had been asking for `wasm` while both CI jobs installed `.[dev]`, which excludes `wasmtime`: every case recorded `E007` as an error outcome, the comparison read `14` against `None` as a mismatch, and two weeks of investigation went into the harness instead of the install line. CI now installs `.[dev,wasm]`, `scalar-add` at seed 2026 is pinned to the number arithmetic gives rather than only compared across backends, and `run_three_way_parity` raises `ParityRequirementError` before the first case when a requested backend's runtime is absent — the CLI prints one line and exits 2, so the absence cannot be expressed as an integer difference and cannot be recorded as a skip that lets the job pass. Fast baseline 4125 passed / 0 skipped, slow 714 passed / 4 skipped (at the parity check).
 - **11.68** `Pin<T>` lands with the place rule it needs (8.23.20, 10.263): `Pin::new` moves a value in, `*p` reads a `Copy` value and refuses to move anything else out with `E009`, and `&mut *p` is refused with its own sentence. The rule lives in the shared move checker, so the python and native backends reject the same program with the same five lines, and the type is refused by name on c99, zig and wasm — zig used to accept the declaration, reach its emitter and fail as "Zig build-lib failed", which named nothing. Fast baseline 4135 passed / 0 skipped, slow 717 passed / 4 skipped.
+- **11.76** Batch B added seven ordinary surfaces without adding a lane: float
+  constants and predicates (8.23.28), `LinkedList`/`FrozenSet`/`BitSet`
+  (8.23.29), `..<` and a length-returning `count()` (8.23.30), format strings
+  (8.23.31), a method call on an integer literal (8.23.32), exceptions with
+  `raise`/`catch`/`cause` and a positioned `panic` (8.23.33), and `transpose()`
+  (8.23.34). Each was accepted only after a real CLI run, and each refusal is by
+  name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
+  exception declaration, `raise` and `catch` are `E007` on native, named on zig
+  and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.77** Batch C opened the advanced language surface (8.23.35-8.23.38,
+  10.278-10.281): `static` as storage with a working `static mut`, `move`
+  closures that snapshot at creation, `BinaryHeap` as a max-heap beside the
+  ordered `BTreeMap`, and `OnceLock` for a once-initialised static. The batch
+  also fixed a real folder defect — a `static mut` had been folded into a
+  constant, so the CLI counted `0, 1, 1`. `static mut` is python-lane only and
+  every other lane names it. See 10.278-10.281.
+- **11.75** Six surfaces now agree across the lanes (8.23.27, 10.270): a
+  `try { .. }` block yields `Result` and keeps its own `?`, `const fn` parses
+  and folds a literal call into the generated source, `(a, ..rest)` binds the
+  tail and `(a, ..mid, d)` reads `d` from the end, `VecDeque` is a real queue
+  on the python and native lanes, and a struct used for `<` or as a map key
+  without the matching derive is `E001` at the expression instead of a
+  positionless `TypeError`. Verified by `tests/test_tier3_batch_a.py` (22
+  cases); `make core` reports 568 passed, 22 skipped; the four refusals were each
+  checked against a deliberately broken translator (the `Ok(Ok(5))` wrap, the
+  trailing tuple index, and the disabled const fold each turn that module red).
+
+- **11.74** `polyglot test --generate` can now run what it used to skip (8.23.26,
+  10.269). `--timeout 1` on a `while` loop that never returns kills the shard and
+  prints `TIMEOUT shard 0`, exiting 1 in about a second; `--parallel 4` on a
+  four-function file prints the same `21 case(s) … 21 passed` line as a serial
+  run, and a file with a failing case prints the same `FAIL` lines in the same
+  order under `--parallel 3` (the test compares the whole rendered report, not
+  just the counts). An E001 still prints its five lines under `--parallel`.
+  Seven cases in `tests/test_tier3_test_worker.py`.
+- **11.73** `*value` now projects through `impl Deref` (8.23.25, 10.268). `*w` on a
+  wrapper with `Target = i64` printed `Wrap(inner=5)` before this and `5` now;
+  `*w + 1` prints `6`. A reference and the owned wrappers are unchanged. Four
+  cases in `tests/test_tier3_deref.py`, one of which records the divergence the
+  slice deliberately keeps: `*p` on a struct without `Deref` returns the value
+  instead of Rust's refusal.
+- **11.72** The frame now has drivers (8.23.24, 10.267): `sleep_ms(30).await` really
+  sleeps (measured), `spawn` hands back a handle whose value arrives through
+  `await`, `select!` returns the first arm and cancels the loser (its trailing
+  print never runs), and `async fn -> Result` carries a `Result` through `?`
+  (`Ok(3)`). Six cases in `tests/test_tier3_async_drivers.py` pin them. The
+  native lane is unchanged: its reactor exists but the language surface does not
+  map these names, which the skip table now says per row.
 - **11.71** The async frame is real on the python lane (8.23.23, 10.266). `expr.await`
   parses (it was `expected field or method name after '.'`), `await` inside an
   `async fn` lowers to `ast.Await` instead of the old unconditional refusal, and
@@ -1344,7 +1691,7 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   `test_tier2_drop_order`, `test_tier2_memory_model`, `test_tier2_control_flow_borrows`)
   and two fixes (`test_tier2_traits`, `test_tier2_container_construction`) run in the
   core lane; `tests/consistency-cases.json` grew from 10 to 16 cases with both lanes in
-  agreement. Fast baseline 4134 passed, 62 skipped (`pytest -q`), core 529 passed / 22
+  agreement. Fast baseline 4144 passed, 62 skipped (`pytest -q`), core 539 passed / 22
   skipped; slow 717 passed.
 - **11.63** `asm!` now runs on three backends from one contract (8.23.18, 10.260): the template, the placeholder numbering and the read-write output convention are shared, and only the spelling differs — gcc's `%k`, zig's `%[ok]` with a clobber struct, rust's `{k}` with `options(att_syntax)`. The python and wasm backends refuse the call by name. Fast baseline 4117 passed / 0 skipped, slow 713 passed / 4 skipped.
 - **11.62** Lanes and masks land as `Vector<T, N>` / `Mask<N>` on the python and native backends, which agree lane for lane (8.23.17, 10.259); the other three refuse the type by name instead of lowering it into something else. Masked memory accesses are explicitly out of scope. Fast baseline 4117 passed / 0 skipped, slow 713 passed / 4 skipped.
@@ -1383,14 +1730,14 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4134 passed, 62 skipped, 842 deselected (about eight minutes on
+- `pytest -q`: 4232 passed, 62 skipped, 842 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
-- `pytest -q -m "slow and not jit and not integration"`: 726 selected on this
-  tree; the last measurement on a host with both toolchains was 717 passed, 4239 deselected. This host has no `cargo`, so the lane is informational here: a
-  toolchain case that cannot build skips or fails for the environment, not for
-  the code.
+- `pytest -q -m "slow and not jit and not integration"`: 738 selected on this
+  tree, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped —
+  the failures are `FileNotFoundError: cargo`, the environment, not the code.
+  The last measurement on a host with both toolchains was 717 passed, 4239 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

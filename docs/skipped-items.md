@@ -9,27 +9,27 @@ to work.
 | Item | Request | Reason |
 | ---- | ------- | ------ |
 | 58 | LSP colour provider | The language has no colour literal or colour type, so there is nothing for `textDocument/documentColor` to report. |
-| 23 | Language-level async timer primitives (native only) | Async functions run to completion; there is no await scheduler to hang a timer on. The host layer has `runtime/concurrency/io.py` timers, but no language builtin reads them. |
+| 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but no language surface maps the name, so a native build of a program using `sleep_ms` would call an undefined function; wiring it is unverifiable here without `cargo`. |
 | 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
-| 171 | `async fn -> Result<T, E>` | The signature is accepted and both backends return an awaitable, so what is missing is the transfer of a `Result` out of the awaitable: a task return type in every backend, and tests that await one. SPEC 11.3 keeps async parity tests out until the model leaves Experimental. |
-| 172 | `select!` over futures | No future object exists to select on; Python threads plus channels would need a non-blocking poll protocol. |
-| 173 | `join!` over futures | No future value exists to collect either; concurrent work is joined by scope exit, not by a value a macro could assemble. |
-| 174 | `spawn` returning a handle | Threads exist, but a handle with join/await semantics is not modelled in the language surface. |
-| 175 | `sleep` with timeout on async work | A timer raced against work needs the future object missing for 172; a plain blocking sleep exists as `sleep_ms`. |
+| 171 | `async fn -> Result<T, E>` | Landed: the python lane transfers the `Result` out of the awaitable, so `f().await?` chains (SPEC 8.23.24, `tests/test_tier3_async_drivers.py`). Still refused: none of the other lanes has an awaitable to transfer it from. |
+| 172 | `select!` over futures | The python lane runs the first arm to settle and cancels the rest (SPEC 8.23.24). Not on the native lane: its reactor polls futures but has no `select!` front end, and handlers there would need the block form this reader refuses. |
+| 173 | `join!` over futures | Landed on the python lane (`gather` on one private loop). Not on the native lane, whose enqueue path is internal. |
+| 174 | `spawn` returning a handle | Landed on the python lane: the handle is an asyncio task, awaits its value, and refuses to run with no loop. The native lane can enqueue a task on its reactor but has no name for it. |
+| 175 | `sleep` with timeout on async work | `sleep_ms(...).await` landed, and a timeout is now expressible by racing a `sleep_ms` arm inside `select!`. There is no dedicated `timeout(duration, future)` helper on any lane. |
 | 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. |
 | 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. |
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
-| 195 | `Deref` | There is no dereference operator on user types and no `*T` value to coerce; `as` casts cover scalars only. |
+| 195 | `Deref` | Landed for the operator: `*value` calls the type's own `deref` after the owned runtime wrappers (SPEC 8.23.25). Not modelled: auto-deref of method calls (`w.len()` where `Wrapper: Deref<Target = Vec<_>>`), deref coercion at call sites, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
 | 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
-| 237 | `test --timeout` | The property runner executes in-process; a timeout needs a killable worker, which the in-process contract cannot provide safely. |
-| 238 | `test --parallel` | Same in-process constraint; parallelism already exists for `#[parallel]` loops. |
+| 237 | `test --timeout` | Landed: the cases run in killable child processes and a shard that misses the deadline is killed with its process group and reported as a timeout (SPEC 8.23.26). `--parallel` shares the mechanism. |
+| 238 | `test --parallel` | Landed: the cases are sharded across child processes and the merged output matches a serial run, including failure order (SPEC 8.23.26). |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. |
 | 244 | `yield` generators | A generator needs a suspended frame per backend; the Python backend could, Zig/C99/WASM cannot without a state machine rewrite. |

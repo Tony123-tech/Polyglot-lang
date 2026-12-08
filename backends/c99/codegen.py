@@ -1069,7 +1069,8 @@ class CCodeGen:
             if not isinstance(item, A.ConstDecl):
                 continue
             if item.is_static:
-                raise C99UnsupportedError("`static const`", item.line)
+                name = "`static mut`" if item.is_mut else "`static const`"
+                raise C99UnsupportedError(name, item.line)
             if item.ty is not None:
                 self._register_const(item, self._type_of(item.ty, item.line))
             else:

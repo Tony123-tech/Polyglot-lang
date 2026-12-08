@@ -14,6 +14,118 @@ Version history derived from SPECIFICATION.md Section 11.
   `ruff`, and `--verbose` also lists CJK outside comments as a report rather
   than a failure.
 
+- `static` declares storage: `static LIMIT: i64 = 10;` reads as a module global
+  from any function, and `static mut COUNTER: i64 = 0;` can be written from one,
+  including a nested one, with each write visible to the next read. The folder
+  had been treating a `static` as a compile-time constant, which froze
+  `COUNTER = COUNTER + 1` into `COUNTER = 1` and lost every bump after the
+  first. `static mut` is python-lane only: native refuses it with `E007`, zig
+  with a named refusal, c99 names `static mut`, wasm names the global.
+
+- `move |args| body` parses with or without parameter types and captures by
+  value when the closure is created: a later write to the binding is invisible
+  inside it, and the binding stays readable outside. A plain closure keeps
+  reading the variable, so it sees the write. The native lane emits `move`.
+
+- `BinaryHeap<T>` is a max-heap: `push`, `pop` and `peek` work on the greatest
+  element, `pop` and `peek` answer `Option` (`None` when empty), and `len`,
+  `is_empty`, `clear` and `into_sorted_vec` match the other containers. `.len()`
+  used to raise `TypeError` because it lowers to the host `len()` builtin.
+
+- `OnceLock<T>` holds a static that is initialised once: `get_or_init(|| ..)`
+  keeps the first value and skips later initialisers, `get()` is `Option`. The
+  native lane already has the real type; zig refuses the declaration by name.
+
+- `f64::NAN`, `f64::INFINITY`, `f64::NEG_INFINITY`, `f64::EPSILON`, `f64::MAX`
+  and `f64::MIN` are constants, and `is_nan()`, `is_infinite()`, `is_finite()`
+  answer for a float without a comparison, because `NaN == NaN` cannot ask the
+  question. `f64::NAN.is_nan()` is `true`; printing still says `nan`.
+
+- `LinkedList`, `FrozenSet` and `BitSet` exist. A list pushes and pops at both
+  ends, reads `front`/`back` as `Option`, and has no index, because the real
+  container has none. A frozen set is built by `set.freeze()` and is hashable;
+  a bit set holds indices and counts set bits. `LinkedList` lowers to
+  `std::collections::LinkedList`; the native lane refuses the other two and
+  `freeze()` by name with `E007`.
+
+- `a..<b` parses as the half-open range wherever `..` does, and `(1..<4).count()`
+  is `3` — an argument-less `count()` is a length, not python's two-argument
+  `range.count`.
+
+- `f"hi {name}, n={n}"` splices values into a string. Holes are expressions,
+  `{{`/`}}` are literal braces, and a bool renders as `true`/`false`. The value
+  lowers to plain string concatenation, so the native lane needs only
+  `format!("{}", ..)`. Format specifications are not part of it.
+
+- `42.to_string()` lexes as an integer, a dot and a name, instead of a float
+  literal with a stray name, which used to be `E003 expected RPAREN`. `1.` is
+  still a float and `1..5` is still a range.
+
+- Exceptions are declarable and catchable: `exception Name { field: Type }`,
+  `raise expr;` and `catch { .. } handle e: T { .. }`, with `e.field` readable,
+  `raise e;` rethrowing, and `e.cause()` returning the handled exception through
+  `__context__`. An exception that escapes is `E002` at the line and column of
+  the `raise`; `panic` now carries its position too, so `at: <unknown>` is gone.
+  Native, zig, wasm and c99 refuse the declaration, the `raise` or the `catch`
+  by name instead of failing inside their toolchains.
+
+- `transpose()` moves the nesting both ways: `Ok(Some(1))`, `Ok(None)`,
+  `Some(Ok(2))`, `None`, refusing a value whose inner type is the wrong shape.
+
+- `try { ... }` is an expression of `Result<T, E>`. A `?` inside it failed the
+  whole enclosing function before; the block now catches its own error and
+  yields `Err(e)`. `try { Ok(1) }` is `Ok(1)`, not `Ok(Ok(1))`. `return`,
+  `break` and `continue` are refused inside it by name, because a block
+  expression cannot leave a frame.
+
+- `const fn` parses, and a call whose arguments are all literals is folded at
+  translation time: `square(4)` appears as `16` in the generated source.
+  `square(v)` still calls. Compile-time evaluation is still literal folding and
+  arithmetic over literals, not a general constant evaluator.
+
+- `(a, ..rest)` binds a tuple of the remaining elements instead of the single
+  element under the rest, and `(a, ..mid, d)` reads `d` from the end.
+
+- `VecDeque` exists on the python lane (`push_back`, `push_front`, `pop_back`,
+  `pop_front`, `front`, `back`, `get`, iteration, `rotate_*`), and the native
+  lane emits `std::collections::VecDeque` as itself. c99, zig and wasm refuse it
+  by name; zig used to reach its emitter and fail as a build error.
+
+- Comparing two structs with `<` without `#[derive(Ord)]`, or using one as a
+  `HashMap` key without `#[derive(Hash)]`, is `E001` at the expression, naming
+  the derive. It used to be a bare `TypeError` at run time with no position.
+  A hand-written `impl Ord` or `impl Hash` does not provide the operators and
+  is refused by that name.
+
+- `polyglot test --timeout SECONDS` runs the generated cases in child processes
+  and kills a shard that misses the deadline, so a looping function becomes a
+  timeout instead of a skip. A run without a deadline still skips it.
+
+- `polyglot test --parallel N` splits the same cases across N processes and
+  prints the serial output, failure order included; a source error still prints
+  the checker's five-line diagnostic.
+
+- `*value` projects through `impl Deref`. The runtime helper returned every user
+  type unchanged, so a wrapper read as itself under the operator; it now calls
+  the type's own `deref` after the wrappers it already owned (`Rc`, `Cell`,
+  `Pin`, `ManuallyDrop`). Auto-deref of method calls is still not modelled, and
+  `*p` on a type without `Deref` still returns the value instead of being
+  refused.
+
+- `sleep_ms(ms)` is a future, not a stall. Awaiting it suspends the frame and
+  hands the loop to another task; the value is clamped at zero like the native
+  helper.
+
+- `spawn(future)` returns a handle. The task starts when the loop next runs and
+  `handle.await` gives its value; calling it with no loop running is refused by
+  name instead of returning a dead object.
+
+- `select! { name = future => handler, ... }` waits for the first arm to settle,
+  runs its handler and cancels the rest. Handlers are expressions.
+
+- `async fn -> Result<T, E>` carries the `Result` through the awaitable, so a
+  chain of `f().await?` works.
+
 - `expr.await` parses. `await` is a keyword token, and the postfix `.` branch
   only accepted an identifier, so `work().await` was `expected field or method
   name after '.'` and the only usable spelling was the prefix `await work()`.

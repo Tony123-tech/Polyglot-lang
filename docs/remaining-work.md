@@ -62,15 +62,45 @@ frame (SPEC 8.23.23, 10.266): `expr.await` parses, `await` lowers inside an
 
 Not landed, and not "done" in any other sense:
 
-- A task scheduler. The frame suspends and two frames take turns on one thread,
-  but there is no `spawn`, no `JoinHandle`, no cancellation, no `select!` and no
-  timer (`sleep`), so nothing can wait on the outside world or be stopped early.
-  `join!` is a single `gather` on one private loop, not a scheduler with a
-  queue.
-- `try { ... }` blocks. `?` propagates and `Result` carries the error, but a
-  scoped try block is a parse error.
-- `const fn` and compile-time evaluation beyond literal folding.
-- `VecDeque` and `LinkedList`: absent, so a program naming them fails at the
-  declaration.
-- Tuple rest with a name (`(a, ..tail)`): refused, while the slice and struct
-  forms work.
+- A scheduler on more than one lane. The python lane now has `spawn`, a handle
+  that awaits, `select!` with cancellation and `sleep_ms` as a future (SPEC
+  8.23.24), but it is still one loop on one thread: no work stealing, no
+  multi-threaded executor, and the native lane's reactor is not wired to these
+  names. A cancelled arm is cancelled, not asked to clean up — there is no
+  `Drop`-on-cancel path.
+- `try { ... }` blocks are lowered on the python lane only (SPEC 8.23.27). The
+  native lane refuses them with `E007`, zig with a named refusal, and c99 and
+  wasm refuse the `Result` they produce. A `return` inside the block is still
+  refused: the block is a lambda, and a lambda cannot leave the frame.
+- Compile-time evaluation is literal folding over `const fn` bodies, capped at
+  a depth of 32. A `const` item initialised by a `const fn` call is folded on
+  the python lane, but the fold does not run `loop`, `if let` or method calls,
+  so an expression outside that slice stays a call.
+- `VecDeque` landed (SPEC 8.23.27) on the python and native lanes and is
+  refused by name on c99, zig and wasm. `LinkedList` followed it on the same two
+  lanes (SPEC 8.23.29); `FrozenSet` and `BitSet` are python-lane only and are
+  refused on native with `E007`, because Rust's std has no frozen set and no bit
+  set.
+- `#[derive(Ord)]` feeds `<`, `<=`, `>`, `>=` and a derived `Hash` makes a
+  struct usable as a map key. A hand-written `impl Ord` or `impl Hash` does
+  not: there is no operator synthesis from a user `cmp`/`hash`, so both are
+  refused with a message naming the derive. That synthesis is the open item.
+
+Landed after that tranche: the async drivers (SPEC 8.23.24), `*value` through
+`impl Deref` (8.23.25), and `test --timeout` / `--parallel` on a killable worker
+(8.23.26), then the Batch B surfaces (8.23.28-8.23.34): float predicates and
+constants, the three containers, `..<`, format strings, a method call on an
+integer literal, exceptions with `raise`/`catch`/`cause`, and `transpose()`.
+Batch C then opened the advanced surface (8.23.35-8.23.38): `static` as
+storage with a mutable `static mut` on the python lane, `move` closures that
+snapshot at creation, `BinaryHeap` beside the ordered `BTreeMap`, and
+`OnceLock`. `static mut` is python-lane only: native, zig and c99 name it,
+wasm names the global it cannot resolve.
+Open on purpose: a `move` closure does not make the moved binding unusable
+afterwards (there is no `E009` for that yet), `OnceLock` has no lowering on
+zig, wasm or c99, and a `static mut` written from two threads is not
+modelled. Earlier items stay open too: a format specification inside a hole
+(`{x:>5}`), a `Drop`-on-cancel path for a cancelled async arm, and exception
+lowering on any lane but python. Still open in the tooling: the debugger tranche (attach, break on
+panic, watch, trace, profile/record) has no source-line map, and the visualizer
+export/diff/explain rows are frontend work on a single-program page.

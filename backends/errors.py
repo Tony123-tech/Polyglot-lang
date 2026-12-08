@@ -202,6 +202,42 @@ class LiteralTypeError(TranslateError):
         )
 
 
+class TraitBoundError(TranslateError):
+    """A struct used where the language requires a trait it never derived.
+
+    `a < b` on a plain struct and `HashMap<K, V>` with K unhashable both used
+    to compile and then fail at run time as a bare `TypeError` with no source
+    position. Rust refuses both at compile time, so this is E001 at the
+    expression that needs the trait, with the derive named in the help line.
+    """
+
+    code = "E001"
+
+    def __init__(
+        self,
+        msg: str,
+        line: int,
+        col: int,
+        hint: str,
+        span: tuple[int, int] | None = None,
+    ) -> None:
+        self.hint = hint
+        super().__init__(msg, line, col, span)
+
+    def format(self) -> str:
+        at = f"at: line {self.line}, column {self.col}"
+        if self.span is not None:
+            at += f" (span {self.span[0]}..{self.span[1]})"
+        return (
+            f"error[{self.code}]: {self.msg}\n"
+            f"  reason: {self.msg}\n"
+            f"  help: {self.hint}\n"
+            "  note: a derived trait is promised by the struct's `#[derive(..)]`; "
+            "the python lane no longer guesses at run time\n"
+            f"  {at}"
+        )
+
+
 class UnsupportedNativePatternError(TranslateError):
     """Raised when a source pattern cannot be represented by stable Rust."""
 

@@ -768,6 +768,30 @@ def cmd_test(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    timeout = getattr(args, "timeout", None)
+    parallel = getattr(args, "parallel", 1)
+    if timeout is not None or parallel > 1:
+        from api.proptest_runner import run_distributed
+
+        run = run_distributed(
+            args.file,
+            timeout=timeout,
+            parallel=parallel,
+            name_filter=getattr(args, "filter", None),
+        )
+        for line in render(run.report):
+            print(line)
+        for index in run.timed_out:
+            print(f"  TIMEOUT shard {index}: killed after {timeout:g}s")
+        for index, detail in sorted(run.crashed.items()):
+            print(f"  CRASH shard {index}: {detail}")
+        if timeout is not None:
+            print(
+                f"deadline {timeout:g}s per shard; a shard that missed it was killed "
+                f"with its process group, so a looping function is a timeout here "
+                f"rather than a skip",
+            )
+        return 1 if run.failed else 0
     program = load_program(args.file)
     backend = get_backend("python", trusted=True)
     namespace = backend.compile(program)
@@ -2530,6 +2554,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only generate cases for functions whose name contains NAME",
     )
     test_p.add_argument("--out", default=None, metavar="FILE")
+    test_p.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "Run the cases in killable child processes and kill a shard that "
+            "misses this deadline; a looping function becomes a timeout instead "
+            "of a skip"
+        ),
+    )
+    test_p.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Split the cases across N child processes (default: 1)",
+    )
     test_p.set_defaults(func=cmd_test)
 
     migrate_p = sub.add_parser(

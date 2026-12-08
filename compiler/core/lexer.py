@@ -45,6 +45,7 @@ class TokenType(Enum):
 
     # keywords
     IF = auto()
+    TRY = auto()
     ERRDEFER = auto()
     DEFER = auto()
     ELSE = auto()
@@ -128,6 +129,11 @@ class TokenType(Enum):
     ARROW = auto()
     FATARROW = auto()
     DOT = auto()
+    FSTRING = auto()
+    EXCEPTION = auto()
+    RAISE = auto()
+    CATCH = auto()
+    HANDLE = auto()
     DOTDOT = auto()
     DOTDOTEQ = auto()
     DOTDOTDOT = auto()
@@ -193,6 +199,7 @@ class LexError(Exception):
 
 KEYWORDS: dict[str, TokenType] = {
     "if": TokenType.IF,
+    "try": TokenType.TRY,
     "else": TokenType.ELSE,
     "while": TokenType.WHILE,
     "for": TokenType.FOR,
@@ -226,6 +233,10 @@ KEYWORDS: dict[str, TokenType] = {
     "async": TokenType.ASYNC,
     "await": TokenType.AWAIT,
     "dyn": TokenType.DYN,
+    "exception": TokenType.EXCEPTION,
+    "raise": TokenType.RAISE,
+    "catch": TokenType.CATCH,
+    "handle": TokenType.HANDLE,
     "errdefer": TokenType.ERRDEFER,
     "defer": TokenType.DEFER,
 }
@@ -397,6 +408,14 @@ class Lexer:
             line, col, pos = self.line, self.col, self.i
             ch = self.peek()
 
+            # Format string: f"..." with `{expr}` holes. Checked before the
+            # identifier rule, which would otherwise read `f` and leave the
+            # quoted part behind as a stray literal.
+            if ch == "f" and self.peek(1) == '"':
+                self.advance()
+                self.lex_string(line, col, pos, formatted=True)
+                continue
+
             # Raw string: r"..." or r#"..."#
             if ch == "r" and self._is_raw_string_start():
                 self.lex_raw_string(line, col, pos)
@@ -477,8 +496,12 @@ class Lexer:
         self._consume_digits("dec")
 
         # Fractional part: only when "." is not followed by another "."
-        # so `1..5` stays as a range, `1.` is allowed as a float
-        if self.peek() == "." and self.peek(1) != ".":
+        # so `1..5` stays as a range, and only when what follows is not an
+        # identifier, so `42.to_string()` is a method call on the integer
+        # rather than a float literal `42.` plus a stray name. `1.` still
+        # reads as a float because nothing follows it.
+        nxt = self.peek(1)
+        if self.peek() == "." and nxt != "." and not (nxt.isalpha() or nxt == "_"):
             self.advance()
             self._consume_digits("dec")
 
@@ -522,25 +545,73 @@ class Lexer:
 
     # ---- strings -----------------------------------------------------------
 
-    def lex_string(self, line: int, col: int, pos: int, *, byte: bool = False) -> None:
+    def lex_string(
+        self,
+        line: int,
+        col: int,
+        pos: int,
+        *,
+        byte: bool = False,
+        formatted: bool = False,
+    ) -> None:
+        """Read a single-quoted string.
+
+        `formatted` keeps `{`/`}` in the value so the parser can split the
+        holes back into expressions, and understands a string nested inside a
+        hole by copying it verbatim: `f"a {"b" + c}"` is one literal token.
+        """
         self.advance()  # opening quote
         buf: list[str] = []
+        depth = 0
         while not self.at_end():
             ch = self.peek()
-            if ch == '"':
+            if ch == '"' and depth == 0:
                 self.advance()
-                self.emit(
-                    TokenType.BYTES if byte else TokenType.STRING,
-                    "".join(buf),
-                    line,
-                    col,
-                    pos,
-                )
+                if formatted:
+                    kind = TokenType.FSTRING
+                else:
+                    kind = TokenType.BYTES if byte else TokenType.STRING
+                self.emit(kind, "".join(buf), line, col, pos)
                 return
             if ch == "\\":
                 buf.append(self.read_escape(line, col))
-            else:
-                buf.append(self.advance())
+                continue
+            if formatted:
+                if ch == "{":
+                    if self.peek(1) == "{":
+                        # Keep the doubled brace in the value: the parser turns
+                        # `{{` back into a literal `{`, and collapsing it here
+                        # would make the parser read it as a hole again.
+                        buf.append("{{")
+                        self.advance_n(2)
+                        continue
+                    depth += 1
+                    buf.append(self.advance())
+                    continue
+                if ch == "}":
+                    if depth == 0 and self.peek(1) == "}":
+                        buf.append("}}")
+                        self.advance_n(2)
+                        continue
+                    if depth > 0:
+                        depth -= 1
+                    buf.append(self.advance())
+                    continue
+                if ch == '"' and depth > 0:
+                    # A string inside a hole: copy it raw, escapes included,
+                    # so the sub-lexer sees exactly what the source had.
+                    buf.append(self.advance())
+                    while not self.at_end() and self.peek() != '"':
+                        if self.peek() == "\\":
+                            buf.append(self.advance())
+                            if not self.at_end():
+                                buf.append(self.advance())
+                        else:
+                            buf.append(self.advance())
+                    if not self.at_end():
+                        buf.append(self.advance())
+                    continue
+            buf.append(self.advance())
         self.error("unterminated string", line, col)
 
     def lex_multiline_string(self, line: int, col: int, pos: int) -> None:
