@@ -40,6 +40,7 @@ import builtins
 import heapq
 import inspect
 import itertools
+import json
 import math
 import operator
 import re
@@ -1376,6 +1377,19 @@ def _runtime_vec_pop(values):
     return _Option.some(values.pop())
 
 
+def _runtime_lookup(values, key):
+    """`get` for whoever the receiver turns out to be.
+
+    A JSON node keeps its own keyed get; a dict answers by key; anything else
+    falls back to the indexed get a sequence uses.
+    """
+    if isinstance(values, _Json):
+        return values.get(key)
+    if isinstance(values, dict):
+        return _Option.some(values[key]) if key in values else _Option.none()
+    return _runtime_vec_get(values, key)
+
+
 def _runtime_vec_get(values, index):
     if 0 <= index < len(values):
         return _Option.some(values[index])
@@ -2217,6 +2231,8 @@ def _poly_includes(value, needle) -> bool:
 
 
 def _poly_at(value, index):
+    if isinstance(value, _Json):
+        return value.at(index)
     if isinstance(value, str):
         return _runtime_string_char_at(value, index)
     return _runtime_vec_at(value, index)
@@ -4712,6 +4728,13 @@ class Translator:
         ns["_f64_is_finite"] = _f64_is_finite
         ns["_Result"] = _Result
         ns["_ResultErrSentinel"] = _ResultErrSentinel
+        ns["Json"] = _Json
+        ns["_Json"] = _Json
+        ns["ArrayBuffer"] = _ArrayBuffer
+        ns["DataView"] = _DataView
+        ns["Error"] = _Error
+        ns["_json_parse"] = _json_parse
+        ns["_json_encode"] = _json_encode
         ns["_PythonEnumVariant"] = _PythonEnumVariant
         ns["_clone"] = _runtime_clone
         ns["_struct_rest"] = _runtime_struct_rest
@@ -4766,6 +4789,8 @@ class Translator:
         ns["_skip_while"] = _runtime_skip_while
         ns["_collect"] = _runtime_collect
         ns["_vec_get"] = _runtime_vec_get
+        ns["_lookup"] = _runtime_lookup
+        ns["_poly_at"] = _poly_at
         ns["_vec_push"] = _runtime_vec_push
         ns["_vec_pop"] = _runtime_vec_pop
         ns["_vec_truncate"] = _runtime_vec_truncate
@@ -10058,7 +10083,7 @@ class Translator:
             )
         if e.method == "get" and len(e.args) == 1:
             return ast.Call(
-                func=ast.Name(id="_vec_get", ctx=ast.Load()),
+                func=ast.Name(id="_lookup", ctx=ast.Load()),
                 args=[recv, self.translate_expr(e.args[0])],
                 keywords=[],
             )
@@ -11732,6 +11757,65 @@ class Translator:
                 return ast.List(elts=[], ctx=ast.Load())
             if (
                 isinstance(e.func, Path)
+                and e.func.segments in (["ArrayBuffer", "new"], ["Buffer", "new"])
+                and len(e.args) == 1
+            ):
+                return ast.Call(
+                    func=ast.Name(id="ArrayBuffer", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["DataView", "new"]
+                and len(e.args) == 1
+            ):
+                return ast.Call(
+                    func=ast.Name(id="DataView", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and len(e.func.segments) == 2
+                and e.func.segments[0]
+                in {
+                    "Error",
+                    "TypeError",
+                    "RangeError",
+                    "SyntaxError",
+                    "ReferenceError",
+                    "EvalError",
+                    "URIError",
+                }
+                and e.func.segments[1] == "new"
+                and len(e.args) == 1
+            ):
+                return ast.Call(
+                    func=ast.Name(id="Error", ctx=ast.Load()),
+                    args=[
+                        self.translate_expr(e.args[0]),
+                        ast.Constant(value=e.func.segments[0]),
+                    ],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and len(e.func.segments) == 2
+                and e.func.segments[0] in {"json", "JSON"}
+                and e.func.segments[1] in {"parse", "stringify"}
+                and len(e.args) == 1
+            ):
+                helper = (
+                    "_json_parse" if e.func.segments[1] == "parse" else "_json_encode"
+                )
+                return ast.Call(
+                    func=ast.Name(id=helper, ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments in (["VecDeque", "new"],)
                 and not e.args
             ):
@@ -13260,3 +13344,254 @@ def compile_rust(program: Program) -> dict:
 def translate_rust(program: Program) -> ast.Module:
     """Translate a parsed Rust Program to a Python ast.Module (no exec)."""
     return Translator().translate_program(program)
+
+
+# ---- Batch D: JSON, byte buffers, builtin errors --------------------------
+
+
+class _Json:
+    """A decoded JSON value.
+
+    One class carries the seven JSON kinds, so `json::parse` has a concrete
+    type to return and every accessor is checked: asking a string node for
+    its keys raises instead of handing back the wrong shape.
+    """
+
+    __slots__ = ("_value", "kind")
+
+    def __init__(self, kind: str, value) -> None:
+        self.kind = kind
+        self._value = value
+
+    @staticmethod
+    def wrap(value) -> _Json:
+        if isinstance(value, _Json):
+            return value
+        if value is None:
+            return _Json("null", None)
+        if isinstance(value, bool):
+            return _Json("bool", value)
+        if isinstance(value, (int, float)):
+            return _Json("number", value)
+        if isinstance(value, str):
+            return _Json("string", value)
+        if isinstance(value, (list, tuple)):
+            return _Json("array", [_Json.wrap(item) for item in value])
+        if isinstance(value, dict):
+            return _Json(
+                "object",
+                {str(key): _Json.wrap(item) for key, item in value.items()},
+            )
+        raise TypeError(f"cannot hold {type(value).__name__} as JSON")
+
+    def unwrap(self):
+        if self.kind == "array":
+            return [item.unwrap() for item in self._value]
+        if self.kind == "object":
+            return {key: item.unwrap() for key, item in self._value.items()}
+        return self._value
+
+    def is_null(self) -> bool:
+        return self.kind == "null"
+
+    def is_bool(self) -> bool:
+        return self.kind == "bool"
+
+    def is_number(self) -> bool:
+        return self.kind == "number"
+
+    def is_string(self) -> bool:
+        return self.kind == "string"
+
+    def is_array(self) -> bool:
+        return self.kind == "array"
+
+    def is_object(self) -> bool:
+        return self.kind == "object"
+
+    def as_str(self) -> str:
+        if self.kind != "string":
+            return str(self._value)
+        return self._value
+
+    def as_bool(self) -> bool:
+        return bool(self._value)
+
+    def as_i64(self) -> int:
+        return int(self._value)
+
+    def as_f64(self) -> float:
+        return float(self._value)
+
+    def get(self, key):
+        if self.kind != "object" or str(key) not in self._value:
+            return _Option.none()
+        return _Option.some(self._value[str(key)])
+
+    def at(self, index):
+        if self.kind != "array":
+            return _Option.none()
+        slot = int(index)
+        if slot < 0:
+            slot += len(self._value)
+        if slot < 0 or slot >= len(self._value):
+            return _Option.none()
+        return _Option.some(self._value[slot])
+
+    def keys(self) -> list:
+        if self.kind != "object":
+            return []
+        return list(self._value.keys())
+
+    def __len__(self) -> int:
+        if self.kind in ("array", "object", "string"):
+            return len(self._value)
+        return 0
+
+    def __str__(self) -> str:
+        return _json_dumps(self.unwrap())
+
+    def __repr__(self) -> str:
+        return f"Json({self.__str__()})"
+
+
+def _json_native(value):
+    """Turn a host value into something `json.dumps` accepts."""
+    if isinstance(value, _Json):
+        return value.unwrap()
+    if isinstance(value, dict):
+        return {str(key): _json_native(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_native(item) for item in value]
+    if hasattr(value, "__dict__") and not isinstance(value, type):
+        return {
+            key: _json_native(item)
+            for key, item in vars(value).items()
+            if not key.startswith("_")
+        }
+    return value
+
+
+def _json_dumps(value) -> str:
+    return json.dumps(_json_native(value), ensure_ascii=False)
+
+
+def _json_parse(text) -> _Result:
+    """`json::parse`: the decoded tree on success, the message on failure."""
+    try:
+        return _Result.from_ok(_Json.wrap(json.loads(str(text))))
+    except Exception as error:  # a bad document and a bad argument agree on Err
+        return _Result.from_err(str(error))
+
+
+def _json_encode(value) -> str:
+    """`json::stringify`: text for a Json node or any plain value."""
+    return _json_dumps(value)
+
+
+class _ArrayBuffer:
+    """A fixed-length byte buffer; indexes read and write single bytes."""
+
+    __slots__ = ("data",)
+
+    def __init__(self, length) -> None:
+        self.data = bytearray(int(length))
+
+    def byte_len(self) -> int:
+        return len(self.data)
+
+    def fill(self, value) -> None:
+        self.data[:] = bytes([int(value) & 0xFF]) * len(self.data)
+
+    def to_vec(self) -> list:
+        return list(self.data)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __getitem__(self, index):
+        return self.data[int(index)]
+
+    def __setitem__(self, index, value) -> None:
+        self.data[int(index)] = int(value) & 0xFF
+
+    def __eq__(self, other) -> bool:
+        if isinstance(other, _ArrayBuffer):
+            return self.data == other.data
+        return NotImplemented
+
+
+def _dataview_reader(fmt: str):
+    def read(self, offset=0):
+        return struct.unpack_from("<" + fmt, self.buffer.data, int(offset))[0]
+
+    return read
+
+
+def _dataview_writer(fmt: str):
+    def write(self, offset, value) -> None:
+        struct.pack_into("<" + fmt, self.buffer.data, int(offset), value)
+
+    return write
+
+
+class _DataView:
+    """Little-endian reads and writes over an `ArrayBuffer`."""
+
+    __slots__ = ("buffer",)
+
+    def __init__(self, buffer) -> None:
+        if isinstance(buffer, _ArrayBuffer):
+            self.buffer = buffer
+        else:
+            self.buffer = _ArrayBuffer(int(buffer))
+
+    def byte_len(self) -> int:
+        return len(self.buffer.data)
+
+    get_u8 = _dataview_reader("B")
+    get_i8 = _dataview_reader("b")
+    get_u16 = _dataview_reader("H")
+    get_i16 = _dataview_reader("h")
+    get_u32 = _dataview_reader("I")
+    get_i32 = _dataview_reader("i")
+    get_u64 = _dataview_reader("Q")
+    get_i64 = _dataview_reader("q")
+    get_f32 = _dataview_reader("f")
+    get_f64 = _dataview_reader("d")
+
+    set_u8 = _dataview_writer("B")
+    set_i8 = _dataview_writer("b")
+    set_u16 = _dataview_writer("H")
+    set_i16 = _dataview_writer("h")
+    set_u32 = _dataview_writer("I")
+    set_i32 = _dataview_writer("i")
+    set_u64 = _dataview_writer("Q")
+    set_i64 = _dataview_writer("q")
+    set_f32 = _dataview_writer("f")
+    set_f64 = _dataview_writer("d")
+
+    def __len__(self) -> int:
+        return len(self.buffer.data)
+
+
+class _Error:
+    """A builtin error value: a name and a message, nothing thrown yet."""
+
+    __slots__ = ("_message", "kind")
+
+    def __init__(self, message="", kind="Error") -> None:
+        self.kind = kind
+        self._message = str(message)
+
+    def message(self) -> str:
+        return self._message
+
+    def name(self) -> str:
+        return self.kind
+
+    def to_string(self) -> str:
+        return f"{self.kind}: {self._message}"
+
+    def __str__(self) -> str:
+        return self.to_string()

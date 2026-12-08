@@ -355,6 +355,237 @@ fn main() {
     ]
 
 
+# ---- JSON ------------------------------------------------------------------
+
+JSON_DOCUMENT = """
+fn main() {
+    let doc = "[{\\"name\\": \\"tony\\", \\"n\\": 3, \\"ok\\": true}, 1, 2]";
+    match json::parse(doc) {
+        Ok(v) => {
+            print(v.at(0).unwrap_or("{}").get("name").unwrap_or("?").as_str());
+            print(v.at(0).unwrap_or("{}").get("n").unwrap_or("?").as_i64());
+            print(v.at(0).unwrap_or("{}").get("ok").unwrap_or("?").as_bool());
+            print(v.at(1).unwrap_or("?").as_i64());
+            print(v.at(2).unwrap_or("?").as_i64());
+            print(v.at(3).is_some());
+            print(v.len());
+            print(json::stringify(v));
+        },
+        Err(e) => { print("should not fail: " + e); },
+    }
+}
+"""
+
+
+def test_json_parse_answers_by_accessor(capsys):
+    assert _run(JSON_DOCUMENT, capsys) == [
+        "tony",
+        "3",
+        "True",
+        "1",
+        "2",
+        "False",
+        "3",
+        '[{"name": "tony", "n": 3, "ok": true}, 1, 2]',
+    ]
+
+
+JSON_KINDS = """
+fn main() {
+    let doc = "[null, true, 1, 1.5, \\"s\\", [1], {\\"a\\": 1}]";
+    match json::parse(doc) {
+        Ok(v) => {
+            print(v.at(0).unwrap_or("?").is_null());
+            print(v.at(1).unwrap_or("?").is_bool());
+            print(v.at(2).unwrap_or("?").is_number());
+            print(v.at(3).unwrap_or("?").is_number());
+            print(v.at(4).unwrap_or("?").is_string());
+            print(v.at(5).unwrap_or("?").is_array());
+            print(v.at(6).unwrap_or("?").is_object());
+            print(v.at(6).unwrap_or("?").get("a").unwrap_or("?").as_i64());
+        },
+        Err(e) => { print(e); },
+    }
+}
+"""
+
+
+def test_json_predicates_follow_the_document(capsys):
+    assert _run(JSON_KINDS, capsys) == [
+        "True",
+        "True",
+        "True",
+        "True",
+        "True",
+        "True",
+        "True",
+        "1",
+    ]
+
+
+JSON_FAILURE = """
+fn main() {
+    match json::parse("{not json") {
+        Ok(v) => { print("ok"); },
+        Err(e) => { print("err"); },
+    }
+}
+"""
+
+
+def test_json_parse_answers_err_instead_of_throwing(capsys):
+    assert _run(JSON_FAILURE, capsys) == ["err"]
+
+
+JSON_PLAIN = """
+fn main() {
+    let m: HashMap<String, i64> = HashMap::new();
+    print(json::stringify(m));
+    let v: Vec<i64> = vec![1, 2];
+    print(json::stringify(v));
+}
+"""
+
+
+def test_json_stringify_takes_a_plain_value_too(capsys):
+    assert _run(JSON_PLAIN, capsys) == ["{}", "[1, 2]"]
+
+
+JSON_ANNOTATED = """
+fn main() {
+    let j: Json = json::parse("[10]").unwrap_or("{}" as Json) as Json;
+    print(j.at(0).unwrap_or("?").as_i64());
+}
+"""
+
+
+def test_json_names_a_type_a_binding_can_carry(capsys):
+    assert _run(JSON_ANNOTATED, capsys) == ["10"]
+
+
+# ---- byte buffers ----------------------------------------------------------
+
+
+BUFFER_ROUND_TRIP = """
+fn main() {
+    let buffer = ArrayBuffer::new(8);
+    let view = DataView::new(buffer);
+    view.set_i32(0, 42);
+    view.set_u8(4, 7);
+    view.set_f64(0, 1.5);
+    print(view.get_f64(0));
+    print(buffer.len());
+    print(buffer.byte_len());
+    buffer[0] = 9;
+    print(buffer[0]);
+}
+"""
+
+
+def test_buffer_reads_back_what_it_wrote(capsys):
+    assert _run(BUFFER_ROUND_TRIP, capsys) == ["1.5", "8", "8", "9"]
+
+
+BUFFER_WIDTHS = """
+fn main() {
+    let view = DataView::new(ArrayBuffer::new(8));
+    view.set_u8(0, 255);
+    view.set_i8(1, -1);
+    view.set_u16(2, 513);
+    view.set_i16(4, -2);
+    print(view.get_u8(0));
+    print(view.get_i8(1));
+    print(view.get_u16(2));
+    print(view.get_i16(4));
+}
+"""
+
+
+def test_buffer_widths_keep_their_signedness(capsys):
+    assert _run(BUFFER_WIDTHS, capsys) == ["255", "-1", "513", "-2"]
+
+
+# ---- builtin errors --------------------------------------------------------
+
+
+ERROR_FAMILY = """
+fn main() {
+    let e = Error::new("boom");
+    let t = TypeError::new("bad type");
+    let r = RangeError::new("out of range");
+    print(e.message());
+    print(t.name());
+    print(r.name());
+    print(t.to_string());
+}
+"""
+
+
+def test_error_family_carries_a_name_and_a_message(capsys):
+    assert _run(ERROR_FAMILY, capsys) == [
+        "boom",
+        "TypeError",
+        "RangeError",
+        "TypeError: bad type",
+    ]
+
+
+# ---- the other spellings ---------------------------------------------------
+
+
+MAP_ALIAS = """
+fn main() {
+    let mut m: Map<String, i64> = Map::new();
+    m.insert("a".to_string(), 1);
+    m.insert("b".to_string(), 2);
+    print(m.len());
+    print(m.get("a").unwrap_or(0));
+    print(m.get("zz").unwrap_or(-1));
+}
+"""
+
+
+def test_map_names_the_hash_map(capsys):
+    assert _run(MAP_ALIAS, capsys) == ["2", "1", "-1"]
+
+
+SET_ALIAS = """
+fn main() {
+    let mut s: Set<i64> = Set::new();
+    s.insert(1);
+    s.insert(1);
+    s.insert(2);
+    print(s.len());
+    print(s.contains(2));
+    print(s.contains(3));
+}
+"""
+
+
+def test_set_names_the_hash_set(capsys):
+    assert _run(SET_ALIAS, capsys) == ["2", "True", "False"]
+
+
+ARRAY_ALIAS = """
+fn main() {
+    let mut v: Array<i64> = Array::new();
+    v.push(1);
+    v.push(2);
+    print(v.len());
+    print(v[1]);
+}
+"""
+
+
+def test_array_names_the_vec(capsys):
+    assert _run(ARRAY_ALIAS, capsys) == ["2", "2"]
+
+
+def test_an_alias_reaches_the_native_lane_as_the_rust_name():
+    rust = RustCodegen().generate(parse(lex(MAP_ALIAS)))
+    assert "HashMap::new()" in rust
+
+
 # ---- the lane that does not have them --------------------------------------
 
 
@@ -367,6 +598,12 @@ fn main() {
         "fn main() { let v = [1, 2]; print(v.to_sorted()); }",
         "fn main() { print(2.0.pow(3.0)); }",
         "fn main() { print(255.to_string_base(16)); }",
+        'fn main() { match json::parse("{}") { Ok(v) => { print(v.len()); }, Err(e) => { print(e); } } }',
+        "fn main() { print(json::stringify(1)); }",
+        "fn main() { let b = ArrayBuffer::new(4); print(b.len()); }",
+        "fn main() { let view = DataView::new(ArrayBuffer::new(4)); print(view.byte_len()); }",
+        'fn main() { let e = Error::new("x"); print(e.message()); }',
+        'fn main() { print(TypeError::new("x").name()); }',
     ],
 )
 def test_native_names_the_item_instead_of_emitting_it(source):

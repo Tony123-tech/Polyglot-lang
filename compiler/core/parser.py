@@ -215,6 +215,10 @@ CAST_PREC = 12
 # ---------------------------------------------------------------------------
 
 
+# The JavaScript spellings that name the same containers as the Rust ones.
+_CONTAINER_ALIASES = {"Map": "HashMap", "Set": "HashSet", "Array": "Vec"}
+
+
 class Parser:
     _ITEM_STARTS = frozenset(
         {
@@ -1048,6 +1052,8 @@ class Parser:
             name = tok.value
         while self.eat(TokenType.COLONCOLON):
             name += "::" + self.expect(TokenType.IDENT).value
+        if "::" not in name:
+            name = _CONTAINER_ALIASES.get(name, name)
         if name in {"Fn", "FnMut", "FnOnce"} and self.check(TokenType.LPAREN):
             self.advance()
             params: list[Type] = []
@@ -2178,6 +2184,13 @@ class Parser:
             ):
                 return self.parse_struct_literal(tok, segments, generic_args)
             span = (tok.pos, end_tok.pos + len(end_tok.value))
+            if len(segments) > 1:
+                # `Map::new()` and `Set::new()` name the same containers the
+                # Rust spelling does; one alias here keeps every later pass
+                # (checks, monomorphisation, codegen) on one name.
+                segments = [_CONTAINER_ALIASES.get(segments[0], segments[0])] + (
+                    segments[1:]
+                )
             if len(segments) > 1 or generic_args:
                 return Path(
                     tok.line,

@@ -34,6 +34,27 @@ from compiler.analysis.match_diagnostics import warn_match_issues
 
 # Names the python lane answers itself. `std` has no such member, so the
 # native lane names the item instead of emitting a call rustc cannot resolve.
+# Paths the python lane answers itself: `json::parse`, the byte buffers and
+# the builtin error constructors have no `std` counterpart under that spelling.
+PYTHON_LANE_ONLY_PATHS = frozenset(
+    {
+        ("json", "parse"),
+        ("json", "stringify"),
+        ("JSON", "parse"),
+        ("JSON", "stringify"),
+        ("ArrayBuffer", "new"),
+        ("Buffer", "new"),
+        ("DataView", "new"),
+        ("Error", "new"),
+        ("TypeError", "new"),
+        ("RangeError", "new"),
+        ("SyntaxError", "new"),
+        ("ReferenceError", "new"),
+        ("EvalError", "new"),
+        ("URIError", "new"),
+    }
+)
+
 PYTHON_LANE_ONLY_METHODS = frozenset(
     {
         "slice",
@@ -3717,6 +3738,15 @@ class RustCodegen:
         if isinstance(e, Ident):
             return e.name
         if isinstance(e, Path):
+            if tuple(e.segments) in PYTHON_LANE_ONLY_PATHS:
+                raise UnsupportedNativePatternError(
+                    f"`{'::'.join(e.segments)}` is python-lane only: std has no "
+                    "such item, and emitting the call would hand rustc a name "
+                    "that cannot resolve",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             if e.segments[:1] == ["MaybeUninit"] and e.segments[1:] == ["uninit"]:
                 inner = self.type_to_rust(e.generic_args[0]) if e.generic_args else ""
                 if not inner:

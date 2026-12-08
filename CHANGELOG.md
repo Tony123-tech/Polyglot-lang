@@ -1214,6 +1214,32 @@ existing generic bound list (SPEC 10.203).
   closure's declared parameters, and an inline closure invocation
   `(|x| ...)(1)`, are refused by name.
 
+
+- `json::parse(text)` answers `Result<Json, String>`: the decoded tree on
+  success, the message on failure, never a thrown exception. The `Json` node
+  answers one checked accessor per question — `is_null`/`is_bool`/`is_number`/
+  `is_string`/`is_array`/`is_object`, `as_str`/`as_bool`/`as_i64`/`as_f64`,
+  `get(key)`/`at(index)` (each an `Option<Json>`), `keys()`, `len()`,
+  `to_string()` — so asking the wrong question answers `None` instead of the
+  wrong shape. `json::stringify(value)` takes a `Json` node or a plain
+  `HashMap`/`Vec`/scalar and answers `String`.
+
+- `ArrayBuffer::new(n)` allocates bytes with indexed read and write,
+  `ArrayBuffer::len()`/`byte_len()`, and `DataView::new(buffer)` reads and writes
+  `u8`/`i8`/`u16`/`i16`/`u32`/`i32`/`u64`/`i64`/`f32`/`f64` at a byte offset,
+  little-endian, keeping each width's signedness.
+
+- `Error::new(msg)` and `TypeError`/`RangeError`/`SyntaxError`/
+  `ReferenceError`/`EvalError`/`URIError::new(msg)` answer a value with
+  `message()`, `name()` and `to_string()`: a name and a message, not a thrown
+  exception, so the existing `exception`/`raise` path stays the throwing one.
+
+- The JavaScript container spellings now name the same containers:
+  `Map`/`Set`/`Array` denote `HashMap`/`HashSet`/`Vec`, resolved once in the
+  parser, so `Map::new()` compiles on both lanes and the native lane emits
+  `HashMap::new()`.
+
+
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
 - The experimental `c99` backend turns the AST into one C translation unit,
