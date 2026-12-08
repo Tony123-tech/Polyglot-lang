@@ -223,6 +223,10 @@ def _vector_struct_name(ztype: str) -> str:
 
 
 def _ctypes_for(ztype: str) -> Any:
+    if ztype == "[]const u8":
+        # A String crosses as a NUL-terminated byte pointer, the same spelling
+        # the c99 lane uses, so one ctypes call shape serves both lanes.
+        return ctypes.c_char_p
     shape = _vector_shape(ztype)
     if shape is not None:
         count, scalar = shape
@@ -257,6 +261,8 @@ def _cabi_type(ztype: str) -> str | None:
     """Return the C-ABI spelling of *ztype*, or ``None`` when unsupported."""
     if _vector_shape(ztype) is not None:
         return _vector_struct_name(ztype)
+    if ztype == "[]const u8":
+        return "[*:0]const u8"
     if ztype.startswith("[*]") and "anyopaque" not in ztype:
         return ztype
     if ztype in {"f32", "f64", "bool", "void"}:
@@ -267,6 +273,8 @@ def _cabi_type(ztype: str) -> str | None:
 
 
 def _cabi_arg(name: str, ztype: str) -> str:
+    if ztype == "[]const u8":
+        return f"std.mem.span({name})"
     if _vector_shape(ztype) is not None:
         return f"@bitCast({name}.v)"
     if ztype.startswith("[*]") or ztype in {"f32", "f64", "bool", "u64", "i64"}:
@@ -277,6 +285,9 @@ def _cabi_arg(name: str, ztype: str) -> str:
 
 
 def _cabi_return(ztype: str, cabi: str) -> str:
+    if ztype == "[]const u8":
+        # The slice has no terminator; hand the caller an owned copy that does.
+        return "return _poly_dupz(res);"
     if _vector_shape(ztype) is not None:
         return "return .{ .v = @bitCast(res) };"
     if ztype in {"f32", "f64", "bool", "u64", "i64"}:
@@ -889,6 +900,31 @@ fn _zig_assert(condition: bool, message: []const u8, line: u32, col: u32) void {
 }
 
 const _poly_alloc = std.heap.page_allocator;
+
+// String lookups answer -1 when the needle is absent, the rule the python lane
+// keeps: a caller tests the number, it does not catch an error. Indices are
+// byte offsets here; a multi-byte needle reports the same offset on the c99
+// lane, so the two keep agreeing while the python lane counts code points.
+// Zig 0.17 dropped `Allocator.dupeZ`, so the sentinel tail is spelled by hand:
+// the caller owns the copy and the runtime frees it like any other String.
+fn _poly_dupz(bytes: []const u8) [*:0]const u8 {
+    const buf = _poly_alloc.alloc(u8, bytes.len + 1) catch @panic("out of memory");
+    @memcpy(buf[0..bytes.len], bytes);
+    buf[bytes.len] = 0;
+    return @as([*:0]const u8, @ptrCast(buf.ptr));
+}
+
+fn _poly_str_index_of(hay: []const u8, needle: []const u8) i64 {
+    return if (std.mem.indexOf(u8, hay, needle)) |i| @as(i64, @intCast(i)) else -1;
+}
+
+fn _poly_str_last_index_of(hay: []const u8, needle: []const u8) i64 {
+    return if (std.mem.lastIndexOf(u8, hay, needle)) |i| @as(i64, @intCast(i)) else -1;
+}
+
+fn _poly_str_contains(hay: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, hay, needle) != null;
+}
 
 fn PolyVec(comptime T: type) type {
     return struct {
@@ -2586,6 +2622,23 @@ fn PolyVec(comptime T: type) type {
             return f"if ({receiver}) |_| true else |_| false"
         if method == "is_err":
             return f"!(if ({receiver}) |_| true else |_| false)"
+        if receiver_type == "[]const u8":
+            if method in {"index_of", "find"} and len(expr.args) == 1:
+                return f"_poly_str_index_of({receiver}, {args})"
+            if method == "last_index_of" and len(expr.args) == 1:
+                return f"_poly_str_last_index_of({receiver}, {args})"
+            if method == "contains" and len(expr.args) == 1:
+                return f"_poly_str_contains({receiver}, {args})"
+            if method == "starts_with" and len(expr.args) == 1:
+                return f"std.mem.startsWith(u8, {receiver}, {args})"
+            if method == "ends_with" and len(expr.args) == 1:
+                return f"std.mem.endsWith(u8, {receiver}, {args})"
+            if method in {"to_string", "clone", "as_str"}:
+                return receiver
+            if method == "char_at" and len(expr.args) == 1:
+                return f"({receiver})[@as(usize, @intCast({args}))]"
+            if method == "trim":
+                return f'std.mem.trim(u8, {receiver}, " \\t\\n\\r")'
         if method == "split":
             sep = expr.args[0] if expr.args else None
             helper = (

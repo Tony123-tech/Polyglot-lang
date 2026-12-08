@@ -1254,6 +1254,19 @@ existing generic bound list (SPEC 10.203).
   `@asin`/`@acos`/`@atan`, so those go through `std.math`, and `@abs` widens to
   unsigned, so the integer case casts back.
 
+- `String` parameters and returns now cross the zig C ABI: the shim takes a
+  NUL-terminated pointer (`[*:0]const u8`), converts with `std.mem.span`, and
+  hands back an owned sentinel copy. Before this, a function with a `String`
+  parameter simply had no `__cabi_` shim and disappeared from the namespace
+  without a word. `index_of`/`last_index_of`/`contains`/`starts_with`/
+  `ends_with` land with it, all answering `-1` for an absent needle like the
+  python lane. The matrix's `exclusions.json` is empty again: strings agree on
+  both lanes, 12 calls each.
+
+- `tools/matrix_runner.py` converts manifest strings to `bytes` for a lane
+  whose declared argtype is `c_char_p`, so one manifest serves a `str`-taking
+  golden lane and a `char *`-taking C lane.
+
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

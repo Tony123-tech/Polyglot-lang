@@ -85,7 +85,7 @@ New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 **Current test status:** 4278 passed, 62 skipped, 841 deselected (`pytest -q`,
 about ten minutes on this VM; the 62 skips are `native` cases on a host
 without `cargo`, and a host with cargo runs them instead). The slow lane selects 740
-cases here, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped — the failures are `FileNotFoundError: cargo`, the environment, not the code. The last measurement on a host with both toolchains was 719 passed, 4239 deselected.
+cases here, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped — the failures are `FileNotFoundError: cargo`, the environment, not the code. The last measurement on a host with both toolchains was 720 passed, 4239 deselected.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
 deselected by default and run in their own jobs.
 

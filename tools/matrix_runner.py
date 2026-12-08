@@ -22,6 +22,7 @@ function, backend) is registered in ``matrix/exclusions.json`` with an
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import shutil
@@ -167,7 +168,7 @@ def run_case(
             )
             return result
         try:
-            result_value = function(*call.args)
+            result_value = function(*_lane_args(function, call.args))
         except Exception as error:
             result.errors.append(
                 f"{call.fn}: {type(error).__name__}: {str(error).splitlines()[0][:120]}"
@@ -176,6 +177,24 @@ def run_case(
         result.agreed += 1
         result.values[call.fn] = result_value
     return result
+
+
+def _lane_args(function: object, args: list) -> list:
+    """Hand a lane the types its ABI declares, not the JSON ones.
+
+    A manifest keeps a string as a string because two lanes read it (the
+    python golden set wants `str`); a C ABI takes `char *`, so a lane that
+    declares `c_char_p` gets the encoded bytes.
+    """
+    declared = getattr(function, "argtypes", None) or []
+    converted: list = []
+    for index, value in enumerate(args):
+        expected = declared[index] if index < len(declared) else None
+        if isinstance(value, str) and expected is ctypes.c_char_p:
+            converted.append(value.encode("utf-8"))
+        else:
+            converted.append(value)
+    return converted
 
 
 def golden(case_name: str, source: str, calls: list[Call]) -> dict[str, object]:

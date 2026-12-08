@@ -48,7 +48,7 @@
 | ID | 項目 | 類 | 現況 | 理由 | 替代／處理 |
 |---|---|---|---|---|---|
 | EX-030 | struct 建構、enum、`match` | B | 未降階 | 研究子集未覆蓋 | P3 |
-| EX-031 | `String` / `Vec` / `Option`，以及任何 `String` 參數過 C ABI | B | 未降階／shim 唔生成 | 字串切片過唔到 Zig 嘅 C ABI；現時係靜默略過 | P2/P3，先補 ABI（見 EX-063） |
+| EX-031 | `String` 在**聚合位置**：`Vec<String>`、`Option<String>`、tuple／struct 欄位 | B | 未降階 | 單獨 `String` 參數／回傳已經可以過 ABI（`[*:0]const u8`）；聚合入面仍然冇切片形狀 | P3（等 `Vec`／`Option` 一齊降階） |
 | EX-032 | 唔在 Python/native parity 契約內 | C | 研究級 | 官方定位係 opt-in 實驗 | 唔要求 parity，只要求矩陣一致 |
 | EX-033 | Zig 專屬 intrinsic（`popcount!`、`bitcast!`、`@packed`、`#[unchecked]` 等） | C | 只此一家 | 反向唔對齊：其他後端冇呢啲 | 永不要求其他後端跟 |
 
@@ -84,7 +84,7 @@
 
 | ID | 項目 | 類 | 現況 | 理由 | 處理 |
 |---|---|---|---|---|---|
-| EX-063 | zig 對 C ABI 承載唔到嘅函數簽名**靜默略過** | B | 函數憑空消失 | 應該報 `ZigUnsupportedError`，唔應該令 `main` 或任何 export 靜靜消失 | P1 之後即刻修；現時 matrix 以 EX-031 放行 |
+| EX-063 | zig 對 C ABI 承載唔到嘅函數簽名**靜默略過** | B | 函數憑空消失 | 應該報 `ZigUnsupportedError`，唔應該令任何 export 靜靜消失 | 待修；而家 matrix 會見到「not exported」而報 unsupported，唔會當 agree |
 
 ## 8. 登記流程
 

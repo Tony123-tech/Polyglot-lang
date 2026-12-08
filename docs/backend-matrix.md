@@ -83,7 +83,7 @@
 | 項目 | python | native | c99 | zig | wasm | jit | 證據 |
 |---|---|---|---|---|---|---|---|
 | `slice`（負索引、夾邊界） | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
-| `index_of` / `last_index_of` / `includes` | ✅ | 🧩 | ✅ | ❌ | ❌ | — | `test:matrix`（c99 只做免配置查詢；zig 見 EX-031） |
+| `index_of` / `last_index_of` / `includes` | ✅ | 🧩 | ✅ | ✅ | ❌ | — | `test:matrix`（c99 同 zig 都係免配置；索引係 byte offset，python 係 code point，ASCII 下相同） |
 | `concat` / `replace_all` / `char_at` | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
 | `pad_start` / `pad_end` / `to_lower` / `to_upper` | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
 | `at`（負索引、越界 `None`） | ✅ | ✅ | ❌ | ❌ | ❌ | — | 需驗（native 有 struct 自訂 `at`，刻意唔拒） |
@@ -160,7 +160,7 @@
 |---|---|---|---|---|
 | P0 | `jit` 能力審計；建立矩陣測試骨架 | 全部 | 無 | 矩陣 runner 可跑空表 |
 | P1 | 數字面：常數、`floor`/`sqrt`/三角、`abs`/`clamp`/格式化 | c99、zig、wasm | wasm 先降階浮點 | golden 對齊 |
-| P2 | 字串面：`slice`/`index_of`/`pad`/`to_lower`/`URI` | c99、zig、wasm | c99 先補 `String` 串接；zig/wasm 先降階 `String` | golden 對齊 |
+| P2 | 字串面：`slice`/`pad`/`to_lower`/`URI` | c99、zig、wasm | `index_of` 系列 c99/zig 已落地；`slice`/`pad` 要配置記憶體，wasm 要線性記憶體堆 | golden 對齊 |
 | P3 | 容器與迭代器：`Vec` 全方法、`at`、`join`、`iter` helpers、`HashMap`/`HashSet` | c99、zig | c99 自建雜湊表；zig 降階 `Vec`/`Option` | golden 對齊 |
 | P4 | 位元組與 JSON：`ArrayBuffer`/`DataView`/`json::parse`/`Json` 樹 | c99、zig、wasm | 需要可定長緩衝模型 | golden 對齊（wasm 用線性記憶體） |
 | P5 | 內建 `Error` 家族與訊息格式統一 | c99、zig、wasm | P4 完成 | 錯誤字串一致 |
@@ -175,6 +175,16 @@
 4. **雙層測試**：fast（純計算：數字／字串／容器）＋ slow（編譯器工具鏈：c99/zig/wasm build）。
 5. **門禁位置**：**另開 `make matrix`**，唔塞入 `make check`——因為要四個 toolchain（cargo／wasmtime／cc／zig）齊，一般 host 同 CI 都未必有；`make check` 保持「有 python 就過」。摘要行係 `matrix: N agreeing case/lane pair(s), M reported`。
 
+## 9.0 兩個後端冇數字型別（2026-12-09 實測）
+
+`wasm` 同 `jit` 嘅 codegen **完全冇 `f64`**（`grep -c f64` 兩個檔都係 0）：
+
+```
+wasm backend: function 'half' has an unsupported parameter type 'f64'
+```
+
+即係「把數學面同步去 wasm／jit」唔係搬 29 個方法咁簡單，而係**先要為呢兩個 codegen 加一個浮點型別**：值型別、區域變數、參數／回傳簽名、比較、除法、列印全部要跟住改。JIT 仲要綁 Apple Silicon 先跑到。同理，c99 亦冇 `HashMap`：`let mut m: HashMap<String, i64> = HashMap::new()` 直接係 `the c99 backend does not support type ...`，所以 P3 係 c99 自己一件 tranche。所以 P1 嘅「六 lane 全綠」要拆成三件獨立工作：c99／zig（已落地）、wasm 浮點型別、jit 浮點型別；後兩件喺 Linux 主機冇工具鏈，寫出嚟都驗唔到，唔應該盲寫。
+
 ## 9.1 P1 落地紀錄（2026-12-08）
 
 第一輪同步已落地並有可重跑證據，`make matrix` 三個 case/lane pair 全部 agree：
@@ -184,6 +194,7 @@
 | `math` | `c99` | 43/43 agree | 常數直接寫成字面量；`round` 用 `floor(x + 0.5)` 對齊 python 嘅 half-up；`-lm` 已入 link flags |
 | `math` | `zig` | 43/43 agree | 0.17 已移除 `@asin/@acos/@atan`，改 `std.math.*`；`@abs` 會擴寬成 unsigned，整數改 `@intCast(@abs(v))` |
 | `strings` | `c99` | 12/12 agree | `len`/`index_of`/`last_index_of`/`contains`/`starts_with`/`ends_with`，全部免配置 |
+| `strings` | `zig` | 12/12 agree | `String` 參數以 `[*:0]const u8` 過 ABI（NUL 結尾，同 c99 同一個形狀），入函數即刻 `std.mem.span`；回傳用 `dupeZ` 交所有權 |
 | `strings` | `zig` | unsupported (EX-031) | `String` 參數過唔到 C ABI，shim 冇生成 |
 
 量測注意：

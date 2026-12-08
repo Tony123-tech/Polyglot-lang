@@ -1,12 +1,4 @@
 {
   "policy": "An entry needs an id from docs/backend-exclusions.md; `fn: \"*\"` covers the whole case.",
-  "entries": [
-    {
-      "case": "strings",
-      "fn": "*",
-      "backend": "zig",
-      "exclusion": "EX-031",
-      "why": "String parameters do not cross the Zig C ABI, so the C-ABI shim is never emitted (the function is silently absent today)"
-    }
-  ]
+  "entries": []
 }

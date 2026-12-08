@@ -1418,6 +1418,13 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.217** The vec adapters `map`, `filter`, `enumerate`, `zip`, `chain`, `take_while`, `skip_while` and `collect` MUST keep the same element values on both lowerings and MUST compose when chained (`v.skip_while(p).take_while(q)`). They are eager: each call walks a finite vec and returns a new one, so no frame is suspended and no closure is stored in a heap object; `filter`, `take_while` and `skip_while` bind their closure parameter by value before the body runs, because the Rust iterator hands a reference. A call consumes its receiver, as a Rust `into_iter()` does, so the original vec cannot be used afterwards.
 - **10.218** `Option::Some(value)` and `Option::None` written as paths MUST denote the same value as the bare `Some`/`None` spellings on both lowerings. They are an expression, not a call to a user function, so `Option::None` in return position and `Option::Some(x)` as a returned tail both produce an option value; neither may reach the backend as an undefined name. A `Some`/`None` written in a branch tail is produced after that branch's statements run, under the block-valued rule of 10.219.
 
+- **10.286** A `String` parameter or return MUST cross a C ABI as a NUL-terminated
+  byte pointer (`[*:0]const u8` on the zig lane, `const char *` on the c99 lane),
+  so one ctypes call shape serves both. A returned `String` is a heap copy the
+  caller owns; an index-returning text query answers `-1` for an absent needle
+  and reports byte offsets, which match the python lane's code-point indices
+  on ASCII input.
+
 - **10.219** An `if` or `match` branch MAY contain statements before its tail expression; the branch value is the tail, and a branch with no tail is `()`. This replaces the earlier single-expression restriction, which raised `E003` before code generation and left the native lowering accepting a program the front end refused. A function whose last statement is such an `if` or `match` is parsed into the statement list rather than the block tail, so the lowering MUST treat it as the function's value when the function returns a non-unit type; the Python backend emits one branch body per arm, each ending in the branch value, instead of returning the arm's first statement. See 2.10.
 
 - **10.220** A user type MAY implement the language `Iterator` trait, whose contract is `fn next(&mut self) -> Option<T>`, and `for x in it` MUST drain that type through `next()` on both mandatory backends. The Python backend MUST give such a type `__iter__`/`__next__` so the host loop calls `next()` and converts the `Option` into the loop value, raising `StopIteration` on `None`. The Rust backend MUST lower the loop to `let mut temp = it; while let Some(x) = temp.next() { .. }`, because the language trait is not Rust's `std::iter::Iterator` and no `Item` associated type is declared. Both lowerings consume the receiver, so a later use is `E009`. The Zig, C99 and WASM modes are outside this contract and may reject the loop.
@@ -1805,10 +1812,10 @@ As recorded in this session, under Python 3.14.8:
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
-- `pytest -q -m "slow and not jit and not integration"`: 740 selected on this
+- `pytest -q -m "slow and not jit and not integration"`: 741 selected on this
   tree, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped —
   the failures are `FileNotFoundError: cargo`, the environment, not the code.
-  The last measurement on a host with both toolchains was 719 passed, 4239 deselected.
+  The last measurement on a host with both toolchains was 720 passed, 4239 deselected.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary
