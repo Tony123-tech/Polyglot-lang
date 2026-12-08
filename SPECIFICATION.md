@@ -1286,6 +1286,32 @@ This section is normative. Each entry MUST reference the requirement or platform
   `std::sync::OnceLock`, so the same source compiles there without a new
   lowering; zig refuses the declaration by name instead of reaching a build
   error. See 8.23.38.
+- **10.282** The library surface MUST answer with the value, not with the host
+  object. On a `String` receiver, `slice(start[, end])` MUST fold a negative
+  index from the end and clamp both bounds (an inverted pair is the empty
+  string), `index_of`/`last_index_of` MUST answer `-1` for a miss rather than
+  raise, `includes` MUST answer a `bool`, `concat` MUST concatenate,
+  `replace_all` MUST replace every occurrence, `char_at` MUST answer an empty
+  string past either end, `pad_start`/`pad_end` MUST pad to a width, and
+  `to_lower`/`to_upper` MUST change case. On a sequence receiver, `at` MUST
+  accept a negative index and answer `None` out of range, `slice` MUST clamp,
+  `to_reversed`/`to_sorted`/`with_index` MUST return a copy and leave the
+  receiver untouched, `join` MUST stringify every element with the separator,
+  `includes`/`index_of`/`last_index_of` MUST mirror the text forms,
+  `every`/`find_last`/`find_last_index`/`reduce_right` MUST take the same
+  closures as their eager counterparts. `slice`, `index_of`,
+  `last_index_of`, `includes`, `at`, `concat`, `char_at`, `pad_start`,
+  `pad_end`, `to_lower`, `to_upper` and `replace_all` MUST be resolved by the
+  value when the receiver carries no declared type, so an unannotated binding
+  gets the text reading for a `String` and the element reading for a sequence.
+  A scalar MUST expose `abs`, `sign`, `clamp`, `pow`, `hypot`, `min`, `max`,
+  `floor`, `ceil`, `round`, `trunc`, `sqrt`, `cbrt`, `log`, `log2`, `log10`,
+  `exp`, the trigonometric and hyperbolic pairs, and the formatters
+  `to_string_base`, `to_fixed`, `to_exponential`, `to_precision`; `f64::PI`,
+  `E`, `TAU`, `SQRT2`, `SQRT1_2`, `LN2`, `LN10`, `LOG2E` and `LOG10E` MUST
+  fold to literals like the existing special values. `min`/`max` on a `Vec`
+  receiver MUST keep the reduction reading, so the two receivers cannot
+  silently converge.
 - **10.270** The six Batch A surfaces are one change in the translator plus one
   refusal in every other lane. `TryBlock` is a new node lowered to
   `_result_block(lambda: ..)`: the lambda is the frame boundary that makes `?`
@@ -1730,7 +1756,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4232 passed, 62 skipped, 842 deselected (about ten minutes on
+- `pytest -q`: 4255 passed, 62 skipped, 842 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases on a host without `cargo` — a host
   with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.

@@ -82,7 +82,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4232 passed, 62 skipped, 842 deselected (`pytest -q`,
+**Current test status:** 4255 passed, 62 skipped, 842 deselected (`pytest -q`,
 about ten minutes on this VM; the 62 skips are `native` cases on a host
 without `cargo`, and a host with cargo runs them instead). The slow lane selects 738
 cases here, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped — the failures are `FileNotFoundError: cargo`, the environment, not the code. The last measurement on a host with both toolchains was 717 passed, 4239 deselected.

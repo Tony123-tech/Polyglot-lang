@@ -4,6 +4,33 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The everyday library names answer instead of leaking the host object. Text
+  gains `slice` (a signed index clamps the way a reader expects), `index_of`
+  and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,
+  `char_at` (empty past the end), `pad_start`/`pad_end`, `to_lower`/`to_upper`.
+  Sequences gain `at`, `slice`, `to_reversed`, `to_sorted`, `with_index`,
+  `join`, `includes`, `index_of`, `last_index_of`, `every`, `find_last`,
+  `find_last_index` and `reduce_right`. Every one of these used to compile to
+  `<value>.name(..)` and fail with a host `AttributeError`; `join` also
+  stringifies each element, so `[1, 2, 3].join("-")` is `1-2-3` rather than a
+  `TypeError`. `to_reversed`, `to_sorted` and `with_index` return a copy, so
+  the original binding is untouched.
+
+- `slice`, `index_of`, `last_index_of`, `includes`, `at`, `concat`, `char_at`,
+  `pad_start`, `pad_end`, `to_lower`, `to_upper` and `replace_all` are answered
+  by the value itself when a binding carries no annotation: one lowering asks a
+  `String` for text and a sequence for elements, so `let v = ...; v.slice(1)`
+  works for either without the type being guessed.
+
+- `f64::PI`, `E`, `TAU`, `SQRT2`, `SQRT1_2`, `LN2`, `LN10`, `LOG2E` and
+  `LOG10E` fold to literals beside the existing `NAN`, `INFINITY`, `EPSILON`,
+  `MAX` and `MIN`. Scalars gain `floor`, `ceil`, `round`, `trunc`, `sqrt`,
+  `cbrt`, `log`, `log2`, `log10`, `exp`, `sin`/`cos`/`tan`, their inverses and
+  the hyperbolic pairs, `abs`, `sign`, `clamp`, `pow`, `hypot`, `min`, `max`,
+  and the formatters `to_string_base`, `to_fixed`, `to_exponential`
+  and `to_precision`. `min`/`max` still read as the sequence reductions when
+  the receiver is a `Vec`.
+
 - `static` declares storage: `static LIMIT: i64 = 10;` reads as a module global
   from any function, and `static mut COUNTER: i64 = 0;` can be written from one,
   including a nested one, with each write visible to the next read. The folder

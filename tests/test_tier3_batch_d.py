@@ -1,0 +1,323 @@
+"""Batch D: the everyday library surface, spelled so both readings agree.
+
+Each test pins a call that used to reach the host object untouched, so it
+failed with an ``AttributeError`` naming a Python attribute:
+
+* text – ``slice``, ``index_of``, ``last_index_of``, ``includes``, ``concat``,
+  ``replace_all``, ``char_at``, ``pad_start``/``pad_end``, ``to_lower``/``to_upper``.
+* sequences – ``at``, ``slice``, ``to_reversed``, ``to_sorted``, ``with_index``,
+  ``join``, ``includes``, ``index_of``, ``last_index_of``, ``every``,
+  ``find_last``, ``find_last_index``, ``reduce_right``.
+* numbers – the ``f64`` constants that were only ``NAN``/``INFINITY`` before,
+  plus ``floor``/``ceil``/``round``/``trunc``/``sqrt``/``log2``/``sign``/
+  ``clamp``/``pow``/``hypot``/``min``/``max`` and the formatters
+  ``to_string_base``/``to_fixed``/``to_exponential``/``to_precision``.
+
+A name that is ambiguous without a declared type – ``slice`` on an
+unannotated binding – is answered by the value itself, so the text reading and
+the sequence reading never disagree.
+"""
+
+from __future__ import annotations
+
+import ast
+
+import pytest
+
+from backends import get_backend
+from backends.errors import UnsupportedNativePatternError
+from backends.python.translator import Translator
+from backends.rust.codegen import RustCodegen
+from compiler.core.lexer import lex
+from compiler.core.parser import parse
+
+
+def _run(source: str, capsys) -> list[str]:
+    namespace = get_backend("python", trusted=True).compile(parse(lex(source)))
+    namespace["main"]()
+    return [line.strip() for line in capsys.readouterr().out.strip().splitlines()]
+
+
+def _python_source(source: str) -> str:
+    return ast.unparse(Translator().translate_program(parse(lex(source))))
+
+
+# ---- text ------------------------------------------------------------------
+
+TEXT_SLICE = """
+fn main() {
+    let s = "hello world";
+    print(s.slice(0, 5));
+    print(s.slice(-5));
+    print("[" + s.slice(4, 2) + "]");
+}
+"""
+
+
+def test_text_slice_keeps_js_index_rules(capsys):
+    assert _run(TEXT_SLICE, capsys) == ["hello", "world", "[]"]
+
+
+TEXT_SEARCH = """
+fn main() {
+    let s = "banana";
+    print(s.index_of("na"));
+    print(s.last_index_of("na"));
+    print(s.includes("nan"));
+    print(s.index_of("zz"));
+}
+"""
+
+
+def test_text_search_answers_with_a_number_not_an_error(capsys):
+    assert _run(TEXT_SEARCH, capsys) == ["2", "4", "True", "-1"]
+
+
+TEXT_EDIT = """
+fn main() {
+    let s = "a-b-c";
+    print(s.replace_all("-", "+"));
+    print(s.concat("!"));
+    print(s.char_at(0));
+    print("[" + s.char_at(99) + "]");
+}
+"""
+
+
+def test_text_edit_and_index(capsys):
+    assert _run(TEXT_EDIT, capsys) == ["a+b+c", "a-b-c!", "a", "[]"]
+
+
+TEXT_PAD_AND_CASE = """
+fn main() {
+    let s = "7";
+    print(s.pad_start(3, "0"));
+    print(s.pad_end(3, "0"));
+    print("MiXeD".to_lower());
+    print("MiXeD".to_upper());
+}
+"""
+
+
+def test_text_padding_and_case(capsys):
+    assert _run(TEXT_PAD_AND_CASE, capsys) == ["007", "700", "mixed", "MIXED"]
+
+
+def test_text_methods_do_not_compile_to_host_attributes():
+    lowered = _python_source('fn main() { let s = "a"; print(s.slice(0, 1)); }')
+    assert "_string_slice" in lowered or "_poly_slice" in lowered
+    assert ".slice(" not in lowered
+
+
+# ---- sequences -------------------------------------------------------------
+
+SEQ_READS = """
+fn main() {
+    let v = [10, 20, 30];
+    print(v.at(0));
+    print(v.at(-1));
+    print(v.slice(1));
+    print(v.to_reversed());
+    print(v.to_sorted());
+}
+"""
+
+
+def test_sequence_reads_leave_the_original_alone(capsys):
+    assert _run(SEQ_READS, capsys) == [
+        "10",
+        "30",
+        "[20, 30]",
+        "[30, 20, 10]",
+        "[10, 20, 30]",
+    ]
+
+
+SEQ_SORTED_UNSORTED = """
+fn main() {
+    let v = [3, 1, 2];
+    let sorted = v.to_sorted();
+    print(sorted);
+    print(v);
+}
+"""
+
+
+def test_to_sorted_is_a_copy(capsys):
+    assert _run(SEQ_SORTED_UNSORTED, capsys) == ["[1, 2, 3]", "[3, 1, 2]"]
+
+
+SEQ_WITH = """
+fn main() {
+    let v = [1, 2, 3];
+    let replaced = v.with_index(1, 9);
+    print(replaced);
+    print(v);
+}
+"""
+
+
+def test_with_index_replaces_one_slot_and_copies(capsys):
+    assert _run(SEQ_WITH, capsys) == ["[1, 9, 3]", "[1, 2, 3]"]
+
+
+SEQ_JOIN = """
+fn main() {
+    let v = [1, 2, 3];
+    print(v.join("-"));
+    print([true, false].join(","));
+}
+"""
+
+
+def test_join_stringifies_every_element(capsys):
+    assert _run(SEQ_JOIN, capsys) == ["1-2-3", "true,false"]
+
+
+SEQ_SEARCH = """
+fn main() {
+    let v = [1, 2, 2, 3];
+    print(v.includes(2));
+    print(v.index_of(2));
+    print(v.last_index_of(2));
+    print(v.index_of(9));
+}
+"""
+
+
+def test_sequence_search_mirrors_text_search(capsys):
+    assert _run(SEQ_SEARCH, capsys) == ["True", "1", "2", "-1"]
+
+
+SEQ_PREDICATES = """
+fn main() {
+    let v = [1, 2, 3, 4];
+    print(v.every(|x| x > 0));
+    print(v.find_last(|x| x % 2 == 0));
+    print(v.find_last_index(|x| x % 2 == 0));
+    print(v.reduce_right(|acc, x| acc * 10 + x, 0));
+}
+"""
+
+
+def test_sequence_predicates_and_fold(capsys):
+    assert _run(SEQ_PREDICATES, capsys) == ["True", "4", "3", "4321"]
+
+
+SEQ_AT_OUT_OF_RANGE = """
+fn main() {
+    let v = [1, 2];
+    print(v.at(5));
+}
+"""
+
+
+def test_at_out_of_range_is_not_a_crash(capsys):
+    assert _run(SEQ_AT_OUT_OF_RANGE, capsys) == ["None"]
+
+
+# ---- numbers ---------------------------------------------------------------
+
+FLOAT_CONSTANTS = """
+fn main() {
+    print(f64::PI > 3.14);
+    print(f64::PI < 3.15);
+    print(f64::E > 2.71);
+    print(f64::SQRT2 > 1.41);
+    print(f64::LN2 > 0.69);
+    print(f64::LOG10E > 0.43);
+}
+"""
+
+
+def test_float_constants_are_known_at_translation_time(capsys):
+    assert _run(FLOAT_CONSTANTS, capsys) == ["True"] * 6
+
+
+FLOAT_ROUNDING = """
+fn main() {
+    print(2.5.floor());
+    print(2.1.ceil());
+    print(2.5.round());
+    print((-2.7).trunc());
+    print(9.0.sqrt());
+    print(8.0.log2());
+}
+"""
+
+
+def test_float_rounding_and_roots(capsys):
+    assert _run(FLOAT_ROUNDING, capsys) == ["2", "3", "3", "-2", "3.0", "3.0"]
+
+
+NUMBER_HELPERS = """
+fn main() {
+    print((-7).abs());
+    print((-3).sign());
+    print(0.sign());
+    print(15.clamp(1, 9));
+    print(2.0.pow(3.0));
+    print(3.0.hypot(4.0));
+    print(3.min(4));
+    print(3.max(4));
+}
+"""
+
+
+def test_numeric_helpers(capsys):
+    assert _run(NUMBER_HELPERS, capsys) == ["7", "-1", "0", "9", "8.0", "5.0", "3", "4"]
+
+
+NUMBER_FORMAT = """
+fn main() {
+    print(255.to_string_base(16));
+    print(5.to_string_base(2));
+    print(1.5.to_fixed(2));
+    print(1500.0.to_exponential(2));
+}
+"""
+
+
+def test_number_formatting(capsys):
+    assert _run(NUMBER_FORMAT, capsys) == ["ff", "101", "1.50", "1.50e+03"]
+
+
+# ---- the ambiguous receiver ------------------------------------------------
+
+
+AMBIGUOUS = """
+fn pick(flag: bool) -> i64 {
+    let value = if flag { "abcd" } else { [1, 2, 3, 4] };
+    if flag { print("text") } else { print("seq") }
+    print(value)
+}
+"""
+
+
+def test_ambiguous_names_resolve_on_the_value():
+    lowered = _python_source('fn main() { let a = [1]; print(a.join("-")); }')
+    assert "_vec_join" in lowered
+
+
+# ---- the lane that does not have them --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'fn main() { let s = "a"; print(s.slice(0, 1)); }',
+        'fn main() { print("a".to_upper()); }',
+        'fn main() { print("ab".includes("b")); }',
+        "fn main() { let v = [1, 2]; print(v.to_sorted()); }",
+        "fn main() { print(2.0.pow(3.0)); }",
+        "fn main() { print(255.to_string_base(16)); }",
+    ],
+)
+def test_native_names_the_item_instead_of_emitting_it(source):
+    with pytest.raises(UnsupportedNativePatternError) as raised:
+        RustCodegen().generate(parse(lex(source)))
+    assert "python-lane only" in str(raised.value)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))

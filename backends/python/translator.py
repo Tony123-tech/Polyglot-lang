@@ -2088,6 +2088,261 @@ def _runtime_string_to_ascii_uppercase(value):
     )
 
 
+def _index_window(index: int, length: int) -> int:
+    """Fold a signed index into ``0..length``, the way a sequence reader does."""
+    if index < 0:
+        index += length
+    if index < 0:
+        return 0
+    if index > length:
+        return length
+    return index
+
+
+def _runtime_string_slice(value, start, end=None):
+    """``slice`` keeps a negative index counting from the end and clamps."""
+    stop = len(value) if end is None else _index_window(end, len(value))
+    begin = _index_window(start, len(value))
+    return "" if stop < begin else value[begin:stop]
+
+
+def _runtime_string_index_of(value, needle):
+    """A missing needle is -1, not an exception: callers test the number."""
+    return value.find(needle)
+
+
+def _runtime_string_last_index_of(value, needle):
+    return value.rfind(needle)
+
+
+def _runtime_string_includes(value, needle) -> bool:
+    return needle in value
+
+
+def _runtime_string_char_at(value, index):
+    if index < 0:
+        index += len(value)
+    if index < 0 or index >= len(value):
+        return ""
+    return value[index]
+
+
+def _runtime_string_pad(value, width, fill=" ", *, start: bool) -> str:
+    if not fill:
+        return value
+    missing = width - len(value)
+    if missing <= 0:
+        return value
+    padding = (fill * (missing // len(fill) + 1))[:missing]
+    return padding + value if start else value + padding
+
+
+def _runtime_number_to_base(value, radix):
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    if radix < 2 or radix > 36:
+        raise ValueError("radix must lie between 2 and 36")
+    value = int(value)
+    if value == 0:
+        return "0"
+    sign = "-" if value < 0 else ""
+    value = abs(value)
+    out = []
+    while value:
+        out.append(digits[value % radix])
+        value //= radix
+    return sign + "".join(reversed(out))
+
+
+def _runtime_number_to_fixed(value, digits):
+    return f"{float(value):.{int(digits)}f}"
+
+
+def _runtime_number_to_exponential(value, digits):
+    return f"{float(value):.{int(digits)}e}"
+
+
+def _runtime_number_to_precision(value, precision):
+    if precision <= 0:
+        raise ValueError("precision must be positive")
+    return f"{float(value):.{int(precision)}g}"
+
+
+def _runtime_number_sign(value):
+    if isinstance(value, float) and math.isnan(value):
+        return float("nan")
+    if value > 0:
+        return 1
+    if value < 0:
+        return -1
+    return 0
+
+
+def _runtime_number_clamp(value, low, high):
+    if low > high:
+        raise ValueError("clamp needs low <= high")
+    return low if value < low else min(value, high)
+
+
+def _runtime_number_min(left, right):
+    return min(left, right)
+
+
+def _runtime_number_max(left, right):
+    return max(left, right)
+
+
+def _poly_slice(value, start, end=None):
+    """One spelling for both the text and the sequence reading of ``slice``."""
+    if isinstance(value, str):
+        return _runtime_string_slice(value, start, end)
+    return _runtime_vec_slice(value, start, end)
+
+
+def _poly_index_of(value, needle, start=0):
+    if isinstance(value, str):
+        return value.find(needle, start)
+    return _runtime_vec_index_of(value, needle, start)
+
+
+def _poly_last_index_of(value, needle):
+    if isinstance(value, str):
+        return value.rfind(needle)
+    return _runtime_vec_last_index_of(value, needle)
+
+
+def _poly_includes(value, needle) -> bool:
+    return needle in value
+
+
+def _poly_at(value, index):
+    if isinstance(value, str):
+        return _runtime_string_char_at(value, index)
+    return _runtime_vec_at(value, index)
+
+
+def _poly_concat(left, right):
+    return left + right
+
+
+def _poly_replace_all(value, old, new):
+    if not isinstance(value, str):
+        raise TypeError("replace_all needs a String receiver")
+    return value.replace(old, new)
+
+
+def _poly_char_at(value, index):
+    return _runtime_string_char_at(value, index)
+
+
+def _poly_pad(value, width, fill=" ", *, start: bool):
+    if not isinstance(value, str):
+        raise TypeError("padding needs a String receiver")
+    return _runtime_string_pad(value, width, fill, start=start)
+
+
+def _poly_lower(value):
+    if not isinstance(value, str):
+        raise TypeError("to_lower needs a String receiver")
+    return value.lower()
+
+
+def _poly_upper(value):
+    if not isinstance(value, str):
+        raise TypeError("to_upper needs a String receiver")
+    return value.upper()
+
+
+def _runtime_vec_at(values, index):
+    if index < 0:
+        index += len(values)
+    if index < 0 or index >= len(values):
+        return None
+    return values[index]
+
+
+def _runtime_vec_slice(values, start, end=None):
+    stop = len(values) if end is None else _index_window(end, len(values))
+    begin = _index_window(start, len(values))
+    return [] if stop < begin else list(values[begin:stop])
+
+
+def _runtime_vec_to_reversed(values):
+    return list(reversed(values))
+
+
+def _runtime_vec_to_sorted(values):
+    return sorted(values)
+
+
+def _runtime_vec_with_index(values, index, replacement):
+    if index < 0:
+        index += len(values)
+    if index < 0 or index >= len(values):
+        raise IndexError("index out of range")
+    copy = list(values)
+    copy[index] = replacement
+    return copy
+
+
+def _runtime_vec_join(values, separator=""):
+    parts = []
+    for value in values:
+        shown = _runtime_display(value)
+        parts.append(shown if isinstance(shown, str) else str(shown))
+    return separator.join(parts)
+
+
+def _runtime_vec_includes(values, needle) -> bool:
+    return needle in values
+
+
+def _runtime_vec_index_of(values, needle, start=0):
+    for position in range(max(0, start), len(values)):
+        if values[position] == needle:
+            return position
+    return -1
+
+
+def _runtime_vec_last_index_of(values, needle):
+    for position in range(len(values) - 1, -1, -1):
+        if values[position] == needle:
+            return position
+    return -1
+
+
+def _runtime_vec_every(values, predicate) -> bool:
+    return all(predicate(value) for value in values)
+
+
+def _runtime_vec_find_last(values, predicate):
+    for value in reversed(values):
+        if predicate(value):
+            return value
+    return None
+
+
+def _runtime_vec_find_last_index(values, predicate) -> int:
+    for position in range(len(values) - 1, -1, -1):
+        if predicate(values[position]):
+            return position
+    return -1
+
+
+def _runtime_vec_reduce_right(values, function, initial=None):
+    source = list(reversed(values))
+    if initial is None:
+        if not source:
+            raise TypeError("reduce of empty array with no initial value")
+        accumulator = source[0]
+        rest = source[1:]
+    else:
+        accumulator = initial
+        rest = source
+    for value in rest:
+        accumulator = function(accumulator, value)
+    return accumulator
+
+
 def _string_char_index(value, byte_index):
     encoded = value.encode("utf-8")
     if byte_index < 0 or byte_index > len(encoded):
@@ -4335,6 +4590,7 @@ class Translator:
             "_UnionBase": _UnionBase,
             "Enum": _import_enum(),
             "auto": _import_auto(),
+            "_math": math,
         }
         # Host seam for std:fs. These names are reserved by the compiler and
         # only reachable from trusted programs; untrusted compilation is
@@ -4497,6 +4753,44 @@ class Translator:
         ns["_string_trim_matches_side"] = _runtime_string_trim_matches_side
         ns["_string_to_ascii_lowercase"] = _runtime_string_to_ascii_lowercase
         ns["_string_to_ascii_uppercase"] = _runtime_string_to_ascii_uppercase
+        ns["_string_slice"] = _runtime_string_slice
+        ns["_string_index_of"] = _runtime_string_index_of
+        ns["_string_last_index_of"] = _runtime_string_last_index_of
+        ns["_string_includes"] = _runtime_string_includes
+        ns["_string_char_at"] = _runtime_string_char_at
+        ns["_string_pad"] = _runtime_string_pad
+        ns["_poly_slice"] = _poly_slice
+        ns["_poly_index_of"] = _poly_index_of
+        ns["_poly_last_index_of"] = _poly_last_index_of
+        ns["_poly_includes"] = _poly_includes
+        ns["_poly_at"] = _poly_at
+        ns["_poly_concat"] = _poly_concat
+        ns["_poly_replace_all"] = _poly_replace_all
+        ns["_poly_char_at"] = _poly_char_at
+        ns["_poly_pad"] = _poly_pad
+        ns["_poly_lower"] = _poly_lower
+        ns["_poly_upper"] = _poly_upper
+        ns["_number_to_base"] = _runtime_number_to_base
+        ns["_number_to_fixed"] = _runtime_number_to_fixed
+        ns["_number_to_exponential"] = _runtime_number_to_exponential
+        ns["_number_to_precision"] = _runtime_number_to_precision
+        ns["_number_sign"] = _runtime_number_sign
+        ns["_number_clamp"] = _runtime_number_clamp
+        ns["_number_min"] = _runtime_number_min
+        ns["_number_max"] = _runtime_number_max
+        ns["_vec_at"] = _runtime_vec_at
+        ns["_vec_slice"] = _runtime_vec_slice
+        ns["_vec_to_reversed"] = _runtime_vec_to_reversed
+        ns["_vec_to_sorted"] = _runtime_vec_to_sorted
+        ns["_vec_with_index"] = _runtime_vec_with_index
+        ns["_vec_join"] = _runtime_vec_join
+        ns["_vec_includes"] = _runtime_vec_includes
+        ns["_vec_index_of"] = _runtime_vec_index_of
+        ns["_vec_last_index_of"] = _runtime_vec_last_index_of
+        ns["_vec_every"] = _runtime_vec_every
+        ns["_vec_find_last"] = _runtime_vec_find_last
+        ns["_vec_find_last_index"] = _runtime_vec_find_last_index
+        ns["_vec_reduce_right"] = _runtime_vec_reduce_right
         ns["_string_replace_range"] = _runtime_string_replace_range
         ns["_string_insert_str"] = _runtime_string_insert_str
         ns["_string_insert"] = _runtime_string_insert
@@ -8124,6 +8418,7 @@ class Translator:
         ),
         "clone": ("_handle_tail_methods",),
         "concat": (
+            "_handle_polymorphic_methods",
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
         ),
@@ -8353,7 +8648,136 @@ class Translator:
             "_handle_collection_methods",
             "_handle_tail_methods",
         ),
-        "join": ("_handle_tail_methods",),
+        "abs": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "acos": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "acosh": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "asin": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "asinh": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "atan": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "atanh": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "at": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "cbrt": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "ceil": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "floor": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "clamp": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "cos": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "cosh": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "every": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "exp": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "find_last": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "find_last_index": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "hypot": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "includes": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "index_of": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "last_index_of": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "log": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "log10": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "log2": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "pow": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "reduce_right": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "round": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "sign": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "sin": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "sinh": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "slice": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "sqrt": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "tan": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "tanh": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "to_exponential": (
+            "_handle_numeric_methods",
+            "_handle_tail_methods",
+        ),
+        "to_fixed": (
+            "_handle_numeric_methods",
+            "_handle_tail_methods",
+        ),
+        "to_precision": (
+            "_handle_numeric_methods",
+            "_handle_tail_methods",
+        ),
+        "to_reversed": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "to_sorted": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "to_string_base": (
+            "_handle_numeric_methods",
+            "_handle_tail_methods",
+        ),
+        "trunc": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "with_index": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "char_at": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "pad_start": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "pad_end": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "to_lower": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "to_upper": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "replace_all": (
+            "_handle_polymorphic_methods",
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
+        "join": (
+            "_handle_sequence_alias_methods",
+            "_handle_tail_methods",
+        ),
         "keys": (
             "_handle_collection_methods",
             "_handle_tail_methods",
@@ -8388,10 +8812,12 @@ class Translator:
         ),
         "matches": ("_handle_tail_methods",),
         "max": (
+            "_handle_numeric_methods",
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
         ),
         "min": (
+            "_handle_numeric_methods",
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
         ),
@@ -9737,6 +10163,47 @@ class Translator:
                 [recv, self.translate_expr(e.args[0])],
                 reverse=ast.Constant(value=e.method == "rsplit_inclusive"),
             )
+        if e.method == "slice" and 1 <= len(e.args) <= 2:
+            return call(
+                "_string_slice",
+                [recv, self.translate_expr(e.args[0])]
+                + ([self.translate_expr(e.args[1])] if len(e.args) == 2 else []),
+            )
+        if e.method in ("index_of", "last_index_of") and len(e.args) == 1:
+            return call(f"_string_{e.method}", [recv, self.translate_expr(e.args[0])])
+        if e.method == "includes" and len(e.args) == 1:
+            return call("_string_includes", [recv, self.translate_expr(e.args[0])])
+        if e.method == "concat" and len(e.args) == 1:
+            return ast.BinOp(
+                left=recv,
+                op=ast.Add(),
+                right=self.translate_expr(e.args[0]),
+            )
+        if e.method == "replace_all" and len(e.args) == 2:
+            return ast.Call(
+                func=ast.Attribute(value=recv, attr="replace", ctx=ast.Load()),
+                args=[self.translate_expr(a) for a in e.args],
+                keywords=[],
+            )
+        if e.method == "char_at" and len(e.args) == 1:
+            return call("_string_char_at", [recv, self.translate_expr(e.args[0])])
+        if e.method in ("pad_start", "pad_end") and 1 <= len(e.args) <= 2:
+            return call(
+                "_string_pad",
+                [recv, self.translate_expr(e.args[0])]
+                + ([self.translate_expr(e.args[1])] if len(e.args) == 2 else []),
+                start=ast.Constant(value=e.method == "pad_start"),
+            )
+        if e.method in ("to_lower", "to_upper") and not e.args:
+            return ast.Call(
+                func=ast.Attribute(
+                    value=recv,
+                    attr="lower" if e.method == "to_lower" else "upper",
+                    ctx=ast.Load(),
+                ),
+                args=[],
+                keywords=[],
+            )
         return None
 
     def _handle_string_methods(self, e: MethodCall, recv: ast.expr) -> ast.expr | None:
@@ -9782,6 +10249,199 @@ class Translator:
             else temp
         )
         return statements, result
+
+    def _handle_polymorphic_methods(
+        self, e: MethodCall, recv: ast.expr
+    ) -> ast.expr | None:
+        """Names whose meaning is fixed at run time, not by the declared type.
+
+        A binding with no annotation has no type here, so ``slice`` on it has
+        to ask the value itself whether it is text or a sequence.
+        """
+        if self._is_vec_expr(e.receiver) or self._is_string_expr(e.receiver):
+            return None
+
+        def call(name: str, args: list[ast.expr], **keywords: ast.expr) -> ast.expr:
+            return ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()),
+                args=args,
+                keywords=[
+                    ast.keyword(arg=key, value=value) for key, value in keywords.items()
+                ],
+            )
+
+        args = [self.translate_expr(a) for a in e.args]
+        if e.method == "slice" and 1 <= len(args) <= 2:
+            return call("_poly_slice", [recv, *args])
+        if e.method in ("index_of", "last_index_of") and 1 <= len(args) <= 2:
+            return call(f"_poly_{e.method}", [recv, *args])
+        if e.method == "includes" and len(args) == 1:
+            return call("_poly_includes", [recv, *args])
+        if e.method == "at" and len(args) == 1:
+            return call("_poly_at", [recv, *args])
+        if e.method == "concat" and len(args) == 1:
+            return call("_poly_concat", [recv, *args])
+        if e.method == "replace_all" and len(args) == 2:
+            return call("_poly_replace_all", [recv, *args])
+        if e.method == "char_at" and len(args) == 1:
+            return call("_poly_char_at", [recv, *args])
+        if e.method in ("pad_start", "pad_end") and 1 <= len(args) <= 2:
+            return call(
+                "_poly_pad",
+                [recv, *args],
+                start=ast.Constant(value=e.method == "pad_start"),
+            )
+        if e.method in ("to_lower", "to_upper") and not args:
+            return call(
+                "_poly_lower" if e.method == "to_lower" else "_poly_upper", [recv]
+            )
+        return None
+
+    def _handle_sequence_alias_methods(
+        self, e: MethodCall, recv: ast.expr
+    ) -> ast.expr | None:
+        """Sequence methods shared by the JS and Rust spellings.
+
+        A receiver that is not a sequence is left alone, so ``join`` on a
+        string separator still lowers through the tail handler.
+        """
+        if not self._is_vec_expr(e.receiver):
+            return None
+
+        def call(name: str, args: list[ast.expr], **keywords: ast.expr) -> ast.expr:
+            return ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()),
+                args=args,
+                keywords=[
+                    ast.keyword(arg=key, value=value) for key, value in keywords.items()
+                ],
+            )
+
+        if e.method == "at" and len(e.args) == 1:
+            return call("_vec_at", [recv, self.translate_expr(e.args[0])])
+        if e.method == "slice" and 1 <= len(e.args) <= 2:
+            return call(
+                "_vec_slice",
+                [recv, self.translate_expr(e.args[0])]
+                + ([self.translate_expr(e.args[1])] if len(e.args) == 2 else []),
+            )
+        if e.method in ("to_reversed", "to_sorted") and not e.args:
+            return call(f"_vec_{e.method}", [recv])
+        if e.method == "with_index" and len(e.args) == 2:
+            return call(
+                "_vec_with_index",
+                [recv, *[self.translate_expr(a) for a in e.args]],
+            )
+        if e.method == "concat" and len(e.args) == 1:
+            return call("_vec_concat", [recv, self.translate_expr(e.args[0])])
+        if e.method == "join":
+            separator = self.translate_expr(e.args[0]) if e.args else ast.Constant("")
+            return call("_vec_join", [recv, separator])
+        if (
+            e.method in ("includes", "index_of", "last_index_of")
+            and 1 <= len(e.args) <= 2
+        ):
+            return call(
+                f"_vec_{e.method}",
+                [recv, *[self.translate_expr(a) for a in e.args]],
+            )
+        if e.method == "every" and len(e.args) == 1:
+            return call("_vec_every", [recv, self._translate_single_param_closure(e)])
+        if e.method == "find_last" and len(e.args) == 1:
+            return call(
+                "_vec_find_last", [recv, self._translate_single_param_closure(e)]
+            )
+        if e.method == "find_last_index" and len(e.args) == 1:
+            return call(
+                "_vec_find_last_index", [recv, self._translate_single_param_closure(e)]
+            )
+        if e.method == "reduce_right" and 1 <= len(e.args) <= 2:
+            return call(
+                "_vec_reduce_right",
+                [recv, *[self.translate_expr(a) for a in e.args]],
+            )
+        return None
+
+    def _handle_numeric_methods(self, e: MethodCall, recv: ast.expr) -> ast.expr | None:
+        """Scalar maths, shared by the integer and float receivers.
+
+        A sequence receiver is not a number, so ``min``/``max`` on a ``Vec``
+        keep their own handlers.
+        """
+        if self._is_vec_expr(e.receiver) or self._is_string_expr(e.receiver):
+            return None
+
+        def helper(name: str, args: list[ast.expr]) -> ast.expr:
+            return ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()), args=args, keywords=[]
+            )
+
+        def host(name: str, args: list[ast.expr]) -> ast.expr:
+            return ast.Call(
+                func=ast.Attribute(
+                    value=ast.Name(id="_math", ctx=ast.Load()),
+                    attr=name,
+                    ctx=ast.Load(),
+                ),
+                args=args,
+                keywords=[],
+            )
+
+        translated = lambda: [self.translate_expr(a) for a in e.args]
+
+        if e.method == "abs" and not e.args:
+            return helper("abs", [recv])
+        if e.method == "sign" and not e.args:
+            return helper("_number_sign", [recv])
+        if e.method == "clamp" and len(e.args) == 2:
+            return helper("_number_clamp", [recv, *translated()])
+        if (
+            e.method
+            in {
+                "floor",
+                "ceil",
+                "trunc",
+                "sqrt",
+                "cbrt",
+                "exp",
+                "log",
+                "log2",
+                "log10",
+                "sin",
+                "cos",
+                "tan",
+                "asin",
+                "acos",
+                "atan",
+                "sinh",
+                "cosh",
+                "tanh",
+                "asinh",
+                "acosh",
+                "atanh",
+            }
+            and not e.args
+        ):
+            return host(e.method, [recv])
+        if e.method == "round" and not e.args:
+            return host(
+                "floor", [ast.BinOp(left=recv, op=ast.Add(), right=ast.Constant(0.5))]
+            )
+        if e.method == "pow" and len(e.args) == 1:
+            return host("pow", [recv, *translated()])
+        if e.method == "hypot" and len(e.args) == 1:
+            return host("hypot", [recv, *translated()])
+        if e.method in ("min", "max") and len(e.args) == 1:
+            return helper(f"_number_{e.method}", [recv, *translated()])
+        if e.method == "to_string_base" and len(e.args) == 1:
+            return helper("_number_to_base", [recv, *translated()])
+        if e.method == "to_fixed" and len(e.args) == 1:
+            return helper("_number_to_fixed", [recv, *translated()])
+        if e.method == "to_exponential" and len(e.args) == 1:
+            return helper("_number_to_exponential", [recv, *translated()])
+        if e.method == "to_precision" and len(e.args) == 1:
+            return helper("_number_to_precision", [recv, *translated()])
+        return None
 
     def _handle_string_char_methods(
         self, e: MethodCall, recv: ast.expr
@@ -10510,7 +11170,23 @@ class Translator:
                 len(e.segments) == 2
                 and e.segments[0] in {"f64", "f32"}
                 and e.segments[1]
-                in {"INFINITY", "NEG_INFINITY", "NAN", "EPSILON", "MAX", "MIN"}
+                in {
+                    "INFINITY",
+                    "NEG_INFINITY",
+                    "NAN",
+                    "EPSILON",
+                    "MAX",
+                    "MIN",
+                    "PI",
+                    "E",
+                    "TAU",
+                    "SQRT2",
+                    "SQRT1_2",
+                    "LN2",
+                    "LN10",
+                    "LOG2E",
+                    "LOG10E",
+                }
             ):
                 # The value is known at translation time, so it becomes a
                 # literal; nothing about infinity needs a runtime object.
@@ -10523,6 +11199,15 @@ class Translator:
                     "EPSILON": sys.float_info.epsilon,
                     "MAX": sys.float_info.max,
                     "MIN": sys.float_info.min,
+                    "PI": math.pi,
+                    "E": math.e,
+                    "TAU": math.tau,
+                    "SQRT2": math.sqrt(2.0),
+                    "SQRT1_2": math.sqrt(0.5),
+                    "LN2": math.log(2.0),
+                    "LN10": math.log(10.0),
+                    "LOG2E": 1.0 / math.log(2.0),
+                    "LOG10E": 1.0 / math.log(10.0),
                 }
                 return ast.Constant(value=values[e.segments[1]])
             # A::B::C -> if A is a known struct/enum, emit A.B (or A.B.C)

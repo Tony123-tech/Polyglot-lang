@@ -31,6 +31,36 @@ from backends.errors import (
     scalar_family_mismatch,
 )
 from compiler.analysis.match_diagnostics import warn_match_issues
+
+# Names the python lane answers itself. `std` has no such member, so the
+# native lane names the item instead of emitting a call rustc cannot resolve.
+PYTHON_LANE_ONLY_METHODS = frozenset(
+    {
+        "slice",
+        "index_of",
+        "last_index_of",
+        "includes",
+        "to_reversed",
+        "to_sorted",
+        "with_index",
+        "char_at",
+        "pad_start",
+        "pad_end",
+        "to_lower",
+        "to_upper",
+        "replace_all",
+        "every",
+        "find_last",
+        "find_last_index",
+        "reduce_right",
+        "sign",
+        "pow",
+        "to_string_base",
+        "to_fixed",
+        "to_exponential",
+        "to_precision",
+    }
+)
 from compiler.analysis.monomorph import monomorphize
 from compiler.analysis.struct_order import order_struct_declarations
 from compiler.core.asm_spec import AsmError, parse_asm, require_assembler
@@ -3920,6 +3950,15 @@ class RustCodegen:
             if self._is_user_method_call(e):
                 args = ", ".join(self.expr_to_rust(a) for a in e.args)
                 return f"{recv}.{e.method}({args})"
+            if e.method in PYTHON_LANE_ONLY_METHODS:
+                raise UnsupportedNativePatternError(
+                    f"`{e.method}()` is python-lane only: std has no such "
+                    "method, and emitting the call would hand rustc a name "
+                    "that cannot resolve",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             kind = self._map_kind(e.receiver)
             if kind in {"HashMap", "BTreeMap"}:
                 if e.method == "insert" and len(e.args) == 2:
