@@ -116,6 +116,24 @@ def test_each_new_module_has_the_exact_public_surface():
 # ---------------------------------------------------------------------------
 
 
+def test_while_let_body_is_inferred():
+    # The inferrer walked a `while let` body through a method it never defined,
+    # so any such loop raised AttributeError before it could report anything.
+    # `pylint -E` found it by reading the attribute; this holds the fix down.
+    program = _program(
+        "fn drain(mut xs: Vec<i64>) -> i64 {\n"
+        "    let mut total = 0;\n"
+        "    while let Some(x) = xs.pop() {\n"
+        "        let doubled = x * 2;\n"
+        "        total = total + doubled;\n"
+        "    };\n"
+        "    total\n"
+        "}\n"
+    )
+    result = typecheck_infer_expressions(program)
+    assert result.diagnostics == ()
+
+
 def test_legacy_framework_functions_are_callable():
     empty = _program("fn main() -> i64 { 0 }")
     assert typecheck_infer_expressions(empty).diagnostics == ()

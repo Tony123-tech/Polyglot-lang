@@ -2,6 +2,92 @@
 
 from __future__ import annotations
 
+import re
+
+_INTEGER_TYPE_NAMES = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "isize",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+    }
+)
+_FLOAT_TYPE_NAMES = frozenset({"f32", "f64"})
+
+
+def _scalar_family(ty: str | None) -> str | None:
+    """Group a primitive type into one of the four scalar families.
+
+    A name outside the scalar set (a struct, a collection, a generic parameter)
+    returns ``None``, which means "not known well enough to judge" and never
+    raises.
+    """
+    if ty is None:
+        return None
+    if ty in _INTEGER_TYPE_NAMES or ty in _FLOAT_TYPE_NAMES:
+        return "numeric"
+    if ty in {"bool", "char"}:
+        return ty
+    if ty in {"String", "str"}:
+        return "string"
+    return None
+
+
+def scalar_family_mismatch(source: str | None, expected: str | None) -> bool:
+    """Return True when two primitive types cannot be assigned without `as`.
+
+    Integer-to-integer and pointer-width rules are checked separately, before
+    this call, so a numeric pair only mismatches here when one side is a float:
+    Rust does not convert `f64` to `i64` implicitly either.
+    """
+    source_family = _scalar_family(source)
+    expected_family = _scalar_family(expected)
+    if source_family is None or expected_family is None:
+        return False
+    if source_family == expected_family:
+        if source_family != "numeric":
+            return False
+        return (source in _FLOAT_TYPE_NAMES) != (expected in _FLOAT_TYPE_NAMES)
+    return True
+
+
+def is_numeric_cast(source: str | None, expected: str | None) -> bool:
+    """Return True when `as` is a defined conversion between the two types.
+
+    A numeric pair can be written with `as`; `String` to `i64` cannot, and a
+    fix hint that suggests it is worse than no hint at all.
+    """
+    numeric = _INTEGER_TYPE_NAMES | _FLOAT_TYPE_NAMES
+    return source in numeric and expected in numeric
+
+
+def literal_type_name(expr: object) -> str | None:
+    """Return the source-level type of a literal node, or None.
+
+    Only literals whose type cannot be widened are mapped. An integer literal
+    is left unmapped on purpose: `let n: usize = 5;` is legal, and pinning the
+    literal to `i64` first would report a false boundary error.
+    """
+    from compiler.core.ast_nodes import LitBool, LitChar, LitFloat, LitStr
+
+    if isinstance(expr, LitStr):
+        return "String"
+    if isinstance(expr, LitBool):
+        return "bool"
+    if isinstance(expr, LitChar):
+        return "char"
+    if isinstance(expr, LitFloat):
+        return "f64"
+    return None
+
 
 class TranslateError(Exception):
     """Raised when an AST node cannot be translated to the target backend."""
@@ -28,8 +114,9 @@ class TranslateError(Exception):
         return (
             f"error[{self.code}]: {self.msg}\n"
             f"  reason: {self.msg}\n"
-            f"  help: fix the translation error and try again\n"
-            f"  note: {self.__class__.__name__}\n"
+            "  help: change the construct so the backend can lower it\n"
+            "  note: the backend could not lower this AST node to the target "
+            "language\n"
             f"  {at}"
         )
 
@@ -60,6 +147,59 @@ def check_host_call_arity(name: str, args, *, line: int, col: int, span=None) ->
         col,
         span,
     )
+
+
+def is_valid_i64_literal(value: str) -> bool:
+    """True when a string parses as an i64 literal without overflow.
+
+    Both backends check the same source before the value reaches `int()` or
+    Rust's `parse`, so `"nope".parse::<i64>()` is E008 on either lane instead
+    of a ValueError on one and a compile error on the other.
+    """
+    if re.fullmatch(r"[+-]?[0-9]+", value) is None:
+        return False
+    negative = value.startswith("-")
+    digits = value.lstrip("+-").lstrip("0") or "0"
+    limit = "9223372036854775808" if negative else "9223372036854775807"
+    return len(digits) < len(limit) or (len(digits) == len(limit) and digits <= limit)
+
+
+class LiteralTypeError(TranslateError):
+    """A literal whose type cannot be assigned to the annotated type.
+
+    `let x: i64 = "text";` used to pass the boundary check (the literal's type
+    was unknown) and fail at run time inside `_runtime_cast` with a bare
+    `TypeError` from `ord()`. Reporting it as E001 at the annotation is both
+    the Rust rule and the only place the source span is still available.
+    """
+
+    code = "E001"
+
+    def __init__(
+        self,
+        source_type: str,
+        expected_type: str,
+        line: int,
+        col: int,
+        span: tuple[int, int] | None = None,
+    ) -> None:
+        self.source_type = source_type
+        self.expected_type = expected_type
+        msg = f"type mismatch: found {source_type}, expected {expected_type}"
+        super().__init__(msg, line, col, span)
+
+    def format(self) -> str:
+        at = f"at: line {self.line}, column {self.col}"
+        if self.span is not None:
+            at += f" (span {self.span[0]}..{self.span[1]})"
+        return (
+            f"error[{self.code}]: {self.msg}\n"
+            f"  reason: {self.msg}\n"
+            "  help: make the literal and the annotation the same type\n"
+            "  note: a literal is not converted implicitly; `as` only covers "
+            "conversions the language defines\n"
+            f"  {at}"
+        )
 
 
 class UnsupportedNativePatternError(TranslateError):

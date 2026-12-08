@@ -385,7 +385,9 @@ def test_zf_type_layout_includes_pointer_element_layout():
     # pylint: disable=unsubscriptable-object  # framework returns a dynamic JSON dict
     result = framework.zf_type_layout("[*]const u8")
     assert result["kind"] == "pointer"
-    assert result["element"]["type"] == "u8"
+    element = result["element"]
+    assert isinstance(element, dict)
+    assert element["type"] == "u8"
     assert result["size"] == 8
     assert result["align"] == 8
 

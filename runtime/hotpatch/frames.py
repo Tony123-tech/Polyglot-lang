@@ -539,7 +539,7 @@ class SafepointDispatcher:
                 code="E007",
                 reason="bytecode safepoints require CPython 3.12+",
             )
-        # pylint: disable=no-member  # sys.monitoring API is dynamic/version-gated
+        # pylint: disable=no-member  # sys.monitoring is 3.12+: dynamic, version-gated
         for candidate in (3, 4, 5, 2, 1, 0):
             try:
                 monitoring.use_tool_id(candidate, "polyglot-hotpatch")
@@ -555,9 +555,7 @@ class SafepointDispatcher:
             )
         try:
             monitoring.register_callback(
-                self._tool_id,
-                monitoring.events.LINE,
-                self._on_line,
+                self._tool_id, monitoring.events.LINE, self._on_line
             )
             monitoring.set_events(self._tool_id, monitoring.events.LINE)
         except Exception as error:
@@ -570,6 +568,7 @@ class SafepointDispatcher:
                 code="E007",
                 reason=str(error),
             ) from None
+        # pylint: enable=no-member
 
     def uninstall(self) -> None:
         if self._tool_id is None:

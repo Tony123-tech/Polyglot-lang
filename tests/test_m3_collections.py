@@ -51,8 +51,7 @@ def test_hashset_insert_contains_remove_len_iter_native(tmp_path):
     assert _run(HASHSET_SRC, "native", tmp_path) == 2
 
 
-def test_hashset_string_elements_both_backends(tmp_path):
-    src = r"""
+HASHSET_STRING_SRC = r"""
 fn main() -> i64 {
     let mut s: HashSet<String> = HashSet::new();
     s.insert("alpha".to_string());
@@ -62,13 +61,18 @@ fn main() -> i64 {
     if has && removed { s.len() as i64 } else { -1 }
 }
 """
-    assert _run(src, "python") == 1
-    assert _run(src, "native", tmp_path) == 1
 
 
-def test_hashset_iteration_order_is_unspecified_both_backends(tmp_path):
-    # Iteration order is not guaranteed; sort before comparing.
-    src = r"""
+def test_hashset_string_elements_python():
+    assert _run(HASHSET_STRING_SRC, "python") == 1
+
+
+@pytest.mark.native
+def test_hashset_string_elements_native(tmp_path):
+    assert _run(HASHSET_STRING_SRC, "native", tmp_path) == 1
+
+
+HASHSET_UNSPECIFIED_ORDER_SRC = r"""
 fn main() -> i64 {
     let mut s: HashSet<i64> = HashSet::new();
     s.insert(3);
@@ -83,8 +87,15 @@ fn main() -> i64 {
     out
 }
 """
-    assert _run(src, "python") == 123
-    assert _run(src, "native", tmp_path) == 123
+
+
+def test_hashset_iteration_order_is_unspecified_python():
+    assert _run(HASHSET_UNSPECIFIED_ORDER_SRC, "python") == 123
+
+
+@pytest.mark.native
+def test_hashset_iteration_order_is_unspecified_native(tmp_path):
+    assert _run(HASHSET_UNSPECIFIED_ORDER_SRC, "native", tmp_path) == 123
 
 
 # ---------------------------------------------------------------------------
@@ -117,8 +128,7 @@ def test_btreemap_sorted_iteration_native(tmp_path):
     assert _run(BTREEMAP_SRC, "native", tmp_path) == 112233
 
 
-def test_btreemap_core_operations_both_backends(tmp_path):
-    src = r"""
+BTREEMAP_CORE_OPS_SRC = r"""
 fn main() -> i64 {
     let mut m: BTreeMap<String, i64> = BTreeMap::new();
     m.insert("b".to_string(), 2);
@@ -136,12 +146,18 @@ fn main() -> i64 {
     }
 }
 """
-    assert _run(src, "python") == 12
-    assert _run(src, "native", tmp_path) == 12
 
 
-def test_btreemap_supported_value_types_both_backends(tmp_path):
-    src = r"""
+def test_btreemap_core_operations_python():
+    assert _run(BTREEMAP_CORE_OPS_SRC, "python") == 12
+
+
+@pytest.mark.native
+def test_btreemap_core_operations_native(tmp_path):
+    assert _run(BTREEMAP_CORE_OPS_SRC, "native", tmp_path) == 12
+
+
+BTREEMAP_VALUE_TYPES_SRC = r"""
 fn main() -> i64 {
     let mut b: BTreeMap<i64, bool> = BTreeMap::new();
     b.insert(1, true);
@@ -160,12 +176,18 @@ fn main() -> i64 {
     }
 }
 """
-    assert _run(src, "python") == 4
-    assert _run(src, "native", tmp_path) == 4
 
 
-def test_btreemap_shuffled_insert_order_is_sorted_both_backends(tmp_path):
-    src = r"""
+def test_btreemap_supported_value_types_python():
+    assert _run(BTREEMAP_VALUE_TYPES_SRC, "python") == 4
+
+
+@pytest.mark.native
+def test_btreemap_supported_value_types_native(tmp_path):
+    assert _run(BTREEMAP_VALUE_TYPES_SRC, "native", tmp_path) == 4
+
+
+BTREEMAP_SHUFFLED_SRC = r"""
 fn main() -> i64 {
     let mut m: BTreeMap<i64, i64> = BTreeMap::new();
     m.insert(4, 0);
@@ -180,8 +202,15 @@ fn main() -> i64 {
     out
 }
 """
-    assert _run(src, "python") == 12345
-    assert _run(src, "native", tmp_path) == 12345
+
+
+def test_btreemap_shuffled_insert_order_is_sorted_python():
+    assert _run(BTREEMAP_SHUFFLED_SRC, "python") == 12345
+
+
+@pytest.mark.native
+def test_btreemap_shuffled_insert_order_is_sorted_native(tmp_path):
+    assert _run(BTREEMAP_SHUFFLED_SRC, "native", tmp_path) == 12345
 
 
 # ---------------------------------------------------------------------------

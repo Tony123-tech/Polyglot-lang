@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -166,10 +167,16 @@ def _fail(
     *,
     reason: str | None = None,
     help_text: str | None = None,
+    line: int = 0,
 ) -> NoReturn:
     """Raise a structured Zig-backend diagnostic (E001–E008)."""
     raise PolyglotError(
-        code, message, reason=reason, help_text=help_text, phase="zig-backend"
+        code,
+        message,
+        reason=reason,
+        help_text=help_text,
+        line=line,
+        phase="zig-backend",
     )
 
 
@@ -279,11 +286,11 @@ def _has_attr(fn: FnDecl, *names: str) -> bool:
 
 
 def _error_expr(value: Any, emit: Any) -> str:
-    """Map an ``Err(n)`` payload to a structured ``PillarError`` member."""
     if isinstance(value, AstPath) and value.segments[-1] in _PILLAR_ERRORS:
         return f"error.{value.segments[-1]}"
     if isinstance(value, Ident) and value.name in _PILLAR_ERRORS:
         return f"error.{value.name}"
+    """Map an ``Err(n)`` payload to a structured ``PillarError`` member."""
     if isinstance(value, LitInt) and 1 <= value.value <= 8:
         return f"error.E{value.value:03d}"
     return f"error.{_PILLAR_ERRORS[3]}"
@@ -592,6 +599,28 @@ class ZigCodegen:
                     "instead (SPEC 8.12.8)",
                 )
 
+    def _reject_pin_layer(self, program: Program) -> None:
+        """`Pin<T>` needs a place rule this backend has no place to enforce.
+
+        The promise is checked in the shared front end and carried by the python
+        and native backends; zig emits by-value locals and has no deref-copy
+        distinction to hang it on, so it is refused by name instead of building
+        a program whose `*p` would quietly be another local.
+        """
+        for node in _walk_ast(program):
+            name = getattr(getattr(node, "ty", None), "name", None)
+            path = getattr(node, "path", None)
+            head = getattr(path, "segments", None) or getattr(node, "segments", None)
+            named = name == "Pin" or (head and head[0] == "Pin")
+            if named:
+                _fail(
+                    "E003",
+                    "`Pin<T>` is not modelled by this backend; the pin promise "
+                    "is enforced by the python and native backends",
+                    reason="zig emits by-value locals and has no pinned place",
+                    help_text="run this program on the python or native backend",
+                )
+
     def _reject_thread_layer(self, program: Program) -> None:
         for item in program.items:
             for node in _walk_ast(item):
@@ -617,6 +646,7 @@ class ZigCodegen:
     def generate(self, program: Program) -> str:
         self._reject_thread_layer(program)
         self._reject_lane_layer(program)
+        self._reject_pin_layer(program)
         self.lines = []
         self.exported_fns = []
         self._helpers = []
@@ -1237,6 +1267,7 @@ fn PolyVec(comptime T: type) type {
                     "E003",
                     f"function `{fn.name}` has no body and no `extern` ABI; "
                     "only a foreign declaration may omit its body",
+                    line=fn.line,
                 )
             # A foreign declaration: the symbol is resolved by the host when
             # the artifact is linked (SPEC 8.23.15). Two modules that declare
@@ -2986,7 +3017,11 @@ class ZigBackend(BackendBase):
         use_build_graph: bool = False,
     ) -> None:
         super().__init__(trusted=trusted)
-        self.cache_dir = Path(cache_dir or Path.home() / ".cache" / "polyglot-zig")
+        self.cache_dir = Path(
+            cache_dir
+            or os.environ.get("POLYGLOT_CACHE_DIR")
+            or Path.home() / ".cache" / "polyglot-zig"
+        )
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.scope = scope or "default"
         self.optimize = normalize_optimize(optimize)

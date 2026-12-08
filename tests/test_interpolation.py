@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._native_parity import parity_backends
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -33,7 +35,7 @@ def _run(path: Path, backend: str) -> subprocess.CompletedProcess[str]:
 
 def _run_both(path: Path) -> list[str]:
     stdout: list[str] = []
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         stdout.append(completed.stdout)

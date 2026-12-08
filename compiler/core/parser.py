@@ -147,11 +147,23 @@ from compiler.core.lexer import Token, TokenType
 
 
 class ParseError(Exception):
+    code = "E003"
+
     def __init__(self, msg: str, line: int, col: int):
         super().__init__(f"{msg} at {line}:{col}")
         self.msg = msg
         self.line = line
         self.col = col
+
+    def format(self) -> str:
+        """The shared five-line block, so a syntax error has a code too."""
+        return (
+            f"error[{self.code}]: {self.msg}\n"
+            f"  reason: {self.msg}\n"
+            "  help: check the syntax at the reported location\n"
+            "  note: the parser stopped where the grammar expected the next item\n"
+            f"  at: line {self.line}, column {self.col}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1014,7 +1026,15 @@ class Parser:
         if self.check(TokenType.LT):
             self.advance()
             while not self.check(TokenType.GT):
-                args.append(self.parse_type())
+                # A lifetime argument (`Self::Item<'a>`, `Foo<'a, T>`) is not a
+                # type, but it occupies the same slot. Keeping it as a `TypeName`
+                # whose name is the lifetime lets the arity check count it
+                # without a new node that every pass would have to learn.
+                if self.check(TokenType.LIFETIME):
+                    life = self.advance()
+                    args.append(TypeName(life.line, life.col, life.value, []))
+                else:
+                    args.append(self.parse_type())
                 if not self.eat(TokenType.COMMA):
                     break
             self.expect(TokenType.GT)
@@ -1036,7 +1056,15 @@ class Parser:
 
         if self.check(TokenType.DOTDOT):
             self.advance()
-            return PatRest(tok.line, tok.col)
+            rest = PatRest(tok.line, tok.col)
+            # `..rest` binds the tail instead of discarding it. The backends
+            # already read `PatBinding(inner=PatRest)`; every `..` used to be a
+            # bare rest, so the name was never consumed and `[a, ..rest]` was a
+            # parse error.
+            if self.check(TokenType.IDENT):
+                name = self.advance().value
+                return PatBinding(tok.line, tok.col, name, rest)
+            return rest
 
         if self.check(TokenType.DOTDOTEQ):
             inclusive = self.advance().type == TokenType.DOTDOTEQ
@@ -1198,6 +1226,11 @@ class Parser:
 
         if self.check(TokenType.AMP):
             self.advance()
+            if self.check(TokenType.LIFETIME):
+                # `&'a self` / `&'a x`: a parameter may name the lifetime of the
+                # reference it binds. The pattern does not need the name; the
+                # type side already carries it for the signature.
+                self.advance()
             mutable = bool(self.eat(TokenType.MUT))
             inner = self.parse_pattern()
             return PatRef(tok.line, tok.col, inner, mutable)
@@ -1472,6 +1505,14 @@ class Parser:
                     for part in str(index.value).split("."):
                         if part:
                             left = Field(tok.line, tok.col, left, part)
+                    continue
+                # `expr.await` is a postfix operator, so `work().await` binds
+                # the await to the call result. Without this branch `await`
+                # (a keyword token, not an IDENT) was a parse error and the
+                # only working form was the prefix `await expr`.
+                if self.check(TokenType.AWAIT):
+                    self.advance()
+                    left = Await(tok.line, tok.col, left)
                     continue
                 if not self.check(TokenType.IDENT):
                     self.error("expected field or method name after '.'")

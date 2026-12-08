@@ -1,0 +1,75 @@
+[
+  {
+    "name": "string literal into i64",
+    "source": "fn main() -> i64 {\n    let x: i64 = \"text\";\n    x\n}"
+  },
+  {
+    "name": "bool literal into i64",
+    "source": "fn main() -> i64 {\n    let x: i64 = true;\n    x\n}"
+  },
+  {
+    "name": "char literal into i64",
+    "source": "fn main() -> i64 {\n    let x: i64 = 'a';\n    x\n}"
+  },
+  {
+    "name": "string literal into f64",
+    "source": "fn main() -> f64 {\n    let x: f64 = \"pi\";\n    x\n}"
+  },
+  {
+    "name": "scalar into a collection",
+    "source": "fn main() -> i64 {\n    let v: Vec<i64> = 5;\n    0\n}"
+  },
+  {
+    "name": "wrong argument count",
+    "source": "fn f(a: i64) -> i64 { a }\nfn main() -> i64 {\n    f(1, 2)\n}"
+  },
+  {
+    "name": "implicit pointer-width cast",
+    "source": "fn main() -> i64 {\n    let n: usize = 5;\n    let x: i64 = n;\n    x\n}"
+  },
+  {
+    "name": "use after move",
+    "source": "fn main() -> i64 {\n    let s = \"a\".to_string();\n    let t = s;\n    s.len() as i64 + t.len() as i64\n}"
+  },
+  {
+    "name": "unsupported box pattern",
+    "source": "fn f(x: Box<i64>) -> i64 { match x { box value => *value } }",
+    "divergence": true
+  },
+  {
+    "name": "malformed integer parse",
+    "source": "fn bad() -> i64 { \"nope\".parse::<i64>() }"
+  },
+  {
+    "name": "two mutable borrows of one place",
+    "source": "fn main() {\n    let mut v: Vec<i64> = Vec::new();\n    let a = &mut v;\n    let b = &mut v;\n    print(a.len());\n    print(b.len());\n}"
+  },
+  {
+    "name": "reference returned to a local",
+    "source": "fn f() -> &i64 {\n    let x = 1;\n    &x\n}\n\nfn main() { }"
+  },
+  {
+    "name": "trait bound not satisfied by a concrete argument",
+    "source": "trait Speak {\n    fn speak(&self) -> i64;\n}\n\nstruct Rock { }\n\nfn talk<T: Speak>(t: T) -> i64 {\n    t.speak()\n}\n\nfn main() {\n    let r = Rock { };\n    print(talk(r));\n}\n"
+  },
+  {
+    "name": "impl declares an associated type the trait does not",
+    "source": "trait Container {\n    type Item;\n    fn get(&self) -> i64;\n}\n\nstruct Boxed { value: i64 }\n\nimpl Container for Boxed {\n    type Wrong = i64;\n    fn get(&self) -> i64 { 1 }\n}\n"
+  },
+  {
+    "name": "an Rc captured by a spawned thread",
+    "source": "use std::thread;\n\nfn main() {\n    let a = Rc::new(5);\n    let h = thread::spawn(|| {\n        print(a.strong_count());\n    });\n    h.join();\n}\n"
+  },
+  {
+    "name": "a push inside a for loop over &v",
+    "source": "fn main() {\n    let mut v: Vec<i64> = Vec::new();\n    v.push(1);\n    for x in &v {\n        v.push(2);\n    }\n}\n"
+  },
+  {
+    "name": "an iterator counted and flat-mapped",
+    "source": "fn main() {\n    let v: Vec<i64> = vec![1, 2, 3];\n    print(v.iter().filter(|x| *x > 1).count());\n    let out: Vec<i64> = v.iter().flat_map(|x| vec![*x, *x]).collect();\n    print(out.len());\n}\n"
+  },
+  {
+    "name": "a named rest binds the tail of an array pattern",
+    "source": "fn main() {\n    let a: [i64; 3] = [1, 2, 3];\n    match a {\n        [first, ..rest] => {\n            print(first);\n            print(rest.len());\n        }\n        _ => { print(0); }\n    }\n}\n"
+  }
+]

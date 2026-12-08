@@ -32,6 +32,12 @@ wasm = [
 [project.scripts]
 polyglot = "api.cli:main"
 
+[tool.uv]
+# The lock file is the authority for tool versions; `make` runs with
+# `--frozen` so a gate never rewrites it. uv 0.9 or newer understands the
+# lock revision in the repository.
+required-version = ">=0.9"
+
 [tool.setuptools]
 # Top-level modules shipped in the wheel. Test modules (tests/) and developer
 # tooling (tools/) are intentionally excluded: package discovery below only
@@ -85,12 +91,25 @@ markers = [
 # (pytest-xdist is a dev dependency). `--dist worksteal` hands idle workers
 # more work as they finish, which matters because the native/cargo tests vary
 # a lot in cost; `--dist load` can leave a worker stuck on one long module
-# while the others drain. `--basetemp` keeps every worker's tmp_path out of the
-# repository and off the default system temp, so a stale cache is easy to
-# purge (`rm -rf /tmp/polyglot-pytest`) and never shows up in `git status`.
-addopts = "-m 'not slow and not generated_heavy and not jit and not integration' -n auto --dist worksteal --basetemp=/tmp/polyglot-pytest"
+# while the others drain.
+#
+# `--basetemp` lives under build/ rather than the system temp directory. Test
+# trees are the largest thing this suite writes, and keeping them inside the
+# repository means `make clean` reclaims them in one step, the space they use is
+# visible next to the work that produced it, and a full system temp on a CI host
+# can no longer turn a passing test into `OSError: [Errno 28]`. build/ is
+# ignored by git.
+addopts = "-m 'not slow and not generated_heavy and not jit and not integration' -n auto --dist worksteal --basetemp=build/pytest-tmp"
 
 [tool.pylint.main]
+# Only `pylint -E` runs: error and fatal messages are the ones ruff's pyflakes
+# half does not reach in this codebase, where a symbol that exists only at run
+# time (`sys.monitoring`, `ctypes`, a `__getattr__` on the package) reads as
+# `no-member` to a static checker and as a crash to a user. Convention, refactor
+# and warning classes stay with ruff and the formatter, so a full `pylint` run is
+# not a gate and is not expected to be clean; there is no `disable` list here
+# because a policy that is never executed is worse than one that is documented.
+# deferred-pylint.md records what is out of scope and why.
 ignore = ["venv", ".venv", "env", ".env", "CVS", ".git", "__pycache__"]
 ignore-paths = [
     "(^|.*/)\\.venv(/.*|$)",
@@ -101,12 +120,24 @@ ignore-paths = [
     "(^|.*/)bootstrap/build(/.*|$)",
     "(^|.*/)polyglot_lang\\.egg-info(/.*|$)",
 ]
-score = true
+score = false
 reports = false
 
 [tool.pylint.typecheck]
-# Dynamic/runtime attributes that static analysis cannot resolve reliably.
-generated-members = ["inspect.CO_*", "sys.monitoring.*"]
+# Attributes whose existence a static brain cannot settle, named once here
+# instead of papered over per call site: `inspect`'s CO_* constants (astroid's
+# inspect brain never learned them) and `sys.monitoring` (3.12+ only, imported
+# lazily by the hotpatch layer, absent on an older interpreter by design).
+# Named members, not a wildcard: "sys.monitoring.*" would also hide a typo in
+# one of them, which is the whole reason a second checker is worth running.
+generated-members = [
+    "inspect.CO_*",
+    "sys.monitoring.events",
+    "sys.monitoring.set_events",
+    "sys.monitoring.register_callback",
+    "sys.monitoring.use_tool_id",
+    "sys.monitoring.free_tool_id",
+]
 
 [tool.ruff]
 # The floor is Python 3.10, matching `requires-python`: the source is parsed

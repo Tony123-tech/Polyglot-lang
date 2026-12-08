@@ -14,6 +14,11 @@ package `__getattr__`, generated Rust/Zig symbols loaded at solve time. A
 the user as an `AttributeError` at the worst moment — and it is exactly the
 class a second linter is worth paying for.
 
+The gate paid for itself on its first run: the type inferrer called
+`self._infer_block` on a `while let` body, and the method is named
+`_walk_block`, so every `while let` loop raised `AttributeError` before it
+could report a diagnostic. Nothing in the suite had ever run one.
+
 ## Why convention, refactor and warning classes are not
 
 They would make pylint a second style authority next to ruff and the formatter,
@@ -23,12 +28,16 @@ machine saying it 400 times is not a gate.
 
 ## Attributes declared rather than papered over
 
-`pyproject.toml` under `[tool.pylint.typecheck]` lists the dynamic members
-(`inspect.CO_*`, `sys.monitoring.*`) so that a message about them is a real
-message rather than noise. Two call sites still carry a scoped
-`# pylint: disable=no-member` because the receiver is a local name (`monitoring`)
-that no pattern can match; both sit in `runtime/hotpatch/frames.py`, both name
-the reason.
+`pyproject.toml` under `[tool.pylint.typecheck]` lists the dynamic members by
+name — `inspect.CO_*` and the five `sys.monitoring` entry points this repository
+calls — so that a message about them is a real message rather than noise. A
+wildcard (`sys.monitoring.*`) was the first version and it hid the interesting
+half: a planted `sys.monitoring.bogus(1)` passed silently, where the named list
+reports `E1101` and exits 2. Where the receiver is a local name no pattern can
+match, the suppression is scoped to the function that needs it and names its
+reason: `runtime/hotpatch/frames.py` keeps one pair for `install()` and one for
+`uninstall()`, because the two methods reach the same 3.12+-only API through a
+local alias.
 
 ## If you want more
 

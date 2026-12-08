@@ -11,6 +11,7 @@ from backends.rust.codegen import RustCodegen
 from compiler.analysis.monomorph import monomorphize
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
+from tests._native_parity import parity_backends
 from tests.test_interpolation import ROOT
 
 
@@ -49,7 +50,7 @@ def test_non_exhaustive_enum_runs_on_both_backends(tmp_path: Path) -> None:
 enum Status { Ready, Busy }
 fn main() -> i64 { 0 }
 """
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(source, tmp_path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         assert "0" in completed.stdout
@@ -70,7 +71,7 @@ fn main() -> i64 {
     0
 }
 """
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(source, tmp_path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
@@ -87,7 +88,7 @@ def test_iterator_map_chain_stays_lazy(tmp_path: Path) -> None:
     0
 }
 """
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(source, tmp_path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         assert "[3, 4, 5]" in completed.stdout, (backend, completed.stdout)
@@ -107,7 +108,7 @@ fn main() -> i64 { apply_fn(|x| x + 1, 41) + apply_mut(|x| x + 1, 20) - apply_on
     assert "where F: FnMut(i64) -> i64" in generated
     assert "fn apply_once<F>" in generated
     assert "where F: FnOnce(i64) -> i64" in generated
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(source, tmp_path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         assert completed.stdout.strip().endswith("42"), (backend, completed.stdout)

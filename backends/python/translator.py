@@ -35,6 +35,8 @@ In expression position they raise TranslateError (Rust semantics).
 from __future__ import annotations
 
 import ast
+import asyncio
+import inspect
 import itertools
 import math
 import re
@@ -44,7 +46,16 @@ from functools import cmp_to_key, reduce
 from typing import ClassVar
 
 from backends.base import BackendBase
-from backends.errors import TranslateError, check_host_call_arity, reject_pattern_macro
+from backends.errors import (
+    InvalidIntegerParseLiteralError,
+    LiteralTypeError,
+    TranslateError,
+    check_host_call_arity,
+    is_valid_i64_literal,
+    literal_type_name,
+    reject_pattern_macro,
+    scalar_family_mismatch,
+)
 from backends.python.runtime import (
     HOST_TARGET_WIDTH,
     _iflet_match,
@@ -309,6 +320,11 @@ class TypeAssertionError(Exception):
 
     def __str__(self) -> str:
         return self.format()
+
+
+_COLLECTION_ANNOTATIONS = frozenset(
+    {"Vec", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Option", "Result"}
+)
 
 
 class TypeErrorForBoundary(Exception):
@@ -636,6 +652,34 @@ def _runtime_drop(*values) -> None:
             continue
         value._polyglot_dropped = True
         hook()
+
+
+def _scope_drop(value) -> None:
+    """Run a binding's destructor at the end of its scope, as Rust does.
+
+    CPython would wait for the frame to die, which is the wrong moment for a
+    `break` out of a loop body or a nested block. `_runtime_drop` is idempotent,
+    so a value already dropped or moved is left alone.
+    """
+
+    _runtime_drop(value)
+
+
+def _runtime_mem_forget(value):
+    """`mem::forget(value)`: the destructor never runs.
+
+    The value is not leaked in the Rust sense (Python still owns the object),
+    but the observable contract is the same one the checker enforces: the
+    binding is gone, and no `impl Drop` runs for it.
+    """
+
+    try:
+        value._polyglot_dropped = True
+    except AttributeError:
+        # A slot-only object cannot carry the flag; the value has no
+        # destructor to skip, so forgetting it needs no marker.
+        return
+    return
 
 
 def _runtime_non_exhaustive_match(scrutinee_type: str) -> None:
@@ -1015,6 +1059,81 @@ def _runtime_vec_flatten(values: list) -> list:
 
 def _runtime_vec_chain(left: list, right: list) -> list:
     return list(left) + list(right)
+
+
+def _runtime_block_on(value):
+    """Drive a coroutine to completion on a private event loop.
+
+    The awaited frame really suspends and the loop resumes it, which is what
+    `block_on` promises. Two frames cannot run *at once* yet: nothing here
+    yields to another task, so `join!` will need a scheduler rather than a
+    second call to this function.
+    """
+
+    if not inspect.iscoroutine(value):
+        return value
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError(
+            "`block_on` cannot run inside an event loop; await the value instead"
+        )
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(value)
+    finally:
+        loop.close()
+
+
+async def _runtime_yield_now():
+    """Give the event loop a chance to resume another frame."""
+
+    await asyncio.sleep(0)
+
+
+def _runtime_join(*values):
+    """Run every future to completion on one loop and return their results.
+
+    This is `join!`: the frames interleave, so a `yield_now` inside one frame
+    lets the other make progress. Anything that is not a coroutine is passed
+    through as an already-settled value.
+    """
+
+    coros = [value for value in values if inspect.iscoroutine(value)]
+    if not coros:
+        return list(values)
+    if len(coros) != len(values):
+        for extra in coros:
+            extra.close()
+        raise RuntimeError("`join!` needs a future in every position")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("`join!` cannot run inside an event loop")
+
+    async def gather_all():
+        return list(await asyncio.gather(*values))
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(gather_all())
+    finally:
+        loop.close()
+
+
+def _runtime_vec_count(values: list) -> int:
+    return len(list(values))
+
+
+def _runtime_vec_flat_map(values: list, fn) -> list:
+    flat: list = []
+    for value in values:
+        flat.extend(fn(value))
+    return flat
 
 
 def _runtime_vec_step_by(values: list, step: int) -> list:
@@ -2406,6 +2525,11 @@ class _Strong:
         self.count += 1
         return self
 
+    def strong_count(self) -> int:
+        # `a.strong_count()` on the handle. Without this method the attribute
+        # lookup fell through to the owned value, which has no such name.
+        return self.count
+
     def __getattr__(self, name):
         # An owner handle forwards method calls to the value it owns, so
         # `Arc::new(Mutex::new(x)).lock()` reaches the lock.
@@ -2413,6 +2537,42 @@ class _Strong:
 
     def __repr__(self) -> str:
         return repr(self.value)
+
+
+class _Cell:
+    """`Cell<T>` on the Python backend: interior mutability with no guard.
+
+    Rust only lets `get` out a `Copy` value and `replace`/`take` hand the old
+    one back by value; there is no borrow to check, which is the whole point of
+    the type. The Python object just holds the value, so a `set` is visible to
+    every holder of the handle.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value) -> None:
+        self.value = value
+
+    def replace(self, value):
+        old = self.value
+        self.value = value
+        return old
+
+    def take(self):
+        return self.replace(None)
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
+def _runtime_cell_new(value) -> _Cell:
+    return _Cell(value)
 
 
 def _runtime_strong_new(value) -> _Strong:
@@ -2588,6 +2748,63 @@ _ATOMIC_TYPES = (
     "AtomicU64",
     "AtomicUsize",
 )
+
+
+class _Pin:
+    """`Pin<T>` on a runtime without addresses to pin.
+
+    The promise is enforced statically, by `backends.move_check`: `*p` may copy
+    a Copy value and may not move anything else out. At run time the wrapper
+    only carries its value, because there is no place for a move to break.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    # Rust reaches these through `Deref`, so Python proxies them to the value.
+    # Reads only: no `__setattr__` delegation, because a write to a pinned
+    # value is the mutation the pin exists to refuse.
+    def __len__(self) -> int:
+        return len(self.value)
+
+    def __getitem__(self, key):
+        return self.value[key]
+
+    def __iter__(self):
+        return iter(self.value)
+
+    def __contains__(self, item) -> bool:
+        return item in self.value
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _Pin):
+            return self.value == other.value
+        return self.value == other
+
+    def __hash__(self) -> int:
+        return hash(self.value)
+
+    def __getattr__(self, name: str):
+        """Read through to the pinned value, as Rust's `Deref` autoderef does.
+
+        A method such as `len()` reads the value; nothing here can write to it,
+        because a write would be the mutation the pin exists to refuse.
+        """
+        if name == "value":
+            raise AttributeError(name)
+        return getattr(self.value, name)
+
+    def __repr__(self) -> str:
+        return f"Pin({self.value!r})"
+
+
+def _runtime_pin_new(value) -> _Pin:
+    return _Pin(value)
 
 
 class _Ordering:
@@ -3026,6 +3243,8 @@ def _runtime_deref(value):
         return value.get()
     if isinstance(value, _ManuallyDrop):
         return value.value
+    if isinstance(value, _Pin):
+        return value.value
     return value
 
 
@@ -3123,6 +3342,17 @@ class Translator:
         self._vec_dyn_bindings: dict[str, str] = {}
         self._lane_hint: tuple[str, int, str | None] | None = None
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
+        # How many `async fn` bodies enclose the expression being translated.
+        # `await` is only legal at a depth above zero, and the Python lane needs
+        # the depth to decide between `await` and a refusal.
+        self._async_fn_depth = 0
+        # One entry per open block scope: the droppable bindings that scope
+        # owns, as (name, declaration line). CPython's refcount runs `__del__`
+        # at frame exit, which is far too late for `break` out of a loop body
+        # or for a nested block; these lists let the translator emit the drop
+        # where Rust would.
+        self._drop_scopes: list[list[tuple[str, int]]] = []
+        self._loop_scope_depths: list[int] = []
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
         self._copy_struct_types: set[str] = set()
@@ -3168,6 +3398,9 @@ class Translator:
         self.type_alias_params.clear()
         self._vec_dyn_bindings.clear()
         self._loop_contexts.clear()
+        self._async_fn_depth = 0
+        self._drop_scopes = []
+        self._loop_scope_depths = []
         self._temp_counter = 0
         self._binding_types.clear()
         self._copy_struct_types.clear()
@@ -3422,7 +3655,11 @@ class Translator:
         ns["_LaneMask"] = _LaneMask
         ns["_deref_store"] = _runtime_deref_store
         ns["_strong_count"] = _runtime_strong_count
+        ns["_cell_new"] = _runtime_cell_new
+        ns["_mem_forget"] = _runtime_mem_forget
+        ns["_scope_drop"] = _scope_drop
         ns["_polyglot_deref"] = _runtime_deref
+        ns["_pin_new"] = _runtime_pin_new
         ns["_phantom_data"] = _runtime_phantom_data
         ns["_catch_unwind"] = _runtime_catch_unwind
         ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
@@ -3475,6 +3712,11 @@ class Translator:
         ns["_option_xor"] = _runtime_option_xor
         ns["_vec_flatten"] = _runtime_vec_flatten
         ns["_vec_chain"] = _runtime_vec_chain
+        ns["_vec_count"] = _runtime_vec_count
+        ns["_block_on"] = _runtime_block_on
+        ns["_join"] = _runtime_join
+        ns["_yield_now"] = _runtime_yield_now
+        ns["_vec_flat_map"] = _runtime_vec_flat_map
         ns["_vec_step_by"] = _runtime_vec_step_by
         ns["_vec_split_first"] = _runtime_vec_split_first
         ns["_vec_split_last"] = _runtime_vec_split_last
@@ -3800,6 +4042,8 @@ class Translator:
         previous_return_numeric = self._return_numeric_type
         self._return_numeric_type = self._numeric_type_name(fn.ret)
         previous_return_type_name = self._return_type_name
+        previous_async_depth = self._async_fn_depth
+        self._async_fn_depth = previous_async_depth + (1 if fn.is_async else 0)
         previous_return_type = getattr(self, "_return_type", None)
         self._return_type = fn.ret
         self._return_type_name = (
@@ -3834,6 +4078,7 @@ class Translator:
             self._return_numeric_type = previous_return_numeric
             self._return_type_name = previous_return_type_name
             self._return_type = previous_return_type
+            self._async_fn_depth = previous_async_depth
             self._vec_dyn_bindings = previous_vec_dyn
         if not body:
             body = [ast.Pass()]
@@ -4600,6 +4845,9 @@ class Translator:
 
     def translate_stmt(self, s: Stmt) -> list[ast.stmt]:
         if isinstance(s, LetStmt):
+            pattern = s.pattern
+            if isinstance(pattern, PatIdent):
+                self._note_droppable_binding(pattern.name, s.ty, s.value)
             if (
                 isinstance(s.pattern, PatIdent)
                 and isinstance(s.value, MethodCall)
@@ -4932,6 +5180,7 @@ class Translator:
         previous_slots = set(self._slot_bindings)
         previous_immutable = set(self._immutable_bindings)
         previous_numeric = dict(self._numeric_types)
+        self._drop_scopes.append([])
         try:
             body: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -4947,19 +5196,89 @@ class Translator:
                         body.append(ast.Expr(value=self.translate_expr(block.tail)))
                 else:
                     body.append(ast.Expr(value=self.translate_expr(block.tail)))
+            # A block's own bindings drop at its exit, innermost last, in
+            # reverse declaration order. `_runtime_drop` is idempotent, so a
+            # value already moved or dropped elsewhere is skipped there.
+            for name, _line in reversed(self._drop_scopes[-1]):
+                body.append(self._scope_drop(name))
             if not body:
                 body = [ast.Pass()]
             return body
         finally:
+            self._drop_scopes.pop()
             self._slot_bindings = previous_slots
             self._immutable_bindings = previous_immutable
             self._numeric_types = previous_numeric
+
+    def _scope_drop(self, name: str) -> ast.stmt:
+        return ast.Expr(
+            value=ast.Call(
+                func=ast.Name(id="_scope_drop", ctx=ast.Load()),
+                args=[ast.Name(id=name, ctx=ast.Load())],
+                keywords=[],
+            )
+        )
+
+    def _scope_drop_statements(
+        self, from_depth: int, before_line: int
+    ) -> list[ast.stmt]:
+        """Drops for every open scope at or below `from_depth`.
+
+        Used by `break`/`continue`: the bindings those scopes own are live at
+        the jump, and Rust drops them there. A binding declared after the jump
+        cannot be live, so its declaration line filters it out.
+        """
+        statements: list[ast.stmt] = []
+        for scope in reversed(self._drop_scopes[from_depth:]):
+            for name, line in reversed(scope):
+                if line and before_line and line >= before_line:
+                    continue
+                statements.append(self._scope_drop(name))
+        return statements
+
+    def _note_droppable_binding(
+        self, name: str, annotation: Type | None, value: Expr | None
+    ) -> None:
+        if not self._drop_scopes:
+            return
+        droppable = False
+        if (
+            (
+                isinstance(annotation, TypeName)
+                and annotation.name in self._drop_struct_types
+            )
+            or (
+                isinstance(value, StructLiteral)
+                and value.path.split("::")[-1] in self._drop_struct_types
+            )
+            or isinstance(value, Ident)
+            and self._binding_is_droppable(value.name)
+        ):
+            droppable = True
+        elif (
+            isinstance(value, MethodCall)
+            and value.method == "clone"
+            and isinstance(value.receiver, Ident)
+        ):
+            droppable = self._binding_is_droppable(value.receiver.name)
+        if droppable:
+            self._drop_scopes[-1].append(
+                (name, getattr(annotation, "line", 0) or getattr(value, "line", 0))
+            )
+
+    def _binding_is_droppable(self, name: str) -> bool:
+        return any(name == held for scope in self._drop_scopes for held, _ in scope)
 
     def _binding_type_with_nested(self, ty: TypeName) -> str:
         """Encode a TypeName preserving nested collection kinds (one level)."""
         resolved = self._resolve_alias_type(ty)
         if isinstance(resolved, TypeName):
             ty = resolved
+        if ty.name == "BTreeSet":
+            # The python lane has one ordered-agnostic set: a `BTreeSet` is the
+            # same `set` as a `HashSet`, so the binding type is normalised here
+            # and every set method below reaches the same lowering.
+            return "HashSet"
         if ty.name in {"HashMap", "BTreeMap"} and len(ty.args) >= 2:
             value_ty = ty.args[1]
             if isinstance(value_ty, TypeName) and value_ty.name in {
@@ -5057,6 +5376,20 @@ class Translator:
             if isinstance(s.ty, TypeName)
             else self._expr_variant_type(s.value)
         )
+        # A scalar literal bound to a collection annotation compiles and then
+        # fails on the first method call, far from the mistake. Reject it here
+        # where the annotation still names the intent.
+        if binding_type in _COLLECTION_ANNOTATIONS and isinstance(
+            s.value, (LitInt, LitFloat)
+        ):
+            literal = "integer literal" if isinstance(s.value, LitInt) else "f64"
+            raise LiteralTypeError(
+                literal,
+                binding_type,
+                s.line,
+                s.col,
+                getattr(s.value, "span", None),
+            )
         if (
             binding_type is None
             and s.value is not None
@@ -5247,12 +5580,18 @@ class Translator:
             if not matches:
                 raise TranslateError(f"unknown loop label `{label}`", line, col)
             index = matches[-1]
+        depth = (
+            self._loop_scope_depths[index]
+            if index < len(self._loop_scope_depths)
+            else len(self._drop_scopes)
+        )
+        drops = self._scope_drop_statements(depth, line)
         if index == len(self._loop_contexts) - 1:
-            return [ast.Break() if kind == "break" else ast.Continue()]
+            return drops + [ast.Break() if kind == "break" else ast.Continue()]
         flag = self._loop_contexts[index][1 if kind == "break" else 2]
         if flag is None:
             raise TranslateError(f"loop label `{label}` has no control flag", line, col)
-        return [self._assign_flag(flag), ast.Break()]
+        return drops + [self._assign_flag(flag), ast.Break()]
 
     def _flag_check_statements(self) -> list[ast.stmt]:
         """Emit checks after a loop for control targeting an enclosing loop."""
@@ -5313,10 +5652,12 @@ class Translator:
     ) -> ast.While:
         test = self.translate_expr(w.cond)
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             body = self.translate_block_as_body(w.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
         return ast.While(test=test, body=body, orelse=[])
 
     def translate_while_let(
@@ -5341,10 +5682,12 @@ class Translator:
                 w.pattern.col,
             )
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             body = self.translate_block_as_body(w.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
         for name, value in reversed(list(bindings.items())):
             body.insert(
                 0,
@@ -5411,6 +5754,7 @@ class Translator:
         if slot_name is not None:
             self._slot_bindings.add(slot_name)
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             if isinstance(f.pattern, PatIdent):
                 name = f.pattern.name
@@ -5437,6 +5781,7 @@ class Translator:
                 body = self.translate_block_as_body(f.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
             if slot_name is not None and not slot_was_bound:
                 self._slot_bindings.discard(slot_name)
         return ast.For(target=target, iter=iter_expr, body=body, orelse=[])
@@ -5493,10 +5838,12 @@ class Translator:
         context: tuple[str | None, str | None, str | None] = (None, None, None),
     ) -> ast.While:
         self._loop_contexts.append(context)
+        self._loop_scope_depths.append(len(self._drop_scopes))
         try:
             body = self.translate_block_as_body(lp.body)
         finally:
             self._loop_contexts.pop()
+            self._loop_scope_depths.pop()
         return ast.While(test=ast.Constant(value=True), body=body, orelse=[])
 
     def translate_if_stmt(self, ifx: IfExpr) -> ast.If:
@@ -6512,7 +6859,7 @@ class Translator:
             )
         if isinstance(expr, Paren):
             return self._known_expr_type(expr.inner)
-        return None
+        return literal_type_name(expr)
 
     def _check_call_arguments(self, call: Call) -> None:
         if isinstance(call.func, Ident):
@@ -6531,6 +6878,18 @@ class Translator:
         parameter_types = self._function_signatures.get(name)
         if parameter_types is None:
             return
+        # A call with the wrong number of arguments has no safe lowering; the
+        # host seam's arity table only covers reserved names, so a user `fn`
+        # would otherwise reach Python with `takes N positional arguments`.
+        if len(call.args) != len(parameter_types):
+            expected = len(parameter_types)
+            plural = "" if expected == 1 else "s"
+            raise TranslateError(
+                f"{name} expects {expected} argument{plural}, got {len(call.args)}",
+                call.line,
+                call.col,
+                getattr(call, "span", None),
+            )
         for argument, expected_type in zip(call.args, parameter_types):
             self._check_type_boundary(
                 self._known_expr_type(argument),
@@ -6591,6 +6950,9 @@ class Translator:
                 col,
                 span,
             )
+            return
+        if scalar_family_mismatch(source_type, expected_type):
+            raise LiteralTypeError(source_type, expected_type, line, col, span)
 
     def _check_usize_method_args(self, expr: MethodCall) -> None:
         if expr.method in {"repeat", "is_char_boundary"}:
@@ -6886,6 +7248,14 @@ class Translator:
             "_handle_tail_methods",
         ),
         "first_key_value": ("_handle_collection_methods",),
+        "count": (
+            "_handle_vec_iterator_methods",
+            "_handle_tail_methods",
+        ),
+        "flat_map": (
+            "_handle_vec_iterator_methods",
+            "_handle_tail_methods",
+        ),
         "flatten": (
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
@@ -7725,6 +8095,22 @@ class Translator:
             return ast.Call(
                 func=ast.Name(id="_vec_sum", ctx=ast.Load()),
                 args=[recv],
+                keywords=[],
+            )
+        if e.method == "count" and not e.args and self._is_vec_expr(e.receiver):
+            return ast.Call(
+                func=ast.Name(id="_vec_count", ctx=ast.Load()),
+                args=[recv],
+                keywords=[],
+            )
+        if (
+            e.method == "flat_map"
+            and len(e.args) == 1
+            and self._is_vec_expr(e.receiver)
+        ):
+            return ast.Call(
+                func=ast.Name(id="_vec_flat_map", ctx=ast.Load()),
+                args=[recv, self.translate_expr(e.args[0])],
                 keywords=[],
             )
         if e.method == "product" and not e.args:
@@ -8802,6 +9188,17 @@ class Translator:
                     e.line,
                     e.col,
                 )
+            if (
+                target == "i64"
+                and isinstance(e.receiver, LitStr)
+                and not is_valid_i64_literal(e.receiver.value)
+            ):
+                raise InvalidIntegerParseLiteralError(
+                    e.receiver.value,
+                    e.receiver.line,
+                    e.receiver.col,
+                    getattr(e.receiver, "span", None),
+                )
             return ast.Call(
                 func=ast.Name(id=constructor, ctx=ast.Load()),
                 args=[recv],
@@ -9267,11 +9664,15 @@ class Translator:
                 ["Arc", "new"],
                 ["Rc", "strong_count"],
                 ["Arc", "strong_count"],
+                ["Rc", "clone"],
+                ["Arc", "clone"],
+                ["Cell", "new"],
                 ["RefCell", "new"],
                 ["UnsafeCell", "new"],
                 ["ManuallyDrop", "new"],
                 ["Mutex", "new"],
                 ["RwLock", "new"],
+                ["Pin", "new"],
                 ["Condvar", "new"],
                 ["MaybeUninit", "new"],
                 *[
@@ -9334,6 +9735,16 @@ class Translator:
                         args=[],
                         keywords=[],
                     )
+                if segment == "new" and e.func.segments[0] == "Pin":
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            "`Pin::new` takes one argument", e.line, e.col
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_pin_new", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
                 if segment == "new" and e.func.segments[0] in {"Mutex", "RwLock"}:
                     if len(e.args) != 1:
                         raise TranslateError(
@@ -9361,6 +9772,24 @@ class Translator:
                         args=[self.translate_expr(e.args[0])],
                         keywords=[],
                     )
+                if segment == "clone" and len(e.args) == 1:
+                    # `Rc::clone(&a)` is the associated-function spelling of
+                    # `a.clone()`; both must raise the count once.
+                    return ast.Call(
+                        func=ast.Name(id="_clone", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
+                if segment == "new" and e.func.segments[0] == "Cell":
+                    if len(e.args) != 1:
+                        raise TranslateError(
+                            "`Cell::new` takes one argument", e.line, e.col
+                        )
+                    return ast.Call(
+                        func=ast.Name(id="_cell_new", ctx=ast.Load()),
+                        args=[self.translate_expr(e.args[0])],
+                        keywords=[],
+                    )
                 if segment == "new" and len(e.args) == 1:
                     return ast.Call(
                         func=ast.Name(id="_strong_new", ctx=ast.Load()),
@@ -9377,6 +9806,19 @@ class Translator:
                     f"`{e.func.segments[0]}::{segment}` takes one argument",
                     e.line,
                     e.col,
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments in (["mem", "forget"], ["std", "mem", "forget"])
+                and len(e.args) == 1
+            ):
+                # `mem::forget(x)` ends the value's life without running its
+                # destructor. On Python that means marking it dropped so the
+                # frame-exit `__del__` stays quiet, and running nothing else.
+                return ast.Call(
+                    func=ast.Name(id="_mem_forget", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
                 )
             if (
                 isinstance(e.func, Path)
@@ -9443,6 +9885,21 @@ class Translator:
                 )
             if (
                 isinstance(e.func, Path)
+                and e.func.segments == ["Vec", "new"]
+                and not e.args
+            ):
+                # `Vec<T>` lowers to a Python list; without this branch the
+                # call reached the generic path as a bare `new()`, which no
+                # module defines, and `Vec::new()` failed at run time.
+                return ast.List(elts=[], ctx=ast.Load())
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["Vec", "with_capacity"]
+                and len(e.args) == 1
+            ):
+                return ast.List(elts=[], ctx=ast.Load())
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments == ["HashMap", "new"]
                 and not e.args
             ):
@@ -9450,6 +9907,40 @@ class Translator:
             if (
                 isinstance(e.func, Path)
                 and e.func.segments == ["HashSet", "new"]
+                and not e.args
+            ):
+                return ast.Call(
+                    func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
+                )
+            if not e.args and (
+                (isinstance(e.func, Ident) and e.func.name == "yield_now")
+                or (
+                    isinstance(e.func, Path)
+                    and e.func.segments[-1:] == ["yield_now"]
+                    and e.func.segments[0] in ("yield_now", "task", "std")
+                )
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_yield_now", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            if len(e.args) == 1 and (
+                (isinstance(e.func, Ident) and e.func.name == "block_on")
+                or (
+                    isinstance(e.func, Path)
+                    and e.func.segments[-1:] == ["block_on"]
+                    and e.func.segments[0] in ("block_on", "future", "std")
+                )
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_block_on", ctx=ast.Load()),
+                    args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if (
+                isinstance(e.func, Path)
+                and e.func.segments == ["BTreeSet", "new"]
                 and not e.args
             ):
                 return ast.Call(
@@ -9663,11 +10154,14 @@ class Translator:
         if isinstance(e, MacroCall):
             return self._translate_macro(e)
         if isinstance(e, Await):
-            raise TranslateError(
-                "Await requires async context",
-                e.line,
-                e.col,
-            )
+            if self._async_fn_depth <= 0:
+                raise TranslateError(
+                    "`await` outside an `async fn`: wrap the caller in `async fn` "
+                    "and drive it with `block_on`",
+                    e.line,
+                    e.col,
+                )
+            return ast.Await(value=self.translate_expr(e.expr))
         if isinstance(e, Try):
             if isinstance(e.expr, MethodCall) and e.expr.method == "parse":
                 value = self.translate_expr(e.expr.receiver)
@@ -10043,7 +10537,7 @@ class Translator:
         if (
             isinstance(expr, Call)
             and isinstance(expr.func, Path)
-            and expr.func.segments == ["HashSet", "new"]
+            and expr.func.segments in (["HashSet", "new"], ["BTreeSet", "new"])
         ):
             return "HashSet"
         if isinstance(expr, MethodCall):
@@ -10108,7 +10602,7 @@ class Translator:
         if (
             isinstance(expr, Call)
             and isinstance(expr.func, Path)
-            and expr.func.segments == ["HashSet", "new"]
+            and expr.func.segments in (["HashSet", "new"], ["BTreeSet", "new"])
         ):
             return True
         if isinstance(expr, Paren):
@@ -10358,6 +10852,12 @@ class Translator:
         )
 
     def _translate_macro(self, m: MacroCall) -> ast.expr:
+        if m.path == "join":
+            return ast.Call(
+                func=ast.Name(id="_join", ctx=ast.Load()),
+                args=[self.translate_expr(a) for a in m.args],
+                keywords=[],
+            )
         if m.path == "asm":
             raise TranslateError(
                 "`asm!` needs a register file, and this backend compiles to "

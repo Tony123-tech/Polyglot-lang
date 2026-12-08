@@ -19,6 +19,10 @@ from backends.rust.compiler import NativeBackend
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
+# Caches belong under build/, next to every other artifact this repo writes.
+_BUILD = pathlib.Path(__file__).resolve().parents[1] / "build"
+_BUILD.mkdir(parents=True, exist_ok=True)
+
 # (name, source, expected return value of main)
 ALLOWED = [
     (
@@ -393,9 +397,7 @@ def test_rejected_programs_raise_identical_e009(
         PythonBackend(trusted=True).compile(program)
 
     with pytest.raises(MoveError) as native_error:
-        NativeBackend(cache_dir=pathlib.Path("/tmp/polyglot-move-parity-cache")).build(
-            program
-        )
+        NativeBackend(cache_dir=_BUILD / "move-parity-cache").build(program)
 
     assert (
         str(python_error.value).splitlines()[0]
@@ -419,6 +421,7 @@ def test_e009_text_is_the_standard_five_lines() -> None:
     assert rendered.splitlines()[4].strip().startswith("at: line")
 
 
+@pytest.mark.native
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "name,source,expected", ALLOWED[:3], ids=[case[0] for case in ALLOWED[:3]]
@@ -427,7 +430,5 @@ def test_allowed_programs_build_and_run_natively(
     name: str, source: str, expected: int
 ) -> None:
     program = _program(source)
-    namespace = NativeBackend(
-        cache_dir=pathlib.Path("/tmp/polyglot-move-parity-native")
-    ).compile(program)
+    namespace = NativeBackend(cache_dir=_BUILD / "move-parity-native").compile(program)
     assert namespace["main"]() == expected

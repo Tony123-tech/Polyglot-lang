@@ -168,11 +168,23 @@ class Token:
 
 
 class LexError(Exception):
+    code = "E003"
+
     def __init__(self, msg: str, line: int, col: int):
         super().__init__(f"{msg} at {line}:{col}")
         self.msg = msg
         self.line = line
         self.col = col
+
+    def format(self) -> str:
+        """The shared five-line block, so a lexical error has a code too."""
+        return (
+            f"error[{self.code}]: {self.msg}\n"
+            f"  reason: {self.msg}\n"
+            "  help: close or escape the token at the reported location\n"
+            "  note: the lexer could not form a token from the source\n"
+            f"  at: line {self.line}, column {self.col}"
+        )
 
 
 # ---------------------------------------------------------------------------

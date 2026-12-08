@@ -4,6 +4,7 @@ import pytest
 
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
+from compiler.frontend.errors import PolyglotError
 from zig import compile_zig
 from zig.lowering import lower_zig_ast
 
@@ -24,6 +25,15 @@ def test_zig_saturating_and_arbitrary_bit_width():
     assert ns["sat_sub_u8"](10, 30) == 0
     assert ns["sat_mul_u8"](20, 20) == 255
     assert ns["sat_u24"](16_777_210, 100) == 16_777_215
+
+
+def test_bodyless_function_without_extern_abi_is_a_located_e003():
+    # The line number used to be passed positionally into a keyword-only
+    # helper, so this error path raised TypeError instead of E003.
+    with pytest.raises(PolyglotError) as raised:
+        compile_zig(parse(lex("fn helper(x: i64) -> i64;")))
+    assert raised.value.code == "E003"
+    assert raised.value.line == 1
 
 
 def test_zig_lowering_pass_for_python_fallback():

@@ -338,6 +338,7 @@ def test_i128_u128_above_2_64_native(src, expected, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.native
 def test_float_to_int_truncates_toward_zero_both_backends(tmp_path):
     src = "fn main() -> i64 { let f: f64 = -3.9; f as i64 }"
     assert _run_py(src) == -3
@@ -357,6 +358,7 @@ def test_float_to_int_range_difference_is_documented(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.native
 def test_char_as_i64_both_backends(tmp_path):
     src = "fn main() -> i64 { let c = 'A'; c as i64 }"
     assert _run_py(src) == 65
@@ -396,6 +398,7 @@ def test_native_integer_as_char_other_widths_rejected():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.native
 def test_bool_as_i64_both_backends(tmp_path):
     src = "fn main() -> i64 { let b = true; b as i64 }"
     assert _run_py(src) == 1

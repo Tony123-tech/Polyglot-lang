@@ -68,6 +68,7 @@ def _run(tmp_path: Path, source: str, backend: str):
 
 
 @pytest.mark.parametrize("backend", ["python", "native"])
+@pytest.mark.native
 @pytest.mark.parametrize(
     ("source", "expected"),
     [

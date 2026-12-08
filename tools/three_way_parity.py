@@ -26,6 +26,7 @@ normalized outcomes) are written only when a real mismatch is found.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import io
 import json
 import random
@@ -45,6 +46,33 @@ from tools.build_ci.hard import ci_persist_divergence, ci_scoped_backend_environ
 from tools.diff_fuzz import normalize_error
 
 BACKENDS = ("python", "native", "wasm")
+
+
+class ParityRequirementError(RuntimeError):
+    """A requested backend cannot run on this host at all."""
+
+
+def _wasmtime_available() -> bool:
+    try:
+        return importlib.util.find_spec("wasmtime") is not None
+    except (ImportError, ValueError):  # pragma: no cover - broken installation
+        return False
+
+
+def missing_requirement(backends: Sequence[str]) -> str | None:
+    """The first requested backend this host cannot run, with how to install it.
+
+    A backend that was asked for and cannot run is a broken gate, not a boundary:
+    recording it as a skip would let a job pass while checking nothing, which is
+    how CI once ran the WASM leg without installing wasmtime and reported a
+    divergence on every case. It is named here, before any case executes.
+    """
+    if "wasm" in backends and not _wasmtime_available():
+        return (
+            "the wasm backend needs wasmtime; install polyglot-lang[wasm] "
+            "(CI installs .[dev,wasm])"
+        )
+    return None
 
 
 @dataclass(frozen=True)
@@ -252,6 +280,9 @@ def run_three_way_parity(
     root = Path(cache_root) if cache_root is not None else None
     artifacts = Path(artifacts_dir) if artifacts_dir is not None else None
     active = [name for name in backends if name != "native" or include_native]
+    requirement = missing_requirement(active)
+    if requirement is not None:
+        raise ParityRequirementError(requirement)
 
     for case in matrix:
         report.outcomes[case.case_id] = {}
@@ -354,11 +385,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         import tempfile
 
         cache_root = Path(tempfile.mkdtemp(prefix="polyglot-three-way-parity-"))
-    report = run_three_way_parity(
-        args.seed,
-        cache_root=cache_root,
-        artifacts_dir=args.artifacts,
-    )
+    try:
+        report = run_three_way_parity(
+            args.seed,
+            cache_root=cache_root,
+            artifacts_dir=args.artifacts,
+        )
+    except ParityRequirementError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report.as_dict(), indent=2, sort_keys=True))
     else:
@@ -378,9 +413,11 @@ if __name__ == "__main__":
 __all__ = [
     "BACKENDS",
     "ParityCase",
+    "ParityRequirementError",
     "ThreeWayReport",
     "iter_three_way_cases",
     "main",
+    "missing_requirement",
     "run_three_way_parity",
     "scope_for_case",
 ]

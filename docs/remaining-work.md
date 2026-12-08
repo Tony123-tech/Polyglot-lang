@@ -12,14 +12,13 @@ SPEC clause and a test file per item, and the rows removed from the skip table.
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
 | Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and `yield` generators all sit on the same missing suspended frame. |
-| Memory model | 235 | `Condvar` now pairs with `Mutex` (SPEC 8.23.16, 10.257); what remains is move tracking for `Pin`. Every type here needs an allocation and a drop story that Python, Zig, C99 and WASM can each honour. |
 | Derive codegen | 195 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, and `Hash`/`Ord` plus written-impl precedence since 10.261; what remains is `Deref`, which has no `*T` value to coerce from and would need the deref operator to carry a type. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 | Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-27 item numbers are covered above, one per skip-table row. Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
+26 item numbers are covered above, one per skip-table row. Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
 The FFI/layout tranche has landed in full: `#[repr(C)]`, `#[repr(packed)]`,
 `#[repr(transparent)]` validation, unions, `#[no_mangle]` and `extern "C"` declarations, the lane
 types with masks (SPEC 8.23.17) and the inline-assembly contract (SPEC 8.23.18). The table keeps the
@@ -27,7 +26,51 @@ rest in planned order; no other tranche is started work.
 
 Suggested order, cheapest first while the representation work is still small:
 
-1. Memory model — allocation, drop and atomics across four backends.
-2. Async — needs the memory model for suspended frames.
-3. `Deref` (the last derive-adjacent item), then the tooling tranches; the FFI and
+1. Async — the suspended frame is the one representation the language still lacks;
+   `Pin` landed with its place rule (SPEC 8.23.20, 10.263), which is what the frame
+   needed.
+2. `Deref` (the last derive-adjacent item), then the tooling tranches; the FFI and
    layout tranche has landed in full.
+
+## Gaps left by the Tier 2 semantic pass
+
+The pass closes the shapes it names (SPEC 8.23.21, 10.264); these neighbouring
+shapes stay open and are recorded here so a later change does not rediscover
+them as bugs.
+
+- A borrow in value position, `let r = loop { break &v; };`, fails as
+  `unsupported expression Loop`. The loop-as-value lowering has no result slot
+  yet, so the borrow inside it is never seen; the borrow rule itself is not the
+  blocker.
+- The Rust lane keeps its own `panic!("already borrowed")` text for a `RefCell`
+  conflict. Only the Python lane and the CLI map the guard to the `E009`
+  five-line shape, because there is no `cargo` on this host to read what the
+  native runtime prints. Aligning the native panic message is the remaining
+  half, and it is unverifiable here.
+- `thread::spawn` accepts the zero-argument `||` closure only; `move ||` is
+  refused by name. The `Send` check reads captures from the same closure shape,
+  so relaxing one means teaching the other.
+
+## Tier 3 scope: what this tranche did and did not do
+
+Landed (SPEC 8.23.22, 10.265): `count`, `flat_map`, `BTreeSet` and named rest
+patterns, with `tests/test_tier3_collections_and_patterns.py`. Then the async
+frame (SPEC 8.23.23, 10.266): `expr.await` parses, `await` lowers inside an
+`async fn`, `block_on` drives one frame, `join!(a, b)` interleaves two, and
+`yield_now().await` is a suspension point, with
+`tests/test_tier3_async_frame.py`.
+
+Not landed, and not "done" in any other sense:
+
+- A task scheduler. The frame suspends and two frames take turns on one thread,
+  but there is no `spawn`, no `JoinHandle`, no cancellation, no `select!` and no
+  timer (`sleep`), so nothing can wait on the outside world or be stopped early.
+  `join!` is a single `gather` on one private loop, not a scheduler with a
+  queue.
+- `try { ... }` blocks. `?` propagates and `Result` carries the error, but a
+  scoped try block is a parse error.
+- `const fn` and compile-time evaluation beyond literal folding.
+- `VecDeque` and `LinkedList`: absent, so a program naming them fails at the
+  declaration.
+- Tuple rest with a name (`(a, ..tail)`): refused, while the slice and struct
+  forms work.

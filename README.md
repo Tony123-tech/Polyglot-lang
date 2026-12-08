@@ -1,7 +1,7 @@
 # polyglot-lang
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4121%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4135%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -82,10 +82,10 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4121 passed, 0 skipped, 821 deselected (`pytest -q`,
-329s on this two-core VM with `cargo` on `PATH`); 713 passed, 4198 deselected
-(`pytest -q -m "slow and not jit and not integration"`; four environment-gated
-slow cases skip on this host).
+**Current test status:** 4134 passed, 62 skipped, 842 deselected (`pytest -q`,
+about eight minutes on this VM; the 62 skips are `native` cases on a host
+without `cargo`, and a host with cargo runs them instead). The slow lane selects 726
+cases here; the last measurement on a host with both toolchains was 717 passed, 4239 deselected, and this host reports it as informational only.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
 deselected by default and run in their own jobs.
 

@@ -27,6 +27,7 @@ from runtime.capabilities import (
 )
 from runtime.diagnostics import ERROR_CODES, PillarError
 from runtime.native_bindings import _rust_string, generate_cargo_toml, generate_lib_rs
+from tests._native_parity import parity_backends
 
 
 def test_registry_has_exactly_100_unique_ordered_capabilities():
@@ -58,7 +59,7 @@ def test_rejected_capabilities_are_uniformly_exposed():
     for cap in rejected:
         assert cap.backends == ()
         assert resolve(cap) is None
-        for backend in ("python", "native"):
+        for backend in parity_backends():
             error = reject(cap.name, backend=backend)
             assert error.code == cap.code
             assert cap.name in str(error)
@@ -68,7 +69,7 @@ def test_all_rejections_preserve_code_and_span_on_both_backends():
     for cap in CAPABILITIES:
         if cap.status is not CapabilityStatus.REJECTED:
             continue
-        for backend in ("python", "native"):
+        for backend in parity_backends():
             with pytest.raises(PillarError) as excinfo:
                 invoke(cap.name, backend=backend, span=(3, 9))
             assert excinfo.value.code == cap.code
@@ -163,7 +164,7 @@ def test_namespace_returns_independent_mappings():
 
 
 def test_namespace_rejection_stubs_raise_instead_of_returning_a_error():
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         stub = capability_namespace(backend)["hotpatch_tls_slot_relocate"]
         for call in (
             partial(stub),

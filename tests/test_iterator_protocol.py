@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._native_parity import parity_backends
 from tests.test_interpolation import ROOT
 
 COUNTER_SOURCE = """
@@ -90,7 +91,7 @@ def _run(body: str, tmp_path: Path, backend: str) -> subprocess.CompletedProcess
 
 def _outputs(body: str, tmp_path: Path) -> dict[str, list[str]]:
     seen: dict[str, list[str]] = {}
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(body, tmp_path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         seen[backend] = [line for line in completed.stdout.splitlines() if line.strip()]
@@ -109,7 +110,7 @@ def test_iterator_loop_parity(tmp_path: Path) -> None:
 
 
 def test_vec_for_consumes(tmp_path: Path) -> None:
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(VEC_AFTER, tmp_path, backend)
         assert completed.returncode != 0, backend
         assert "E009" in completed.stderr, (backend, completed.stderr)

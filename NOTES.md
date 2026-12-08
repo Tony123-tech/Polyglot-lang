@@ -37,7 +37,7 @@
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
-**Latest baseline:** 4121 passed, 0 skipped, 821 deselected (fast suite, on the macOS development host, after the `pylint -E` gate landed); slow suite 713 passed, 4 skipped, 4198 deselected. The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
+**Latest baseline:** 4135 passed, 0 skipped, 825 deselected (fast suite, after `Pin` landed); slow suite 717 passed, 4239 deselected (four environment-gated cases skip). The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
 
 **The CI host is not the development host.** Every green figure above was
 measured on a Linux x86_64 box, while the `test` job and one leg of the release
@@ -54,22 +54,6 @@ host without AT&T rather than handed to an assembler that answers with `%rax`.
 Before claiming a slice is green, run the six static gates plus both suites on
 Darwin too; 181 s for the fast lane on an M-series laptop is cheaper than a red
 run nobody reads.
-
-**A policy that is never executed is worse than one that is documented.**
-An unfinished branch had added pylint to the tree with a `disable` list of
-thirty-two checks and a `deferred-pylint.md` explaining the rest. Nothing ran it:
-not `tools/finish.py`, not `make check`, not CI. That is a third style authority
-nobody consults, and a `disable` list is where a rule goes to be forgotten. The
-decision taken was smaller — `pylint -E`, error and fatal messages only, which is
-the class ruff's pyflakes half genuinely cannot reach here, because
-`sys.monitoring`, `ctypes` bindings and a package `__getattr__` are symbols that
-exist at run time and read as `no-member` to a static brain. Ten further
-suppressions in the tree turned out to cover warning and refactor classes that
-nothing runs any more; they were deleted and their reasons kept as comments. The
-`disable` list is gone, the dynamic attributes are declared once in
-`[tool.pylint.typecheck]`, and three tests now fail if the gate lists in
-`tools/finish.py`, the Makefile and CI ever disagree again — which is how the
-previous round of gates went red on a host no one was watching.
 
 **Baseline after the E009 hint slice.** Three tests were added to
 `tests/test_m7_diagnostics.py`, so the fast lane is 3019 passed / 92 skipped /
@@ -4378,6 +4362,143 @@ C99 already emits declaration order, and Python has no field-offset consumer. A 
 struct is rejected where no single layout exists. `#[repr(transparent)]` was already
 validated on Rust (8.23.7); all three rows leave the skip table.
 
-## Pylint cleanup
+## A policy that is never executed — `pylint -E`
 
-- Internal `_fail(...)` helpers that always raise are annotated `-> NoReturn`; pylint otherwise treats post-`_fail` code as reachable (false `possibly-used-before-assignment`).
+`pylint` had been in the dev extras since the first tranche and had never been
+run once: not by a script, not by CI, not by anyone's habit. A linter in that
+state is worse than a documented gap, because the dependency list reads as a
+promise and the repository behaves as if it were kept. The fix was the narrower
+one — run `-E`, errors and fatals only — and the gate paid for itself on the
+first run with two defects that no test had ever touched.
+
+### Bug 1 — `while let` raised `AttributeError` instead of inferring
+
+**Symptom:** a `while let` loop never reached a diagnostic; type inference
+raised `AttributeError: '_ExpressionInferrer' object has no attribute
+'_infer_block'`.
+
+**Cause:** the inferrer has `_walk_block`, `_infer_branch` and `_infer_expr`;
+one call site spelled the first of those `_infer_block`. Nothing exercised a
+`while let` body through expression inference, so the suite stayed green.
+
+**Fix:** the call now names `_walk_block`, and
+`tests/test_types_rollout.py::test_while_let_body_is_inferred` drives a
+`while let Some(x) = xs.pop()` loop and asserts no diagnostics.
+
+**Lesson:** a name that is only read at run time is exactly what a second
+static checker is for. Ruff's pyflakes half resolves ordinary attributes; the
+one class it cannot resolve is also the class a test forgets to cover.
+
+### Bug 2 — a bodyless function without `extern` raised `TypeError`
+
+**Symptom:** a function with a declaration and no body, and no `extern "C"`,
+took the diagnostic path that reports `E003` and raised `TypeError: _fail()
+takes 2 positional arguments but 3 were given` instead.
+
+**Cause:** `_fail` switched to keyword-only parameters for `reason` and
+`help_text`, and one call site still passed `fn.line` third.
+
+**Fix:** `_fail` takes `line: int = 0` and forwards it to `PolyglotError`, and
+the call site says `line=fn.line`. The diagnostic now carries `at: line 1,
+column 0`, and `tests/test_zig_backend.py` asserts the code, the location and
+the fact that it is an `E003` rather than a host exception.
+
+**Lesson:** keyword-only parameters move a mistake from "wrong value" to
+"crash", which is fine only if something runs the call.
+
+### What the gate retired by being true
+
+The remaining findings were statements about the code that were accurate and
+unnecessary to live with: nine `_fail` helpers annotated `-> None` although
+every path raises (now `NoReturn`); a protocol method whose implementations
+accept two more keywords (now declared with `@overload` on the registry that
+knows the concrete class); and four tests reading a dictionary value they never
+asserted the type of (now `isinstance` assertions, which is a better test than
+the suppression would have been).
+
+Two suppressions survive, each inside the function that needs it and each with
+its reason written down: the two hotpatch methods that reach `sys.monitoring`
+through a local alias (a pattern cannot match an alias) and the `api` package's
+`__all__`, which names a PEP 562 lazy attribute that exists only after
+`__getattr__` runs. There is no `disable` key in `pyproject.toml`, and
+`tests/test_finish_script.py` asserts that, so a future contributor cannot
+quietly turn the gate back into a policy nobody executes.
+
+## Issue #5 — the parity stage checked a backend it had never installed
+
+The report was "wasm disagrees with python on CI but not locally, and the value
+changes between runs". Two weeks of looking at the harness found neither
+explanation, because neither was true: the runner had no `wasmtime`, the WASM
+leg returned `E007` ("the wasm backend needs wasmtime") as an *error outcome*,
+and the comparison reported a divergence between `14` and `None`. The
+"changing value" was two entries in one truncated list.
+
+### What made it legible
+
+Both CI jobs installed `.[dev]`, which does not include the `wasm` extra, while
+the stage ran a backend named `wasm`. Nothing in the harness said "this backend
+could not start" — it said "these two backends disagree", which is the one
+sentence guaranteed to send the reader into the wrong file.
+
+`66c1fe1` installs `.[dev,wasm]` in both jobs and the release-gate matrix.
+`21dfb4a` pins `scalar-add` at seed 2026 to the number arithmetic gives (14)
+rather than only comparing the backends to each other — two backends agreeing on
+a wrong value had been a passing test — and prints one line per mismatch with
+both backend names.
+
+### What now cannot recur
+
+`run_three_way_parity` checks the backends it was asked for before the first
+case: a missing runtime raises `ParityRequirementError`, the CLI prints one
+`error:` line and exits 2, and no case executes. The alternative — the harness
+records a skip when `wasmtime` is absent — was rejected on purpose: on 2026-11
+CI was exactly that shape, a gate reporting on a backend it never ran, and the
+skip is what would have made it green.
+
+**Lesson:** when a stage names a backend, the backend's absence is a
+configuration error with a one-line answer, not a data point to reconcile. The
+most expensive mistake in this issue was not the missing extra; it was letting
+the missing extra be expressed as an integer difference.
+
+## `Pin<T>` — a promise the language can keep
+
+Row 235 sat in the skip table for one reason: a pin is a promise about moves,
+and this language had no rule about places to hang the promise on. `Pin` would
+have restated `E009` on bindings and taught nobody anything.
+
+What it can honestly mean here is what `Pin<Box<T>>` means in Rust, and that is
+one rule, not a trait: the wrapper is an ordinary owned value that moves; the
+value inside is a place that may be read when it is `Copy` and may not be moved
+out. `Pin::new` moves a value in; `*p` reads an `i64` and refuses a `String` with
+E009; `&mut *p` has no meaning, because the surface has one access path.
+
+### Bug 1 — the rule matched the value, not the place
+
+The first version of the mutable check tested the type the deref *produced*. By
+then `_deref` had already reduced `Pin<String>` to `String`, so the branch never
+matched and `&mut *p` went through. The fix was to ask the operand, not the
+result: the place is `p`, and `p` is the one that is pinned.
+
+**Lesson:** a checker that inspects what it computed instead of what it was
+given will pass exactly the case it was written for. Both are "the type of an
+expression"; only one is the type of the place.
+
+### Bug 2 — zig emitted a type it could not honour
+
+The zig backend accepted `let p: Pin<i64>`, emitted locals, and let the compiler
+fail with "Zig build-lib failed" — a message about a toolchain, not about a type
+the backend never modelled. It now refuses `Pin` by name, the way c99 and wasm
+already did, before emitting anything.
+
+**Lesson:** the boundary between "this backend does not model that" and "the
+compiler broke" has to be stated by us, because nobody else knows which one it
+is.
+
+### Why the wrapper exists at all
+
+The native side is `PolyglotPin<T>`: a boxed value with `Deref` and no
+`DerefMut`. That is deliberate — it makes Rust say E0507 at build time if the
+checker ever misses a move out, so the promise has two enforcers of different
+kinds. The python side is `_Pin`, which carries the value and proxies the reads
+Rust reaches through `Deref`; nothing there can write, because a write to a
+pinned value is the one thing the pin is for.

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._native_parity import parity_backends
 from tests.test_interpolation import ROOT
 
 
@@ -31,7 +32,7 @@ def _run(path: Path, backend: str = "python") -> subprocess.CompletedProcess[str
 
 
 def _check_output(path: Path, expected: list[str]) -> None:
-    for backend in ("python", "native"):
+    for backend in parity_backends():
         completed = _run(path, backend)
         assert completed.returncode == 0, (backend, completed.stderr)
         lines = [line for line in completed.stdout.splitlines() if line.strip()]

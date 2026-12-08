@@ -217,7 +217,15 @@ class NativeBackend(BackendBase):
         trusted: bool = True,
     ) -> None:
         super().__init__(trusted=trusted)
-        self.cache_dir = Path(cache_dir or Path.home() / ".cache" / "polyglot-native")
+        # `make` points POLYGLOT_CACHE_DIR at build/, so a repository run keeps
+        # every artifact it creates inside one directory that `make clean`
+        # removes. A bare `polyglot` outside this repo still uses the user's
+        # cache, which is the right home for it.
+        self.cache_dir = Path(
+            cache_dir
+            or os.environ.get("POLYGLOT_CACHE_DIR")
+            or Path.home() / ".cache" / "polyglot-native"
+        )
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             self.cache_dir.chmod(0o700)

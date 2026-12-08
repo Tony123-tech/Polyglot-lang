@@ -142,9 +142,11 @@ def test_a_notify_without_a_wait_leaves_the_counter_set() -> None:
 
 
 @pytest.mark.parametrize("backend", ["c99", "zig", "wasm"])
-def test_the_thread_layer_backends_refuse_condvar_by_name(backend: str) -> None:
+def test_the_thread_layer_backends_refuse_condvar_by_name(
+    backend: str, tmp_path: Path
+) -> None:
     source = "fn main() -> i64 { let cv = Condvar::new(); 0 }"
-    path = Path("/tmp") / f"cv-{backend}.poly"
+    path = tmp_path / f"cv-{backend}.poly"
     path.write_text(source, encoding="utf-8")
     result = _run_cli("run", str(path), "--backend", backend)
     assert result.returncode != 0

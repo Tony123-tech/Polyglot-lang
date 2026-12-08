@@ -93,10 +93,19 @@ Python 3.10 or later is required.
 ## Verifying the repository
 
 ```sh
-make check          # lint + format-check + docs-sync + fast tests
+make core           # front end, analysis, diagnostics: no Rust, no Zig
+make check          # format, lint, docs, cross-backend parity, skip gate
 make test-slow      # native/slow suite
 python3 tools/check_docs_sync.py
 ```
+
+`make check` runs its stages cheapest first. `cross-consistency` compiles the
+same bad source on both backends and compares the code, line and column; it
+needs no Rust toolchain because every case fails before cargo. `skip-check`
+re-runs the default suite to record skips, and treats a skip whose reason is a
+missing toolchain as an environment fact rather than a gate failure — on a
+host with cargo it is as strict as before. See
+[diagnostic-spec.md](diagnostic-spec.md).
 
 CI runs the same checks, including `ruff format --check .` and a check
 that the README and SPEC 12.1 pytest baselines agree.

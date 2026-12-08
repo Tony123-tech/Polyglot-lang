@@ -4,7 +4,128 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
-- `pylint -E` becomes a gate. Ruff's pyflakes half cannot see a symbol that only exists at run time, and this repository is built out of them, so a `no-member` typo reached the user as an `AttributeError` instead of a lint failure. The gate runs in `tools/finish.py`, `make check` and CI, covers error and fatal messages only, and carries no repository-wide `disable` list: the dynamic attributes are declared in `[tool.pylint.typecheck]` and one call site keeps a scoped suppression because its receiver is a local name. Ten suppressions of classes nothing runs are gone, with their reasons kept as comments, and a test fails if the three gate lists drift apart or a blanket disable returns (SPEC 9.24, 11.66).
+- Source comments are audited for CJK. The house rule — comments in English,
+  Chinese only in product strings, docs and fixtures — was enforced by reading
+  diffs, which is not a gate. `tools/audit_comments.py` tokenizes the ten
+  source suffixes the repository ships (`.py` through `tokenize`, the rest by
+  their own comment syntax), ignores code spans inside backticks (a comment may
+  quote a string that really ships), and exits 1 listing file, line and text for
+  the rest. It runs as `make lint-comments`, sits in `make check` right after
+  `ruff`, and `--verbose` also lists CJK outside comments as a report rather
+  than a failure.
+
+- `expr.await` parses. `await` is a keyword token, and the postfix `.` branch
+  only accepted an identifier, so `work().await` was `expected field or method
+  name after '.'` and the only usable spelling was the prefix `await work()`.
+
+- `await` inside an `async fn` lowers to `await`. The `Await` branch refused
+  every occurrence with `Await requires async context`, including the legal
+  ones, so an `async fn` body could not await anything; the translator now
+  tracks how deep inside `async fn` it is, and the refusal only fires below
+  that, naming `async fn` and `block_on`.
+
+- `block_on(future)`, `join!(a, b)` and `yield_now().await` drive frames. An
+  `async fn` called from `main` used to hand back a coroutine object that
+  nothing could run; `block_on` runs one on a private loop, `join!` runs two and
+  returns their results, and `yield_now` is the suspension point that makes the
+  interleaving visible.
+
+- `iter().count()` and `iter().flat_map(f)` are iterator operations. Neither
+  name was in the method registry, so translation fell through to the receiver
+  and Python ran `list_iterator.count()`, which asks for an argument; `flat_map`
+  did not exist at all.
+
+- `BTreeSet::new()` is a `set()`, not a bare `new()`. `HashSet` already worked,
+  so the ordered set was the only collection whose constructor reached the
+  undefined name; its binding type is normalised to `HashSet` on the python lane,
+  which does not model ordering.
+
+- `[first, ..rest]` parses and binds the tail. Every `..` used to become a bare
+  rest pattern without consuming the name, so the shape was a parse error even
+  though both backends already knew how to bind it.
+
+- Scope exits drop, on the Python lane. `drop(x)`, an `impl Drop` at the end of
+  a block, the field order inside a dropping struct and the drop before
+  `return` were already right, but `break` and `continue` left the loop body's
+  locals alive until the function returned, so their destructors ran in the
+  wrong order. The translator now records the droppable bindings of every open
+  block and emits the reverse-order drop at the block tail and before a
+  `break`/`continue` that leaves it. `mem::forget(x)` is supported and is a
+  move: the destructor never runs, and using `x` afterwards is `E009`.
+
+- `for x in &v { v.push(1); }` is refused. The loop's borrow has no binding, so
+  the pass never saw it and the mutation went through, although rustc answers
+  E0502. The synthetic holder covers the whole body and closes with the loop,
+  and a list of `&mut self` methods now conflicts with a live shared borrow
+  however that borrow was made.
+
+- Trait conformance is now a shared pre-pass (`backends/trait_conformance.py`),
+  so an impl that does not match its trait and a call that cannot satisfy a
+  bound are `E001` on both lanes, with the same headline and the same line:
+  an associated type the trait never declared, a GAT whose lifetime arity
+  differs from the declaration, a required associated type the impl omits, a
+  `for<'a>` binder the bound never uses (or binds twice), a generic call whose
+  argument type is written down but has no `impl`, and a closure whose declared
+  parameter does not match `for<'a> Fn(&'a T) -> R`.
+
+- `Self::Item<'a>` parses: a lifetime may occupy a type-argument slot, and a
+  parameter may write `&'a self`. Before this, a GAT use site failed with
+  "expected pattern, got LIFETIME" even though the declaration itself parsed.
+
+- The borrow check now refuses the four shapes it used to pass by. A second
+  `&mut` of a place with a live borrow, any use of a place under a live `&mut`,
+  a `&local` returned from a function, and a parameter returned under a
+  lifetime the return type does not promise each get a five-line `E009`;
+  two-input elision without a named lifetime is refused as "cannot infer" rather
+  than guessed. The rule is one branch in the shared pass, so both backends
+  refuse the same program with the same text; `tests/test_tier2_borrow_regions.py`
+  covers ten shapes and `tests/consistency-cases.json` grew to twelve cases.
+
+- `RefCell`'s run-time guard speaks the same `E009` as the pass. A refused
+  `borrow` or `borrow_mut` used to surface as `error: already borrowed` plus a
+  `RuntimeError` note; the CLI now maps it to a five-line diagnostic that names
+  the earlier guard and tells you to drop it first.
+
+- `Vec::new()` lowers to an empty list on the python lane. `HashMap::new` and
+  `HashSet::new` had lowering branches; `Vec::new` did not, so a program that
+  compiled produced `name 'new' is not defined` at run time — every
+  `let mut v: Vec<i64> = Vec::new(); v.push(x);` in the docs was broken on
+  execution while `check` stayed green. `Vec::with_capacity(n)` takes the same
+  branch, since the list has no capacity to honour.
+
+- `Pin<T>` lands with the one rule it can honestly keep: `Pin::new(value)` moves
+  a value in, `*p` reads a `Copy` value and refuses to move anything else out
+  with a five-line `E009`, and `&mut *p` is refused with its own sentence
+  (SPEC 8.23.20, 10.263). The rule is one branch in the shared move checker, so
+  the python and native backends reject the same program with the same text;
+  native backs it with `PolyglotPin<T>` (`Deref`, no `DerefMut`, so Rust's
+  E0507 says the same thing) and python with a `_Pin` that proxies reads. c99
+  and wasm refused the type by name already; zig accepted it, reached its
+  emitter and failed as "Zig build-lib failed", and now refuses it by name too.
+
+- The three-way parity stage refuses to report on a backend it cannot run. CI
+  installed `.[dev]`, which excludes `wasmtime`, while the stage asked for `wasm`
+  on all four fixed seeds: each case recorded `E007` as an outcome, the
+  comparison read `14` against `None` as a divergence, and the run looked like a
+  nondeterministic numeric bug rather than a missing dependency (issue #5).
+  `run_three_way_parity` now names the requirement before the first case —
+  `the wasm backend needs wasmtime; install polyglot-lang[wasm]` — and the CLI
+  exits 2 with that line instead of exiting 1 with a mismatch (SPEC 9.20, 11.67).
+
+- `pylint -E` becomes a gate next to ruff, in `tools/finish.py`, `make check`
+  and CI. The repository had listed pylint as a dev dependency for months and
+  had never run it; turning it on with errors and fatals only — no convention,
+  refactor or warning class, and no repository-wide disable list — found two
+  real bugs on the first run. A `while let` loop called `self._infer_block`,
+  which is named `_walk_block`, so every `while let` raised `AttributeError`
+  before it could report a diagnostic; and a function with a declaration but no
+  body and no `extern "C"` reached a diagnostic path that passed the line
+  position for a keyword-only parameter, so it raised `TypeError` instead of
+  `E003`. Turning the gate on also retired nine messages that were true
+  statements about the code: `_fail` helpers annotated `-> None` although they
+  always raise (now `NoReturn`), a protocol method whose implementations take
+  two more keywords (now an overload), and four tests that assumed a dictionary
+  value's type instead of asserting it (SPEC 9.24, 11.66).
 
 - A c99 artifact loads on Darwin. The linker stamps the output path into a
   Mach-O library as its `install_name`, and the build wrote the library under
