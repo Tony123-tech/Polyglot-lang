@@ -60,6 +60,15 @@ PLAIN: dict[str, str] = {
         "The name in another file is private. Add `pub` to the declaration, or keep "
         "the call inside that file."
     ),
+    "E017": ("These units are different. Convert with `as` first."),
+    "E016": ("`with` changed a field the base type does not have."),
+    "E015": (
+        "The trailing block goes into the last parameter, which is not a callable here."
+    ),
+    "E014": (
+        "A guard must exit the scope when it fails. Add `return`, `break`, `continue` "
+        "or `panic!` to the else block."
+    ),
     "E012": (
         "Two files export the same name. Write `file::name` to say which one you mean."
     ),

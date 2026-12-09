@@ -148,6 +148,9 @@ class TypeName(Node):
 
     name: str
     args: list[Type] = field(default_factory=list)
+    #: Unit of measure on a numeric primitive, e.g. `f64<m/s>` (R1-4).
+    #: Erased before code generation; `f64<m>` lowers exactly like `f64`.
+    unit: str | None = None
 
 
 @dataclass
@@ -272,6 +275,8 @@ def type_display_name(ty: Type | None) -> str:
     if ty is None:
         return "()"
     if isinstance(ty, TypeName):
+        if ty.unit:
+            return f"{ty.name}<{ty.unit}>"
         if not ty.args:
             return ty.name
         args = ", ".join(type_display_name(arg) for arg in ty.args)
@@ -447,12 +452,16 @@ Pattern = (
 class LitInt(Node):
     value: int
     raw: str
+    #: Unit suffix such as `ms` in `10_ms` (R1-4); None means dimensionless.
+    unit: str | None = None
 
 
 @dataclass
 class LitFloat(Node):
     value: float
     raw: str
+    #: Unit suffix such as `km` in `12.5_km` (R1-4); None means dimensionless.
+    unit: str | None = None
 
 
 @dataclass
@@ -541,6 +550,34 @@ class Field(Node):
 class Index(Node):
     receiver: Expr
     index: Expr
+
+
+@dataclass
+class OptChain(Node):
+    """`a?.b?.c` / `a?[i]`: short-circuit to `None` at the first absent step.
+
+    Steps are `("field", name)` or `("index", expr)`. A method step is not
+    part of R1 because the result of a method is not known to be `Option`
+    without a type-directed rule the front end does not have yet.
+    """
+
+    base: Expr
+    steps: list[tuple[str, object]]
+
+
+@dataclass
+class MethodRef(Node):
+    """`&.name`: a one-argument callable that invokes `name` on its argument."""
+
+    name: str
+
+
+@dataclass
+class StructUpdate(Node):
+    """`expr with { field: value, .. }`: a new value, listed fields replaced."""
+
+    base: Expr
+    fields: list[tuple[str, Expr]]
 
 
 @dataclass
@@ -761,6 +798,9 @@ Expr = (
     | MethodCall
     | Field
     | Index
+    | OptChain
+    | MethodRef
+    | StructUpdate
     | TupleExpr
     | ArrayExpr
     | RepeatArray
@@ -828,7 +868,33 @@ class DeferStmt(Node):
     body: Block | Expr
 
 
-Stmt = LetStmt | ExprStmt | ItemStmt | ErrDeferStmt | DeferStmt | CatchBlock
+@dataclass
+class GuardLet(Node):
+    """`guard let PAT = EXPR else BLOCK`: bind, or leave the enclosing scope."""
+
+    pattern: Pattern
+    value: Expr
+    else_block: Block
+
+
+@dataclass
+class GuardCond(Node):
+    """`guard COND else BLOCK`: continue when COND holds, else leave the scope."""
+
+    cond: Expr
+    else_block: Block
+
+
+Stmt = (
+    LetStmt
+    | ExprStmt
+    | ItemStmt
+    | ErrDeferStmt
+    | DeferStmt
+    | CatchBlock
+    | GuardLet
+    | GuardCond
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1009,6 +1075,19 @@ class Attr(Node):
     keyed: bool = False
 
 
+@dataclass
+class UnitDecl(Node):
+    """`unit ms;` or `unit ms = 0.001 s;` — a unit of measure (R1-4).
+
+    `scale` is the literal factor relative to `base`; a base unit has both
+    fields set to None and defines its own dimension.
+    """
+
+    name: str
+    scale: Expr | None = None
+    base: str | None = None
+
+
 Item = (
     FnDecl
     | StructDecl
@@ -1023,4 +1102,5 @@ Item = (
     | TypeAlias
     | IncludeDecl
     | ImportDecl
+    | UnitDecl
 )
