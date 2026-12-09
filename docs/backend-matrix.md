@@ -262,6 +262,22 @@ cargo 1.97 其實在本機，只係唔喺 `PATH`（`~/.cargo/bin`）。將佢加
 > 硬補需要自建 extension trait，本輪唔做，按名以 E003 拒絕而唔係靜默降級（SPEC 1.7）。
 > `?[` 同理：`Vec::get` 回 `&T`，要靠 clone 才對得上 python lane 嘅值語義，留待下一輪。
 
+## 9.5 Round 2-1 計算表達式（2026-12-10 實測）
+
+`result { .. }` 與 `option { .. }` 在**parser 內**就被改寫成普通 `match`（SPEC 15），
+所以後端不需要認識這個語法，也不存在「兩個後端各自實作」的分歧空間。實際情形：
+
+| 後端 | 支援 | 依據 |
+| --- | --- | --- |
+| python | 是 | 端到端測試：成功值、第一步失敗、第二步失敗、`option`、巢狀、`return!` |
+| native | 同一棵樹 | 產出的文字是巢狀 `match`；撰寫主機無 cargo，只驗文字結構，未經 rustc |
+| c99 / zig / wasm / jit | 未實測 | 未新增 AST 節點；能降 `match` 的 lane 本來就能承接，但本輪沒有實際跑過 |
+
+被拒的三種寫法（`let!` 不在 scope 內、`return!` 不在 scope 內、scope 內用 `?`）
+都在 parser 就報 E003，帶原始行號與欄位，不會指向改寫後的 `match`。
+使用者自訂 builder（`bind`／`wrap` 由值解析）**不在**本輪：它要落成兩個 lane 的泛型
+關聯方法，而 native 在本機無法驗證，留待 Round 3（SPEC 15.5）。
+
 ## 10. 維護規則
 
 - 新增任何標準庫函數 → 同一 PR 內要加矩陣行，否則 CI 紅。

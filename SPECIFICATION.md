@@ -1816,7 +1816,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4317 passed, 62 skipped, 839 deselected (about ten minutes on
+- `pytest -q`: 4330 passed, 62 skipped, 839 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases when `cargo` is not on `PATH` — a
   host with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
@@ -2296,3 +2296,104 @@ compared folded, so `lenght` against `Length` still matches. Hinting adds a
 | `#[extend]` | yes | yes (same as `impl`) | E003 by name |
 | `unit` / `f64<u>` | checked, then erased | checked, then erased | checked, then erased |
 | did-you-mean | yes | yes (shared engine) | shared engine |
+
+## 15. Computation expressions (Round 2-1)
+
+A scope removes the `match` ladder a chain of fallible steps would otherwise
+need. It is **syntax**: the parser rewrites it into an ordinary `match` before
+any backend sees the tree, so no backend implements this section and no
+backend can disagree about it. The two carriers shipped here are `result` and
+`option`; a user-defined builder is deferred (Section 15.5).
+
+### 15.1 Scope form
+
+```
+fn pair(a: i64, b: i64) -> Result<i64, String> {
+    result {
+        let! x = one(a);
+        let! y = one(b);
+        return x + y;
+    }
+}
+```
+
+A scope is `result { .. }` or `option { .. }` in expression position. The braces
+hold statements, ending in a value or a `return`. A scope is an expression, so
+it may be bound (`let p = result { .. };`), returned, or passed as an argument.
+
+A struct literal whose name happens to be `result` is still a struct literal:
+the body decides. A body that starts with a field (`name:`, `name,`, `name`,
+`..rest` or `}`) is a literal; anything else is a scope (Section 15.2 makes the
+distinction load-bearing because the other reading was a silent misparse).
+
+### 15.2 Bindings and the value
+
+- `let! PAT = EXPR` binds the payload of the successful case (`Ok` for
+  `result`, `Some` for `option`) and carries the rest of the scope as the
+  continuation. `EXPR` must be present.
+- Plain statements (including plain `let`) are allowed between bindings and run
+  in source order, inside the continuation of the binding above them.
+- The scope ends in a value expression, or in `return VALUE`. Both are wrapped:
+  `Ok(VALUE)` / `Some(VALUE)`. A value already written as `Ok(..)`, `Some(..)`
+  or `None` is not wrapped a second time.
+- `return! EXPR` yields `EXPR` itself without wrapping, which is the spelling for
+  passing an already-carried value through (`return! inner`).
+- `return`/`return!` may only be the **last** statement of a scope. They mean the
+  scope's value, never the enclosing function's return.
+- In `result`, the failure path re-emits the same `Err` payload. In `option`,
+  the failure path is `None`.
+- Scopes nest; the inner one closes at its own closing brace.
+
+### 15.3 What is refused
+
+| Construct | Result |
+| --- | --- |
+| `let!` outside a scope | E003, "`let!` is only valid inside a `result` or `option` scope" |
+| `return!` outside a scope | E003, same shape for `return!` |
+| `?` inside a scope | E003, "`?` exits the enclosing function, not the scope; use `let!`" |
+| `return` not last in a scope | E003, "must be its last statement" |
+| `return` with no value in a scope | E003, "`return` inside a scope needs a value" |
+| a scope ending in `Err(..)` | E003, "cannot end in `Err`; use `return!`" |
+| a scope with no value and no `return` | E003, "must end with a value or `return`" |
+
+All of these are parse-time, so the diagnostic carries the line and column of
+the offending token rather than of the rewritten `match`.
+
+### 15.4 Desugaring
+
+```
+result { let! x = e1; let! y = e2; return t }
+```
+
+becomes
+
+```
+match e1 {
+    Ok(x) => match e2 {
+        Ok(y) => Ok(t),
+        Err(__scope_err) => Err(__scope_err),
+    },
+    Err(__scope_err) => Err(__scope_err),
+}
+```
+
+`option` substitutes `Some`/`None`. Plain statements between bindings become a
+block wrapping the continuation, so `let! a = ..; log(a); let! b = ..; v` reads
+`Ok(a) => { log(a); <continuation> }`.
+
+### 15.5 Deferred: user-defined builders
+
+The F# shape with a builder type (`bind`/`wrap` resolved from a user value) is
+**not** in this section. It would lower to generic associated methods on both
+lanes, and the native lane could not be verified on the authoring host (no
+cargo), so shipping it would put an unverified lowering behind a new syntax.
+The two carriers above cover the error-propagation case the feature exists for;
+a builder form is Round 3 material.
+
+### 15.6 Backend coverage
+
+| Lane | Support |
+| --- | --- |
+| Python | yes, tested end to end (values, both failure positions, nesting) |
+| Native (Rust) | same tree; the generated text is a nested `match`. Verified as text, not by `rustc` on the authoring host (no cargo) |
+| c99 / zig / wasm / jit | no new node is introduced; a lane that lowers `match` over `Result`/`Option` already carries this section. Not exercised for Round 2-1 |

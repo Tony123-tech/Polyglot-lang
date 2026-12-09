@@ -79,6 +79,17 @@ Version history derived from SPECIFICATION.md Section 11.
   are stated in advance), and `#[tracing]` (erased by default, byte-identical
   output when off).
 
+- Round 2-1, computation expressions: `result { .. }` and `option { .. }`
+  scopes with `let!`, `return`, `return!`, plain statements between bindings and
+  nesting. The parser rewrites the scope into an ordinary `match` (SPEC 15), so
+  both tier-1 lanes carry it with no backend code and cannot disagree about it.
+  `?` inside a scope is refused rather than aliased, because it exits the
+  enclosing function; `let!`/`return!` outside a scope and a `return` that is not
+  the last statement are parse errors with the original line and column. A
+  user-defined builder (`bind`/`wrap`) is deferred to Round 3 (SPEC 15.5) because
+  it would need generic associated methods that the native lane cannot be
+  verified for on this host.
+
 - The everyday library names answer instead of leaking the host object. Text
   gains `slice` (a signed index clamps the way a reader expects), `index_of`
   and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,

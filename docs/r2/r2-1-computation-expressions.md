@@ -95,3 +95,36 @@ No new code is introduced, which is why this one goes first.
   is the case most likely to surprise.
 - Error message quality: a diagnostic pointing at the desugared code is useless.
   Every check must run before desugaring, or carry the original span.
+
+## Implementation notes (2026-12-10)
+
+**Shipped:** `result { .. }` and `option { .. }` with `let!`, `return`,
+`return!`, plain statements between bindings, and nesting. The rewrite happens
+in the parser and produces an ordinary `match`, so both tier-1 lanes carry it
+with no backend code. SPEC 15 is normative.
+
+**Changed from the proposal, and why:**
+
+1. **No user-defined builder in this cut.** The proposal resolved a builder
+   value and called its `bind`/`wrap`. Both would lower to generic associated
+   methods, and the native lane cannot be verified on the authoring host
+   (no cargo). Putting unverified lowering behind new syntax is the exact
+   failure the audit named, so the two carriers ship and the builder form moves
+   to Round 3 (SPEC 15.5).
+2. **`?` inside a scope is refused, not aliased to `let!`.** `?` already exits
+   the enclosing function; inside a scope that silently means something
+   different from the surrounding bindings. Refusing it at parse time with the
+   reason is cheaper than documenting the trap.
+3. **`return`/`return!` are last-statement only.** F# allows them anywhere and
+   treats later statements as unreachable. This project has no reachability
+   analysis worth leaning on, so the restriction is stated (SPEC 15.3) rather
+   than half-supported.
+4. **`E014`/`E015`/`E016` were not reused.** Every misuse here is a parse error
+   and reports `E003` with the original line and column, so no new code was
+   claimed. `E018` therefore stays free for R2-2, as that document assumed.
+
+**One bug found while landing it:** the first scope-detection rule only looked
+for `let!` or `return` after the brace, so `result { let x = 1; .. }` parsed as
+an identifier followed by a separate block statement — a silent misparse, not
+an error. The rule now asks whether the body is field-shaped, which is the only
+question that matters (SPEC 15.1).
