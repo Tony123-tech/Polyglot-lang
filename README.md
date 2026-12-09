@@ -81,6 +81,13 @@ this month.
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) — where
   core ends and the experimental frameworks begin, and the order a real split
   would take.
+- [docs/r2/](docs/r2/README.md) — the four Round 2 proposals (computation
+  expressions, structural conformance, lazy streams, `#[tracing]`), written
+  before code, in the order they would land.
+- [docs/triage.md](docs/triage.md) — the label taxonomy, and the four rules that
+  matter more than the labels.
+- [bench/README.md](bench/README.md) — the four benchmark workloads, what each
+  measures, and why the checksum matters more than the timing.
 - [docs/error-codes.md](docs/error-codes.md) — `E001`–`E017` with meanings and SPEC clauses.
 - [docs/cheatsheet.md](docs/cheatsheet.md) — one page to keep beside the editor.
 - [examples/README.md](examples/README.md) — runnable examples next to the tests.
@@ -89,7 +96,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4314 passed, 62 skipped, 839 deselected (`pytest -q`,
+**Current test status:** 4317 passed, 62 skipped, 839 deselected (`pytest -q`,
 about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
 is not on `PATH`, and a host with cargo runs them instead). The slow lane selects 742
 cases here; with cargo on `PATH` this host reports 720 passed, 4446 deselected,

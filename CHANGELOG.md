@@ -56,6 +56,29 @@ Version history derived from SPECIFICATION.md Section 11.
   surface). `tools/cross_consistency.py --report PATH` writes the per-case
   outcome table so the evidence survives the CI log.
 
+- Tooling for reviewing, not gating. `make list-skipped` inventories every skip
+  on this host, split into toolchain gaps and capability gaps, with a JSON
+  record; `tools/check_skips.py` still owns the gate, because the two questions
+  ("did a new skip appear?" and "what is standing right now?") are different.
+  `make bench` measures four workloads (`loop_sum`, `vec_pipeline`,
+  `string_build`, `group_by`) on the Python lane, records a checksum per
+  workload, and writes `build/reports/bench.json` with the host block, because
+  a benchmark that got faster by doing less work is worse than none.
+  `docs/triage.md` fixes the label taxonomy and the four rules that matter more
+  than the labels.
+
+- The first defect the benchmark set found: `String::new()` lowered to a bare
+  `new()` on the Python lane (a `NameError` at run time, where `Vec::new()` had
+  an explicit branch). Fixed next to `String::from`, covered by
+  `tests/test_python_lane_specials.py`.
+
+- Round 2 proposals, written before code: `docs/r2/` holds computation
+  expressions (front-end desugaring, so every backend inherits it), structural
+  conformance (shared typing, claims `E018` for an ambiguous candidate), lazy
+  streams (Python first, native refuses by name, and the borrow and drop rules
+  are stated in advance), and `#[tracing]` (erased by default, byte-identical
+  output when off).
+
 - The everyday library names answer instead of leaking the host object. Text
   gains `slice` (a signed index clamps the way a reader expects), `index_of`
   and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,
