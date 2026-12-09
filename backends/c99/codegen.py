@@ -47,6 +47,62 @@ C_TYPES = {
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
 SCALAR_C_TYPES = {"i64": "long long", "f64": "double", "bool": "int"}
 
+# `f64::PI` and friends are known at translation time, so the python lane turns
+# them into literals; spelling them out here is the same answer without a
+# runtime object, and it keeps the digits identical to the golden lane.
+_F64_CONSTANTS: dict[str, str] = {
+    "INFINITY": "INFINITY",
+    "NEG_INFINITY": "(-INFINITY)",
+    "NAN": "NAN",
+    "EPSILON": "2.220446049250313e-16",
+    "MAX": "1.7976931348623157e308",
+    "MIN": "2.2250738585072014e-308",
+    "PI": "3.141592653589793",
+    "E": "2.718281828459045",
+    "TAU": "6.283185307179586",
+    "SQRT2": "1.4142135623730951",
+    "SQRT1_2": "0.7071067811865476",
+    "LN2": "0.6931471805599453",
+    "LN10": "2.302585092994046",
+    "LOG2E": "1.4426950408889634",
+    "LOG10E": "0.4342944819032518",
+}
+
+# One-argument libm calls. `round` is deliberately absent: the python lane
+# rounds half up (floor(x + 0.5)), while C `round` rounds half away from zero.
+_F64_LIBM_CALLS: dict[str, str] = {
+    "floor": "floor",
+    "ceil": "ceil",
+    "trunc": "trunc",
+    "sqrt": "sqrt",
+    "cbrt": "cbrt",
+    "exp": "exp",
+    "log": "log",
+    "log2": "log2",
+    "log10": "log10",
+    "sin": "sin",
+    "cos": "cos",
+    "tan": "tan",
+    "asin": "asin",
+    "acos": "acos",
+    "atan": "atan",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "asinh": "asinh",
+    "acosh": "acosh",
+    "atanh": "atanh",
+}
+
+_MATH_PRELUDE = (
+    "static double pg_num_round(double x) { return floor(x + 0.5); }",
+    "static double pg_num_clamp_f64(double v, double lo, double hi) "
+    "{ return v < lo ? lo : (v > hi ? hi : v); }",
+    "static double pg_num_min_f64(double a, double b) { return a < b ? a : b; }",
+    "static double pg_num_max_f64(double a, double b) { return a > b ? a : b; }",
+    "static long long pg_num_abs_i64(long long v) { return v < 0 ? -v : v; }",
+)
+
 #: Base scalar C type -> its pointer form, used for by-ref closure captures.
 _SCALAR_PTR_TYPES: dict[str, str] = {
     "long long": "long long *",
@@ -366,6 +422,13 @@ class CCodeGen:
     #: Emitted declarations, in source order.
     declarations: list[str] = field(default_factory=list)
     _sigs: dict[str, _FnSig] = field(default_factory=dict)
+    #: Key C type -> the ``pg_hashmap_<key>_i64`` struct instantiated for it.
+    _maps: dict[str, str] = field(default_factory=dict)
+    #: Element C type -> the ``pg_hashset_<elem>`` struct instantiated for it.
+    _sets: dict[str, str] = field(default_factory=dict)
+    #: Annotation-driven container type for a bare `HashMap::new()` in this `let`.
+    _container_hint: str | None = None
+
     #: Element C type -> the ``pg_vec_<slug>`` struct instantiated for it.
     _vecs: dict[str, str] = field(default_factory=dict)
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
@@ -486,6 +549,9 @@ class CCodeGen:
             "#include <stdint.h>",
             "#include <stdlib.h>",
             "#include <string.h>",
+            "#include <math.h>",
+            "",
+            *_MATH_PRELUDE,
             "",
             *self._vec_prelude(),
         ]
@@ -504,6 +570,7 @@ class CCodeGen:
         header.extend(self._emit_dyn_types())
         header.extend(self._emit_enums())
         header.extend(self._emit_options())
+        header.extend(self._emit_containers())
         header.extend(self._emit_results())
         header.extend(self._emit_result_methods())
         header.extend(self._emit_vec_methods())
@@ -1208,6 +1275,11 @@ class CCodeGen:
                     "    return old;",
                     "}",
                     "",
+                    f"static inline {payload_ct} {struct}_unwrap_or("
+                    f"{struct} o, {payload_ct} d) {{",
+                    f"    return o.tag == {struct}_some ? o.payload.some : d;",
+                    "}",
+                    "",
                 ]
             )
         return lines
@@ -1246,6 +1318,11 @@ class CCodeGen:
                 f"typedef struct {{ {struct}_tag tag; union {{ {ok_ct} ok; {err_ct} err; }} "
                 f"payload; }} {struct};"
             )
+            lines.append(
+                f"static inline {ok_ct} {struct}_unwrap_or({struct} r, {ok_ct} d) {{"
+            )
+            lines.append(f"    return r.tag == {struct}_ok ? r.payload.ok : d;")
+            lines.append("}")
             lines.append("")
         return lines
 
@@ -1264,6 +1341,20 @@ class CCodeGen:
             "",
             "static inline int pg_string_contains(const char *s, const char *p) {",
             "    return strstr(s, p) != 0;",
+            "}",
+            "",
+            "static inline long long pg_string_index_of(const char *s, const char *p) {",
+            "    const char *hit = strstr(s, p);",
+            "    return hit ? (long long)(hit - s) : -1;",
+            "}",
+            "",
+            "static inline long long pg_string_last_index_of(const char *s, const char *p) {",
+            "    long long n = (long long)strlen(s), m = (long long)strlen(p), best = -1;",
+            "    if (m == 0) return n;",
+            "    for (long long i = 0; i + m <= n; i++) {",
+            "        if (memcmp(s + i, p, (size_t)m) == 0) best = i;",
+            "    }",
+            "    return best;",
             "}",
             "",
         ]
@@ -1287,6 +1378,8 @@ class CCodeGen:
         ]
 
     def _owns_heap_ct(self, ct: str) -> bool:
+        if ct.startswith(("pg_hashmap_", "pg_hashset_")):
+            return True
         """True when a value of ``ct`` owns a heap resource a drop releases.
 
         A borrowed ``String`` is a no-op and owns nothing here; scalars and
@@ -1315,6 +1408,8 @@ class CCodeGen:
         return False
 
     def _drop_fn_name(self, ct: str) -> str | None:
+        if ct.startswith(("pg_hashmap_", "pg_hashset_")):
+            return f"__poly_drop_{ct[3:]}"
         """Name of the generated drop primitive for ``ct``, or ``None``."""
         if ct.startswith("pg_dyn_"):
             return f"__poly_drop_{ct}"
@@ -1644,6 +1739,349 @@ class CCodeGen:
     def _is_struct_type(cls, c_type: str) -> bool:
         return c_type.startswith("pg_") and not cls._is_vec_type(c_type)
 
+    # ---- hash containers ---------------------------------------------------
+
+    #: Key C type -> the slug used in a ``pg_hashmap_<key>_i64`` name.
+    _KEY_SLUGS: ClassVar[dict[str, str]] = {
+        "long long": "i64",
+        "const char *": "String",
+    }
+
+    def _container_c_type(self, ty: A.TypeName, line: int) -> str:
+        """Register the C struct behind one ``HashMap``/``HashSet`` instantiation."""
+        if ty.name in {"HashMap", "Map"}:
+            if len(ty.args) != 2:
+                raise C99UnsupportedError("`HashMap` needs two type arguments", line)
+            key_ct = self._type_of(ty.args[0], line)
+            value_ct = self._type_of(ty.args[1], line)
+            if value_ct != C_TYPES["i64"]:
+                raise C99UnsupportedError(
+                    "`HashMap` with a value type other than i64", line
+                )
+            return self._hashmap_c_type(key_ct)
+        elem_ct = self._type_of(ty.args[0], line) if len(ty.args) == 1 else None
+        if elem_ct is None:
+            raise C99UnsupportedError("`HashSet` needs one type argument", line)
+        return self._hashset_c_type(elem_ct)
+
+    def _hashmap_c_type(self, key_ct: str) -> str:
+        slug = self._KEY_SLUGS.get(key_ct)
+        if slug is None:
+            raise C99UnsupportedError(
+                f"`HashMap` keyed by C type {key_ct} (keys are i64 or String)",
+                0,
+            )
+        name = f"pg_hashmap_{slug}_i64"
+        self._maps.setdefault(key_ct, name)
+        self._options.setdefault(C_TYPES["i64"], "pg_option_i64")
+        return name
+
+    def _hashset_c_type(self, elem_ct: str) -> str:
+        slug = self._KEY_SLUGS.get(elem_ct)
+        if slug is None:
+            raise C99UnsupportedError(
+                f"`HashSet` of C type {elem_ct} (elements are i64 or String)", 0
+            )
+        name = f"pg_hashset_{slug}"
+        self._sets.setdefault(elem_ct, name)
+        return name
+
+    def _container_of(self, c_type: str | None) -> tuple[str, str, str] | None:
+        """``(kind, name, key_ct)`` for a container C type, else ``None``."""
+        if not c_type:
+            return None
+        for key_ct, name in self._maps.items():
+            if name == c_type:
+                return ("map", name, key_ct)
+        for key_ct, name in self._sets.items():
+            if name == c_type:
+                return ("set", name, key_ct)
+        return None
+
+    def _emit_containers(self) -> list[str]:
+        """Structs and helpers for every registered ``HashMap``/``HashSet``."""
+        if not self._maps and not self._sets:
+            return []
+        lines = [
+            "static inline void _container_copy_string(const char **dst, "
+            "const char *src) {",
+            "    size_t n = strlen(src) + 1;",
+            "    char *copy = (char *)malloc(n);",
+            "    memcpy(copy, src, n);",
+            "    *dst = copy;",
+            "}",
+            "",
+        ]
+        for key_ct, name in sorted(self._maps.items(), key=lambda kv: kv[1]):
+            lines.extend(self._map_block(key_ct, name))
+        for key_ct, name in sorted(self._sets.items(), key=lambda kv: kv[1]):
+            lines.extend(self._set_block(key_ct, name))
+        return lines
+
+    def _map_block(self, key_ct: str, name: str) -> list[str]:
+        is_str = key_ct == STRING_C_TYPE
+        param = "const char *" if is_str else "long long"
+        eq = "strcmp(m->slots[j].key, key) == 0" if is_str else "m->slots[j].key == key"
+        dup = (
+            "_container_copy_string(&m->slots[j].key, key);"
+            if is_str
+            else "m->slots[j].key = key;"
+        )
+        free_key = "free((void *)m->slots[i].key);" if is_str else ""
+        free_on_remove = (
+            "free((void *)m->slots[j].key); m->slots[j].key = 0;"
+            if is_str
+            else "(void)0;"
+        )
+        hash = (
+            [
+                f"static inline unsigned long long {name}_hash({param} key) {{",
+                "    unsigned long long h = 1469598103934665603ULL;",
+                "    for (const unsigned char *p = (const unsigned char *)key; *p; p++) {",
+                "        h ^= (unsigned long long)*p;",
+                "        h *= 1099511628211ULL;",
+                "    }",
+                "    return h;",
+                "}",
+            ]
+            if is_str
+            else [
+                f"static inline unsigned long long {name}_hash({param} key) {{",
+                "    unsigned long long h = (unsigned long long)key;",
+                "    h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33;",
+                "    return h;",
+                "}",
+            ]
+        )
+        return [
+            f"typedef struct {{ {param} key; long long value; unsigned char state; }} "
+            f"{name}_slot;",
+            f"typedef struct {{ {name}_slot *slots; long long cap; long long len; "
+            f"long long used; }} {name};",
+            "",
+            *hash,
+            "",
+            f"static inline long long {name}_probe({name} *m, {param} key, "
+            "int for_insert);",
+            "",
+            f"static inline void {name}_grow({name} *m, long long want) {{",
+            "    long long ncap = m->cap ? m->cap : 8;",
+            "    while (ncap < want * 2) ncap *= 2;",
+            f"    {name}_slot *old = m->slots;",
+            "    long long oldcap = m->cap;",
+            f"    m->slots = ({name}_slot *)calloc((size_t)ncap, sizeof({name}_slot));",
+            "    m->cap = ncap;",
+            "    m->used = 0;",
+            "    for (long long i = 0; i < oldcap; i++) {",
+            "        if (old[i].state != 1) continue;",
+            f"        long long j = {name}_probe(m, old[i].key, 1);",
+            "        m->slots[j] = old[i];",
+            "        m->slots[j].state = 1;",
+            "        m->used++;",
+            "    }",
+            "    free(old);",
+            "}",
+            "",
+            f"static inline long long {name}_probe({name} *m, {param} key, "
+            "int for_insert) {",
+            "    if (m->cap == 0) return -1;",
+            f"    unsigned long long h = {name}_hash(key);",
+            "    long long mask = m->cap - 1;",
+            "    long long start = (long long)(h & (unsigned long long)mask);",
+            "    long long spare = -1;",
+            "    for (long long step = 0; step < m->cap; step++) {",
+            "        long long j = (start + step) & mask;",
+            "        if (m->slots[j].state == 0) {",
+            "            return for_insert && spare >= 0 ? spare : (for_insert ? j : -1);",
+            "        }",
+            "        if (m->slots[j].state == 2) {",
+            "            if (spare < 0) spare = j;",
+            "            continue;",
+            "        }",
+            f"        if ({eq}) return j;",
+            "    }",
+            "    return for_insert ? spare : -1;",
+            "}",
+            "",
+            f"static inline long long {name}_len(const {name} *m) {{ return m->len; }}",
+            f"static inline int {name}_is_empty(const {name} *m) "
+            "{ return m->len == 0; }",
+            "",
+            f"static inline int {name}_contains_key(const {name} *m, {param} key) {{",
+            f"    long long j = {name}_probe(({name} *)m, key, 0);",
+            "    return j >= 0;",
+            "}",
+            "",
+            f"static inline pg_option_i64 {name}_get(const {name} *m, {param} key) {{",
+            f"    long long j = {name}_probe(({name} *)m, key, 0);",
+            "    if (j < 0) {",
+            "        return (pg_option_i64){ .tag = pg_option_i64_none, "
+            ".payload = { .some = 0 } };",
+            "    }",
+            "    return (pg_option_i64){ .tag = pg_option_i64_some, "
+            ".payload = { .some = m->slots[j].value } };",
+            "}",
+            "",
+            f"static inline pg_option_i64 {name}_insert({name} *m, {param} key, "
+            "long long value) {",
+            "    if (m->cap == 0 || (m->used + 1) * 4 >= m->cap * 3) {",
+            f"        {name}_grow(m, m->len + 1);",
+            "    }",
+            f"    long long j = {name}_probe(m, key, 1);",
+            "    if (j >= 0 && m->slots[j].state == 1) {",
+            "        long long old = m->slots[j].value;",
+            "        m->slots[j].value = value;",
+            "        return (pg_option_i64){ .tag = pg_option_i64_some, "
+            ".payload = { .some = old } };",
+            "    }",
+            "    if (m->slots[j].state == 0) m->used++;",
+            f"    {dup}",
+            "    m->slots[j].value = value;",
+            "    m->slots[j].state = 1;",
+            "    m->len++;",
+            "    return (pg_option_i64){ .tag = pg_option_i64_none, "
+            ".payload = { .some = 0 } };",
+            "}",
+            "",
+            f"static inline pg_option_i64 {name}_remove({name} *m, {param} key) {{",
+            f"    long long j = {name}_probe(m, key, 0);",
+            "    if (j < 0) {",
+            "        return (pg_option_i64){ .tag = pg_option_i64_none, "
+            ".payload = { .some = 0 } };",
+            "    }",
+            "    long long old = m->slots[j].value;",
+            f"    {free_on_remove}",
+            "    m->slots[j].state = 2;",
+            "    m->len--;",
+            "    return (pg_option_i64){ .tag = pg_option_i64_some, "
+            ".payload = { .some = old } };",
+            "}",
+            "",
+            f"static void __poly_drop_{name[3:]}({name} *m) {{",
+            "    for (long long i = 0; i < m->cap; i++) {",
+            "        if (m->slots[i].state != 1) continue;",
+            f"        {free_key}",
+            "    }",
+            "    free(m->slots);",
+            "    m->slots = 0;",
+            "    m->cap = 0;",
+            "    m->len = 0;",
+            "    m->used = 0;",
+            "}",
+            "",
+        ]
+
+    def _set_block(self, elem_ct: str, name: str) -> list[str]:
+        is_str = elem_ct == STRING_C_TYPE
+        param = "const char *" if is_str else "long long"
+        eq = (
+            "strcmp(m->slots[j].value, value) == 0"
+            if is_str
+            else "m->slots[j].value == value"
+        )
+        copy = (
+            "_container_copy_string(&m->slots[j].value, value);"
+            if is_str
+            else "m->slots[j].value = value;"
+        )
+        free_elem = "free((void *)m->slots[i].value);" if is_str else ""
+        return [
+            f"typedef struct {{ {param} value; unsigned char state; }} {name}_slot;",
+            f"typedef struct {{ {name}_slot *slots; long long cap; long long len; "
+            f"long long used; }} {name};",
+            "",
+            f"static inline unsigned long long {name}_hash({param} value) {{",
+            "    unsigned long long h = (unsigned long long)value;",
+            "    h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33;",
+            "    return h;",
+            "}",
+            "",
+            f"static inline long long {name}_probe({name} *m, {param} value, "
+            "int for_insert);",
+            "",
+            f"static inline void {name}_grow({name} *m, long long want) {{",
+            "    long long ncap = m->cap ? m->cap : 8;",
+            "    while (ncap < want * 2) ncap *= 2;",
+            f"    {name}_slot *old = m->slots;",
+            "    long long oldcap = m->cap;",
+            f"    m->slots = ({name}_slot *)calloc((size_t)ncap, sizeof({name}_slot));",
+            "    m->cap = ncap;",
+            "    m->used = 0;",
+            "    for (long long i = 0; i < oldcap; i++) {",
+            "        if (old[i].state != 1) continue;",
+            f"        long long j = {name}_probe(m, old[i].value, 1);",
+            "        m->slots[j] = old[i];",
+            "        m->slots[j].state = 1;",
+            "        m->used++;",
+            "    }",
+            "    free(old);",
+            "}",
+            "",
+            f"static inline long long {name}_probe({name} *m, {param} value, "
+            "int for_insert) {",
+            "    if (m->cap == 0) return -1;",
+            f"    unsigned long long h = {name}_hash(value);",
+            "    long long mask = m->cap - 1;",
+            "    long long start = (long long)(h & (unsigned long long)mask);",
+            "    long long spare = -1;",
+            "    for (long long step = 0; step < m->cap; step++) {",
+            "        long long j = (start + step) & mask;",
+            "        if (m->slots[j].state == 0) {",
+            "            return for_insert && spare >= 0 ? spare : (for_insert ? j : -1);",
+            "        }",
+            "        if (m->slots[j].state == 2) {",
+            "            if (spare < 0) spare = j;",
+            "            continue;",
+            "        }",
+            f"        if ({eq}) return j;",
+            "    }",
+            "    return for_insert ? spare : -1;",
+            "}",
+            "",
+            f"static inline long long {name}_len(const {name} *m) {{ return m->len; }}",
+            f"static inline int {name}_is_empty(const {name} *m) "
+            "{ return m->len == 0; }",
+            "",
+            f"static inline int {name}_contains(const {name} *m, {param} value) {{",
+            f"    long long j = {name}_probe(({name} *)m, value, 0);",
+            "    return j >= 0;",
+            "}",
+            "",
+            f"static inline int {name}_insert({name} *m, {param} value) {{",
+            "    if (m->cap == 0 || (m->used + 1) * 4 >= m->cap * 3) {",
+            f"        {name}_grow(m, m->len + 1);",
+            "    }",
+            f"    long long j = {name}_probe(m, value, 1);",
+            "    if (j >= 0 && m->slots[j].state == 1) return 0;",
+            "    if (m->slots[j].state == 0) m->used++;",
+            f"    {copy}",
+            "    m->slots[j].state = 1;",
+            "    m->len++;",
+            "    return 1;",
+            "}",
+            "",
+            f"static inline int {name}_remove({name} *m, {param} value) {{",
+            f"    long long j = {name}_probe(m, value, 0);",
+            "    if (j < 0) return 0;",
+            "    m->slots[j].state = 2;",
+            "    m->len--;",
+            "    return 1;",
+            "}",
+            "",
+            f"static void __poly_drop_{name[3:]}({name} *m) {{",
+            "    for (long long i = 0; i < m->cap; i++) {",
+            "        if (m->slots[i].state != 1) continue;",
+            f"        {free_elem}",
+            "    }",
+            "    free(m->slots);",
+            "    m->slots = 0;",
+            "    m->cap = 0;",
+            "    m->len = 0;",
+            "    m->used = 0;",
+            "}",
+            "",
+        ]
+
     def _vec_c_type(self, elem_ct: str) -> str:
         """Name the ``pg_vec_<slug>`` instantiation for one element type."""
         slug = VEC_ELEM_SLUGS.get(elem_ct)
@@ -1838,6 +2276,8 @@ class CCodeGen:
                 return self._register_result(ty.args[0], ty.args[1], ty.line or line)
             if not ty.args and ty.name in C_TYPES:
                 return C_TYPES[ty.name]
+            if ty.name in {"HashMap", "Map", "HashSet", "Set"}:
+                return self._container_c_type(ty, ty.line or line)
             if ty.name == "Vec":
                 if (
                     len(ty.args) == 1
@@ -1909,7 +2349,7 @@ class CCodeGen:
         indent: str,
         as_void_tail: bool,
         scope_kind: str = "block",
-        drops_to_params: bool = False,
+        drops_to_params: int = False,
     ) -> list[str]:
         self._push_scope(scope_kind)
         lines: list[str] = []
@@ -2085,18 +2525,25 @@ class CCodeGen:
         self._allow_concat = concat_string
         self._allow_owned_call = owned_call
         hint = None
+        container_hint = None
         if isinstance(stmt.value, A.ArrayExpr) and not stmt.value.elems:
             annotated = (
                 self._type_of(stmt.ty, stmt.line) if stmt.ty is not None else None
             )
             hint = annotated if self._is_vec_type(annotated) else None
+        if stmt.ty is not None:
+            annotated = self._type_of(stmt.ty, stmt.line)
+            if self._container_of(annotated) is not None:
+                container_hint = annotated
         self._vec_hint = hint
+        self._container_hint = container_hint
         try:
             value = self._expr(stmt.value) if stmt.value is not None else None
         finally:
             self._allow_concat = previous_flag
             self._allow_owned_call = False
             self._vec_hint = None
+            self._container_hint = None
         if c_type is None:
             raise C99UnsupportedError(
                 "`let` without an annotation whose type cannot be inferred", stmt.line
@@ -2828,6 +3275,9 @@ class CCodeGen:
         if isinstance(node, A.Ident):
             return self._lookup(node.name, node.line).c_name
         if isinstance(node, A.Path):
+            constant = self._f64_constant(node)
+            if constant is not None:
+                return constant
             return self._enum_path_value(node)
         if isinstance(node, A.OptionSome):
             return self._option_some(node)
@@ -2893,14 +3343,77 @@ class CCodeGen:
             raise C99UnsupportedError(f"binary operator `{node.op}`", node.line)
         return f"({self._expr(node.left)} {c_op} {self._expr(node.right)})"
 
+    def _f64_constant(self, node: A.Path) -> str | None:
+        """`f64::PI` and the rest of the constant table, as a C literal."""
+        segments = node.segments
+        if len(segments) != 2 or segments[0] not in ("f64", "f32"):
+            return None
+        return _F64_CONSTANTS.get(segments[1])
+
+    def _numeric_method(
+        self, node: A.MethodCall, receiver: str, receiver_type: str | None
+    ) -> str | None:
+        """The numeric surface both lanes agree on, written as C calls."""
+        if receiver_type not in ("double", "long long"):
+            return None
+        method = node.method
+        args = [self._expr(arg) for arg in node.args]
+        is_float = receiver_type == "double"
+        if is_float and method in _F64_LIBM_CALLS and not args:
+            return f"{_F64_LIBM_CALLS[method]}({receiver})"
+        if method == "round" and not args:
+            if not is_float:
+                raise C99UnsupportedError("`round()` on an integer", node.line)
+            return f"pg_num_round({receiver})"
+        if method == "abs" and not args:
+            return f"fabs({receiver})" if is_float else f"pg_num_abs_i64({receiver})"
+        if method == "clamp" and len(args) == 2:
+            if not is_float:
+                raise C99UnsupportedError("`clamp()` on an integer", node.line)
+            return f"pg_num_clamp_f64({receiver}, {args[0]}, {args[1]})"
+        if method == "pow" and len(args) == 1:
+            if not is_float:
+                raise C99UnsupportedError("`pow()` on an integer", node.line)
+            return f"pow({receiver}, {args[0]})"
+        if method == "hypot" and len(args) == 1:
+            if not is_float:
+                raise C99UnsupportedError("`hypot()` on an integer", node.line)
+            return f"hypot({receiver}, {args[0]})"
+        if method in ("min", "max") and len(args) == 1:
+            if not is_float:
+                raise C99UnsupportedError(f"`{method}()` on an integer", node.line)
+            helper = "pg_num_min_f64" if method == "min" else "pg_num_max_f64"
+            return f"{helper}({receiver}, {args[0]})"
+        return None
+
     def _method_call(self, node: A.MethodCall) -> str:
         receiver_type = self._infer(node.receiver)
         if receiver_type is not None and receiver_type.startswith("pg_dyn_"):
             return self._dyn_method_call(node, receiver_type)
         receiver = self._expr(node.receiver)
+        numeric = self._numeric_method(node, receiver, receiver_type)
+        if numeric is not None:
+            return numeric
+        container = self._container_of(receiver_type)
+        if container is not None:
+            kind, name, key_ct = container
+            rendered = self._container_method(node, receiver, kind, name, key_ct)
+            if rendered is None:
+                raise C99UnsupportedError(f"`{node.method}()` on `{kind}`", node.line)
+            return rendered
         if receiver_type == STRING_C_TYPE:
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
+            if (
+                node.method in ("index_of", "last_index_of", "find")
+                and len(node.args) == 1
+            ):
+                mapped = {
+                    "index_of": "index_of",
+                    "find": "index_of",
+                    "last_index_of": "last_index_of",
+                }[node.method]
+                return f"pg_string_{mapped}({receiver}, {self._expr(node.args[0])})"
             if (
                 node.method in ("starts_with", "ends_with", "contains")
                 and len(node.args) == 1
@@ -2996,9 +3509,10 @@ class CCodeGen:
             if node.method == "is_none" and not node.args:
                 return f"({receiver}.tag == {receiver_type}_none)"
             if node.method == "unwrap_or" and len(node.args) == 1:
+                # A helper call, not a ternary: the receiver is evaluated once,
+                # so `m.remove(k).unwrap_or(d)` does not remove twice.
                 return (
-                    f"({receiver}.tag == {receiver_type}_some ? "
-                    f"{receiver}.payload.some : {self._expr(node.args[0])})"
+                    f"{receiver_type}_unwrap_or({receiver}, {self._expr(node.args[0])})"
                 )
             if node.method == "take" and not node.args:
                 if not isinstance(node.receiver, A.Ident):
@@ -3018,8 +3532,7 @@ class CCodeGen:
                 return f"({receiver}.tag == {receiver_type}_err)"
             if node.method == "unwrap_or" and len(node.args) == 1:
                 return (
-                    f"({receiver}.tag == {receiver_type}_ok ? "
-                    f"{receiver}.payload.ok : {self._expr(node.args[0])})"
+                    f"{receiver_type}_unwrap_or({receiver}, {self._expr(node.args[0])})"
                 )
             if node.method in ("ok", "err") and not node.args:
                 if not isinstance(node.receiver, A.Ident):
@@ -3407,8 +3920,71 @@ class CCodeGen:
             f"(pg_{enum_name}){{ {constant}, {{ .{variant_name} = {{ {members} }} }} }}"
         )
 
+    def _container_literal(self, node: A.Call) -> str | None:
+        """`HashMap::new()` and `HashSet::new()`, typed by hint or by its own args."""
+        segments = node.func.segments
+        if len(segments) != 2 or segments[1] not in {"new", "with_capacity"}:
+            return None
+        root = segments[0]
+        if root not in {"HashMap", "Map", "HashSet", "Set"}:
+            return None
+        c_type = None
+        if node.func.generic_args:
+            c_type = self._container_c_type(
+                A.TypeName(
+                    name=root,
+                    args=list(node.func.generic_args),
+                    line=node.line,
+                    col=getattr(node, "col", 0),
+                ),
+                node.line,
+            )
+        if c_type is None:
+            c_type = self._container_hint
+        if c_type is None:
+            raise C99UnsupportedError(
+                f"`{root}::new()` without a type annotation to pin its arguments",
+                node.line,
+            )
+        return f"({c_type}){{0}}"
+
+    def _container_method(
+        self, node: A.MethodCall, receiver: str, kind: str, name: str, key_ct: str
+    ) -> str | None:
+        """Map/set methods, written as calls into the generated helpers."""
+        method = node.method
+        args = [self._expr(arg) for arg in node.args]
+        kind_of_ref = self._vec_ref_kind(node.receiver)
+        target = receiver if kind_of_ref is not None else f"&{receiver}"
+        if kind == "map":
+            if method == "insert" and len(args) == 2:
+                return f"{name}_insert({target}, {args[0]}, {args[1]})"
+            if method in {"get", "remove"} and len(args) == 1:
+                return f"{name}_{method}({target}, {args[0]})"
+            if method == "contains_key" and len(args) == 1:
+                return f"{name}_contains_key({target}, {args[0]})"
+            if method == "len" and not args:
+                return f"{name}_len({target})"
+            if method == "is_empty" and not args:
+                return f"{name}_is_empty({target})"
+            return None
+        if method == "insert" and len(args) == 1:
+            return f"{name}_insert({target}, {args[0]})"
+        if method == "contains" and len(args) == 1:
+            return f"{name}_contains({target}, {args[0]})"
+        if method == "remove" and len(args) == 1:
+            return f"{name}_remove({target}, {args[0]})"
+        if method == "len" and not args:
+            return f"{name}_len({target})"
+        if method == "is_empty" and not args:
+            return f"{name}_is_empty({target})"
+        return None
+
     def _call(self, node: A.Call) -> str:
         if isinstance(node.func, A.Path):
+            container = self._container_literal(node)
+            if container is not None:
+                return container
             return self._enum_ctor(node)
         if not isinstance(node.func, A.Ident):
             raise C99UnsupportedError("call to a non-name", node.line)
@@ -3566,6 +4142,18 @@ class CCodeGen:
         if isinstance(node, A.Closure):
             return self._analyze_closure(node).struct_name
         if isinstance(node, A.MethodCall):
+            receiver_type = self._infer(node.receiver)
+            container = self._container_of(receiver_type)
+            if container is not None:
+                kind, _name, _key = container
+                if node.method == "len" and not node.args:
+                    return C_TYPES["i64"]
+                if node.method in {"is_empty", "contains", "contains_key"}:
+                    return C_TYPES["bool"]
+                if kind == "map" and node.method in {"get", "remove", "insert"}:
+                    return "pg_option_i64"
+                if kind == "set" and node.method in {"insert", "remove"}:
+                    return C_TYPES["bool"]
             if node.method == "len" and not node.args:
                 return C_TYPES["i64"]
             if node.method == "is_empty" and not node.args:

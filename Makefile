@@ -18,7 +18,7 @@ BUILD ?= build
 ARTIFACTS ?= .artifacts
 
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
-        format-check docs-sync skip-check cross-consistency check finish \
+        format-check matrix docs-sync skip-check cross-consistency check finish \
         clean clean-all distclean
 
 help:
@@ -67,6 +67,13 @@ docs-sync:
 
 cross-consistency:
 	$(PYTHON) tools/cross_consistency.py
+
+# The cross-backend value matrix. Kept out of `check` on purpose: it builds
+# c99/zig artifacts, which is seconds-to-minutes depending on the host's
+# toolchains. `--strict` means a lane that cannot express a case must own an
+# EX id in matrix/exclusions.json instead of quietly skipping.
+matrix:
+	$(PYTHON) tools/matrix_runner.py --strict
 
 # Ordered cheapest first, so a formatting slip fails in a second instead of
 # after pylint and the full fast suite. skip-check is last because it re-runs

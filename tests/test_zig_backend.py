@@ -208,3 +208,27 @@ def test_zig_user_fn_calls_if_else_and_struct_fields():
     ns = compile_zig(parse(lex(src)))
     assert ns["compute"](6, True) == 12 + 8 + 8
     assert ns["compute"](6, False) == 12 + 0 + 8
+
+
+def test_string_parameters_cross_the_c_abi_as_nul_terminated_pointers():
+    """A `String` parameter must reach the export, not vanish from the shim."""
+    src = """
+    fn s_len(s: String) -> i64 { s.len() as i64 }
+    fn s_index_of(s: String, needle: String) -> i64 { s.index_of(needle) as i64 }
+    fn s_missing(s: String, needle: String) -> i64 { s.index_of(needle) as i64 }
+    fn s_last(s: String, needle: String) -> i64 { s.last_index_of(needle) as i64 }
+    fn s_contains(s: String, needle: String) -> bool { s.contains(needle) }
+    fn s_starts(s: String, prefix: String) -> bool { s.starts_with(prefix) }
+    fn s_ends(s: String, suffix: String) -> bool { s.ends_with(suffix) }
+    fn s_echo(s: String) -> String { s }
+    """
+    ns = compile_zig(parse(lex(src)))
+    assert ns["s_len"](b"hello") == 5
+    assert ns["s_len"](b"") == 0
+    assert ns["s_index_of"](b"abcabc", b"bc") == 1
+    assert ns["s_missing"](b"abc", b"zz") == -1
+    assert ns["s_last"](b"abcabc", b"bc") == 4
+    assert ns["s_contains"](b"abc", b"z") is False
+    assert ns["s_starts"](b"abc", b"ab") is True
+    assert ns["s_ends"](b"abc", b"bc") is True
+    assert ns["s_echo"](b"abc") == b"abc"

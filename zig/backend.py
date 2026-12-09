@@ -223,6 +223,10 @@ def _vector_struct_name(ztype: str) -> str:
 
 
 def _ctypes_for(ztype: str) -> Any:
+    if ztype == "[]const u8":
+        # A String crosses as a NUL-terminated byte pointer, the same spelling
+        # the c99 lane uses, so one ctypes call shape serves both lanes.
+        return ctypes.c_char_p
     shape = _vector_shape(ztype)
     if shape is not None:
         count, scalar = shape
@@ -257,6 +261,8 @@ def _cabi_type(ztype: str) -> str | None:
     """Return the C-ABI spelling of *ztype*, or ``None`` when unsupported."""
     if _vector_shape(ztype) is not None:
         return _vector_struct_name(ztype)
+    if ztype == "[]const u8":
+        return "[*:0]const u8"
     if ztype.startswith("[*]") and "anyopaque" not in ztype:
         return ztype
     if ztype in {"f32", "f64", "bool", "void"}:
@@ -267,6 +273,8 @@ def _cabi_type(ztype: str) -> str | None:
 
 
 def _cabi_arg(name: str, ztype: str) -> str:
+    if ztype == "[]const u8":
+        return f"std.mem.span({name})"
     if _vector_shape(ztype) is not None:
         return f"@bitCast({name}.v)"
     if ztype.startswith("[*]") or ztype in {"f32", "f64", "bool", "u64", "i64"}:
@@ -277,6 +285,9 @@ def _cabi_arg(name: str, ztype: str) -> str:
 
 
 def _cabi_return(ztype: str, cabi: str) -> str:
+    if ztype == "[]const u8":
+        # The slice has no terminator; hand the caller an owned copy that does.
+        return "return _poly_dupz(res);"
     if _vector_shape(ztype) is not None:
         return "return .{ .v = @bitCast(res) };"
     if ztype in {"f32", "f64", "bool", "u64", "i64"}:
@@ -889,6 +900,31 @@ fn _zig_assert(condition: bool, message: []const u8, line: u32, col: u32) void {
 }
 
 const _poly_alloc = std.heap.page_allocator;
+
+// String lookups answer -1 when the needle is absent, the rule the python lane
+// keeps: a caller tests the number, it does not catch an error. Indices are
+// byte offsets here; a multi-byte needle reports the same offset on the c99
+// lane, so the two keep agreeing while the python lane counts code points.
+// Zig 0.17 dropped `Allocator.dupeZ`, so the sentinel tail is spelled by hand:
+// the caller owns the copy and the runtime frees it like any other String.
+fn _poly_dupz(bytes: []const u8) [*:0]const u8 {
+    const buf = _poly_alloc.alloc(u8, bytes.len + 1) catch @panic("out of memory");
+    @memcpy(buf[0..bytes.len], bytes);
+    buf[bytes.len] = 0;
+    return @as([*:0]const u8, @ptrCast(buf.ptr));
+}
+
+fn _poly_str_index_of(hay: []const u8, needle: []const u8) i64 {
+    return if (std.mem.indexOf(u8, hay, needle)) |i| @as(i64, @intCast(i)) else -1;
+}
+
+fn _poly_str_last_index_of(hay: []const u8, needle: []const u8) i64 {
+    return if (std.mem.lastIndexOf(u8, hay, needle)) |i| @as(i64, @intCast(i)) else -1;
+}
+
+fn _poly_str_contains(hay: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, hay, needle) != null;
+}
 
 fn PolyVec(comptime T: type) type {
     return struct {
@@ -2092,6 +2128,12 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_path_text(self, path: str, *, switch_pattern: bool = False) -> str:
         parts = path.split("::")
+        if len(parts) == 2 and parts[0] in ("f64", "f32"):
+            name = parts[1]
+            if name in _FLOAT_CONSTANTS:
+                return _FLOAT_CONSTANTS[name]
+            if name in _SPECIAL_FLOATS:
+                return _SPECIAL_FLOATS[name]
         if len(parts) == 2 and (parts[0], parts[1]) in self._method_names:
             return self._method_names[(parts[0], parts[1])]
         if parts[-1] == "None":
@@ -2553,6 +2595,9 @@ fn PolyVec(comptime T: type) type {
                 else receiver
             )
             return f"{method_fn}({receiver_arg}{', ' if args else ''}{args})"
+        numeric = self._emit_numeric_method(expr, receiver, receiver_type)
+        if numeric is not None:
+            return numeric
         if method == "len":
             return f"({receiver}).len"
         if method in {"to_string", "clone", "as_str", "as_bytes"}:
@@ -2577,6 +2622,23 @@ fn PolyVec(comptime T: type) type {
             return f"if ({receiver}) |_| true else |_| false"
         if method == "is_err":
             return f"!(if ({receiver}) |_| true else |_| false)"
+        if receiver_type == "[]const u8":
+            if method in {"index_of", "find"} and len(expr.args) == 1:
+                return f"_poly_str_index_of({receiver}, {args})"
+            if method == "last_index_of" and len(expr.args) == 1:
+                return f"_poly_str_last_index_of({receiver}, {args})"
+            if method == "contains" and len(expr.args) == 1:
+                return f"_poly_str_contains({receiver}, {args})"
+            if method == "starts_with" and len(expr.args) == 1:
+                return f"std.mem.startsWith(u8, {receiver}, {args})"
+            if method == "ends_with" and len(expr.args) == 1:
+                return f"std.mem.endsWith(u8, {receiver}, {args})"
+            if method in {"to_string", "clone", "as_str"}:
+                return receiver
+            if method == "char_at" and len(expr.args) == 1:
+                return f"({receiver})[@as(usize, @intCast({args}))]"
+            if method == "trim":
+                return f'std.mem.trim(u8, {receiver}, " \\t\\n\\r")'
         if method == "split":
             sep = expr.args[0] if expr.args else None
             helper = (
@@ -2605,6 +2667,52 @@ fn PolyVec(comptime T: type) type {
             types = ", ".join(self._zig_type(arg) for arg in expr.generic_args)
             return f"{receiver}.{method}({types}{', ' if args else ''}{args})"
         return f"{receiver}.{method}({args})"
+
+    def _emit_numeric_method(
+        self, expr: MethodCall, receiver: str, receiver_type: str
+    ) -> str | None:
+        """The numeric surface, answered by Zig's own math surface."""
+        kind = receiver_type.lstrip("*").strip()
+        if kind in ("comptime_float", "comptime_int"):
+            kind = "f64" if kind == "comptime_float" else "i64"
+        is_float = kind in ("f64", "f32")
+        is_int = kind.startswith(("i", "u")) and kind not in ("", "isize", "usize")
+        if not is_float and not is_int:
+            return None
+        method = expr.method
+        args = [self._emit_expr(arg) for arg in expr.args]
+        if method in _ZIG_BUILTIN_CALLS and not args:
+            return f"{_ZIG_BUILTIN_CALLS[method]}({receiver})"
+        if method in _ZIG_STD_CALLS and not args:
+            if not is_float:
+                return None
+            return f"{_ZIG_STD_CALLS[method]}({receiver})"
+        if method == "abs" and not args:
+            # 0.17's `@abs` widens to an unsigned type, so the integer case
+            # goes back through a cast the return type accepts.
+            return f"@abs({receiver})" if is_float else f"@intCast(@abs({receiver}))"
+        if method == "round" and not args:
+            if not is_float:
+                return None
+            return f"@floor(({receiver}) + 0.5)"
+        if method == "clamp" and len(args) == 2:
+            if not is_float:
+                return None
+            return f"std.math.clamp({receiver}, {args[0]}, {args[1]})"
+        if method == "pow" and len(args) == 1:
+            if not is_float:
+                return None
+            return f"std.math.pow(f64, {receiver}, {args[0]})"
+        if method == "hypot" and len(args) == 1:
+            if not is_float:
+                return None
+            return f"std.math.hypot({receiver}, {args[0]})"
+        if method in ("min", "max") and len(args) == 1:
+            if not is_float:
+                return None
+            builtin = "@min" if method == "min" else "@max"
+            return f"{builtin}({receiver}, {args[0]})"
+        return None
 
     def _emit_macro(self, expr: MacroCall) -> str:
         if expr.path == "asm":
@@ -3080,6 +3188,57 @@ fn PolyVec(comptime T: type) type {
                 self.emit(_cabi_return(ret, abi_ret))
             self.indent -= 1
             self.emit("}\n")
+
+
+# `f64::PI` and friends, spelled as literals so the digits match the golden
+# lane exactly; `std.math` only supplies the three special values.
+_FLOAT_CONSTANTS: dict[str, str] = {
+    "EPSILON": "2.220446049250313e-16",
+    "MAX": "1.7976931348623157e308",
+    "MIN": "2.2250738585072014e-308",
+    "PI": "3.141592653589793",
+    "E": "2.718281828459045",
+    "TAU": "6.283185307179586",
+    "SQRT2": "1.4142135623730951",
+    "SQRT1_2": "0.7071067811865476",
+    "LN2": "0.6931471805599453",
+    "LN10": "2.302585092994046",
+    "LOG2E": "1.4426950408889634",
+    "LOG10E": "0.4342944819032518",
+}
+
+_SPECIAL_FLOATS: dict[str, str] = {
+    "NAN": "std.math.nan(f64)",
+    "INFINITY": "std.math.inf(f64)",
+    "NEG_INFINITY": "(-std.math.inf(f64))",
+}
+
+_ZIG_BUILTIN_CALLS: dict[str, str] = {
+    "floor": "@floor",
+    "ceil": "@ceil",
+    "trunc": "@trunc",
+    "sqrt": "@sqrt",
+    "exp": "@exp",
+    "log": "@log",
+    "log2": "@log2",
+    "log10": "@log10",
+    "sin": "@sin",
+    "cos": "@cos",
+    "tan": "@tan",
+}
+
+_ZIG_STD_CALLS: dict[str, str] = {
+    "asin": "std.math.asin",
+    "acos": "std.math.acos",
+    "atan": "std.math.atan",
+    "cbrt": "std.math.cbrt",
+    "sinh": "std.math.sinh",
+    "cosh": "std.math.cosh",
+    "tanh": "std.math.tanh",
+    "asinh": "std.math.asinh",
+    "acosh": "std.math.acosh",
+    "atanh": "std.math.atanh",
+}
 
 
 class ZigBackend(BackendBase):

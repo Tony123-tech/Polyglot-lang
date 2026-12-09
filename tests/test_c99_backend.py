@@ -243,6 +243,24 @@ fn g() -> f64 { pick(1.5, 0.5) }
     assert c99["max_f64"](2.5, 7.5) == p["max_f64"](2.5, 7.5) == 7.5
 
 
+def test_math_prelude_names_never_capture_a_generic_instantiation():
+    # A user generic called `max` monomorphizes to `pg_max_f64`; the prelude
+    # helper behind `a.max(b)` must therefore live in its own namespace.
+    source = """
+fn max<T>(a: T, b: T) -> T { if a > b { a } else { b } }
+fn f() -> f64 { max(3.5, 1.5) }
+fn g() -> f64 { 3.5.max(1.5) }
+fn h() -> f64 { (7.25).round() }
+"""
+    c99 = _c99(source)
+    assert c99["f"]() == 3.5
+    assert c99["g"]() == 3.5
+    assert c99["h"]() == 7.0
+    text = emit(_program(source))
+    assert "double pg_max_f64(double a0, double a1)" in text
+    assert "pg_num_max_f64" in text
+
+
 def test_generic_struct_instantiations_are_monomorphized():
     # A struct return is still refused across the FFI boundary, so the case
     # keeps the instantiated struct local and reads a field instead.
@@ -1249,3 +1267,77 @@ def test_compiler_rejection_carries_stderr(monkeypatch, tmp_path):
 def test_registry_exposes_the_backend():
     backend = get_backend("c99")
     assert backend.name == "c99"
+
+
+MAP_SOURCE = """
+fn m_build() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.insert("b", 2);
+    m.insert("a", 3);
+    m.len() as i64
+}
+fn m_get(k: String) -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.get(k).unwrap_or(-9)
+}
+fn m_contains(k: String) -> bool {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.contains_key(k)
+}
+fn m_remove(k: String) -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.insert("b", 2);
+    let old = m.remove(k).unwrap_or(-1);
+    m.len() as i64 + old
+}
+fn s_build() -> i64 {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.insert(2);
+    s.insert(2);
+    s.len() as i64
+}
+fn s_contains(v: i64) -> bool {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.contains(v)
+}
+fn s_remove(v: i64) -> i64 {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.insert(2);
+    s.remove(v);
+    s.len() as i64
+}
+"""
+
+
+def test_hashmap_and_hashset_agree_with_the_python_lane():
+    c99, p = _c99(MAP_SOURCE), _python(MAP_SOURCE)
+    assert c99["m_build"]() == p["m_build"]() == 2
+    assert c99["m_get"](b"a") == p["m_get"]("a") == 1
+    assert c99["m_get"](b"zz") == p["m_get"]("zz") == -9
+    assert c99["m_contains"](b"a") == p["m_contains"]("a") is True
+    assert c99["m_contains"](b"q") == p["m_contains"]("q") is False
+    # `remove` takes the key out once: the old value is what it held, and the
+    # key count drops by one. A double-evaluated receiver would answer 1 here.
+    assert c99["m_remove"](b"b") == p["m_remove"]("b") == 3
+    assert c99["m_remove"](b"zz") == p["m_remove"]("zz") == 1
+    assert c99["s_build"]() == p["s_build"]() == 2
+    assert c99["s_contains"](1) == p["s_contains"](1) is True
+    assert c99["s_contains"](9) == p["s_contains"](9) is False
+    assert c99["s_remove"](1) == p["s_remove"](1) == 1
+    assert c99["s_remove"](9) == p["s_remove"](9) == 2
+
+
+def test_a_container_key_owns_its_copy():
+    text = emit(_program(MAP_SOURCE))
+    assert "pg_hashmap_String_i64_insert(&v" in text
+    # The key is copied into the table, so an argument that dies with the
+    # caller cannot leave a dangling key behind.
+    assert "_container_copy_string(&m->slots[j].key, key);" in text
+    assert "free((void *)m->slots[i].key);" in text

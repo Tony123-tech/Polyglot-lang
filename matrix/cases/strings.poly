@@ -1,0 +1,6 @@
+fn s_len(s: String) -> i64 { s.len() as i64 }
+fn s_index_of(s: String, p: String) -> i64 { s.index_of(p) }
+fn s_last_index_of(s: String, p: String) -> i64 { s.last_index_of(p) }
+fn s_contains(s: String, p: String) -> bool { s.contains(p) }
+fn s_starts_with(s: String, p: String) -> bool { s.starts_with(p) }
+fn s_ends_with(s: String, p: String) -> bool { s.ends_with(p) }

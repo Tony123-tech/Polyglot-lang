@@ -82,10 +82,12 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4232 passed, 62 skipped, 842 deselected (`pytest -q`,
-about ten minutes on this VM; the 62 skips are `native` cases on a host
-without `cargo`, and a host with cargo runs them instead). The slow lane selects 738
-cases here, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped — the failures are `FileNotFoundError: cargo`, the environment, not the code. The last measurement on a host with both toolchains was 717 passed, 4239 deselected.
+**Current test status:** 4280 passed, 62 skipped, 839 deselected (`pytest -q`,
+about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
+is not on `PATH`, and a host with cargo runs them instead). The slow lane selects 742
+cases here; with cargo on `PATH` this host reports 720 passed, 4446 deselected,
+and three cases fail on environment rather than code — rustc 1.97 rewords one
+message, and two cases need a wasm runtime this VM does not install.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
 deselected by default and run in their own jobs.
 

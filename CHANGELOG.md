@@ -13,6 +13,44 @@ Version history derived from SPECIFICATION.md Section 11.
   the rest. It runs as `make lint-comments`, sits in `make check` right after
   `ruff`, and `--verbose` also lists CJK outside comments as a report rather
   than a failure.
+- The everyday library names answer instead of leaking the host object. Text
+  gains `slice` (a signed index clamps the way a reader expects), `index_of`
+  and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,
+  `char_at` (empty past the end), `pad_start`/`pad_end`, `to_lower`/`to_upper`.
+  Sequences gain `at`, `slice`, `to_reversed`, `to_sorted`, `with_index`,
+  `join`, `includes`, `index_of`, `last_index_of`, `every`, `find_last`,
+  `find_last_index` and `reduce_right`. Every one of these used to compile to
+  `<value>.name(..)` and fail with a host `AttributeError`; `join` also
+  stringifies each element, so `[1, 2, 3].join("-")` is `1-2-3` rather than a
+  `TypeError`. `to_reversed`, `to_sorted` and `with_index` return a copy, so
+  the original binding is untouched.
+
+- `slice`, `index_of`, `last_index_of`, `includes`, `at`, `concat`, `char_at`,
+  `pad_start`, `pad_end`, `to_lower`, `to_upper` and `replace_all` are answered
+  by the value itself when a binding carries no annotation: one lowering asks a
+  `String` for text and a sequence for elements, so `let v = ...; v.slice(1)`
+  works for either without the type being guessed.
+
+- `take(n)`, `drop(n)` and `to_array()` read from an iterator chain or a list
+  and answer one: `v.iter().take(2)` is `[1, 2]` without draining the rest of
+  the source, and `v.iter().drop(2)` is what is left. A count at or past the
+  ends clamps instead of raising. `take` keeps Rust's lazy iterator on the
+  native lane, so there it wants a `.collect()`; `drop`/`to_array` are named
+  and refused there, because they materialise and `std` has no such member.
+
+- `encode_uri_component` / `decode_uri_component` quote every reserved
+  character, which is what one path segment or query value needs, while
+  `encode_uri` / `decode_uri` keep the delimiters that structure a URI
+  (`/ : ? # & =`) literal. All four answer `String`.
+
+- `f64::PI`, `E`, `TAU`, `SQRT2`, `SQRT1_2`, `LN2`, `LN10`, `LOG2E` and
+  `LOG10E` fold to literals beside the existing `NAN`, `INFINITY`, `EPSILON`,
+  `MAX` and `MIN`. Scalars gain `floor`, `ceil`, `round`, `trunc`, `sqrt`,
+  `cbrt`, `log`, `log2`, `log10`, `exp`, `sin`/`cos`/`tan`, their inverses and
+  the hyperbolic pairs, `abs`, `sign`, `clamp`, `pow`, `hypot`, `min`, `max`,
+  and the formatters `to_string_base`, `to_fixed`, `to_exponential`
+  and `to_precision`. `min`/`max` still read as the sequence reductions when
+  the receiver is a `Vec`.
 
 - `static` declares storage: `static LIMIT: i64 = 10;` reads as a module global
   from any function, and `static mut COUNTER: i64 = 0;` can be written from one,
@@ -1184,6 +1222,93 @@ existing generic bound list (SPEC 10.203).
   read-only scalars stay by value. An argument count that disagrees with the
   closure's declared parameters, and an inline closure invocation
   `(|x| ...)(1)`, are refused by name.
+
+
+- `json::parse(text)` answers `Result<Json, String>`: the decoded tree on
+  success, the message on failure, never a thrown exception. The `Json` node
+  answers one checked accessor per question — `is_null`/`is_bool`/`is_number`/
+  `is_string`/`is_array`/`is_object`, `as_str`/`as_bool`/`as_i64`/`as_f64`,
+  `get(key)`/`at(index)` (each an `Option<Json>`), `keys()`, `len()`,
+  `to_string()` — so asking the wrong question answers `None` instead of the
+  wrong shape. `json::stringify(value)` takes a `Json` node or a plain
+  `HashMap`/`Vec`/scalar and answers `String`.
+
+- `ArrayBuffer::new(n)` allocates bytes with indexed read and write,
+  `ArrayBuffer::len()`/`byte_len()`, and `DataView::new(buffer)` reads and writes
+  `u8`/`i8`/`u16`/`i16`/`u32`/`i32`/`u64`/`i64`/`f32`/`f64` at a byte offset,
+  little-endian, keeping each width's signedness.
+
+- `Error::new(msg)` and `TypeError`/`RangeError`/`SyntaxError`/
+  `ReferenceError`/`EvalError`/`URIError::new(msg)` answer a value with
+  `message()`, `name()` and `to_string()`: a name and a message, not a thrown
+  exception, so the existing `exception`/`raise` path stays the throwing one.
+
+- The JavaScript container spellings now name the same containers:
+  `Map`/`Set`/`Array` denote `HashMap`/`HashSet`/`Vec`, resolved once in the
+  parser, so `Map::new()` compiles on both lanes and the native lane emits
+  `HashMap::new()`.
+
+- Cross-backend matrix (`tools/matrix_runner.py`, `make matrix`): one source
+  case, a JSON manifest of calls, the python lane as the golden set, and every
+  lane this host can build compared against it. A lane that cannot express a
+  case is *unsupported*, and `--strict` makes that a failure unless the case
+  owns an `EX-nnn` id in `matrix/exclusions.json`.
+
+- The numeric surface now reaches `c99` and `zig`: `f64`/`f32` constants
+  (`PI`/`E`/`TAU`/`SQRT2`/`SQRT1_2`/`LN2`/`LN10`/`LOG2E`/`LOG10E`/`EPSILON`/
+  `MAX`/`MIN`/`NAN`/`INFINITY`), `floor`/`ceil`/`round`/`trunc`/`sqrt`/`cbrt`/
+  `exp`/`log`/`log2`/`log10`, the trig and hyperbolic families, `abs`, `clamp`,
+  `pow`, `hypot`, `min`, `max`. `round` is `floor(x + 0.5)` on every lane, so
+  the half-up rule matches instead of C's half-away-from-zero. Zig 0.17 removed
+  `@asin`/`@acos`/`@atan`, so those go through `std.math`, and `@abs` widens to
+  unsigned, so the integer case casts back.
+
+- `String` parameters and returns now cross the zig C ABI: the shim takes a
+  NUL-terminated pointer (`[*:0]const u8`), converts with `std.mem.span`, and
+  hands back an owned sentinel copy. Before this, a function with a `String`
+  parameter simply had no `__cabi_` shim and disappeared from the namespace
+  without a word. `index_of`/`last_index_of`/`contains`/`starts_with`/
+  `ends_with` land with it, all answering `-1` for an absent needle like the
+  python lane. The matrix's `exclusions.json` is empty again: strings agree on
+  both lanes, 12 calls each.
+
+- `tools/matrix_runner.py` converts manifest strings to `bytes` for a lane
+  whose declared argtype is `c_char_p`, so one manifest serves a `str`-taking
+  golden lane and a `char *`-taking C lane.
+
+- The c99 lane grows hash containers: `HashMap<String, i64>` and `HashSet<i64>`
+  with open addressing and tombstones. `insert` answers the previous value as
+  `Option<i64>` (a set answers `bool`), `get`/`remove` answer `Option<i64>`,
+  `len`/`is_empty`/`contains`/`contains_key` follow the python lane, and the
+  table owns one heap copy of each live key so a literal or an owned argument
+  can both be inserted.
+
+- Two bugs the new paths flushed out, both fixed: `remove` marked the slot a
+  tombstone but did not free the key copy (5 bytes per removed key, caught by
+  an ASan build of the standalone gate), and `Option::unwrap_or` was emitted
+  as a ternary that repeated the receiver, so `m.remove(k).unwrap_or(d)`
+  removed twice and answered the miss. `unwrap_or` is now a helper call on
+  both `Option` and `Result`, which evaluates the receiver once.
+
+- The valgrind gate links `-lm` now: the math prelude is part of every
+  translation unit, so without it the gate binary failed to link before
+  running a single case.
+
+- The native lane joins the matrix and closes its numeric and text gaps:
+  `pow`/`sign` ride a `__PolyNumeric` trait (`powf`/`signum` on floats, `pow`/
+  `signum` on `i64`) so one spelling works at both widths; `log()` lowers to
+  `ln()`; `round()` lowers to `(x + 0.5).floor()` because the python lane
+  rounds halves towards +infinity and Rust rounds them away from zero;
+  `f64::PI` and friends map onto `std::f64::consts`, with `MIN` going to
+  `MIN_POSITIVE` because polyglot's `MIN` is the smallest positive normal;
+  `index_of`/`last_index_of` answer `-1` through two new helpers.
+
+- The matrix runner now finds a lane by the capability it actually uses: the
+  wasm lane is probed through the `wasmtime` python package rather than a CLI
+  on `PATH`, and the native lane compiles into `build/matrix-cache/native`
+  instead of the `/cache` directory this host denies. `make matrix` reports
+  eight agreeing lane/case pairs here.
+
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 

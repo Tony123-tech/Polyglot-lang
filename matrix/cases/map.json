@@ -1,0 +1,18 @@
+{
+  "name": "map",
+  "description": "HashMap<String, i64> and HashSet<i64>: insert, get, contains, remove, len",
+  "calls": [
+    {"fn": "m_build", "args": []},
+    {"fn": "m_get", "args": ["a"]},
+    {"fn": "m_get", "args": ["zz"]},
+    {"fn": "m_contains", "args": ["a"]},
+    {"fn": "m_contains", "args": ["q"]},
+    {"fn": "m_remove", "args": ["b"]},
+    {"fn": "m_remove", "args": ["zz"]},
+    {"fn": "s_build", "args": []},
+    {"fn": "s_contains", "args": [1]},
+    {"fn": "s_contains", "args": [9]},
+    {"fn": "s_remove", "args": [1]},
+    {"fn": "s_remove", "args": [9]}
+  ]
+}

@@ -31,6 +31,55 @@ from backends.errors import (
     scalar_family_mismatch,
 )
 from compiler.analysis.match_diagnostics import warn_match_issues
+
+# Names the python lane answers itself. `std` has no such member, so the
+# native lane names the item instead of emitting a call rustc cannot resolve.
+# Paths the python lane answers itself: `json::parse`, the byte buffers and
+# the builtin error constructors have no `std` counterpart under that spelling.
+PYTHON_LANE_ONLY_PATHS = frozenset(
+    {
+        ("json", "parse"),
+        ("json", "stringify"),
+        ("JSON", "parse"),
+        ("JSON", "stringify"),
+        ("ArrayBuffer", "new"),
+        ("Buffer", "new"),
+        ("DataView", "new"),
+        ("Error", "new"),
+        ("TypeError", "new"),
+        ("RangeError", "new"),
+        ("SyntaxError", "new"),
+        ("ReferenceError", "new"),
+        ("EvalError", "new"),
+        ("URIError", "new"),
+    }
+)
+
+PYTHON_LANE_ONLY_METHODS = frozenset(
+    {
+        "slice",
+        "includes",
+        "to_reversed",
+        "to_sorted",
+        "with_index",
+        "char_at",
+        "pad_start",
+        "pad_end",
+        "to_lower",
+        "to_upper",
+        "replace_all",
+        "every",
+        "find_last",
+        "find_last_index",
+        "reduce_right",
+        "drop",
+        "to_array",
+        "to_string_base",
+        "to_fixed",
+        "to_exponential",
+        "to_precision",
+    }
+)
 from compiler.analysis.monomorph import monomorphize
 from compiler.analysis.struct_order import order_struct_declarations
 from compiler.core.asm_spec import AsmError, parse_asm, require_assembler
@@ -226,6 +275,22 @@ def _is_immutable_ref_to(ty: Type | None, name: str) -> bool:
     )
 
 
+#: polyglot's ``f64::NAME`` -> the name Rust's ``std::f64::consts`` uses.
+_RUST_F64_CONSTANTS = {
+    "PI": "PI",
+    "E": "E",
+    "TAU": "TAU",
+    "SQRT2": "SQRT_2",
+    "SQRT1_2": "FRAC_1_SQRT_2",
+    "LN2": "LN_2",
+    "LN10": "LN_10",
+    "LOG2E": "LOG2_E",
+    "LOG10E": "LOG10_E",
+    "EPSILON": "EPSILON",
+    "MAX": "MAX",
+    "MIN": "MIN",
+}
+
 _RUNTIME_PREFIX = r"""
 use std::future::Future;
 use pyo3::IntoPyObjectExt;
@@ -238,6 +303,54 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, OnceLock};
 use std::time::{Duration, Instant};
+
+// The text queries answer -1 when the needle is absent, which is what the
+// python lane does; Rust's `find` answers Option<usize>.
+#[allow(dead_code)]
+fn __poly_str_index_of(hay: &str, needle: &str) -> i64 {
+    match hay.find(needle) {
+        Some(index) => index as i64,
+        None => -1,
+    }
+}
+
+#[allow(dead_code)]
+fn __poly_str_last_index_of(hay: &str, needle: &str) -> i64 {
+    match hay.rfind(needle) {
+        Some(index) => index as i64,
+        None => -1,
+    }
+}
+
+// Numeric methods polyglot spells the same way for every width. The trait
+// keeps one spelling working on both integers and floats, which is what the
+// python lane does; without it `pow`/`sign` would have to be refused on
+// receivers whose type the generator cannot name.
+#[allow(dead_code)]
+trait __PolyNumeric {
+    fn pow(self, exponent: Self) -> Self;
+    fn sign(self) -> Self;
+}
+
+#[allow(dead_code)]
+impl __PolyNumeric for f64 {
+    fn pow(self, exponent: f64) -> f64 {
+        self.powf(exponent)
+    }
+    fn sign(self) -> f64 {
+        self.signum()
+    }
+}
+
+#[allow(dead_code)]
+impl __PolyNumeric for i64 {
+    fn pow(self, exponent: i64) -> i64 {
+        i64::pow(self, exponent.max(0) as u32)
+    }
+    fn sign(self) -> i64 {
+        self.signum()
+    }
+}
 
 // Compiler-reserved host seam for std:fs. These helpers return the
 // language-level Result<T, String> so user code can propagate Err(String)
@@ -3698,6 +3811,15 @@ class RustCodegen:
         if isinstance(e, Ident):
             return e.name
         if isinstance(e, Path):
+            if tuple(e.segments) in PYTHON_LANE_ONLY_PATHS:
+                raise UnsupportedNativePatternError(
+                    f"`{'::'.join(e.segments)}` is python-lane only: std has no "
+                    "such item, and emitting the call would hand rustc a name "
+                    "that cannot resolve",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             if e.segments[:1] == ["MaybeUninit"] and e.segments[1:] == ["uninit"]:
                 inner = self.type_to_rust(e.generic_args[0]) if e.generic_args else ""
                 if not inner:
@@ -3720,6 +3842,20 @@ class RustCodegen:
                 return "PolyglotCondvar::new"
             if e.segments == ["mpsc", "channel"]:
                 return "PolyglotChannelI64::new"
+            if len(e.segments) == 2 and e.segments[0] == "f64":
+                name = e.segments[1]
+                mapped = _RUST_F64_CONSTANTS.get(name)
+                if mapped is not None:
+                    # EPSILON/MAX/MIN are inherent assoc consts, everything
+                    # else lives in `std::f64::consts`.
+                    if mapped == "MIN":
+                        # polyglot's MIN is the smallest *positive* normal, the
+                        # same as python's float_info.min; Rust's f64::MIN is
+                        # the most negative finite value.
+                        return "f64::MIN_POSITIVE"
+                    if mapped in {"EPSILON", "MAX"}:
+                        return f"f64::{mapped}"
+                    return f"std::f64::consts::{mapped}"
             if (
                 len(e.segments) == 2
                 and e.segments[0] in {"Mutex", "RwLock"}
@@ -3969,6 +4105,37 @@ class RustCodegen:
             if self._is_user_method_call(e):
                 args = ", ".join(self.expr_to_rust(a) for a in e.args)
                 return f"{recv}.{e.method}({args})"
+            if e.method in {"index_of", "last_index_of"} and len(e.args) == 1:
+                helper = (
+                    "__poly_str_index_of"
+                    if e.method == "index_of"
+                    else "__poly_str_last_index_of"
+                )
+                return f"{helper}(&{recv}, {self._ref_arg_to_rust(e.args[0])})"
+            if (
+                e.method in {"contains", "starts_with", "ends_with"}
+                and len(e.args) == 1
+            ):
+                return f"{recv}.{e.method}({self._ref_arg_to_rust(e.args[0])})"
+            if e.method == "round" and not e.args:
+                # The python lane rounds halves towards +inf, Rust's `round`
+                # rounds them away from zero: -1.5 must answer -1, not -2.
+                return f"({recv} + 0.5).floor()"
+            if e.method == "log" and not e.args:
+                # The python lane's `log()` is the natural log; Rust spells it
+                # `ln()` and reserves `log()` for a base argument.
+                return f"{recv}.ln()"
+            if e.method == "log" and len(e.args) == 1:
+                return f"{recv}.log({self.expr_to_rust(e.args[0])})"
+            if e.method in PYTHON_LANE_ONLY_METHODS:
+                raise UnsupportedNativePatternError(
+                    f"`{e.method}()` is python-lane only: std has no such "
+                    "method, and emitting the call would hand rustc a name "
+                    "that cannot resolve",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             kind = self._map_kind(e.receiver)
             if kind in {"HashMap", "BTreeMap"}:
                 if e.method == "insert" and len(e.args) == 2:

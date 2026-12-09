@@ -1,0 +1,18 @@
+{
+  "name": "strings",
+  "description": "P2 slice one: the allocation-free text queries (len, index_of, contains)",
+  "calls": [
+    {"fn": "s_len", "args": ["abc"]},
+    {"fn": "s_len", "args": [""]},
+    {"fn": "s_index_of", "args": ["abcabc", "bc"]},
+    {"fn": "s_index_of", "args": ["abc", "zz"]},
+    {"fn": "s_last_index_of", "args": ["abcabc", "bc"]},
+    {"fn": "s_last_index_of", "args": ["abc", "zz"]},
+    {"fn": "s_contains", "args": ["abc", "b"]},
+    {"fn": "s_contains", "args": ["abc", "z"]},
+    {"fn": "s_starts_with", "args": ["abc", "ab"]},
+    {"fn": "s_starts_with", "args": ["abc", "bc"]},
+    {"fn": "s_ends_with", "args": ["abc", "bc"]},
+    {"fn": "s_ends_with", "args": ["abc", "ab"]}
+  ]
+}

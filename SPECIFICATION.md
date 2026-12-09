@@ -923,6 +923,51 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.247** An associated type in a trait MAY declare parameters, as in `type Item<'a, T>;`, and an impl MAY bind the same shape in `type Item<'a, T> = &'a T;`. Parameter names and kinds (`lifetime`, `type`) MUST survive parsing, duplicate names are `E003`, and substitution with a missing argument is `E006`. The canonical signature is `type Item<'a, T> = &'a T`; lowering erases the parameters, so a GAT is a checked type-level declaration, not a separate runtime representation.
 - **10.249** An enum MAY carry `#[non_exhaustive]`. The attribute MUST survive parsing on `EnumDecl.attributes`, and the Rust backend MUST emit `#[non_exhaustive]` on the generated enum. Same-crate matches remain exhaustive by rustc's own rule; the attribute becomes a cross-crate construction/match restriction, not a language-level wildcard requirement. The Python and Zig lowerings record the attribute but do not invent a crate boundary, so they claim no extra runtime check.
 - **10.250** `Iterator::map` MUST be lazy: `v.iter().map(|x| f(x))` builds an iterator whose closure runs only when the chain is consumed, and `.collect()` materializes a `Vec`. The Python backend lowers a non-Option iterator map to a generator expression; the Rust backend keeps `.map(...)` without an eager `.collect::<Vec<_>>()` and adds one when `.collect()` is written. A direct `Vec::map` on a vector binding stays the eager list/`Vec` operation it was, so the two spellings do not silently converge.
+- **10.283** Iterator helpers MUST answer a value, not a host object:
+  `take(n)` MUST pull at most `n` elements from a chain or a list and stop
+  reading the source once full, `drop(n)` MUST discard the first `n` and
+  answer the rest, and `to_array()` MUST materialise the whole chain. A count
+  below zero or past the ends MUST clamp rather than raise. All three answer
+  a `Vec`, so a following `.collect()` is redundant but harmless. On the
+  native lane `take(n)` keeps Rust's lazy iterator and therefore expects a
+  `.collect()`; `drop` and `to_array` MUST be refused by name there, because
+  they materialise and `std` has no such member. `encode_uri_component`
+  and `decode_uri_component` MUST quote and unquote every reserved
+  character for a single path segment or query value; `encode_uri` and
+  `decode_uri` MUST leave the delimiters that structure a URI (`/ : ? # [ ]
+  @ ! $ & ' ( ) * + , ; =`) literal. All four answer `String`.
+- **10.284** Data, bytes and errors get names of their own. `json::parse(text)`
+  MUST answer `Result<Json, String>` rather than throw or leak a host dict;
+  the `Json` node carries the seven JSON kinds and one checked accessor per
+  question — `is_null`/`is_bool`/`is_number`/`is_string`/`is_array`/`is_object`,
+  `as_str`/`as_bool`/`as_i64`/`as_f64`, `get(key)` and `at(index)` (each
+  answering `Option<Json>`), `keys()`, `len()` and `to_string()`. Asking an
+  object for `at` or a string for `get` MUST answer `None`, never the wrong
+  shape. `json::stringify(value)` MUST accept a `Json` node or a plain
+  `HashMap`/`Vec`/scalar and answer `String`; `Json` is a writable annotation
+  type. `ArrayBuffer::new(n)` MUST allocate `n` bytes with indexed read and
+  write in `0..=255`, and `DataView::new(buffer)` MUST offer
+  `get`/`set`{`u8`,`i8`,`u16`,`i16`,`u32`,`i32`,`u64`,`i64`,`f32`,`f64`}
+  with a byte `offset`, little-endian, keeping each width's signedness. `Error::new(msg)`
+  and `TypeError`/`RangeError`/`SyntaxError`/`ReferenceError`/`EvalError`/
+  `URIError::new(msg)` MUST answer a value with `message()`, `name()` and
+  `to_string()` — a name and a message, not a thrown exception. The
+  JavaScript container spellings `Map`, `Set` and `Array` MUST denote
+  `HashMap`, `HashSet` and `Vec` — same type, same methods, one alias resolved
+  in the parser — so `Map::new()` compiles and the native lane emits
+  `HashMap::new()`. On the native lane `json::parse`, `json::stringify`,
+  `ArrayBuffer::new`, `DataView::new`, `Buffer::new` and the seven error
+- **10.285** The numeric surface above MUST answer the same values on every
+  lane that can build it: the `f64`/`f32` constants are translation-time
+  literals with the golden digits, `round` is half-up (`floor(x + 0.5)`) on
+  every lane rather than C's half-away-from-zero, and a 1-ulp difference in a
+  root stays acceptable under the matrix tolerance (`isclose(rel_tol=1e-9)`).
+  The cross-backend matrix (`make matrix`, `tools/matrix_runner.py`) makes the
+  python lane the golden set, compares every buildable lane call by call, and
+  treats a lane that cannot express a case as *unsupported* — never as a pass —
+  with `--strict` requiring an `EX-nnn` id from `docs/backend-exclusions.md`
+  before a skip is legal. A lane whose generated-artifact cache is unwritable
+  MUST fail as that lane's error, not as a hidden "unsupported" verdict.
 - **10.251** Generic parameters bounded by `Fn`, `FnMut` or `FnOnce` MUST stay generic through monomorphization instead of being defaulted to `i64`. The Rust backend emits `fn f<F>(...) where F: Fn(A) -> B` (and the `FnMut`/`FnOnce` spellings), so the closure is a real callable argument; the Python backend keeps its dynamic callable. `for<'a> Fn(&'a T)` bounds lower to `for<'a> Fn(&'a T)`. The C99 and WASM lowerings do not represent generic callables and MUST report their existing unsupported-construct error rather than claim support.
 - **10.252** `Box<dyn A + B>` MUST parse as one `TypeDynTrait` carrying both bounds and display as `Box<dyn A + B>`; a repeated bound is a parse error (E001). The Python backend builds one method table from every bound, and C99/Zig emit one merged vtable named `pg_dyn_A__B` / `DynA__B` with one slot per distinct method. A concrete type must implement every bound before `Box::new` is accepted. A method name declared by two bounds is ambiguous and MUST be rejected (E003), because a `dyn A + B` value has no upcast to choose an implementation. Native and WASM have no trait-object lowering and keep their existing unsupported-construct errors.
 - **10.253** `#[repr(C)]` selects a declaration-order layout without promising a full ABI: Rust emits `#[repr(C)]`, C99 already lays fields in declaration order, and Zig emits `extern struct`. The attribute is lowered only on a concrete struct; a generic one is rejected because layout depends on the instantiation. `#[repr(packed)]` reuses the same declaration-order rule with no padding: Rust emits `#[repr(C, packed)]`, C99 adds `__attribute__((packed))`, and Zig uses its `packed struct`; only integer and bool fields are accepted, because floats and pointers have no byte contract here. Python has no field-offset consumer and keeps its dict, so both attributes are metadata there. `#[repr(transparent)]` remains the stricter single-field check in 8.23.7 and is not combined with `#[repr(C)]` emission. See 8.23.12.
@@ -1286,6 +1331,32 @@ This section is normative. Each entry MUST reference the requirement or platform
   `std::sync::OnceLock`, so the same source compiles there without a new
   lowering; zig refuses the declaration by name instead of reaching a build
   error. See 8.23.38.
+- **10.282** The library surface MUST answer with the value, not with the host
+  object. On a `String` receiver, `slice(start[, end])` MUST fold a negative
+  index from the end and clamp both bounds (an inverted pair is the empty
+  string), `index_of`/`last_index_of` MUST answer `-1` for a miss rather than
+  raise, `includes` MUST answer a `bool`, `concat` MUST concatenate,
+  `replace_all` MUST replace every occurrence, `char_at` MUST answer an empty
+  string past either end, `pad_start`/`pad_end` MUST pad to a width, and
+  `to_lower`/`to_upper` MUST change case. On a sequence receiver, `at` MUST
+  accept a negative index and answer `None` out of range, `slice` MUST clamp,
+  `to_reversed`/`to_sorted`/`with_index` MUST return a copy and leave the
+  receiver untouched, `join` MUST stringify every element with the separator,
+  `includes`/`index_of`/`last_index_of` MUST mirror the text forms,
+  `every`/`find_last`/`find_last_index`/`reduce_right` MUST take the same
+  closures as their eager counterparts. `slice`, `index_of`,
+  `last_index_of`, `includes`, `at`, `concat`, `char_at`, `pad_start`,
+  `pad_end`, `to_lower`, `to_upper` and `replace_all` MUST be resolved by the
+  value when the receiver carries no declared type, so an unannotated binding
+  gets the text reading for a `String` and the element reading for a sequence.
+  A scalar MUST expose `abs`, `sign`, `clamp`, `pow`, `hypot`, `min`, `max`,
+  `floor`, `ceil`, `round`, `trunc`, `sqrt`, `cbrt`, `log`, `log2`, `log10`,
+  `exp`, the trigonometric and hyperbolic pairs, and the formatters
+  `to_string_base`, `to_fixed`, `to_exponential`, `to_precision`; `f64::PI`,
+  `E`, `TAU`, `SQRT2`, `SQRT1_2`, `LN2`, `LN10`, `LOG2E` and `LOG10E` MUST
+  fold to literals like the existing special values. `min`/`max` on a `Vec`
+  receiver MUST keep the reduction reading, so the two receivers cannot
+  silently converge.
 - **10.270** The six Batch A surfaces are one change in the translator plus one
   refusal in every other lane. `TryBlock` is a new node lowered to
   `_result_block(lambda: ..)`: the lambda is the frame boundary that makes `?`
@@ -1346,6 +1417,21 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.216** `module_path!()` MUST fold, per file, to the module name of the file that contains the call: the file's stem, which is the name the namespacing pass uses for an imported module (`helper.poly` reports `helper`, the entry file reports its own stem). Expansion is per file, so a function defined in an included file reports that file, not its includer. A bare string (no file to resolve against) is an error.
 - **10.217** The vec adapters `map`, `filter`, `enumerate`, `zip`, `chain`, `take_while`, `skip_while` and `collect` MUST keep the same element values on both lowerings and MUST compose when chained (`v.skip_while(p).take_while(q)`). They are eager: each call walks a finite vec and returns a new one, so no frame is suspended and no closure is stored in a heap object; `filter`, `take_while` and `skip_while` bind their closure parameter by value before the body runs, because the Rust iterator hands a reference. A call consumes its receiver, as a Rust `into_iter()` does, so the original vec cannot be used afterwards.
 - **10.218** `Option::Some(value)` and `Option::None` written as paths MUST denote the same value as the bare `Some`/`None` spellings on both lowerings. They are an expression, not a call to a user function, so `Option::None` in return position and `Option::Some(x)` as a returned tail both produce an option value; neither may reach the backend as an undefined name. A `Some`/`None` written in a branch tail is produced after that branch's statements run, under the block-valued rule of 10.219.
+
+- **10.286** A `String` parameter or return MUST cross a C ABI as a NUL-terminated
+  byte pointer (`[*:0]const u8` on the zig lane, `const char *` on the c99 lane),
+  so one ctypes call shape serves both. A returned `String` is a heap copy the
+  caller owns; an index-returning text query answers `-1` for an absent needle
+  and reports byte offsets, which match the python lane's code-point indices
+  on ASCII input.
+
+- **10.287** `HashMap<String, V>` and `HashSet<T>` MUST be lowerable on the c99
+  lane with open addressing: `new`, `insert`, `get`, `contains_key`/`contains`,
+  `remove`, `len`, `is_empty`. `insert` returns the previous value as
+  `Option<V>` for a map and as `bool` for a set; `remove` frees the key copy
+  immediately rather than leaving it in a tombstone. A receiver of an
+  `Option`/`Result` method MUST be evaluated once, so
+  `m.remove(k).unwrap_or(d)` removes one key, not two.
 
 - **10.219** An `if` or `match` branch MAY contain statements before its tail expression; the branch value is the tail, and a branch with no tail is `()`. This replaces the earlier single-expression restriction, which raised `E003` before code generation and left the native lowering accepting a program the front end refused. A function whose last statement is such an `if` or `match` is parsed into the statement list rather than the block tail, so the lowering MUST treat it as the function's value when the function returns a non-unit type; the Python backend emits one branch body per arm, each ending in the branch value, instead of returning the arm's first statement. See 2.10.
 
@@ -1730,14 +1816,14 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4232 passed, 62 skipped, 842 deselected (about ten minutes on
-  this VM; the 62 skips are `native` cases on a host without `cargo` — a host
-  with cargo runs them instead); the separate `-m jit` (95) and
+- `pytest -q`: 4280 passed, 62 skipped, 839 deselected (about ten minutes on
+  this VM; the 62 skips are `native` cases when `cargo` is not on `PATH` — a
+  host with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
-- `pytest -q -m "slow and not jit and not integration"`: 738 selected on this
-  tree, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped —
-  the failures are `FileNotFoundError: cargo`, the environment, not the code.
-  The last measurement on a host with both toolchains was 717 passed, 4239 deselected.
+- `pytest -q -m "slow and not jit and not integration"`: 742 selected on this
+  tree; with cargo on `PATH` this host reports 720 passed, 4446 deselected,
+  and three cases fail on environment rather than code — rustc 1.97 rewords
+  one message, and two cases need a wasm runtime this VM does not install.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary
