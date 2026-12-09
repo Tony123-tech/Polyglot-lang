@@ -39,6 +39,23 @@ Version history derived from SPECIFICATION.md Section 11.
   introduces a new one. Four new explainers (E014-E017) are in `polyglot
   explain` and in all eight catalogues.
 
+- Readiness documentation, from the same audit that scored the project 8.2/10.
+  `SECURITY.md` now carries the threat model in one place: what the checker
+  does not prove (bounded borrow approximation, conservative `#[terminates]`,
+  mutual recursion unimplemented), what each backend refuses, host-language
+  leakage at the Python and PyO3 boundaries, and the statement that the
+  built-in sandbox is an application filter rather than an isolation boundary.
+  `E014`-`E017` reached `docs/error-codes.md` and the generated
+  `docs/error-codes.html`. `CONTRIBUTING.md` gained an order-of-work section
+  (clause, failing parity test, shared analysis, gate/matrix/commit) with the
+  two rules that cost this repository the most: a skip is not a pass, and a
+  test that needs an optional tool must not sit in the fast gate.
+  `docs/architecture-boundaries.md` states where core ends and the experimental
+  frameworks begin, the four questions that detect a change crossing the line,
+  and the split order (seam, then test lanes, then directories, then a frozen
+  surface). `tools/cross_consistency.py --report PATH` writes the per-case
+  outcome table so the evidence survives the CI log.
+
 - The everyday library names answer instead of leaking the host object. Text
   gains `slice` (a signed index clamps the way a reader expects), `index_of`
   and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,

@@ -69,12 +69,19 @@ this month.
 
 ## Where to read next
 
+- [SECURITY.md](SECURITY.md) — read this before adopting anything: the threat
+  model, the known incompleteness (bounded borrow checking, conservative
+  termination, backend width), host-language leakage, and why the built-in
+  sandbox is not an isolation boundary.
 - [GUIDE.md](GUIDE.md) — step-by-step tutorial from the first file to ownership.
 - [SPECIFICATION.md](SPECIFICATION.md) — the language specification.
 - [docs/cli.md](docs/cli.md) — every command, its flags, and the verification commands.
 - [docs/backends.md](docs/backends.md) — backend tiers, parity table, Zig/C99
   subsets, platform boundaries, known limitations.
-- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E012` with meanings and SPEC clauses.
+- [docs/architecture-boundaries.md](docs/architecture-boundaries.md) — where
+  core ends and the experimental frameworks begin, and the order a real split
+  would take.
+- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E017` with meanings and SPEC clauses.
 - [docs/cheatsheet.md](docs/cheatsheet.md) — one page to keep beside the editor.
 - [examples/README.md](examples/README.md) — runnable examples next to the tests.
 - [NOTES.md](NOTES.md) — design decisions, per-batch history, and bug lessons

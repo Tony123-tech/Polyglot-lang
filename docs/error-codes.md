@@ -21,6 +21,10 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `E011` | `VisibilityError` | A declaration or struct field in an imported `.poly` file was used without `pub`; the message names the declaring file. SPEC 10.106, 10.110. |
 | `E012` | `NamespaceError` | Two imported files export the same `pub` name and it is used unqualified; qualify with `file_stem::name`. SPEC 10.107.
 | `E013` | `WasmUnavailableError` | The program asks the WASM backend for a host capability the module does not have: file/socket/process/clock/random access (`fs::`, `io::`, `net::`, `env::`, `process::`, `thread::`, `time::` paths, and the `input`/`read`/`write`/`eprint`/`panic`/`rand`/`now` builtins). The message names the construct; use the Python or native backend for that part. SPEC 13.2.10.
+| `E014` | `GuardError` | A `guard let` or `guard` condition is malformed: the pattern cannot bind, the else block does not diverge, or an optional chain step has no fallback. The message names the binding. SPEC 14.1, 14.2. |
+| `E015` | `CallableArgError` | A callable argument does not match the callee (`&.m` method reference, trailing block, `each_cons`/`each_slice` with a non-positive step). Python lane and native both report it; native refuses a numeric-literal receiver separately. SPEC 14.3, 14.5. |
+| `E016` | `UpdateExtensionError` | `with { ... }` names a field the record does not have, or an `#[extend]` impl collides with an existing method of the same name. SPEC 14.6. |
+| `E017` | `UnitMismatchError` | Two operands of `+`, `-`, `%`, a comparison, an assignment or a cast carry incompatible units (different dimension, or different scale such as `m` against `km`). Only reported when both sides carry a known unit. SPEC 14.7. |
 
 Fix hints are local and deterministic (currently an edit only for implicit `as`
 casts under `E001`). The language server publishes every syntax error recovered
