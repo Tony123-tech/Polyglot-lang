@@ -167,12 +167,13 @@ def ast_find_by_predicate(
 
 
 def _prune_empty_units(value: object) -> object:
-    """Drop the `unit` field when it is None, keeping the JSON shape stable."""
+    """Drop the defaulted `unit`/`bang` fields, keeping the JSON shape stable."""
     if isinstance(value, dict):
         return {
             key: _prune_empty_units(item)
             for key, item in value.items()
             if not (key == "unit" and item is None)
+            and not (key == "bang" and item is False)
         }
     if isinstance(value, list):
         return [_prune_empty_units(item) for item in value]

@@ -725,6 +725,10 @@ class Cast(Node):
 @dataclass
 class Return(Node):
     value: Expr | None
+    # `return!` inside a `result`/`option` scope yields the value as the scope's
+    # result instead of returning from the function (R2-1). The parser rejects
+    # this flag outside a scope, and inside one only as the last statement.
+    bang: bool = False
 
 
 @dataclass
@@ -842,6 +846,9 @@ class LetStmt(Node):
     value: Expr | None
     mutable: bool = False
     else_branch: Block | None = None
+    # `let! PAT = EXPR` binds the payload of `Ok`/`Some` and carries the rest of
+    # the scope as the success continuation (R2-1). Valid only inside a scope.
+    bang: bool = False
 
 
 @dataclass

@@ -259,6 +259,10 @@ class Parser:
         # body, never a struct literal. Without this, `if a < b { a } else { b }`
         # parses the `b { a }` part as a struct literal.
         self._no_struct_literal = 0
+        # Depth of `result {}` / `option {}` scopes being parsed. `?` inside one
+        # would exit the enclosing function rather than the scope, so it is
+        # refused there instead of quietly meaning something else (R2-1).
+        self._scope_depth = 0
 
     # ---- token helpers -----------------------------------------------------
 
@@ -1577,6 +1581,14 @@ class Parser:
 
     def parse_let(self) -> LetStmt:
         tok = self.expect(TokenType.LET)
+        # `let!` is `let` with a `!` written against it. Adjacency is required
+        # so `let x = a ! b` (whatever that means elsewhere) cannot be read as
+        # a scope binding, the same rule the unit suffix uses.
+        bang = self.check(TokenType.BANG) and self.peek().pos == tok.pos + len(
+            tok.value
+        )
+        if bang:
+            self.advance()
         mutable = bool(self.eat(TokenType.MUT))
         pattern = self.parse_pattern()
         ty = None
@@ -1589,6 +1601,12 @@ class Parser:
         if value is not None and self.eat(TokenType.ELSE):
             else_branch = self.parse_block()
         self.expect(TokenType.SEMI)
+        if bang and self._scope_depth == 0:
+            raise ParseError(
+                "`let!` is only valid inside a `result` or `option` scope",
+                tok.line,
+                tok.col,
+            )
         return LetStmt(
             tok.line,
             tok.col,
@@ -1597,6 +1615,7 @@ class Parser:
             value,
             mutable,
             else_branch,
+            bang,
         )
 
     # ---- expressions (Pratt) ----------------------------------------------
@@ -1871,6 +1890,13 @@ class Parser:
 
             # Postfix: try (?)
             if tok.type == TokenType.QUESTION:
+                if self._scope_depth:
+                    raise ParseError(
+                        "`?` exits the enclosing function, not the scope; "
+                        "use `let!` inside a result/option scope",
+                        tok.line,
+                        tok.col,
+                    )
                 self.advance()
                 left = Try(tok.line, tok.col, left)
                 continue
@@ -2057,13 +2083,24 @@ class Parser:
         # return / break / continue
         if tok.type == TokenType.RETURN:
             self.advance()
+            bang = self.check(TokenType.BANG) and self.peek().pos == tok.pos + len(
+                tok.value
+            )
+            if bang:
+                self.advance()
+            if bang and self._scope_depth == 0:
+                raise ParseError(
+                    "`return!` is only valid inside a `result` or `option` scope",
+                    tok.line,
+                    tok.col,
+                )
             value = None if self._at_expr_end() else self.parse_expr()
             end = (
                 value.span[1]
                 if value is not None and getattr(value, "span", None)
                 else tok.pos + len(tok.value)
             )
-            return Return(tok.line, tok.col, value, span=(tok.pos, end))
+            return Return(tok.line, tok.col, value, bang, span=(tok.pos, end))
 
         if tok.type == TokenType.BREAK:
             self.advance()
@@ -2393,6 +2430,14 @@ class Parser:
                     continue
                 break
             if (
+                len(segments) == 1
+                and segments[0] in _SCOPE_CARRIERS
+                and self.check(TokenType.LBRACE)
+                and not self._no_struct_literal
+                and self._scope_body_ahead()
+            ):
+                return self.parse_scope(tok, segments[0])
+            if (
                 not self._parsing_for_iter
                 and self.check(TokenType.LBRACE)
                 and self._looks_like_struct_literal()
@@ -2423,6 +2468,148 @@ class Parser:
 
         self.error(f"expected expression, got {tok.type.name} {tok.value!r}")
         raise AssertionError("unreachable")
+
+    def _scope_body_ahead(self) -> bool:
+        """Decide scope vs struct literal by what is inside the brace.
+
+        `let!` (adjacent `!`) or a `return` can start nothing but a scope; an
+        empty or field-shaped body stays a struct literal.
+        """
+        first = self.peek(1)
+        # A struct literal body always starts with a field: `name:`, `name,`,
+        # `name`, `..rest` or `}`. Anything else after a carrier name is a
+        # scope. Without this rule `result { let x = 1; .. }` parsed as an
+        # identifier followed by a separate block statement, which is exactly
+        # the silent misparse this shape must not allow.
+        if first.type in (TokenType.RBRACE, TokenType.DOTDOT):
+            return False
+        if first.type == TokenType.IDENT:
+            after = self.peek(2).type
+            if after in (TokenType.COLON, TokenType.COMMA, TokenType.RBRACE):
+                return False
+        return True
+
+    def parse_scope(self, tok: Token, carrier: str) -> Expr:
+        """`result { .. }` / `option { .. }`: parse the body, then desugar it.
+
+        The desugaring happens here, in the parser, so no later pass has to know
+        that a scope existed and both backends see an ordinary `match`.
+        """
+        self._scope_depth += 1
+        try:
+            block = self.parse_block()
+        finally:
+            self._scope_depth -= 1
+        return self._desugar_scope(tok, carrier, block)
+
+    def _desugar_scope(self, tok: Token, carrier: str, block: Block) -> Expr:
+        ok_name, err_name = _SCOPE_CARRIERS[carrier]
+        stmts = list(block.stmts)
+
+        if block.tail is not None:
+            node = self._scope_value(tok, carrier, block.tail)
+        else:
+            if not stmts:
+                raise ParseError("a scope needs a value", tok.line, tok.col)
+            last = stmts[-1]
+            if isinstance(last, ExprStmt) and isinstance(last.expr, Return):
+                # A scope-level `return` usually ends with a semicolon, which
+                # makes it a statement rather than a tail expression.
+                last = last.expr
+            if not isinstance(last, Return):
+                raise ParseError(
+                    "a `result`/`option` scope must end with a value or `return`",
+                    last.line,
+                    last.col,
+                )
+            if last.value is None:
+                raise ParseError(
+                    "`return` inside a scope needs a value", last.line, last.col
+                )
+            # `return!` yields the expression itself; `return` wraps it.
+            node = (
+                last.value
+                if last.bang
+                else self._scope_value(last, carrier, last.value)
+            )
+            stmts.pop()
+
+        pending: list[Stmt] = []
+        for stmt in reversed(stmts):
+            if isinstance(stmt, ExprStmt) and isinstance(stmt.expr, Return):
+                raise ParseError(
+                    "`return` inside a scope must be its last statement",
+                    stmt.line,
+                    stmt.col,
+                )
+            if isinstance(stmt, Return):
+                raise ParseError(
+                    "`return` inside a scope must be its last statement",
+                    stmt.line,
+                    stmt.col,
+                )
+            if isinstance(stmt, LetStmt) and stmt.bang:
+                if stmt.value is None:
+                    raise ParseError("`let!` needs a value", stmt.line, stmt.col)
+                body: Expr = node
+                if pending:
+                    body = Block(stmt.line, stmt.col, list(reversed(pending)), body)
+                    pending = []
+                node = self._scope_match(
+                    stmt.line,
+                    stmt.col,
+                    ok_name,
+                    err_name,
+                    stmt.value,
+                    stmt.pattern,
+                    body,
+                )
+                continue
+            pending.append(stmt)
+
+        if pending:
+            node = Block(tok.line, tok.col, list(reversed(pending)), node)
+        return node
+
+    def _scope_match(
+        self,
+        line: int,
+        col: int,
+        ok_name: str,
+        err_name: str,
+        value: Expr,
+        pattern: Pattern,
+        body: Expr,
+    ) -> MatchExpr:
+        """`Ok(pat) => body, Err(e) => Err(e)` — the one step of the desugaring."""
+        inner = PatIdent(line, col, "__scope_err")
+        err_body: Expr = (
+            ResultErr(line, col, Ident(line, col, "__scope_err"))
+            if err_name == "Err"
+            else OptionNone(line, col)
+        )
+        err_args: list[Pattern] = [inner] if err_name == "Err" else []
+        arms = [
+            MatchArm(line, col, PatEnum(line, col, ok_name, [pattern]), None, body),
+            MatchArm(line, col, PatEnum(line, col, err_name, err_args), None, err_body),
+        ]
+        return MatchExpr(line, col, value, arms)
+
+    def _scope_value(self, node: object, carrier: str, value: Expr) -> Expr:
+        """Wrap the scope's value, unless the writer already wrapped it."""
+        if carrier == "result":
+            if isinstance(value, ResultOk):
+                return value
+            if isinstance(value, ResultErr):
+                raise ParseError(
+                    "a `result` scope cannot end in `Err`; use `return!`",
+                    node.line,
+                    node.col,
+                )
+            return ResultOk(node.line, node.col, value)
+        if isinstance(value, (OptionSome, OptionNone)):
+            return value
+        return OptionSome(node.line, node.col, value)
 
     def _looks_like_struct_literal(self) -> bool:
         if self._no_struct_literal:
@@ -2757,6 +2944,15 @@ def _fill_node_spans(node) -> None:
 
 
 _WORD_LIKE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+# `result { .. }` and `option { .. }` are the two carriers R2-1 ships with. A
+# scope is recognised by its body, not by the name alone, so a struct literally
+# named `result` can still be built with braces.
+_SCOPE_CARRIERS = {
+    "result": ("Ok", "Err"),
+    "option": ("Some", "None"),
+}
 
 
 def _is_word_like(token: Token) -> bool:
