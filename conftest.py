@@ -40,6 +40,7 @@ CORE_ONLY_MODULES = frozenset(
         "test_r1_record_with_extension",
         "test_r1_units",
         "test_r1_did_you_mean",
+        "test_python_lane_specials",
         "test_frontend_lexing",
         "test_frontend_parsing",
         "test_frontend_ast_utils",

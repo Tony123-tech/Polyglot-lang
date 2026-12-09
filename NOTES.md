@@ -35,6 +35,7 @@
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
+- `String::new()` lowered to a bare `new()`; the sibling of the `Vec::new()` branch, found by the benchmark set
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
 **Latest baseline:** 4135 passed, 0 skipped, 825 deselected (fast suite, after `Pin` landed); slow suite 717 passed, 4239 deselected (four environment-gated cases skip). The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
@@ -4502,3 +4503,27 @@ checker ever misses a move out, so the promise has two enforcers of different
 kinds. The python side is `_Pin`, which carries the value and proxies the reads
 Rust reaches through `Deref`; nothing there can write, because a write to a
 pinned value is the one thing the pin is for.
+
+## `String::new()` reached the host as a bare `new()` — the sibling of a fixed bug
+
+**Symptom:** `let s: String = String::new();` on the Python lane failed with
+`NameError: name 'new' is not defined` at run time. The same file was fine on
+the native lane, and `Vec::new()` was fine on both, so the shape looked
+supported until the benchmark set happened to use `String` growth.
+
+**Cause:** `String` lowers to a Python `str`, and `str` has no `new()`.
+`Vec::new()` had an explicit branch because it hit the same failure earlier;
+`String::new()` had none, so it fell through to the generic call path that
+emits `new(...)` verbatim.
+
+**Fix:** a branch next to `String::from` that emits the empty string literal.
+`tests/test_python_lane_specials.py` covers `String::new()` alone, `String::new()`
+grown by `+`, and `Vec::new()` so the existing branch cannot regress while the
+new one lands.
+
+**Lesson:** when one host type needs a special spelling, its siblings need the
+same review in the same commit. The gap survived because the fix for `Vec` was
+written as "make this case work" rather than "list every host type whose
+associated functions do not exist". A benchmark that prints a checksum found it
+where the test suite had not, which is the argument for `bench/` existing at
+all.

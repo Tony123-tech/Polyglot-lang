@@ -12112,6 +12112,16 @@ class Translator:
                 )
             if (
                 isinstance(e.func, Path)
+                and e.func.segments == ["String", "new"]
+                and not e.args
+            ):
+                # `String` lowers to a Python `str`, and `str` has no `new()`,
+                # so without this branch `String::new()` reached the generic
+                # path as a bare `new()` and failed at run time with a
+                # NameError instead of a diagnostic.
+                return ast.Constant(value="")
+            if (
+                isinstance(e.func, Path)
                 and e.func.segments == ["Vec", "new"]
                 and not e.args
             ):
