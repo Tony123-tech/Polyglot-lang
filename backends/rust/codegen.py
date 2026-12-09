@@ -1827,6 +1827,8 @@ class RustCodegen:
         self.vec_bindings: set[str] = set()
         self.slice_bindings: set[str] = set()
         self.binding_types: dict[str, str] = {}
+        # Names declared with a container type; `print` needs `{:?}` for them.
+        self.container_bindings: set[str] = set()
         self.vec_element_types: dict[str, str] = {}
         self._function_signatures: dict[str, list[str | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
@@ -3427,6 +3429,17 @@ class RustCodegen:
                 )
                 if binding_type is not None:
                     self.binding_types[stmt.pattern.name] = binding_type
+                if isinstance(stmt.ty, TypeName) and stmt.ty.name in {
+                    "Vec",
+                    "VecDeque",
+                    "LinkedList",
+                    "BTreeMap",
+                    "HashMap",
+                    "HashSet",
+                    "BTreeSet",
+                    "BinaryHeap",
+                }:
+                    self.container_bindings.add(stmt.pattern.name)
                 if (
                     isinstance(stmt.ty, TypeName)
                     and stmt.ty.name == "Vec"
@@ -3824,6 +3837,42 @@ class RustCodegen:
                     e.col,
                     getattr(e, "span", None),
                 )
+            if (
+                isinstance(e.func, Ident)
+                and e.func.name in ("print", "println")
+                and e.args
+            ):
+                # `print(value)` is a plain call, and Rust has only the `print!`
+                # macro, so a bare `print(..)` was `E004: expected function,
+                # found macro`. Render one value per argument with the spec its
+                # type needs: `{:?}` for containers, `{}` otherwise.
+                specs: list[str] = []
+                values: list[str] = []
+                for arg in e.args:
+                    ty = self._expr_type(arg) or ""
+                    named = (
+                        isinstance(arg, Ident)
+                        and arg.name in self.container_bindings
+                    )
+                    container = named or ty.startswith(
+                        (
+                            "Vec<",
+                            "VecDeque<",
+                            "LinkedList<",
+                            "BTreeMap<",
+                            "HashMap<",
+                            "HashSet<",
+                            "BTreeSet<",
+                            "BinaryHeap<",
+                            "(",
+                            "[",
+                        )
+                    )
+                    specs.append("{:?}" if container else "{}")
+                    values.append(self.expr_to_rust(arg))
+                fmt = " ".join(specs)
+                joined = ", ".join(values)
+                return f'println!("{fmt}", {joined})'
             if isinstance(e.func, Ident) and e.func.name == "_fmt" and len(e.args) == 1:
                 # A format-string hole is a value that must render as text; the
                 # python lane expressed it as `_fmt(x)`, and `format!("{}", x)`

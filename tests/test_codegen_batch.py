@@ -174,3 +174,30 @@ def test_literal_comparisons_are_folded_in_generated_rust():
         "fn codegen_folded_guard(mut value: i64) -> bool {\n    (true && (value == 4))\n}"
         in source
     )
+
+
+PRINT_CALL_SOURCE = """
+fn main() {
+    print(1);
+    let v: Vec<i64> = vec![1, 2];
+    print(v);
+}
+"""
+
+
+def test_print_call_lowers_to_the_println_macro():
+    """`print(x)` is a call, and Rust only has the `print!` macro.
+
+    The generated crate declared nothing named `print` as a function, so a
+    plain call reached rustc as `print(x)` and failed with
+    `E004: expected function, found macro 'print'` on every host that has
+    cargo. Only the python lane could run those programs.
+    """
+
+    rust = RustCodegen().generate(parse(lex(PRINT_CALL_SOURCE)))
+    assert 'println!("{}", 1);' in rust
+
+
+def test_print_of_a_container_uses_the_debug_spec():
+    rust = RustCodegen().generate(parse(lex(PRINT_CALL_SOURCE)))
+    assert 'println!("{:?}", v);' in rust
