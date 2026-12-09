@@ -83,6 +83,23 @@ PYTHON_LANE_ONLY_METHODS = frozenset(
 from compiler.analysis.monomorph import monomorphize
 from compiler.analysis.struct_order import order_struct_declarations
 from compiler.core.asm_spec import AsmError, parse_asm, require_assembler
+
+#: Round-1 collection surface that only the python lane implements. The
+#: native lane rejects these by name instead of emitting a method rustc
+#: cannot resolve, so the gap is loud rather than silent (SPEC 1.7).
+ROUND1_PYTHON_ONLY_METHODS = frozenset(
+    {
+        "drop_while",
+        "each_cons",
+        "each_slice",
+        "chunk_while",
+        "group_by",
+        "tally",
+        "interleave",
+    }
+)
+
+
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -106,6 +123,8 @@ from compiler.core.ast_nodes import (
     FnDecl,
     FnParam,
     For,
+    GuardCond,
+    GuardLet,
     Ident,
     IfExpr,
     IfLet,
@@ -126,6 +145,7 @@ from compiler.core.ast_nodes import (
     MethodCall,
     ModDecl,
     Node,
+    OptChain,
     OptionNone,
     OptionSome,
     Paren,
@@ -157,6 +177,7 @@ from compiler.core.ast_nodes import (
     Stmt,
     StructDecl,
     StructLiteral,
+    StructUpdate,
     TraitDecl,
     Try,
     TryBlock,
@@ -175,6 +196,7 @@ from compiler.core.ast_nodes import (
     TypeVector,
     Unary,
     UnionDecl,
+    UnitDecl,
     UseDecl,
     While,
     WhileLet,
@@ -2032,6 +2054,13 @@ class RustCodegen:
         return type(item).__name__
 
     def generate(self, program: Program) -> str:
+        self._with_counter = 0
+        self._opt_counter = 0
+        # R1-4: the unit checker runs before any lowering so a mismatch is
+        # reported once, with the same code as the python lane.
+        from compiler.units import check_units
+
+        check_units(program)
         validate_program_features(program)
         program = monomorphize(program)
         self._written_traits = _written_traits(program)
@@ -2234,6 +2263,9 @@ class RustCodegen:
 
     def generate_item(self, item: Item) -> None:
         self.set_origin(item)
+        if isinstance(item, UnitDecl):
+            # R1-4: units are erased before code generation; nothing is emitted.
+            return
         if isinstance(item, ExceptionDecl):
             raise UnsupportedNativePatternError(
                 "`exception` declarations are python-lane only: stable Rust has "
@@ -3106,6 +3138,50 @@ class RustCodegen:
             elif not block.stmts:
                 self.emit("()")
 
+    def _emit_guard_let(self, stmt: GuardLet) -> None:
+        """`guard let` on the native lane is Rust's own `let ... else`."""
+        from backends.errors import GuardError
+        from compiler.core.divergence import block_diverges
+
+        if not block_diverges(stmt.else_block):
+            raise GuardError(
+                "the else block of `guard` must return, break, continue or panic!",
+                stmt.line,
+                stmt.col,
+                getattr(stmt, "span", None),
+            )
+        subject = self.expr_to_rust(stmt.value)
+        pattern = self.pattern_to_rust(stmt.pattern)
+        from compiler.core.ast_nodes import PatIdent
+
+        if isinstance(stmt.pattern, PatIdent):
+            # `guard let u = opt` binds the unwrapped value, so the refutable
+            # pattern is `Some(u)`; a bare name would be irrefutable.
+            pattern = f"Some({pattern})"
+        self.emit(f"let {pattern} = {subject} else {{")
+        self.indent()
+        self.generate_block_body(stmt.else_block)
+        self.dedent()
+        self.emit("};")
+
+    def _emit_guard_cond(self, stmt: GuardCond) -> None:
+        """`guard cond else { ... }` negates the condition."""
+        from backends.errors import GuardError
+        from compiler.core.divergence import block_diverges
+
+        if not block_diverges(stmt.else_block):
+            raise GuardError(
+                "the else block of `guard` must return, break, continue or panic!",
+                stmt.line,
+                stmt.col,
+                getattr(stmt, "span", None),
+            )
+        self.emit(f"if !({self.expr_to_rust(stmt.cond)}) {{")
+        self.indent()
+        self.generate_block_body(stmt.else_block)
+        self.dedent()
+        self.emit("}")
+
     def generate_stmt(self, stmt: Stmt) -> None:
         self.set_origin(stmt)
         if isinstance(stmt, CatchBlock):
@@ -3116,6 +3192,12 @@ class RustCodegen:
                 stmt.col,
                 getattr(stmt, "span", None),
             )
+        if isinstance(stmt, GuardLet):
+            self._emit_guard_let(stmt)
+            return
+        if isinstance(stmt, GuardCond):
+            self._emit_guard_cond(stmt)
+            return
         if isinstance(stmt, LetStmt):
             self.emit_let(stmt)
         elif isinstance(stmt, ExprStmt):
@@ -3783,7 +3865,49 @@ class RustCodegen:
 
     # ---- expressions ------------------------------------------------------
 
+    def _opt_chain_to_rust(self, e: OptChain) -> str:
+        """`a?.f` on the native lane: one `match` per step, `None` short-circuits.
+
+        Only field steps are supported in Round 1: an index step would have to
+        clone the element out of the `&T` that `Vec::get` returns, and that
+        decision belongs to a later round.
+        """
+
+        def build(value: str, steps) -> str:
+            if not steps:
+                return f"Option::Some({value})"
+            kind, key = steps[0]
+            if kind != "field":
+                raise UnsupportedNativePatternError(
+                    "`?[i]` on the native lane is not lowered yet: use "
+                    "`.get(i)` and match on it",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
+            temp = f"_opt_{self._opt_counter}"
+            self._opt_counter += 1
+            inner = build(f"{temp}.{key}", steps[1:])
+            return (
+                f"match Option::Some({value}) {{ "
+                f"Option::Some({temp}) => {inner}, "
+                "Option::None => Option::None }"
+            )
+
+        return build(self.expr_to_rust(e.base), list(e.steps))
+
     def expr_to_rust(self, e: Expr) -> str:
+        if isinstance(e, OptChain):
+            return self._opt_chain_to_rust(e)
+        if isinstance(e, StructUpdate):
+            base = self.expr_to_rust(e.base)
+            temp = f"_with_{self._with_counter}"
+            self._with_counter += 1
+            parts = [f"let mut {temp} = {base};"]
+            for field_name, value in e.fields:
+                parts.append(f"{temp}.{field_name} = {self.expr_to_rust(value)};")
+            parts.append(temp)
+            return "{ " + " ".join(parts) + " }"
         if isinstance(e, LitInt):
             return e.raw
         if isinstance(e, LitFloat):
@@ -4044,10 +4168,31 @@ class RustCodegen:
                 return f"unsafe {{ {e.func.name}({args}) }}"
             return f"{self.expr_to_rust(e.func)}({args})"
         if isinstance(e, MethodCall):
+            if e.method in ROUND1_PYTHON_ONLY_METHODS:
+                raise UnsupportedNativePatternError(
+                    f"`{e.method}` is python-lane only in Round 1: the native "
+                    "lane inherits its `Vec` surface from Rust, which has no "
+                    "such method. Use the closest iterator chain instead",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             if e.method == "freeze":
                 raise UnsupportedNativePatternError(
                     "`freeze()` is python-lane only: Rust has no frozen set, "
                     "and a `HashSet` used as a key would not compile",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
+            if isinstance(e.receiver, (LitInt, LitFloat)):
+                # `2.0.pow(3.0)` is not valid Rust: the literal swallows the
+                # dot. Name the receiver first instead of emitting a program
+                # that will not parse.
+                raise UnsupportedNativePatternError(
+                    f"`{e.method}` on a numeric literal is python-lane only in "
+                    "Round 1: the literal swallows the dot, so Rust needs a "
+                    "named receiver. Bind the number to a name first.",
                     e.line,
                     e.col,
                     getattr(e, "span", None),
