@@ -137,6 +137,8 @@ from compiler.core.ast_nodes import (
     FnDecl,
     FnParam,
     For,
+    GuardCond,
+    GuardLet,
     Ident,
     IfExpr,
     IfLet,
@@ -154,7 +156,9 @@ from compiler.core.ast_nodes import (
     MacroCall,
     MatchExpr,
     MethodCall,
+    MethodRef,
     ModDecl,
+    OptChain,
     OptionNone,
     OptionSome,
     Paren,
@@ -186,6 +190,7 @@ from compiler.core.ast_nodes import (
     Stmt,
     StructDecl,
     StructLiteral,
+    StructUpdate,
     TraitDecl,
     Try,
     TryBlock,
@@ -205,6 +210,7 @@ from compiler.core.ast_nodes import (
     TypeVector,
     Unary,
     UnionDecl,
+    UnitDecl,
     UseDecl,
     While,
     WhileLet,
@@ -1056,6 +1062,106 @@ def _runtime_vec_chunks_exact(values: list, size: int) -> list[list]:
     return [
         values[start : start + size] for start in range(0, len(values) - size + 1, size)
     ]
+
+
+def _runtime_vec_drop_while(values: list, predicate) -> list:
+    """`drop_while`: drop the leading run where the predicate holds."""
+    index = 0
+    while index < len(values) and predicate(values[index]):
+        index += 1
+    return list(values[index:])
+
+
+def _runtime_vec_each_cons(values: list, size: int) -> list[list]:
+    """`each_cons(2)`: every overlapping window of `size` items."""
+    if size <= 0:
+        raise ValueError("each_cons size must be positive")
+    return [
+        list(values[start : start + size]) for start in range(len(values) - size + 1)
+    ]
+
+
+def _runtime_vec_each_slice(values: list, size: int) -> list[list]:
+    """`each_slice(2)`: consecutive, non-overlapping slices."""
+    if size <= 0:
+        raise ValueError("each_slice size must be positive")
+    return [list(values[start : start + size]) for start in range(0, len(values), size)]
+
+
+def _runtime_vec_chunk_while(values: list, boundary) -> list[list]:
+    """`chunk_while { |a, b| ... }`: split where the boundary returns false."""
+    if not values:
+        return []
+    chunks: list[list] = [[values[0]]]
+    for previous, current in itertools.pairwise(values):
+        if boundary(previous, current):
+            chunks[-1].append(current)
+        else:
+            chunks.append([current])
+    return chunks
+
+
+def _runtime_vec_group_by(values: list, key) -> dict:
+    """`group_by`: a map from key to the items that produced it."""
+    groups: dict = {}
+    for value in values:
+        groups.setdefault(key(value), []).append(value)
+    return groups
+
+
+def _runtime_vec_tally(values: list) -> dict:
+    """`tally`: count each distinct item."""
+    counts: dict = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return counts
+
+
+def _runtime_vec_interleave(values: list, other: list) -> list:
+    """`interleave`: alternate items; the longer side keeps its tail."""
+    result: list = []
+    for left, right in zip(values, other):
+        result.append(left)
+        result.append(right)
+    longer, shorter = (values, other) if len(values) >= len(other) else (other, values)
+    result.extend(longer[len(shorter) :])
+    return result
+
+
+def _runtime_opt_chain(base, steps) -> _Option:
+    """Evaluate `a?.field` / `a?[0]` (R1-1); any missing step yields None."""
+    current = base
+    if isinstance(current, _Option):
+        if current.is_none():
+            return _Option.none()
+        current = current.unwrap()
+    for kind, key in steps:
+        if current is None:
+            return _Option.none()
+        if kind == "field":
+            if not hasattr(current, key):
+                return _Option.none()
+            current = getattr(current, key)
+        else:
+            try:
+                current = current[key]
+            except (IndexError, KeyError, TypeError):
+                return _Option.none()
+        if isinstance(current, _Option):
+            if current.is_none():
+                return _Option.none()
+            current = current.unwrap()
+    return _Option.some(current)
+
+
+def _runtime_struct_with(base, updates: dict):
+    """`base with { field: value }` (R1-3): a copy with the named fields set."""
+    import dataclasses as _dc
+
+    for key in updates:
+        if not hasattr(base, key):
+            raise AttributeError(f"{type(base).__name__} has no field {key!r}")
+    return _dc.replace(base, **updates)
 
 
 def _runtime_vec_rchunks(values: list, size: int) -> list[list]:
@@ -4375,6 +4481,11 @@ class Translator:
         from backends.move_check import check_moves
 
         check_moves(program)
+        # R1-4: units are checked once here so every translation entry point
+        # (run, check, compile) reports the same E017.
+        from compiler.units import check_units
+
+        check_units(program)
         validate_program_features(program)
         program = monomorphize(program)
         self.struct_names.clear()
@@ -4575,6 +4686,9 @@ class Translator:
 
         self._proven_terminating = check_program(program)
         for item in program.items:
+            if isinstance(item, UnitDecl):
+                # R1-4: units are erased, so a declaration emits no Python.
+                continue
             if isinstance(item, ImplBlock):
                 continue
             if isinstance(item, StructDecl):
@@ -4750,6 +4864,15 @@ class Translator:
         ns["_vec_ends_with"] = _runtime_vec_ends_with
         ns["_vec_windows"] = _runtime_vec_windows
         ns["_vec_chunks"] = _runtime_vec_chunks
+        ns["_vec_drop_while"] = _runtime_vec_drop_while
+        ns["_vec_each_cons"] = _runtime_vec_each_cons
+        ns["_vec_each_slice"] = _runtime_vec_each_slice
+        ns["_vec_chunk_while"] = _runtime_vec_chunk_while
+        ns["_vec_group_by"] = _runtime_vec_group_by
+        ns["_vec_tally"] = _runtime_vec_tally
+        ns["_vec_interleave"] = _runtime_vec_interleave
+        ns["_opt_chain"] = _runtime_opt_chain
+        ns["_struct_with"] = _runtime_struct_with
         ns["_vec_chunks_exact"] = _runtime_vec_chunks_exact
         ns["_vec_rchunks"] = _runtime_vec_rchunks
         ns["_vec_rchunks_exact"] = _runtime_vec_rchunks_exact
@@ -6021,7 +6144,107 @@ class Translator:
             finalbody=[],
         )
 
+    def _translate_guard_let(self, s: GuardLet) -> list[ast.stmt]:
+        """`guard let u = value else { ... }` (R1-1).
+
+        The pattern test runs once; the else block must leave the scope, so it
+        is lowered as the failing path and the bindings continue on success.
+        """
+        from backends.errors import GuardError
+        from compiler.core.divergence import block_diverges
+
+        if not block_diverges(s.else_block):
+            raise GuardError(
+                "the else block of `guard` must return, break, continue or panic!",
+                s.line,
+                s.col,
+                getattr(s, "span", None),
+            )
+        self._validate_pattern_bindings(s.pattern)
+        temp_name = f"_polyglot_guard_{self._temp_counter}"
+        self._temp_counter += 1
+        subject = ast.Name(id=temp_name, ctx=ast.Load())
+        kind = self._option_result_type(s.value) or "Option"
+        simple_name: str | None = None
+        if isinstance(s.pattern, PatIdent):
+            simple_name = s.pattern.name
+        elif (
+            isinstance(s.pattern, PatEnum)
+            and len(s.pattern.args) == 1
+            and isinstance(s.pattern.args[0], PatIdent)
+            and str(s.pattern.path) in {"Some", "Ok"}
+        ):
+            simple_name = s.pattern.args[0].name
+        if simple_name is not None:
+            # `guard let u = opt` unwraps a present value; a plain Option
+            # binding is always refutable, so the test is `is_some()`.
+            is_ok = "is_some" if kind == "Option" else "is_ok"
+            unwrap = "unwrap"
+            test: ast.expr = ast.Call(
+                func=ast.Attribute(value=subject, attr=is_ok, ctx=ast.Load()),
+                args=[],
+                keywords=[],
+            )
+            bindings = {
+                simple_name: ast.Call(
+                    func=ast.Attribute(value=subject, attr=unwrap, ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+            }
+        else:
+            test, bindings = self._pattern_test_bindings(
+                s.pattern,
+                subject,
+                kind,
+            )
+            if isinstance(test, ast.Constant) and test.value is True:
+                raise GuardError(
+                    "`guard let` needs a refutable pattern",
+                    s.pattern.line,
+                    s.pattern.col,
+                    getattr(s, "span", None),
+                )
+        binding_statements: list[ast.stmt] = [
+            ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
+            for name, value in bindings.items()
+        ]
+        for name in bindings:
+            self._immutable_bindings.add(name)
+        diverge = self.translate_block_as_body(s.else_block)
+        return [
+            ast.Assign(
+                targets=[ast.Name(id=temp_name, ctx=ast.Store())],
+                value=self.translate_expr(s.value),
+            ),
+            ast.If(test=test, body=binding_statements, orelse=diverge),
+        ]
+
+    def _translate_guard_cond(self, s: GuardCond) -> list[ast.stmt]:
+        """`guard cond else { ... }` (R1-1): the else block is the failing path."""
+        from backends.errors import GuardError
+        from compiler.core.divergence import block_diverges
+
+        if not block_diverges(s.else_block):
+            raise GuardError(
+                "the else block of `guard` must return, break, continue or panic!",
+                s.line,
+                s.col,
+                getattr(s, "span", None),
+            )
+        return [
+            ast.If(
+                test=ast.UnaryOp(op=ast.Not(), operand=self.translate_expr(s.cond)),
+                body=self.translate_block_as_body(s.else_block),
+                orelse=[],
+            )
+        ]
+
     def translate_stmt(self, s: Stmt) -> list[ast.stmt]:
+        if isinstance(s, GuardLet):
+            return self._translate_guard_let(s)
+        if isinstance(s, GuardCond):
+            return self._translate_guard_cond(s)
         if isinstance(s, LetStmt):
             pattern = s.pattern
             if isinstance(pattern, PatIdent):
@@ -7608,11 +7831,22 @@ class Translator:
                 used_fields = {name for name, _child in pat.fields}
                 extra_fields = used_fields - declared_fields
                 if extra_fields:
+                    # R1-5: offer the declared field the user most likely meant.
+                    from compiler.core.suggest import did_you_mean
+
+                    unknown_fields = sorted(extra_fields)
+                    guesses: list[str] = []
+                    for field_name in unknown_fields:
+                        for guess in did_you_mean(field_name, declared_fields):
+                            if guess not in guesses:
+                                guesses.append(guess)
                     raise TranslateError(
                         f"struct pattern {pat.path} has unknown fields: "
-                        f"{', '.join(sorted(extra_fields))}",
+                        f"{', '.join(unknown_fields)}",
                         pat.line,
                         pat.col,
+                        suggestions=guesses,
+                        name=unknown_fields[0],
                     )
                 missing_fields = declared_fields - used_fields
                 if missing_fields and not pat.rest:
@@ -8516,6 +8750,13 @@ class Translator:
             "_handle_vec_mutation_methods",
             "_handle_tail_methods",
         ),
+        "drop_while": ("_handle_vec_iterator_methods",),
+        "each_cons": ("_handle_vec_iterator_methods",),
+        "each_slice": ("_handle_vec_iterator_methods",),
+        "chunk_while": ("_handle_vec_iterator_methods",),
+        "group_by": ("_handle_vec_iterator_methods",),
+        "tally": ("_handle_vec_iterator_methods",),
+        "interleave": ("_handle_vec_iterator_methods",),
         "dedup_by": (
             "_handle_vec_mutation_methods",
             "_handle_tail_methods",
@@ -9501,6 +9742,52 @@ class Translator:
                     id=f"_vec_{e.method}",
                     ctx=ast.Load(),
                 ),
+                args=[recv, self.translate_expr(e.args[0])],
+                keywords=[],
+            )
+        if e.method == "drop_while" and len(e.args) == 1:
+            return ast.Call(
+                func=ast.Name(id="_vec_drop_while", ctx=ast.Load()),
+                args=[recv, self.translate_expr(e.args[0])],
+                keywords=[],
+            )
+        if e.method in ("each_cons", "each_slice") and len(e.args) == 1:
+            count = e.args[0]
+            if isinstance(count, LitInt) and count.value <= 0:
+                from backends.errors import CallableArgError
+
+                raise CallableArgError(
+                    f"`{e.method}({count.value})` needs a positive size",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
+            return ast.Call(
+                func=ast.Name(id=f"_vec_{e.method}", ctx=ast.Load()),
+                args=[recv, self.translate_expr(count)],
+                keywords=[],
+            )
+        if e.method == "chunk_while" and len(e.args) == 1:
+            return ast.Call(
+                func=ast.Name(id="_vec_chunk_while", ctx=ast.Load()),
+                args=[recv, self.translate_expr(e.args[0])],
+                keywords=[],
+            )
+        if e.method == "group_by" and len(e.args) == 1:
+            return ast.Call(
+                func=ast.Name(id="_vec_group_by", ctx=ast.Load()),
+                args=[recv, self.translate_expr(e.args[0])],
+                keywords=[],
+            )
+        if e.method == "tally" and not e.args:
+            return ast.Call(
+                func=ast.Name(id="_vec_tally", ctx=ast.Load()),
+                args=[recv],
+                keywords=[],
+            )
+        if e.method == "interleave" and len(e.args) == 1:
+            return ast.Call(
+                func=ast.Name(id="_vec_interleave", ctx=ast.Load()),
                 args=[recv, self.translate_expr(e.args[0])],
                 keywords=[],
             )
@@ -11240,6 +11527,89 @@ class Translator:
             return ast.Constant(value=e.value)
         if isinstance(e, LitBool):
             return ast.Constant(value=e.value)
+        if isinstance(e, OptChain):
+            # R1-1: `a?.f` / `a?[i]` becomes one helper call so the short
+            # circuit lives in one place for every backend that supports it.
+            steps: list[ast.expr] = []
+            for kind, key in e.steps:
+                if kind == "field":
+                    steps.append(
+                        ast.Tuple(
+                            elts=[ast.Constant(value="field"), ast.Constant(value=key)],
+                            ctx=ast.Load(),
+                        )
+                    )
+                else:
+                    steps.append(
+                        ast.Tuple(
+                            elts=[
+                                ast.Constant(value="index"),
+                                self.translate_expr(key),
+                            ],
+                            ctx=ast.Load(),
+                        )
+                    )
+            return ast.Call(
+                func=ast.Name(id="_opt_chain", ctx=ast.Load()),
+                args=[
+                    self.translate_expr(e.base),
+                    ast.List(elts=steps, ctx=ast.Load()),
+                ],
+                keywords=[],
+            )
+        if isinstance(e, StructUpdate):
+            # R1-3: `base with { f: v }` copies the struct and overwrites fields.
+            base = e.base
+            known: set[str] | None = None
+            if isinstance(base, Ident):
+                struct_type = self._binding_types.get(base.name)
+                if struct_type is not None:
+                    known = self.struct_fields.get(struct_type)
+            if known is not None:
+                from backends.errors import UpdateExtensionError
+
+                for field_name, _value in e.fields:
+                    if field_name not in known:
+                        raise UpdateExtensionError(
+                            f"`with` names unknown field `{field_name}` on {struct_type}",
+                            e.line,
+                            e.col,
+                            getattr(e, "span", None),
+                        )
+            return ast.Call(
+                func=ast.Name(id="_struct_with", ctx=ast.Load()),
+                args=[
+                    self.translate_expr(base),
+                    ast.Dict(
+                        keys=[ast.Constant(value=name) for name, _v in e.fields],
+                        values=[self.translate_expr(value) for _n, value in e.fields],
+                    ),
+                ],
+                keywords=[],
+            )
+        if isinstance(e, MethodRef):
+            # R1-2: `&.name` is a closure that calls `name` on its receiver.
+            receiver = ast.arg(arg="_method_ref_receiver", annotation=None)
+            return ast.Lambda(
+                args=ast.arguments(
+                    posonlyargs=[],
+                    args=[receiver],
+                    kwonlyargs=[],
+                    kw_defaults=[],
+                    defaults=[],
+                    vararg=None,
+                    kwarg=None,
+                ),
+                body=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id="_method_ref_receiver", ctx=ast.Load()),
+                        attr=e.name,
+                        ctx=ast.Load(),
+                    ),
+                    args=[],
+                    keywords=[],
+                ),
+            )
         if isinstance(e, Ident):
             slot = self._static_slots.get(e.name)
             if slot is not None:
@@ -12396,11 +12766,15 @@ class Translator:
                 )
             key, value = e.fields[0]
             if key not in kinds:
+                from compiler.core.suggest import did_you_mean
+
                 raise TranslateError(
                     f"union {name} has no field {key!r}; fields: "
                     + ", ".join(sorted(kinds)),
                     e.line,
                     e.col,
+                    suggestions=did_you_mean(key, kinds),
+                    name=key,
                 )
             node = self.union_field_type_nodes[name].get(key)
             return ast.Call(
