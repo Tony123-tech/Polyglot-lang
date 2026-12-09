@@ -66,7 +66,7 @@
 
 | ID | 項目 | 類 | 現況 | 理由 | 替代／處理 |
 |---|---|---|---|---|---|
-| EX-050 | 方法：`slice`、`index_of`、`last_index_of`、`includes`、`to_reversed`、`to_sorted`、`with_index`、`char_at`、`pad_start`、`pad_end`、`to_lower`、`to_upper`、`replace_all`、`every`、`find_last`、`find_last_index`、`reduce_right`、`drop`、`to_array`、`sign`、`pow`、`to_string_base`、`to_fixed`、`to_exponential`、`to_precision` | D | `E007` | `std` 冇同名成員；Python lane 自己答 | 若要 native 支援，需先定義對應 Rust 實作再撤銷 |
+| EX-050 | 方法：`slice`、`to_reversed`、`to_sorted`、`with_index`、`char_at`、`pad_start`、`pad_end`、`to_lower`、`to_upper`、`replace_all`、`every`、`find_last`、`find_last_index`、`reduce_right`、`drop`、`to_array`、`to_string_base`、`to_fixed`、`to_exponential`、`to_precision` | D | `E007` | `std` 冇同名成員；Python lane 自己答 | 若要 native 支援，需先定義對應 Rust 實作再撤銷（`index_of`/`last_index_of`/`includes`/`sign`/`pow` 已於 P1 收尾撤銷） |
 | EX-051 | 路徑：`json::parse`、`json::stringify`、`JSON::parse`、`JSON::stringify` | D | `E007` | `std` 冇 JSON 模組 | P4 之後可考慮 native 落地 |
 | EX-052 | 路徑：`ArrayBuffer::new`、`Buffer::new`、`DataView::new` | D | `E007` | 無 byte buffer 模型 | P4 |
 | EX-053 | 路徑：`Error::new`、`TypeError`、`RangeError`、`SyntaxError`、`ReferenceError`、`EvalError`、`URIError` | D | `E007` | 與語言既有 `exception`／`raise` 並存，先只在 python lane | P5 |
@@ -79,6 +79,12 @@
 | EX-060 | 非 Apple Silicon 平台 | C | 唔可運行 | `MAP_JIT` 綁 macOS + arm64 | Linux 上只做靜態生成檢查 |
 | EX-061 | 全能力覆蓋 | B | 未審計 | 文件未列子集 | **P0 前置**：先做能力審計，再決定納入範圍 |
 | EX-062 | 浮點／聚合／字串邊界 | B | 未審計 | 研究後端最小 | P0 之後再議 |
+
+## 7.0 容器（P3）
+
+| ID | 項目 | 類 | 現況 | 理由 | 處理 |
+|---|---|---|---|---|---|
+| EX-064 | `BTreeMap` / `BTreeSet`、`entry()`、`keys` / `values` / `iter`、`HashMap<i64, _>` 以外嘅 value 型別 | B | c99 未有 | c99 首片只覆蓋 `HashMap<String,i64>` 同 `HashSet<i64 or String>` 六個方法；BTree 要自建排序樹，迭代器要降階 | P3 後續；matrix `map` case 對 zig 引用本條 |
 
 ## 7.1 後端自身嘅正確性問題（非「差異」，要修）
 

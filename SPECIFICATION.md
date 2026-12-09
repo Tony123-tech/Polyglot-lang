@@ -1425,6 +1425,14 @@ This section is normative. Each entry MUST reference the requirement or platform
   and reports byte offsets, which match the python lane's code-point indices
   on ASCII input.
 
+- **10.287** `HashMap<String, V>` and `HashSet<T>` MUST be lowerable on the c99
+  lane with open addressing: `new`, `insert`, `get`, `contains_key`/`contains`,
+  `remove`, `len`, `is_empty`. `insert` returns the previous value as
+  `Option<V>` for a map and as `bool` for a set; `remove` frees the key copy
+  immediately rather than leaving it in a tombstone. A receiver of an
+  `Option`/`Result` method MUST be evaluated once, so
+  `m.remove(k).unwrap_or(d)` removes one key, not two.
+
 - **10.219** An `if` or `match` branch MAY contain statements before its tail expression; the branch value is the tail, and a branch with no tail is `()`. This replaces the earlier single-expression restriction, which raised `E003` before code generation and left the native lowering accepting a program the front end refused. A function whose last statement is such an `if` or `match` is parsed into the statement list rather than the block tail, so the lowering MUST treat it as the function's value when the function returns a non-unit type; the Python backend emits one branch body per arm, each ending in the branch value, instead of returning the arm's first statement. See 2.10.
 
 - **10.220** A user type MAY implement the language `Iterator` trait, whose contract is `fn next(&mut self) -> Option<T>`, and `for x in it` MUST drain that type through `next()` on both mandatory backends. The Python backend MUST give such a type `__iter__`/`__next__` so the host loop calls `next()` and converts the `Option` into the loop value, raising `StopIteration` on `None`. The Rust backend MUST lower the loop to `let mut temp = it; while let Some(x) = temp.next() { .. }`, because the language trait is not Rust's `std::iter::Iterator` and no `Item` associated type is declared. Both lowerings consume the receiver, so a later use is `E009`. The Zig, C99 and WASM modes are outside this contract and may reject the loop.
@@ -1808,14 +1816,14 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4278 passed, 62 skipped, 841 deselected (about ten minutes on
-  this VM; the 62 skips are `native` cases on a host without `cargo` — a host
-  with cargo runs them instead); the separate `-m jit` (95) and
+- `pytest -q`: 4280 passed, 62 skipped, 839 deselected (about ten minutes on
+  this VM; the 62 skips are `native` cases when `cargo` is not on `PATH` — a
+  host with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
-- `pytest -q -m "slow and not jit and not integration"`: 741 selected on this
-  tree, and this host (no `cargo`) reports 194 passed, 16 failed, 528 skipped —
-  the failures are `FileNotFoundError: cargo`, the environment, not the code.
-  The last measurement on a host with both toolchains was 720 passed, 4239 deselected.
+- `pytest -q -m "slow and not jit and not integration"`: 742 selected on this
+  tree; with cargo on `PATH` this host reports 720 passed, 4446 deselected,
+  and three cases fail on environment rather than code — rustc 1.97 rewords
+  one message, and two cases need a wasm runtime this VM does not install.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

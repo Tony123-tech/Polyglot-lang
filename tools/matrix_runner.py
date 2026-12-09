@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import importlib.util
 import json
 import math
 import shutil
@@ -50,7 +51,8 @@ TOOLCHAIN = {
     "native": ("cargo",),
     "c99": ("cc",),
     "zig": ("zig",),
-    "wasm": ("wasmtime",),
+    # The wasm lane binds the runtime through the python package, not a CLI.
+    "wasm": ("python:wasmtime",),
     "jit": ("cargo",),
 }
 
@@ -80,6 +82,10 @@ def lane_available(backend: str) -> tuple[bool, str]:
     if backend == "jit":
         return False, "AArch64 JIT is Apple-Silicon only"
     for tool in TOOLCHAIN[backend]:
+        if tool.startswith("python:"):
+            if importlib.util.find_spec(tool.split(":", 1)[1]) is None:
+                return False, f"python package `{tool.split(':', 1)[1]}` is missing"
+            continue
         if shutil.which(tool) is None:
             return False, f"{tool} is not on PATH"
     return True, ""
@@ -140,6 +146,15 @@ def compile_lane(backend: str, source: str):
 
         CACHE_ROOT.mkdir(parents=True, exist_ok=True)
         return ZigBackend(trusted=True, cache_dir=CACHE_ROOT / "zig").compile(
+            parse(lex(source))
+        )
+    if backend == "native":
+        # A cargo build owns a directory per source; keeping it under `build/`
+        # means a denied cache elsewhere can never pass for "unsupported".
+        from backends.rust.compiler import NativeBackend
+
+        CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+        return NativeBackend(trusted=True, cache_dir=CACHE_ROOT / "native").compile(
             parse(lex(source))
         )
     return get_backend(backend, trusted=True).compile(parse(lex(source)))

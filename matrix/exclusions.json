@@ -1,4 +1,12 @@
 {
   "policy": "An entry needs an id from docs/backend-exclusions.md; `fn: \"*\"` covers the whole case.",
-  "entries": []
+  "entries": [
+    {
+      "case": "map",
+      "fn": "*",
+      "backend": "zig",
+      "exclusion": "EX-064",
+      "why": "HashMap/HashSet are not lowered on the zig lane yet; the type is refused at the boundary"
+    }
+  ]
 }

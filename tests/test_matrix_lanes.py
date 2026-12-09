@@ -7,6 +7,7 @@ compared against it on the cases whose toolchains exist here.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "tools" / "matrix_runner.py"
 
 
-def _run_matrix(*extra: str) -> subprocess.CompletedProcess[str]:
+def _run_matrix(
+    *extra: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(RUNNER), *extra],
         capture_output=True,
@@ -26,6 +29,7 @@ def _run_matrix(*extra: str) -> subprocess.CompletedProcess[str]:
         cwd=ROOT,
         timeout=300,
         check=False,
+        env=env,
     )
 
 
@@ -49,10 +53,12 @@ def test_math_case_agrees_on_the_lanes_with_toolchains():
 @pytest.mark.slow
 def test_an_unavailable_lane_is_reported_not_passed():
     """A lane whose toolchain is missing is named; it never counts as agreement."""
-    if shutil.which("zig") is None:
-        pytest.skip("zig is not on PATH")
-    completed = _run_matrix("--case", "math", "--backend", "native")
-    # native has no cargo here: unavailable, not a silent pass.
+    # Ask for the native lane with a PATH that cannot contain cargo, so the
+    # answer does not depend on whether this host happens to have Rust: the
+    # lane must say `unavailable`, never quietly agree with the golden lane.
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PATH"}
+    env["PATH"] = "/nonexistent-toolchain-bin"
+    completed = _run_matrix("--case", "math", "--backend", "native", env=env)
     assert completed.returncode in (0, 2)
     assert (
         "unavailable" in completed.stdout or "no lane beyond python" in completed.stderr

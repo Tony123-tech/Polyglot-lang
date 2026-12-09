@@ -1,0 +1,43 @@
+fn m_build() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.insert("b", 2);
+    m.insert("a", 3);
+    m.len() as i64
+}
+fn m_get(k: String) -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.get(k).unwrap_or(-9)
+}
+fn m_contains(k: String) -> bool {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.contains_key(k)
+}
+fn m_remove(k: String) -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a", 1);
+    m.insert("b", 2);
+    let old = m.remove(k).unwrap_or(-1);
+    m.len() as i64 + old
+}
+fn s_build() -> i64 {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.insert(2);
+    s.insert(2);
+    s.len() as i64
+}
+fn s_contains(v: i64) -> bool {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.contains(v)
+}
+fn s_remove(v: i64) -> i64 {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.insert(2);
+    s.remove(v);
+    s.len() as i64
+}

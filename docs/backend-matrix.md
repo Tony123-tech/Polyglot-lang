@@ -68,7 +68,7 @@
 | `bool` / `char` | ✅ | ✅ | ✅ | ✅ | ✅ | — | docs |
 | `String` | ✅ | ✅ | 🟡 | ❌ | 🟡 | — | docs（c99 冇 `+` 串接；wasm 只有 len/`+`/`==`） |
 | `Vec<T>` | ✅ | ✅ | 🟡 | ❌ | ❌ | — | docs（c99 只本地 scalar 元素；wasm 邊界唔支援動態） |
-| `HashMap` / `BTreeMap` / `HashSet` / `BTreeSet` | ✅ | ✅ | ❌ | ❌ | ❌ | — | docs |
+| `HashMap` / `BTreeMap` / `HashSet` / `BTreeSet` | ✅ | ✅ | 🟡 | ❌ | ❌ | — | `test:matrix`（c99 只做 `HashMap<String,i64>`／`HashSet<i64 or String>` 六個方法；BTree、entry、迭代見 EX-064） |
 | `VecDeque` / `LinkedList` / `BinaryHeap` / `FrozenSet` / `BitSet` | ✅ | ✅ | ❌ | ❌ | ❌ | — | 需驗（Batch A/B 新增，未對齊） |
 | `Option<T>` | ✅ | ✅ | 🟡 | ❌ | 🟡 | — | docs（c99 限 scalar/String/`Vec<i64>`） |
 | `Result<T, E>` | ✅ | ✅ | 🟡 | 🟡 | ❌ | — | docs（c99 同上；zig 只有 `PillarError!T`） |
@@ -83,7 +83,7 @@
 | 項目 | python | native | c99 | zig | wasm | jit | 證據 |
 |---|---|---|---|---|---|---|---|
 | `slice`（負索引、夾邊界） | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
-| `index_of` / `last_index_of` / `includes` | ✅ | 🧩 | ✅ | ✅ | ❌ | — | `test:matrix`（c99 同 zig 都係免配置；索引係 byte offset，python 係 code point，ASCII 下相同） |
+| `index_of` / `last_index_of` / `includes` | ✅ | ✅ | ✅ | ✅ | ❌ | — | `test:matrix`（native 走 `__poly_str_index_of`；索引係 byte offset，python 係 code point，ASCII 下相同） |
 | `concat` / `replace_all` / `char_at` | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
 | `pad_start` / `pad_end` / `to_lower` / `to_upper` | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
 | `at`（負索引、越界 `None`） | ✅ | ✅ | ❌ | ❌ | ❌ | — | 需驗（native 有 struct 自訂 `at`，刻意唔拒） |
@@ -93,7 +93,7 @@
 | `f64` 常數 `PI`/`E`/`TAU`/`SQRT2`/`LN2`… | ✅ | ✅ | ✅ | ✅ | ❌ | — | `test:matrix`（c99/zig 由 P1 tranche 落地） |
 | `floor`/`ceil`/`round`/`trunc`/`sqrt`/`cbrt`/`log*`/`exp` | ✅ | ✅ | ✅ | ✅ | ❌ | — | `test:matrix`（c99 走 libm，zig 走 builtin／`std.math`） |
 | 三角／雙曲 | ✅ | ✅ | ✅ | ✅ | ❌ | — | `test:matrix`（zig 0.17 冇 `@asin`，改走 `std.math`） |
-| `abs`/`clamp`/`pow`/`hypot`/`min`/`max` | ✅ | 🟡 | ✅ | ✅ | ❌ | — | `test:matrix`（`sign` 仍係 EX-050） |
+| `abs`/`clamp`/`pow`/`hypot`/`min`/`max`/`sign` | ✅ | ✅ | ✅ | ✅ | ❌ | — | `test:matrix`（native 由 `__PolyNumeric` trait 承載；EX-050 收窄為「`sign` 喺 i64 以外嘅整數寬度」） |
 | `to_string_base`/`to_fixed`/`to_exponential`/`to_precision` | ✅ | 🧩 | ❌ | ❌ | ❌ | — | test |
 | `parseInt` / `parseFloat` | ✅ | ✅ | ❌ | ❌ | ❌ | — | 需驗 |
 
@@ -149,7 +149,7 @@
 
 ## 7. 四個目標後端嘅實況摘要
 
-- `c99`：最能承接容器與聚合型別，但**冇閉包聚合捕獲、冇非 range 迭代器、冇 `String` 串接**；`HashMap`/`HashSet` 要自行實作（目前零）。
+- `c99`：最能承接容器與聚合型別，但**冇閉包聚合捕獲、冇非 range 迭代器、冇 `String` 串接**；`HashMap`/`HashSet` 已自建（P3 首片：開放定址 + tombstones，key 由表擁有）。
 - `zig`：宣告層最靈活，但**字串、`Vec`、`Option`、`match`、struct 建構全部未降階**；要先補降階，再談標準庫。
 - `wasm`：**純計算島**，只有四個 print import，冇 fs/net/thread/time/rand，**浮點未降階**、邊界唔准動態聚合型別。標準庫能對齊嘅只有「純計算」部分。
 - `jit`：AArch64 研究後端，文件未列子集 → **本輪所有 `jit` 欄標 —**，P0 階段先做能力審計，再決定納入範圍。
@@ -161,7 +161,7 @@
 | P0 | `jit` 能力審計；建立矩陣測試骨架 | 全部 | 無 | 矩陣 runner 可跑空表 |
 | P1 | 數字面：常數、`floor`/`sqrt`/三角、`abs`/`clamp`/格式化 | c99、zig、wasm | wasm 先降階浮點 | golden 對齊 |
 | P2 | 字串面：`slice`/`pad`/`to_lower`/`URI` | c99、zig、wasm | `index_of` 系列 c99/zig 已落地；`slice`/`pad` 要配置記憶體，wasm 要線性記憶體堆 | golden 對齊 |
-| P3 | 容器與迭代器：`Vec` 全方法、`at`、`join`、`iter` helpers、`HashMap`/`HashSet` | c99、zig | c99 自建雜湊表；zig 降階 `Vec`/`Option` | golden 對齊 |
+| P3 | 容器與迭代器：`Vec` 全方法、`at`、`join`、`iter` helpers、`HashMap`/`HashSet` | c99、zig | c99 首片已落地（六方法 + drop）；zig 降階 `Vec`/`Option` 先 | golden 對齊 |
 | P4 | 位元組與 JSON：`ArrayBuffer`/`DataView`/`json::parse`/`Json` 樹 | c99、zig、wasm | 需要可定長緩衝模型 | golden 對齊（wasm 用線性記憶體） |
 | P5 | 內建 `Error` 家族與訊息格式統一 | c99、zig、wasm | P4 完成 | 錯誤字串一致 |
 | P6 | IO / `with` / 檔案 | c99、zig | 需要宿主契約（wasm 走 import） | API 一致，平台差異入 EX |
@@ -185,6 +185,38 @@ wasm backend: function 'half' has an unsupported parameter type 'f64'
 
 即係「把數學面同步去 wasm／jit」唔係搬 29 個方法咁簡單，而係**先要為呢兩個 codegen 加一個浮點型別**：值型別、區域變數、參數／回傳簽名、比較、除法、列印全部要跟住改。JIT 仲要綁 Apple Silicon 先跑到。同理，c99 亦冇 `HashMap`：`let mut m: HashMap<String, i64> = HashMap::new()` 直接係 `the c99 backend does not support type ...`，所以 P3 係 c99 自己一件 tranche。所以 P1 嘅「六 lane 全綠」要拆成三件獨立工作：c99／zig（已落地）、wasm 浮點型別、jit 浮點型別；後兩件喺 Linux 主機冇工具鏈，寫出嚟都驗唔到，唔應該盲寫。
 
+## 9.2 P3 首片：c99 雜湊容器（2026-12-09）
+
+`HashMap<String, i64>`、`HashSet<i64>`／`HashSet<String>` 落地，開放定址 + tombstone：
+
+| 方法 | map | set |
+|---|---|---|
+| `new` | ✅ `(pg_hashmap_String_i64){0}` | ✅ `(pg_hashset_i64){0}` |
+| `insert` | ✅ 回舊值 `Option<i64>`（同 python） | ✅ 回 `bool`（首次插入先 true） |
+| `get` / `contains` / `contains_key` | ✅ `Option<i64>` | ✅ `bool` |
+| `remove` | ✅ 回 `Option<i64>`，即刻 free 個 key | ✅ `bool` |
+| `len` / `is_empty` | ✅ | ✅ |
+
+量測：
+- `make matrix` → `map c99 agree 12 call(s)`；`map zig` unsupported（EX-064 放行）。
+- ASan standalone（`-fsanitize=address`）：0 leak；過程中真抓到一個 bug——`remove` 只將格標成 tombstone 而冇 free 個 key，5 bytes 漏，已修（`remove` 即刻 free + 清 0）。
+- 同一個 bug 亦令 `insert` 喺 `Option` 上**重複求值**：`m.remove(k).unwrap_or(d)` 原本譯成三元式，`remove` 跑兩次，第二次搵唔到而回 `0`。已改為 `pg_option_i64_unwrap_or(o, d)` 單次求值（Result 一樣改咗）。
+- valgrind gate 原本冇 link `-lm`，而數學 prelude 令每個 TU 都要 libm → 呢個 gate 之前會喺 CI 死；已補。
+
+## 9.3 P1 收尾：native 補齊數學與字串查詢（2026-12-09）
+
+cargo 1.97 其實在本機，只係唔喺 `PATH`（`~/.cargo/bin`）。將佢加返之後，native lane 即刻加入矩陣，並暴露四個真缺口：
+
+| 缺口 | 原因 | 修法 |
+|---|---|---|
+| `pow()` / `sign()` | 被列成 python-lane only | 喺 runtime prefix 加 `__PolyNumeric` trait，`f64` 走 `powf`/`signum`、`i64` 走 `pow(u32)`/`signum`；trait 令同一拼法對兩種寬度都成立，唔需要生成器知道 receiver 型別 |
+| `log()` | Rust 嘅 `log` 要 base 參數，自然對數叫 `ln` | 無參 → `.ln()`；一參 → `.log(base)` |
+| `round()` | python lane 係 half-towards-+∞，Rust `round` 係 half-away-from-zero | `round(x)` → `(x + 0.5).floor()`，`-1.5` 兩邊都答 `-1` |
+| `f64::PI` 等常數 | Rust 放喺 `std::f64::consts`，而 `EPSILON/MAX/MIN` 係 inherent | 加 `_RUST_F64_CONSTANTS` 映射；`MIN` 對應 `f64::MIN_POSITIVE`（python 嘅 `MIN` 係最細正規化數） |
+| `index_of` / `last_index_of` | 被列成 python-lane only，Rust 回 `Option<usize>` | 加 `__poly_str_index_of`／`__poly_str_last_index_of`，搵唔到回 `-1`；`contains`/`starts_with`/`ends_with` 直接落 `str` 方法 |
+
+結果：`math native agree 43`、`strings native agree 12`、`map native agree 12`，矩陣共 **8** 個 agreeing pair。
+
 ## 9.1 P1 落地紀錄（2026-12-08）
 
 第一輪同步已落地並有可重跑證據，`make matrix` 三個 case/lane pair 全部 agree：
@@ -195,7 +227,11 @@ wasm backend: function 'half' has an unsupported parameter type 'f64'
 | `math` | `zig` | 43/43 agree | 0.17 已移除 `@asin/@acos/@atan`，改 `std.math.*`；`@abs` 會擴寬成 unsigned，整數改 `@intCast(@abs(v))` |
 | `strings` | `c99` | 12/12 agree | `len`/`index_of`/`last_index_of`/`contains`/`starts_with`/`ends_with`，全部免配置 |
 | `strings` | `zig` | 12/12 agree | `String` 參數以 `[*:0]const u8` 過 ABI（NUL 結尾，同 c99 同一個形狀），入函數即刻 `std.mem.span`；回傳用 `dupeZ` 交所有權 |
-| `strings` | `zig` | unsupported (EX-031) | `String` 參數過唔到 C ABI，shim 冇生成 |
+| `math` | `native` | 43/43 agree | `__PolyNumeric` trait 承載 `pow`/`sign`；`log`→`ln`；`round`→`(x+0.5).floor()`；`f64::*` 常數映射到 `std::f64::consts`（`MIN`→`MIN_POSITIVE`） |
+| `strings` | `native` | 12/12 agree | `index_of`/`last_index_of` 走 `__poly_str_index_of`（搵唔到回 `-1`），其餘落 `str` 方法 |
+| `map` | `c99` | 12/12 agree | 六個方法覆蓋 `HashMap<String,i64>` 與 `HashSet<i64>`；key 由表擁有，`remove` 即 free |
+| `map` | `native` | 12/12 agree | Rust `HashMap`/`HashSet` 原生，`insert` 回舊值語意同 python 一致 |
+| `map` | `zig` | unsupported (EX-064) | zig 未做雜湊容器，`build-lib` 直接失敗 |
 
 量測注意：
 - `cbrt(27)` 在 python/c99 係 `3.0000000000000004`，zig 係 `3.0`（真立方根）；屬 1 ulp 級差異，由 `math.json` 嘅 `tolerance: 1e-9` 處理，唔當 bug。

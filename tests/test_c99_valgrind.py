@@ -66,7 +66,9 @@ def _compile_standalone(source: str, tmp_path: Path) -> Path:
 
     exe = tmp_path / "gate"
     completed = subprocess.run(
-        [find_cc(), "-std=c99", "-O0", "-g", "-o", str(exe), str(c_path)],
+        # The math prelude is part of every translation unit, so `-lm` is
+        # needed even when the program under test never calls a root.
+        [find_cc(), "-std=c99", "-O0", "-g", "-o", str(exe), str(c_path), "-lm"],
         capture_output=True,
         text=True,
         timeout=120,
@@ -167,8 +169,43 @@ fn stress() -> i64 {
 """
 
 
+# The hash containers own both a slot array and one heap copy per live key.
+# `map_remove_path` is the interesting one: a removed key must be freed at
+# remove time, or it becomes an unreachable tombstone the drop never visits.
+MAP_SOURCE = """
+fn map_tail() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("alpha", 1);
+    m.insert("beta", 2);
+    m.insert("gamma", 3);
+    m.len() as i64
+}
+fn map_grow_and_read() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    for i in 0..40 { m.insert("k", i); }
+    m.get("k").unwrap_or(-1)
+}
+fn map_remove_path() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("alpha", 1);
+    m.insert("beta", 2);
+    m.remove("beta");
+    m.len() as i64
+}
+fn set_tail() -> i64 {
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(1);
+    s.insert(2);
+    s.remove(2);
+    s.len() as i64
+}
+"""
+
+
 @pytest.mark.parametrize(
-    "source", [MATRIX_SOURCE, STRESS_SOURCE], ids=["matrix", "stress"]
+    "source",
+    [MATRIX_SOURCE, STRESS_SOURCE, MAP_SOURCE],
+    ids=["matrix", "stress", "map"],
 )
 def test_generated_functions_have_no_definite_leak(source: str, tmp_path: Path):
     exe = _compile_standalone(source, tmp_path)

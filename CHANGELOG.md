@@ -1267,6 +1267,39 @@ existing generic bound list (SPEC 10.203).
   whose declared argtype is `c_char_p`, so one manifest serves a `str`-taking
   golden lane and a `char *`-taking C lane.
 
+- The c99 lane grows hash containers: `HashMap<String, i64>` and `HashSet<i64>`
+  with open addressing and tombstones. `insert` answers the previous value as
+  `Option<i64>` (a set answers `bool`), `get`/`remove` answer `Option<i64>`,
+  `len`/`is_empty`/`contains`/`contains_key` follow the python lane, and the
+  table owns one heap copy of each live key so a literal or an owned argument
+  can both be inserted.
+
+- Two bugs the new paths flushed out, both fixed: `remove` marked the slot a
+  tombstone but did not free the key copy (5 bytes per removed key, caught by
+  an ASan build of the standalone gate), and `Option::unwrap_or` was emitted
+  as a ternary that repeated the receiver, so `m.remove(k).unwrap_or(d)`
+  removed twice and answered the miss. `unwrap_or` is now a helper call on
+  both `Option` and `Result`, which evaluates the receiver once.
+
+- The valgrind gate links `-lm` now: the math prelude is part of every
+  translation unit, so without it the gate binary failed to link before
+  running a single case.
+
+- The native lane joins the matrix and closes its numeric and text gaps:
+  `pow`/`sign` ride a `__PolyNumeric` trait (`powf`/`signum` on floats, `pow`/
+  `signum` on `i64`) so one spelling works at both widths; `log()` lowers to
+  `ln()`; `round()` lowers to `(x + 0.5).floor()` because the python lane
+  rounds halves towards +infinity and Rust rounds them away from zero;
+  `f64::PI` and friends map onto `std::f64::consts`, with `MIN` going to
+  `MIN_POSITIVE` because polyglot's `MIN` is the smallest positive normal;
+  `index_of`/`last_index_of` answer `-1` through two new helpers.
+
+- The matrix runner now finds a lane by the capability it actually uses: the
+  wasm lane is probed through the `wasmtime` python package rather than a CLI
+  on `PATH`, and the native lane compiles into `build/matrix-cache/native`
+  instead of the `/cache` directory this host denies. `make matrix` reports
+  eight agreeing lane/case pairs here.
+
 
 ## v0.4.0 — Python 3.10 floor, experimental C99 backend, accumulated batches
 
