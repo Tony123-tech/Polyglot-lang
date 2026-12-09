@@ -4,6 +4,41 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Round 1 ergonomics are in, on both tier-1 lanes (SPECIFICATION.md 14).
+  `guard let PAT = EXPR else BLOCK` and `guard COND else BLOCK` leave the
+  scope on failure, so the code after them may use the checked value; an else
+  block that falls through is E014. `x?.field` and `x?[i]` walk an `Option` and
+  answer `Option::None` at the first missing step, including an index out of
+  range. A block written after a call (`xs.map { |x| x * 2 }`) is passed as the
+  last argument and lowers to the same closure as the parenthesised form; a
+  non-callable last parameter is E015. `base with { field: value }` builds a
+  new record and refuses an unknown field (E016). `#[extend] impl T { .. }`
+  adds methods exactly as a plain `impl` does. `&.m` is a one-parameter
+  closure that calls `m` on its argument.
+
+- Seven sequence methods landed with the trailing-block spelling:
+  `drop_while`, `each_cons`, `each_slice`, `chunk_while`, `group_by`, `tally`
+  and `interleave`. A window size of zero or less is E015. The native lane
+  refuses all seven by name (E003) in Round 1, because Rust's `Vec` does not
+  carry them; the gap is recorded in `docs/backend-matrix.md` rather than
+  papered over. `sort` keeps its existing in-place meaning, so the copy
+  spelling stays `to_sorted`.
+
+- Units of measure: `unit s;`, `unit ms = 0.001_s;`, `f64<m>`, `f64<m/s>`, and
+  the `1.0_m` literal suffix. `+`, `-`, `%`, comparison, `as`, assignment and
+  `return` are checked; a mismatch is E017, as are an unknown base unit, a
+  duplicate declaration and a declaration cycle. The check is conservative on
+  purpose (it only fires when both sides carry a known unit) and a scale
+  difference is not converted implicitly. Code generation erases the unit, so
+  no runtime value changes shape.
+
+- Unknown fields, variants and names now carry a did-you-mean hint built on a
+  banded Levenshtein distance: at most three candidates, ordered by distance,
+  length difference and name, so the hint is identical on every run and on
+  every backend. Hinting adds a `help:` line to an existing code and never
+  introduces a new one. Four new explainers (E014-E017) are in `polyglot
+  explain` and in all eight catalogues.
+
 - The everyday library names answer instead of leaking the host object. Text
   gains `slice` (a signed index clamps the way a reader expects), `index_of`
   and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,

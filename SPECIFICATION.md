@@ -1816,7 +1816,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4280 passed, 62 skipped, 839 deselected (about ten minutes on
+- `pytest -q`: 4314 passed, 62 skipped, 839 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases when `cargo` is not on `PATH` — a
   host with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
@@ -2097,3 +2097,202 @@ bytes]`, `len` MUST be the UTF-8 byte length, `+` MUST copy both sides into a
 - **13.4.2** Native execution and host-import bridges are privileged paths:
   they require `trusted=True` and explicit opt-in. They are never enabled by
   untrusted input handling.
+
+## 14. Ergonomic surface (Round 1)
+
+This section records the five ergonomic features landed as Round 1. Each one
+is a spelling that removes a hand-written boilerplate step without weakening a
+existing guarantee: every construct below still obeys Sections 2–8, and where a
+backend cannot lower a construct it refuses it by name with E003 instead of
+silently producing a different value (Section 1.7).
+
+The error codes used here are E014 (guard / optional-chain misuse), E015
+(callable argument, trailing block, method reference), E016 (`with` and
+extension conflicts) and E017 (units of measure). E014–E017 are reserved for
+this section and are not used by any earlier milestone.
+
+### 14.1 `guard`
+
+`guard` is a statement that leaves the enclosing scope when a condition or a
+pattern fails, so the code after it may use the checked value without another
+branch:
+
+```poly
+fn first(xs: Vec<i64>) -> i64 {
+    guard let v = xs.first() else { return -1 };
+    v
+}
+
+fn clamp(n: i64) -> i64 {
+    guard n > 0 else { return 0 };
+    n
+}
+```
+
+`guard let PAT = EXPR else BLOCK` binds `PAT` for the rest of the scope and
+`guard COND else BLOCK` tests `COND` in place. `BLOCK` must diverge: its last
+step (or any step) is `return`, `break`, `continue`, `raise` or a diverging
+macro (`panic!`, `unreachable!`, `todo!`, `assert`, `assert_eq`, `assert_ne`,
+`exit`). A block that falls through is E014, because the code after the guard
+would otherwise read an unchecked value.
+
+`guard` is a soft keyword: a function, field or binding may still be named
+`guard`.
+
+### 14.2 Optional chaining `?.` and `?[`
+
+`base?.field` and `base?[index]` step through an `Option` and answer
+`Option::None` as soon as a step is absent:
+
+```poly
+fn depth(w: Option<Outer>) -> Option<i64> {
+    w?.inner?.x
+}
+
+fn head(xs: Option<Vec<i64>>) -> Option<i64> {
+    xs?[0]
+}
+```
+
+The subject must be an `Option`; a non-`Option` subject is E014. A chain may
+contain any number of field and index steps in one expression, and an index
+step past the end of a sequence answers `Option::None` rather than panicking.
+Method steps (`x?.len()`) are not part of Round 1: they are refused by name
+(E003) instead of being lowered as a field read.
+
+### 14.3 Trailing blocks
+
+A block written directly after a call is passed as the last argument:
+
+```poly
+let doubled = xs.map { |x| x * 2 };
+let kept = xs.filter { |x| x > 1 };
+```
+
+The block is a closure, so it is exactly equivalent to writing the closure
+inside the parentheses: `xs.map(|x| x * 2)` and `xs.map { |x| x * 2 }` produce
+the same AST after parsing. A trailing block on a call whose last parameter is
+not callable is E015. A trailing block is not allowed where `{` would start a
+struct literal or a block body; the parser keeps the existing disambiguation
+rules and only appends the block when a call is already complete.
+
+### 14.4 Enumerable methods
+
+Seven sequence methods read the way a person describes the grouping they want,
+instead of hand-rolling an index loop. `sort` stays as it was: an in-place
+mutation, so the copy spelling is the existing `to_sorted`:
+
+| Method | Result |
+| --- | --- |
+| `drop_while(f)` | the suffix from the first element `f` rejects |
+| `each_cons(n)` | overlapping windows of `n` elements |
+| `each_slice(n)` | non-overlapping groups of `n` elements (last may be short) |
+| `chunk_while(f)` | groups split where `f(previous, current)` is false |
+| `group_by(f)` | a map from `f`'s answer to the elements that produced it |
+| `tally` | a map from each element to how often it occurs |
+| `interleave(other)` | alternating elements, ending when the shorter input ends |
+
+`each_cons` and `each_slice` with a size `<= 0` are E015, since no window can
+be formed. All seven return fresh values and leave the receiver unchanged.
+The Python lane lowers each one to a runtime helper; the native lane refuses
+them by name (E003) in Round 1 and the gap is recorded in
+`docs/backend-matrix.md`.
+
+### 14.5 Method references `&.method`
+
+`&.method` is shorthand for "call this method on the element":
+
+```poly
+let lengths = ss.map(&.len);
+```
+
+It lowers to a one-parameter closure whose body is a method call on that
+parameter, so it participates in every existing closure rule (capture, borrow,
+callability) without a new node reaching either backend. Native lowering also
+treats it as a method call; it is never reinterpreted as a field read.
+
+### 14.6 Record update `with` and extension methods
+
+`base with { field: value, ... }` builds a new value from `base` with the named
+fields replaced:
+
+```poly
+let q = p with { x: 9 };
+```
+
+Every name must be a field of the base type; an unknown name is E016 and
+`with` lists the fields the type has. `with` copies when the base type is
+`Copy` and otherwise moves `base`, matching the ownership rules of Section 3.
+Naming `with` is still allowed for fields and bindings because it is a soft
+keyword.
+
+`#[extend] impl T { ... }` adds methods to a type from a later block. The
+attribute is accepted on an `impl` block and lowers like any other `impl`, so
+`p.method()` resolves the same way whether the method lives in the original
+`impl` or in an extension. Two extension blocks that declare the same method
+for the same type are E016.
+
+### 14.7 Units of measure
+
+A unit is declared once and then used as a type argument:
+
+```poly
+unit s;
+unit ms = 0.001_s;
+
+fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> { d / t }
+
+let d: f64<m> = 100.0_m;
+```
+
+`unit NAME;` declares a base unit; `unit NAME = SCALE_base;` declares a scaled
+one (`0.001_s`, or `0.001 s`). `f64<m>`, `i64<ms>`, `f64<m/s>` and
+`f64<km*h>` are unit types: the unit is a dimension vector plus a scale.
+
+A decimal literal may carry a unit suffix in the `1.0_m` form: the suffix must
+follow the literal without a space, so `10_000` keeps its digit separator and
+`10 _ms` stays two tokens.
+
+The checker is deliberately conservative: it fires only when both operands
+carry a known unit, and only for `+`, `-`, `%`, comparison, `as`, assignment
+and `return`. A mismatch is E017, an unknown base unit is E017, a duplicate
+declaration is E017 and a declaration cycle is E017. A scale difference
+(`m` against `km`) is also E017 in Round 1: there is no implicit rescaling,
+because a silent conversion would hide the arithmetic the caller asked for.
+Multiplication and division form dimensions (`m / s` is `m/s`) and do not
+require equal inputs.
+
+Code generation erases the unit after checking, so every backend sees a plain
+`f64` or `i64`; a unit never reaches a runtime value and cannot change the
+answer of a program that type-checks.
+
+### 14.8 Did-you-mean hints
+
+An unknown field, variant or name reports the closest declared name:
+
+```
+error[E003]: struct pattern Row has unknown fields: lenght
+  help: did you mean `length`?
+```
+
+The engine is a banded Levenshtein distance with an early exit. The allowed
+distance grows with the input (`1` for names up to three characters, `2` up to
+six, `3` beyond), at most three candidates are shown, and the order is total
+(distance, then length difference, then the name) so the same program prints
+the same hint on every run and on every backend. Case-only differences are
+compared folded, so `lenght` against `Length` still matches. Hinting adds a
+`help:` line to an existing code; it never introduces a new error code.
+
+### 14.9 Backend coverage in Round 1
+
+| Feature | Python lane | Native (Rust) lane | c99 / zig / wasm / jit |
+| --- | --- | --- | --- |
+| `guard` | yes | yes (`let ... else`) | E003 by name |
+| `?.` field / index steps | yes | field steps yes, index steps E003 | E003 by name |
+| trailing blocks | yes | yes (closure argument) | E003 by name |
+| the seven new Enumerable methods | yes | E003 by name | E003 by name |
+| `&.method` | yes | yes (method call) | E003 by name |
+| `with` | yes | yes (copy-and-assign) | E003 by name |
+| `#[extend]` | yes | yes (same as `impl`) | E003 by name |
+| `unit` / `f64<u>` | checked, then erased | checked, then erased | checked, then erased |
+| did-you-mean | yes | yes (shared engine) | shared engine |

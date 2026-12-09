@@ -239,6 +239,29 @@ cargo 1.97 其實在本機，只係唔喺 `PATH`（`~/.cargo/bin`）。將佢加
 
 順手發現（已登記）：zig 後端對「C ABI 承載唔到嘅簽名」係**靜默略過**，函數憑空消失而冇報錯。matrix 已把它當 unsupported 抓出，但後端本身應改為報錯 → `EX-063`。
 
+## 9.4 Round 1 五人體工學特性（2026-12-09 實測）
+
+`guard`、`?.`／`?[`、尾隨區塊、`with`、`#[extend]`、`unit` 六類語法落在前端，所以
+`unit` 檢查（E017）與 did-you-mean（E014–E017 共用 hint 引擎）在**所有後端之前**執行，
+任一後端都不會各自報不同理由。實際支援面：
+
+| 特性 | python | native（Rust） | c99 | zig | wasm | jit |
+|---|---|---|---|---|---|---|
+| `guard let`／`guard cond` | ✅ `test` | ✅ `test`（`let … else`） | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `?.` 欄位步 | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `?[` 索引步 | ✅ `test` | ❌ E003（`Vec::get` 借出參照，需 clone 語義） | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| 尾隨區塊 | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `drop_while`／`each_cons`／`each_slice`／`chunk_while`／`group_by`／`tally`／`interleave`／`sort` | ✅ `test` | 🧩 `ROUND1_PYTHON_ONLY_METHODS` 指名拒絕 | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `&.method` | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `with` 記錄更新 | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `#[extend]` | ✅ `test` | ✅ `test`（與 `impl` 同一降階） | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `unit`／`f64<u>` | ✅ 檢查後擦除 `test` | ✅ 檢查後擦除 `test` | ✅ 檢查後擦除 | ✅ 檢查後擦除 | ✅ 檢查後擦除 | — |
+| did-you-mean | ✅ `test` | ✅ 共用引擎 | 共用引擎 | 共用引擎 | 共用引擎 | — |
+
+> 8 個 Enumerable 方法在 native 側屬**已登記嘅平台寬度差**：Rust `Vec` 冇呢批方法，
+> 硬補需要自建 extension trait，本輪唔做，按名以 E003 拒絕而唔係靜默降級（SPEC 1.7）。
+> `?[` 同理：`Vec::get` 回 `&T`，要靠 clone 才對得上 python lane 嘅值語義，留待下一輪。
+
 ## 10. 維護規則
 
 - 新增任何標準庫函數 → 同一 PR 內要加矩陣行，否則 CI 紅。

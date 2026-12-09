@@ -82,7 +82,7 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4280 passed, 62 skipped, 839 deselected (`pytest -q`,
+**Current test status:** 4314 passed, 62 skipped, 839 deselected (`pytest -q`,
 about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
 is not on `PATH`, and a host with cargo runs them instead). The slow lane selects 742
 cases here; with cargo on `PATH` this host reports 720 passed, 4446 deselected,
