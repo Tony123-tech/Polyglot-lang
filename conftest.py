@@ -35,6 +35,11 @@ _NATIVE_NS: dict[str, Any] | None = None
 # applied here rather than in twenty-two files so the list stays in one place.
 CORE_ONLY_MODULES = frozenset(
     {
+        "test_r1_guard_optional_chain",
+        "test_r1_trailing_enumerable",
+        "test_r1_record_with_extension",
+        "test_r1_units",
+        "test_r1_did_you_mean",
         "test_frontend_lexing",
         "test_frontend_parsing",
         "test_frontend_ast_utils",
