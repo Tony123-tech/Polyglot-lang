@@ -85,16 +85,16 @@ design. At landing time the five features become one new top-level section so
 the existing 0–12 numbering stays stable:
 
 ```
-13. Ergonomic surface (Round 1)
-  13.1  guard
-  13.2  optional chaining
-  13.3  trailing block
-  13.4  Enumerable collection surface
-  13.5  method reference
-  13.6  with update expression
-  13.7  extension methods
-  13.8  units of measure
-  13.9  did-you-mean hints
+14. Ergonomic surface (Round 1)
+  14.1  guard
+  14.2  optional chaining
+  14.3  trailing block
+  14.4  Enumerable collection surface
+  14.5  method reference
+  14.6  with update expression
+  14.7  extension methods
+  14.8  units of measure
+  14.9  did-you-mean hints
 ```
 
 Each design doc below names the clauses it will contribute and the
@@ -108,3 +108,24 @@ limitations that must be indexed from section 10.
   and would change evaluation order in ways R1 does not need.
 - No new trait-resolution rules; R1-3 extension dispatch is a call-site
   rewrite, not a change to `impl` search order.
+
+## Implementation notes (2026-12-09)
+
+Status: landed on both tier-1 lanes. The section number moved to 14, because
+`SPECIFICATION.md` section 13 already holds the JIT/WASM/hard-frame contract.
+
+Deliberate deviations from the first draft, each recorded where it belongs:
+
+- `sort` is not part of the new surface. It already existed as an in-place
+  mutation, and its copy spelling is `to_sorted`; claiming the name would have
+  changed existing programs. Seven methods were added, not eight.
+- `interleave` ends when the shorter input ends, so `[1, 2, 3]` interleaved with
+  `[9]` is `[1, 9, 2, 3]`.
+- `unit NAME = 0.001_s;` names the base with the suffix form; `unit NAME = 0.001 s;`
+  also parses. A literal carries its unit as `1.0_m`, with no space, so `10_000`
+  keeps its digit separator.
+- `?[i]` is python-lane only in Round 1: `Vec::get` returns `&T`, so the native
+  lane would need a clone decision. It refuses by name (E003).
+- `guard`, `with` and `unit` became soft keywords. A hard keyword would have
+  broken existing programs such as `pub fn unit()`.
+

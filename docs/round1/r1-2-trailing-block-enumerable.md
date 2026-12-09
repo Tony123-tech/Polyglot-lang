@@ -1,6 +1,6 @@
 # R1-2 — trailing block, Enumerable surface, method reference `&.m`
 
-Status: design. Code: E015. SPEC target: 13.3, 13.4, 13.5.
+Status: design. Code: E015. SPEC target: 14.3, 13.4, 13.5.
 
 ## 1. Motivation
 
@@ -256,5 +256,5 @@ status, and `docs/diagnostic-spec.md` gains the E015 row.
 - **S3** python: the eight collection methods + their tests.
 - **S4** rust: the same eight + parity tests.
 - **S5** c99/zig/wasm/jit refusal by name + matrix rows + refusal tests.
-- **S6** docs: SPEC 13.3–13.5, cheatsheet, diagnostic-spec, CHANGELOG,
+- **S6** docs: SPEC 14.3–14.5, cheatsheet, diagnostic-spec, CHANGELOG,
   baseline refresh.

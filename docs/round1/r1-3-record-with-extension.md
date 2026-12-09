@@ -1,6 +1,6 @@
 # R1-3 — `with` update expression and extension methods
 
-Status: design. Code: E016. SPEC target: 13.6, 13.7.
+Status: design. Code: E016. SPEC target: 14.6, 13.7.
 
 ## 1. Motivation
 
@@ -239,5 +239,5 @@ Catalogs: `code.E016.title` ("record update / extension conflict"),
 - **S6** call-site rewrite to `__ext_*` on python and rust + parity.
 - **S7** c99/zig/wasm/jit `with` and extension lowering, or explicit E003
   refusals with matrix rows.
-- **S8** docs: SPEC 13.6/13.7, cheatsheet, diagnostic-spec, CHANGELOG,
+- **S8** docs: SPEC 14.6, cheatsheet, diagnostic-spec, CHANGELOG,
   baseline refresh.

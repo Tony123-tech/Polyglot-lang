@@ -1,6 +1,6 @@
 # R1-4 — units of measure
 
-Status: design. Code: E017. SPEC target: 13.8.
+Status: design. Code: E017. SPEC target: 14.8.
 
 ## 1. Motivation
 
@@ -226,5 +226,5 @@ Catalogs: `code.E017.title` ("unit mismatch"), `meaning`, `tip`,
 - **S5** erasure on rust + parity + `E004` non-regression.
 - **S6** c99/zig/wasm/jit erasure + folded constants + matrix rows.
 - **S7** type formatter prints units; diagnostics snapshot tests updated.
-- **S8** docs: SPEC 13.8, Section 8 note on folded float constants,
+- **S8** docs: SPEC 14.7, Section 8 note on folded float constants,
   cheatsheet, CHANGELOG, baseline refresh.

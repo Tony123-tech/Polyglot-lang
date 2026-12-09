@@ -1,6 +1,6 @@
 # R1-5 — did-you-mean hints
 
-Status: design. Code: none (hints attach to existing codes). SPEC target: 13.9.
+Status: design. Code: none (hints attach to existing codes). SPEC target: 14.9.
 
 ## 1. Motivation
 

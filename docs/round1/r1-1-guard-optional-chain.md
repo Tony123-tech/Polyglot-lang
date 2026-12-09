@@ -1,6 +1,6 @@
 # R1-1 — `guard` and optional chaining `?.`
 
-Status: design. Code: E014 (guard/chain misuse). SPEC target: 13.1, 13.2.
+Status: design. Code: E014 (guard/chain misuse). SPEC target: 14.1, 13.2.
 
 ## 1. Motivation
 
@@ -252,5 +252,5 @@ One file per concern, under `tests/`, named after the existing convention:
 - **S3** typing of chain (move/borrow rules) + E014 + catalogs + `explain`.
 - **S4** python lowering + S1–S3 tests green on python.
 - **S5** rust lowering + parity tests green on both.
-- **S6** docs: SPEC 13.1/13.2, cheatsheet entry, `docs/diagnostic-spec.md`
+- **S6** docs: SPEC 14.1/14.2, cheatsheet entry, `docs/diagnostic-spec.md`
   E014 row, CHANGELOG, baseline refresh.
