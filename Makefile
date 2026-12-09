@@ -19,7 +19,7 @@ ARTIFACTS ?= .artifacts
 
 .PHONY: help core test test-slow lint lint-errors format format-check matrix \
         docs-sync skip-check cross-consistency check finish clean clean-all \
-        distclean
+        distclean list-skipped bench
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -27,6 +27,8 @@ help:
 	@echo "make test-slow    the slow lane (native and toolchain tests)"
 	@echo "make check        the gate: format, lint, docs, parity, skips"
 	@echo "make cross-consistency  both backends on the same bad source"
+	@echo "make list-skipped  every skip on this host, with reason and lane"
+	@echo "make bench        the micro benchmark set, JSON under build/bench"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -44,6 +46,14 @@ test-slow:
 
 skip-check:
 	$(PYTHON) tools/check_skips.py
+
+# Not part of `check`: it re-runs the default lane just to inventory the skips,
+# which is a reviewer's question rather than a gate.
+list-skipped:
+	$(PYTHON) tools/list_skipped.py --json $(BUILD)/reports/skips.json
+
+bench:
+	$(PYTHON) bench/run_bench.py --json $(BUILD)/reports/bench.json
 
 lint:
 	$(RUFF) check .
