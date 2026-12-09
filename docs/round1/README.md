@@ -128,4 +128,6 @@ Deliberate deviations from the first draft, each recorded where it belongs:
   lane would need a clone decision. It refuses by name (E003).
 - `guard`, `with` and `unit` became soft keywords. A hard keyword would have
   broken existing programs such as `pub fn unit()`.
-
+- `guard` keeps the `else` keyword instead of letting the block follow the
+  condition directly, so a `guard` block never reads like the body of a
+  neighbouring `if`.

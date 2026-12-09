@@ -62,9 +62,10 @@ guard_stmt   := "guard" "let" pattern "=" expr "{" block "}"
 chain_expr   := primary ( "?." IDENT | "?." IDENT "(" args ")" | "?[" expr "]" )*
 ```
 
-The `else` keyword is not spelled; the block follows immediately, matching the
-existing `if cond { }` shape so the parser reuses its "block after an
-expression in statement position" rule.
+The implementation keeps the `else` keyword (`guard ... else { ... }`) rather
+than reading the block immediately: `guard` is a statement, and spelling `else`
+keeps the block distinguishable from a following `if`, so the parser and the
+diagnostic text both name the same token.
 
 ## 4. Typing rules
 
