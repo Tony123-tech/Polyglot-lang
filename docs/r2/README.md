@@ -32,6 +32,8 @@ anything useful about it until the representation is fixed.
 
 - A clause in `SPECIFICATION.md` lands with the implementation, not before it.
 - Every proposal that adds a refusal point names the code it uses; the next free
-  code is `E018`, and one proposal may claim it.
+  code is `E020`, and one proposal may claim it. `E018` was claimed by a
+  proposal until the SPEC 16 placement check landed and took it; `E019` stays
+  free.
 - A capability that exists on one lane and is silently different on the other is
   a defect, not a gap.

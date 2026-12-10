@@ -1814,6 +1814,26 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         "fixed": "import a;\nimport b;\nfn main() -> i64 { a::parse() }",
         "tip": "Qualify the call with the file stem: `a::parse`.",
     },
+    "E018": {
+        "title": "a collectable value would borrow from linear memory",
+        "meaning": (
+            "SPEC 16 splits memory in two: the borrow-checked linear region and "
+            "the collected region behind `Gc<T>`. A collected object may own "
+            "another collected object, but it may not borrow from the linear "
+            "region, because the borrow ends on a path the collector cannot see."
+        ),
+        "wrong": "struct Node { next: &i64 }\n"
+        "fn main() -> i64 { let g: Gc<Node> = Gc::new(Node { next: &1 }); 0 }",
+        "fixed": "struct Node { next: Gc<Node> }\n"
+        "fn main() -> i64 {\n"
+        "    let g: Gc<Node> = Gc::new(Node { next: Gc::new(Node { next: Gc::new(1) }) });\n"
+        "    0\n"
+        "}",
+        "tip": (
+            "Store an owned `Gc<T>` in a collected field; keep the borrow in a "
+            "local binding for the call that needs it."
+        ),
+    },
 }
 
 

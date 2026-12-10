@@ -1,6 +1,6 @@
 # R2-1: Computation expressions
 
-Status: proposal. Cost: low. Claimed error code: none (E018 stays free).
+Status: proposal. Cost: low. Claimed error code: none (E020 stays free).
 
 ## Motivation
 
@@ -121,7 +121,8 @@ with no backend code. SPEC 15 is normative.
    than half-supported.
 4. **`E014`/`E015`/`E016` were not reused.** Every misuse here is a parse error
    and reports `E003` with the original line and column, so no new code was
-   claimed. `E018` therefore stays free for R2-2, as that document assumed.
+   claimed. `E020` therefore stays free for R2-2, as that document assumed
+   after SPEC 16 took `E018`.
 
 **One bug found while landing it:** the first scope-detection rule only looked
 for `let!` or `return` after the brace, so `result { let x = 1; .. }` parsed as

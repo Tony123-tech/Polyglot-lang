@@ -52,7 +52,7 @@ here so the first implementation matches them instead of discovering them.
 
 ## Errors
 
-- Terminal operation applied to a stream already consumed: `E018` (use after
+- Terminal operation applied to a stream already consumed: `E020` (use after
   consume), with the two lines named, reusing the `E009` message shape.
 - `Stream` used where a `Vec` is expected: `E002` boundary error, unchanged.
 - Native refusal of the whole surface in the first cut: `E003` naming `Stream`.
@@ -62,7 +62,7 @@ here so the first implementation matches them instead of discovering them.
 1. `map`/`filter`/`take` over a source that panics after element 10 answers the
    first 3 elements without reaching element 11 (proves laziness).
 2. `to_vec` equals the eager `map`/`filter` result for the same input.
-3. A stream moved into a function is unusable after the call (`E018`).
+3. A stream moved into a function is unusable after the call (`E020`).
 4. Dropping an unconsumed stream on the Python lane leaves no live generator.
 5. Native refuses `Stream` by name with `E003`, and `docs/backend-matrix.md`
    records the refusal.

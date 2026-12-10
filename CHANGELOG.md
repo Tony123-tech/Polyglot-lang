@@ -4,6 +4,17 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Region-GC placement check (`E018`, SPEC 16): `Gc<T>` names an experimental
+  memory model with two regions — the borrow-checked Linear one and the
+  Collectable one behind the handle. The one-way rule is enforced before any
+  collector exists: a `Gc` payload that mentions a borrow or a lifetime, a
+  struct or enum used as a `Gc` payload with a reference field, and a borrow
+  written into a `Gc` value are all `E018`, while a program that is well placed
+  is refused by name (`E003`) instead of being compiled into a type nothing
+  owns. `E018` was reserved by the R2-2 and R2-3 proposals; they now claim
+  `E020`. Two rows of the negative-case list — a borrow returned by a method
+  and one that arrives through a closure capture — are named as awaited in
+  `compiler/analysis/region_gc.py` rather than claimed.
 - Bug records: every defect that reached a commit now carries a
   `<!-- BUG: id -->` block beside its `NOTES.md` narrative — area, symptom,
   root, fixed, fix commit, the section it belongs to, and the generator

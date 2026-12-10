@@ -1,16 +1,17 @@
 # SPEC 16 — Region-GC memory model (Experimental)
 
-Status: design, not implemented. Nothing in this section is enforced by the
-tree yet: `Gc<T>` does not exist, the `E019` check is not written, and no lane
-lowers it. This is the specification the implementation is meant to be held to,
-so it is written with the negative cases first — the programs the design has to
-refuse — because those decide whether the model holds together.
+Status: the placement rules are enforced; the collector is not built.
+`compiler/analysis/region_gc.py` decides who may point where and reports
+`E018`, and the tree refuses to lower a `Gc<T>` program by name until there is a
+collector to run it against. Everything that needs a heap — allocation, the
+three-state header, guards, sweeping — is still a design, and this section is
+written so the rules exist before the machinery they describe, with the negative
+cases first because those decide whether the model holds together.
 
-Claimed error code: `E019`. `E013` is already `WasmUnavailableError` and
-`E018` is claimed by the R2-2 structural-conformance proposal, so this section
-takes the next free number and does not add a row to `docs/error-codes.md` until
-the check exists (the table is contiguous, and a row without an emitting site
-would be a claim about code that is not there).
+Error code: `E018`, added to `docs/error-codes.md` by the commit that made the
+check emit it. The R2-2 and R2-3 proposals had named `E018` while they were
+documents only; they now claim `E020`, because an implemented refusal outranks a
+reserved one. `E019` stays free.
 
 `docs/lifetime-and-borrow-check.md` describes the pass as it runs today; this
 section is the extension that pass would need, and it says nothing about
@@ -60,16 +61,16 @@ enforcing the current one.
     not duplicate it. There is one owner and therefore one edge.
 - **16.3.2** A Collectable value must not hold a borrowed reference to a Linear
   value — `&T`, `&mut T`, or any type that transitively contains one. This is
-  refused at compile time with `E019`.
+  refused at compile time with `E018`.
 - **16.3.3** A Collectable value must not hold a borrowed reference to another
   Collectable value as a field — `&Gc<T>`, `&mut Gc<T>`. It may hold an owned
   `Gc<T>` instead, including a cycle of owned `Gc<T>` fields. This is refused
-  at compile time with `E019`.
+  at compile time with `E018`.
 - **16.3.4** A borrowed reference to a Collectable value may appear as a
   function argument, a return value, or a local binding, and may be reborrowed
   freely, provided it does not escape into anything Collectable holds: not a
   field, not an element, not a captured variable of a closure that is itself
-  stored in the Collectable region. Escaping is a compile-time `E019`;
+  stored in the Collectable region. Escaping is a compile-time `E018`;
   a borrow that stays inside one function body or one call expression needs no
   declaration and no annotation.
 - **16.3.5** The escape rule is the whole interface between the two regions:
@@ -137,7 +138,7 @@ enforcing the current one.
   `drop`. Pinned is therefore a delay, never a second life.
 - **16.5.6** Aliasing between two borrows of the same Collectable object —
   shared plus mutable, or two mutable — is a borrow-check violation and reports
-  `E009`, the same code the Linear region uses. `E019` is about *where a
+  `E009`, the same code the Linear region uses. `E018` is about *where a
   reference is stored*; `E009` stays about *how many are live*. Keeping the two
   codes apart is deliberate: the fix differs, so the diagnostic differs.
 - **16.5.7** Cycles of owned `Gc<T>` fields are allowed and are ordinary garbage:
@@ -147,24 +148,28 @@ enforcing the current one.
 ## 16.6 Negative cases (must be refused)
 
 These are the cases the compiler has to reject, and each is a test the
-implementation owes. They are listed before anything is built because the model
-is only as strong as this list.
+implementation owes. The last column says where the case stands today:
+`enforced` rows have a test in `tests/test_region_gc.py`, `awaited` rows are
+named in `NOT_YET_ENFORCED` in `compiler/analysis/region_gc.py` so the document
+and the check cannot drift apart, and the `E009` rows are the existing move and
+borrow rules, which this section does not restate.
 
-| # | Program shape | Refused at | Code |
-| - | ------------- | ---------- | ---- |
-| N1 | `struct Node { next: &'a Node }` stored in `Gc<Node>` | type check, struct field of a Collectable type | `E019` |
-| N2 | `Gc<&'a i64>` / `Gc<&'a T>` as any type | type check, `Gc` type argument | `E019` |
-| N3 | `let g = Gc::new(0); let r = &local; g.slot = r;` | type check, assignment into a Collectable field | `E019` |
-| N4 | `g.next = &other_gc;` (shared borrow of another object as a field) | type check, assignment into a Collectable field | `E019` |
-| N5 | `fn peek(&self) -> &Gc<T>` result stored into another `Gc` object | type check at the storing site | `E019` |
-| N6 | a closure capturing `&'a Gc<T>` that is stored in a `Gc` field | type check, capture list of a Collectable-stored closure | `E019` |
-| N7 | `Gc<T>` where `T` itself carries a lifetime parameter | type check, `Gc` type argument | `E019` |
-| N8 | `let a = g.borrow(); let b = g.borrow_mut();` | borrow check | `E009` |
-| N9 | `drop(g); g.field` | move check | `E009` |
-| N10 | `let g = Gc::new(0); let r = &g; drop(g); use r;` | move/borrow check: the borrow pins the object past its owner | `E009` |
+| # | Program shape | Refused at | Code | Today |
+| - | ------------- | ---------- | ---- | ----- |
+| N1 | `struct Node { next: &'a Node }` stored in `Gc<Node>` | struct field of a Collectable payload | `E018` | enforced |
+| N2 | `Gc<&'a i64>` / `Gc<&'a T>` as any type | `Gc` type argument | `E018` | enforced |
+| N3 | `let g = Gc::new(0); let r = &local; g.slot = r;` | assignment into a Collectable field | `E018` | enforced |
+| N3b | `Gc::new(Node { field: &local })` | struct literal of a Collectable payload | `E018` | enforced |
+| N4 | `g.next = &other_gc;` (shared borrow of another object as a field) | assignment into a Collectable field | `E018` | enforced |
+| N5 | `fn peek(&self) -> &Gc<T>` result stored into another `Gc` object | the storing site, via the callee's signature | `E018` | awaited |
+| N6 | a closure capturing `&'a Gc<T>` that is stored in a `Gc` field | capture list of a Collectable-stored closure | `E018` | awaited |
+| N7 | `Gc<T>` where `T` itself carries a lifetime parameter | `Gc` type argument | `E018` | enforced |
+| N8 | `let a = g.borrow(); let b = g.borrow_mut();` | borrow check | `E009` | existing rule |
+| N9 | `drop(g); g.field` | move check | `E009` | existing rule |
+| N10 | `let g = Gc::new(0); let r = &g; drop(g); use r;` | move/borrow check: the borrow pins the object past its owner | `E009` | existing rule |
 
 The point of N10 is the one that looks harmless: dropping the owner while a
-borrow is live is *not* `E019` and *not* a run-time resurrection, it is the
+borrow is live is *not* `E018` and *not* a run-time resurrection, it is the
 existing move rule applied to the handle, and the object survives as pinned only
 because the borrow checker already forbade the program that would observe it.
 
@@ -206,11 +211,13 @@ because the borrow checker already forbade the program that would observe it.
 
 In order, because each step depends on the last:
 
-1. `Gc<T>` as a type with an opt-in parse and a Linear-region refusal, so
-   programs that never name it stay bit-identical.
-2. The `E019` placement check: field, element, capture and type-argument sites,
-   with the ten negative cases above as tests, and the code table row added in
-   the same commit that makes the check emit.
+1. `Gc<T>` parses as a type, and a program that never names it is unchanged
+   (**landed**: the name is ordinary syntax and the lowering refusal is scoped
+   to programs that mention it).
+2. The `E018` placement check: field, element, capture and type-argument sites,
+   with the negative cases above as tests, and the code table row in the same
+   commit that makes the check emit (**landed** for N1–N4, N3b, N7; N5 and N6
+   are named as awaited).
 3. A non-moving mark-sweep heap with the three-state header, exercised on
    `Gc<Vec<T>>` and on a cycle.
 4. Guards without elision first, then the escape analysis that removes them,

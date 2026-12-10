@@ -1,7 +1,8 @@
 # R2-2: Structural conformance
 
-Status: proposal. Cost: medium. Claims `E018` for an ambiguous or duplicated
-conformance.
+Status: proposal. Cost: medium. Claims `E020` for an ambiguous or duplicated
+conformance (it was `E020` when this proposal was written; SPEC 16's
+placement check landed first and took that number).
 
 ## Motivation
 
@@ -41,9 +42,9 @@ compiles today stops compiling.
 ## Errors
 
 - A type can satisfy two traits that declare the same method name with different
-  signatures, and a bound names both: `E018`, message lists the two candidates.
+  signatures, and a bound names both: `E020`, message lists the two candidates.
 - A bound is satisfied only through an inherent method that the caller cannot
-  see (private `#[extend]`): `E018` with the visibility note, because silently
+  see (private `#[extend]`): `E020` with the visibility note, because silently
   accepting it would make the bound depend on file scope.
 - Existing `E009`/`E016` are unchanged; conformance never rewrites a method body.
 
@@ -60,9 +61,9 @@ construction, and the c99/zig/wasm lanes see no new node.
 2. A missing method, or a receiver-mode difference, is rejected with a message
    naming the method and both signatures.
 3. An explicit `impl` still wins when both exist (dispatch unchanged).
-4. Two conflicting conformance candidates produce `E018` and the message names
+4. Two conflicting conformance candidates produce `E020` and the message names
    both traits.
-5. The cross-consistency case set gains one case for `E018`, and the count in
+5. The cross-consistency case set gains one case for `E020`, and the count in
    `docs/round1/README.md` stays honest (18 becomes 19).
 
 ## Risks
@@ -73,5 +74,5 @@ construction, and the c99/zig/wasm lanes see no new node.
   comparison is computed once per type and cached per compilation, and every
   acceptance test also asserts the negative.
 - **Ambiguity creep.** Structural conformance invites a second trait with the
-  same method name. `E018` must fire at the bound, not at the call, or the user
+  same method name. `E020` must fire at the bound, not at the call, or the user
   sees a diagnostic far from the cause.

@@ -78,3 +78,7 @@ messages:
   "label.tip": "Consejo:"
   "label.partial": "Texto traducido; los ejemplos de código y los mensajes internos del compilador permanecen en inglés."
   "label.no_plain": "plain: aún no existe una explicación en lenguaje sencillo para este mensaje. El bloque técnico superior es la descripción completa; la lista de códigos está en `polyglot explain`."
+  "code.E018.title": "un valor recolectable tomaría prestado de la memoria lineal"
+  "code.E018.meaning": "SPEC 16 divide la memoria en dos: la región lineal que vigila el verificador de préstamos y la región recolectada detrás de `Gc<T>`. Un objeto recolectado puede poseer otro objeto recolectado, pero no puede tomar prestado de la región lineal, porque el recolector no ve la ruta por la que termina el préstamo."
+  "code.E018.tip": "Guarda un `Gc<T>` propietario en un campo recolectado; mantén el préstamo en un enlace local para la llamada que lo necesita."
+  "plain.E018": "Un valor `Gc` guardaría un préstamo a memoria normal. Usa un `Gc<T>` propietario."

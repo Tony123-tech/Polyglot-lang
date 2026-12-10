@@ -95,7 +95,10 @@ this month.
   have caught it (`make corner-cases`).
 - [bench/README.md](bench/README.md) — the four benchmark workloads, what each
   measures, and why the checksum matters more than the timing.
-- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E017` with meanings and SPEC clauses.
+- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E018` with meanings and SPEC clauses.
+- [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) — the experimental
+  Region-GC model: two regions, one placement rule, the negative cases it must
+  refuse, and the `E018` check that enforces them before a collector exists.
 - [docs/cheatsheet.md](docs/cheatsheet.md) — one page to keep beside the editor.
 - [examples/README.md](examples/README.md) — runnable examples next to the tests.
 - [NOTES.md](NOTES.md) — design decisions, per-batch history, and bug lessons
@@ -103,8 +106,8 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4392 passed, 62 skipped, 846 deselected (`pytest -q`,
-4454 of 5300 collected; about ten minutes on this VM; the 62 skips are `native`
+**Current test status:** 4410 passed, 62 skipped, 846 deselected (`pytest -q`,
+4472 of 5318 collected; about ten minutes on this VM; the 62 skips are `native`
 cases when `cargo` is not on `PATH`, and a host with cargo runs them instead).
 The fourteen cases generated from the bug records are included: they ran as
 `xfail` while the bugs were open and pass now that they are fixed. The slow lane selects 745

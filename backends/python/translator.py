@@ -13636,6 +13636,14 @@ class Translator:
                 return ast.Name(id="object", ctx=ast.Load())
             return self.translate_type(inner)
         if isinstance(ty, TypeName):
+            if ty.name == "Gc":
+                raise TranslateError(
+                    "`Gc<T>` belongs to the experimental region-GC model "
+                    "(SPEC 16); the placement check decides who may point "
+                    "where, but no lane lowers it yet",
+                    getattr(ty, "line", 0),
+                    getattr(ty, "col", 0),
+                )
             if ty.name in self.generic_type_names:
                 return ast.Name(id="int", ctx=ast.Load())
             base = TYPE_MAP.get(ty.name, ty.name)

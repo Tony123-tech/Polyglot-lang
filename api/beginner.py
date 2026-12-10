@@ -48,6 +48,10 @@ PLAIN: dict[str, str] = {
         "A number literal does not fit the type written next to it. Either widen the "
         "type or change the literal."
     ),
+    "E018": (
+        "A `Gc` value would hold a borrow into ordinary memory. Store an owned "
+        "`Gc<T>` instead."
+    ),
     "E009": (
         "A value was used after it was moved, dropped, or while it was borrowed. "
         "Clone it before the move, or finish the borrow before moving it."
