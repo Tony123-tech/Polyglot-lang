@@ -237,7 +237,7 @@ def _token_span_literal(record: bug_index.Record) -> list[Case]:
             "quotes-included",
             "probe",
             {"value": [0, 4]},
-            expr="parsing._group_span(lexing.lex('\"hi\"')[:1])",
+            expr="parsing._group_span('\"hi\"', lexing.lex('\"hi\"')[:1])",
         ),
         Case(
             record.id,
@@ -245,7 +245,7 @@ def _token_span_literal(record: bug_index.Record) -> list[Case]:
             "identifier-unaffected",
             "probe",
             {"value": [0, 3]},
-            expr='parsing._group_span(lexing.lex("abc")[:1])',
+            expr='parsing._group_span("abc", lexing.lex("abc")[:1])',
             control=True,
         ),
     ]

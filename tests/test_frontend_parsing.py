@@ -9,7 +9,7 @@ import pytest
 
 import compiler.core.ast_nodes as ast
 from compiler.core.lexer import lex
-from compiler.frontend import parsing
+from compiler.frontend import lexing, parsing
 from compiler.frontend.errors import PolyglotError
 
 
@@ -90,6 +90,46 @@ def test_parse_struct_fields_reports_visibility_types_and_exact_spans():
     assert source[11:21] == "pub a: i64"
     assert source[23:33] == "b: Vec<u8>"
     _expect_error("E001", parsing.parse_struct_fields, "fn f() {}")
+
+
+def test_parse_struct_fields_anchors_the_body_brace_not_the_first_brace():
+    """`#[repr({ "C" })]` and `struct S;` both used to send the split astray.
+
+    The body is the first brace after the struct keyword at nesting depth zero;
+    a brace inside an attribute belongs to the attribute. A unit struct has no
+    body at all, and searching for one found the next item's block, which then
+    failed as E006 missing LBRACE.
+    """
+    attributed = '#[repr({ "C" })]\nstruct P { x: i64 }'
+    assert parsing.parse_struct_fields(attributed) == [
+        {"name": "x", "type": "i64", "is_pub": False, "char_span": [28, 34]}
+    ]
+    assert attributed[28:34] == "x: i64"
+
+    assert parsing.parse_struct_fields("struct Empty;") == []
+
+
+def test_parse_generic_args_measures_a_literal_on_its_raw_lexeme():
+    """A string token's `value` drops the quotes, so its end needs the source."""
+    args = parsing.parse_generic_args('Foo<"a">')
+
+    # `text` is the decoded token, so it loses the quotes; the span must not.
+    assert args == [{"text": "a", "char_span": [4, 7]}]
+    assert 'Foo<"a">'[4:7] == '"a"'
+
+
+def test_split_groups_refuses_a_closer_that_belongs_to_another_opener():
+    """One flat closer set read `{ [1, 2) }` as a group and kept `}` as text."""
+
+    def split(source: str, closer: lexing.TokenType) -> list[list[lexing.Token]]:
+        return parsing._split_groups(
+            source, lexing.lex(source), lexing.TokenType.LBRACE, closer
+        )
+
+    _expect_error("E003", lambda src: split(src, lexing.TokenType.RBRACE), "{ [1, 2) }")
+    _expect_error("E003", lambda src: split(src, lexing.TokenType.RBRACE), "{ [1, 2} ]")
+    _expect_error("E001", lambda src: split(src, lexing.TokenType.RPAREN), "{ [1, 2] }")
+    assert len(split("{ [1, 2] }", lexing.TokenType.RBRACE)) == 1
 
 
 def test_parse_enum_variants_reports_tuple_named_and_unit_forms():
@@ -512,6 +552,8 @@ def test_parse_arm_guard_simple_parses_only_a_leading_if_guard():
         ("fn f() {}", "item"),
         ("pub struct S {}", "item"),
         ("errdefer cleanup();", "errdefer"),
+        ("defer cleanup();", "defer"),
+        ("defer { cleanup(); }", "defer"),
         ("}", "unknown"),
         ("let = ;", "unknown"),
     ],

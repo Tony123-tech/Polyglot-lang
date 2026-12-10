@@ -113,7 +113,7 @@
         ],
         "known_failure": true
       },
-      "expr": "parsing._group_span(lexing.lex('\"hi\"')[:1])"
+      "expr": "parsing._group_span('\"hi\"', lexing.lex('\"hi\"')[:1])"
     },
     {
       "id": "lexer-string-token-span.identifier-unaffected",
@@ -128,7 +128,7 @@
         "known_failure": false
       },
       "control": true,
-      "expr": "parsing._group_span(lexing.lex(\"abc\")[:1])"
+      "expr": "parsing._group_span(\"abc\", lexing.lex(\"abc\")[:1])"
     },
     {
       "id": "parser-group-mismatch.paren-closes-bracket",
