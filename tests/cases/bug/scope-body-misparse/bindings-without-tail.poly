@@ -1,0 +1,6 @@
+// bug: scope-body-misparse
+// template: scope_empty
+// expect: stdout None
+fn main() {
+    let r = result { let! a = Ok(1); };
+}

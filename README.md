@@ -89,6 +89,10 @@ this month.
 - [docs/antibug/rules.md](docs/antibug/rules.md) — 100 anti-bug rules, each
   marked `auto` (enforced by `make antibug`) or `review` (a reviewer decides),
   and each tied to a mistake this project actually made.
+- [docs/bug-records.md](docs/bug-records.md) — the `<!-- BUG: id -->` block
+  that sits beside every `NOTES.md` defect, what `make bug-index` validates,
+  and how `tools/corner_cases.py` turns each block into the cases that would
+  have caught it (`make corner-cases`).
 - [bench/README.md](bench/README.md) — the four benchmark workloads, what each
   measures, and why the checksum matters more than the timing.
 - [docs/error-codes.md](docs/error-codes.md) — `E001`–`E017` with meanings and SPEC clauses.
@@ -99,10 +103,10 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4341 passed, 62 skipped, 846 deselected (`pytest -q`,
+**Current test status:** 4363 passed, 62 skipped, 846 deselected (`pytest -q`,
 about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
 is not on `PATH`, and a host with cargo runs them instead). The slow lane selects 745
-cases here; with cargo on `PATH` this host reports 720 passed, 4511 deselected,
+cases here; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
 and three cases fail on environment rather than code — rustc 1.97 rewords one
 message, and two cases need a wasm runtime this VM does not install.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are

@@ -1,0 +1,7 @@
+// bug: string-new-bare-new
+// template: host_type_associated_fn
+// expect: stdout ['0']
+fn main() {
+    let s: String = String::new();
+    println!(s.len());
+}

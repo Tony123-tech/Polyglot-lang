@@ -1816,12 +1816,12 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4341 passed, 62 skipped, 846 deselected (about ten minutes on
+- `pytest -q`: 4363 passed, 62 skipped, 846 deselected (about ten minutes on
   this VM; the 62 skips are `native` cases when `cargo` is not on `PATH` — a
   host with cargo runs them instead); the separate `-m jit` (95) and
   `-m integration` (9) suites are deselected by default.
 - `pytest -q -m "slow and not jit and not integration"`: 745 selected on this
-  tree; with cargo on `PATH` this host reports 720 passed, 4511 deselected,
+  tree; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
   and three cases fail on environment rather than code — rustc 1.97 rewords
   one message, and two cases need a wasm runtime this VM does not install.
 

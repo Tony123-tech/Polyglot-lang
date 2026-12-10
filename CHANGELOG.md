@@ -4,6 +4,34 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Bug records: every defect that reached a commit now carries a
+  `<!-- BUG: id -->` block beside its `NOTES.md` narrative — area, symptom,
+  root, fixed, fix commit, the section it belongs to, and the generator
+  template it should expand into. `docs/bug-records.md` states the format and
+  what the corner-case generator does with it;
+  `tools/bug_index.py` validates ids, required fields, `Fixed` against
+  `Fix-commit`, `Note-section` against the headings that actually exist, and
+  template spelling. `make bug-index` runs it as the second step of
+  `make check` and writes `build/reports/bugs.json`. Nine records seeded from
+  incidents already documented (`scope-body-misparse`, `string-new-bare-new`,
+  `rtld-default-not-null`, `derive-list-ignored`,
+  `parity-stage-missing-backend`, `incremental-rebuild-warm-scope`,
+  `python-310-grammar`, `wasm-string-heap-overlap`, `antibug-cite-wrong-id`);
+  eight template names specify the generator contract, one record says `none`
+  and explains why.
+
+- Corner-case generator: `tools/corner_cases.py` expands the bug records into
+  runnable cases — `make corner-cases` writes `tests/cases/bug/`, and
+  `make corner-cases-check` (third step of `make check`) fails when the
+  manifest is stale, when a `Gen-template` name has no implementation, or when
+  an implementation no record names (`AB-098`, in both directions). Eight
+  templates cover the shipped incidents and the five queued front-end defects;
+  fourteen cases come out, ten pass and five are `xfail` naming bugs that are
+  still open, with a `control` case beside each so the surrounding behaviour
+  keeps being asserted. `tests/test_corner_cases.py` runs every case without a
+  hand-copied fixture; `tests/test_bug_index.py` shows each validation failing
+  on a fixture.
+
 - `docs/antibug/rules.md`: 100 rules against the classes of bug this project
   actually shipped, grouped by layer (lexer/parser, AST, shared analysis,
   lowering, diagnostics, tests, gates). Each rule carries an id, says whether

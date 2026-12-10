@@ -82,6 +82,7 @@ api = ["static/*.html"]
 markers = [
     "native: marks tests that require a compiled native backend",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "known_failure: a generated corner case whose bug record is still unfixed",
     "generated: marks generated edge-case grids (python backend, no cargo)",
     "generated_heavy: marks optional generated grids that are too slow by default",
     "jit: needs the macOS Apple Silicon JIT backend",
