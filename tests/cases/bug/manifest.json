@@ -85,7 +85,7 @@
       "kind": "probe",
       "expectation": {
         "value": "defer",
-        "known_failure": true
+        "known_failure": false
       },
       "expr": "parsing.parse_statement_kind(\"defer cleanup();\")"
     },
@@ -111,7 +111,7 @@
           0,
           4
         ],
-        "known_failure": true
+        "known_failure": false
       },
       "expr": "parsing._group_span('\"hi\"', lexing.lex('\"hi\"')[:1])"
     },
@@ -137,7 +137,7 @@
       "kind": "probe",
       "expectation": {
         "error": "E003",
-        "known_failure": true
+        "known_failure": false
       },
       "expr": "parsing._split_groups(\"{ [1, 2) }\", lexing.lex(\"{ [1, 2) }\"), lexing.TokenType.LBRACE, lexing.TokenType.RBRACE)"
     },
@@ -160,7 +160,7 @@
       "kind": "probe",
       "expectation": {
         "value": [],
-        "known_failure": true
+        "known_failure": false
       },
       "expr": "parsing.parse_struct_fields(\"struct Empty;\")"
     },
@@ -171,7 +171,7 @@
       "kind": "probe",
       "expectation": {
         "value": 1,
-        "known_failure": true
+        "known_failure": false
       },
       "expr": "len(parsing.parse_struct_fields('#[repr({ \"C\" })]\\nstruct P { x: i64 }'))"
     }

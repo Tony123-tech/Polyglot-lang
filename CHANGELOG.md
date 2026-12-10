@@ -25,12 +25,25 @@ Version history derived from SPECIFICATION.md Section 11.
   `make corner-cases-check` (third step of `make check`) fails when the
   manifest is stale, when a `Gen-template` name has no implementation, or when
   an implementation no record names (`AB-098`, in both directions). Eight
-  templates cover the shipped incidents and the five queued front-end defects;
-  fourteen cases come out, ten pass and five are `xfail` naming bugs that are
-  still open, with a `control` case beside each so the surrounding behaviour
-  keeps being asserted. `tests/test_corner_cases.py` runs every case without a
+  templates cover the shipped incidents and the four front-end defects;
+  fourteen cases come out and all pass, with a `control` case beside each so
+  the surrounding behaviour keeps being asserted. `tests/test_corner_cases.py` runs every case without a
   hand-copied fixture; `tests/test_bug_index.py` shows each validation failing
   on a fixture.
+
+- Five front-end defects, all four queued by the bug records and fixed in one
+  change: `parse_statement_kind` classified `defer` as `unknown` (the method
+  table, not the keyword table, lacked the entry); `_token_span` and
+  `_group_end` measured a token as `pos + len(value)`, which stops short of a
+  string literal's closing quote because the value is decoded, so every
+  literal span was wrong and `parse_struct_fields` published them;
+  `_split_groups` compared closers against a flat set, reading `{ [1, 2) }` as
+  one group instead of an error and keeping `}` as field text; the struct body
+  was the first `{` in the file, so an attribute's brace was taken as the body
+  and `struct Empty;` reported a missing brace it never had; and
+  `parse_arm_guard_simple` sliced `tokens[1:]`, relying on the lexer emitting
+  no trivia. Each fix has a named test in `tests/test_frontend_parsing.py`,
+  and the generated cases that named them now pass.
 
 - `docs/antibug/rules.md`: 100 rules against the classes of bug this project
   actually shipped, grouped by layer (lexer/parser, AST, shared analysis,

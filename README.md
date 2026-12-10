@@ -103,11 +103,11 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4374 passed, 62 skipped, 846 deselected (`pytest -q`,
-plus five `xfail` from the bug records — cases that name a defect still open —
-so 4441 of 5287 collected cases run; about ten minutes on this VM; the 62 skips
-are `native` cases when `cargo` is not on `PATH`, and a host with cargo runs
-them instead). The slow lane selects 745
+**Current test status:** 4384 passed, 62 skipped, 846 deselected (`pytest -q`,
+4446 of 5292 collected; about ten minutes on this VM; the 62 skips are `native`
+cases when `cargo` is not on `PATH`, and a host with cargo runs them instead).
+The fourteen cases generated from the bug records are included: they ran as
+`xfail` while the bugs were open and pass now that they are fixed. The slow lane selects 745
 cases here; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
 and three cases fail on environment rather than code — rustc 1.97 rewords one
 message, and two cases need a wasm runtime this VM does not install.

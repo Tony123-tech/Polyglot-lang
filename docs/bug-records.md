@@ -55,15 +55,16 @@ the records; `make corner-cases` expands them into `tests/cases/bug/`;
 edited without regenerating, or when a template name and an implementation
 drifted apart in either direction.
 
-The current index holds 14 records: nine fixed and five queued. Only two of
-the fixed records carry templates — `scope-body-misparse`
-(`scope_let_chain`, `scope_struct_literal`, `scope_empty`) and
-`string-new-bare-new` (`host_type_associated_fn`); the rest say `none`, because
-their fix is pinned by a named test already. The five queued records are
-`parser-defer-statement-kind`, `lexer-string-token-span`,
-`parser-group-mismatch`, `parser-struct-unit-and-attr`, and
-`parser-guard-token-slice` (`none`). Fourteen cases come out of that: ten pass
-today, five are known failures that name the defect still open.
+The current index holds 14 records, all fixed. Five of them carry templates —
+`scope-body-misparse` (`scope_let_chain`, `scope_struct_literal`, `scope_empty`),
+`string-new-bare-new` (`host_type_associated_fn`), and the four front-end
+records (`stmt_kind_defer`, `token_span_literal`, `group_mismatch`,
+`struct_body_anchor`); the rest say `none`, because their fix is pinned by a
+named test already. Fourteen cases come out of that, and all fourteen pass.
+
+`parser-guard-token-slice` is the one fixed record with `none`: its defect was
+a slice that leaned on the lexer emitting no trivia, and a case for it would
+need a lexer that emits trivia — testing the fake, not the slice.
 
 ## Templates
 
@@ -107,7 +108,8 @@ record carries the reasoning instead of a test that cannot fail.
    carry `known_failure` and run as `xfail(strict=False)` — an unexpected
    pass is not a failure, because fixing the bug is the point. A `control`
    case asserts behaviour the defect never touched and is never marked, so it
-   keeps passing while the record is open.
+   keeps passing while the record is open. No record is open today; the
+   mechanism stays because the next defect will be recorded before it is fixed.
 
 The generator does not invent bugs, and it does not run the cases: it writes
 them where `pytest` already looks. A record with no template is still worth

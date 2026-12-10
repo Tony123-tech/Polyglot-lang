@@ -4580,10 +4580,11 @@ form.
 `tools/corner_cases.py` is the other reader: `make corner-cases` expands the
 `Gen-template` names into `tests/cases/bug/`, `make corner-cases-check` fails
 when the manifest is stale, when a name has no implementation, or when a
-template no record names. Fourteen records produce fourteen cases — ten pass,
-five are `xfail` naming the defect still open. The five fixed records that say
-`none` are pinned by a named test already, so a generated duplicate would only
-add noise.
+template no record names. Fourteen records produce fourteen cases, and all
+fourteen pass: the five front-end defects were fixed in `6a50e1f`, which is the
+same change that turned their cases from `xfail` into passes. The records that
+say `none` are pinned by a named test already, so a generated duplicate would
+only add noise.
 
 <!-- BUG: scope-body-misparse -->
 - Area: result / option scope detection in the parser
@@ -4682,13 +4683,38 @@ add noise.
 - Gen-template: none
 <!-- END BUG -->
 
-## Front-end hardening — five defects queued for the corner-case generator
+## Front-end hardening — five parser defects, fixed
 
 Found by reading `compiler/frontend/parsing.py` against its own callers, not by
-the generator: the generator is the response, not the discoverer. All five are
-recorded as `Fixed: false`, so their generated cases run as known failures
-until the fix lands; the two fixed records above them contribute passing
-regressions in the same run.
+the generator: the generator is the response, not the discoverer. The five sat
+here as `Fixed: false` for one batch, long enough for `tools/corner_cases.py`
+to produce the cases that name them; they are fixed in the same change that
+turns those cases from `xfail` into passes.
+
+**Fixed.** Each defect is now answered by a named test in
+`tests/test_frontend_parsing.py` beside its generated case:
+
+1. `parse_statement_kind` maps `"defer"` to `parse_defer`; a defer statement
+   was never classified because the method table, not the keyword table, was
+   the one missing an entry.
+2. `parse_arm_guard_simple` slices at the guard's own index. The old
+   `tokens[1:]` was correct only because the lexer emits no trivia — a
+   guarantee that belongs to the lexer, so the caller stopped assuming it.
+3. `_token_span` and `_group_end` ask `token_end` for the extent of the raw
+   lexeme. The module already did this two hundred lines above for full spans;
+   the bug was two helpers in one file disagreeing about where a token ends.
+4. `_split_groups` compares each closer against the opener it closes and
+   rejects an `opener`/`closer` pair that does not belong to each other, which
+   also makes the `closer` argument load-bearing for the first time.
+5. `parse_struct_fields` splits from the body brace — the first brace after the
+   struct keyword at depth zero — and a unit struct answers `[]` instead of
+   searching for a body it does not have.
+
+`defer` kept `Gen-template: stmt_kind_defer` while the guard helper still has
+`none`: the guard case needs a lexer that emits trivia, and inventing a fake
+token stream to test a slice would test the fake.
+
+All five carry `Fix-commit: 6a50e1f`.
 
 **1. `defer` is a keyword with no parser method.** `_ITEM_KEYWORDS` maps
 `TokenType.DEFER` to `"defer"`, but the method table in `parse_statement_kind`
@@ -4726,8 +4752,9 @@ attribute's brace the body and the field lookup fails with
 - Area: front-end statement classification (`parse_statement_kind`)
 - Symptom: `parse_statement_kind("defer cleanup();")` answers `"unknown"`, so a defer statement is never classified as one
 - Root: `_ITEM_KEYWORDS` maps `DEFER` to `"defer"` but the method table has no `"defer"` entry, so the kind falls through to `parse_expr`
-- Fixed: false
-- Note-section: Front-end hardening — five defects queued for the corner-case generator
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.4
 - Gen-template: stmt_kind_defer
 <!-- END BUG -->
@@ -4736,8 +4763,9 @@ attribute's brace the body and the field lookup fails with
 - Area: front-end match-arm guard helper (`parse_arm_guard_simple`)
 - Symptom: a leading non-`if` token is dropped by the `tokens[1:]` slice instead of being diagnosed, and the guard is lost silently
 - Root: the `if` is located by filtering EOF but consumed by position; the two only agree while the lexer emits no other token kinds
-- Fixed: false
-- Note-section: Front-end hardening — five defects queued for the corner-case generator
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.5
 - Gen-template: none
 <!-- END BUG -->
@@ -4746,8 +4774,9 @@ attribute's brace the body and the field lookup fails with
 - Area: front-end token and group spans (`_token_span`, `_group_end`)
 - Symptom: `"hello"` at offset 8 reports `[8, 13]` where the literal occupies `[8, 15]`, so diagnostics underline the text and stop before the closing quote
 - Root: the end offset is `pos + len(value)`, and the lexer's `STRING` value is the unquoted text
-- Fixed: false
-- Note-section: Front-end hardening — five defects queued for the corner-case generator
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.1
 - Gen-template: token_span_literal
 <!-- END BUG -->
@@ -4756,8 +4785,9 @@ attribute's brace the body and the field lookup fails with
 - Area: front-end delimiter grouping (`_split_groups`)
 - Symptom: `{ [1, 2) }` produces one group instead of `E003`, and a `}` inside `[ ]` is appended to the group as content
 - Root: `_DEPTH_CLOSE` is a flat set, so every closer pops every opener; the `closer` argument is never read
-- Fixed: false
-- Note-section: Front-end hardening — five defects queued for the corner-case generator
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.2
 - Gen-template: group_mismatch
 <!-- END BUG -->
@@ -4766,8 +4796,9 @@ attribute's brace the body and the field lookup fails with
 - Area: front-end struct field spans (`parse_struct_fields`)
 - Symptom: `struct Empty;` reports `E006 missing LBRACE`, and `#[repr({ "C" })] struct P { x: i64 }` reports `E001 field 'x' not found`
 - Root: the body is taken to be the first `{` in the token stream, so an attribute's brace wins and a unit struct has nothing to find
-- Fixed: false
-- Note-section: Front-end hardening — five defects queued for the corner-case generator
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.3
 - Gen-template: struct_body_anchor
 <!-- END BUG -->

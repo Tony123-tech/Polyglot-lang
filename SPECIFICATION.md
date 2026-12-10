@@ -1816,12 +1816,13 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4374 passed, 62 skipped, 846 deselected, plus five `xfail`
-  (`tests/cases/bug/` — generated from the bug records, and marked while the
-  defect they name is still open), 4441 of 5287 collected (about ten minutes on
-  this VM; the 62 skips are `native` cases when `cargo` is not on `PATH` — a
-  host with cargo runs them instead); the separate `-m jit` (95) and
-  `-m integration` (9) suites are deselected by default.
+- `pytest -q`: 4384 passed, 62 skipped, 846 deselected, 4446 of 5292 collected
+  (about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
+  is not on `PATH` — a host with cargo runs them instead); the fourteen cases
+  generated from the bug records (`tests/cases/bug/`) are part of that count:
+  they ran as `xfail` while the defect was open and pass once it is fixed. The
+  separate `-m jit` (95) and `-m integration` (9) suites are deselected by
+  default.
 - `pytest -q -m "slow and not jit and not integration"`: 745 selected on this
   tree; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
   and three cases fail on environment rather than code — rustc 1.97 rewords
