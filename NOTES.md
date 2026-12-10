@@ -4527,3 +4527,22 @@ written as "make this case work" rather than "list every host type whose
 associated functions do not exist". A benchmark that prints a checksum found it
 where the test suite had not, which is the argument for `bench/` existing at
 all.
+
+## 100 anti-bug rules — the ids are claims, not labels
+
+**Symptom:** the skip-reason check was written under `AB-089`, "a test suite
+never reaches the network". The check ran, found nothing, and would have
+fitted neatly into the gate — as a lie, because `AB-085` is the rule about
+skips explaining themselves.
+
+**Cause:** rule ids were assigned while writing the sheet, then reused as
+variable names while writing the tool, with the intervening text read once.
+
+**Fix:** every check now registers the id of the rule it decides, and
+`check_rule_sheet` fails when a rule cites a check that does not exist, or
+when a check exists that no rule cites. A wrong id is a build failure, not a
+typo.
+
+**Lesson:** in a list of invariants, the identifier is the assertion. If the
+tool can cite an id the sheet does not back, the sheet has stopped being a
+contract and become prose with numbers in front of it.

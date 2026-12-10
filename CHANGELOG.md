@@ -4,6 +4,21 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `docs/antibug/rules.md`: 100 rules against the classes of bug this project
+  actually shipped, grouped by layer (lexer/parser, AST, shared analysis,
+  lowering, diagnostics, tests, gates). Each rule carries an id, says whether
+  `make antibug` enforces it (`auto`) or a reviewer must (`review`), and cites
+  the concrete slip that motivated it. `tools/antibug.py` implements the nine
+  `auto` rules that are decidable from the tree alone: rule-sheet numbering,
+  error-table contiguity, emitted-vs-documented error codes, eight-catalogue
+  key parity, `print` outside an entry point, a broad `except` that neither
+  raises nor records the failure, markers without an issue reference, test
+  modules without a docstring, and `CORE_ONLY_MODULES` entries with no test file.
+  `tools/antibug-allow.json` holds the two justified exceptions, both with a
+  reason, and an entry without one aborts the run. `make antibug` joins
+  `make check` as its cheapest step; `tests/test_antibug.py` shows every rule
+  failing on a fixture, so a rule cannot silently stop running.
+
 - Round 1 ergonomics are in, on both tier-1 lanes (SPECIFICATION.md 14).
   `guard let PAT = EXPR else BLOCK` and `guard COND else BLOCK` leave the
   scope on failure, so the code after them may use the checked value; an else
