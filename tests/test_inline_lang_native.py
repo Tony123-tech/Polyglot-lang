@@ -1,3 +1,5 @@
+"""The inline-language entry point compiled through the native lane."""
+
 from __future__ import annotations
 
 import asyncio

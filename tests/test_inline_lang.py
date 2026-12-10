@@ -1,3 +1,5 @@
+"""The inline-language entry point: single item, namespace, and unsupported input."""
+
 from __future__ import annotations
 
 import importlib.util

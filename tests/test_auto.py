@@ -1,3 +1,5 @@
+"""Backend selection: which pillar attribute picks which lane."""
+
 from __future__ import annotations
 
 from typing import cast
