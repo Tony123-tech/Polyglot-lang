@@ -203,6 +203,11 @@ because the borrow checker already forbade the program that would observe it.
 - **16.8.6** The escape rule (§16.3.4) has to be interprocedural to elide
   guards. A first implementation may simply keep every guard, which is correct
   and slower; the elision is an optimisation that must be provable.
+- **16.8.7** A type alias that hides a borrow (`type P = &'a i64`, then
+  `Gc<P>`) is not resolved by the placement check today: the checker reads the
+  tree, and the alias is a name that stands for a type it does not look up. The
+  rule is written against the type (16.3.2), so this is a coverage gap in the
+  check, named in `NOT_YET_ENFORCED` as `A1`, not a rule the model allows.
 - **16.8.7** Finalisers are not part of this section. A `Gc<T>` whose `T` needs
   a destructor has no defined ordering with respect to other finalisers, and
   the design does not promise one.

@@ -146,9 +146,10 @@ def test_a_borrow_kept_in_a_local_binding_is_accepted():
 
 
 def test_the_unchecked_rows_are_named():
-    assert set(NOT_YET_ENFORCED) == {"N5", "N6"}
+    assert set(NOT_YET_ENFORCED) == {"A1", "N5", "N6"}
     assert "signature" in NOT_YET_ENFORCED["N5"]
     assert "closure" in NOT_YET_ENFORCED["N6"]
+    assert "alias" in NOT_YET_ENFORCED["A1"]
 
 
 def test_a_borrow_returned_by_a_method_is_not_caught_here():

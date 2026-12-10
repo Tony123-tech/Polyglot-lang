@@ -63,6 +63,8 @@ NOT_YET_ENFORCED = {
     "N5": "a borrow returned by a method (`g.peek()` -> `&Gc<T>`) needs the "
     "callee's signature",
     "N6": "a capture stored in a Collectable object needs closure typing",
+    "A1": "a type alias that hides `&T` (`type P = &'a i64`) is not resolved "
+    "here, so `Gc<P>` is not refused",
 }
 
 
