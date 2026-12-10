@@ -31,6 +31,17 @@ Version history derived from SPECIFICATION.md Section 11.
   hand-copied fixture; `tests/test_bug_index.py` shows each validation failing
   on a fixture.
 
+- Architecture boundary lint: `tools/boundaries.py` parses `compiler/` and
+  `backends/` and fails when an absolute import names a peripheral path — the
+  cluster model, DST, hot patching, the sandbox, the Zig lane, the benches.
+  It is the "lint that fails when core imports a peripheral module" that
+  `docs/architecture-boundaries.md` ended by asking for, and `make boundaries`
+  is the third step of `make check`. Seven edges existed on the first run, and
+  each is now a seam in `tools/boundary-seams.json` with its reason; a seam
+  without a reason aborts, and a seam that no import needs is reported.
+  `tests/test_boundaries.py` fails the gate on a fixture, so the rule cannot
+  quietly stop running.
+
 - Five front-end defects, all four queued by the bug records and fixed in one
   change: `parse_statement_kind` classified `defer` as `unknown` (the method
   table, not the keyword table, lacked the entry); `_token_span` and

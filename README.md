@@ -79,8 +79,8 @@ this month.
 - [docs/backends.md](docs/backends.md) — backend tiers, parity table, Zig/C99
   subsets, platform boundaries, known limitations.
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) — where
-  core ends and the experimental frameworks begin, and the order a real split
-  would take.
+  core ends and the experimental frameworks begin, the order a real split
+  would take, and the import rule `make boundaries` enforces.
 - [docs/r2/](docs/r2/README.md) — the Round 2 proposals, written before code:
   computation expressions (shipped, SPEC 15), structural conformance, lazy
   streams and `#[tracing]`.
@@ -103,8 +103,8 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4384 passed, 62 skipped, 846 deselected (`pytest -q`,
-4446 of 5292 collected; about ten minutes on this VM; the 62 skips are `native`
+**Current test status:** 4392 passed, 62 skipped, 846 deselected (`pytest -q`,
+4454 of 5300 collected; about ten minutes on this VM; the 62 skips are `native`
 cases when `cargo` is not on `PATH`, and a host with cargo runs them instead).
 The fourteen cases generated from the bug records are included: they ran as
 `xfail` while the bugs were open and pass now that they are fixed. The slow lane selects 745

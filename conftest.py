@@ -44,6 +44,7 @@ CORE_ONLY_MODULES = frozenset(
         "test_r2_computation_expressions",
         "test_antibug",
         "test_bug_index",
+        "test_boundaries",
         "test_frontend_lexing",
         "test_frontend_parsing",
         "test_frontend_ast_utils",

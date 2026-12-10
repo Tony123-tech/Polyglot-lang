@@ -19,7 +19,7 @@ ARTIFACTS ?= .artifacts
 
 .PHONY: help core test test-slow lint lint-errors format format-check matrix \
         docs-sync skip-check cross-consistency check finish clean clean-all \
-        distclean list-skipped bench antibug bug-index corner-cases
+        distclean list-skipped bench antibug bug-index boundaries corner-cases
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -31,6 +31,7 @@ help:
 	@echo "make bench        the micro benchmark set, JSON under build/bench"
 	@echo "make antibug      the mechanical half of docs/antibug/rules.md"
 	@echo "make bug-index    validate the BUG blocks in NOTES.md, JSON under build/reports"
+	@echo "make boundaries    fail when core code imports an experiment"
 	@echo "make corner-cases expand those records into tests/cases/bug"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
@@ -64,6 +65,9 @@ antibug:
 # failure rather than a generator surprise later.
 bug-index:
 	$(PYTHON) tools/bug_index.py --json $(BUILD)/reports/bugs.json
+
+boundaries:
+	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
 
 corner-cases-check:
 	$(PYTHON) tools/corner_cases.py --check
@@ -106,7 +110,7 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index corner-cases-check format-check lint docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index boundaries corner-cases-check format-check lint docs-sync cross-consistency lint-errors skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

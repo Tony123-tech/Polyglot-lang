@@ -68,7 +68,30 @@ inline in the core path:
 
 ## Current status
 
-Step 0: the boundary is documented and observable, but not enforced by an
-import rule. `tools/lint_docs.py` checks documentation invariants only. The
-next concrete step is a lint that fails when `compiler/core/*` imports a
-peripheral module — small, checkable, and it does not move any code.
+Step 1 of the split order is done for imports: `tools/boundaries.py` walks
+`compiler/` and `backends/`, parses every file, and fails when an absolute
+import names a peripheral path. `make boundaries` runs it as the third step of
+`make check`, and it writes `build/reports/boundaries.json`.
+
+It found seven edges on its first run, and each is now a seam in
+`tools/boundary-seams.json` with the reason it is allowed:
+
+- `compiler/framework_manifest.py` imports the rollout tables of four lanes
+  (`diagnostics`, `runtime.concurrency`, `runtime.hotpatch`, `zig`). The module
+  renders an index of every batch; it is imported by no lowering path, and a
+  missing lane would only shorten the report.
+- `compiler/termination/framework.py` imports `security.sandbox` for the
+  deterministic fuel meter, the only bound on evaluating a loop body.
+- `backends/auto.py` and `backends/registry.py` import `zig.backend`. The lane
+  chooser owns the decision that saturating operators go to Zig, and the
+  registry imports it inside the `name == "zig"` branch.
+
+A seam needs a reason, an entry with no reason aborts the run, and an entry
+that matches no import is reported — the list cannot grow into a blanket
+permission nobody re-reads. `runtime.diagnostics` and `runtime.feature_gates`
+are core seams, not peripheral ones: every stage raises the same error type and
+asks the same gate, so they are not edges.
+
+What the rule does not cover yet: a lowering path branching on an experiment's
+feature flag, which is question 3 in the list above. That one needs a check on
+behaviour rather than on imports, and no such check exists.
