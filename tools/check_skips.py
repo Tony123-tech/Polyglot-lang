@@ -73,6 +73,13 @@ class _SkipRecorder:
             self.markers[item.nodeid] = {mark.name for mark in item.iter_markers()}
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        # An `xfail` reaches this hook as a skipped call report, but it is a
+        # recorded defect, not a skip that could hide a regression: its ID lives
+        # in a `Fixed: false` bug record and the test turns into a pass when the
+        # rule lands. `wasxfail` is set by the xfail plugin itself, so the check
+        # does not depend on the marker hook having run first.
+        if getattr(report, "wasxfail", None) is not None:
+            return
         if report.skipped:
             self.records.append(SkipRecord(report.nodeid, _skip_reason(report)))
 

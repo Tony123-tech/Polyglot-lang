@@ -22,7 +22,10 @@ Version history derived from SPECIFICATION.md Section 11.
   plus `ruff format` are clean across the tree again.
 - The skip gate recognises a missing LLVM toolchain the way it already
   recognised a missing `cargo` or `zig`; before this, a host without `llvm-as`
-  failed `make check` on skips that were honest.
+  failed `make check` on skips that were honest. It also stops counting an
+  `xfail` as a skip: the xfail plugin reports the call as skipped, so the six
+  open records would have appeared as unreviewed skips forever. The gate now
+  reads `report.wasxfail` and prints `0 reviewed skip(s), 62 toolchain skip(s)`.
 - Source comments are audited for CJK. The house rule — comments in English,
   Chinese only in product strings, docs and fixtures — was enforced by reading
   diffs, which is not a gate. `tools/audit_comments.py` tokenizes the ten
