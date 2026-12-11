@@ -108,9 +108,10 @@ record carries the reasoning instead of a test that cannot fail.
    carry `known_failure` and run as `xfail(strict=False)` — an unexpected
    pass is not a failure, because fixing the bug is the point. A `control`
    case asserts behaviour the defect never touched and is never marked, so it
-   keeps passing while the record is open. Six records are open today, all
-   found by probing the R1/R2 surfaces; each one is pinned by a named test in
-   `tests/test_probe_regressions.py` rather than a generated case.
+   keeps passing while the record is open. No record is open today: the six
+   found by probing the R1/R2 surfaces were closed in `c021224`, and each one
+   is pinned by a named test in `tests/test_probe_regressions.py` rather than a
+   generated case.
 
 The generator does not invent bugs, and it does not run the cases: it writes
 them where `pytest` already looks. A record with no template is still worth

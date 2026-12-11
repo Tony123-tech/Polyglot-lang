@@ -4,17 +4,16 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
-- Six defects found by probing the R1/R2 surfaces are recorded open, not fixed:
-  `#[extend]` parses and is never registered, `&.m` lowers to the field value
-  instead of a callable, a non-bool `guard` operand is accepted and lets `None`
-  fall through, `d as f64<m>` between declared scales is refused as `E017`, `?`
-  inside a `result { .. }` scope is refused as `E003`, and `0x10_ms` reports the
-  wrong code. Each has a `Symptom`/`Cause`/`Fix`/`Lesson` entry in `NOTES.md`
-  and a `Fixed: false` block, and `tests/test_probe_regressions.py` pins it as
-  `xfail` so the fix flips it to a pass. The same file keeps five passing
-  controls for the surfaces that do work.
+- The six defects found by probing the R1/R2 surfaces are fixed: `#[extend]`
+  registers its methods as module-level helpers with the receiver passed first,
+  `&.m` resolves a language method or a runtime member lookup instead of a bare
+  field value, a condition `guard` over an `Option` tests `is_none`, `as` between
+  declared unit scales folds the factor (the message names the declared-scale
+  form), `let x = e?;` inside a scope desugars to the bang-let, and a unit suffix
+  on a hex/binary/octal literal reports `E017`. `tests/test_probe_regressions.py`
+  is ordinary tests now, and all six `NOTES.md` records are closed
 - The five R1/R2 documents lose their stale `Status: design` line, which was
-  written before the features landed, and now name the gap each has.
+  written before the features landed; they now state what is implemented.
 - `llvm/` is excluded from `pylint -E` with a reason in `pyproject.toml`: it is
   the standalone LLVM experiment and keeps its own `compiler.py`, so astroid
   resolved its `from compiler import compile_source` against the real package.

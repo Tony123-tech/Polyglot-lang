@@ -4954,7 +4954,8 @@ attribute's brace the body and the field lookup fails with
 - Area: `#[extend]` and the method table
 - Symptom: a `#[extend] impl String` method passes `polyglot check` and then fails at run time with `E003: unknown method or field`, `at: <unknown>`
 - Root: `ImplBlock` had no `attributes` field, so `#[extend]` was collected and dropped; the methods were never emitted as callable helpers
-- Fixed: false
+- Fixed: true
+- Fix-commit: c021224
 - Note-section: `#[extend]` — an attribute the method table never reads
 - Spec-ref: 14.6
 - Gen-template: none
@@ -4964,7 +4965,8 @@ attribute's brace the body and the field lookup fails with
 - Area: method reference `&.m` in the Python lane
 - Symptom: `ps.map(&.x)` compiles and raises `TypeError: 'int' object is not callable`, with no error code
 - Root: `&.m` lowered through the generic member path, so the attribute was called as a method; a field is a value there
-- Fixed: false
+- Fixed: true
+- Fix-commit: c021224
 - Note-section: `&.m` — a method reference lowered to a value
 - Spec-ref: 14.3
 - Gen-template: none
@@ -4974,7 +4976,8 @@ attribute's brace the body and the field lookup fails with
 - Area: condition form of `guard`
 - Symptom: `guard p else { return -1 }` with `p: Option<Point>` holding `None` falls through and the next `unwrap()` panics
 - Root: the operand was tested for truthiness, and every `Option` object is truthy, so `None` never reached the else branch
-- Fixed: false
+- Fixed: true
+- Fix-commit: c021224
 - Note-section: Guard on an `Option` — `None` is truthy, so the guard falls through
 - Spec-ref: 14.1
 - Gen-template: none
@@ -4984,7 +4987,8 @@ attribute's brace the body and the field lookup fails with
 - Area: units of measure, `as` conversion
 - Symptom: `d as f64<m>` with `d: f64<km>` fails with `E017: km cannot be converted to m`, on the line the help text tells the user to write
 - Root: `as` already folds the declared scale once the units share a dimension; the probe declared `unit km;` (a new base unit), so the refusal was right and the message was the defect
-- Fixed: false
+- Fixed: true
+- Fix-commit: c021224
 - Note-section: `as` between declared unit scales — the conversion the error tells you to write
 - Spec-ref: 14.8
 - Gen-template: none
@@ -4994,7 +4998,8 @@ attribute's brace the body and the field lookup fails with
 - Area: `?` inside `result { .. }` / `option { .. }`
 - Symptom: `let x = one(5)?;` inside a scope is refused as `E003` with a note saying the parser stopped, which it did not
 - Root: the scope desugaring had no branch for postfix `?` and the expression parser refused it with parse-error wording
-- Fixed: false
+- Fixed: true
+- Fix-commit: c021224
 - Note-section: `?` inside a scope — refused as a parse error the parser never raised
 - Spec-ref: 15.2
 - Gen-template: none
@@ -5004,7 +5009,8 @@ attribute's brace the body and the field lookup fails with
 - Area: unit suffix on non-decimal literals
 - Symptom: `0x10_ms` is refused as `E003: expected SEMI, got IDENT '_ms'`; the document says `E017`
 - Root: the suffix rule ran after decimal literals only, so a hex literal left a stray identifier for the parser to trip over
-- Fixed: false
+- Fixed: true
+- Fix-commit: c021224
 - Note-section: A hex literal with a unit suffix — right rejection, wrong code
 - Spec-ref: 14.8
 - Gen-template: none
