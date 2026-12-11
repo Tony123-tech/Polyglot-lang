@@ -493,7 +493,7 @@ class Parser:
         if tok.type == TokenType.ENUM:
             return self.parse_enum(is_pub, attributes=attrs)
         if tok.type == TokenType.IMPL:
-            return self.parse_impl()
+            return self.parse_impl(attributes=attrs)
         if (
             tok.type == TokenType.IDENT
             and tok.value == "unit"
@@ -842,7 +842,7 @@ class Parser:
 
     # ---- impl / trait ------------------------------------------------------
 
-    def parse_impl(self) -> ImplBlock:
+    def parse_impl(self, *, attributes: list[Attr] | None = None) -> ImplBlock:
         tok = self.expect(TokenType.IMPL)
         generics = self.parse_generics()
         first_ty = self.parse_type()
@@ -858,7 +858,15 @@ class Parser:
         while not self.check(TokenType.RBRACE):
             items.append(self.parse_item())
         self.expect(TokenType.RBRACE)
-        return ImplBlock(tok.line, tok.col, target_ty, trait, items, generics)
+        return ImplBlock(
+            tok.line,
+            tok.col,
+            target_ty,
+            trait,
+            items,
+            generics,
+            attributes or [],
+        )
 
     def parse_trait(self, is_pub: bool) -> TraitDecl:
         tok = self.expect(TokenType.TRAIT)
@@ -1890,13 +1898,9 @@ class Parser:
 
             # Postfix: try (?)
             if tok.type == TokenType.QUESTION:
-                if self._scope_depth:
-                    raise ParseError(
-                        "`?` exits the enclosing function, not the scope; "
-                        "use `let!` inside a result/option scope",
-                        tok.line,
-                        tok.col,
-                    )
+                # Inside a scope `?` is not the function's early return: the
+                # desugaring below turns `let x = e?;` into the same bang-let
+                # `let! x = e;` already means, and refuses any other placement.
                 self.advance()
                 left = Try(tok.line, tok.col, left)
                 continue
@@ -2326,7 +2330,22 @@ class Parser:
             suffix = None
             unit = None
             if self.check(TokenType.UNIT_SUFFIX):
-                unit = self.advance().value
+                unit_tok = self.advance()
+                lowered = tok.value.lower()
+                if lowered.startswith(("0x", "0b", "0o")):
+                    # The spec refuses suffixes on hex/binary/octal literals;
+                    # E017 says so instead of the parse error a stray
+                    # identifier used to produce.
+                    from backends.errors import UnitMismatchError
+
+                    raise UnitMismatchError(
+                        "hex, binary and octal literals do not take unit "
+                        "suffixes; write the literal in decimal",
+                        unit_tok.line,
+                        unit_tok.col,
+                        (tok.pos, unit_tok.pos + len(unit_tok.value) + 1),
+                    )
+                unit = unit_tok.value
             elif self.check(TokenType.IDENT) and self.peek().value in {
                 "i8",
                 "i16",
@@ -2505,6 +2524,13 @@ class Parser:
     def _desugar_scope(self, tok: Token, carrier: str, block: Block) -> Expr:
         ok_name, err_name = _SCOPE_CARRIERS[carrier]
         stmts = list(block.stmts)
+        # `let x = e?;` means `let! x = e;`: bind on success, leave the scope
+        # with the error otherwise. Anything else that carries `?` has no
+        # scope-level meaning, so it is refused here rather than lowered wrong.
+        for stmt in stmts:
+            if isinstance(stmt, LetStmt) and isinstance(stmt.value, Try):
+                stmt.value = stmt.value.expr
+                stmt.bang = True
 
         if block.tail is not None:
             node = self._scope_value(tok, carrier, block.tail)

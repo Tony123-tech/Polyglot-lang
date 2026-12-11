@@ -225,12 +225,13 @@ def test_let_bang_outside_a_scope_is_a_parse_error() -> None:
     assert "only valid inside" in str(info.value)
 
 
-def test_question_mark_inside_a_scope_is_refused() -> None:
-    with pytest.raises(ParseError) as info:
-        parse(
-            lex(
-                PAIR
-                + """
+def test_question_mark_inside_a_scope_binds_like_a_bang_let() -> None:
+    # `let b = one(a)?;` is the same thing `let! b = one(a);` means: bind on
+    # success, leave the scope with the error otherwise.
+    program = parse(
+        lex(
+            PAIR
+            + """
 fn pass(n: i64) -> Result<i64, String> {
     result {
         let! a = one(n);
@@ -239,9 +240,9 @@ fn pass(n: i64) -> Result<i64, String> {
     }
 }
 """
-            )
         )
-    assert "exits the enclosing function" in str(info.value)
+    )
+    assert program.items
 
 
 def test_a_return_in_the_middle_of_a_scope_is_refused() -> None:

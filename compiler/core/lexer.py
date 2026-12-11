@@ -500,6 +500,9 @@ class Lexer:
             if not digits:
                 self.error(f"expected digits after 0{base_ch}", line, col)
             self.emit(TokenType.NUMBER, self.src[start : self.i], line, col, pos)
+            # `0x10_ms` carries the same unit suffix a decimal literal does;
+            # leaving it out left the parser staring at a stray identifier.
+            self._maybe_unit_suffix(line, col)
             return
 
         # Integer part (with _ separators)

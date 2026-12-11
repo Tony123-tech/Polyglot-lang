@@ -1473,6 +1473,17 @@ def _runtime_collect(values):
     return list(values)
 
 
+def _runtime_member_ref(obj, name):
+    """What `&.field` means at runtime.
+
+    Python cannot tell a field from a method until it looks: `Point.x` is an
+    attribute, `String::len` is a bound method. Both arrive as one attribute,
+    so the callable ones are called and the rest are returned as they are.
+    """
+    member = getattr(obj, name)
+    return member() if callable(member) else member
+
+
 def _runtime_vec_push(values, value):
     values.append(value)
 
@@ -4416,6 +4427,10 @@ class Translator:
         # through `.value`, so an inner function needs no `global` statement.
         self._static_slots: dict[str, str] = {}
         self.impl_blocks: dict[str, list[ImplBlock]] = {}
+        #: `#[extend]` methods, by (type name, method). A host `str` or `int`
+        #: cannot grow attributes, so these lower to module-level functions and
+        #: the call site is rewritten to reach them (SPEC 14.6).
+        self._extend_helpers: dict[tuple[str, str], str] = {}
         #: Trait default methods, by trait name, kept so an `impl` that
         #: omits one can still answer the call (SPEC 10.138).
         self.trait_defaults: dict[str, list[ast.FnDecl]] = {}
@@ -4529,6 +4544,7 @@ class Translator:
         self._function_return_types.clear()
         self._method_return_types.clear()
         self.impl_blocks.clear()
+        self._extend_helpers.clear()
         # Pass 1: collect struct / enum / impl names.
         from compiler.analysis.termination import check_program
 
@@ -4651,6 +4667,16 @@ class Translator:
                         self.trait_abstract[item.name].append(trait_item.fn)
             elif isinstance(item, ImplBlock):
                 target = self._type_name_of(item.ty)
+                if self._is_extend_impl(item):
+                    for method in item.items:
+                        if isinstance(method, FnDecl):
+                            self._extend_helpers[target, method.name] = (
+                                self._extend_helper_name(target, method.name)
+                            )
+                            self._method_return_types[target, method.name] = (
+                                self._binding_type_name(method.ret)
+                            )
+                    continue
                 self.impl_blocks.setdefault(target, []).append(item)
                 if isinstance(item.trait, TypeName):
                     # A hand-written `impl Ord`/`impl Hash` does not lower to
@@ -4702,6 +4728,23 @@ class Translator:
                 emitted_classes.add(item.name)
             else:
                 body.extend(self.translate_item(item))
+
+        # `#[extend]` methods become module-level functions: the host type owns
+        # no such attribute, so there is nothing to attach them to.
+        for item in program.items:
+            if isinstance(item, ImplBlock) and self._is_extend_impl(item):
+                target = self._type_name_of(item.ty)
+                previous_impl_type = self._current_impl_type
+                self._current_impl_type = target
+                try:
+                    for method in item.items:
+                        if not isinstance(method, FnDecl):
+                            continue
+                        fn_ast = self.translate_fn(method, is_method=True)
+                        fn_ast.name = self._extend_helpers[target, method.name]
+                        body.append(fn_ast)
+                finally:
+                    self._current_impl_type = previous_impl_type
 
         # Orphan impl blocks.
         for target, impls in self.impl_blocks.items():
@@ -4914,6 +4957,7 @@ class Translator:
         ns["_vec_get"] = _runtime_vec_get
         ns["_lookup"] = _runtime_lookup
         ns["_poly_at"] = _poly_at
+        ns["_member_ref"] = _runtime_member_ref
         ns["_vec_push"] = _runtime_vec_push
         ns["_vec_pop"] = _runtime_vec_pop
         ns["_vec_truncate"] = _runtime_vec_truncate
@@ -5227,7 +5271,6 @@ class Translator:
             kwarg=None,
             defaults=[],
         )
-        body: list[ast.stmt] = []
         previous_binding_types = self._binding_types
         self._binding_types = {
             param.pattern.name: name
@@ -5236,6 +5279,12 @@ class Translator:
             for name in [self._binding_type_name(param.ty)]
             if name is not None
         }
+        if is_method and self._current_impl_type is not None:
+            # `self.iter()` must lower to the collection rewrite inside an
+            # `impl Vec` body, `#[extend]` or not: the receiver carries no
+            # annotation, so the impl target is its type.
+            self._binding_types.setdefault("self", self._current_impl_type)
+        body: list[ast.stmt] = []
         previous_map_value_types = self._map_value_types
         self._map_value_types = {
             param.pattern.name: value_type
@@ -6232,9 +6281,22 @@ class Translator:
                 s.col,
                 getattr(s, "span", None),
             )
+        cond_type = self._known_expr_type(s.cond)
+        if cond_type is not None and cond_type.startswith("Option"):
+            # An `Option` is an object, and every object is truthy: `not p`
+            # would never take the else branch even when `p` is `None`.
+            test: ast.expr = ast.Call(
+                func=ast.Attribute(
+                    value=self.translate_expr(s.cond), attr="is_none", ctx=ast.Load()
+                ),
+                args=[],
+                keywords=[],
+            )
+        else:
+            test = ast.UnaryOp(op=ast.Not(), operand=self.translate_expr(s.cond))
         return [
             ast.If(
-                test=ast.UnaryOp(op=ast.Not(), operand=self.translate_expr(s.cond)),
+                test=test,
                 body=self.translate_block_as_body(s.else_block),
                 orelse=[],
             )
@@ -8612,6 +8674,40 @@ class Translator:
             return self._is_string_expr(expr.inner)
         return False
 
+    def _is_extend_impl(self, impl: ImplBlock) -> bool:
+        """True when the block carries `#[extend]`."""
+        return any(getattr(attr, "name", "") == "extend" for attr in impl.attributes)
+
+    def _extend_helper_name(self, target: str, method: str) -> str:
+        """The module-level name an `#[extend]` method lowers to."""
+        safe = target.replace("<", "_").replace(">", "").replace(",", "_")
+        return f"_extend_{safe}_{method}".replace(" ", "")
+
+    def _extend_helper_for(self, e: MethodCall) -> str | None:
+        """The helper for this call, when the receiver names an extended type.
+
+        An unannotated `let s = "hello";` gives the translator no type name,
+        and refusing the call there would put `&extend` back where it started. So
+        an unresolved receiver falls back to the one extension that owns the
+        method name: with a single candidate the call can only mean that one,
+        and with two the ordinary path stays in charge rather than guessing.
+        """
+        if not self._extend_helpers:
+            return None
+        receiver_type = self._expr_struct_type(e.receiver)
+        if receiver_type is None:
+            receiver_type = self._known_expr_type(e.receiver)
+        if receiver_type is not None:
+            helper = self._extend_helpers.get((receiver_type, e.method))
+            if helper is not None:
+                return helper
+        candidates = [
+            name
+            for (target, method), name in self._extend_helpers.items()
+            if method == e.method
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
     def _is_user_method_call(self, e: MethodCall) -> bool:
         """True when ``e`` resolves to a method declared in an ``impl`` block."""
         receiver_type = self._expr_struct_type(e.receiver)
@@ -10183,11 +10279,17 @@ class Translator:
                 id=closure.params[0][0].name,
                 ctx=ast.Store(),
             )
-            body = (
-                self.translate_expr(closure.body.tail)
-                if isinstance(closure.body, Block) and closure.body.tail is not None
-                else self.translate_expr(closure.body)
-            )
+            method_ref = self._method_ref_body(closure, [target.id])
+            if method_ref is not None:
+                body = self._member_ref_expr(
+                    target.id, method_ref[1], self._element_type_name(e.receiver)
+                )
+            else:
+                body = (
+                    self.translate_expr(closure.body.tail)
+                    if isinstance(closure.body, Block) and closure.body.tail is not None
+                    else self.translate_expr(closure.body)
+                )
             if self._is_iterator_expr(e.receiver):
                 return ast.GeneratorExp(
                     elt=body,
@@ -12451,6 +12553,13 @@ class Translator:
                     args=[recv, self.translate_type(e.generic_args[0])],
                     keywords=[],
                 )
+            extend_helper = self._extend_helper_for(e)
+            if extend_helper is not None:
+                return ast.Call(
+                    func=ast.Name(id=extend_helper, ctx=ast.Load()),
+                    args=[recv, *[self.translate_expr(a) for a in e.args]],
+                    keywords=[],
+                )
             if self._is_user_method_call(e):
                 return ast.Call(
                     func=ast.Attribute(value=recv, attr=e.method, ctx=ast.Load()),
@@ -13210,6 +13319,71 @@ class Translator:
             keywords=[],
         )
 
+    def _member_ref_expr(
+        self, receiver: str, member: str, element_type: str | None
+    ) -> ast.expr:
+        """Lower `&.member` for one receiver.
+
+        When the element type is known and the language has a method of that
+        name (`&.len` over `String`), the ordinary method lowering is right.
+        Otherwise the member may be a struct field, and only the runtime can
+        tell a field from a method, so the lookup goes through `_member_ref`.
+        """
+        marker = "_member_ref_receiver"
+        call = MethodCall(0, 0, Ident(0, 0, marker), member, [], [])
+        previous = self._binding_types.get(marker)
+        if element_type is not None:
+            self._binding_types[marker] = element_type
+        try:
+            lowered = self.translate_expr(call)
+        finally:
+            if previous is None:
+                self._binding_types.pop(marker, None)
+            else:
+                self._binding_types[marker] = previous
+        plain_attribute = (
+            isinstance(lowered, ast.Call)
+            and isinstance(lowered.func, ast.Attribute)
+            and lowered.func.attr == member
+            and isinstance(lowered.func.value, ast.Name)
+            and lowered.func.value.id == marker
+            and not lowered.args
+        )
+        if not plain_attribute:
+            return _RenameLoads({marker: receiver}).visit(lowered)
+        return ast.Call(
+            func=ast.Name(id="_member_ref", ctx=ast.Load()),
+            args=[ast.Name(id=receiver, ctx=ast.Load()), ast.Constant(value=member)],
+            keywords=[],
+        )
+
+    def _element_type_name(self, expr: Expr) -> str | None:
+        """The `T` in a `Vec<T>` receiver, when it is known."""
+        text = self._known_expr_type(expr)
+        if not text or not text.startswith("Vec<") or not text.endswith(">"):
+            return None
+        return text[4:-1]
+
+    def _method_ref_body(
+        self, c: Closure, param_names: list[str]
+    ) -> tuple[str, str] | None:
+        """The `(receiver, member)` of a `&.member` closure, or None.
+
+        The parser gives these one parameter named after the marker and a body
+        that calls the member on it; no other closure lowers this way.
+        """
+        if len(param_names) != 1 or len(c.params) != 1:
+            return None
+        receiver = param_names[0]
+        if not receiver.startswith("_method_ref"):
+            return None
+        body = c.body.tail if isinstance(c.body, Block) else c.body
+        if not isinstance(body, MethodCall) or body.args:
+            return None
+        if not isinstance(body.receiver, Ident) or body.receiver.name != receiver:
+            return None
+        return receiver, body.method
+
     def _translate_closure(self, c: Closure) -> ast.Lambda:
         args: list[ast.arg] = []
         param_names: list[str] = []
@@ -13225,6 +13399,19 @@ class Translator:
                 )
             args.append(ast.arg(arg=pat.name, annotation=None))
             param_names.append(pat.name)
+        method_ref = self._method_ref_body(c, param_names)
+        if method_ref is not None:
+            return ast.Lambda(
+                args=ast.arguments(
+                    posonlyargs=[],
+                    args=[ast.arg(arg=method_ref[0], annotation=None)],
+                    kwonlyargs=[],
+                    kw_defaults=[],
+                    kwarg=None,
+                    defaults=[],
+                ),
+                body=self._member_ref_expr(method_ref[0], method_ref[1], None),
+            )
         previous_slot_bindings = self._slot_bindings
         # Closure parameters passed to the entry API (`and_modify`) are
         # mutable map slots, so `*value += 1` must resolve against them.

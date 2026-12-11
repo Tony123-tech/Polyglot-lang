@@ -5,9 +5,8 @@ Each one shares the same shape: `polyglot check` returned 0 and said nothing, an
 with the wrong error code. That is the failure mode the antibug rules exist to
 prevent, so the cases live here rather than in a scratch file.
 
-The markers are `strict=False` on purpose: fixing the defect turns these into
-ordinary passes, and an unexpected pass while the record is open is not an error.
-The records are in `NOTES.md`; `docs/bug-records.md` explains the format.
+All six are fixed, so these are ordinary tests now: they fail if the defect comes
+back. The records in `NOTES.md` carry the fix narrative.
 """
 
 from __future__ import annotations
@@ -37,10 +36,6 @@ def run(source: str) -> list[str]:
 # -- the six defects -----------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="extend-method-unregistered: #[extend] is parsed but never registered",
-)
 def test_extend_method_is_callable():
     source = """
 #[extend]
@@ -59,10 +54,6 @@ fn main() -> i64 {
     assert run(source) == ["HELLO!"]
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="method-reference-not-callable: `&.m` lowers to the field value",
-)
 def test_method_reference_maps_fields():
     source = """
 struct Point {
@@ -81,10 +72,6 @@ fn main() -> i64 {
     assert run(source) == ["[3, 4]"]
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="guard-option-falls-through: a non-bool guard operand is accepted",
-)
 def test_guard_option_none_returns_early():
     source = """
 struct Point {
@@ -104,16 +91,12 @@ fn main() -> i64 {
     assert run(source) == ["-1"]
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="unit-as-conversion-refused: `as` between declared scales is E017",
-)
 def test_unit_as_conversion_is_accepted():
     source = """
 unit s;
-unit h;
+unit h = 3600 s;
 unit m;
-unit km;
+unit km = 1000 m;
 
 fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> {
     d / t
@@ -130,10 +113,6 @@ fn main() -> i64 {
     assert run(source)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="question-in-scope-refused: `?` inside a scope is E003, not `let!` sugar",
-)
 def test_question_inside_scope_binds():
     source = """
 fn one(n: i64) -> Result<i64, i64> { Ok(n) }
@@ -147,12 +126,9 @@ fn main() -> i64 {
     r.unwrap()
 }
 """
-    assert run(source) == ["30"]
+    assert compile_source(source)["main"]() == 30
 
 
-@pytest.mark.xfail(
-    strict=False, reason="hex-suffix-wrong-code: `0x10_ms` is refused as E003, not E017"
-)
 def test_hex_unit_suffix_reports_units_code():
     source = "fn main() -> i64 { let t = 0x10_ms; 0 }\n"
     with pytest.raises(Exception) as exc_info:

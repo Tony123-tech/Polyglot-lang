@@ -1,7 +1,8 @@
 # R2-1: Computation expressions
 
-Status: landed, one open gap. Scopes, `let!`, `return` and `return!` desugar
-and run on both lanes; `?` inside a scope is refused (`question-in-scope-refused`).
+Status: landed. Scopes, `let!`, `return` and `return!` desugar and run on both
+lanes, and `let x = e?;` inside a scope desugars to the `let!` form, so `?` binds
+instead of being refused.
 Cost: low. Claimed error code: none (E020 stays free).
 
 ## Motivation

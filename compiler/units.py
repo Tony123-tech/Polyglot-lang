@@ -258,7 +258,11 @@ def _check_expr(
                     expr.line,
                     expr.col,
                     getattr(expr, "span", None),
-                    detail=f"`{source}` cannot be converted to `{target}`",
+                    detail=(
+                        f"`{source}` cannot be converted to `{target}`; a "
+                        "derived unit needs a declared scale, e.g. "
+                        "`unit km = 1000 m;`"
+                    ),
                 )
     if isinstance(expr, Assign):
         target_unit = _unit_text(expr.target, env)
@@ -447,7 +451,11 @@ def _check_expr(
                     expr.line,
                     expr.col,
                     getattr(expr, "span", None),
-                    detail=f"`{source}` cannot be converted to `{target}`",
+                    detail=(
+                        f"`{source}` cannot be converted to `{target}`; a "
+                        "derived unit needs a declared scale, e.g. "
+                        "`unit km = 1000 m;`"
+                    ),
                 )
     if isinstance(expr, Assign):
         target_unit = _unit_text(expr.target, env)

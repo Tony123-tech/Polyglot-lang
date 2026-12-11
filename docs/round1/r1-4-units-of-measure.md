@@ -1,8 +1,9 @@
 # R1-4 — units of measure
 
-Status: landed for declarations, suffixes and mixing; `as` between declared
-scales is open (`unit-as-conversion-refused`), and so is the code a hex suffix
-reports (`hex-suffix-wrong-code`). Code: E017. SPEC target: 14.8.
+Status: landed. Declarations, suffixes, mixing and `as` between declared
+scales all work, the cast folding the `scale(src)/scale(U)` factor; a suffix on
+a hex/binary/octal literal is E017, as the spec says. Code: E017.
+SPEC target: 14.8.
 
 ## 1. Motivation
 

@@ -1,8 +1,9 @@
 # R1-1 — `guard` and optional chaining `?.`
 
-Status: landed, one open gap. `guard let`, the condition form, `?.` and `?[`
-parse and run; a non-bool guard operand is accepted, which is
-`guard-option-falls-through`. Code: E014 (guard/chain misuse). SPEC target: 14.1, 13.2.
+Status: landed. `guard let`, the condition form, `?.` and `?[` parse and run.
+A condition-form guard whose operand is an `Option` now tests `is_none`, so a
+`None` takes the else branch instead of falling through. Code: E014
+(guard/chain misuse). SPEC target: 14.1, 13.2.
 
 ## 1. Motivation
 

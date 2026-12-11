@@ -1,7 +1,9 @@
 # R1-3 — `with` update expression and extension methods
 
-Status: landed for `with`; `#[extend]` parses and is never registered
-(`extend-method-unregistered`). Code: E016. SPEC target: 14.6, 13.7.
+Status: landed. `with` updates a record; `#[extend]` registers its methods,
+which lower to module-level functions and are called through the receiver, and
+an untyped receiver resolves when exactly one extension owns the method name.
+Code: E016. SPEC target: 14.6, 13.7.
 
 ## 1. Motivation
 

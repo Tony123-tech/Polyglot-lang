@@ -997,6 +997,8 @@ class ImplBlock(Node):
     trait: Type | None
     items: list[Item]
     generics: list[GenericParam] = field(default_factory=list)
+    #: `#[extend]` is the only attribute an impl block takes today.
+    attributes: list[Attr] = field(default_factory=list)
 
 
 @dataclass
