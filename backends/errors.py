@@ -100,25 +100,43 @@ class TranslateError(Exception):
         line: int = 0,
         col: int = 0,
         span: tuple[int, int] | None = None,
+        *,
+        suggestions: list[str] | None = None,
+        name: str | None = None,
     ):
         self.msg = msg
+        self.name = name or ""
         self.line = line
         self.col = col
         self.span = span
+        # R1-5: unknown-name diagnostics carry the closest candidate names so
+        # `polyglot explain`, the CLI and the LSP all print the same hint.
+        self.suggestions = suggestions or []
         super().__init__(self.format())
 
     def format(self) -> str:
         at = f"at: line {self.line}, column {self.col}"
         if self.span is not None:
             at += f" (span {self.span[0]}..{self.span[1]})"
+        help_text = "change the construct so the backend can lower it"
+        if self.suggestions:
+            from compiler.core.suggest import suggestion_text
+
+            guess = suggestion_text(self.msg_name(), self.suggestions)
+            if guess:
+                help_text = guess
         return (
             f"error[{self.code}]: {self.msg}\n"
             f"  reason: {self.msg}\n"
-            "  help: change the construct so the backend can lower it\n"
+            f"  help: {help_text}\n"
             "  note: the backend could not lower this AST node to the target "
             "language\n"
             f"  {at}"
         )
+
+    def msg_name(self) -> str:
+        """The unknown name this diagnostic is about (R1-5)."""
+        return getattr(self, "name", "")
 
     def __str__(self) -> str:
         return self.format()
@@ -293,3 +311,58 @@ class InvalidIntegerParseLiteralError(Exception):
 
     def __str__(self) -> str:
         return self.format()
+
+
+class RoundOneError(TranslateError):
+    """Base for the five round-1 surfaces: guard, chains, blocks, units."""
+
+    code = "E003"
+    help_text = "change the construct so the backend can lower it"
+    note_text = "round 1 surface"
+
+    def format(self) -> str:
+        at = f"at: line {self.line}, column {self.col}"
+        if self.span is not None:
+            at += f" (span {self.span[0]}..{self.span[1]})"
+        return (
+            f"error[{self.code}]: {self.msg}\n"
+            f"  reason: {self.msg}\n"
+            f"  help: {self.help_text}\n"
+            f"  note: {self.note_text}\n"
+            f"  {at}"
+        )
+
+    def __str__(self) -> str:
+        return self.format()
+
+
+class GuardError(RoundOneError):
+    """`guard` misuse (R1-1)."""
+
+    code = "E014"
+    help_text = "end the else block with return, break, continue or panic!"
+    note_text = "a guard must leave the enclosing scope when it fails"
+
+
+class CallableArgError(RoundOneError):
+    """Trailing block and `&.name` misuse (R1-2)."""
+
+    code = "E015"
+    help_text = "pass the closure where the signature declares it"
+    note_text = "the last parameter of the call is not a callable"
+
+
+class UpdateExtensionError(RoundOneError):
+    """`with` and `#[extend]` misuse (R1-3)."""
+
+    code = "E016"
+    help_text = "name a field that exists on the base struct"
+    note_text = "record update needs a struct base and known fields"
+
+
+class UnitMismatchError(RoundOneError):
+    """Units of measure mismatch (R1-4)."""
+
+    code = "E017"
+    help_text = "convert with `as` before combining different units"
+    note_text = "units are part of the type and never convert implicitly"

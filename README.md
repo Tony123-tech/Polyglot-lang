@@ -69,12 +69,36 @@ this month.
 
 ## Where to read next
 
+- [SECURITY.md](SECURITY.md) — read this before adopting anything: the threat
+  model, the known incompleteness (bounded borrow checking, conservative
+  termination, backend width), host-language leakage, and why the built-in
+  sandbox is not an isolation boundary.
 - [GUIDE.md](GUIDE.md) — step-by-step tutorial from the first file to ownership.
 - [SPECIFICATION.md](SPECIFICATION.md) — the language specification.
 - [docs/cli.md](docs/cli.md) — every command, its flags, and the verification commands.
 - [docs/backends.md](docs/backends.md) — backend tiers, parity table, Zig/C99
   subsets, platform boundaries, known limitations.
-- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E012` with meanings and SPEC clauses.
+- [docs/architecture-boundaries.md](docs/architecture-boundaries.md) — where
+  core ends and the experimental frameworks begin, the order a real split
+  would take, and the import rule `make boundaries` enforces.
+- [docs/r2/](docs/r2/README.md) — the Round 2 proposals, written before code:
+  computation expressions (shipped, SPEC 15), structural conformance, lazy
+  streams and `#[tracing]`.
+- [docs/triage.md](docs/triage.md) — the label taxonomy, and the four rules that
+  matter more than the labels.
+- [docs/antibug/rules.md](docs/antibug/rules.md) — 100 anti-bug rules, each
+  marked `auto` (enforced by `make antibug`) or `review` (a reviewer decides),
+  and each tied to a mistake this project actually made.
+- [docs/bug-records.md](docs/bug-records.md) — the `<!-- BUG: id -->` block
+  that sits beside every `NOTES.md` defect, what `make bug-index` validates,
+  and how `tools/corner_cases.py` turns each block into the cases that would
+  have caught it (`make corner-cases`).
+- [bench/README.md](bench/README.md) — the four benchmark workloads, what each
+  measures, and why the checksum matters more than the timing.
+- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E018` with meanings and SPEC clauses.
+- [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) — the experimental
+  Region-GC model: two regions, one placement rule, the negative cases it must
+  refuse, and the `E018` check that enforces them before a collector exists.
 - [docs/cheatsheet.md](docs/cheatsheet.md) — one page to keep beside the editor.
 - [examples/README.md](examples/README.md) — runnable examples next to the tests.
 - [NOTES.md](NOTES.md) — design decisions, per-batch history, and bug lessons
@@ -82,10 +106,12 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4280 passed, 62 skipped, 839 deselected (`pytest -q`,
-about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
-is not on `PATH`, and a host with cargo runs them instead). The slow lane selects 742
-cases here; with cargo on `PATH` this host reports 720 passed, 4446 deselected,
+**Current test status:** 4410 passed, 62 skipped, 846 deselected (`pytest -q`,
+4472 of 5318 collected; about ten minutes on this VM; the 62 skips are `native`
+cases when `cargo` is not on `PATH`, and a host with cargo runs them instead).
+The fourteen cases generated from the bug records are included: they ran as
+`xfail` while the bugs were open and pass now that they are fixed. The slow lane selects 745
+cases here; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
 and three cases fail on environment rather than code — rustc 1.97 rewords one
 message, and two cases need a wasm runtime this VM does not install.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are

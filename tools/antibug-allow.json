@@ -1,0 +1,12 @@
+[
+  {
+    "path": "compiler/core/lexer.py",
+    "rule": "AB-051",
+    "reason": "the module ends with a demo that prints tokens on purpose; documentation, not a lowering path"
+  },
+  {
+    "path": "backends/wasm/framework.py",
+    "rule": "AB-061",
+    "reason": "line 934 probes whether the engine lets us declare linear memory; a refusal is a capability fact, and the fallback is recorded on the context"
+  }
+]

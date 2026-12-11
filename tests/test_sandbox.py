@@ -1,3 +1,5 @@
+"""The sandbox surface: declarative memory plans and the refusal of real host calls."""
+
 from __future__ import annotations
 
 import builtins

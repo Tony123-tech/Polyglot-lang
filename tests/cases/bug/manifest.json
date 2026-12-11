@@ -1,0 +1,179 @@
+{
+  "generated_by": "tools/corner_cases.py",
+  "cases": [
+    {
+      "id": "scope-body-misparse.plain-let-first",
+      "bug": "scope-body-misparse",
+      "template": "scope_let_chain",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "3"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/scope-body-misparse/plain-let-first.poly"
+    },
+    {
+      "id": "scope-body-misparse.two-bindings-one-failure",
+      "bug": "scope-body-misparse",
+      "template": "scope_let_chain",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "neg"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/scope-body-misparse/two-bindings-one-failure.poly"
+    },
+    {
+      "id": "scope-body-misparse.carrier-name-is-a-struct",
+      "bug": "scope-body-misparse",
+      "template": "scope_struct_literal",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "7"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/scope-body-misparse/carrier-name-is-a-struct.poly"
+    },
+    {
+      "id": "scope-body-misparse.bindings-without-tail",
+      "bug": "scope-body-misparse",
+      "template": "scope_empty",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/scope-body-misparse/bindings-without-tail.poly"
+    },
+    {
+      "id": "string-new-bare-new.string-new-len",
+      "bug": "string-new-bare-new",
+      "template": "host_type_associated_fn",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "0"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/string-new-bare-new/string-new-len.poly"
+    },
+    {
+      "id": "string-new-bare-new.string-new-grows",
+      "bug": "string-new-bare-new",
+      "template": "host_type_associated_fn",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "abcde",
+          "5"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/string-new-bare-new/string-new-grows.poly"
+    },
+    {
+      "id": "parser-defer-statement-kind.defer-is-its-own-kind",
+      "bug": "parser-defer-statement-kind",
+      "template": "stmt_kind_defer",
+      "kind": "probe",
+      "expectation": {
+        "value": "defer",
+        "known_failure": false
+      },
+      "expr": "parsing.parse_statement_kind(\"defer cleanup();\")"
+    },
+    {
+      "id": "parser-defer-statement-kind.let-is-still-let",
+      "bug": "parser-defer-statement-kind",
+      "template": "stmt_kind_defer",
+      "kind": "probe",
+      "expectation": {
+        "value": "let",
+        "known_failure": false
+      },
+      "control": true,
+      "expr": "parsing.parse_statement_kind(\"let x = 1;\")"
+    },
+    {
+      "id": "lexer-string-token-span.quotes-included",
+      "bug": "lexer-string-token-span",
+      "template": "token_span_literal",
+      "kind": "probe",
+      "expectation": {
+        "value": [
+          0,
+          4
+        ],
+        "known_failure": false
+      },
+      "expr": "parsing._group_span('\"hi\"', lexing.lex('\"hi\"')[:1])"
+    },
+    {
+      "id": "lexer-string-token-span.identifier-unaffected",
+      "bug": "lexer-string-token-span",
+      "template": "token_span_literal",
+      "kind": "probe",
+      "expectation": {
+        "value": [
+          0,
+          3
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "expr": "parsing._group_span(\"abc\", lexing.lex(\"abc\")[:1])"
+    },
+    {
+      "id": "parser-group-mismatch.paren-closes-bracket",
+      "bug": "parser-group-mismatch",
+      "template": "group_mismatch",
+      "kind": "probe",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "expr": "parsing._split_groups(\"{ [1, 2) }\", lexing.lex(\"{ [1, 2) }\"), lexing.TokenType.LBRACE, lexing.TokenType.RBRACE)"
+    },
+    {
+      "id": "parser-group-mismatch.nested-generic-still-splits",
+      "bug": "parser-group-mismatch",
+      "template": "group_mismatch",
+      "kind": "probe",
+      "expectation": {
+        "value": 2,
+        "known_failure": false
+      },
+      "control": true,
+      "expr": "len(parsing._split_groups(\"struct S { a: Vec<i64>, b: i64 }\", lexing.lex(\"struct S { a: Vec<i64>, b: i64 }\"), lexing.TokenType.LBRACE, lexing.TokenType.RBRACE))"
+    },
+    {
+      "id": "parser-struct-unit-and-attr.unit-struct-has-no-fields",
+      "bug": "parser-struct-unit-and-attr",
+      "template": "struct_body_anchor",
+      "kind": "probe",
+      "expectation": {
+        "value": [],
+        "known_failure": false
+      },
+      "expr": "parsing.parse_struct_fields(\"struct Empty;\")"
+    },
+    {
+      "id": "parser-struct-unit-and-attr.attribute-brace-is-not-the-body",
+      "bug": "parser-struct-unit-and-attr",
+      "template": "struct_body_anchor",
+      "kind": "probe",
+      "expectation": {
+        "value": 1,
+        "known_failure": false
+      },
+      "expr": "len(parsing.parse_struct_fields('#[repr({ \"C\" })]\\nstruct P { x: i64 }'))"
+    }
+  ]
+}

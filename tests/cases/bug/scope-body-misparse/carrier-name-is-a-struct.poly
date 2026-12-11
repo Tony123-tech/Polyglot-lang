@@ -1,0 +1,9 @@
+// bug: scope-body-misparse
+// template: scope_struct_literal
+// expect: stdout ['7']
+struct result { v: i64 }
+
+fn main() {
+    let p = result { v: 7 };
+    println!(p.v);
+}

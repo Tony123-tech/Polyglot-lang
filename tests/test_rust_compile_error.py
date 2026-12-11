@@ -1,3 +1,5 @@
+"""E004: the fields a Rust compile error carries, and how it prints without a source location."""
+
 import subprocess
 from dataclasses import is_dataclass
 

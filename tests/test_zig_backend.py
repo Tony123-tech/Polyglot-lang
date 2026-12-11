@@ -1,3 +1,5 @@
+"""Zig lowering: saturating and arbitrary-width integers, and what it refuses by name."""
+
 import shutil
 
 import pytest

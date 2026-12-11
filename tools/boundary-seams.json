@@ -1,0 +1,37 @@
+[
+  {
+    "module": "compiler/framework_manifest.py",
+    "imported": "diagnostics.rollout",
+    "reason": "the manifest is an index of every lane's rollout rows; it renders a table and is imported by no lowering path"
+  },
+  {
+    "module": "compiler/framework_manifest.py",
+    "imported": "runtime.concurrency.rollout",
+    "reason": "same index: the concurrency batch contributes rows to the same table, not behaviour to the compiler"
+  },
+  {
+    "module": "compiler/framework_manifest.py",
+    "imported": "runtime.hotpatch.rollout",
+    "reason": "same index: hot patching's rows are listed beside the core batches on purpose"
+  },
+  {
+    "module": "compiler/framework_manifest.py",
+    "imported": "zig.rollout",
+    "reason": "same index: the Zig lane is one row group in the table, and its absence would only shorten the report"
+  },
+  {
+    "module": "compiler/termination/framework.py",
+    "imported": "security.sandbox",
+    "reason": "the deterministic fuel meter is the only bound on evaluating a loop body; the sandbox owns that limit, and the analysis uses nothing else from it"
+  },
+  {
+    "module": "backends/auto.py",
+    "imported": "zig.backend",
+    "reason": "`auto` is the lane chooser: it owns the decision that saturating operators go to the Zig lane, and it is the only module allowed to name that lane"
+  },
+  {
+    "module": "backends/registry.py",
+    "imported": "zig.backend",
+    "reason": "the registry names every lane, including the optional ones; the import sits inside the `name == \"zig\"` branch, so a host that never asks for Zig never touches it"
+  }
+]

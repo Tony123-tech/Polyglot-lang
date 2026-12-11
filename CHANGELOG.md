@@ -13,6 +13,170 @@ Version history derived from SPECIFICATION.md Section 11.
   the rest. It runs as `make lint-comments`, sits in `make check` right after
   `ruff`, and `--verbose` also lists CJK outside comments as a report rather
   than a failure.
+- Region-GC placement check (`E018`, SPEC 16): `Gc<T>` names an experimental
+  memory model with two regions — the borrow-checked Linear one and the
+  Collectable one behind the handle. The one-way rule is enforced before any
+  collector exists: a `Gc` payload that mentions a borrow or a lifetime, a
+  struct or enum used as a `Gc` payload with a reference field, and a borrow
+  written into a `Gc` value are all `E018`, while a program that is well placed
+  is refused by name (`E003`) instead of being compiled into a type nothing
+  owns. `E018` was reserved by the R2-2 and R2-3 proposals; they now claim
+  `E020`. Two rows of the negative-case list — a borrow returned by a method
+  and one that arrives through a closure capture — are named as awaited in
+  `compiler/analysis/region_gc.py` rather than claimed.
+- Bug records: every defect that reached a commit now carries a
+  `<!-- BUG: id -->` block beside its `NOTES.md` narrative — area, symptom,
+  root, fixed, fix commit, the section it belongs to, and the generator
+  template it should expand into. `docs/bug-records.md` states the format and
+  what the corner-case generator does with it;
+  `tools/bug_index.py` validates ids, required fields, `Fixed` against
+  `Fix-commit`, `Note-section` against the headings that actually exist, and
+  template spelling. `make bug-index` runs it as the second step of
+  `make check` and writes `build/reports/bugs.json`. Nine records seeded from
+  incidents already documented (`scope-body-misparse`, `string-new-bare-new`,
+  `rtld-default-not-null`, `derive-list-ignored`,
+  `parity-stage-missing-backend`, `incremental-rebuild-warm-scope`,
+  `python-310-grammar`, `wasm-string-heap-overlap`, `antibug-cite-wrong-id`);
+  eight template names specify the generator contract, one record says `none`
+  and explains why.
+
+- Corner-case generator: `tools/corner_cases.py` expands the bug records into
+  runnable cases — `make corner-cases` writes `tests/cases/bug/`, and
+  `make corner-cases-check` (third step of `make check`) fails when the
+  manifest is stale, when a `Gen-template` name has no implementation, or when
+  an implementation no record names (`AB-098`, in both directions). Eight
+  templates cover the shipped incidents and the four front-end defects;
+  fourteen cases come out and all pass, with a `control` case beside each so
+  the surrounding behaviour keeps being asserted. `tests/test_corner_cases.py` runs every case without a
+  hand-copied fixture; `tests/test_bug_index.py` shows each validation failing
+  on a fixture.
+
+- Architecture boundary lint: `tools/boundaries.py` parses `compiler/` and
+  `backends/` and fails when an absolute import names a peripheral path — the
+  cluster model, DST, hot patching, the sandbox, the Zig lane, the benches.
+  It is the "lint that fails when core imports a peripheral module" that
+  `docs/architecture-boundaries.md` ended by asking for, and `make boundaries`
+  is the third step of `make check`. Seven edges existed on the first run, and
+  each is now a seam in `tools/boundary-seams.json` with its reason; a seam
+  without a reason aborts, and a seam that no import needs is reported.
+  `tests/test_boundaries.py` fails the gate on a fixture, so the rule cannot
+  quietly stop running.
+
+- Five front-end defects, all four queued by the bug records and fixed in one
+  change: `parse_statement_kind` classified `defer` as `unknown` (the method
+  table, not the keyword table, lacked the entry); `_token_span` and
+  `_group_end` measured a token as `pos + len(value)`, which stops short of a
+  string literal's closing quote because the value is decoded, so every
+  literal span was wrong and `parse_struct_fields` published them;
+  `_split_groups` compared closers against a flat set, reading `{ [1, 2) }` as
+  one group instead of an error and keeping `}` as field text; the struct body
+  was the first `{` in the file, so an attribute's brace was taken as the body
+  and `struct Empty;` reported a missing brace it never had; and
+  `parse_arm_guard_simple` sliced `tokens[1:]`, relying on the lexer emitting
+  no trivia. Each fix has a named test in `tests/test_frontend_parsing.py`,
+  and the generated cases that named them now pass.
+
+- `docs/antibug/rules.md`: 100 rules against the classes of bug this project
+  actually shipped, grouped by layer (lexer/parser, AST, shared analysis,
+  lowering, diagnostics, tests, gates). Each rule carries an id, says whether
+  `make antibug` enforces it (`auto`) or a reviewer must (`review`), and cites
+  the concrete slip that motivated it. `tools/antibug.py` implements the nine
+  `auto` rules that are decidable from the tree alone: rule-sheet numbering,
+  error-table contiguity, emitted-vs-documented error codes, eight-catalogue
+  key parity, `print` outside an entry point, a broad `except` that neither
+  raises nor records the failure, markers without an issue reference, test
+  modules without a docstring, and `CORE_ONLY_MODULES` entries with no test file.
+  `tools/antibug-allow.json` holds the two justified exceptions, both with a
+  reason, and an entry without one aborts the run. `make antibug` joins
+  `make check` as its cheapest step; `tests/test_antibug.py` shows every rule
+  failing on a fixture, so a rule cannot silently stop running.
+
+- Round 1 ergonomics are in, on both tier-1 lanes (SPECIFICATION.md 14).
+  `guard let PAT = EXPR else BLOCK` and `guard COND else BLOCK` leave the
+  scope on failure, so the code after them may use the checked value; an else
+  block that falls through is E014. `x?.field` and `x?[i]` walk an `Option` and
+  answer `Option::None` at the first missing step, including an index out of
+  range. A block written after a call (`xs.map { |x| x * 2 }`) is passed as the
+  last argument and lowers to the same closure as the parenthesised form; a
+  non-callable last parameter is E015. `base with { field: value }` builds a
+  new record and refuses an unknown field (E016). `#[extend] impl T { .. }`
+  adds methods exactly as a plain `impl` does. `&.m` is a one-parameter
+  closure that calls `m` on its argument.
+
+- Seven sequence methods landed with the trailing-block spelling:
+  `drop_while`, `each_cons`, `each_slice`, `chunk_while`, `group_by`, `tally`
+  and `interleave`. A window size of zero or less is E015. The native lane
+  refuses all seven by name (E003) in Round 1, because Rust's `Vec` does not
+  carry them; the gap is recorded in `docs/backend-matrix.md` rather than
+  papered over. `sort` keeps its existing in-place meaning, so the copy
+  spelling stays `to_sorted`.
+
+- Units of measure: `unit s;`, `unit ms = 0.001_s;`, `f64<m>`, `f64<m/s>`, and
+  the `1.0_m` literal suffix. `+`, `-`, `%`, comparison, `as`, assignment and
+  `return` are checked; a mismatch is E017, as are an unknown base unit, a
+  duplicate declaration and a declaration cycle. The check is conservative on
+  purpose (it only fires when both sides carry a known unit) and a scale
+  difference is not converted implicitly. Code generation erases the unit, so
+  no runtime value changes shape.
+
+- Unknown fields, variants and names now carry a did-you-mean hint built on a
+  banded Levenshtein distance: at most three candidates, ordered by distance,
+  length difference and name, so the hint is identical on every run and on
+  every backend. Hinting adds a `help:` line to an existing code and never
+  introduces a new one. Four new explainers (E014-E017) are in `polyglot
+  explain` and in all eight catalogues.
+
+- Readiness documentation, from the same audit that scored the project 8.2/10.
+  `SECURITY.md` now carries the threat model in one place: what the checker
+  does not prove (bounded borrow approximation, conservative `#[terminates]`,
+  mutual recursion unimplemented), what each backend refuses, host-language
+  leakage at the Python and PyO3 boundaries, and the statement that the
+  built-in sandbox is an application filter rather than an isolation boundary.
+  `E014`-`E017` reached `docs/error-codes.md` and the generated
+  `docs/error-codes.html`. `CONTRIBUTING.md` gained an order-of-work section
+  (clause, failing parity test, shared analysis, gate/matrix/commit) with the
+  two rules that cost this repository the most: a skip is not a pass, and a
+  test that needs an optional tool must not sit in the fast gate.
+  `docs/architecture-boundaries.md` states where core ends and the experimental
+  frameworks begin, the four questions that detect a change crossing the line,
+  and the split order (seam, then test lanes, then directories, then a frozen
+  surface). `tools/cross_consistency.py --report PATH` writes the per-case
+  outcome table so the evidence survives the CI log.
+
+- Tooling for reviewing, not gating. `make list-skipped` inventories every skip
+  on this host, split into toolchain gaps and capability gaps, with a JSON
+  record; `tools/check_skips.py` still owns the gate, because the two questions
+  ("did a new skip appear?" and "what is standing right now?") are different.
+  `make bench` measures four workloads (`loop_sum`, `vec_pipeline`,
+  `string_build`, `group_by`) on the Python lane, records a checksum per
+  workload, and writes `build/reports/bench.json` with the host block, because
+  a benchmark that got faster by doing less work is worse than none.
+  `docs/triage.md` fixes the label taxonomy and the four rules that matter more
+  than the labels.
+
+- The first defect the benchmark set found: `String::new()` lowered to a bare
+  `new()` on the Python lane (a `NameError` at run time, where `Vec::new()` had
+  an explicit branch). Fixed next to `String::from`, covered by
+  `tests/test_python_lane_specials.py`.
+
+- Round 2 proposals, written before code: `docs/r2/` holds computation
+  expressions (front-end desugaring, so every backend inherits it), structural
+  conformance (shared typing, claims `E018` for an ambiguous candidate), lazy
+  streams (Python first, native refuses by name, and the borrow and drop rules
+  are stated in advance), and `#[tracing]` (erased by default, byte-identical
+  output when off).
+
+- Round 2-1, computation expressions: `result { .. }` and `option { .. }`
+  scopes with `let!`, `return`, `return!`, plain statements between bindings and
+  nesting. The parser rewrites the scope into an ordinary `match` (SPEC 15), so
+  both tier-1 lanes carry it with no backend code and cannot disagree about it.
+  `?` inside a scope is refused rather than aliased, because it exits the
+  enclosing function; `let!`/`return!` outside a scope and a `return` that is not
+  the last statement are parse errors with the original line and column. A
+  user-defined builder (`bind`/`wrap`) is deferred to Round 3 (SPEC 15.5) because
+  it would need generic associated methods that the native lane cannot be
+  verified for on this host.
+
 - The everyday library names answer instead of leaking the host object. Text
   gains `slice` (a signed index clamps the way a reader expects), `index_of`
   and `last_index_of` (`-1` for a miss), `includes`, `concat`, `replace_all`,

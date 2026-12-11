@@ -23,7 +23,7 @@
 <p class="lede">Generated from <code>polyglot explain</code>'s metadata. Each entry has what the code means,
 a wrong line, a fixed line, and the move that usually helps.</p>
 
-<nav><a href="#E001">E001</a> <a href="#E002">E002</a> <a href="#E003">E003</a> <a href="#E004">E004</a> <a href="#E005">E005</a> <a href="#E006">E006</a> <a href="#E007">E007</a> <a href="#E008">E008</a> <a href="#E009">E009</a> <a href="#E011">E011</a> <a href="#E010">E010</a> <a href="#E013">E013</a> <a href="#E012">E012</a></nav>
+<nav><a href="#E001">E001</a> <a href="#E002">E002</a> <a href="#E003">E003</a> <a href="#E004">E004</a> <a href="#E005">E005</a> <a href="#E006">E006</a> <a href="#E007">E007</a> <a href="#E008">E008</a> <a href="#E009">E009</a> <a href="#E011">E011</a> <a href="#E010">E010</a> <a href="#E013">E013</a> <a href="#E017">E017</a> <a href="#E016">E016</a> <a href="#E015">E015</a> <a href="#E014">E014</a> <a href="#E012">E012</a> <a href="#E018">E018</a></nav>
 
 <section id="E001">
 <h2>E001 — type mismatch</h2>
@@ -154,6 +154,7 @@ pub fn secret() -&gt; i64 { 1 }
 import utils;
 fn main() -&gt; i64 { secret() }</code></pre>
 <p class="tip"><strong>Tip:</strong> Mark the declaration `pub`, or call it from inside the file that declares it.</p>
+<p class="plain"><strong>In plain words:</strong> The name in another file is private. Add `pub` to the declaration, or keep the call inside that file.</p>
 </section>
 
 <section id="E010">
@@ -170,6 +171,7 @@ fn outer() -&gt; i64 { inner() }
 #[lock(rank = 1)]
 fn inner() -&gt; i64 { 1 }</code></pre>
 <p class="tip"><strong>Tip:</strong> Rank 1 is acquired last; give the callee a lower rank than the caller.</p>
+<p class="plain"><strong>In plain words:</strong> A function holding a lower-rank lock called one with a higher rank. Swap the ranks, or call a lower-ranked function instead.</p>
 </section>
 
 <section id="E013">
@@ -181,6 +183,55 @@ fn inner() -&gt; i64 { 1 }</code></pre>
 <pre><code>// run this part on the Python or native backend, or pass the bytes in
 fn main() -&gt; i64 { 0 }</code></pre>
 <p class="tip"><strong>Tip:</strong> Move host I/O outside the WASM module and pass data through arguments.</p>
+<p class="plain"><strong>In plain words:</strong> This WASM module has no files, network, clock, or randomness; use the Python or native backend for that part.</p>
+</section>
+
+<section id="E017">
+<h2>E017 — units of measure do not match</h2>
+<p class="meaning">A unit is part of the type: `+`, `-`, `%`, comparison and `as` only accept operands whose dimensions agree, and a scale difference needs an explicit conversion.</p>
+<p class="label">Wrong</p>
+<pre><code>fn main() { let d: f64&lt;m&gt; = 2.0 m; let t: f64&lt;s&gt; = 3.0 s; let v = d + t; }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>fn main() { let d: f64&lt;m&gt; = 2.0 m; let t: f64&lt;s&gt; = 3.0 s; let v = d / t; }</code></pre>
+<p class="tip"><strong>Tip:</strong> Convert with `as` before combining different units, for example `d as f64&lt;s&gt;`.</p>
+<p class="plain"><strong>In plain words:</strong> These units are different. Convert with `as` first.</p>
+</section>
+
+<section id="E016">
+<h2>E016 — record update names an unknown field</h2>
+<p class="meaning">`with` builds a new value from a base record and overwrites the named fields, so every name must exist on the base type.</p>
+<p class="label">Wrong</p>
+<pre><code>struct P { x: i64 }
+fn main() { let p = P { x: 1 }; let q = p with { y: 2 }; }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>struct P { x: i64, y: i64 }
+fn main() { let p = P { x: 1, y: 0 }; let q = p with { y: 2 }; }</code></pre>
+<p class="tip"><strong>Tip:</strong> Use a field the base type declares, or add it to the struct first.</p>
+<p class="plain"><strong>In plain words:</strong> `with` changed a field the base type does not have.</p>
+</section>
+
+<section id="E015">
+<h2>E015 — trailing block has no callable parameter</h2>
+<p class="meaning">A trailing block is passed as the last argument, so the final parameter of the callee must be a callable (a closure or a method reference).</p>
+<p class="label">Wrong</p>
+<pre><code>fn twice(n: i64) -&gt; i64 { n * 2 }
+fn main() { println!(&quot;{}&quot;, twice { 3 }); }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>fn apply(n: i64, f: |i64| -&gt; i64) -&gt; i64 { f(n) }
+fn main() { println!(&quot;{}&quot;, apply(3) { |x| x * 2 }); }</code></pre>
+<p class="tip"><strong>Tip:</strong> Pass the closure where the signature declares it, or add the parameter the call needs.</p>
+<p class="plain"><strong>In plain words:</strong> The trailing block goes into the last parameter, which is not a callable here.</p>
+</section>
+
+<section id="E014">
+<h2>E014 — guard else block does not exit</h2>
+<p class="meaning">A `guard` statement must leave the enclosing scope when its condition fails; otherwise execution falls through to the code that expects the checked value.</p>
+<p class="label">Wrong</p>
+<pre><code>fn main(o: Option&lt;i64&gt;) -&gt; i64 { guard let v = o else { println!(&quot;none&quot;); }; v }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>fn main(o: Option&lt;i64&gt;) -&gt; i64 { guard let v = o else { return 0 }; v }</code></pre>
+<p class="tip"><strong>Tip:</strong> Write `return`, `break`, `continue` or `panic!` as the last step of the else block.</p>
+<p class="plain"><strong>In plain words:</strong> A guard must exit the scope when it fails. Add `return`, `break`, `continue` or `panic!` to the else block.</p>
 </section>
 
 <section id="E012">
@@ -197,6 +248,23 @@ fn main() -&gt; i64 { parse() }</code></pre>
 import b;
 fn main() -&gt; i64 { a::parse() }</code></pre>
 <p class="tip"><strong>Tip:</strong> Qualify the call with the file stem: `a::parse`.</p>
+<p class="plain"><strong>In plain words:</strong> Two files export the same name. Write `file::name` to say which one you mean.</p>
+</section>
+
+<section id="E018">
+<h2>E018 — a collectable value would borrow from linear memory</h2>
+<p class="meaning">SPEC 16 splits memory in two: the borrow-checked linear region and the collected region behind `Gc&lt;T&gt;`. A collected object may own another collected object, but it may not borrow from the linear region, because the borrow ends on a path the collector cannot see.</p>
+<p class="label">Wrong</p>
+<pre><code>struct Node { next: &amp;i64 }
+fn main() -&gt; i64 { let g: Gc&lt;Node&gt; = Gc::new(Node { next: &amp;1 }); 0 }</code></pre>
+<p class="label">Fixed</p>
+<pre><code>struct Node { next: Gc&lt;Node&gt; }
+fn main() -&gt; i64 {
+    let g: Gc&lt;Node&gt; = Gc::new(Node { next: Gc::new(Node { next: Gc::new(1) }) });
+    0
+}</code></pre>
+<p class="tip"><strong>Tip:</strong> Store an owned `Gc&lt;T&gt;` in a collected field; keep the borrow in a local binding for the call that needs it.</p>
+<p class="plain"><strong>In plain words:</strong> A `Gc` value would hold a borrow into ordinary memory. Store an owned `Gc&lt;T&gt;` instead.</p>
 </section>
 
 <footer>Generated by <code>tools/build_error_wiki.py</code> from <code>api/cli.py::_ERROR_EXPLAINERS</code> and <code>api/beginner.py</code>. Do not edit by hand.</footer>

@@ -1,3 +1,5 @@
+"""Feature gates on the accelerator pillars: rejections, attribute spans, and the cycle-safe walk."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

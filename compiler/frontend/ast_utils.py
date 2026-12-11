@@ -166,6 +166,20 @@ def ast_find_by_predicate(
     return [child for child, _ in _walk_pairs(node) if predicate(child)]
 
 
+def _prune_empty_units(value: object) -> object:
+    """Drop the defaulted `unit`/`bang` fields, keeping the JSON shape stable."""
+    if isinstance(value, dict):
+        return {
+            key: _prune_empty_units(item)
+            for key, item in value.items()
+            if not (key == "unit" and item is None)
+            and not (key == "bang" and item is False)
+        }
+    if isinstance(value, list):
+        return [_prune_empty_units(item) for item in value]
+    return value
+
+
 def ast_to_json(node: object) -> dict:
     """Serialize an AST node into a JSON-safe dictionary.
 
@@ -178,7 +192,7 @@ def ast_to_json(node: object) -> dict:
     result = _framework_ast_to_dict(node)
     if not isinstance(result, dict):
         raise _api_error("AST node did not serialize to a dictionary")
-    return result
+    return _prune_empty_units(result)
 
 
 def ast_node_kinds(node: object) -> dict[str, int]:

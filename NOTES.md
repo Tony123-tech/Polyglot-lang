@@ -21,7 +21,7 @@
 - Host interpreter: 3.10 floor checked at the CLI door, refusal as `error:`/`help:`, `from __future__ import annotations` as the deferral
 - Parser/translator/codegen: `if let` as a tail expression (10 bugs)
 - Priority features: `vec!`, `String::from`, lazy fallbacks, `std:fs`, expression-position `if let`, entry API, termination, diagnostics
-- Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit
+- Bug log convention: every defect found gets its own `Symptom` / `Cause` / `Fix` / `Lesson` entry here before or alongside the fix commit, plus a `<!-- BUG: id -->` block (`docs/bug-records.md`, checked by `make bug-index`)
 - Block-valued branches: `if`/`match` branches may hold statements and yield their tail or `()`, on both lowerings
 - Iterator protocol: a user `Iterator` impl drives `for`, `for x in vec` consumes the vec
 - `#[derive]` for Debug/Clone/PartialEq/Eq works on both backends, and `{:?}` prints the same shape
@@ -35,6 +35,7 @@
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
+- `String::new()` lowered to a bare `new()`; the sibling of the `Vec::new()` branch, found by the benchmark set
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 
 **Latest baseline:** 4135 passed, 0 skipped, 825 deselected (fast suite, after `Pin` landed); slow suite 717 passed, 4239 deselected (four environment-gated cases skip). The fast and slow figures are this two-core VM with a warm cargo target cache (`cargo` on `PATH`); the slow lane also depends on Zig/valgrind availability, see the caveat below.
@@ -4502,3 +4503,302 @@ checker ever misses a move out, so the promise has two enforcers of different
 kinds. The python side is `_Pin`, which carries the value and proxies the reads
 Rust reaches through `Deref`; nothing there can write, because a write to a
 pinned value is the one thing the pin is for.
+
+## `String::new()` reached the host as a bare `new()` — the sibling of a fixed bug
+
+**Symptom:** `let s: String = String::new();` on the Python lane failed with
+`NameError: name 'new' is not defined` at run time. The same file was fine on
+the native lane, and `Vec::new()` was fine on both, so the shape looked
+supported until the benchmark set happened to use `String` growth.
+
+**Cause:** `String` lowers to a Python `str`, and `str` has no `new()`.
+`Vec::new()` had an explicit branch because it hit the same failure earlier;
+`String::new()` had none, so it fell through to the generic call path that
+emits `new(...)` verbatim.
+
+**Fix:** a branch next to `String::from` that emits the empty string literal.
+`tests/test_python_lane_specials.py` covers `String::new()` alone, `String::new()`
+grown by `+`, and `Vec::new()` so the existing branch cannot regress while the
+new one lands.
+
+**Lesson:** when one host type needs a special spelling, its siblings need the
+same review in the same commit. The gap survived because the fix for `Vec` was
+written as "make this case work" rather than "list every host type whose
+associated functions do not exist". A benchmark that prints a checksum found it
+where the test suite had not, which is the argument for `bench/` existing at
+all.
+
+## 100 anti-bug rules — the ids are claims, not labels
+
+**Symptom:** the skip-reason check was written under `AB-089`, "a test suite
+never reaches the network". The check ran, found nothing, and would have
+fitted neatly into the gate — as a lie, because `AB-085` is the rule about
+skips explaining themselves.
+
+**Cause:** rule ids were assigned while writing the sheet, then reused as
+variable names while writing the tool, with the intervening text read once.
+
+**Fix:** every check now registers the id of the rule it decides, and
+`check_rule_sheet` fails when a rule cites a check that does not exist, or
+when a check exists that no rule cites. A wrong id is a build failure, not a
+typo.
+
+**Lesson:** in a list of invariants, the identifier is the assertion. If the
+tool can cite an id the sheet does not back, the sheet has stopped being a
+contract and become prose with numbers in front of it.
+
+## `result { let x = 1 }` — a scope that parsed as two statements
+
+**Symptom:** `result { let x = 1; let! y = Ok(x); return y; }` compiled without
+an error and produced nonsense. The parser had read `result` as an identifier
+expression, `{ let x = 1; ... }` as an ordinary block statement, and the `let!`
+inside it was then refused — but in a source file where a struct named `result`
+existed, nothing was refused at all, and the value was `()`.
+
+**Cause:** scope detection asked the wrong question. It looked for `let!` or
+`return` immediately after `{`, so a scope whose first statement was a plain
+`let` never matched, and the identifier + block reading won by default.
+
+**Fix:** the decision moved to shape: a brace body is field-shaped
+(`name:` / `name,` / `..rest` / `}`) or it is not, and `result` / `option`
+only claim a body that is not. `tests/test_r2_computation_expressions.py`
+covers the plain-`let`-first body, the struct-literal body and the
+empty-scope refusal.
+
+**Lesson:** "is the new syntax present?" is not the same question as "could an
+older reading already explain these tokens?" Only the second one refuses a
+misparse. The generator's `scope_let_chain` template exists because of this
+line.
+
+## Bug records — machine-readable
+
+The format is documented in [docs/bug-records.md](docs/bug-records.md) and
+validated by `tools/bug_index.py` (`make bug-index`, part of `make check`). One
+block per defect that reached a commit; the narrative above stays the long
+form.
+
+`tools/corner_cases.py` is the other reader: `make corner-cases` expands the
+`Gen-template` names into `tests/cases/bug/`, `make corner-cases-check` fails
+when the manifest is stale, when a name has no implementation, or when a
+template no record names. Fourteen records produce fourteen cases, and all
+fourteen pass: the five front-end defects were fixed in `6a50e1f`, which is the
+same change that turned their cases from `xfail` into passes. The records that
+say `none` are pinned by a named test already, so a generated duplicate would
+only add noise.
+
+<!-- BUG: scope-body-misparse -->
+- Area: result / option scope detection in the parser
+- Symptom: `result { let x = 1; let! y = Ok(x); return y; }` parsed as an identifier plus a block, so the scope never existed and the value was `()`
+- Root: scope detection checked whether `let!` or `return` followed the `{`, so a body starting with a plain `let` fell through to the older identifier + block reading
+- Fixed: true
+- Fix-commit: 5a0f49b
+- Note-section: `result { let x = 1 }` — a scope that parsed as two statements
+- Spec-ref: 15.1
+- Gen-template: scope_let_chain, scope_struct_literal, scope_empty
+<!-- END BUG -->
+
+<!-- BUG: string-new-bare-new -->
+- Area: Python-lane lowering of `String::new()`
+- Symptom: `String::new()` became a bare `new()` at run time and raised `NameError`, while `Vec::new()` and the native lane were fine
+- Root: `String` lowers to a Python `str`, which has no `new()`; only `String::from` had a special branch, so `new` fell through to the generic call path
+- Fixed: true
+- Fix-commit: ef090f4
+- Note-section: `String::new()` reached the host as a bare `new()` — the sibling of a fixed bug
+- Spec-ref: 4.2
+- Gen-template: host_type_associated_fn
+<!-- END BUG -->
+
+<!-- BUG: rtld-default-not-null -->
+- Area: hot-patch runtime symbol resolution on Linux
+- Symptom: the ubuntu release gate died with SIGSEGV inside `resolve_symbol` while the macOS job on the same commit passed; no exception, no return value
+- Root: `RTLD_DEFAULT` was written as `c_void_p(-2)`, which is the dyld spelling; glibc expects `NULL` and treats every other handle as a `link_map *`
+- Fixed: true
+- Fix-commit: faecce8
+- Note-section: The Linux CI segfault — `RTLD_DEFAULT` is not -2 everywhere
+- Spec-ref: 10.147
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: derive-list-ignored -->
+- Area: `#[derive(...)]` on structs, and `{:?}` formatting
+- Symptom: `#[derive(PartialEq)]` compiled and then failed with `E0369` on Rust while `==` worked on Python; `println!("{:?}", p)` failed on Python with an unsupported format spec
+- Root: `generate_struct` emitted one constant derive list and never read the attributes, and the macro lowering passed `{:?}` straight to Python's `str.format`
+- Fixed: true
+- Fix-commit: dc19f0f
+- Note-section: Derive was a comment, and `{:?}` was Python's repr
+- Spec-ref: 8.7
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: parity-stage-missing-backend -->
+- Area: cross-backend parity harness
+- Symptom: CI reported that wasm disagreed with python, with a value that changed between runs, while the same commit agreed locally
+- Root: neither CI job installed the `wasm` extra, so the wasm leg returned `E007` as an error outcome and the comparison reported a divergence between `14` and `None`
+- Fixed: true
+- Fix-commit: 66c1fe1
+- Note-section: Issue #5 — the parity stage checked a backend it had never installed
+- Spec-ref: 13.2
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: incremental-rebuild-warm-scope -->
+- Area: native incremental-rebuild test
+- Symptom: the test failed inside `pytest -q` with the rebuild costing more CPU than the build it was meant to beat, and passed when run alone
+- Root: the test pinned one `cache_scope`, so every run reused a warm cargo target directory; a per-run module name kept the artifact distinct but not the compile cache
+- Fixed: true
+- Fix-commit: 3adae98
+- Note-section: The incremental-rebuild test was timing a warm scope
+- Spec-ref: 8.2
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: python-310-grammar -->
+- Area: source syntax against the declared Python floor
+- Symptom: `python3.10 -m compileall` refused 25 modules of the toolchain
+- Root: the project ran on 3.14 from the first commit, so PEP 758 / 695 / 701 syntax was free; ruff's `target-version` followed the running interpreter and CI only installed 3.14
+- Fixed: true
+- Fix-commit: 8918f8e
+- Note-section: Reading the source on Python 3.10
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: wasm-string-heap-overlap -->
+- Area: WASM backend string data segment and heap layout
+- Symptom: `println("hello " + x)` printed NUL bytes and a block size, and `len()` returned a heap field instead of the string length
+- Root: the heap was placed with `align(self._string_end)` before emission, while string offsets are discovered during emission, so the data segment and the first heap blocks claimed the same addresses
+- Fixed: true
+- Fix-commit: 1ef0fbf
+- Note-section: WASM strings — memory that overlapped its own data segment
+- Spec-ref: 13.2.7
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: antibug-cite-wrong-id -->
+- Area: docs/antibug/rules.md and tools/antibug.py
+- Symptom: the skip-reason check was filed under `AB-089` ("a test suite never reaches the network") while the rule about skips explaining themselves is `AB-085`
+- Root: ids were assigned while writing the sheet and reused as names while writing the tool, with the rule text read once in between; nothing compared the two
+- Fixed: true
+- Fix-commit: 57e29c4
+- Note-section: 100 anti-bug rules — the ids are claims, not labels
+- Gen-template: none
+<!-- END BUG -->
+
+## Front-end hardening — five parser defects, fixed
+
+Found by reading `compiler/frontend/parsing.py` against its own callers, not by
+the generator: the generator is the response, not the discoverer. The five sat
+here as `Fixed: false` for one batch, long enough for `tools/corner_cases.py`
+to produce the cases that name them; they are fixed in the same change that
+turns those cases from `xfail` into passes.
+
+**Fixed.** Each defect is now answered by a named test in
+`tests/test_frontend_parsing.py` beside its generated case:
+
+1. `parse_statement_kind` maps `"defer"` to `parse_defer`; a defer statement
+   was never classified because the method table, not the keyword table, was
+   the one missing an entry.
+2. `parse_arm_guard_simple` slices at the guard's own index. The old
+   `tokens[1:]` was correct only because the lexer emits no trivia — a
+   guarantee that belongs to the lexer, so the caller stopped assuming it.
+3. `_token_span` and `_group_end` ask `token_end` for the extent of the raw
+   lexeme. The module already did this two hundred lines above for full spans;
+   the bug was two helpers in one file disagreeing about where a token ends.
+4. `_split_groups` compares each closer against the opener it closes and
+   rejects an `opener`/`closer` pair that does not belong to each other, which
+   also makes the `closer` argument load-bearing for the first time.
+5. `parse_struct_fields` splits from the body brace — the first brace after the
+   struct keyword at depth zero — and a unit struct answers `[]` instead of
+   searching for a body it does not have.
+
+`defer` kept `Gen-template: stmt_kind_defer` while the guard helper still has
+`none`: the guard case needs a lexer that emits trivia, and inventing a fake
+token stream to test a slice would test the fake.
+
+All five carry `Fix-commit: 6a50e1f`.
+
+**1. `defer` is a keyword with no parser method.** `_ITEM_KEYWORDS` maps
+`TokenType.DEFER` to `"defer"`, but the method table in `parse_statement_kind`
+lists only `let`, `errdefer` and `item`, so `"defer"` falls through to
+`parse_expr`. `parse_statement_kind("defer cleanup();")` answers `"unknown"`; a
+defer statement is never classified, and anything that dispatches on the kind
+never sees one.
+
+**2. The guard helper consumes the `if` by position.** `parse_arm_guard_simple`
+finds the first non-EOF token, checks it is `if`, and then slices `tokens[1:]`.
+That is correct only while the lexer emits nothing but real tokens and EOF. It
+is a latent defect: a leading EOF, or whitespace or comment tokens, would drop
+the guard silently. Recorded with no template, because a case cannot be built
+without a lexer that produces the token the assumption excludes.
+
+**3. A string literal's span excludes its quotes.** `_token_span` answers
+`[pos, pos + len(value)]`, and the lexer's `STRING` value is the unquoted text,
+so `"hello"` at offset 8 reports `[8, 13]` where the literal occupies
+`[8, 15]`. The same arithmetic is inside `_group_end`, which is what
+`parse_struct_fields` reports as a field's `char_span`.
+
+**4. `_split_groups` never checks which delimiter closed.** `_DEPTH_CLOSE` is a
+flat set, so any closer pops any opener: `{ [1, 2) }` yields a group instead of
+`E003`, and a `}` inside `[ ]` is appended to the group as content. The `closer`
+parameter is accepted and never read, which is why the signature looked like it
+already handled this.
+
+**5. The struct body is the first `{` in the file.** `parse_struct_fields` calls
+`_split_groups` on the whole token stream, so `#[repr({ "C" })]` makes the
+attribute's brace the body and the field lookup fails with
+`E001 field 'x' not found`. A unit struct has no brace at all and reports
+`E006 missing LBRACE`, though `struct Empty;` is legal.
+
+<!-- BUG: parser-defer-statement-kind -->
+- Area: front-end statement classification (`parse_statement_kind`)
+- Symptom: `parse_statement_kind("defer cleanup();")` answers `"unknown"`, so a defer statement is never classified as one
+- Root: `_ITEM_KEYWORDS` maps `DEFER` to `"defer"` but the method table has no `"defer"` entry, so the kind falls through to `parse_expr`
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
+- Spec-ref: 6.4
+- Gen-template: stmt_kind_defer
+<!-- END BUG -->
+
+<!-- BUG: parser-guard-token-slice -->
+- Area: front-end match-arm guard helper (`parse_arm_guard_simple`)
+- Symptom: a leading non-`if` token is dropped by the `tokens[1:]` slice instead of being diagnosed, and the guard is lost silently
+- Root: the `if` is located by filtering EOF but consumed by position; the two only agree while the lexer emits no other token kinds
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
+- Spec-ref: 6.5
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: lexer-string-token-span -->
+- Area: front-end token and group spans (`_token_span`, `_group_end`)
+- Symptom: `"hello"` at offset 8 reports `[8, 13]` where the literal occupies `[8, 15]`, so diagnostics underline the text and stop before the closing quote
+- Root: the end offset is `pos + len(value)`, and the lexer's `STRING` value is the unquoted text
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
+- Spec-ref: 6.1
+- Gen-template: token_span_literal
+<!-- END BUG -->
+
+<!-- BUG: parser-group-mismatch -->
+- Area: front-end delimiter grouping (`_split_groups`)
+- Symptom: `{ [1, 2) }` produces one group instead of `E003`, and a `}` inside `[ ]` is appended to the group as content
+- Root: `_DEPTH_CLOSE` is a flat set, so every closer pops every opener; the `closer` argument is never read
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
+- Spec-ref: 6.2
+- Gen-template: group_mismatch
+<!-- END BUG -->
+
+<!-- BUG: parser-struct-unit-and-attr -->
+- Area: front-end struct field spans (`parse_struct_fields`)
+- Symptom: `struct Empty;` reports `E006 missing LBRACE`, and `#[repr({ "C" })] struct P { x: i64 }` reports `E001 field 'x' not found`
+- Root: the body is taken to be the first `{` in the token stream, so an attribute's brace wins and a unit struct has nothing to find
+- Fixed: true
+- Fix-commit: 6a50e1f
+- Note-section: Front-end hardening — five parser defects, fixed
+- Spec-ref: 6.3
+- Gen-template: struct_body_anchor
+<!-- END BUG -->

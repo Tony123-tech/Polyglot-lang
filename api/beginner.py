@@ -48,6 +48,10 @@ PLAIN: dict[str, str] = {
         "A number literal does not fit the type written next to it. Either widen the "
         "type or change the literal."
     ),
+    "E018": (
+        "A `Gc` value would hold a borrow into ordinary memory. Store an owned "
+        "`Gc<T>` instead."
+    ),
     "E009": (
         "A value was used after it was moved, dropped, or while it was borrowed. "
         "Clone it before the move, or finish the borrow before moving it."
@@ -59,6 +63,15 @@ PLAIN: dict[str, str] = {
     "E011": (
         "The name in another file is private. Add `pub` to the declaration, or keep "
         "the call inside that file."
+    ),
+    "E017": ("These units are different. Convert with `as` first."),
+    "E016": ("`with` changed a field the base type does not have."),
+    "E015": (
+        "The trailing block goes into the last parameter, which is not a callable here."
+    ),
+    "E014": (
+        "A guard must exit the scope when it fails. Add `return`, `break`, `continue` "
+        "or `panic!` to the else block."
     ),
     "E012": (
         "Two files export the same name. Write `file::name` to say which one you mean."

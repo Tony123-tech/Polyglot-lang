@@ -607,7 +607,8 @@ def _label(node: Any) -> str:
     if isinstance(node, ast.LetStmt):
         mutable = "mut " if node.mutable else ""
         ty = f": {ast.type_display_name(node.ty)}" if node.ty else ""
-        return f"let {mutable}{_pattern_text(node.pattern)}{ty}"
+        bang = "!" if node.bang else ""
+        return f"let{bang} {mutable}{_pattern_text(node.pattern)}{ty}"
     if isinstance(node, ast.ExprStmt):
         return "expression statement"
     if isinstance(node, ast.ItemStmt):
@@ -686,7 +687,7 @@ def _label(node: Any) -> str:
     if isinstance(node, ast.Cast):
         return f"Cast as {ast.type_display_name(node.ty)}"
     if isinstance(node, ast.Return):
-        return "return"
+        return "return!" if node.bang else "return"
     if isinstance(node, ast.Break):
         return "break"
     if isinstance(node, ast.Continue):

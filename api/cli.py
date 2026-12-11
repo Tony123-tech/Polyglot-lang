@@ -1760,6 +1760,48 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         ),
         "tip": "Move host I/O outside the WASM module and pass data through arguments.",
     },
+    "E017": {
+        "title": "units of measure do not match",
+        "meaning": (
+            "A unit is part of the type: `+`, `-`, `%`, comparison and `as` only "
+            "accept operands whose dimensions agree, and a scale difference needs "
+            "an explicit conversion."
+        ),
+        "wrong": "fn main() { let d: f64<m> = 2.0 m; let t: f64<s> = 3.0 s; let v = d + t; }",
+        "fixed": "fn main() { let d: f64<m> = 2.0 m; let t: f64<s> = 3.0 s; let v = d / t; }",
+        "tip": "Convert with `as` before combining different units, for example `d as f64<s>`.",
+    },
+    "E016": {
+        "title": "record update names an unknown field",
+        "meaning": (
+            "`with` builds a new value from a base record and overwrites the named "
+            "fields, so every name must exist on the base type."
+        ),
+        "wrong": "struct P { x: i64 }\nfn main() { let p = P { x: 1 }; let q = p with { y: 2 }; }",
+        "fixed": "struct P { x: i64, y: i64 }\nfn main() { let p = P { x: 1, y: 0 }; let q = p with { y: 2 }; }",
+        "tip": "Use a field the base type declares, or add it to the struct first.",
+    },
+    "E015": {
+        "title": "trailing block has no callable parameter",
+        "meaning": (
+            "A trailing block is passed as the last argument, so the final parameter "
+            "of the callee must be a callable (a closure or a method reference)."
+        ),
+        "wrong": 'fn twice(n: i64) -> i64 { n * 2 }\nfn main() { println!("{}", twice { 3 }); }',
+        "fixed": 'fn apply(n: i64, f: |i64| -> i64) -> i64 { f(n) }\nfn main() { println!("{}", apply(3) { |x| x * 2 }); }',
+        "tip": "Pass the closure where the signature declares it, or add the parameter the call needs.",
+    },
+    "E014": {
+        "title": "guard else block does not exit",
+        "meaning": (
+            "A `guard` statement must leave the enclosing scope when its condition "
+            "fails; otherwise execution falls through to the code that expects the "
+            "checked value."
+        ),
+        "wrong": 'fn main(o: Option<i64>) -> i64 { guard let v = o else { println!("none"); }; v }',
+        "fixed": "fn main(o: Option<i64>) -> i64 { guard let v = o else { return 0 }; v }",
+        "tip": "Write `return`, `break`, `continue` or `panic!` as the last step of the else block.",
+    },
     "E012": {
         "title": "ambiguous import",
         "meaning": (
@@ -1771,6 +1813,26 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         "import a;\nimport b;\nfn main() -> i64 { parse() }",
         "fixed": "import a;\nimport b;\nfn main() -> i64 { a::parse() }",
         "tip": "Qualify the call with the file stem: `a::parse`.",
+    },
+    "E018": {
+        "title": "a collectable value would borrow from linear memory",
+        "meaning": (
+            "SPEC 16 splits memory in two: the borrow-checked linear region and "
+            "the collected region behind `Gc<T>`. A collected object may own "
+            "another collected object, but it may not borrow from the linear "
+            "region, because the borrow ends on a path the collector cannot see."
+        ),
+        "wrong": "struct Node { next: &i64 }\n"
+        "fn main() -> i64 { let g: Gc<Node> = Gc::new(Node { next: &1 }); 0 }",
+        "fixed": "struct Node { next: Gc<Node> }\n"
+        "fn main() -> i64 {\n"
+        "    let g: Gc<Node> = Gc::new(Node { next: Gc::new(Node { next: Gc::new(1) }) });\n"
+        "    0\n"
+        "}",
+        "tip": (
+            "Store an owned `Gc<T>` in a collected field; keep the borrow in a "
+            "local binding for the call that needs it."
+        ),
     },
 }
 

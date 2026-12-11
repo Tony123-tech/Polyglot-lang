@@ -1,0 +1,10 @@
+// bug: string-new-bare-new
+// template: host_type_associated_fn
+// expect: stdout ['abcde', '5']
+fn main() {
+    let mut s: String = String::new();
+    s = s + "ab";
+    s = s + "cde";
+    println!(s);
+    println!(s.len());
+}

@@ -19,7 +19,8 @@ ARTIFACTS ?= .artifacts
 
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
         format-check matrix docs-sync skip-check cross-consistency check finish \
-        clean clean-all distclean
+        clean clean-all distclean list-skipped bench antibug bug-index boundaries \
+        corner-cases corner-cases-check
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -27,6 +28,12 @@ help:
 	@echo "make test-slow    the slow lane (native and toolchain tests)"
 	@echo "make check        the gate: format, lint, docs, parity, skips"
 	@echo "make cross-consistency  both backends on the same bad source"
+	@echo "make list-skipped  every skip on this host, with reason and lane"
+	@echo "make bench        the micro benchmark set, JSON under build/bench"
+	@echo "make antibug      the mechanical half of docs/antibug/rules.md"
+	@echo "make bug-index    validate the BUG blocks in NOTES.md, JSON under build/reports"
+	@echo "make boundaries    fail when core code imports an experiment"
+	@echo "make corner-cases expand those records into tests/cases/bug"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -44,6 +51,36 @@ test-slow:
 
 skip-check:
 	$(PYTHON) tools/check_skips.py
+
+# Not part of `check`: it re-runs the default lane just to inventory the skips,
+# which is a reviewer's question rather than a gate.
+list-skipped:
+	$(PYTHON) tools/list_skipped.py --json $(BUILD)/reports/skips.json
+
+# The `auto` rules of docs/antibug/rules.md: cheap, static, no toolchain.
+antibug:
+	$(PYTHON) tools/antibug.py
+
+# The BUG blocks in NOTES.md: one per defect that reached a commit. The
+# corner-case generator reads the same file, so a malformed record is a gate
+# failure rather than a generator surprise later.
+bug-index:
+	$(PYTHON) tools/bug_index.py --json $(BUILD)/reports/bugs.json
+
+boundaries:
+	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
+
+corner-cases-check:
+	$(PYTHON) tools/corner_cases.py --check
+
+# Regenerate the corner cases from the records. `--check` in the gate compares
+# the manifest instead of writing it, so a record edited without regenerating
+# fails here rather than silently losing its cases.
+corner-cases:
+	$(PYTHON) tools/corner_cases.py
+
+bench:
+	$(PYTHON) bench/run_bench.py --json $(BUILD)/reports/bench.json
 
 lint:
 	$(RUFF) check .
@@ -79,7 +116,7 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index boundaries corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

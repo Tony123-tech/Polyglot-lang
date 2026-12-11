@@ -14,6 +14,7 @@ from compiler.analysis.const_fold import fold_constants
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.analysis.lock_order import check_lock_order
 from compiler.analysis.namespacing import apply_namespaces
+from compiler.analysis.region_gc import check_gc_lowering, check_region_gc
 from compiler.analysis.visibility import check_struct_fields, check_visibility
 from compiler.core.ast_nodes import (
     ImportDecl,
@@ -451,6 +452,8 @@ def load_program(
     check_visibility(expanded_items, modules)
     check_struct_fields(expanded_items, modules)
     check_lock_order(expanded_items)
+    check_region_gc(expanded_items)
+    check_gc_lowering(expanded_items)
     symbols: dict[str, str] = {}
     if _stack is None:
         expanded_items, modules, symbols = apply_namespaces(

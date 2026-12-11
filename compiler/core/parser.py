@@ -68,6 +68,8 @@ from compiler.core.ast_nodes import (
     FnParam,
     For,
     GenericParam,
+    GuardCond,
+    GuardLet,
     Ident,
     IfExpr,
     IfLet,
@@ -88,6 +90,7 @@ from compiler.core.ast_nodes import (
     MatchExpr,
     MethodCall,
     ModDecl,
+    OptChain,
     OptionNone,
     OptionSome,
     Paren,
@@ -119,6 +122,7 @@ from compiler.core.ast_nodes import (
     Stmt,
     StructDecl,
     StructLiteral,
+    StructUpdate,
     TraitDecl,
     TraitItem,
     Try,
@@ -141,12 +145,16 @@ from compiler.core.ast_nodes import (
     TypeVector,
     Unary,
     UnionDecl,
+    UnitDecl,
     UseDecl,
     While,
     WhileLet,
 )
 from compiler.core.lexer import Token, TokenType
 from compiler.core.lexer import lex as lex_source
+
+#: Primitive types that may carry a unit of measure (R1-4).
+_UNIT_BASE_TYPES = frozenset({"i64", "f64", "usize", "isize"})
 
 # ---------------------------------------------------------------------------
 # Errors
@@ -251,6 +259,10 @@ class Parser:
         # body, never a struct literal. Without this, `if a < b { a } else { b }`
         # parses the `b { a }` part as a struct literal.
         self._no_struct_literal = 0
+        # Depth of `result {}` / `option {}` scopes being parsed. `?` inside one
+        # would exit the enclosing function rather than the scope, so it is
+        # refused there instead of quietly meaning something else (R2-1).
+        self._scope_depth = 0
 
     # ---- token helpers -----------------------------------------------------
 
@@ -265,6 +277,31 @@ class Parser:
 
     def check(self, ttype: TokenType) -> bool:
         return self.peek().type == ttype
+
+    def check_soft(self, word: str) -> bool:
+        """True when the next token is the identifier `word` used as a keyword.
+
+        `guard`, `with` and `unit` are soft keywords: they only mean something
+        at the position that consumes them, so a function or field may keep
+        those names.
+        """
+        tok = self.peek()
+        return tok.type == TokenType.IDENT and tok.value == word
+
+    def _peek_type(self, offset: int) -> TokenType:
+        """Token type `offset` ahead, or the current one at end of input."""
+        return self.peek(offset).type
+
+    def _unit_decl_ahead(self) -> bool:
+        """`unit NAME;` / `unit NAME = ...`: the only shape that is a decl."""
+        return self._peek_type(1) == TokenType.IDENT and self._peek_type(2) in (
+            TokenType.SEMI,
+            TokenType.EQ,
+        )
+
+    def _with_update_ahead(self) -> bool:
+        """A record update always continues with the brace of field changes."""
+        return self._peek_type(1) == TokenType.LBRACE
 
     def advance(self) -> Token:
         tok = self.tokens[self.i]
@@ -457,6 +494,12 @@ class Parser:
             return self.parse_enum(is_pub, attributes=attrs)
         if tok.type == TokenType.IMPL:
             return self.parse_impl()
+        if (
+            tok.type == TokenType.IDENT
+            and tok.value == "unit"
+            and self._unit_decl_ahead()
+        ):
+            return self.parse_unit_decl()
         if tok.type == TokenType.TRAIT:
             return self.parse_trait(is_pub)
         if tok.type == TokenType.USE:
@@ -654,6 +697,32 @@ class Parser:
         return params
 
     # ---- struct / enum -----------------------------------------------------
+
+    def parse_unit_decl(self) -> UnitDecl:
+        """`unit s;` or `unit ms = 0.001 s;` (R1-4)."""
+        tok = self.advance()
+        name = self.expect(TokenType.IDENT).value
+        scale: Expr | None = None
+        base: str | None = None
+        if self.eat(TokenType.EQ):
+            if not self.check(TokenType.NUMBER):
+                self.error("a unit definition needs a numeric scale")
+            number_tok = self.advance()
+            unit_suffix = None
+            if self.check(TokenType.UNIT_SUFFIX):
+                unit_suffix = self.advance().value
+            scale = self._make_number(number_tok, unit=unit_suffix)
+            if unit_suffix is not None:
+                # `unit ms = 0.001_s;` names the base with the suffix form.
+                base = unit_suffix
+            else:
+                base = self.expect(TokenType.IDENT).value
+                while self.eat(TokenType.COLONCOLON):
+                    base += "::" + self.expect(TokenType.IDENT).value
+        self.eat(TokenType.SEMI)
+        return UnitDecl(
+            tok.line, tok.col, name, scale, base, span=(tok.pos, tok.pos + 4)
+        )
 
     def parse_struct(
         self, is_pub: bool, *, attributes: list[Attr] | None = None
@@ -1066,6 +1135,25 @@ class Parser:
             if self.eat(TokenType.ARROW):
                 ret = self.parse_type()
             return TypeBoundFn(tok.line, tok.col, name, params, ret)
+        # Unit of measure on a numeric primitive: `f64<m>`, `i64<ms>`,
+        # `f64<m/s>` (R1-4). Only primitives take this form, so `Vec<i64>`
+        # keeps the generic path below.
+        if name in _UNIT_BASE_TYPES and self.check(TokenType.LT):
+            self.advance()
+            parts: list[str] = []
+            while True:
+                if not self.check(TokenType.IDENT):
+                    self.error("expected a unit name")
+                term = self.advance().value
+                while self.eat(TokenType.COLONCOLON):
+                    term += "::" + self.expect(TokenType.IDENT).value
+                parts.append(term)
+                if self.check(TokenType.SLASH) or self.check(TokenType.STAR):
+                    parts.append(self.advance().value)
+                    continue
+                break
+            self.expect(TokenType.GT)
+            return TypeName(tok.line, tok.col, name, [], unit="".join(parts))
         args: list[Type] = []
         if self.check(TokenType.LT):
             self.advance()
@@ -1369,6 +1457,12 @@ class Parser:
                 stmts.append(self.parse_let())
                 continue
 
+            if self.check_soft("guard"):
+                guard_stmt = self.parse_guard()
+                self.eat(TokenType.SEMI)
+                stmts.append(guard_stmt)
+                continue
+
             if self.check(TokenType.ERRDEFER):
                 stmts.append(self.parse_errdefer())
                 continue
@@ -1391,6 +1485,9 @@ class Parser:
             elif (
                 self.check(TokenType.RBRACE)
                 and not isinstance(e, (For, While, Loop))
+                # `return`, `break` and `continue` never produce a value, so
+                # `{ return x }` is a statement body and not a tail expression.
+                and not isinstance(e, (Return, Break, Continue, Raise))
                 and not isinstance(e, WhileLet)
                 and not self._ifexpr_has_stmts(e)
             ):
@@ -1422,6 +1519,42 @@ class Parser:
                 return True
         return False
 
+    def parse_guard(self) -> Stmt:
+        """`guard let PAT = EXPR else BLOCK` / `guard COND else BLOCK` (R1-1).
+
+        The `else` block must leave the enclosing scope; the check that it
+        does lives in the front-end divergence helper so both backends agree.
+        """
+        tok = self.advance()
+        if self.eat(TokenType.LET):
+            pattern = self.parse_pattern()
+            self.expect(TokenType.EQ)
+            self._no_struct_literal += 1
+            try:
+                value = self.parse_expr()
+            finally:
+                self._no_struct_literal -= 1
+            self.expect(TokenType.ELSE)
+            else_block = self.parse_block()
+            return GuardLet(
+                tok.line,
+                tok.col,
+                pattern,
+                value,
+                else_block,
+                span=(tok.pos, tok.pos + 5),
+            )
+        self._no_struct_literal += 1
+        try:
+            cond = self.parse_expr()
+        finally:
+            self._no_struct_literal -= 1
+        self.expect(TokenType.ELSE)
+        else_block = self.parse_block()
+        return GuardCond(
+            tok.line, tok.col, cond, else_block, span=(tok.pos, tok.pos + 5)
+        )
+
     def parse_errdefer(self) -> ErrDeferStmt:
         tok = self.expect(TokenType.ERRDEFER)
         if self.check(TokenType.LBRACE):
@@ -1448,6 +1581,14 @@ class Parser:
 
     def parse_let(self) -> LetStmt:
         tok = self.expect(TokenType.LET)
+        # `let!` is `let` with a `!` written against it. Adjacency is required
+        # so `let x = a ! b` (whatever that means elsewhere) cannot be read as
+        # a scope binding, the same rule the unit suffix uses.
+        bang = self.check(TokenType.BANG) and self.peek().pos == tok.pos + len(
+            tok.value
+        )
+        if bang:
+            self.advance()
         mutable = bool(self.eat(TokenType.MUT))
         pattern = self.parse_pattern()
         ty = None
@@ -1460,6 +1601,12 @@ class Parser:
         if value is not None and self.eat(TokenType.ELSE):
             else_branch = self.parse_block()
         self.expect(TokenType.SEMI)
+        if bang and self._scope_depth == 0:
+            raise ParseError(
+                "`let!` is only valid inside a `result` or `option` scope",
+                tok.line,
+                tok.col,
+            )
         return LetStmt(
             tok.line,
             tok.col,
@@ -1468,6 +1615,7 @@ class Parser:
             value,
             mutable,
             else_branch,
+            bang,
         )
 
     # ---- expressions (Pratt) ----------------------------------------------
@@ -1656,6 +1804,7 @@ class Parser:
                         break
                 self.expect(TokenType.RPAREN)
                 left = Call(tok.line, tok.col, left, args)
+                left = self._maybe_trailing_block(left)
                 continue
 
             # Postfix: field / method
@@ -1713,8 +1862,22 @@ class Parser:
                         args,
                         generic_args,
                     )
+                    left = self._maybe_trailing_block(left)
                 else:
-                    left = Field(tok.line, tok.col, left, m.value)
+                    field_expr = Field(tok.line, tok.col, left, m.value)
+                    if self.check(TokenType.LBRACE) and not self._no_struct_literal:
+                        # `list.map { ... }`: a method name without parentheses
+                        # plus a trailing block is the same call as `map(...)`.
+                        left = MethodCall(
+                            tok.line,
+                            tok.col,
+                            field_expr.receiver,
+                            m.value,
+                            [self._parse_trailing_closure()],
+                            [],
+                        )
+                    else:
+                        left = field_expr
                 continue
 
             # Postfix: index
@@ -1727,8 +1890,59 @@ class Parser:
 
             # Postfix: try (?)
             if tok.type == TokenType.QUESTION:
+                if self._scope_depth:
+                    raise ParseError(
+                        "`?` exits the enclosing function, not the scope; "
+                        "use `let!` inside a result/option scope",
+                        tok.line,
+                        tok.col,
+                    )
                 self.advance()
                 left = Try(tok.line, tok.col, left)
+                continue
+
+            # Postfix: optional chain `?.field` / `?[index]` (R1-1)
+            if tok.type == TokenType.QUESTIONDOT:
+                self.advance()
+                if self.check(TokenType.IDENT) or _is_word_like(self.peek()):
+                    member = self.advance().value
+                else:
+                    self.error("expected a field name after '?.'")
+                step: tuple[str, object] = ("field", member)
+                if isinstance(left, OptChain):
+                    left.steps.append(step)
+                else:
+                    left = OptChain(tok.line, tok.col, left, [step])
+                continue
+
+            if tok.type == TokenType.QUESTIONBRACKET:
+                self.advance()
+                index = self.parse_expr()
+                self.expect(TokenType.RBRACKET)
+                index_step: tuple[str, object] = ("index", index)
+                if isinstance(left, OptChain):
+                    left.steps.append(index_step)
+                else:
+                    left = OptChain(tok.line, tok.col, left, [index_step])
+                continue
+
+            # Postfix: record update `expr with { field: value, .. }` (R1-3)
+            if (
+                tok.type == TokenType.IDENT
+                and tok.value == "with"
+                and self._with_update_ahead()
+            ):
+                self.advance()
+                self.expect(TokenType.LBRACE)
+                changes: list[tuple[str, Expr]] = []
+                while not self.check(TokenType.RBRACE):
+                    field_name = self.expect(TokenType.IDENT).value
+                    self.expect(TokenType.COLON)
+                    changes.append((field_name, self.parse_expr()))
+                    if not self.eat(TokenType.COMMA):
+                        break
+                self.expect(TokenType.RBRACE)
+                left = StructUpdate(tok.line, tok.col, left, changes)
                 continue
 
             # `if let A = x && let B = y`: the `&&` introduces the next
@@ -1842,16 +2056,51 @@ class Parser:
                 tok.line, tok.col, "&mut" if mutable else "&", operand, mutable
             )
 
+        # Method reference `&.name` (R1-2): a one-argument callable.
+        if tok.type == TokenType.AMP_DOT:
+            self.advance()
+            name = self.expect(TokenType.IDENT).value
+            # `&.m` is a method reference; it lowers to the same closure the
+            # surface spells out: `{ |_r| _r.m() }`. Keeping one node for both
+            # means every backend that already lowers closures gets `&.m` free.
+            receiver_pattern = PatIdent(tok.line, tok.col, "_method_ref")
+            body = MethodCall(
+                tok.line,
+                tok.col,
+                Ident(tok.line, tok.col, "_method_ref"),
+                name,
+                [],
+                [],
+            )
+            return Closure(
+                tok.line,
+                tok.col,
+                [(receiver_pattern, None)],
+                body,
+                span=(tok.pos, tok.pos + len(name) + 2),
+            )
+
         # return / break / continue
         if tok.type == TokenType.RETURN:
             self.advance()
+            bang = self.check(TokenType.BANG) and self.peek().pos == tok.pos + len(
+                tok.value
+            )
+            if bang:
+                self.advance()
+            if bang and self._scope_depth == 0:
+                raise ParseError(
+                    "`return!` is only valid inside a `result` or `option` scope",
+                    tok.line,
+                    tok.col,
+                )
             value = None if self._at_expr_end() else self.parse_expr()
             end = (
                 value.span[1]
                 if value is not None and getattr(value, "span", None)
                 else tok.pos + len(tok.value)
             )
-            return Return(tok.line, tok.col, value, span=(tok.pos, end))
+            return Return(tok.line, tok.col, value, bang, span=(tok.pos, end))
 
         if tok.type == TokenType.BREAK:
             self.advance()
@@ -2075,7 +2324,10 @@ class Parser:
         if tok.type == TokenType.NUMBER:
             self.advance()
             suffix = None
-            if self.check(TokenType.IDENT) and self.peek().value in {
+            unit = None
+            if self.check(TokenType.UNIT_SUFFIX):
+                unit = self.advance().value
+            elif self.check(TokenType.IDENT) and self.peek().value in {
                 "i8",
                 "i16",
                 "i32",
@@ -2090,7 +2342,7 @@ class Parser:
                 "usize",
             }:
                 suffix = self.advance().value
-            return self._make_number(tok, suffix=suffix)
+            return self._make_number(tok, suffix=suffix, unit=unit)
 
         if tok.type == TokenType.STRING:
             self.advance()
@@ -2178,6 +2430,14 @@ class Parser:
                     continue
                 break
             if (
+                len(segments) == 1
+                and segments[0] in _SCOPE_CARRIERS
+                and self.check(TokenType.LBRACE)
+                and not self._no_struct_literal
+                and self._scope_body_ahead()
+            ):
+                return self.parse_scope(tok, segments[0])
+            if (
                 not self._parsing_for_iter
                 and self.check(TokenType.LBRACE)
                 and self._looks_like_struct_literal()
@@ -2208,6 +2468,148 @@ class Parser:
 
         self.error(f"expected expression, got {tok.type.name} {tok.value!r}")
         raise AssertionError("unreachable")
+
+    def _scope_body_ahead(self) -> bool:
+        """Decide scope vs struct literal by what is inside the brace.
+
+        `let!` (adjacent `!`) or a `return` can start nothing but a scope; an
+        empty or field-shaped body stays a struct literal.
+        """
+        first = self.peek(1)
+        # A struct literal body always starts with a field: `name:`, `name,`,
+        # `name`, `..rest` or `}`. Anything else after a carrier name is a
+        # scope. Without this rule `result { let x = 1; .. }` parsed as an
+        # identifier followed by a separate block statement, which is exactly
+        # the silent misparse this shape must not allow.
+        if first.type in (TokenType.RBRACE, TokenType.DOTDOT):
+            return False
+        if first.type == TokenType.IDENT:
+            after = self.peek(2).type
+            if after in (TokenType.COLON, TokenType.COMMA, TokenType.RBRACE):
+                return False
+        return True
+
+    def parse_scope(self, tok: Token, carrier: str) -> Expr:
+        """`result { .. }` / `option { .. }`: parse the body, then desugar it.
+
+        The desugaring happens here, in the parser, so no later pass has to know
+        that a scope existed and both backends see an ordinary `match`.
+        """
+        self._scope_depth += 1
+        try:
+            block = self.parse_block()
+        finally:
+            self._scope_depth -= 1
+        return self._desugar_scope(tok, carrier, block)
+
+    def _desugar_scope(self, tok: Token, carrier: str, block: Block) -> Expr:
+        ok_name, err_name = _SCOPE_CARRIERS[carrier]
+        stmts = list(block.stmts)
+
+        if block.tail is not None:
+            node = self._scope_value(tok, carrier, block.tail)
+        else:
+            if not stmts:
+                raise ParseError("a scope needs a value", tok.line, tok.col)
+            last = stmts[-1]
+            if isinstance(last, ExprStmt) and isinstance(last.expr, Return):
+                # A scope-level `return` usually ends with a semicolon, which
+                # makes it a statement rather than a tail expression.
+                last = last.expr
+            if not isinstance(last, Return):
+                raise ParseError(
+                    "a `result`/`option` scope must end with a value or `return`",
+                    last.line,
+                    last.col,
+                )
+            if last.value is None:
+                raise ParseError(
+                    "`return` inside a scope needs a value", last.line, last.col
+                )
+            # `return!` yields the expression itself; `return` wraps it.
+            node = (
+                last.value
+                if last.bang
+                else self._scope_value(last, carrier, last.value)
+            )
+            stmts.pop()
+
+        pending: list[Stmt] = []
+        for stmt in reversed(stmts):
+            if isinstance(stmt, ExprStmt) and isinstance(stmt.expr, Return):
+                raise ParseError(
+                    "`return` inside a scope must be its last statement",
+                    stmt.line,
+                    stmt.col,
+                )
+            if isinstance(stmt, Return):
+                raise ParseError(
+                    "`return` inside a scope must be its last statement",
+                    stmt.line,
+                    stmt.col,
+                )
+            if isinstance(stmt, LetStmt) and stmt.bang:
+                if stmt.value is None:
+                    raise ParseError("`let!` needs a value", stmt.line, stmt.col)
+                body: Expr = node
+                if pending:
+                    body = Block(stmt.line, stmt.col, list(reversed(pending)), body)
+                    pending = []
+                node = self._scope_match(
+                    stmt.line,
+                    stmt.col,
+                    ok_name,
+                    err_name,
+                    stmt.value,
+                    stmt.pattern,
+                    body,
+                )
+                continue
+            pending.append(stmt)
+
+        if pending:
+            node = Block(tok.line, tok.col, list(reversed(pending)), node)
+        return node
+
+    def _scope_match(
+        self,
+        line: int,
+        col: int,
+        ok_name: str,
+        err_name: str,
+        value: Expr,
+        pattern: Pattern,
+        body: Expr,
+    ) -> MatchExpr:
+        """`Ok(pat) => body, Err(e) => Err(e)` — the one step of the desugaring."""
+        inner = PatIdent(line, col, "__scope_err")
+        err_body: Expr = (
+            ResultErr(line, col, Ident(line, col, "__scope_err"))
+            if err_name == "Err"
+            else OptionNone(line, col)
+        )
+        err_args: list[Pattern] = [inner] if err_name == "Err" else []
+        arms = [
+            MatchArm(line, col, PatEnum(line, col, ok_name, [pattern]), None, body),
+            MatchArm(line, col, PatEnum(line, col, err_name, err_args), None, err_body),
+        ]
+        return MatchExpr(line, col, value, arms)
+
+    def _scope_value(self, node: object, carrier: str, value: Expr) -> Expr:
+        """Wrap the scope's value, unless the writer already wrapped it."""
+        if carrier == "result":
+            if isinstance(value, ResultOk):
+                return value
+            if isinstance(value, ResultErr):
+                raise ParseError(
+                    "a `result` scope cannot end in `Err`; use `return!`",
+                    node.line,
+                    node.col,
+                )
+            return ResultOk(node.line, node.col, value)
+        if isinstance(value, (OptionSome, OptionNone)):
+            return value
+        return OptionSome(node.line, node.col, value)
 
     def _looks_like_struct_literal(self) -> bool:
         if self._no_struct_literal:
@@ -2256,7 +2658,9 @@ class Parser:
             generic_args or [],
         )
 
-    def _make_number(self, tok: Token, suffix: str | None = None) -> Expr:
+    def _make_number(
+        self, tok: Token, suffix: str | None = None, unit: str | None = None
+    ) -> Expr:
         raw = tok.value
         clean = raw.replace("_", "")
         low = clean.lower()
@@ -2264,16 +2668,18 @@ class Parser:
         if suffix:
             raw = raw + suffix
             end += len(suffix)
+        if unit:
+            end += len(unit) + 1
         span = (tok.pos, end)
         if low.startswith("0x"):
-            return LitInt(tok.line, tok.col, int(clean, 16), raw, span=span)
+            return LitInt(tok.line, tok.col, int(clean, 16), raw, unit=unit, span=span)
         if low.startswith("0b"):
-            return LitInt(tok.line, tok.col, int(clean, 2), raw, span=span)
+            return LitInt(tok.line, tok.col, int(clean, 2), raw, unit=unit, span=span)
         if low.startswith("0o"):
-            return LitInt(tok.line, tok.col, int(clean, 8), raw, span=span)
+            return LitInt(tok.line, tok.col, int(clean, 8), raw, unit=unit, span=span)
         if "." in clean or "e" in low:
-            return LitFloat(tok.line, tok.col, float(clean), raw, span=span)
-        return LitInt(tok.line, tok.col, int(clean), raw, span=span)
+            return LitFloat(tok.line, tok.col, float(clean), raw, unit=unit, span=span)
+        return LitInt(tok.line, tok.col, int(clean), raw, unit=unit, span=span)
 
     # ---- control flow ------------------------------------------------------
 
@@ -2414,6 +2820,68 @@ class Parser:
             for _name, child in pattern.fields:
                 self._validate_rest_pattern(child)
 
+    def _maybe_trailing_block(self, call):
+        """Attach a trailing `{ ... }` block to a call as its last argument.
+
+        `list.each |x| { ... }` and `items.map { ... }` are the same surface:
+        a call followed by a block passes the block as a closure in the
+        final parameter slot. The block is only read here, when the parser is
+        not in a condition (where `{` opens the body instead) and the call
+        already ended, so `if f() {` keeps its meaning.
+        """
+        if not self.check(TokenType.LBRACE) or self._no_struct_literal:
+            return call
+        args = getattr(call, "args", None)
+        if args is None:
+            return call
+        args.append(self._parse_trailing_closure())
+        return call
+
+    def _parse_trailing_closure(self) -> Closure:
+        """Read `{ |x| ... }` as a closure: optional params, then a block."""
+        tok = self.expect(TokenType.LBRACE)
+        params: list[tuple[Pattern, Type | None]] = []
+        if self.check(TokenType.OROR):
+            self.advance()
+        elif self.check(TokenType.PIPE):
+            self.advance()
+            while not self.check(TokenType.PIPE):
+                atom = self.parse_pattern_atom()
+                param_ty = None
+                if self.eat(TokenType.COLON):
+                    param_ty = self.parse_type()
+                params.append((atom, param_ty))
+                if not self.eat(TokenType.COMMA):
+                    break
+            self.expect(TokenType.PIPE)
+        stmts: list[Stmt] = []
+        tail: Expr | None = None
+        while not self.check(TokenType.RBRACE) and not self.at_end():
+            if self.eat(TokenType.SEMI):
+                continue
+            expr = self.parse_expr()
+            if self.eat(TokenType.SEMI):
+                stmts.append(ExprStmt(expr.line, expr.col, expr))
+                continue
+            if self.check(TokenType.RBRACE):
+                tail = expr
+                break
+            stmts.append(ExprStmt(expr.line, expr.col, expr))
+        end = self.expect(TokenType.RBRACE)
+        block = Block(
+            tok.line,
+            tok.col,
+            stmts=stmts,
+            tail=tail,
+            span=(tok.pos, end.pos),
+        )
+        # A body with no statements and one tail expression is an expression
+        # body, exactly like `{ |x| x * 2 }` written with parentheses.
+        body: Expr = block
+        if not block.stmts and block.tail is not None:
+            body = block.tail
+        return Closure(tok.line, tok.col, params, body, span=(tok.pos, end.pos))
+
     def parse_closure(self, *, is_move: bool = False) -> Closure:
         tok = self.peek()
         params: list[tuple[Pattern, Type | None]] = []
@@ -2476,6 +2944,15 @@ def _fill_node_spans(node) -> None:
 
 
 _WORD_LIKE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+# `result { .. }` and `option { .. }` are the two carriers R2-1 ships with. A
+# scope is recognised by its body, not by the name alone, so a struct literally
+# named `result` can still be built with braces.
+_SCOPE_CARRIERS = {
+    "result": ("Ok", "Err"),
+    "option": ("Some", "None"),
+}
 
 
 def _is_word_like(token: Token) -> bool:

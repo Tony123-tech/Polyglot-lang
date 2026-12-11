@@ -241,22 +241,27 @@ def _require(node: Any, expected: type, label: str) -> None:
         )
 
 
-def _token_span(token: Token) -> list[int]:
-    """Half-open span of a single token."""
-    return [token.pos, token.pos + len(token.value)]
+def _token_span(source: str, token: Token) -> list[int]:
+    """Half-open span of a single token, measured on its raw lexeme.
+
+    A token's ``value`` is decoded: a string literal loses its quotes and
+    escapes collapse to one character, so ``pos + len(value)`` stops short of
+    the closing delimiter. ``token_end`` recovers the real extent from the
+    source, which is the only place literals keep their spelling.
+    """
+    return [token.pos, _token_end_char_offset(source, token)]
 
 
-def _group_span(group: list[Token]) -> list[int]:
+def _group_span(source: str, group: list[Token]) -> list[int]:
     """Span covering every token in a non-empty token group."""
     if not group:
         raise PolyglotError("E006", "empty token group")
-    return [group[0].pos, _group_end(group)]
+    return [group[0].pos, _group_end(source, group)]
 
 
-def _group_end(group: list[Token]) -> int:
+def _group_end(source: str, group: list[Token]) -> int:
     """Exclusive end offset of the last token in *group*."""
-    last = group[-1]
-    return last.pos + len(last.value)
+    return _token_end_char_offset(source, group[-1])
 
 
 def _split_groups(
@@ -268,6 +273,10 @@ def _split_groups(
     )
     if start is None:
         raise PolyglotError("E006", f"missing {opener.name} delimiter")
+    if _DEPTH_OPEN.get(opener) != closer:
+        # The pair is the caller's claim about what it is splitting; checking it
+        # here means a wrong pair fails loudly instead of at the first closer.
+        raise PolyglotError("E001", f"{opener.name} does not pair with {closer.name}")
     stack: list[TokenType] = []
     groups: list[list[Token]] = []
     current: list[Token] = []
@@ -280,6 +289,16 @@ def _split_groups(
         if token.type in _DEPTH_CLOSE:
             if not stack:
                 break
+            if token.type != stack[-1]:
+                # A flat "any closer pops anything" set reads `{ [1, 2) }` as
+                # one group and, worse, keeps `}` inside a bracket group as
+                # field text. Each opener knows the closer it is waiting for.
+                raise PolyglotError(
+                    "E003",
+                    f"mismatched delimiters: {token.type.name} closes "
+                    f"{opener.name} ... {closer.name}, expected {stack[-1].name}",
+                    span=_token_span(source, token),
+                )
             stack.pop()
             if not stack:
                 break
@@ -297,7 +316,7 @@ def _split_groups(
         raise PolyglotError(
             "E003",
             f"unterminated {opener.name} ... {closer.name} group",
-            span=_token_span(tokens[start]),
+            span=_token_span(source, tokens[start]),
         )
     if current:
         groups.append(current)
@@ -481,10 +500,55 @@ def parse_function_signature(source: str) -> dict:
     }
 
 
+def _struct_body_open(tokens: list[Token]) -> int | None:
+    """Index of the ``{`` that opens a struct body, or ``None`` for ``struct S;``.
+
+    The body is the first brace *after* the struct keyword at nesting depth
+    zero: a brace inside ``#[repr({ "C" })]`` or a generic argument belongs to
+    the attribute or the parameter list, not to the struct.
+    """
+    start = next(
+        (index for index, token in enumerate(tokens) if token.type == TokenType.STRUCT),
+        None,
+    )
+    if start is None:
+        raise PolyglotError("E006", "missing STRUCT keyword")
+    depth = 0
+    for index in range(start + 1, len(tokens)):
+        token = tokens[index]
+        if token.type in _DEPTH_CLOSE:
+            if depth:
+                depth -= 1
+            continue
+        if token.type == TokenType.LBRACE:
+            if depth == 0:
+                return index
+            depth += 1
+            continue
+        if token.type in _DEPTH_OPEN:
+            depth += 1
+            continue
+        if depth:
+            continue
+        if token.type == TokenType.SEMI:
+            return None
+    return None
+
+
 def parse_struct_fields(source: str) -> list[dict]:
     """Return each field of a real ``StructDecl`` with its exact source span."""
     struct, _ = _single_item(source, ast.StructDecl, "struct declaration")
-    groups = _split_groups(source, _lex(source), TokenType.LBRACE, TokenType.RBRACE)
+    if not struct.fields:
+        # `struct Empty;` has no body and no fields; there is nothing to split,
+        # and searching for a brace would find the next item's block instead.
+        return []
+    tokens = _lex(source)
+    body = _struct_body_open(tokens)
+    if body is None:
+        raise PolyglotError(
+            "E006", f"struct {struct.name!r} has fields but no body brace"
+        )
+    groups = _split_groups(source, tokens[body:], TokenType.LBRACE, TokenType.RBRACE)
     if len(groups) != len(struct.fields):
         raise PolyglotError(
             "E001",
@@ -500,7 +564,7 @@ def parse_struct_fields(source: str) -> list[dict]:
                 "name": name,
                 "type": ast.type_display_name(ty),
                 "is_pub": is_pub,
-                "char_span": _group_span(group),
+                "char_span": _group_span(source, group),
             }
         )
     return fields
@@ -579,7 +643,7 @@ def parse_generic_args(source: str) -> list[dict]:
         return []
     groups = _split_groups(source, tokens, TokenType.LT, TokenType.GT)
     return [
-        {"text": _tokens_text(group), "char_span": _group_span(group)}
+        {"text": _tokens_text(group), "char_span": _group_span(source, group)}
         for group in groups
     ]
 
@@ -613,7 +677,7 @@ def parse_where_predicates(source: str) -> list[dict]:
                 f"expected predicate name, got {name.type.name}",
                 line=name.line,
                 col=name.col,
-                span=_token_span(name),
+                span=_token_span(source, name),
             )
         colon = next(
             (
@@ -629,7 +693,7 @@ def parse_where_predicates(source: str) -> list[dict]:
                 f"missing ':' in where predicate for {name.value!r}",
                 line=name.line,
                 col=name.col,
-                span=_token_span(name),
+                span=_token_span(source, name),
             )
         bounds: list[str] = []
         for bound in _split_top_level(group[colon + 1 :], TokenType.PLUS):
@@ -643,7 +707,7 @@ def parse_where_predicates(source: str) -> list[dict]:
             {
                 "name": name.value,
                 "bounds": bounds,
-                "char_span": _group_span(group),
+                "char_span": _group_span(source, group),
             }
         )
     return predicates
@@ -1012,7 +1076,13 @@ def parse_arm_guard_simple(source: str) -> dict | None:
     real = [token for token in tokens if token.type != TokenType.EOF]
     if not real or real[0].type != TokenType.IF:
         return None
-    remaining = tokens[1:]
+    # Slice at the guard's own index rather than at `tokens[1]`: the lexer
+    # emits no trivia today, so the two agree, but the guarantee belongs to the
+    # lexer, and a parser that leans on it breaks silently when it changes.
+    first = next(
+        index for index, token in enumerate(tokens) if token.type != TokenType.EOF
+    )
+    remaining = tokens[first + 1 :]
     parser = Parser(remaining)
     try:
         expr = parser.parse_expr()
@@ -1035,6 +1105,7 @@ def parse_statement_kind(source: str) -> str:
     kind = _ITEM_KEYWORDS.get(first.type, "expr")
     method = {
         "let": "parse_let",
+        "defer": "parse_defer",
         "errdefer": "parse_errdefer",
         "item": "parse_item",
     }.get(kind, "parse_expr")

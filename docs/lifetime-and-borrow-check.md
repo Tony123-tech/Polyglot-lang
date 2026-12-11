@@ -70,3 +70,10 @@ own place rule. Neither is part of this pass.
 `compiler/types/lifetimes.py` holds richer region helpers (outlives solving,
 generativity, erasure) behind the framework registry. They are not the gate;
 `check_moves` is, and this document describes what the gate actually decides.
+
+## See also
+
+`docs/spec-16-region-gc.md` is the experimental extension: a second region whose
+objects are freed by a collector instead of by scope exit, with `E019` refusing
+the place where a borrow would outlive the region it came from. It is a design
+document, not a rule this pass enforces, and it does not change anything above.

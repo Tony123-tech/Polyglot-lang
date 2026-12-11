@@ -1,0 +1,20 @@
+// bug: scope-body-misparse
+// template: scope_let_chain
+// expect: stdout ['neg']
+fn step(n: i64) -> Result<i64, String> {
+    if n < 0 { return Err("neg"); }
+    return Ok(n);
+}
+
+fn main() {
+    let v: Result<i64, String> = result {
+        let seed = -1;
+        let! a = step(seed);
+        let! b = step(a + 1);
+        return b;
+    };
+    match v {
+        Ok(n) => println!(n),
+        Err(e) => println!(e),
+    }
+}

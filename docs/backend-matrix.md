@@ -239,6 +239,45 @@ cargo 1.97 其實在本機，只係唔喺 `PATH`（`~/.cargo/bin`）。將佢加
 
 順手發現（已登記）：zig 後端對「C ABI 承載唔到嘅簽名」係**靜默略過**，函數憑空消失而冇報錯。matrix 已把它當 unsupported 抓出，但後端本身應改為報錯 → `EX-063`。
 
+## 9.4 Round 1 五人體工學特性（2026-12-09 實測）
+
+`guard`、`?.`／`?[`、尾隨區塊、`with`、`#[extend]`、`unit` 六類語法落在前端，所以
+`unit` 檢查（E017）與 did-you-mean（E014–E017 共用 hint 引擎）在**所有後端之前**執行，
+任一後端都不會各自報不同理由。實際支援面：
+
+| 特性 | python | native（Rust） | c99 | zig | wasm | jit |
+|---|---|---|---|---|---|---|
+| `guard let`／`guard cond` | ✅ `test` | ✅ `test`（`let … else`） | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `?.` 欄位步 | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `?[` 索引步 | ✅ `test` | ❌ E003（`Vec::get` 借出參照，需 clone 語義） | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| 尾隨區塊 | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `drop_while`／`each_cons`／`each_slice`／`chunk_while`／`group_by`／`tally`／`interleave`／`sort` | ✅ `test` | 🧩 `ROUND1_PYTHON_ONLY_METHODS` 指名拒絕 | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `&.method` | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `with` 記錄更新 | ✅ `test` | ✅ `test` | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `#[extend]` | ✅ `test` | ✅ `test`（與 `impl` 同一降階） | ❌ E003 | ❌ E003 | ❌ E003 | — |
+| `unit`／`f64<u>` | ✅ 檢查後擦除 `test` | ✅ 檢查後擦除 `test` | ✅ 檢查後擦除 | ✅ 檢查後擦除 | ✅ 檢查後擦除 | — |
+| did-you-mean | ✅ `test` | ✅ 共用引擎 | 共用引擎 | 共用引擎 | 共用引擎 | — |
+
+> 8 個 Enumerable 方法在 native 側屬**已登記嘅平台寬度差**：Rust `Vec` 冇呢批方法，
+> 硬補需要自建 extension trait，本輪唔做，按名以 E003 拒絕而唔係靜默降級（SPEC 1.7）。
+> `?[` 同理：`Vec::get` 回 `&T`，要靠 clone 才對得上 python lane 嘅值語義，留待下一輪。
+
+## 9.5 Round 2-1 計算表達式（2026-12-10 實測）
+
+`result { .. }` 與 `option { .. }` 在**parser 內**就被改寫成普通 `match`（SPEC 15），
+所以後端不需要認識這個語法，也不存在「兩個後端各自實作」的分歧空間。實際情形：
+
+| 後端 | 支援 | 依據 |
+| --- | --- | --- |
+| python | 是 | 端到端測試：成功值、第一步失敗、第二步失敗、`option`、巢狀、`return!` |
+| native | 同一棵樹 | 產出的文字是巢狀 `match`；撰寫主機無 cargo，只驗文字結構，未經 rustc |
+| c99 / zig / wasm / jit | 未實測 | 未新增 AST 節點；能降 `match` 的 lane 本來就能承接，但本輪沒有實際跑過 |
+
+被拒的三種寫法（`let!` 不在 scope 內、`return!` 不在 scope 內、scope 內用 `?`）
+都在 parser 就報 E003，帶原始行號與欄位，不會指向改寫後的 `match`。
+使用者自訂 builder（`bind`／`wrap` 由值解析）**不在**本輪：它要落成兩個 lane 的泛型
+關聯方法，而 native 在本機無法驗證，留待 Round 3（SPEC 15.5）。
+
 ## 10. 維護規則
 
 - 新增任何標準庫函數 → 同一 PR 內要加矩陣行，否則 CI 紅。

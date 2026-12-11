@@ -241,16 +241,51 @@ and `ruff check --fix` on staged Python files, plus `tools/lint_docs.py` and
 commit time. The hooks only catch what is cheap to catch; they do not run the
 test suite, and they do not replace `make check`.
 
+## Order of work for a language feature
+
+A feature is not "done" when it compiles; it is done when the next four steps
+have all happened. Skipping one is how a backend quietly starts disagreeing
+with the others.
+
+1. **Clause first.** Write or amend the SPEC clause, and state what the feature
+   does on each backend: implement, refuse by name, or erase before lowering.
+   If a backend refuses, the refusal code and message belong in the clause.
+2. **Failing parity test first.** Add the test that proves the behaviour on the
+   Python lane and the one that proves the native lane either matches or refuses
+   by name. A capability that exists on one lane and is silently wrong on the
+   other is a defect, not a gap.
+3. **Shared analysis before lowering.** Anything that decides whether a program
+   is legal (units, divergence, move checking, traits) runs in the shared front
+   end so every backend sees the same verdict. Lowering owns spelling only.
+4. **Gate, then matrix, then commit.** `make check` green, the row added to
+   `docs/backend-matrix.md`, the diagnostic added to `docs/error-codes.md`, and
+   the baseline updated. One commit per concern (front end, each backend,
+   tests, docs), never one commit that mixes them.
+
+Two habits worth naming because they bit this repository twice:
+
+- A skip is not a pass. When cargo, zig, wasmtime or valgrind is missing the
+  slow lane skips; a green gate then proves the Python lane and the analyses,
+  and nothing about the missing backend. Say so in the PR.
+- Optional tools must not be able to hide a core regression. If a test needs an
+  external tool, it belongs in the slow lane with a marker, not in `make check`.
+
+Read [SECURITY.md](SECURITY.md) before claiming a feature makes anything safe:
+the checker is bounded, `#[terminates]` is conservative, and the sandbox is not
+an isolation boundary.
+
 ## Pull request process
 
 1. Fork and branch from main.
-2. Add tests for any behaviour change.
+2. Add tests for any behaviour change: the positive case, and the refusal or
+   diagnostic for the case that must fail.
 3. Run `make check`, `pytest -q -m slow`, and `git diff --check`.
 4. If you change a SPEC clause or Section 8, bump the version in
    SPECIFICATION.md and add the matching CHANGELOG.md entry.
 5. Update README/GUIDE when the user-facing CLI, support matrix, or
    test baseline changes.
-6. Open a PR. Describe what changed and why.
+6. Open a PR. Describe what changed, why, and which backends the feature
+   covers versus refuses by name.
 
 ## Updating documentation
 

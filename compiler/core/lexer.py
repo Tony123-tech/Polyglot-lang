@@ -81,6 +81,9 @@ class TokenType(Enum):
     AWAIT = auto()
     EXTERN = auto()
     DYN = auto()
+    GUARD = auto()
+    WITH = auto()
+    UNIT = auto()
 
     # arithmetic
     PLUS = auto()
@@ -143,10 +146,14 @@ class TokenType(Enum):
     HASH = auto()
     AT = auto()
     QUESTION = auto()
+    QUESTIONDOT = auto()
+    QUESTIONBRACKET = auto()
+    AMP_DOT = auto()
     UNDERSCORE = auto()
 
     # special
     LIFETIME = auto()  # 'a
+    UNIT_SUFFIX = auto()  # `_ms` after a decimal literal (R1-4)
     EOF = auto()
 
 
@@ -257,6 +264,9 @@ OPERATORS: list[tuple[str, TokenType]] = [
     ("-|", TokenType.MINUS_PIPE),
     ("*|", TokenType.STAR_PIPE),
     # 2 chars
+    ("?.", TokenType.QUESTIONDOT),
+    ("?[", TokenType.QUESTIONBRACKET),
+    ("&.", TokenType.AMP_DOT),
     ("::", TokenType.COLONCOLON),
     ("->", TokenType.ARROW),
     ("=>", TokenType.FATARROW),
@@ -518,6 +528,26 @@ class Lexer:
                 self.i, self.line, self.col = save_i, save_line, save_col
 
         self.emit(TokenType.NUMBER, self.src[start : self.i], line, col, pos)
+        self._maybe_unit_suffix(line, col)
+
+    def _maybe_unit_suffix(self, line: int, col: int) -> None:
+        """Emit a unit suffix when `_name` follows a decimal literal exactly.
+
+        `10_000` keeps its underscore as a digit separator because the next
+        character is a digit; `10_ms` becomes `NUMBER` + `UNIT_SUFFIX` because
+        the next character is a letter. Whitespace is never allowed between
+        the literal and the underscore, so `10 _ms` stays two tokens (R1-4).
+        """
+        if self.peek() != "_" or not self.peek(1).isalpha():
+            return
+        start = self.i
+        self.advance()
+        name_start = self.i
+        while not self.at_end() and (self.peek().isalnum() or self.peek() == "_"):
+            self.advance()
+        self.emit(
+            TokenType.UNIT_SUFFIX, self.src[name_start : self.i], line, col, start
+        )
 
     def _consume_digits(self, base: str) -> str:
         """Consume digits of the given base, allowing '_' separators.
