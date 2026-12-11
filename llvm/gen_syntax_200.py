@@ -124,7 +124,7 @@ def expected_result(n: int) -> int:
             acc = a if a >= k else a + k
         elif pattern == 9:
             d = a - k
-            acc = 0 if d <= 0 else d
+            acc = max(0, d)
     return acc
 
 
@@ -147,24 +147,33 @@ def main() -> int:
     lli = find_llvm_tool("lli")
 
     verify = subprocess.run(
-        [llvm_as, str(ir_path), "-o", str(bc_path)], capture_output=True, text=True
+        [llvm_as, str(ir_path), "-o", str(bc_path)],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if verify.returncode != 0:
         print(f"[llvm-as] {verify.stderr}", file=sys.stderr)
         return 1
 
-    run = subprocess.run([lli, str(ir_path)], capture_output=True, text=True)
+    run = subprocess.run(
+        [lli, str(ir_path)], capture_output=True, text=True, check=False
+    )
     got = run.returncode
     want = expected_result(n) % 256
 
     print(f"functions      : {n} + bump + main")
     print(f"source         : {src_path.name} ({len(source):,} bytes)")
-    print(f"IR             : {ir_path.name} ({len(ir):,} bytes, "
-          f"{len(ir.splitlines()):,} lines)")
+    print(
+        f"IR             : {ir_path.name} ({len(ir):,} bytes, "
+        f"{len(ir.splitlines()):,} lines)"
+    )
     print(f"front end      : {elapsed * 1000:.2f} ms")
-    print(f"llvm-as        : OK")
-    print(f"result         : {got} (expected {want}) -> "
-          f"{'OK' if got == want else 'MISMATCH'}")
+    print("llvm-as        : OK")
+    print(
+        f"result         : {got} (expected {want}) -> "
+        f"{'OK' if got == want else 'MISMATCH'}"
+    )
     return 0 if got == want else 1
 
 

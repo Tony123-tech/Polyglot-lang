@@ -1,6 +1,8 @@
 # R2-1: Computation expressions
 
-Status: proposal. Cost: low. Claimed error code: none (E020 stays free).
+Status: landed, one open gap. Scopes, `let!`, `return` and `return!` desugar
+and run on both lanes; `?` inside a scope is refused (`question-in-scope-refused`).
+Cost: low. Claimed error code: none (E020 stays free).
 
 ## Motivation
 

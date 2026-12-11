@@ -4111,8 +4111,7 @@ class RustCodegen:
                 for arg in e.args:
                     ty = self._expr_type(arg) or ""
                     named = (
-                        isinstance(arg, Ident)
-                        and arg.name in self.container_bindings
+                        isinstance(arg, Ident) and arg.name in self.container_bindings
                     )
                     container = named or ty.startswith(
                         (

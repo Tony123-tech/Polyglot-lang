@@ -120,6 +120,12 @@ ignore-paths = [
     "(^|.*/)build(/.*|$)",
     "(^|.*/)bootstrap/build(/.*|$)",
     "(^|.*/)polyglot_lang\\.egg-info(/.*|$)",
+    # `llvm/` is the standalone LLVM experiment: it keeps its own `compiler.py`,
+    # `parser.py` and `typeck.py`, so astroid resolves `from compiler import
+    # compile_source` to the real package and reports a name that does exist in
+    # the tree it was written for. It is linted by ruff (which has no import
+    # resolver) and its own harness; pylint's import check cannot see it.
+    "(^|.*/)llvm(/.*|$)",
 ]
 score = false
 reports = false

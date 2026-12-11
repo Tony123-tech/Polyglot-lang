@@ -6,15 +6,17 @@ from dataclasses import dataclass
 @dataclass
 class Token:
     """Represents one lexical token from source code."""
-    kind: str       # Token type: FN, LET, INT_LIT, PLUS, etc.
-    value: str      # Raw text of this token
-    pos: int        # Byte offset in source string
-    line: int = 0   # 1-based line number, 0 when unknown
-    col: int = 0    # 1-based column number, 0 when unknown
+
+    kind: str  # Token type: FN, LET, INT_LIT, PLUS, etc.
+    value: str  # Raw text of this token
+    pos: int  # Byte offset in source string
+    line: int = 0  # 1-based line number, 0 when unknown
+    col: int = 0  # 1-based column number, 0 when unknown
 
 
 class Lexer:
     """Lexer splits raw source text into a stream of tokens."""
+
     def __init__(self, src: str):
         self.src = src
         self.idx = 0
@@ -48,7 +50,11 @@ class Lexer:
             if ch.isspace():
                 self.consume()
                 continue
-            if ch == "/" and self.idx + 1 < self.length and self.src[self.idx + 1] == "/":
+            if (
+                ch == "/"
+                and self.idx + 1 < self.length
+                and self.src[self.idx + 1] == "/"
+            ):
                 while self.peek() is not None and self.peek() != "\n":
                     self.consume()
                 continue
@@ -63,7 +69,7 @@ class Lexer:
             if ch is None or not (ch.isalnum() or ch == "_"):
                 break
             self.consume()
-        text = self.src[start:self.idx]
+        text = self.src[start : self.idx]
 
         keyword_map = {
             "fn": "FN",
@@ -75,8 +81,9 @@ class Lexer:
             "struct": "STRUCT",
         }
         token_kind = keyword_map.get(text, "IDENT")
-        return Token(kind=token_kind, value=text, pos=start,
-                     line=start_line, col=start_col)
+        return Token(
+            kind=token_kind, value=text, pos=start, line=start_line, col=start_col
+        )
 
     def scan_integer(self) -> Token:
         """Scan a decimal integer literal."""
@@ -87,8 +94,13 @@ class Lexer:
             if ch is None or not ch.isdigit():
                 break
             self.consume()
-        return Token(kind="INT_LIT", value=self.src[start:self.idx], pos=start,
-                     line=start_line, col=start_col)
+        return Token(
+            kind="INT_LIT",
+            value=self.src[start : self.idx],
+            pos=start,
+            line=start_line,
+            col=start_col,
+        )
 
     def next_token(self) -> Token:
         """Read one token from the current position."""
@@ -119,8 +131,7 @@ class Lexer:
         }
         if two_char in two_op_map:
             self.consume()
-            return Token(two_op_map[two_char], two_char, self.idx - 2,
-                         line, col)
+            return Token(two_op_map[two_char], two_char, self.idx - 2, line, col)
 
         single_op_map = {
             "(": "LPAREN",
@@ -142,8 +153,7 @@ class Lexer:
         if ch in single_op_map:
             return Token(single_op_map[ch], ch, self.idx - 1, line, col)
 
-        raise ValueError(
-            f"unexpected character {ch!r} at line {line}, col {col}")
+        raise ValueError(f"unexpected character {ch!r} at line {line}, col {col}")
 
     def tokenize(self) -> list[Token]:
         """Produce the full list of tokens until EOF."""

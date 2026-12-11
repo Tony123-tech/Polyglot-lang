@@ -14,7 +14,7 @@ import textwrap
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from compiler import compile_source  # noqa: E402
+from compiler import compile_source
 
 
 def src(text: str) -> str:
@@ -143,7 +143,7 @@ def message_for(source: str) -> str:
     """Compile and return the diagnostic text, or a marker if it compiled."""
     try:
         compile_source(source)
-    except Exception as exc:  # noqa: BLE001 - every rejection is a diagnostic
+    except Exception as exc:
         return str(exc)
     return "<compiled successfully>"
 

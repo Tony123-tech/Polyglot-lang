@@ -74,6 +74,7 @@ def main() -> int:
         [llvm_as, str(ir_path), "-o", str(bc_path)],
         capture_output=True,
         text=True,
+        check=False,
     )
     t_assemble = time.perf_counter() - t0
     if verify.returncode != 0:
@@ -81,7 +82,9 @@ def main() -> int:
         return 1
 
     t0 = time.perf_counter()
-    run = subprocess.run([lli, str(ir_path)], capture_output=True, text=True)
+    run = subprocess.run(
+        [lli, str(ir_path)], capture_output=True, text=True, check=False
+    )
     t_run = time.perf_counter() - t0
 
     lines = ir.splitlines()
@@ -95,8 +98,10 @@ def main() -> int:
     print(f"front end (py)     : {t_compile * 1000:8.2f} ms")
     print(f"llvm-as verify     : {t_assemble * 1000:8.2f} ms")
     print(f"lli execute        : {t_run * 1000:8.2f} ms")
-    print(f"program result     : {run.returncode} (expected {n % 256}) -> "
-          f"{'OK' if ok else 'MISMATCH'}")
+    print(
+        f"program result     : {run.returncode} (expected {n % 256}) -> "
+        f"{'OK' if ok else 'MISMATCH'}"
+    )
     print(f"artifacts          : {ir_path.name}", end="")
     print(f", {src_path.name}" if src_path.exists() else "")
     return 0 if ok else 1

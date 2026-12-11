@@ -1,6 +1,7 @@
 # R1-3 — `with` update expression and extension methods
 
-Status: design. Code: E016. SPEC target: 14.6, 13.7.
+Status: landed for `with`; `#[extend]` parses and is never registered
+(`extend-method-unregistered`). Code: E016. SPEC target: 14.6, 13.7.
 
 ## 1. Motivation
 

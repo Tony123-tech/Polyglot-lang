@@ -22,6 +22,7 @@ def compile_source(source: str) -> str:
 
 def main() -> None:
     import sys
+
     if len(sys.argv) != 2:
         print("usage: python compiler.py input.poly")
         return

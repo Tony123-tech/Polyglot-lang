@@ -4,6 +4,25 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Six defects found by probing the R1/R2 surfaces are recorded open, not fixed:
+  `#[extend]` parses and is never registered, `&.m` lowers to the field value
+  instead of a callable, a non-bool `guard` operand is accepted and lets `None`
+  fall through, `d as f64<m>` between declared scales is refused as `E017`, `?`
+  inside a `result { .. }` scope is refused as `E003`, and `0x10_ms` reports the
+  wrong code. Each has a `Symptom`/`Cause`/`Fix`/`Lesson` entry in `NOTES.md`
+  and a `Fixed: false` block, and `tests/test_probe_regressions.py` pins it as
+  `xfail` so the fix flips it to a pass. The same file keeps five passing
+  controls for the surfaces that do work.
+- The five R1/R2 documents lose their stale `Status: design` line, which was
+  written before the features landed, and now name the gap each has.
+- `llvm/` is excluded from `pylint -E` with a reason in `pyproject.toml`: it is
+  the standalone LLVM experiment and keeps its own `compiler.py`, so astroid
+  resolved its `from compiler import compile_source` against the real package.
+  Every `subprocess.run` in that tree now states `check=False`, and `ruff check`
+  plus `ruff format` are clean across the tree again.
+- The skip gate recognises a missing LLVM toolchain the way it already
+  recognised a missing `cargo` or `zig`; before this, a host without `llvm-as`
+  failed `make check` on skips that were honest.
 - Source comments are audited for CJK. The house rule — comments in English,
   Chinese only in product strings, docs and fixtures — was enforced by reading
   diffs, which is not a gate. `tools/audit_comments.py` tokenizes the ten

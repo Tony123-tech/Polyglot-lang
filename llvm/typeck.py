@@ -84,8 +84,7 @@ class TypeChecker:
             for field_name, field_type in struct.fields:
                 if field_name in layout:
                     raise self.err(
-                        f"duplicate field '{field_name}' in struct "
-                        f"'{struct.name}'",
+                        f"duplicate field '{field_name}' in struct '{struct.name}'",
                         struct,
                     )
                 if not (field_type == INT or self.is_struct(field_type)):
@@ -117,8 +116,7 @@ class TypeChecker:
             seen: set[str] = set()
             for pname, ptype in fn.params:
                 if pname in seen:
-                    raise self.err(
-                        f"duplicate parameter '{pname}' in '{fn.name}'", fn)
+                    raise self.err(f"duplicate parameter '{pname}' in '{fn.name}'", fn)
                 seen.add(pname)
                 self.require_known_type(
                     ptype,
@@ -146,8 +144,9 @@ class TypeChecker:
     def is_struct(self, type_name: str) -> bool:
         return type_name in self.structs
 
-    def require_known_type(self, type_name: str, allowed, where: str,
-                           node=None) -> None:
+    def require_known_type(
+        self, type_name: str, allowed, where: str, node=None
+    ) -> None:
         if type_name not in allowed:
             raise self.err(f"unknown type '{type_name}' in {where}", node)
 
@@ -171,8 +170,7 @@ class TypeChecker:
         if layout is None:
             raise self.err(f"unknown struct '{struct_name}'", node)
         if field_name not in layout:
-            raise self.err(
-                f"struct '{struct_name}' has no field '{field_name}'", node)
+            raise self.err(f"struct '{struct_name}' has no field '{field_name}'", node)
         return layout[field_name]
 
     # ------------------------------------------------------------------
@@ -218,8 +216,7 @@ class TypeChecker:
             actual = self.expr_type(stmt.value)
             if actual != declared:
                 raise self.err(
-                    f"assign to '{stmt.name}': expected '{declared}', "
-                    f"got '{actual}'",
+                    f"assign to '{stmt.name}': expected '{declared}', got '{actual}'",
                     stmt,
                 )
 
@@ -264,8 +261,7 @@ class TypeChecker:
     def check_condition(self, cond: Expr, where: str) -> None:
         actual = self.expr_type(cond)
         if actual != INT:
-            raise self.err(
-                f"{where} condition: expected 'i64', got '{actual}'", cond)
+            raise self.err(f"{where} condition: expected 'i64', got '{actual}'", cond)
 
     # ------------------------------------------------------------------
     # expressions
@@ -287,15 +283,17 @@ class TypeChecker:
                         f"expected 'i64'",
                         expr,
                     )
-            if expr.op == "/" and isinstance(expr.right, IntLit) \
-                    and expr.right.value == 0:
+            if (
+                expr.op == "/"
+                and isinstance(expr.right, IntLit)
+                and expr.right.value == 0
+            ):
                 raise self.err("division by a literal zero", expr)
             return INT
 
         if isinstance(expr, Call):
             if expr.callee not in self.fns:
-                raise self.err(
-                    f"call to undefined function '{expr.callee}'", expr)
+                raise self.err(f"call to undefined function '{expr.callee}'", expr)
             params, ret = self.fns[expr.callee]
             if len(expr.args) != len(params):
                 raise self.err(
@@ -316,8 +314,7 @@ class TypeChecker:
         if isinstance(expr, StructInit):
             layout = self.structs.get(expr.struct_name)
             if layout is None:
-                raise self.err(
-                    f"unknown struct '{expr.struct_name}'", expr)
+                raise self.err(f"unknown struct '{expr.struct_name}'", expr)
             provided: dict[str, str] = {}
             for field_name, value in expr.fields:
                 if field_name in provided:
@@ -338,8 +335,7 @@ class TypeChecker:
             missing = [name for name in layout if name not in provided]
             if missing:
                 raise self.err(
-                    f"'{expr.struct_name}' is missing field(s): "
-                    + ", ".join(missing),
+                    f"'{expr.struct_name}' is missing field(s): " + ", ".join(missing),
                     expr,
                 )
             return expr.struct_name

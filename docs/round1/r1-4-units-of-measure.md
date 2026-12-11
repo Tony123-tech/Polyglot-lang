@@ -1,6 +1,8 @@
 # R1-4 — units of measure
 
-Status: design. Code: E017. SPEC target: 14.8.
+Status: landed for declarations, suffixes and mixing; `as` between declared
+scales is open (`unit-as-conversion-refused`), and so is the code a hex suffix
+reports (`hex-suffix-wrong-code`). Code: E017. SPEC target: 14.8.
 
 ## 1. Motivation
 

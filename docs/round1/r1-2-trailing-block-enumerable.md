@@ -1,6 +1,8 @@
 # R1-2 — trailing block, Enumerable surface, method reference `&.m`
 
-Status: design. Code: E015. SPEC target: 14.3, 13.4, 13.5.
+Status: landed for the trailing block, `&.m` and the collection surface; `&.m`
+has one open defect (`method-reference-not-callable`), and the additions listed
+after `sort` are still design. Code: E015. SPEC target: 14.3, 13.4, 13.5.
 
 ## 1. Motivation
 

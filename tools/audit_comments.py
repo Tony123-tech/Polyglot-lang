@@ -10,7 +10,6 @@ Usage:
 
 from __future__ import annotations
 
-import io
 import pathlib
 import re
 import sys
@@ -27,6 +26,7 @@ CODE_SPAN = re.compile(r"``.+?``|`[^`]*`")
 def prose(text: str) -> str:
     """Drop quoted code spans so only the comment's own words remain."""
     return CODE_SPAN.sub(" ", text)
+
 
 # extension -> (line comment token(s), supports /* */ blocks)
 SYNTAX = {
@@ -63,8 +63,9 @@ def python_comments(path: pathlib.Path) -> list[tuple[int, str]]:
     return out
 
 
-def generic_comments(path: pathlib.Path, markers: tuple[str, ...],
-                     blocks: bool) -> list[tuple[int, str]]:
+def generic_comments(
+    path: pathlib.Path, markers: tuple[str, ...], blocks: bool
+) -> list[tuple[int, str]]:
     text = path.read_text(encoding="utf-8", errors="replace")
     out: list[tuple[int, str]] = []
     line = 1
@@ -155,8 +156,9 @@ def outside_comments(root: pathlib.Path) -> list[tuple[str, int, str]]:
         if spec[0] == "python":
             comment_lines = {line for line, _ in python_comments(path)}
         else:
-            comment_lines = {line for line, _ in generic_comments(
-                path, spec[0], spec[1])}
+            comment_lines = {
+                line for line, _ in generic_comments(path, spec[0], spec[1])
+            }
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except UnicodeDecodeError:
@@ -179,8 +181,7 @@ def main() -> int:
     else:
         for path, lineno, text in hits:
             print(f"{path}:{lineno}: {text}")
-        print(f"\n{len(hits)} CJK comment(s) in "
-              f"{len({h[0] for h in hits})} file(s)")
+        print(f"\n{len(hits)} CJK comment(s) in {len({h[0] for h in hits})} file(s)")
     if verbose:
         leaks = outside_comments(root)
         print(f"\n--- CJK outside comments: {len(leaks)} line(s) ---")

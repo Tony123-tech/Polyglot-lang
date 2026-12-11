@@ -1,6 +1,8 @@
 # R1-1 — `guard` and optional chaining `?.`
 
-Status: design. Code: E014 (guard/chain misuse). SPEC target: 14.1, 13.2.
+Status: landed, one open gap. `guard let`, the condition form, `?.` and `?[`
+parse and run; a non-bool guard operand is accepted, which is
+`guard-option-falls-through`. Code: E014 (guard/chain misuse). SPEC target: 14.1, 13.2.
 
 ## 1. Motivation
 

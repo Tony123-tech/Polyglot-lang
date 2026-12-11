@@ -33,7 +33,8 @@ import pytest
 # the toolchain is genuinely absent; on a host with cargo every skip is still
 # compared against the allowlist.
 TOOLCHAIN_SKIP = re.compile(
-    r"cargo|rustc|rustup|toolchain|zig|wasmtime|native namespace not built|no SOURCES",
+    r"cargo|rustc|rustup|toolchain|zig|wasmtime|llvm|native namespace not built"
+    r"|no SOURCES",
     re.IGNORECASE,
 )
 

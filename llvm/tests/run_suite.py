@@ -32,7 +32,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-from compiler import compile_source  # noqa: E402
+from compiler import compile_source
 
 CASES_DIR = HERE / "cases"
 GOLDEN_DIR = HERE / "golden"
@@ -62,8 +62,7 @@ def first_difference(expected: str, actual: str) -> str:
     act_lines = actual.splitlines()
     for i in range(min(len(exp_lines), len(act_lines))):
         if exp_lines[i] != act_lines[i]:
-            return (f"line {i + 1}: golden {exp_lines[i]!r} "
-                    f"vs current {act_lines[i]!r}")
+            return f"line {i + 1}: golden {exp_lines[i]!r} vs current {act_lines[i]!r}"
     if len(exp_lines) != len(act_lines):
         return f"line count: golden {len(exp_lines)} vs current {len(act_lines)}"
     return "trailing newline differs"
@@ -76,11 +75,12 @@ def run_case(path: pathlib.Path, llvm_as: str, lli: str) -> tuple[bool, str]:
     return _run(path, source, expect, llvm_as, lli)
 
 
-def _run(path: pathlib.Path, source: str, expect: str,
-         llvm_as: str, lli: str) -> tuple[bool, str]:
+def _run(
+    path: pathlib.Path, source: str, expect: str, llvm_as: str, lli: str
+) -> tuple[bool, str]:
     try:
         ir = compile_source(source)
-    except Exception as exc:  # noqa: BLE001 - any front-end rejection counts
+    except Exception as exc:
         if expect == "error":
             return True, f"rejected ({type(exc).__name__})"
         return False, f"compile raised {type(exc).__name__}: {exc}"
@@ -94,12 +94,16 @@ def _run(path: pathlib.Path, source: str, expect: str,
     try:
         verify = subprocess.run(
             [llvm_as, str(tmp_ll), "-o", str(tmp_bc)],
-            capture_output=True, text=True,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         if verify.returncode != 0:
             first = verify.stderr.strip().splitlines()
             return False, "invalid IR: " + (first[0] if first else "llvm-as failed")
-        run = subprocess.run([lli, str(tmp_ll)], capture_output=True, text=True)
+        run = subprocess.run(
+            [lli, str(tmp_ll)], capture_output=True, text=True, check=False
+        )
     finally:
         tmp_ll.unlink(missing_ok=True)
         tmp_bc.unlink(missing_ok=True)
@@ -125,14 +129,25 @@ def golden_check(path: pathlib.Path, ir: str) -> tuple[bool, str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="run the poly syntax suite")
     parser.add_argument("-f", "--filter", default="", help="substring of file name")
-    parser.add_argument("--emit-ir", default=None, metavar="DIR",
-                        help="write each case's IR here so it can be diffed")
-    parser.add_argument("--check-golden", action="store_true",
-                        help="fail when generated IR differs from tests/golden")
-    parser.add_argument("--update-golden", action="store_true",
-                        help="rewrite tests/golden from the current compiler")
-    parser.add_argument("-q", "--quiet", action="store_true",
-                        help="only print failures and the summary")
+    parser.add_argument(
+        "--emit-ir",
+        default=None,
+        metavar="DIR",
+        help="write each case's IR here so it can be diffed",
+    )
+    parser.add_argument(
+        "--check-golden",
+        action="store_true",
+        help="fail when generated IR differs from tests/golden",
+    )
+    parser.add_argument(
+        "--update-golden",
+        action="store_true",
+        help="rewrite tests/golden from the current compiler",
+    )
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="only print failures and the summary"
+    )
     args = parser.parse_args()
 
     llvm_as = find_llvm_tool("llvm-as")
@@ -162,7 +177,7 @@ def main() -> int:
         if expect != "error":
             try:
                 ir = compile_source(source)
-            except Exception:  # noqa: BLE001 - already reported by _run
+            except Exception:
                 ir = None
 
         if ir is not None:
@@ -171,8 +186,7 @@ def main() -> int:
                 (ir_dir / (path.stem + ".ll")).write_text(ir, encoding="utf-8")
             if args.update_golden:
                 GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
-                (GOLDEN_DIR / (path.stem + ".ll")).write_text(
-                    ir, encoding="utf-8")
+                (GOLDEN_DIR / (path.stem + ".ll")).write_text(ir, encoding="utf-8")
             elif args.check_golden and passed:
                 ok, why = golden_check(path, ir)
                 if not ok:
@@ -190,8 +204,9 @@ def main() -> int:
     stale: list[str] = []
     if not args.filter:
         case_stems = {c.stem for c in CASES_DIR.glob("*.poly")}
-        orphans = [s for s in sorted(GOLDEN_DIR.glob("*.ll"))
-                   if s.stem not in case_stems]
+        orphans = [
+            s for s in sorted(GOLDEN_DIR.glob("*.ll")) if s.stem not in case_stems
+        ]
         if args.update_golden:
             for snap in orphans:
                 snap.unlink()
@@ -203,8 +218,10 @@ def main() -> int:
     elapsed = time.perf_counter() - started
     total = len(cases)
     print()
-    print(f"{total - len(failures)}/{total} passed in {elapsed:.2f}s"
-          + (f", {len(stale)} stale golden(s)" if stale else ""))
+    print(
+        f"{total - len(failures)}/{total} passed in {elapsed:.2f}s"
+        + (f", {len(stale)} stale golden(s)" if stale else "")
+    )
     if failures:
         print(f"{len(failures)} failing case(s):")
         for name, detail in failures:

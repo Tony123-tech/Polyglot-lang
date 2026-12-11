@@ -4570,6 +4570,138 @@ older reading already explain these tokens?" Only the second one refuses a
 misparse. The generator's `scope_let_chain` template exists because of this
 line.
 
+## `#[extend]` — an attribute the method table never reads
+
+**Symptom:** `docs/round1/r1-3-record-with-extension.md` shows `#[extend] impl
+String { fn shout(&self) -> String { self.to_upper() + "!" } }` and
+`greeting.shout()`. `polyglot check` returned 0 with no output; `polyglot run`
+then printed `error[E003]: unknown method or field on this value` with
+`note: a check that should have run before execution did not recognise this` and
+`at: <unknown>`. An ordinary `impl Point { fn double }` in the same session
+printed `8`, so methods in general work.
+
+**Cause:** `#[extend]` is parsed as an ordinary attribute and nothing consumes it.
+The Python translator collects `ImplBlock`s into `self.impl_blocks` and emits an
+orphan `class String:` for the target (`translator.py:4654`, `:4707`), but the
+receiver is a host `str`, so the generated class is never reached. Nothing
+registers the methods as free functions on the host type, and nothing rewrites a
+call on a `String` value to reach them. This is a missing lowering, not a parse
+gap.
+
+**Fix:** not fixed. It needs the attribute to be read where `impl_blocks` is
+filled, the methods emitted as `Type_method(self, ...)` helpers, and method
+resolution on primitives to try those helpers before falling through to the
+host-method path. `tests/test_probe_regressions.py::test_extend_method_is_callable`
+holds the expectation.
+
+**Lesson:** an attribute that nobody reads is worse than an unknown one, because
+`check` treats it as evidence the feature exists. The detector that would have
+caught it is "every accepted attribute must have a reader", which is cheap and
+was never written.
+
+## `&.m` — a method reference lowered to a value
+
+**Symptom:** `ps.map(&.x)` on `Vec<Point>` passed `check` and then raised
+`TypeError: 'int' object is not callable` with no error code and `at: <unknown>`.
+
+**Cause:** the `&.x` form reaches the translator as a member expression and is
+lowered as `x` (the field value) instead of a one-argument callable that invokes
+`.x`. `.map` then tries to call the integer it was handed.
+
+**Fix:** not fixed. The lowering has to emit a lambda around the member access
+(`lambda recv: recv.x`) and the checker has to reject `&.m` when `m` is not a
+method or field of the element type.
+`tests/test_probe_regressions.py::test_method_reference_maps_fields` holds it.
+
+**Lesson:** this is the only defect in the batch with no error code at all, so
+`polyglot explain` cannot help. A construct that lowers through the generic
+member path inherits that path's silence.
+
+## Guard on an `Option` — `None` is truthy, so the guard falls through
+
+**Symptom:** `guard p else { return -1 }; p.unwrap().x` with `p = None` returned
+nothing and panicked with `called `Option::unwrap()` on a `None` value`. The
+same function with `Some(Point { x: 5 })` printed `5`, and `guard n > 0` on an
+`i64` printed `-1` for the false branch.
+
+**Cause:** the condition form of `guard` evaluates its operand for truthiness
+and never checks that it is a `bool`. An `Option` value is accepted, and on the
+Python lane `None` is falsy only when the generated code tests it as such —
+here the guard was lowered as a non-`None` test that a `None` payload fails
+silently, or the truthiness test is skipped for non-bool operands. Either way
+the failure is invisible at check time.
+
+**Fix:** not fixed. `guard <expr> else { .. }` needs a type rule: the operand
+must be `bool`, and any other type is `E007`-shaped at check time.
+`tests/test_probe_regressions.py::test_guard_option_none_returns_early` holds it.
+
+**Lesson:** `r1-1` documents two guard forms — `guard let` and a condition — and
+only the condition form can be silently wrong, because it has a value to test
+rather than a pattern to match. The type of that value was never checked.
+
+## `as` between declared unit scales — the conversion the error tells you to write
+
+**Symptom:** the `speed` example in `docs/round1/r1-4-units-of-measure.md` §2 —
+`let v = speed(d as f64<m>, t as f64<s>);` with `d: f64<km>`, `t: f64<h>` —
+failed with `error[E017]: `km` cannot be converted to `m`` and
+`help: convert with `as` before combining different units`, on the line that
+already uses `as`. Mixing units without `as` is caught correctly
+(`f64<m> + f64<s>` → `E017: `m` and `s` are different units`).
+
+**Cause:** the checker compares unit names for equality and treats `as` as a
+no-op rename, so a declared scale (`unit km = 1000.0 m;`) is never applied and
+`km` is never a member of `m`'s dimension.
+
+**Fix:** not fixed. `as` needs to consult the declaration table for a declared
+conversion (scale factor), and only equal-dimension units may convert.
+`tests/test_probe_regressions.py::test_unit_as_conversion_is_accepted` holds it.
+
+**Lesson:** the error message is the specification here, and it told the user to
+do the thing the line already did. A rule whose fix hint repeats the failing
+input has not been tested against its own documentation example.
+
+## `?` inside a scope — refused as a parse error the parser never raised
+
+**Symptom:** `result { let x = one(5)?; let y = one(6)?; return x * y; }` was
+refused with `error[E003]: `?` exits the enclosing function, not the scope; use
+`let!` inside a result/option scope`, plus
+`note: the parser stopped where the grammar expected the next item` and a
+column pointing at the `?`. `docs/r2/r2-1-computation-expressions.md` says `?`
+inside the braces is accepted as sugar for one `let!`.
+
+**Cause:** the scope desugaring handles `let!` and `return` and has no branch
+for the postfix `?`; the refusal is emitted from the expression parser and
+therefore borrows the parse-error shape, including a note about the grammar
+stopping, which did not happen.
+
+**Fix:** not fixed. Inside a scope, `expr?` should desugar to one `let!` with a
+generated name; outside it keeps the current early-return reading.
+`tests/test_probe_regressions.py::test_question_inside_scope_binds` holds it.
+
+**Lesson:** a semantic restriction raised from inside the parser inherits
+parse-error wording, and the wording is what users believe. The `note` should
+be supplied by whoever raises, not by the code path.
+
+## A hex literal with a unit suffix — right rejection, wrong code
+
+**Symptom:** `let t = 0x10_ms;` was refused as
+`error[E003]: expected SEMI, got IDENT '_ms'`, while
+`docs/round1/r1-4-units-of-measure.md` §3 says hex, binary and octal literals do
+not take suffixes and that writing one is `E017`. The decimal form is
+implemented: `10_ms` prints `10`.
+
+**Cause:** the suffix rule in the lexer is applied to decimal literals only, so
+`0x10` is followed by an identifier token and the statement fails at the
+semicolon — a parse error that reports the consequence rather than the cause.
+
+**Fix:** not fixed. The lexer should report the suffix itself with `E017` when
+it follows a hex, binary or octal literal.
+`tests/test_probe_regressions.py::test_hex_unit_suffix_wrong_code` holds it.
+
+**Lesson:** "the program is rejected" and "the program is rejected for the
+reason the document gives" are different guarantees, and only the first one was
+ever checked.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -4584,7 +4716,9 @@ template no record names. Fourteen records produce fourteen cases, and all
 fourteen pass: the five front-end defects were fixed in `6a50e1f`, which is the
 same change that turned their cases from `xfail` into passes. The records that
 say `none` are pinned by a named test already, so a generated duplicate would
-only add noise.
+only add noise. The six records opened on `2026-12-11` all say `none`: each is
+pinned by `tests/test_probe_regressions.py`, where an `xfail` flips to a pass
+when the rule lands.
 
 <!-- BUG: scope-body-misparse -->
 - Area: result / option scope detection in the parser
@@ -4801,4 +4935,64 @@ attribute's brace the body and the field lookup fails with
 - Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.3
 - Gen-template: struct_body_anchor
+<!-- END BUG -->
+
+<!-- BUG: extend-method-unregistered -->
+- Area: `#[extend]` and the method table
+- Symptom: a `#[extend] impl String` method passes `polyglot check` and then fails at run time with `E003: unknown method or field`, `at: <unknown>`
+- Root: the attribute is parsed and never read; orphan impls emit a class named after the host type, which the receiver never reaches
+- Fixed: false
+- Note-section: `#[extend]` — an attribute the method table never reads
+- Spec-ref: 14.6
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: method-reference-not-callable -->
+- Area: method reference `&.m` in the Python lane
+- Symptom: `ps.map(&.x)` compiles and raises `TypeError: 'int' object is not callable`, with no error code
+- Root: `&.m` lowers through the generic member path, so the field value is passed where a callable is expected
+- Fixed: false
+- Note-section: `&.m` — a method reference lowered to a value
+- Spec-ref: 14.3
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: guard-option-falls-through -->
+- Area: condition form of `guard`
+- Symptom: `guard p else { return -1 }` with `p: Option<Point>` holding `None` falls through and the next `unwrap()` panics
+- Root: the operand is evaluated for truthiness without a `bool` type rule, so an `Option` is accepted
+- Fixed: false
+- Note-section: Guard on an `Option` — `None` is truthy, so the guard falls through
+- Spec-ref: 14.1
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: unit-as-conversion-refused -->
+- Area: units of measure, `as` conversion
+- Symptom: `d as f64<m>` with `d: f64<km>` fails with `E017: km cannot be converted to m`, on the line the help text tells the user to write
+- Root: the checker compares unit names for equality and never consults the declared scale, so a derived unit is not in its base unit's dimension
+- Fixed: false
+- Note-section: `as` between declared unit scales — the conversion the error tells you to write
+- Spec-ref: 14.8
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: question-in-scope-refused -->
+- Area: `?` inside `result { .. }` / `option { .. }`
+- Symptom: `let x = one(5)?;` inside a scope is refused as `E003` with a note saying the parser stopped, which it did not
+- Root: the desugaring has no branch for postfix `?`, and the refusal is raised from the expression parser so it borrows parse-error wording
+- Fixed: false
+- Note-section: `?` inside a scope — refused as a parse error the parser never raised
+- Spec-ref: 15.2
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: hex-suffix-wrong-code -->
+- Area: unit suffix on non-decimal literals
+- Symptom: `0x10_ms` is refused as `E003: expected SEMI, got IDENT '_ms'`; the document says `E017`
+- Root: the suffix rule is applied to decimal literals only, so a hex literal followed by `_ms` fails at the semicolon
+- Fixed: false
+- Note-section: A hex literal with a unit suffix — right rejection, wrong code
+- Spec-ref: 14.8
+- Gen-template: none
 <!-- END BUG -->

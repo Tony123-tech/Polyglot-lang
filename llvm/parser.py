@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import ClassVar
+
 from ast_nodes import (
     Assign,
     BinOp,
@@ -23,6 +25,7 @@ from lexer import Lexer, Token
 
 class Parser:
     """Recursive descent parser for our polyglot language."""
+
     def __init__(self, lexer: Lexer):
         self.lex = lexer
         self.tok: Token = self.lex.next_token()
@@ -121,9 +124,7 @@ class Parser:
             self.expect("EQ")
             expr = self.parse_expr()
             self.expect("SEMI")
-            return self.stamp(
-                Let(name=var_name, type_name=type_name, init=expr), start
-            )
+            return self.stamp(Let(name=var_name, type_name=type_name, init=expr), start)
         if self.tok.kind == "RETURN":
             start = self.tok
             self.expect("RETURN")
@@ -178,9 +179,7 @@ class Parser:
             if not isinstance(lhs.target, Var):
                 raise self.fail("only variable.field assignment is supported")
             return self.stamp(
-                FieldAssign(
-                    var_name=lhs.target.name, field_name=lhs.field, value=rhs
-                ),
+                FieldAssign(var_name=lhs.target.name, field_name=lhs.field, value=rhs),
                 start,
             )
         raise self.fail("cannot assign to this expression")
@@ -188,7 +187,7 @@ class Parser:
     def parse_expr(self):
         return self.parse_cmp()
 
-    CMP_TOKENS = {
+    CMP_TOKENS: ClassVar[dict[str, str]] = {
         "EQEQ": "==",
         "NEQ": "!=",
         "LT": "<",
@@ -260,9 +259,7 @@ class Parser:
                     if self.tok.kind == "COMMA":
                         self.advance()
                 self.expect("RBRACE")
-                return self.stamp(
-                    StructInit(struct_name=name, fields=fields), start
-                )
+                return self.stamp(StructInit(struct_name=name, fields=fields), start)
             # plain variable
             node = self.stamp(Var(name=name), start)
             # field access chain

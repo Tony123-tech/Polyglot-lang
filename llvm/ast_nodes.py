@@ -8,12 +8,14 @@ class Program:
     structs: list["StructDef"]
     functions: list["FnDef"]
 
+
 @dataclass
 class StructDef:
     name: str
     fields: list[tuple[str, str]]
     line: int = 0
     col: int = 0
+
 
 @dataclass
 class FnDef:
@@ -24,6 +26,7 @@ class FnDef:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class Let:
     name: str
@@ -32,6 +35,7 @@ class Let:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class Assign:
     name: str
@@ -39,11 +43,13 @@ class Assign:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class Return:
     expr: "Expr"
     line: int = 0
     col: int = 0
+
 
 @dataclass
 class If:
@@ -53,12 +59,14 @@ class If:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class While:
     cond: "Expr"
     body: list["Stmt"]
     line: int = 0
     col: int = 0
+
 
 @dataclass
 class BinOp:
@@ -68,17 +76,20 @@ class BinOp:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class IntLit:
     value: int
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class Var:
     name: str
     line: int = 0
     col: int = 0
+
 
 @dataclass
 class Call:
@@ -87,12 +98,14 @@ class Call:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class StructInit:
     struct_name: str
     fields: list[tuple[str, "Expr"]]
     line: int = 0
     col: int = 0
+
 
 @dataclass
 class FieldAccess:
@@ -101,6 +114,7 @@ class FieldAccess:
     line: int = 0
     col: int = 0
 
+
 @dataclass
 class FieldAssign:
     var_name: str
@@ -108,6 +122,7 @@ class FieldAssign:
     value: "Expr"
     line: int = 0
     col: int = 0
+
 
 Expr = BinOp | IntLit | Var | Call | StructInit | FieldAccess
 Stmt = Let | Assign | Return | If | While | FieldAssign
