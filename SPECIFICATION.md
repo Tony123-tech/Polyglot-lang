@@ -1817,17 +1817,18 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4410 passed, 62 skipped, 846 deselected, 4472 of 5318 collected
-  (about ten minutes on this VM; the 62 skips are `native` cases when `cargo`
-  is not on `PATH` — a host with cargo runs them instead); the fourteen cases
-  generated from the bug records (`tests/cases/bug/`) are part of that count:
-  they ran as `xfail` while the defect was open and pass once it is fixed. The
-  separate `-m jit` (95) and `-m integration` (9) suites are deselected by
-  default.
+- `pytest -q`: 4474 passed, 0 skipped, 846 deselected, 4474 of 5320 collected
+  (about nine minutes on an 8-core Mac whose `cargo`, `zig` and `wasmtime` are
+  all on `PATH`, so nothing is skipped there; on a host without `cargo` the
+  `native` cases skip instead, and that run reports 62 skipped); the fourteen
+  cases generated from the bug records (`tests/cases/bug/`) are part of that
+  count: they ran as `xfail` while the defect was open and pass once it is
+  fixed. The separate `-m jit` (95) and `-m integration` (9) suites are
+  deselected by default.
 - `pytest -q -m "slow and not jit and not integration"`: 745 selected on this
-  tree; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
-  and three cases fail on environment rather than code — rustc 1.97 rewords
-  one message, and two cases need a wasm runtime this VM does not install.
+  tree; the VM run with cargo on `PATH` reported 720 passed, 4526 deselected,
+  and three cases failing on environment rather than code — rustc 1.97 rewords
+  one message, and two cases need a wasm runtime that VM does not install.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

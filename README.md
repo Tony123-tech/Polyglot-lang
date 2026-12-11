@@ -106,14 +106,14 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4410 passed, 62 skipped, 846 deselected (`pytest -q`,
-4472 of 5318 collected; about ten minutes on this VM; the 62 skips are `native`
-cases when `cargo` is not on `PATH`, and a host with cargo runs them instead).
-The fourteen cases generated from the bug records are included: they ran as
-`xfail` while the bugs were open and pass now that they are fixed. The slow lane selects 745
-cases here; with cargo on `PATH` this host reports 720 passed, 4526 deselected,
-and three cases fail on environment rather than code — rustc 1.97 rewords one
-message, and two cases need a wasm runtime this VM does not install.
+**Current test status:** 4474 passed, 0 skipped, 846 deselected (`pytest -q`,
+4474 of 5320 collected; about nine minutes on an 8-core Mac where `cargo`, `zig`
+and `wasmtime` are all on `PATH`, so no case was skipped). The fourteen cases
+generated from the bug records are included: they ran as `xfail` while the bugs
+were open and pass now that they are fixed. The slow lane selects 745 cases; the
+VM run with cargo on `PATH` reported 720 passed, 4526 deselected, with three
+cases failing on environment rather than code — rustc 1.97 rewords one message,
+and two cases need a wasm runtime that VM does not install.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
 deselected by default and run in their own jobs.
 
