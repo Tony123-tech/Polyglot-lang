@@ -1817,13 +1817,15 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4417 passed, 62 skipped, 846 deselected, plus 6 `xfail`, 4485 of
-  5331 collected (about eight minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4534 passed, 62 skipped, 846 deselected, 4596 of
+  5442 collected (about eight minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
-  them instead and reports no skips); the fourteen cases generated from the bug
+  them instead and reports no skips); the 54 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
-  the defect was open and pass once it is fixed. The six `xfail`s are the open
-  records in `NOTES.md`, pinned by `tests/test_probe_regressions.py`. The
+  the defect was open and pass once it is fixed. The six records found by
+  probing the R1/R2 surfaces, once pinned by `xfail` in
+  `tests/test_probe_regressions.py`, are ordinary tests now that the rules
+  landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
 - `pytest -q -m "slow and not jit and not integration"`: 745 selected on this

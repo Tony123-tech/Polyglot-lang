@@ -4,6 +4,21 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot doc <topic>` answers where something is written down: a code prints
+  the explainer entry `explain` owns (so the two cannot drift) plus its page, a
+  SPEC clause number quotes the clause up to the next heading of the same level,
+  and any other word searches the entry pages and `docs/*.md` with headings
+  ranked first. `--json`, `--limit`, `--lines`, `--full` and `--lang` are
+  honoured; a topic nothing mentions exits 1 with the two commands that would
+  find it. `api/manual.py` holds the lookup, `tests/test_doc_command.py` the
+  fourteen cases.
+- `tools/audit_deps.py` (and `make audit-deps`) checks the pins against the
+  files that use them: a `requires-python` floor the ruff target does not parse
+  is an error, one project declared with two different floors is an error, a
+  CI toolchain literal that disagrees with `rust-toolchain.toml` is an error,
+  and two Zig versions in the workflows are an error. A bare dev requirement is
+  a note unless `--strict` is passed, because the dev extra is allowed to float
+  and saying so is cheaper than pinning it for the sake of a green line.
 - `with` now checks that its base is a record. `xs with { len: 1 }` on a `Vec`
   (or on a scalar, an `Option<T>` or a host type) is E016 naming the type, where
   it used to emit a field read and die with a codeless

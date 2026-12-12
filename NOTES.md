@@ -5128,6 +5128,68 @@ diagnostics. A lane that emits a call it cannot resolve has not refused
 anything; it has deferred the refusal to a compiler that speaks a different
 language.
 
+## `polyglot doc` — one question, three shapes, no second index
+
+**Question:** `explain` says what a code means; `docs` lists and serves the
+pages. Neither answers the question a reader actually has while debugging —
+*where is this written down?* — for a clause number, a word from the spec, or a
+code whose meaning is one line of two different pages.
+
+**Decision:** one subcommand with one entry point, `polyglot doc <topic>`, and
+three resolutions, each from a file that already exists:
+
+- `E003` reads `_ERROR_EXPLAINERS`, the same dict `explain` prints, so a code
+  lookup cannot disagree with the code explanation. The translated title comes
+  from the same catalog (`i18n/*.yaml`), which is why `--lang zh-Hant` works
+  without a second translation table.
+- `14.6` quotes `SPECIFICATION.md` up to the next heading of the same level.
+  The body is quoted verbatim, including code fences, because a doc command
+  that reformats the spec becomes a place the spec is wrong.
+- anything else searches the entry pages and `docs/*.md` as text, ranking a
+  matched heading above a mentioned line, and capping matches per file so one
+  chapter cannot fill the screen.
+
+**Why text and not an index:** the manual is prose, and a parser for it would be
+a second thing to keep in step with the first. A heading that contains the term
+outranks a passing mention because that is what the reader means when they type
+`guard`: they want §14.1, not the changelog entry that names it.
+
+**What it refuses:** to guess. An unknown code exits 1 and lists the codes that
+exist; an unknown clause exits 1 and says headings look like `14.6`; an absent
+word exits 1 with the two commands that would find it. No "nearest match", no
+"did you mean" invented from a distance.
+
+**Cost:** a word search reads every page, so it is linear in the manual and
+prints file:line, not page content. That is the deal: the command points, the
+editor opens.
+
+## Dependency pins — audit the copies, never pick a version
+
+**Question:** the repository states the same version in more than one place —
+`requires-python` and the ruff target, one project across `dependencies` and an
+extra, the rust channel in `rust-toolchain.toml` and, when CI writes it out, a
+literal in a workflow, the zig version three times in `ci.yml`. Which copies
+still agree?
+
+**Decision:** `tools/audit_deps.py` compares them and reports two severities.
+An *error* is a disagreement a release would discover: a floor the linter does
+not parse, one project with two different floors, a CI toolchain literal that
+contradicts the file that owns the pin, two zig versions in the workflows. A
+*note* is an unpinned requirement (`fastapi` in the dev extra): the extra is
+allowed to float, and pinning it for the sake of a green line would be a
+decision made by a tool. `--strict` turns notes into failures for a caller who
+wants a reproducible install, and the gate runs without `--strict`.
+
+**Why the tool never suggests a newer version:** a pin here is a decision with a
+reason in a comment (rustc 1.97.1 because native tests assert on its wording; zig
+0.17.1 because that is what the backend was validated against). A tool that
+recommended "latest" would delete the reason, not the drift.
+
+**Cost:** the CI side is read by regex, so it understands the workflow files as
+they are written today — a target literal in a `uses:` line, the zig download
+URL. A workflow that pins a toolchain through a variable is invisible to it, and
+the tool says nothing rather than guessing.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
