@@ -20,7 +20,7 @@ ARTIFACTS ?= .artifacts
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
-        corner-cases corner-cases-check
+        corner-cases corner-cases-check lowering-diff check-lowering
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -35,6 +35,8 @@ help:
 	@echo "make bug-index    validate the BUG blocks in NOTES.md, JSON under build/reports"
 	@echo "make boundaries    fail when core code imports an experiment"
 	@echo "make corner-cases expand those records into tests/cases/bug"
+	@echo "make lowering-diff  three-way report: reference tree vs both lane seams"
+	@echo "make check-lowering  that report plus its tests, as a gate"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -70,6 +72,18 @@ bug-index:
 
 boundaries:
 	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
+
+# The Phase 2 observer: for each R1 feature, `match` means both lanes still
+# desugar through the same named seam; a missing seam is a drift, and a drift
+# not listed in lowering_allowlist.toml fails the target. It compares seams
+# rather than trees because the lanes are free to lower differently, and only
+# the seam and the erased unit are contractual.
+lowering-diff:
+	$(PYTHON) tools/lowering_report.py
+
+check-lowering:
+	$(PYTEST) -q tests/test_lowering.py tests/test_lowering_diff.py
+	$(PYTHON) tools/lowering_report.py
 
 # Version pins against the files that use them: the python floor the linter
 # parses, one floor per project, and CI literals that must equal the toolchain
@@ -129,7 +143,7 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index boundaries audit-deps corner-cases-check check-lowering format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
 
 # The static half of `check`, without the two steps that run the suite
 # (`skip-check` re-runs the default lane to inventory skips). Seconds, not

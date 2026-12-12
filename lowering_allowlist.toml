@@ -1,0 +1,7 @@
+# Drifts a lane documents as deliberate: `polyglot lowering diff` prints
+# `expected` for these instead of failing. One entry per (feature, lane) pair.
+#
+# [[allow]]
+# feature = "GuardBind"
+# lane = "rust"
+# reason = "the native lane lowers guard let through let-else on purpose"

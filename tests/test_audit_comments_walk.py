@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-
-import audit_comments
+from tools import audit_comments
 
 
 def test_skipped_directories_are_never_descended(tmp_path: Path) -> None:
