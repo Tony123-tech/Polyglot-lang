@@ -121,6 +121,33 @@ def test_native_lane_refuses_the_python_only_methods_by_name() -> None:
     assert "tally" in str(raised.value)
 
 
+def test_sort_is_in_place_and_answers_nothing() -> None:
+    """14.4 keeps `sort` as the in-place member; `to_sorted` is the copy."""
+    assert run(
+        """
+fn main() {
+    let mut xs = [3, 1, 2];
+    let answer = xs.sort();
+    println!("{:?}", xs);
+    println!("{:?}", answer);
+}
+"""
+    ) == ["[1, 2, 3]", "None"]
+
+
+def test_interleave_keeps_the_longer_tails() -> None:
+    """The longer input finishes the alternation, as 14.4 now says."""
+    assert run(
+        """
+fn main() {
+    let a = [1, 2, 3];
+    let b = [4];
+    println!("{:?}", a.interleave(b));
+}
+"""
+    ) == ["[1, 4, 2, 3]"]
+
+
 def test_the_native_refusal_codes_are_e007() -> None:
     """SPEC 14.4 / 14.9 name the native lane's code, so a test has to read it.
 

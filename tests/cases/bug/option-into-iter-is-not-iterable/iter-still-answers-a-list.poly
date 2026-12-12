@@ -1,0 +1,9 @@
+// bug: option-into-iter-is-not-iterable
+// template: option_into_iter_is_not_iterable
+// expect: stdout ['[1]', '[]']
+fn main() {
+    let a: Option<i64> = Some(1);
+    let b: Option<i64> = None;
+    println!("{:?}", a.iter());
+    println!("{:?}", b.iter());
+}

@@ -61,8 +61,8 @@ drifted apart in either direction; `make corner-cases-report` prints the ledger
 — one row per record with its templates, its case count, or its
 `Template-note`.
 
-The current index holds 24 records, all fixed. Nineteen of them carry templates
-and produce 43 cases, all passing: the parser and front-end records
+The current index holds 27 records, all fixed. Twenty-one of them carry templates
+and produce 49 cases, all passing: the parser and front-end records
 (`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,
 `token_span_literal`, `group_mismatch`, `struct_body_anchor`),
 `rtld-default-not-null` (`rtld_handle_value`), `derive-list-ignored`
@@ -77,13 +77,19 @@ and the `?.missing` that answered `None`, plus the two records that closed the
 remaining `?.` refusals: `optional-chain-plain-subject`
 (`optional_chain_plain_subject`), where a plain subject degraded the operator
 to a dot, and `dot-after-chain-wrapper` (`dot_after_chain_wrapper`), where a
-`.` after a hop reached the wrapper with no member list to check against. The
-remaining five say `none`
+`.` after a hop reached the wrapper with no member list to check against, and
+the two records closed in `db036c8`: `option-into-iter-is-not-iterable`
+(`option_into_iter_is_not_iterable`), where the wrapper answered `iter()` with
+a list but was not itself iterable, and
+`chain-subject-return-type-unknown` (`chain_subject_return_type_unknown`), where
+a call subject was typed from nothing instead of from the callee's declaration.
+The remaining six say `none`
 with a `Template-note`: `parity-stage-missing-backend` (the case is CI's own
 run), `incremental-rebuild-warm-scope` (needs cargo), `python-310-grammar`
 (needs a 3.10 interpreter), `wasm-string-heap-overlap` (needs wasmtime),
 `parser-guard-token-slice` (would need a lexer that emits trivia, testing the
-fake rather than the slice).
+fake rather than the slice), and `native-refusal-codes-drift` (the claim is a
+diagnostic code only the native lane raises).
 
 ## Templates
 

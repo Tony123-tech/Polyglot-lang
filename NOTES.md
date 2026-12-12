@@ -4902,6 +4902,103 @@ hop answers an `Option`" is the whole reason `?.` chains compose, so the
 otherwise the next `.` is checked against nothing and the run time invents a
 message. The list is short enough to mirror; the mirroring is the work.
 
+## `for v in o.into_iter()` — the `Option` that was not a sequence
+
+**Symptom:** the language offers `into_iter()` for every value, and for an
+`Option` that spelling could not be looped over at all:
+
+```
+TypeError: '_Option' object is not iterable
+```
+
+with no code and no position. `o.iter()` — the other spelling of the same
+idea — answered a list (`[1]` or `[]`) and looped fine, which made the failure
+look like a quirk of one method rather than a missing capability.
+
+**Cause:** `into_iter` and `to_owned`/`clone` are passthrough methods: the
+emitted code hands the receiver straight back, on the premise that every value
+is already the thing the method is supposed to produce. That premise holds for
+a list and a string. It did not hold for the wrapper: `_Option` answered
+`iter()` with a list but had no `__iter__`, so Python found nothing to loop
+over when the receiver came back as itself.
+
+**Fix:** `_Option.__iter__` yields the payload at most once — `Some(v)` loops
+once, `None` loops zero times — which is the shape every language this
+mirrors gives an `Option`. `for v in o`, `for v in o.into_iter()` and
+`for v in o.iter()` now all agree, and `while let Some(v) = o` is untouched.
+`into_iter` stays a passthrough, because now the receiver really is iterable.
+
+**Lesson:** a passthrough method is a promise about the receiver's type, not
+about the method's name. The day the wrapper gained a member list for the `.`
+check it should also have gained the one protocol method that makes it a
+sequence; the two are the same statement — "this wrapper is a value of a known
+shape" — written in two places.
+
+## `make()?.missing` — the chain that never asked what the function returns
+
+**Symptom:** both halves of Section 14.2 went quiet as soon as the subject of a
+`?.` was a call rather than a binding:
+
+```poly
+fn make() -> Option<Point> { Some(Point { x: 1 }) }
+fn make_plain() -> Point { Point { x: 1 } }
+
+let a = make()?.missing;    // passes `check`
+let b = make_plain()?.x;    // passes `check`, prints 1
+```
+
+The first reached the run-time helper, which reported it from line 0, column 0
+because a runtime helper has no source position; the second degraded `?.` to a
+plain `.`, which is exactly the behaviour E014 exists to prevent.
+
+**Cause:** `_chain_subject_struct` and `_check_chain_subject` read two
+sources: the binding tables (`_option_value_types` for the payload) and
+`_known_expr_type`, which answers for literals, fields, bindings and `infer_type`
+results — never for "whatever the callee declares". A call was therefore the
+one subject shape the front end could not name, and an unnamed subject is a
+subject every check stands down for.
+
+**Fix:** pass 1 already recorded `_function_return_types` as a flat string,
+which loses `Option<T>`'s payload; it now also records `_function_return_nodes`
+for free functions. `_call_option_payload` reads the payload of an
+`Option<T>` answer (`make()?.x` is checked against `Point`), and
+`_call_declared_name` reads a plain struct answer so `make_plain()?.x` is E014
+naming `Point`. Anything the table does not hold — an `impl` method
+(`Self::make()`), a collection, a scalar, a function this program does not
+declare — answers `None` and leaves the chain alone, so the check never
+invents a refusal.
+
+**Lesson:** "the type is unknown" has to mean *unknown*, not *not a binding*.
+Every new subject shape (call, method call, `if` expression, match arm) is a
+new hole in a resolver that reads only one table, and a hole in the subject
+resolver silently disables both the field check and the E014 check at once.
+
+## SPEC 14.4 and 14.9 said `E003` — the native lane says `E007`
+
+**Symptom:** the spec was twice specific about the native lane and twice wrong:
+
+```
+$ polyglot check native.poly     # xs.tally()
+error[E007]: `tally` is python-lane only in Round 1 ...
+```
+
+Section 14.4 said "the native lane refuses them by name (E003)" and the 14.9
+table said `E003 by name` for the seven methods and for `?[i]` index steps.
+
+**Cause:** the refusal is `UnsupportedNativePatternError`, whose code is E007 —
+"stable Rust cannot represent this" — and it predates the Round-1 prose. The
+prose was written from the c99/zig/wasm/jit column, where a missing lowering is
+an ordinary `TranslateError` (E003). Two different refusals, one word.
+
+**Fix:** 14.4 and the two 14.9 cells name E007 for the native lane, and
+`tests/test_r1_trailing_enumerable.py` now pins the code of both refusals
+(`tally` and `?[i]`), so the sentence cannot drift away from the binary again.
+The c99/zig/wasm/jit cells keep E003, which is what those lanes raise.
+
+**Lesson:** "refused by name" is half a promise; the code is the other half.
+A spec sentence that no test reads is a comment, and comments about
+diagnostics age faster than the diagnostics do.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5250,4 +5347,38 @@ attribute's brace the body and the field lookup fails with
 - Note-section: `a?.b.len()` — the `.` that landed on the wrapper
 - Spec-ref: 14.2
 - Gen-template: dot_after_chain_wrapper
+<!-- END BUG -->
+
+<!-- BUG: option-into-iter-is-not-iterable -->
+- Area: runtime wrapper, `Option` as a sequence
+- Symptom: `for v in o.into_iter()` failed with a codeless `TypeError: '_Option' object is not iterable`, while the same loop over `o.iter()` worked because that method answers a list
+- Root: `into_iter` is a passthrough that hands the receiver back, and `_Option` answered `iter()` with a list but defined no `__iter__`, so the receiver had nothing to loop over
+- Fixed: true
+- Fix-commit: db036c8
+- Note-section: `for v in o.into_iter()` — the `Option` that was not a sequence
+- Spec-ref: 14.2
+- Gen-template: option_into_iter_is_not_iterable
+<!-- END BUG -->
+
+<!-- BUG: chain-subject-return-type-unknown -->
+- Area: optional chaining `?.`, a call as the subject
+- Symptom: `make()?.missing` passed `check` and reported from line 0, column 0 at run time, and `make_plain()?.x` passed `check` and printed `1` by degrading `?.` to `.`
+- Root: `_chain_subject_struct` and `_check_chain_subject` read only the binding tables and `_known_expr_type`, which resolves no call, and pass 1 kept return types as a flat string that loses the `Option<T>` payload
+- Fixed: true
+- Fix-commit: db036c8
+- Note-section: `make()?.missing` — the chain that never asked what the function returns
+- Spec-ref: 14.2
+- Gen-template: chain_subject_return_type_unknown
+<!-- END BUG -->
+
+<!-- BUG: native-refusal-codes-drift -->
+- Area: documentation, the native lane's refusal code
+- Symptom: SPEC 14.4 and two 14.9 cells promised `E003` for a native refusal of `tally`/`each_cons`/`?[i]`, while the binary raises `E007` from `UnsupportedNativePatternError`
+- Root: the refusal predates the Round-1 prose, and the prose was written from the c99/zig/wasm/jit column where a missing lowering is an ordinary `TranslateError` (E003)
+- Fixed: true
+- Fix-commit: db036c8
+- Note-section: SPEC 14.4 and 14.9 said `E003` — the native lane says `E007`
+- Spec-ref: 14.4, 14.9
+- Gen-template: none
+- Template-note: the claim is about the native lane's diagnostic code, which the generator cannot execute (no `cargo` on the gate host); `tests/test_r1_trailing_enumerable.py` pins both codes instead
 <!-- END BUG -->

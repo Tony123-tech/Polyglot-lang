@@ -1,10 +1,15 @@
 # R1-2 — trailing block, Enumerable surface, method reference `&.m`
 
-Status: landed for the trailing block, `&.m` and the collection surface. A
-method reference resolves to the language method when the element type is known
-and to a runtime field-or-method lookup otherwise, so `map(&.x)` reads fields.
-The additions listed after `sort` are still design. Code: E015.
-SPEC target: 14.3, 13.4, 13.5.
+Status: landed — the trailing block, `&.m` and all eight Enumerable methods
+(`drop_while`, `each_cons`, `each_slice`, `chunk_while`, `group_by`, `tally`,
+`interleave`, and the pre-existing in-place `sort` alongside its copy spelling
+`to_sorted`) run on the python lane, and the native lane refuses the python-only
+seven by name with E007. A method reference resolves to the language method when
+the element type is known and to a runtime field-or-method lookup otherwise, so
+`map(&.x)` reads fields. This document is kept as the design record; where the
+prose below and SPEC 14.3–14.5 disagree, the SPEC and `docs/backend-matrix.md`
+are the promise and this file says so in §9. Code: E015.
+SPEC target: 14.3, 14.4, 14.5.
 
 ## 1. Motivation
 
@@ -130,10 +135,11 @@ adapters the language already exposes, with these exact types:
 | `group_by` | `fn group_by<K>(self, f: fn(&T) -> K) -> Vec<(K, Vec<T>)>` | requires `K: Eq + Hash`; group order = first appearance; stable within a group |
 | `tally` | `fn tally(self) -> Vec<(T, i64)>` | requires `T: Eq + Hash`; counts in first-appearance order; count type is `i64`, not `usize` |
 | `interleave` | `fn interleave(self, other: Vec<T>) -> Vec<T>` | alternates, exhausting the longer sequence at the end |
-| `sort` | `fn sort(self) -> Vec<T>` | total order; requires `T: Ord`; stable |
+| `sort` | `fn sort(&mut self) -> ()` (already landed) | total order; requires `T: Ord`; stable; in place. The copy spelling is the existing `to_sorted`, never a value-returning `sort` |
 
-All are value-returning (`self` consumed) except `drop_while` and the predicate
-forms, which also consume. Where the receiver is `&Vec<T>`, the receiver is
+All seven additions are value-returning (`self` consumed) and leave the
+receiver unchanged; `sort` is the one in-place member and is listed above only
+because it shares the table. Where the receiver is `&Vec<T>`, the receiver is
 borrowed and the result is a fresh `Vec`; the existing method dispatch already
 handles that split, so no new rule.
 
@@ -181,6 +187,9 @@ Batch M3k).
   accumulation, because the language has no `HashMap` in its surface type
   system yet; the ordered `Vec<(K, Vec<T>)>` result keeps parity with Python
   dict ordering.
+- Native (Rust): **refused by name** with E007
+  (`ROUND1_PYTHON_ONLY_METHODS`), one message per method, because stable Rust's
+  `Vec` has no such method.
 - c99 / zig / wasm / jit: **refused by name** with E003 in this slice, one
   `E003` message per method ("`each_cons` is not lowered by the c99 backend"),
   until a follow-up parity slice lands. This is the documented staging policy

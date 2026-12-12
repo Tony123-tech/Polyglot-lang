@@ -4,6 +4,22 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `Option` is a sequence on the python lane. `_Option.__iter__` yields the
+  payload at most once, so `for v in o` and `for v in o.into_iter()` work;
+  before, `into_iter` handed the wrapper back and the loop died with a codeless
+  `TypeError: '_Option' object is not iterable` while `o.iter()` worked because
+  it answers a list.
+- A call can be the subject of a `?.` chain. Pass 1 keeps the return type node
+  of every free function, so `make()?.missing` is E003 naming `Point` at check
+  time instead of surfacing from the run-time helper at line 0, and
+  `make_plain()?.x` is E014 instead of printing the field. Associated functions
+  (`Point::make()`), collections and undeclared callees still answer at run
+  time, so the check never guesses.
+- SPEC 14.4 and the two 14.9 cells that promised `E003` for the native lane's
+  refusals now say `E007`, matching Section 10.31 and the binary; a new test
+  pins both codes. The R1-2 design note records the eight methods as landed and
+  14.4's `interleave` row now describes the tail the code actually keeps. The
+  record index is 27 records / 49 cases.
 - The two remaining `?.` refusals are wired. `?.` on a value that is not an
   `Option` is now E014 naming the type it found: before, a struct subject
   silently degraded the operator to a `.` and printed the field, and the

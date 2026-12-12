@@ -2223,12 +2223,12 @@ mutation, so the copy spelling is the existing `to_sorted`:
 | `chunk_while(f)` | groups split where `f(previous, current)` is false |
 | `group_by(f)` | a map from `f`'s answer to the elements that produced it |
 | `tally` | a map from each element to how often it occurs |
-| `interleave(other)` | alternating elements, ending when the shorter input ends |
+| `interleave(other)` | alternating elements, the longer input finishing the tail |
 
 `each_cons` and `each_slice` with a size `<= 0` are E015, since no window can
 be formed. All seven return fresh values and leave the receiver unchanged.
 The Python lane lowers each one to a runtime helper; the native lane refuses
-them by name (E003) in Round 1 and the gap is recorded in
+them by name (E007) in Round 1 and the gap is recorded in
 `docs/backend-matrix.md`.
 
 ### 14.5 Method references `&.method`
@@ -2321,9 +2321,9 @@ compared folded, so `lenght` against `Length` still matches. Hinting adds a
 | Feature | Python lane | Native (Rust) lane | c99 / zig / wasm / jit |
 | --- | --- | --- | --- |
 | `guard` | yes | yes (`let ... else`) | E003 by name |
-| `?.` field / call / index steps | yes (an `Option`-returning method is unwrapped) | field and call steps yes, index steps E003; an `Option`-valued hop is not unwrapped | E003 by name |
+| `?.` field / call / index steps | yes (an `Option`-returning method is unwrapped) | field and call steps yes, index steps E007; an `Option`-valued hop is not unwrapped | E003 by name |
 | trailing blocks | yes | yes (closure argument) | E003 by name |
-| the seven new Enumerable methods | yes | E003 by name | E003 by name |
+| the seven new Enumerable methods | yes | E007 by name | E003 by name |
 | `&.method` | yes | yes (method call) | E003 by name |
 | `with` | yes | yes (copy-and-assign) | E003 by name |
 | `#[extend]` | yes | yes (same as `impl`) | E003 by name |

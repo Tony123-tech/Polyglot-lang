@@ -553,6 +553,83 @@
       },
       "control": true,
       "file": "tests/cases/bug/dot-after-chain-wrapper/wrapper-api-still-runs.poly"
+    },
+    {
+      "id": "option-into-iter-is-not-iterable.into-iter-yields-the-payload",
+      "bug": "option-into-iter-is-not-iterable",
+      "template": "option_into_iter_is_not_iterable",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "1"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/option-into-iter-is-not-iterable/into-iter-yields-the-payload.poly"
+    },
+    {
+      "id": "option-into-iter-is-not-iterable.into-iter-skips-none",
+      "bug": "option-into-iter-is-not-iterable",
+      "template": "option_into_iter_is_not_iterable",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "done"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/option-into-iter-is-not-iterable/into-iter-skips-none.poly"
+    },
+    {
+      "id": "option-into-iter-is-not-iterable.iter-still-answers-a-list",
+      "bug": "option-into-iter-is-not-iterable",
+      "template": "option_into_iter_is_not_iterable",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "[1]",
+          "[]"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/option-into-iter-is-not-iterable/iter-still-answers-a-list.poly"
+    },
+    {
+      "id": "chain-subject-return-type-unknown.call-chain-field-is-e003",
+      "bug": "chain-subject-return-type-unknown",
+      "template": "chain_subject_return_type_unknown",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/chain-subject-return-type-unknown/call-chain-field-is-e003.poly"
+    },
+    {
+      "id": "chain-subject-return-type-unknown.plain-return-chain-is-e014",
+      "bug": "chain-subject-return-type-unknown",
+      "template": "chain_subject_return_type_unknown",
+      "kind": "program",
+      "expectation": {
+        "error": "E014",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/chain-subject-return-type-unknown/plain-return-chain-is-e014.poly"
+    },
+    {
+      "id": "chain-subject-return-type-unknown.call-chain-reads-the-payload",
+      "bug": "chain-subject-return-type-unknown",
+      "template": "chain_subject_return_type_unknown",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "Some(1)"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/chain-subject-return-type-unknown/call-chain-reads-the-payload.poly"
     }
   ]
 }

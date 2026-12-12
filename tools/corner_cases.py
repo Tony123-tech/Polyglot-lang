@@ -900,6 +900,124 @@ fn main() {
     ]
 
 
+def _option_into_iter_is_not_iterable(record: bug_index.Record) -> list[Case]:
+    """An `Option` is a zero-or-one sequence, so both loop spellings agree."""
+    return [
+        Case(
+            record.id,
+            "option_into_iter_is_not_iterable",
+            "into-iter-yields-the-payload",
+            "program",
+            {"stdout": ["1"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let o: Option<Point> = Some(Point { x: 1 });
+    for v in o.into_iter() {
+        println!("{}", v.x);
+    }
+}
+""",
+        ),
+        Case(
+            record.id,
+            "option_into_iter_is_not_iterable",
+            "into-iter-skips-none",
+            "program",
+            {"stdout": ["done"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let o: Option<Point> = None;
+    for v in o.into_iter() {
+        println!("{}", v.x);
+    }
+    println!("done");
+}
+""",
+        ),
+        Case(
+            record.id,
+            "option_into_iter_is_not_iterable",
+            "iter-still-answers-a-list",
+            "program",
+            {"stdout": ["[1]", "[]"]},
+            body="""
+fn main() {
+    let a: Option<i64> = Some(1);
+    let b: Option<i64> = None;
+    println!("{:?}", a.iter());
+    println!("{:?}", b.iter());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _chain_subject_return_type_unknown(record: bug_index.Record) -> list[Case]:
+    """A call subject is typed from the callee's declaration, not from nothing."""
+    return [
+        Case(
+            record.id,
+            "chain_subject_return_type_unknown",
+            "call-chain-field-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Point { x: i32 }
+
+fn make() -> Option<Point> {
+    Some(Point { x: 1 })
+}
+
+fn main() {
+    let r = make()?.missing;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "chain_subject_return_type_unknown",
+            "plain-return-chain-is-e014",
+            "program",
+            {"error": "E014"},
+            body="""
+struct Point { x: i32 }
+
+fn make_plain() -> Point {
+    Point { x: 1 }
+}
+
+fn main() {
+    let r = make_plain()?.x;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "chain_subject_return_type_unknown",
+            "call-chain-reads-the-payload",
+            "program",
+            {"stdout": ["Some(1)"]},
+            body="""
+struct Point { x: i32 }
+
+fn make() -> Option<Point> {
+    Some(Point { x: 1 })
+}
+
+fn main() {
+    println!("{:?}", make()?.x);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -922,6 +1040,8 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "unknown_field_passes_check": _unknown_field_passes_check,
     "optional_chain_plain_subject": _optional_chain_plain_subject,
     "dot_after_chain_wrapper": _dot_after_chain_wrapper,
+    "option_into_iter_is_not_iterable": _option_into_iter_is_not_iterable,
+    "chain_subject_return_type_unknown": _chain_subject_return_type_unknown,
 }
 
 

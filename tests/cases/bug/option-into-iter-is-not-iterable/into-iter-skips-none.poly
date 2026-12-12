@@ -1,0 +1,12 @@
+// bug: option-into-iter-is-not-iterable
+// template: option_into_iter_is_not_iterable
+// expect: stdout ['done']
+struct Point { x: i32 }
+
+fn main() {
+    let o: Option<Point> = None;
+    for v in o.into_iter() {
+        println!("{}", v.x);
+    }
+    println!("done");
+}
