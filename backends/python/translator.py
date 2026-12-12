@@ -1129,7 +1129,7 @@ def _runtime_vec_interleave(values: list, other: list) -> list:
 
 
 def _runtime_opt_chain(base, steps) -> _Option:
-    """Evaluate `a?.field` / `a?[0]` (R1-1); any missing step yields None."""
+    """Evaluate `a?.field` / `a?.m(..)` / `a?[0]` (R1-1); a missing step is None."""
     current = base
     if isinstance(current, _Option):
         if current.is_none():
@@ -1142,6 +1142,17 @@ def _runtime_opt_chain(base, steps) -> _Option:
             if not hasattr(current, key):
                 return _Option.none()
             current = getattr(current, key)
+        elif kind == "call":
+            # `a?.m(args)`: a `None` base skips the call, and a method that
+            # answers `None` short-circuits the rest of the chain the way a
+            # field read does. A member that does not exist is *not* an absent
+            # step: `getattr` raises `AttributeError`, which the CLI reports as
+            # E003, so a typo cannot pass for a `None`.
+            name, method_args = key
+            method = getattr(current, name)
+            if not callable(method):
+                raise AttributeError(f"{type(current).__name__} has no method {name!r}")
+            current = method(*method_args)
         else:
             try:
                 current = current[key]
@@ -11629,14 +11640,37 @@ class Translator:
         if isinstance(e, LitBool):
             return ast.Constant(value=e.value)
         if isinstance(e, OptChain):
-            # R1-1: `a?.f` / `a?[i]` becomes one helper call so the short
-            # circuit lives in one place for every backend that supports it.
+            # R1-1: `a?.f` / `a?.m(..)` / `a?[i]` becomes one helper call so the
+            # short circuit lives in one place for every backend that supports it.
             steps: list[ast.expr] = []
             for kind, key in e.steps:
                 if kind == "field":
                     steps.append(
                         ast.Tuple(
                             elts=[ast.Constant(value="field"), ast.Constant(value=key)],
+                            ctx=ast.Load(),
+                        )
+                    )
+                elif kind == "call":
+                    name, call_args = key
+                    steps.append(
+                        ast.Tuple(
+                            elts=[
+                                ast.Constant(value="call"),
+                                ast.Tuple(
+                                    elts=[
+                                        ast.Constant(value=name),
+                                        ast.List(
+                                            elts=[
+                                                self.translate_expr(arg)
+                                                for arg in call_args
+                                            ],
+                                            ctx=ast.Load(),
+                                        ),
+                                    ],
+                                    ctx=ast.Load(),
+                                ),
+                            ],
                             ctx=ast.Load(),
                         )
                     )

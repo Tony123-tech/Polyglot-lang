@@ -3879,18 +3879,27 @@ class RustCodegen:
     # ---- expressions ------------------------------------------------------
 
     def _opt_chain_to_rust(self, e: OptChain) -> str:
-        """`a?.f` on the native lane: one `match` per step, `None` short-circuits.
+        """`a?.f` / `a?.m(..)` on the native lane: one `match` on the subject.
 
-        Only field steps are supported in Round 1: an index step would have to
-        clone the element out of the `&T` that `Vec::get` returns, and that
-        decision belongs to a later round.
+        The subject is an `Option`, so it is matched once and every step is a
+        plain access on the value it binds. Only field and call steps are
+        supported: an index step would have to clone the element out of the
+        `&T` that `Vec::get` returns, and that decision belongs to a later
+        round.
+
+        A step whose value is itself an `Option` is not unwrapped here — this
+        lane has no type-directed step rule, so it would nest (`Some(Some(7))`).
+        The python lane does unwrap, and a program that hops through an
+        `Option`-valued field belongs there until this lane learns the types.
         """
 
-        def build(value: str, steps) -> str:
+        def access(value: str, steps) -> str:
             if not steps:
                 return f"Option::Some({value})"
             kind, key = steps[0]
-            if kind != "field":
+            if kind == "field":
+                return access(f"{value}.{key}", steps[1:])
+            if kind == "index":
                 raise UnsupportedNativePatternError(
                     "`?[i]` on the native lane is not lowered yet: use "
                     "`.get(i)` and match on it",
@@ -3898,16 +3907,18 @@ class RustCodegen:
                     e.col,
                     getattr(e, "span", None),
                 )
-            temp = f"_opt_{self._opt_counter}"
-            self._opt_counter += 1
-            inner = build(f"{temp}.{key}", steps[1:])
-            return (
-                f"match Option::Some({value}) {{ "
-                f"Option::Some({temp}) => {inner}, "
-                "Option::None => Option::None }"
-            )
+            name, call_args = key
+            arglist = ", ".join(self.expr_to_rust(arg) for arg in call_args)
+            return access(f"{value}.{name}({arglist})", steps[1:])
 
-        return build(self.expr_to_rust(e.base), list(e.steps))
+        temp = f"_opt_{self._opt_counter}"
+        self._opt_counter += 1
+        inner = access(temp, list(e.steps))
+        return (
+            f"match {self.expr_to_rust(e.base)} {{ "
+            f"Option::Some({temp}) => {inner}, "
+            "Option::None => Option::None }"
+        )
 
     def expr_to_rust(self, e: Expr) -> str:
         if isinstance(e, OptChain):

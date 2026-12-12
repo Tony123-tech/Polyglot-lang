@@ -684,6 +684,68 @@ def _antibug_rule_ids(record: bug_index.Record) -> list[Case]:
     ]
 
 
+def _optional_chain_call_step(record: bug_index.Record) -> list[Case]:
+    """`a?.m(..)` runs the method on the payload, never on the `Option`."""
+    return [
+        Case(
+            record.id,
+            "optional_chain_call_step",
+            "method-step-on-some",
+            "program",
+            {"stdout": ["Some(42)", "Some(30)", "None"]},
+            body="""
+struct Box { n: i64 }
+
+impl Box {
+    fn twice(self) -> i64 { self.n * 2 }
+    fn plus(self, add: i64) -> i64 { self.n + add }
+}
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 21 });
+    println!("{:?}", some?.twice());
+    println!("{:?}", some?.plus(9));
+    let none: Option<Box> = Option::None;
+    println!("{:?}", none?.twice());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "optional_chain_call_step",
+            "missing-member-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Box { n: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 1 });
+    println!("{:?}", some?.missing());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "optional_chain_call_step",
+            "index-step-is-still-a-step",
+            "program",
+            {"stdout": ["Some(5)", "None"]},
+            body="""
+struct Holder { xs: Vec<i64> }
+
+fn main() {
+    let h: Option<Holder> = Option::Some(Holder { xs: [4, 5, 6] });
+    println!("{:?}", h?.xs?[1]);
+    let none: Option<Holder> = Option::None;
+    println!("{:?}", none?.xs?[1]);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -702,6 +764,7 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "derive_attribute_list": _derive_attribute_list,
     "rtld_handle_value": _rtld_handle_value,
     "antibug_rule_ids": _antibug_rule_ids,
+    "optional_chain_call_step": _optional_chain_call_step,
 }
 
 

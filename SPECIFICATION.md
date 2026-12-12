@@ -2161,10 +2161,30 @@ fn head(xs: Option<Vec<i64>>) -> Option<i64> {
 ```
 
 The subject must be an `Option`; a non-`Option` subject is E014. A chain may
-contain any number of field and index steps in one expression, and an index
-step past the end of a sequence answers `Option::None` rather than panicking.
-Method steps (`x?.len()`) are not part of Round 1: they are refused by name
-(E003) instead of being lowered as a field read.
+contain any number of field, call and index steps in one expression, and an
+index step past the end of a sequence answers `Option::None` rather than
+panicking.
+
+A call step runs a method on the value the chain has reached so far, so a
+`None` subject skips the call instead of asking the `Option` to be callable:
+
+```poly
+fn twice(w: Option<Outer>) -> Option<i64> {
+    w?.scale(2)
+}
+
+fn head(w: Option<Bag>) -> Option<i64> {
+    w?.first()
+}
+```
+
+A method that answers `Option` is unwrapped like an `Option`-valued field, so
+`w?.first()` answers `Option<i64>`, not `Option<Option<i64>>`, and a `None`
+result short-circuits the remaining steps. A member name that does not exist on
+the value is E003 rather than `Option::None`: an absent optional step and a
+misspelled method are different defects. A plain `.` after a `?.` step applies
+to the `Option` the chain produced, so `w?.inner.x` is not a way to continue
+past a hop — write `w?.inner?.x`.
 
 ### 14.3 Trailing blocks
 
@@ -2294,7 +2314,7 @@ compared folded, so `lenght` against `Length` still matches. Hinting adds a
 | Feature | Python lane | Native (Rust) lane | c99 / zig / wasm / jit |
 | --- | --- | --- | --- |
 | `guard` | yes | yes (`let ... else`) | E003 by name |
-| `?.` field / index steps | yes | field steps yes, index steps E003 | E003 by name |
+| `?.` field / call / index steps | yes (an `Option`-returning method is unwrapped) | field and call steps yes, index steps E003; an `Option`-valued hop is not unwrapped | E003 by name |
 | trailing blocks | yes | yes (closure argument) | E003 by name |
 | the seven new Enumerable methods | yes | E003 by name | E003 by name |
 | `&.method` | yes | yes (method call) | E003 by name |

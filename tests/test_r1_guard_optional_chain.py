@@ -4,13 +4,40 @@ from __future__ import annotations
 
 import contextlib
 import io
+from collections.abc import Iterator
+from dataclasses import fields, is_dataclass
+from typing import Any
 
 import pytest
 
 from backends.errors import GuardError
 from backends.registry import get_backend
+from backends.rust.codegen import RustCodegen
+from compiler.core.ast_nodes import OptChain
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
+
+
+def _walk(node: Any) -> Iterator[Any]:
+    """Yield every node in the tree so a test can find one node by class."""
+    yield node
+    if not is_dataclass(node):
+        return
+    for field in fields(node):
+        value = getattr(node, field.name)
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                if is_dataclass(item):
+                    yield from _walk(item)
+        elif is_dataclass(value):
+            yield from _walk(value)
+
+
+def _first_opt_chain(tree: Any) -> OptChain:
+    for node in _walk(tree):
+        if isinstance(node, OptChain):
+            return node
+    raise AssertionError("the program holds no optional chain")
 
 
 def run(source: str) -> list[str]:
@@ -128,3 +155,131 @@ fn main() {
 }
 """
     ) == ["Some(3)", "None"]
+
+
+def test_optional_chain_mixes_field_and_index_steps() -> None:
+    """`a?.xs?[i]`: the index is a step of the chain, not of the `Option`."""
+    assert run(
+        """
+struct Holder { xs: Vec<i64>, name: String }
+
+fn main() {
+    let h: Option<Holder> = Option::Some(Holder { xs: [4, 5, 6], name: "h" });
+    println!("{:?}", h?.xs?[1]);
+    println!("{:?}", h?.xs?[9]);
+    let none: Option<Holder> = Option::None;
+    println!("{:?}", none?.xs?[1]);
+}
+"""
+    ) == ["Some(5)", "None", "None"]
+
+
+def test_optional_chain_method_step_runs_on_the_wrapped_value() -> None:
+    """`a?.m(..)` calls `m` on the value inside the `Option`, or skips it."""
+    assert run(
+        """
+struct Box { n: i64 }
+
+impl Box {
+    fn twice(self) -> i64 { self.n * 2 }
+    fn plus(self, add: i64) -> i64 { self.n + add }
+}
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 21 });
+    println!("{:?}", some?.twice());
+    println!("{:?}", some?.plus(9));
+    let none: Option<Box> = Option::None;
+    println!("{:?}", none?.twice());
+}
+"""
+    ) == ["Some(42)", "Some(30)", "None"]
+
+
+def test_optional_chain_method_step_unwraps_an_option_result() -> None:
+    """A method that answers `Option` hops like an `Option`-valued field."""
+    assert run(
+        """
+struct Bag { xs: Vec<i64> }
+
+impl Bag {
+    fn head(self) -> Option<i64> { self.xs.first() }
+}
+
+fn main() {
+    let full: Option<Bag> = Option::Some(Bag { xs: [8, 9] });
+    println!("{:?}", full?.head());
+    let empty: Option<Bag> = Option::Some(Bag { xs: [] });
+    println!("{:?}", empty?.head());
+}
+"""
+    ) == ["Some(8)", "None"]
+
+
+def test_optional_chain_method_step_keeps_a_trailing_block() -> None:
+    assert run(
+        """
+struct Box { n: i64 }
+
+impl Box {
+    fn apply(self, f: fn(i64) -> i64) -> i64 { f(self.n) }
+}
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 10 });
+    println!("{:?}", some?.apply { |v| v + 1 });
+    let none: Option<Box> = Option::None;
+    println!("{:?}", none?.apply { |v| v + 1 });
+}
+"""
+    ) == ["Some(11)", "None"]
+
+
+def test_optional_chain_step_member_must_exist() -> None:
+    """A misspelled step is a defect, not an absent value: it must not be `None`."""
+    with pytest.raises(AttributeError):
+        run(
+            """
+struct Box { n: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 1 });
+    println!("{:?}", some?.missing());
+}
+"""
+        )
+
+
+def test_optional_chain_parses_a_call_step() -> None:
+    """`a?.m(1, 2)` is one `OptChain` whose second step carries the arguments."""
+    chain = _first_opt_chain(parse(lex("fn main() { let x = a?.b?.m(1, 2); }")))
+    assert [kind for kind, _key in chain.steps] == ["field", "call"]
+    assert chain.steps[1][1][0] == "m"
+    assert len(chain.steps[1][1][1]) == 2
+
+
+def test_native_lane_matches_the_subject_once() -> None:
+    """The subject is the `Option`, so one `match` binds it for every step."""
+    rust = RustCodegen().generate(
+        parse(
+            lex(
+                """
+struct Box { n: i64 }
+
+impl Box {
+    fn twice(self) -> i64 { self.n * 2 }
+}
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 21 });
+    println!("{:?}", some?.twice());
+}
+"""
+            )
+        )
+    )
+    assert (
+        "match some { Option::Some(_opt_0) => "
+        "Option::Some(_opt_0.twice()), Option::None => Option::None }"
+    ) in rust
+    assert "Option::Some(some)" not in rust

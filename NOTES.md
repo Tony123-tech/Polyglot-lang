@@ -4715,6 +4715,35 @@ passes.
 reason the document gives" are different guarantees, and only the first one was
 ever checked.
 
+## `a?.m()` — the chain's `Option` called as a method
+
+**Symptom:** `some?.twice()` on `Option<Box>` compiled and then raised
+`TypeError: '_Option' object is not callable` with `at: <unknown>`. On the
+native lane the same source emitted `match Option::Some(a) { … }`, which wraps a
+subject that is already an `Option`, so no step after the first hop can
+type-check once the method call is in the expression.
+
+**Cause:** two separate gaps. The `?.` postfix appended a field step and
+`continue`d, so the `(` that followed the member name was left to the generic
+postfix call and became `Call(OptChain, ..)` — a call on the chain's result. And
+the native lowering treated the subject as a plain value, so a second step
+matched `Option::Some(subject)` and bound the `Option` itself rather than its
+payload.
+
+**Fix:** `a?.m(..)` and `a?.m { .. }` are now a `("call", (name, args))` step
+read inside the `?.` branch, so a `None` subject skips the call. The Python
+helper resolves the method on the value it has reached and raises when the name
+does not exist (E003, not `None`), unwraps an `Option`-returning method the way
+it already unwrapped an `Option`-valued field, and the native lane matches the
+subject once and then takes plain accesses. `test_optional_chain_method_step_*`
+and `test_native_lane_matches_the_subject_once` pass.
+
+**Lesson:** a postfix operator that only claims part of its own syntax (`?.`
+without the call that follows the name) hands the rest to a neighbour, and the
+neighbour's semantics are wrong in a way no parser test can see. The spec said
+method steps were "refused by name (E003)"; nothing refused them, because the
+refusal was never written — the feature was not declined, it was forgotten.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5019,4 +5048,15 @@ attribute's brace the body and the field lookup fails with
 - Note-section: A hex literal with a unit suffix — right rejection, wrong code
 - Spec-ref: 14.8
 - Gen-template: unit_suffix_on_hex
+<!-- END BUG -->
+
+<!-- BUG: optional-chain-call-step -->
+- Area: optional chaining `?.`, a method step
+- Symptom: `some?.twice()` on `Option<Box>` raised `TypeError: '_Option' object is not callable`, and the native lane wrapped the already-optional subject as `Option::Some(subject)`
+- Root: the `?.` postfix claimed only the member name, so the following `(` became a call on the chain's result; the native lane also wrapped the subject as a plain value
+- Fixed: true
+- Fix-commit: PENDING
+- Note-section: `a?.m()` — the chain's `Option` called as a method
+- Spec-ref: 14.2
+- Gen-template: optional_chain_call_step
 <!-- END BUG -->
