@@ -372,20 +372,19 @@ fn main() {
 def test_field_check_leaves_an_untracked_receiver_alone() -> None:
     """A subject the front end cannot name still answers at run time.
 
-    A free function's declaration is now readable, so the untracked case is an
-    associated function (`Point::make()`), whose answer the chain resolver does
-    not follow. The run-time helper is the backstop there, and it reports the
-    same E003.
+    Free functions, associated functions and calls on a known receiver are all
+    typed now, so the untracked case is a function held in a binding: its
+    declared answer is not reachable from the call's spelling. The run-time
+    helper is the backstop there, and it reports the same E003.
     """
     source = """
 struct Point { x: i32 }
 
-impl Point {
-    fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
-}
+fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
 
 fn main() {
-    let r = Point::make()?.missing;
+    let f = make;
+    let r = f()?.missing;
 }
 """
     _check_only(source)
@@ -393,6 +392,103 @@ fn main() {
         run(source)
     assert raised.value.code == "E003"
     assert "`missing` is not a field on Point" in str(raised.value)
+
+
+def test_an_associated_function_subject_is_typed() -> None:
+    """`Point::make()?.x` reads the declaration, with the payload named."""
+    from backends.errors import OptionalChainSubjectError, TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i64 }
+
+impl Point {
+    fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
+    fn plain() -> Point { Point { x: 1 } }
+}
+
+fn main() {
+    let r = Point::make()?.missing;
+}
+"""
+        )
+    assert raised.value.code == "E003"
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only(
+            """
+struct Point { x: i64 }
+
+impl Point {
+    fn plain() -> Point { Point { x: 1 } }
+}
+
+fn main() {
+    let r = Point::plain()?.x;
+}
+"""
+        )
+    assert raised.value.code == "E014"
+
+
+def test_a_method_call_subject_is_typed() -> None:
+    """`p.get()?.x` is typed from the `impl` block that declares `get`."""
+    from backends.errors import OptionalChainSubjectError, TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i64 }
+
+impl Point {
+    fn get(self) -> Option<Point> { Option::Some(Point { x: 2 }) }
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    let r = p.get()?.missing;
+}
+"""
+        )
+    assert raised.value.code == "E003"
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only(
+            """
+struct Point { x: i64 }
+
+impl Point {
+    fn get_plain(self) -> Point { Point { x: 2 } }
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    let r = p.get_plain()?.x;
+}
+"""
+        )
+    assert raised.value.code == "E014"
+
+
+def test_a_method_call_subject_still_reads_a_real_field() -> None:
+    """The new subject shapes never refuse a chain that names a real field."""
+    assert run(
+        """
+struct Point { x: i64 }
+
+impl Point {
+    fn get(self) -> Option<Point> { Option::Some(Point { x: 2 }) }
+    fn make() -> Option<Point> { Option::Some(Point { x: 3 }) }
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{:?}", p.get()?.x);
+    println!("{:?}", Point::make()?.x);
+}
+"""
+    ) == ["Some(2)", "Some(3)"]
 
 
 def test_field_check_ignores_tuple_and_exception_fields() -> None:
@@ -492,19 +588,49 @@ fn main() {
     ) == ["true", "1", "false"]
 
 
-def test_option_member_table_matches_the_runtime_class() -> None:
-    """The refusal list and `_Option` cannot drift apart."""
+def test_option_member_table_reads_the_runtime_class() -> None:
+    """The refusal list is the class, not a copy that can lose a member."""
     import inspect
 
-    from backends.python.translator import _OPTION_MEMBERS, _Option
+    from backends.python import translator as py
 
-    declared = {
+    instance_methods = {
         name
-        for name, member in inspect.getmembers(_Option, predicate=callable)
-        if not name.startswith("_") and name not in {"some", "none"}
+        for name, member in inspect.getmembers(py._Option, inspect.isfunction)
+        if not name.startswith("_")
     }
-    assert declared <= _OPTION_MEMBERS
-    assert len(_OPTION_MEMBERS) >= 20
+    assert py._OPTION_MEMBERS == instance_methods
+    assert {"is_some", "unwrap", "map", "ok_or_else"} <= py._OPTION_MEMBERS
+    # A constructor and a dunder are not members a `.` may name.
+    assert "some" not in py._OPTION_MEMBERS
+    assert "__eq__" not in py._OPTION_MEMBERS
+
+
+def test_a_member_the_class_gains_is_accepted_without_editing_a_list() -> None:
+    """Add a method to `_Option` and the `.`-after-a-hop check follows it."""
+    from backends.python import translator as py
+
+    def probe_member(self: object) -> int:
+        return 1
+
+    before = py._OPTION_MEMBERS
+    py._Option.probe_member = probe_member  # type: ignore[attr-defined]
+    py._OPTION_MEMBERS = py._option_member_names(py._Option)
+    try:
+        assert "probe_member" in py._OPTION_MEMBERS
+        _check_only(
+            """
+struct Box { b: i64 }
+
+fn main() {
+    let o: Option<Box> = Option::Some(Box { b: 1 });
+    println!("{}", o?.b.probe_member());
+}
+"""
+        )
+    finally:
+        del py._Option.probe_member  # type: ignore[attr-defined]
+        py._OPTION_MEMBERS = before
 
 
 def test_optional_chain_parses_a_call_step() -> None:

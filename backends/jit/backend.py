@@ -23,6 +23,7 @@ from backends.jit.codegen_arm64 import CompiledProgram, compile_program
 from backends.jit.errors import (
     JITError,
     JITRuntimeError,
+    JITUnavailableError,
     JITUnsupportedError,
 )
 from backends.jit.ir import (
@@ -160,7 +161,7 @@ class JITBackend(BackendBase):
     def compile(self, program: Program) -> dict[str, Any]:
         self._check_trust()
         if not is_supported_host():
-            raise JITUnsupportedError(
+            raise JITUnavailableError(
                 "the JIT backend requires macOS on Apple Silicon (arm64)"
             )
         lowered = lower_program(monomorphize(program))

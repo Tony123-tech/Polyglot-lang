@@ -93,7 +93,13 @@ _COMPARISON = {
 
 
 class WasmUnsupportedError(RuntimeError):
-    """Raised when a node cannot be lowered by the WASM subset backend."""
+    """Raised when a node cannot be lowered by the WASM subset backend.
+
+    E003 is the construct-level code; a capability the module cannot provide
+    answers E013 instead (see `WasmUnavailableError` below).
+    """
+
+    code = "E003"
 
     def __init__(self, message: str, node: Any | None = None) -> None:
         self.node = node
@@ -112,14 +118,16 @@ class WasmUnavailableError(WasmUnsupportedError):
 
     ``E013`` is the stable code for "this construct needs a host the WASM
     module does not have" - file systems, sockets, process state, clocks,
-    randomness and the interactive ``input``/``eprint`` builtins. The message
-    keeps the code so a host can branch on it without parsing prose.
+    randomness and the interactive ``input``/``eprint`` builtins. The class
+    carries the code, so the message no longer repeats it: `api/cli.py` prints
+    `error[E013]` and `_error_payload` reports `code: "E013"` for a host that
+    branches on the payload rather than on prose.
     """
 
     code = "E013"
 
     def __init__(self, message: str, node: Any | None = None) -> None:
-        super().__init__(f"E013: {message} (not available on the wasm backend)", node)
+        super().__init__(f"{message} (not available on the wasm backend)", node)
 
 
 class WasmRuntimeUnavailableError(RuntimeError):

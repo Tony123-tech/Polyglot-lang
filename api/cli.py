@@ -176,7 +176,11 @@ def _format_five_line_english(error: Exception) -> str:
     help_text = "fix the reported error and try again"
     note = error.__class__.__name__
     runtime_failure = getattr(error, "runtime_failure", False)
-    code = getattr(error, "code", None) if runtime_failure else None
+    # A class that declares a code is asking to be printed with it. Before,
+    # only runtime failures were read, so `WasmUnavailableError.code = "E013"`
+    # and the c99 / wasm / jit refusals printed codelessly while SPEC 14.9 and
+    # `docs/backend-matrix.md` promised a code.
+    code = getattr(error, "code", None)
     # A Python exception that reaches the CLI has no code only because the
     # language check did not catch it first. Surface it as E003 with a
     # language-shaped headline instead of leaking `name 'x' is not defined`

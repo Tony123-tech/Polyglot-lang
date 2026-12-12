@@ -2897,36 +2897,30 @@ class _OnceLock:
 
 
 # What `_Option` answers directly, so a `.` after a `?.` chain can be judged.
-# The list follows the class below; a member added there must be added here,
-# and `tests/test_r1_guard_optional_chain.py` holds a control that reads the
-# class itself and refuses to let the two drift.
-_OPTION_MEMBERS = frozenset(
-    {
-        "is_some",
-        "is_none",
-        "unwrap",
-        "unwrap_or",
-        "map",
-        "unwrap_or_else",
-        "and_then",
-        "or_else",
-        "filter",
-        "transpose",
-        "zip",
-        "iter",
-        "insert",
-        "get_or_insert",
-        "get_or_insert_with",
-        "map_or",
-        "map_or_else",
-        "is_some_and",
-        "is_none_or",
-        "replace",
-        "take",
-        "ok_or",
-        "ok_or_else",
-    }
-)
+# Filled from the class itself at module import (see the assignment after
+# `class _Option`), so a member the wrapper gains is a member the check knows.
+_OPTION_MEMBERS: frozenset[str] = frozenset()
+
+
+def _option_member_names(cls: type) -> frozenset[str]:
+    """The instance methods `_Option` answers, read off the class itself.
+
+    A `.` after a `?.` hop is checked against this set, and the set used to be
+    copied by hand from the class below — a list that can silently lose a
+    member the class gained. `inspect.getmembers(cls, isfunction)` keeps plain
+    functions only, so `some`/`none` (classmethods) and `__eq__`/`__repr__`
+    (dunders) stay out: `opt.is_some()` is a call on the wrapper, while
+    `Option::some(x)` is a constructor and `opt.some()` was never legal.
+    """
+    import inspect
+
+    return frozenset(
+        name
+        for name, _member in inspect.getmembers(cls, inspect.isfunction)
+        if not name.startswith("_")
+    )
+
+
 # Methods the language rewrites for any value, so they survive on an `Option`.
 _OPTION_PASSTHROUGH_METHODS = frozenset({"clone", "into_iter", "to_owned"})
 # `Option` methods the translator lowers to a free helper rather than to a
@@ -3074,6 +3068,9 @@ class _Option:
         if self._is_some:
             return f"Some({self._value!r})"
         return "None"
+
+
+_OPTION_MEMBERS = _option_member_names(_Option)
 
 
 # `derive(Hash)` and `derive(Ord)` promise a total order and a hash, and a
@@ -4529,6 +4526,9 @@ class Translator:
         # no longer carries. Filled in pass 1 like every other type table.
         self._function_return_nodes: dict[str, Type] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
+        # The same answers as nodes, so a `?.` chain can read the `Option<T>`
+        # payload of `S::make()` or `s.make()` and not only its name.
+        self._method_return_nodes: dict[tuple[str, str], Type] = {}
         self.generic_struct_names: set[str] = set()
         self.generic_type_names: set[str] = set()
         self.type_aliases: dict[str, Type] = {}
@@ -4632,6 +4632,7 @@ class Translator:
         self._function_return_types.clear()
         self._function_return_nodes.clear()
         self._method_return_types.clear()
+        self._method_return_nodes.clear()
         self.impl_blocks.clear()
         self._extend_helpers.clear()
         # Pass 1: collect struct / enum / impl names.
@@ -4761,12 +4762,26 @@ class Translator:
                 if self._is_extend_impl(item):
                     for method in item.items:
                         if isinstance(method, FnDecl):
+                            if (target, method.name) in self._extend_helpers:
+                                from backends.errors import UpdateExtensionError
+
+                                raise UpdateExtensionError(
+                                    f"two `#[extend]` blocks declare `{method.name}`"
+                                    f" on {target}",
+                                    getattr(method, "line", 0),
+                                    getattr(method, "col", 0),
+                                    getattr(method, "span", None),
+                                )
                             self._extend_helpers[target, method.name] = (
                                 self._extend_helper_name(target, method.name)
                             )
                             self._method_return_types[target, method.name] = (
                                 self._binding_type_name(method.ret)
                             )
+                            if method.ret is not None:
+                                self._method_return_nodes[target, method.name] = (
+                                    method.ret
+                                )
                     continue
                 self.impl_blocks.setdefault(target, []).append(item)
                 if isinstance(item.trait, TypeName):
@@ -4779,6 +4794,8 @@ class Translator:
                         self._method_return_types[(target, method.name)] = (
                             self._binding_type_name(method.ret)
                         )
+                        if method.ret is not None:
+                            self._method_return_nodes[target, method.name] = method.ret
 
         # Copy-ness of a struct may depend on another `#[derive(Copy)]` struct
         # declared later in the file, so resolve it to a fixed point before
@@ -8563,6 +8580,35 @@ class Translator:
             return payload.name
         return None
 
+    def _call_declared_type(self, subject: Expr) -> Type | None:
+        """The declared answer of a call, free function or method alike.
+
+        Three shapes answer: a free function (`make()`), an associated function
+        (`Point::make()`), and a method call whose receiver type the front end
+        already knows (`s.make()`). Everything else — a function held in a
+        binding, a method on a receiver of unknown type, an `impl` this program
+        does not declare — answers None and leaves the chain alone.
+        """
+        name = self._call_fn_name(subject)
+        if name is not None:
+            return self._function_return_nodes.get(name)
+        if isinstance(subject, MethodCall):
+            target = self._expr_struct_type(subject.receiver)
+            if target is None:
+                return None
+            return self._method_return_nodes.get((target, subject.method))
+        if isinstance(subject, Call) and isinstance(subject.func, Path):
+            segments = list(subject.func.segments)
+            if len(segments) < 2:
+                return None
+            target = segments[-2]
+            if target == "Self":
+                target = self._current_impl_type
+            if target is None:
+                return None
+            return self._method_return_nodes.get((target, segments[-1]))
+        return None
+
     def _call_declared_name(self, subject: Expr) -> str | None:
         """The declared answer of a free-function call, when it is a plain name.
 
@@ -8573,10 +8619,7 @@ class Translator:
         a function this program does not declare all answer None and leave the
         chain unchecked, exactly as an unresolved binding does.
         """
-        name = self._call_fn_name(subject)
-        if name is None:
-            return None
-        declared = self._function_return_nodes.get(name)
+        declared = self._call_declared_type(subject)
         if not isinstance(declared, TypeName):
             return None
         resolved = self._resolve_alias_type(declared)
@@ -8596,10 +8639,7 @@ class Translator:
 
     def _call_option_payload(self, subject: Expr) -> str | None:
         """The `T` in a `fn ... -> Option<T>`, when the call names one."""
-        name = self._call_fn_name(subject)
-        if name is None:
-            return None
-        return self._option_value_type_name(self._function_return_nodes.get(name))
+        return self._option_value_type_name(self._call_declared_type(subject))
 
     def _chain_subject_struct(self, subject: Expr) -> str | None:
         """The struct a `?.` chain runs on, when the annotation names one."""
@@ -12009,14 +12049,27 @@ class Translator:
         if isinstance(e, StructUpdate):
             # R1-3: `base with { f: v }` copies the struct and overwrites fields.
             base = e.base
-            known: set[str] | None = None
-            if isinstance(base, Ident):
-                struct_type = self._binding_types.get(base.name)
-                if struct_type is not None:
-                    known = self.struct_fields.get(struct_type)
-            if known is not None:
-                from backends.errors import UpdateExtensionError
+            from backends.errors import UpdateExtensionError
 
+            base_type = self._expr_struct_type(base)
+            if base_type is None:
+                base_type = self._known_expr_type(base)
+            known: set[str] | None = None
+            struct_type = base_type
+            if base_type is not None:
+                struct_type = base_type.split(":", 1)[0]
+                known = self.struct_fields.get(struct_type)
+                if known is None:
+                    # A scalar, a collection, an `Option` or a host type has no
+                    # fields to replace, and the emit path would have read one
+                    # off the value at run time (`list has no field ...`).
+                    raise UpdateExtensionError(
+                        f"`with` needs a struct, but `{struct_type}` is not one",
+                        e.line,
+                        e.col,
+                        getattr(e, "span", None),
+                    )
+            if known is not None:
                 for field_name, _value in e.fields:
                     if field_name not in known:
                         raise UpdateExtensionError(

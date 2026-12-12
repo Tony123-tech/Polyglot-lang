@@ -299,8 +299,14 @@ class C99UnsupportedError(NotImplementedError):
     """The AST contains a construct this backend does not emit.
 
     The message names the construct rather than the node class, because the
-    message is read by the person holding the source file.
+    message is read by the person holding the source file. The code is E003
+    (`translation error (unsupported construct)`) — the same meaning it has on
+    the python lane: the source is fine, this lane cannot express it. The
+    matrix in `docs/backend-matrix.md` and SPEC 14.9 promise a code, so the
+    class has to carry one (`api/cli.py` prints it).
     """
+
+    code = "E003"
 
     def __init__(self, feature: str, line: int = 0) -> None:
         self.feature = feature
