@@ -1,0 +1,14 @@
+// bug: extend-method-unregistered
+// template: extend_method_helper
+// expect: stdout ['HELLO!']
+#[extend]
+impl String {
+    fn shout(&self) -> String {
+        self.to_upper() + "!"
+    }
+}
+
+fn main() {
+    let loud = "hello".shout();
+    println!(loud);
+}

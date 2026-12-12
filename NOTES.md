@@ -4763,7 +4763,7 @@ when the rule lands.
 - Fix-commit: faecce8
 - Note-section: The Linux CI segfault — `RTLD_DEFAULT` is not -2 everywhere
 - Spec-ref: 10.147
-- Gen-template: none
+- Gen-template: rtld_handle_value
 <!-- END BUG -->
 
 <!-- BUG: derive-list-ignored -->
@@ -4774,7 +4774,7 @@ when the rule lands.
 - Fix-commit: dc19f0f
 - Note-section: Derive was a comment, and `{:?}` was Python's repr
 - Spec-ref: 8.7
-- Gen-template: none
+- Gen-template: derive_attribute_list
 <!-- END BUG -->
 
 <!-- BUG: parity-stage-missing-backend -->
@@ -4786,6 +4786,7 @@ when the rule lands.
 - Note-section: Issue #5 — the parity stage checked a backend it had never installed
 - Spec-ref: 13.2
 - Gen-template: none
+- Template-note: the fix is a gate property (a requested backend must be installed before any case runs), so the case is CI's own run rather than a program
 <!-- END BUG -->
 
 <!-- BUG: incremental-rebuild-warm-scope -->
@@ -4797,6 +4798,7 @@ when the rule lands.
 - Note-section: The incremental-rebuild test was timing a warm scope
 - Spec-ref: 8.2
 - Gen-template: none
+- Template-note: the case needs cargo and a cold crate build; it lives in tests/test_native_skeleton.py behind the toolchain gate
 <!-- END BUG -->
 
 <!-- BUG: python-310-grammar -->
@@ -4807,6 +4809,7 @@ when the rule lands.
 - Fix-commit: 8918f8e
 - Note-section: Reading the source on Python 3.10
 - Gen-template: none
+- Template-note: the case needs a Python 3.10 interpreter to compile the tree; ruff's target-version and CI's matrix carry it
 <!-- END BUG -->
 
 <!-- BUG: wasm-string-heap-overlap -->
@@ -4818,6 +4821,7 @@ when the rule lands.
 - Note-section: WASM strings — memory that overlapped its own data segment
 - Spec-ref: 13.2.7
 - Gen-template: none
+- Template-note: the case needs wasmtime to instantiate, and the Python lowering cannot emit the aggregate in this program
 <!-- END BUG -->
 
 <!-- BUG: antibug-cite-wrong-id -->
@@ -4827,7 +4831,7 @@ when the rule lands.
 - Fixed: true
 - Fix-commit: 57e29c4
 - Note-section: 100 anti-bug rules — the ids are claims, not labels
-- Gen-template: none
+- Gen-template: antibug_rule_ids
 <!-- END BUG -->
 
 ## Front-end hardening — five parser defects, fixed
@@ -4915,6 +4919,7 @@ attribute's brace the body and the field lookup fails with
 - Note-section: Front-end hardening — five parser defects, fixed
 - Spec-ref: 6.5
 - Gen-template: none
+- Template-note: a case would need a lexer that emits trivia, which would test the fake rather than the slice
 <!-- END BUG -->
 
 <!-- BUG: lexer-string-token-span -->
@@ -4958,7 +4963,7 @@ attribute's brace the body and the field lookup fails with
 - Fix-commit: c021224
 - Note-section: `#[extend]` — an attribute the method table never reads
 - Spec-ref: 14.6
-- Gen-template: none
+- Gen-template: extend_method_helper
 <!-- END BUG -->
 
 <!-- BUG: method-reference-not-callable -->
@@ -4969,7 +4974,7 @@ attribute's brace the body and the field lookup fails with
 - Fix-commit: c021224
 - Note-section: `&.m` — a method reference lowered to a value
 - Spec-ref: 14.3
-- Gen-template: none
+- Gen-template: method_reference_member
 <!-- END BUG -->
 
 <!-- BUG: guard-option-falls-through -->
@@ -4980,7 +4985,7 @@ attribute's brace the body and the field lookup fails with
 - Fix-commit: c021224
 - Note-section: Guard on an `Option` — `None` is truthy, so the guard falls through
 - Spec-ref: 14.1
-- Gen-template: none
+- Gen-template: guard_option_none
 <!-- END BUG -->
 
 <!-- BUG: unit-as-conversion-refused -->
@@ -4991,7 +4996,7 @@ attribute's brace the body and the field lookup fails with
 - Fix-commit: c021224
 - Note-section: `as` between declared unit scales — the conversion the error tells you to write
 - Spec-ref: 14.8
-- Gen-template: none
+- Gen-template: unit_declared_scale
 <!-- END BUG -->
 
 <!-- BUG: question-in-scope-refused -->
@@ -5002,7 +5007,7 @@ attribute's brace the body and the field lookup fails with
 - Fix-commit: c021224
 - Note-section: `?` inside a scope — refused as a parse error the parser never raised
 - Spec-ref: 15.2
-- Gen-template: none
+- Gen-template: scope_question_bind
 <!-- END BUG -->
 
 <!-- BUG: hex-suffix-wrong-code -->
@@ -5013,5 +5018,5 @@ attribute's brace the body and the field lookup fails with
 - Fix-commit: c021224
 - Note-section: A hex literal with a unit suffix — right rejection, wrong code
 - Spec-ref: 14.8
-- Gen-template: none
+- Gen-template: unit_suffix_on_hex
 <!-- END BUG -->

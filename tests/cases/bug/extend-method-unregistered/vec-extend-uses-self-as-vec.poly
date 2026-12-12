@@ -1,0 +1,17 @@
+// bug: extend-method-unregistered
+// template: extend_method_helper
+// expect: stdout ['6']
+#[extend]
+impl Vec<i64> {
+    fn total(&self) -> i64 {
+        self.iter().fold(0, |acc, v| acc + v)
+    }
+}
+
+fn main() {
+    let mut values: Vec<i64> = Vec::new();
+    values.push(1);
+    values.push(2);
+    values.push(3);
+    println!(values.total());
+}

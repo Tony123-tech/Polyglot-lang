@@ -21,6 +21,7 @@ A record is a claim about history, so it carries the commit that fixed it.
 - Note-section: <the exact text after "## " in NOTES.md>
 - Spec-ref: <SPEC clause>         (optional)
 - Gen-template: <names> | none    (comma-separated, lowercase snake_case)
+- Template-note: <why none>       (required with `none`, forbidden otherwise)
 <!-- END BUG -->
 ```
 
@@ -40,31 +41,40 @@ Rules the index enforces:
   record points at the long form instead of paraphrasing it.
 - `Gen-template` is `none` or a comma-separated list of template names
   (`scope_let_chain`, `scope_struct_literal`, ...). `none` means "no edge-case
-  family is derivable from this incident yet". A name is a promise in the
-  other direction: `tools/corner_cases.py` runs every name in the index or
-  fails, so a name it does not implement cannot be silently skipped (AB-098),
-  and a template no record names fails the same way.
+  family is derivable from this incident yet", and it must carry
+  `Template-note`, one line saying why. A name is a promise in the other
+  direction: `tools/corner_cases.py` runs every name in the index or fails, so
+  a name it does not implement cannot be silently skipped (AB-098), a template
+  that produces no case fails, and a template no record names fails the same
+  way. `Template-note` on a record that does name templates is an error: the
+  note replaces the cases, it does not decorate them.
 - Blocks are delimited by `<!-- BUG: id -->` and `<!-- END BUG -->`; a
   stray opener or closer is an error, not a comment.
 
 ## Status
 
-`tools/corner_cases.py` exists and reads these blocks. `make bug-index` holds
-the records; `make corner-cases` expands them into `tests/cases/bug/`;
+`tools/corner_cases.py` reads these blocks. `make bug-index` holds the
+records; `make corner-cases` expands them into `tests/cases/bug/`;
 `make corner-cases-check` (part of `make check`) fails when a record was
 edited without regenerating, or when a template name and an implementation
-drifted apart in either direction.
+drifted apart in either direction; `make corner-cases-report` prints the ledger
+— one row per record with its templates, its case count, or its
+`Template-note`.
 
-The current index holds 14 records, all fixed. Five of them carry templates —
-`scope-body-misparse` (`scope_let_chain`, `scope_struct_literal`, `scope_empty`),
-`string-new-bare-new` (`host_type_associated_fn`), and the four front-end
-records (`stmt_kind_defer`, `token_span_literal`, `group_mismatch`,
-`struct_body_anchor`); the rest say `none`, because their fix is pinned by a
-named test already. Fourteen cases come out of that, and all fourteen pass.
-
-`parser-guard-token-slice` is the one fixed record with `none`: its defect was
-a slice that leaned on the lexer emitting no trivia, and a case for it would
-need a lexer that emits trivia — testing the fake, not the slice.
+The current index holds 20 records, all fixed. Fifteen of them carry templates
+and produce 32 cases, all passing: the parser and front-end records
+(`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,
+`token_span_literal`, `group_mismatch`, `struct_body_anchor`),
+`rtld-default-not-null` (`rtld_handle_value`), `derive-list-ignored`
+(`derive_attribute_list`), `antibug-cite-wrong-id` (`antibug_rule_ids`), and the
+six R1/R2 records closed in `c021224` (`extend_method_helper`,
+`method_reference_member`, `guard_option_none`, `unit_declared_scale`,
+`scope_question_bind`, `unit_suffix_on_hex`). The remaining five say `none`
+with a `Template-note`: `parity-stage-missing-backend` (the case is CI's own
+run), `incremental-rebuild-warm-scope` (needs cargo), `python-310-grammar`
+(needs a 3.10 interpreter), `wasm-string-heap-overlap` (needs wasmtime),
+`parser-guard-token-slice` (would need a lexer that emits trivia, testing the
+fake rather than the slice).
 
 ## Templates
 
@@ -82,10 +92,18 @@ read, not in a placeholder string that has to be interpreted.
 | `token_span_literal` | probe | a string token's span includes both quotes; an identifier's span is unchanged (control) |
 | `group_mismatch` | probe | `{ [1, 2) }` is an error, not a group; nested generics still split (control) |
 | `struct_body_anchor` | probe | `struct Empty;` has no fields; an attribute's `{` is not the body |
+| `extend_method_helper` | program | `#[extend]` on `String`, `i64` and `Vec<i64>`; a plain `impl` stays a method (control) |
+| `method_reference_member` | program | `map(&.x)` reads a field; `map(&.len)` calls a language method (control) |
+| `guard_option_none` | program | a `None` takes the else branch; a `bool` guard is unchanged (control) |
+| `unit_declared_scale` | program | `as` folds a declared scale; an unrelated base unit is `E017` (control) |
+| `unit_suffix_on_hex` | program | `0x10_ms` is `E017`; `10_ms` still runs (control) |
+| `scope_question_bind` | program | two `?` bindings succeed; the first failure leaves the scope with the error |
+| `derive_attribute_list` | program | `#[derive(PartialEq, Debug)]` compares and prints the language shape; `{}` normalises a bool (control) |
+| `rtld_handle_value` | probe | `RTLD_DEFAULT` carries the platform's spelling (`-2` on darwin, `0` elsewhere) |
+| `antibug_rule_ids` | probe | `check_rule_sheet()` finds no rule or check citing a missing partner |
 
-`none` is the ninth name in the index and has no implementation: a case for
-`parser-guard-token-slice` would need a lexer that emits whitespace, so the
-record carries the reasoning instead of a test that cannot fail.
+`none` is not a template: it is the absence of one, and it now has to explain
+itself in `Template-note` so an oversight cannot look like a deliberate gap.
 
 ## What the generator does with a record
 
@@ -104,7 +122,10 @@ record carries the reasoning instead of a test that cannot fail.
 
    `probe` cases have no file: they are an expression against the front-end
    API and live in the manifest only.
-4. `Fixed: true` cases are regressions and must pass. `Fixed: false` cases
+4. Check the coverage: a record that names a template must produce at least one
+   case, and a record with `none` must carry its `Template-note`. `--report`
+   prints the same ledger for a reader.
+5. `Fixed: true` cases are regressions and must pass. `Fixed: false` cases
    carry `known_failure` and run as `xfail(strict=False)` — an unexpected
    pass is not a failure, because fixing the bug is the point. A `control`
    case asserts behaviour the defect never touched and is never marked, so it

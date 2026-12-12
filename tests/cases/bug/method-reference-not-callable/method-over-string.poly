@@ -1,0 +1,7 @@
+// bug: method-reference-not-callable
+// template: method_reference_member
+// expect: stdout ['[2, 3]']
+fn main() {
+    let ss = ["ab", "cde"];
+    println!("{:?}", ss.map(&.len));
+}

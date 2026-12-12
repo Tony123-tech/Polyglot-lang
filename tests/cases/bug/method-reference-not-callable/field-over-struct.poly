@@ -1,0 +1,12 @@
+// bug: method-reference-not-callable
+// template: method_reference_member
+// expect: stdout ['[3, 4]']
+struct Point { x: i64 }
+
+fn main() {
+    let mut ps: Vec<Point> = Vec::new();
+    ps.push(Point { x: 3 });
+    ps.push(Point { x: 4 });
+    let xs = ps.map(&.x);
+    println!("{:?}", xs);
+}

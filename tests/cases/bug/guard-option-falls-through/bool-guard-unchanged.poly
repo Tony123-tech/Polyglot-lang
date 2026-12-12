@@ -1,0 +1,11 @@
+// bug: guard-option-falls-through
+// template: guard_option_none
+// expect: stdout ['5 -1']
+fn check(n: i64) -> i64 {
+    guard n > 0 else { return -1 };
+    n
+}
+
+fn main() {
+    println!("{} {}", check(5), check(-5));
+}

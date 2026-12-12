@@ -1,0 +1,7 @@
+// bug: hex-suffix-wrong-code
+// template: unit_suffix_on_hex
+// expect: stdout None
+fn main() {
+    let t = 0x10_ms;
+    println!(t);
+}

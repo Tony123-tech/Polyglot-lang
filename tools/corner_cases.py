@@ -33,6 +33,17 @@ NOTES = ROOT / "NOTES.md"
 OUT = ROOT / "tests" / "cases" / "bug"
 MANIFEST = OUT / "manifest.json"
 
+# The names a `probe` expression may use. The runner imports exactly this table,
+# so a probe cannot reach a module the generator never published, and a template
+# cannot quietly depend on a name the runner does not bind.
+PROBE_MODULES: dict[str, str] = {
+    "parsing": "compiler.frontend.parsing",
+    "lexing": "compiler.frontend.lexing",
+    "trampoline": "runtime.hotpatch.trampoline",
+    "antibug": "tools.antibug",
+    "ctypes": "ctypes",
+}
+
 
 @dataclass
 class Case:
@@ -304,6 +315,375 @@ def _struct_body_anchor(record: bug_index.Record) -> list[Case]:
     ]
 
 
+def _extend_method_helper(record: bug_index.Record) -> list[Case]:
+    """A `#[extend]` method becomes a helper the receiver reaches by name."""
+    return [
+        Case(
+            record.id,
+            "extend_method_helper",
+            "string-extend",
+            "program",
+            {"stdout": ["HELLO!"]},
+            body="""
+#[extend]
+impl String {
+    fn shout(&self) -> String {
+        self.to_upper() + "!"
+    }
+}
+
+fn main() {
+    let loud = "hello".shout();
+    println!(loud);
+}
+""",
+        ),
+        Case(
+            record.id,
+            "extend_method_helper",
+            "numeric-extend",
+            "program",
+            {"stdout": ["21"]},
+            body="""
+#[extend]
+impl i64 {
+    fn triple(&self) -> i64 {
+        self * 3
+    }
+}
+
+fn main() {
+    println!(7.triple());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "extend_method_helper",
+            "vec-extend-uses-self-as-vec",
+            "program",
+            {"stdout": ["6"]},
+            body="""
+#[extend]
+impl Vec<i64> {
+    fn total(&self) -> i64 {
+        self.iter().fold(0, |acc, v| acc + v)
+    }
+}
+
+fn main() {
+    let mut values: Vec<i64> = Vec::new();
+    values.push(1);
+    values.push(2);
+    values.push(3);
+    println!(values.total());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "extend_method_helper",
+            "plain-impl-still-a-method",
+            "program",
+            {"stdout": ["8"]},
+            body="""
+struct Point { x: i64 }
+
+impl Point {
+    fn double(&self) -> i64 {
+        self.x * 2
+    }
+}
+
+fn main() {
+    let p = Point { x: 4 };
+    println!(p.double());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _method_reference_member(record: bug_index.Record) -> list[Case]:
+    """`&.m` reads a field and calls a method, and the type decides which."""
+    return [
+        Case(
+            record.id,
+            "method_reference_member",
+            "field-over-struct",
+            "program",
+            {"stdout": ["[3, 4]"]},
+            body="""
+struct Point { x: i64 }
+
+fn main() {
+    let mut ps: Vec<Point> = Vec::new();
+    ps.push(Point { x: 3 });
+    ps.push(Point { x: 4 });
+    let xs = ps.map(&.x);
+    println!("{:?}", xs);
+}
+""",
+        ),
+        Case(
+            record.id,
+            "method_reference_member",
+            "method-over-string",
+            "program",
+            {"stdout": ["[2, 3]"]},
+            body="""
+fn main() {
+    let ss = ["ab", "cde"];
+    println!("{:?}", ss.map(&.len));
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _guard_option_none(record: bug_index.Record) -> list[Case]:
+    """`guard p` over an `Option` takes the else branch when `p` is `None`."""
+    return [
+        Case(
+            record.id,
+            "guard_option_none",
+            "none-takes-else",
+            "program",
+            {"stdout": ["a=-1 b=5"]},
+            body="""
+struct Point { x: i64 }
+
+fn pick(p: Option<Point>) -> i64 {
+    guard p else { return -1 };
+    p.unwrap().x
+}
+
+fn main() {
+    println!("a={} b={}", pick(None), pick(Some(Point { x: 5 })));
+}
+""",
+        ),
+        Case(
+            record.id,
+            "guard_option_none",
+            "bool-guard-unchanged",
+            "program",
+            {"stdout": ["5 -1"]},
+            body="""
+fn check(n: i64) -> i64 {
+    guard n > 0 else { return -1 };
+    n
+}
+
+fn main() {
+    println!("{} {}", check(5), check(-5));
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _unit_declared_scale(record: bug_index.Record) -> list[Case]:
+    """`as` folds the declared scale; an unrelated base unit still refuses."""
+    return [
+        Case(
+            record.id,
+            "unit_declared_scale",
+            "km-and-h-to-base",
+            "program",
+            {"stdout": ["6.25"]},
+            body="""
+unit s;
+unit h = 3600 s;
+unit m;
+unit km = 1000 m;
+
+fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> {
+    d / t
+}
+
+fn main() {
+    let d: f64<km> = 12.5;
+    let t: f64<h> = 2.0;
+    println!(speed(d as f64<m>, t as f64<s>));
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unit_declared_scale",
+            "unrelated-base-unit-refused",
+            "program",
+            {"error": "E017"},
+            body="""
+unit m;
+unit km;
+
+fn main() {
+    let d: f64<km> = 1.0;
+    let z = d as f64<m>;
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _unit_suffix_on_hex(record: bug_index.Record) -> list[Case]:
+    """A unit suffix on a hex literal is E017, the code the spec assigns."""
+    return [
+        Case(
+            record.id,
+            "unit_suffix_on_hex",
+            "hex-suffix-refused",
+            "program",
+            {"error": "E017"},
+            body="""
+fn main() {
+    let t = 0x10_ms;
+    println!(t);
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unit_suffix_on_hex",
+            "decimal-suffix-still-works",
+            "program",
+            {"stdout": ["10"]},
+            body="""
+fn main() {
+    let t = 10_ms;
+    println!(t);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _scope_question_bind(record: bug_index.Record) -> list[Case]:
+    """`let x = e?;` in a scope is the bang-let: bind, or leave with the error."""
+    return [
+        Case(
+            record.id,
+            "scope_question_bind",
+            "two-successes",
+            "program",
+            {"stdout": ["30"]},
+            body="""
+fn one(n: i64) -> Result<i64, i64> {
+    if n > 0 { Ok(n) } else { Err(0) }
+}
+
+fn main() {
+    let r = result {
+        let x = one(5)?;
+        let y = one(6)?;
+        return x * y;
+    };
+    println!(r.unwrap());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "scope_question_bind",
+            "first-failure-short-circuits",
+            "program",
+            {"stdout": ["err 0"]},
+            body="""
+fn one(n: i64) -> Result<i64, i64> {
+    if n > 0 { Ok(n) } else { Err(0) }
+}
+
+fn main() {
+    let r = result {
+        let x = one(-2)?;
+        let y = one(6)?;
+        return x * y;
+    };
+    match r {
+        Ok(n) => println!("ok {}", n),
+        Err(e) => println!("err {}", e),
+    }
+}
+""",
+        ),
+    ]
+
+
+def _derive_attribute_list(record: bug_index.Record) -> list[Case]:
+    """`#[derive]` reads its arguments, and `{:?}` prints the language shape."""
+    return [
+        Case(
+            record.id,
+            "derive_attribute_list",
+            "partial-eq-and-debug",
+            "program",
+            {"stdout": ["true", "P { x: 1, flag: true }"]},
+            body="""
+#[derive(PartialEq, Debug)]
+struct P { x: i64, flag: bool }
+
+fn main() {
+    let a = P { x: 1, flag: true };
+    let b = P { x: 1, flag: true };
+    println!("{}", a == b);
+    println!("{:?}", a);
+}
+""",
+        ),
+        Case(
+            record.id,
+            "derive_attribute_list",
+            "display-normalises-a-bool",
+            "program",
+            {"stdout": ["true"]},
+            body="""
+fn main() {
+    println!("{}", true);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _rtld_handle_value(record: bug_index.Record) -> list[Case]:
+    """The dlsym handle is the platform's value, not one constant for both."""
+    return [
+        Case(
+            record.id,
+            "rtld_handle_value",
+            "platform-spelling",
+            "probe",
+            {"value": True},
+            expr=(
+                "trampoline.RTLD_DEFAULT.value "
+                "== ctypes.c_void_p(-2 if trampoline._DARWIN else 0).value"
+            ),
+        )
+    ]
+
+
+def _antibug_rule_ids(record: bug_index.Record) -> list[Case]:
+    """Every rule cites a check, and every check cites a rule."""
+    return [
+        Case(
+            record.id,
+            "antibug_rule_ids",
+            "sheet-and-checks-agree",
+            "probe",
+            {"value": 0},
+            expr="len(antibug.check_rule_sheet())",
+        )
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -313,6 +693,15 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "token_span_literal": _token_span_literal,
     "group_mismatch": _group_mismatch,
     "struct_body_anchor": _struct_body_anchor,
+    "extend_method_helper": _extend_method_helper,
+    "method_reference_member": _method_reference_member,
+    "guard_option_none": _guard_option_none,
+    "unit_declared_scale": _unit_declared_scale,
+    "unit_suffix_on_hex": _unit_suffix_on_hex,
+    "scope_question_bind": _scope_question_bind,
+    "derive_attribute_list": _derive_attribute_list,
+    "rtld_handle_value": _rtld_handle_value,
+    "antibug_rule_ids": _antibug_rule_ids,
 }
 
 
@@ -331,11 +720,35 @@ def expand(records: list[bug_index.Record]) -> tuple[list[Case], list[str]]:
                     f"{record.id}: template {template!r} has no implementation"
                 )
                 continue
-            cases.extend(maker(record))
+            produced = maker(record)
+            if not produced:
+                problems.append(f"{record.id}: template {template!r} produced no case")
+            cases.extend(produced)
 
     for name in sorted(set(TEMPLATES) - named):
         problems.append(f"template {name!r} is implemented but no record names it")
     return cases, problems
+
+
+def coverage(
+    records: list[bug_index.Record], cases: list[Case]
+) -> list[tuple[str, str, int, str]]:
+    """One row per record: its templates, how many cases they produced, or why none."""
+    by_bug: dict[str, int] = {}
+    for case in cases:
+        by_bug[case.bug] = by_bug.get(case.bug, 0) + 1
+    rows: list[tuple[str, str, int, str]] = []
+    for record in records:
+        templates = record.fields.get("Gen-template", "none")
+        rows.append(
+            (
+                record.id,
+                templates,
+                by_bug.get(record.id, 0),
+                record.fields.get("Template-note", ""),
+            )
+        )
+    return rows
 
 
 def write(cases: list[Case]) -> None:
@@ -380,6 +793,11 @@ def main(argv: list[str] | None = None) -> int:
         "--check", action="store_true", help="fail on drift or asymmetry"
     )
     parser.add_argument("--only", help="expand one bug id")
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="one row per record: templates, cases, or the reason a case cannot exist",
+    )
     args = parser.parse_args(argv)
 
     records, findings = bug_index.load(args.notes)
@@ -404,6 +822,20 @@ def main(argv: list[str] | None = None) -> int:
     known = {record.id for record in records if record.fields.get("Fixed") != "true"}
     for case in cases:
         case.expectation["known_failure"] = case.bug in known and not case.control
+
+    if args.report:
+        rows = coverage(records, cases)
+        for bug, templates, count, note in rows:
+            if count:
+                print(f"{bug:<32} {count:>2} case(s)  {templates}")
+            else:
+                print(f"{bug:<32}  -- none     {note or '(no note)'}")
+        covered = sum(1 for _b, _t, count, _n in rows if count)
+        print(
+            f"corner-cases: {covered}/{len(rows)} record(s) carry generated cases, "
+            f"{len(cases)} case(s)"
+        )
+        return 1 if problems else 0
 
     if args.dry_run:
         for case in sorted(cases, key=Case.key):

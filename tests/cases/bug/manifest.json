@@ -79,6 +79,56 @@
       "file": "tests/cases/bug/string-new-bare-new/string-new-grows.poly"
     },
     {
+      "id": "rtld-default-not-null.platform-spelling",
+      "bug": "rtld-default-not-null",
+      "template": "rtld_handle_value",
+      "kind": "probe",
+      "expectation": {
+        "value": true,
+        "known_failure": false
+      },
+      "expr": "trampoline.RTLD_DEFAULT.value == ctypes.c_void_p(-2 if trampoline._DARWIN else 0).value"
+    },
+    {
+      "id": "derive-list-ignored.partial-eq-and-debug",
+      "bug": "derive-list-ignored",
+      "template": "derive_attribute_list",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "true",
+          "P { x: 1, flag: true }"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/derive-list-ignored/partial-eq-and-debug.poly"
+    },
+    {
+      "id": "derive-list-ignored.display-normalises-a-bool",
+      "bug": "derive-list-ignored",
+      "template": "derive_attribute_list",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "true"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/derive-list-ignored/display-normalises-a-bool.poly"
+    },
+    {
+      "id": "antibug-cite-wrong-id.sheet-and-checks-agree",
+      "bug": "antibug-cite-wrong-id",
+      "template": "antibug_rule_ids",
+      "kind": "probe",
+      "expectation": {
+        "value": 0,
+        "known_failure": false
+      },
+      "expr": "len(antibug.check_rule_sheet())"
+    },
+    {
       "id": "parser-defer-statement-kind.defer-is-its-own-kind",
       "bug": "parser-defer-statement-kind",
       "template": "stmt_kind_defer",
@@ -174,6 +224,189 @@
         "known_failure": false
       },
       "expr": "len(parsing.parse_struct_fields('#[repr({ \"C\" })]\\nstruct P { x: i64 }'))"
+    },
+    {
+      "id": "extend-method-unregistered.string-extend",
+      "bug": "extend-method-unregistered",
+      "template": "extend_method_helper",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "HELLO!"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/extend-method-unregistered/string-extend.poly"
+    },
+    {
+      "id": "extend-method-unregistered.numeric-extend",
+      "bug": "extend-method-unregistered",
+      "template": "extend_method_helper",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "21"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/extend-method-unregistered/numeric-extend.poly"
+    },
+    {
+      "id": "extend-method-unregistered.vec-extend-uses-self-as-vec",
+      "bug": "extend-method-unregistered",
+      "template": "extend_method_helper",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "6"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/extend-method-unregistered/vec-extend-uses-self-as-vec.poly"
+    },
+    {
+      "id": "extend-method-unregistered.plain-impl-still-a-method",
+      "bug": "extend-method-unregistered",
+      "template": "extend_method_helper",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "8"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/extend-method-unregistered/plain-impl-still-a-method.poly"
+    },
+    {
+      "id": "method-reference-not-callable.field-over-struct",
+      "bug": "method-reference-not-callable",
+      "template": "method_reference_member",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "[3, 4]"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/method-reference-not-callable/field-over-struct.poly"
+    },
+    {
+      "id": "method-reference-not-callable.method-over-string",
+      "bug": "method-reference-not-callable",
+      "template": "method_reference_member",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "[2, 3]"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/method-reference-not-callable/method-over-string.poly"
+    },
+    {
+      "id": "guard-option-falls-through.none-takes-else",
+      "bug": "guard-option-falls-through",
+      "template": "guard_option_none",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "a=-1 b=5"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/guard-option-falls-through/none-takes-else.poly"
+    },
+    {
+      "id": "guard-option-falls-through.bool-guard-unchanged",
+      "bug": "guard-option-falls-through",
+      "template": "guard_option_none",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "5 -1"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/guard-option-falls-through/bool-guard-unchanged.poly"
+    },
+    {
+      "id": "unit-as-conversion-refused.km-and-h-to-base",
+      "bug": "unit-as-conversion-refused",
+      "template": "unit_declared_scale",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "6.25"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/unit-as-conversion-refused/km-and-h-to-base.poly"
+    },
+    {
+      "id": "unit-as-conversion-refused.unrelated-base-unit-refused",
+      "bug": "unit-as-conversion-refused",
+      "template": "unit_declared_scale",
+      "kind": "program",
+      "expectation": {
+        "error": "E017",
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/unit-as-conversion-refused/unrelated-base-unit-refused.poly"
+    },
+    {
+      "id": "question-in-scope-refused.two-successes",
+      "bug": "question-in-scope-refused",
+      "template": "scope_question_bind",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "30"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/question-in-scope-refused/two-successes.poly"
+    },
+    {
+      "id": "question-in-scope-refused.first-failure-short-circuits",
+      "bug": "question-in-scope-refused",
+      "template": "scope_question_bind",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "err 0"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/question-in-scope-refused/first-failure-short-circuits.poly"
+    },
+    {
+      "id": "hex-suffix-wrong-code.hex-suffix-refused",
+      "bug": "hex-suffix-wrong-code",
+      "template": "unit_suffix_on_hex",
+      "kind": "program",
+      "expectation": {
+        "error": "E017",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/hex-suffix-wrong-code/hex-suffix-refused.poly"
+    },
+    {
+      "id": "hex-suffix-wrong-code.decimal-suffix-still-works",
+      "bug": "hex-suffix-wrong-code",
+      "template": "unit_suffix_on_hex",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "10"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/hex-suffix-wrong-code/decimal-suffix-still-works.poly"
     }
   ]
 }

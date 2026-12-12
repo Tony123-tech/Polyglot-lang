@@ -4,6 +4,16 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The corner-case generator grew into a ledger: every record now either
+  produces cases or carries a `Template-note` saying why it cannot, and
+  `--report` prints one row per record. Nine templates were added
+  (`extend_method_helper`, `method_reference_member`, `guard_option_none`,
+  `unit_declared_scale`, `unit_suffix_on_hex`, `scope_question_bind`,
+  `derive_attribute_list`, `rtld_handle_value`, `antibug_rule_ids`), which took
+  the index from 14 records/14 cases to 20 records/32 cases with 15 covered.
+  Probes now evaluate against a published namespace table instead of a
+  hand-written dict, so a template cannot quietly depend on a module the runner
+  does not bind.
 - The six defects found by probing the R1/R2 surfaces are fixed: `#[extend]`
   registers its methods as module-level helpers with the receiver passed first,
   `&.m` resolves a language method or a runtime member lookup instead of a bare

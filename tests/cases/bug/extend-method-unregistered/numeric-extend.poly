@@ -1,0 +1,13 @@
+// bug: extend-method-unregistered
+// template: extend_method_helper
+// expect: stdout ['21']
+#[extend]
+impl i64 {
+    fn triple(&self) -> i64 {
+        self * 3
+    }
+}
+
+fn main() {
+    println!(7.triple());
+}

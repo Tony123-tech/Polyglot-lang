@@ -1,0 +1,17 @@
+// bug: unit-as-conversion-refused
+// template: unit_declared_scale
+// expect: stdout ['6.25']
+unit s;
+unit h = 3600 s;
+unit m;
+unit km = 1000 m;
+
+fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> {
+    d / t
+}
+
+fn main() {
+    let d: f64<km> = 12.5;
+    let t: f64<h> = 2.0;
+    println!(speed(d as f64<m>, t as f64<s>));
+}

@@ -170,7 +170,22 @@ def validate(
             )
 
         templates = record.fields.get("Gen-template")
+        note = record.fields.get("Template-note")
         if templates is not None:
+            if templates == "none":
+                # `none` is a claim that no case is derivable, so it has to say
+                # why: an unexplained gap is indistinguishable from an oversight.
+                if note is None:
+                    findings.append(
+                        Finding(
+                            where,
+                            "Gen-template is 'none' but Template-note is missing",
+                        )
+                    )
+            elif note is not None:
+                findings.append(
+                    Finding(where, "Template-note belongs only to Gen-template none")
+                )
             if templates == "none":
                 pass
             elif not templates.strip():

@@ -1,0 +1,15 @@
+// bug: extend-method-unregistered
+// template: extend_method_helper
+// expect: stdout ['8']
+struct Point { x: i64 }
+
+impl Point {
+    fn double(&self) -> i64 {
+        self.x * 2
+    }
+}
+
+fn main() {
+    let p = Point { x: 4 };
+    println!(p.double());
+}

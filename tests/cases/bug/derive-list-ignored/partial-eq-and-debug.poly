@@ -1,0 +1,12 @@
+// bug: derive-list-ignored
+// template: derive_attribute_list
+// expect: stdout ['true', 'P { x: 1, flag: true }']
+#[derive(PartialEq, Debug)]
+struct P { x: i64, flag: bool }
+
+fn main() {
+    let a = P { x: 1, flag: true };
+    let b = P { x: 1, flag: true };
+    println!("{}", a == b);
+    println!("{:?}", a);
+}

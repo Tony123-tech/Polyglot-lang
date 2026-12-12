@@ -79,6 +79,10 @@ corner-cases-check:
 corner-cases:
 	$(PYTHON) tools/corner_cases.py
 
+# The ledger as a table: which record still has no generated case, and why.
+corner-cases-report:
+	$(PYTHON) tools/corner_cases.py --report
+
 bench:
 	$(PYTHON) bench/run_bench.py --json $(BUILD)/reports/bench.json
 

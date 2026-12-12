@@ -1,0 +1,13 @@
+// bug: guard-option-falls-through
+// template: guard_option_none
+// expect: stdout ['a=-1 b=5']
+struct Point { x: i64 }
+
+fn pick(p: Option<Point>) -> i64 {
+    guard p else { return -1 };
+    p.unwrap().x
+}
+
+fn main() {
+    println!("a={} b={}", pick(None), pick(Some(Point { x: 5 })));
+}

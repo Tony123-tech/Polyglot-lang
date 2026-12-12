@@ -14,6 +14,7 @@ apart.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 from pathlib import Path
@@ -22,9 +23,7 @@ import pytest
 
 from backends.registry import get_backend
 from compiler.core.lexer import lex
-from compiler.core.parser import ParseError, parse
-from compiler.frontend import lexing, parsing
-from compiler.frontend.errors import PolyglotError
+from compiler.core.parser import parse
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "tests" / "cases" / "bug" / "manifest.json"
@@ -61,7 +60,12 @@ def _run(source: str) -> list[str]:
 
 
 def _probe(expression: str) -> object:
-    names = {"parsing": parsing, "lexing": lexing, "len": len}
+    """Evaluate a probe against exactly the namespaces the generator published."""
+    from tools.corner_cases import PROBE_MODULES
+
+    names: dict[str, object] = {"len": len}
+    for alias, dotted in PROBE_MODULES.items():
+        names[alias] = importlib.import_module(dotted)
     return eval(expression, {"__builtins__": {}}, names)  # pylint: disable=eval-used
 
 
@@ -75,18 +79,20 @@ def test_generated_case(case: dict) -> None:
     if case["kind"] == "program":
         source = (ROOT / case["file"]).read_text(encoding="utf-8")
         if "error" in expectation:
-            with pytest.raises((ParseError, PolyglotError)) as caught:
+            # A refusal may be raised by the parser, the front-end checker or a
+            # backend pass; what the case pins down is the code on the failure.
+            with pytest.raises(Exception) as caught:
                 _run(source)
-            assert _code_of(caught.value) == expectation["error"]
+            assert _code_of(caught.value) == expectation["error"], str(caught.value)
         else:
             assert _run(source) == expectation["stdout"]
         return
 
     expression = case["expr"]
     if "error" in expectation:
-        with pytest.raises((ParseError, PolyglotError)) as caught:
+        with pytest.raises(Exception) as caught:
             _probe(expression)
-        assert _code_of(caught.value) == expectation["error"]
+        assert _code_of(caught.value) == expectation["error"], str(caught.value)
         return
     assert _probe(expression) == expectation["value"]
 
@@ -114,3 +120,47 @@ def test_the_manifest_covers_every_record_template() -> None:
     for case in _cases():
         expected = case["bug"] in unfixed and not case.get("control")
         assert case["expectation"].get("known_failure") is expected, case["id"]
+
+
+def test_every_record_either_generates_cases_or_says_why() -> None:
+    """A gap in the index is a sentence, never a silence.
+
+    `Gen-template: none` requires `Template-note`, so a record with no cases
+    carries the reason a case cannot exist. This test holds the other half: a
+    record that names a template really did produce at least one case.
+    """
+    from tools import bug_index
+
+    records, findings = bug_index.load(ROOT / "NOTES.md")
+    assert findings == []
+    counts: dict[str, int] = {}
+    for case in _cases():
+        counts[case["bug"]] = counts.get(case["bug"], 0) + 1
+    for record in records:
+        templates = record.fields.get("Gen-template", "none")
+        if templates == "none":
+            assert record.fields.get("Template-note"), record.id
+        else:
+            assert counts.get(record.id, 0) > 0, f"{record.id} names {templates}"
+
+
+def test_probe_namespaces_are_importable() -> None:
+    """A probe may only use names the generator publishes, and they must import."""
+    from tools.corner_cases import PROBE_MODULES
+
+    for alias, dotted in PROBE_MODULES.items():
+        module = importlib.import_module(dotted)
+        assert module is not None, alias
+
+
+def test_the_report_counts_every_record() -> None:
+    """`--report` is the human view of the same ledger the tests check."""
+    from tools import bug_index, corner_cases
+
+    records, findings = bug_index.load(ROOT / "NOTES.md")
+    assert findings == []
+    cases, problems = corner_cases.expand(records)
+    assert problems == []
+    rows = corner_cases.coverage(records, cases)
+    assert len(rows) == len(records)
+    assert sum(count for _b, _t, count, _n in rows) == len(cases)

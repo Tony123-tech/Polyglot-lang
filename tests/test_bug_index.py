@@ -51,10 +51,40 @@ def test_good_record_parses(tmp_path: Path) -> None:
 
 def test_none_template_is_empty_list(tmp_path: Path) -> None:
     records, findings = bug_index.load(
-        _notes(tmp_path, GOOD.replace("alpha_template, beta_template", "none"))
+        _notes(
+            tmp_path,
+            GOOD.replace(
+                "alpha_template, beta_template",
+                "none\n- Template-note: the defect needs a toolchain this suite lacks",
+            ),
+        )
     )
     assert findings == []
     assert records[0].templates() == []
+    assert "Template-note" in records[0].fields
+
+
+def test_none_without_a_note_is_rejected(tmp_path: Path) -> None:
+    records, findings = bug_index.load(
+        _notes(tmp_path, GOOD.replace("alpha_template, beta_template", "none"))
+    )
+    assert records
+    assert any("Template-note is missing" in finding.message for finding in findings)
+
+
+def test_a_note_beside_templates_is_rejected(tmp_path: Path) -> None:
+    records, findings = bug_index.load(
+        _notes(
+            tmp_path,
+            GOOD.replace(
+                "- Gen-template: alpha_template, beta_template",
+                "- Gen-template: alpha_template, beta_template\n"
+                "- Template-note: this record does not need one",
+            ),
+        )
+    )
+    assert records
+    assert any("Template-note belongs only" in finding.message for finding in findings)
 
 
 def test_duplicate_id_is_rejected(tmp_path: Path) -> None:

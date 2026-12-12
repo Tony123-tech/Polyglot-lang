@@ -1,0 +1,15 @@
+// bug: question-in-scope-refused
+// template: scope_question_bind
+// expect: stdout ['30']
+fn one(n: i64) -> Result<i64, i64> {
+    if n > 0 { Ok(n) } else { Err(0) }
+}
+
+fn main() {
+    let r = result {
+        let x = one(5)?;
+        let y = one(6)?;
+        return x * y;
+    };
+    println!(r.unwrap());
+}

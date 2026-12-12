@@ -1,0 +1,6 @@
+// bug: derive-list-ignored
+// template: derive_attribute_list
+// expect: stdout ['true']
+fn main() {
+    println!("{}", true);
+}

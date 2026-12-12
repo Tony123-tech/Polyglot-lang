@@ -1,0 +1,10 @@
+// bug: unit-as-conversion-refused
+// template: unit_declared_scale
+// expect: stdout None
+unit m;
+unit km;
+
+fn main() {
+    let d: f64<km> = 1.0;
+    let z = d as f64<m>;
+}
