@@ -18,7 +18,7 @@ BUILD ?= build
 ARTIFACTS ?= .artifacts
 
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
-        format-check matrix docs-sync skip-check cross-consistency check finish \
+        format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check
 
@@ -27,6 +27,7 @@ help:
 	@echo "make test         the default lane (excludes slow, jit, integration)"
 	@echo "make test-slow    the slow lane (native and toolchain tests)"
 	@echo "make check        the gate: format, lint, docs, parity, skips"
+	@echo "make check-fast   the static half of the gate: no test run"
 	@echo "make cross-consistency  both backends on the same bad source"
 	@echo "make list-skipped  every skip on this host, with reason and lane"
 	@echo "make bench        the micro benchmark set, JSON under build/bench"
@@ -129,6 +130,12 @@ matrix:
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
 check: antibug bug-index boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+
+# The static half of `check`, without the two steps that run the suite
+# (`skip-check` re-runs the default lane to inventory skips). Seconds, not
+# minutes, so it can run on every edit; `check`/`make finish` stay the gate a
+# commit has to pass.
+check-fast: antibug bug-index boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

@@ -2928,6 +2928,40 @@ _OPTION_PASSTHROUGH_METHODS = frozenset({"clone", "into_iter", "to_owned"})
 # to the wrapper's API even though the class below never defines them.
 _OPTION_HELPER_METHODS = frozenset({"and", "or", "xor"})
 
+# R1-5: the container and string types whose surface this backend owns. A
+# method typo on one of these is refused at translate time instead of becoming
+# a run-time `'list' object has no attribute 'lengh'`.
+_CONTAINER_TYPES = frozenset(
+    {"Vec", "VecDeque", "String", "str", "BTreeMap", "HashMap"}
+)
+# Names that are real methods even though no dispatch entry lists them: they
+# rewrite to a free function or pass through to the host object unchanged.
+_METHOD_REWRITES = frozenset(
+    {
+        "as_mut_slice",
+        "as_slice",
+        "as_str",
+        "clone",
+        "into_iter",
+        "iter",
+        "len",
+        "next",
+        "to_owned",
+    }
+)
+# The host object each container type lowers to. A `Vec` is a `list` at run
+# time and the tail of the dispatcher emits `recv.method(...)` verbatim, so the
+# host's own surface (`reverse`, `sort`, `clear`, ...) is part of the language
+# surface even when no branch names it. Reading it off the type keeps the
+# method check honest about what really runs.
+_HOST_TYPES: dict[str, type] = {
+    "Vec": list,
+    "String": str,
+    "str": str,
+    "BTreeMap": dict,
+    "HashMap": dict,
+}
+
 
 class _Option:
     __slots__ = ("_is_some", "_value")
@@ -4563,6 +4597,10 @@ class Translator:
         # struct its field steps run on. `_binding_types` records only "Option".
         self._option_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
+        # R1-5: bindings whose value is a string the front end can name. An
+        # annotation goes through `_binding_types`; `let s = "hi"` does not,
+        # so the method check needs this extra map to refuse `s.lenth()`.
+        self._string_bindings: set[str] = set()
         self._slot_bindings: set[str] = set()
         self._numeric_types: dict[str, str] = {}
         self._return_numeric_type: str | None = None
@@ -6955,6 +6993,15 @@ class Translator:
         )
         if numeric_type is None and inferred_type in _PRIMITIVE_NUMERIC_TYPES:
             numeric_type = inferred_type
+        # A string binding is remembered for the method check: the annotation
+        # path already lands in `_binding_types`, the inferred one does not.
+        if s.ty is None and (
+            inferred_type in {"str", "String"}
+            or (isinstance(s.value, Ident) and s.value.name in self._string_bindings)
+        ):
+            self._string_bindings.add(s.pattern.name)
+        else:
+            self._string_bindings.discard(s.pattern.name)
         if numeric_type is not None:
             self._numeric_types[s.pattern.name] = numeric_type
         else:
@@ -8695,6 +8742,56 @@ class Translator:
             getattr(node, "span", None),
             suggestions=did_you_mean(field_name, declared),
             name=field_name,
+        )
+
+    def _check_method_exists(self, node: MethodCall) -> None:
+        """Refuse a near-miss method on a container or string typed value.
+
+        `xs.lengh()` compiled and then failed at run time with
+        `'list' object has no attribute 'lengh'`: a typo the front end can see,
+        because it already knows `xs` is a `Vec`. Only a name close to one the
+        language really lowers is refused — `_METHOD_HANDLER_NAMES` plus the
+        rewrites above are the vocabulary, so a far-off name stays a host
+        attribute error rather than a guess about a surface this backend does
+        not own.
+        """
+        receiver_type = self._known_expr_type(node.receiver)
+        if receiver_type is None and self._is_vec_expr(node.receiver):
+            receiver_type = "Vec"
+        if receiver_type is None:
+            # A literal carries its type on the node; `let s = "hi"` keeps it
+            # in `_string_bindings`, since the binding table has no entry.
+            receiver_type = literal_type_name(node.receiver)
+        if (
+            receiver_type is None
+            and isinstance(node.receiver, Ident)
+            and node.receiver.name in self._string_bindings
+        ):
+            receiver_type = "String"
+        if receiver_type is None or receiver_type not in _CONTAINER_TYPES:
+            return
+        vocabulary = set(Translator._METHOD_HANDLER_NAMES) | _METHOD_REWRITES
+        vocabulary |= set(_OPTION_MEMBERS)
+        host_type = _HOST_TYPES.get(receiver_type)
+        if receiver_type == "VecDeque":
+            # A deque lowers to the runtime `_VecDeque`, not to `collections.deque`.
+            host_type = _VecDeque
+        if host_type is not None:
+            vocabulary |= {name for name in dir(host_type) if not name.startswith("_")}
+        if node.method in vocabulary:
+            return
+        from compiler.core.suggest import did_you_mean
+
+        guesses = did_you_mean(node.method, vocabulary)
+        if not guesses:
+            return
+        raise TranslateError(
+            f"`{receiver_type}` has no method `{node.method}`",
+            node.line,
+            node.col,
+            getattr(node, "span", None),
+            suggestions=guesses,
+            name=node.method,
         )
 
     def _check_chain_subject(self, chain: OptChain) -> None:
@@ -11820,6 +11917,10 @@ class Translator:
                 args=args,
                 keywords=[],
             )
+        # Nothing claimed this name: this is the point where it would become a
+        # host attribute call, so a near-miss on a typed container is refused
+        # here rather than after the run-time `AttributeError`.
+        self._check_method_exists(e)
         attr = ast.Attribute(value=recv, attr=e.method, ctx=ast.Load())
         args = [self.translate_expr(a) for a in e.args]
         return ast.Call(func=attr, args=args, keywords=[])

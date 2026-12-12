@@ -1119,6 +1119,58 @@ fn main() {
     ]
 
 
+def _container_method_typo(record: bug_index.Record) -> list[Case]:
+    """A near-miss method on a typed container or string is E003 at check time.
+
+    The control case is the complement: the methods the table really lowers
+    keep running, so the check refuses typos rather than the whole surface.
+    """
+    return [
+        Case(
+            record.id,
+            "container_method_typo",
+            "vec-method-typo-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let n = xs.lengh();
+}
+""",
+        ),
+        Case(
+            record.id,
+            "container_method_typo",
+            "string-method-typo-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+fn main() {
+    let s = "hi";
+    let n = s.lenth();
+}
+""",
+        ),
+        Case(
+            record.id,
+            "container_method_typo",
+            "real-methods-still-run",
+            "program",
+            {"stdout": ["3", "2"]},
+            body="""
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let s = "hi";
+    println!("{}", xs.len());
+    println!("{}", s.len());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -1145,6 +1197,7 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "chain_subject_return_type_unknown": _chain_subject_return_type_unknown,
     "with_on_a_non_struct": _with_on_a_non_struct,
     "duplicate_extend_method": _duplicate_extend_method,
+    "container_method_typo": _container_method_typo,
 }
 
 
