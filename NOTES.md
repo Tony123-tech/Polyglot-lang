@@ -5055,7 +5055,7 @@ attribute's brace the body and the field lookup fails with
 - Symptom: `some?.twice()` on `Option<Box>` raised `TypeError: '_Option' object is not callable`, and the native lane wrapped the already-optional subject as `Option::Some(subject)`
 - Root: the `?.` postfix claimed only the member name, so the following `(` became a call on the chain's result; the native lane also wrapped the subject as a plain value
 - Fixed: true
-- Fix-commit: PENDING
+- Fix-commit: 633e7bc
 - Note-section: `a?.m()` — the chain's `Option` called as a method
 - Spec-ref: 14.2
 - Gen-template: optional_chain_call_step

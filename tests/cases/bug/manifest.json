@@ -407,6 +407,47 @@
       },
       "control": true,
       "file": "tests/cases/bug/hex-suffix-wrong-code/decimal-suffix-still-works.poly"
+    },
+    {
+      "id": "optional-chain-call-step.method-step-on-some",
+      "bug": "optional-chain-call-step",
+      "template": "optional_chain_call_step",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "Some(42)",
+          "Some(30)",
+          "None"
+        ],
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/optional-chain-call-step/method-step-on-some.poly"
+    },
+    {
+      "id": "optional-chain-call-step.missing-member-is-e003",
+      "bug": "optional-chain-call-step",
+      "template": "optional_chain_call_step",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/optional-chain-call-step/missing-member-is-e003.poly"
+    },
+    {
+      "id": "optional-chain-call-step.index-step-is-still-a-step",
+      "bug": "optional-chain-call-step",
+      "template": "optional_chain_call_step",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "Some(5)",
+          "None"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/optional-chain-call-step/index-step-is-still-a-step.poly"
     }
   ]
 }

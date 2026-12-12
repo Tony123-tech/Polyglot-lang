@@ -4,6 +4,15 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- Optional chaining gained a call step: `a?.m(..)` and `a?.m { .. }` run the
+  method on the value inside the `Option`, so a `None` subject skips the call
+  instead of asking the `Option` to be callable (it used to raise
+  `'_Option' object is not callable`). The Python lane unwraps an
+  `Option`-returning method the way it already unwrapped an `Option`-valued
+  field, and a step naming a member the value does not carry keeps `E003` with
+  the chain's position instead of passing for `None`. The native lane now
+  matches the subject once rather than wrapping an already-optional subject in
+  `Option::Some(..)`. `optional_chain_call_step` takes the index to 21 records.
 - The corner-case generator grew into a ledger: every record now either
   produces cases or carries a `Template-note` saying why it cannot, and
   `--report` prints one row per record. Nine templates were added

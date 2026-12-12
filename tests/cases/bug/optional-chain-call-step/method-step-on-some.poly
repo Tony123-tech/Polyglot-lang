@@ -1,0 +1,17 @@
+// bug: optional-chain-call-step
+// template: optional_chain_call_step
+// expect: stdout ['Some(42)', 'Some(30)', 'None']
+struct Box { n: i64 }
+
+impl Box {
+    fn twice(self) -> i64 { self.n * 2 }
+    fn plus(self, add: i64) -> i64 { self.n + add }
+}
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 21 });
+    println!("{:?}", some?.twice());
+    println!("{:?}", some?.plus(9));
+    let none: Option<Box> = Option::None;
+    println!("{:?}", none?.twice());
+}

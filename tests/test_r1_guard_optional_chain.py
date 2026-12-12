@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from backends.errors import GuardError
+from backends.errors import GuardError, OptionalChainMemberError
 from backends.registry import get_backend
 from backends.rust.codegen import RustCodegen
 from compiler.core.ast_nodes import OptChain
@@ -237,7 +237,7 @@ fn main() {
 
 def test_optional_chain_step_member_must_exist() -> None:
     """A misspelled step is a defect, not an absent value: it must not be `None`."""
-    with pytest.raises(AttributeError):
+    with pytest.raises(OptionalChainMemberError) as raised:
         run(
             """
 struct Box { n: i64 }
@@ -248,6 +248,8 @@ fn main() {
 }
 """
         )
+    assert raised.value.code == "E003"
+    assert "`missing` is not a method on Box" in str(raised.value)
 
 
 def test_optional_chain_parses_a_call_step() -> None:

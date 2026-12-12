@@ -1128,7 +1128,7 @@ def _runtime_vec_interleave(values: list, other: list) -> list:
     return result
 
 
-def _runtime_opt_chain(base, steps) -> _Option:
+def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
     """Evaluate `a?.field` / `a?.m(..)` / `a?[0]` (R1-1); a missing step is None."""
     current = base
     if isinstance(current, _Option):
@@ -1146,12 +1146,24 @@ def _runtime_opt_chain(base, steps) -> _Option:
             # `a?.m(args)`: a `None` base skips the call, and a method that
             # answers `None` short-circuits the rest of the chain the way a
             # field read does. A member that does not exist is *not* an absent
-            # step: `getattr` raises `AttributeError`, which the CLI reports as
-            # E003, so a typo cannot pass for a `None`.
+            # step — a misspelled method is a defect, so it keeps E003 here
+            # instead of passing for a `None`.
+            from backends.errors import OptionalChainMemberError
+
             name, method_args = key
+            if not hasattr(current, name):
+                raise OptionalChainMemberError(
+                    f"`{name}` is not a method on {type(current).__name__}",
+                    line,
+                    col,
+                )
             method = getattr(current, name)
             if not callable(method):
-                raise AttributeError(f"{type(current).__name__} has no method {name!r}")
+                raise OptionalChainMemberError(
+                    f"`{name}` on {type(current).__name__} is a field, not a method",
+                    line,
+                    col,
+                )
             current = method(*method_args)
         else:
             try:
@@ -11689,6 +11701,10 @@ class Translator:
                 args=[
                     self.translate_expr(e.base),
                     ast.List(elts=steps, ctx=ast.Load()),
+                    # The position rides along so a step that names a member the
+                    # value does not carry points at the chain, not at run time.
+                    ast.Constant(value=e.line),
+                    ast.Constant(value=e.col),
                 ],
                 keywords=[],
             )

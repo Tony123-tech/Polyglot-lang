@@ -366,3 +366,16 @@ class UnitMismatchError(RoundOneError):
     code = "E017"
     help_text = "convert with `as` before combining different units"
     note_text = "units are part of the type and never convert implicitly"
+
+
+class OptionalChainMemberError(RoundOneError):
+    """A chain step names a member the value it reached does not carry (R1-1).
+
+    Distinct from an absent optional step: `a?.b` answers `None` when `b` is
+    missing from the payload, but `a?.m()` naming a method that does not exist
+    is a defect, so it keeps E003 instead of passing for a `None`.
+    """
+
+    code = "E003"
+    help_text = "check the member name against the value's methods and fields"
+    note_text = "a chain step resolves on the value the chain has reached"

@@ -1,9 +1,13 @@
 # R1-1 — `guard` and optional chaining `?.`
 
-Status: landed. `guard let`, the condition form, `?.` and `?[` parse and run.
-A condition-form guard whose operand is an `Option` now tests `is_none`, so a
-`None` takes the else branch instead of falling through. Code: E014
-(guard/chain misuse). SPEC target: 14.1, 13.2.
+Status: landed. `guard let`, the condition form, `?.`, `?.m(..)` and `?[` parse
+and run. A condition-form guard whose operand is an `Option` now tests
+`is_none`, so a `None` takes the else branch instead of falling through. A
+call step (`a?.m(..)`, `a?.m { .. }`) runs the method on the payload, never on
+the `Option` the chain produced; the Python lane unwraps an `Option`-returning
+method the way it unwraps an `Option`-valued field, and a step that names a
+member the value does not carry is E003 rather than `None`. Code: E014/E003
+(guard/chain misuse). SPEC target: 14.1, 13.2, 14.2.
 
 ## 1. Motivation
 
@@ -174,10 +178,14 @@ allocates.
 **Native backend** (`backends/rust/codegen.py`). `guard let` emits the Rust
 `let … else { … };` form, which has exactly these semantics (diverging else,
 binding scope of the enclosing block). `guard cond` emits `if !cond { … }`.
-The chain emits a nested `match` on `Option` per step, or `.as_ref()` then
-`.map()` when the receiver is borrowed, whichever the borrow checker accepts
-first; the emitted Rust is always written so that `rustc` sees the same
-borrow discipline the Polyglot checker proved.
+The chain matches the subject once — it is the `Option` — and then takes plain
+accesses for every step, so `w?.inner?.x` is one `match` and `a?.m()` is one
+`match` with the call inside it. An index step is still refused by name (it
+would have to clone out of `&T`), and a hop whose value is itself an `Option`
+is not unwrapped here: this lane has no type-directed step rule, so the
+program belongs on the Python lane until it learns the types. The emitted Rust
+is written so that `rustc` sees the same borrow discipline the Polyglot checker
+proved.
 
 **c99 / zig / wasm / jit.** Same desugared shape: guard becomes a branch with
 the diverging block inlined; a chain becomes nested `if` on the option tag.
