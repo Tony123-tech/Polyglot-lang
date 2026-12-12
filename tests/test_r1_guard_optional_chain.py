@@ -252,6 +252,168 @@ fn main() {
     assert "`missing` is not a method on Box" in str(raised.value)
 
 
+def _check_only(source: str) -> None:
+    """Run the `check` pipeline: translate, never execute."""
+    from backends.python.translator import Translator
+
+    Translator().translate_program(parse(lex(source)))
+
+
+def test_field_on_a_declared_struct_must_exist() -> None:
+    """`p.missing` names a field no struct declares: E003 at check time."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i32 }
+
+fn main() {
+    let p: Point = Point { x: 1 };
+    let r = p.missing;
+}
+"""
+        )
+    assert raised.value.code == "E003"
+    assert "`Point` has no field `missing`" in str(raised.value)
+
+
+def test_optional_chain_field_step_must_exist() -> None:
+    """A misspelled `?.` field step is E003, never an `Option::None`."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 1 });
+    let r = p?.missing;
+}
+"""
+        )
+    assert raised.value.code == "E003"
+    assert "`Point` has no field `missing`" in str(raised.value)
+
+
+def test_optional_chain_field_step_reads_the_payload() -> None:
+    """The declared field still reads, and `None` still short circuits."""
+    assert run(
+        """
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 2 });
+    println!("{:?}", p?.x);
+    let none: Option<Point> = Option::None;
+    println!("{:?}", none?.x);
+}
+"""
+    ) == ["Some(2)", "None"]
+
+
+def test_field_check_uses_the_parameter_type() -> None:
+    """A parameter's `Option<T>` annotation names the payload too."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i32 }
+
+fn grab(p: Option<Point>) -> Option<i32> {
+    p?.missing
+}
+
+fn main() { }
+"""
+        )
+    assert "`Point` has no field `missing`" in str(raised.value)
+
+
+def test_field_check_reaches_a_nested_field() -> None:
+    """The receiver's type comes from the outer struct's field table."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Inner { y: i32 }
+struct Outer { inner: Inner }
+
+fn main() {
+    let o = Outer { inner: Inner { y: 1 } };
+    println!("{}", o.inner.nope);
+}
+"""
+        )
+    assert "`Inner` has no field `nope`" in str(raised.value)
+
+
+def test_field_check_reaches_a_store() -> None:
+    """`p.missing = 1` is the same typo on the store path."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i32 }
+
+fn main() {
+    let mut p = Point { x: 1 };
+    p.missing = 2;
+}
+"""
+        )
+    assert "`Point` has no field `missing`" in str(raised.value)
+
+
+def test_field_check_leaves_an_untracked_receiver_alone() -> None:
+    """A call result carries no static type, so the run-time check answers."""
+    _check_only(
+        """
+struct Point { x: i32 }
+
+fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
+
+fn main() {
+    let r = make()?.missing;
+}
+"""
+    )
+    with pytest.raises(OptionalChainMemberError) as raised:
+        run(
+            """
+struct Point { x: i32 }
+
+fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
+
+fn main() {
+    let r = make()?.missing;
+}
+"""
+        )
+    assert raised.value.code == "E003"
+    assert "`missing` is not a field on Point" in str(raised.value)
+
+
+def test_field_check_ignores_tuple_and_exception_fields() -> None:
+    """A tuple index and an exception's declared field are not struct fields."""
+    assert run(
+        """
+exception Boom { code: i64 }
+
+fn main() {
+    let t = (1, 2);
+    println!("{}", t.0);
+    let b = Boom { code: 7 };
+    println!("{}", b.code);
+}
+"""
+    ) == ["1", "7"]
+
+
 def test_optional_chain_parses_a_call_step() -> None:
     """`a?.m(1, 2)` is one `OptChain` whose second step carries the arguments."""
     chain = _first_opt_chain(parse(lex("fn main() { let x = a?.b?.m(1, 2); }")))

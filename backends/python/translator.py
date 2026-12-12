@@ -1139,8 +1139,18 @@ def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
         if current is None:
             return _Option.none()
         if kind == "field":
+            # A field the value does not carry is a defect, not an absent step:
+            # answering `None` here is what let a misspelled field pass for an
+            # empty `Option` and continue into the `None` path (see NOTES,
+            # "A misspelled field on a known struct").
             if not hasattr(current, key):
-                return _Option.none()
+                from backends.errors import OptionalChainMemberError
+
+                raise OptionalChainMemberError(
+                    f"`{key}` is not a field on {type(current).__name__}",
+                    line,
+                    col,
+                )
             current = getattr(current, key)
         elif kind == "call":
             # `a?.m(args)`: a `None` base skips the call, and a method that
@@ -4498,6 +4508,9 @@ class Translator:
         self._exception_names: set[str] = set()
         self._drop_struct_types: set[str] = set()
         self._map_value_types: dict[str, str] = {}
+        # The payload name of an `Option<T>` binding, so a `?.` chain knows the
+        # struct its field steps run on. `_binding_types` records only "Option".
+        self._option_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
         self._slot_bindings: set[str] = set()
         self._numeric_types: dict[str, str] = {}
@@ -4555,6 +4568,7 @@ class Translator:
         self._exception_names.clear()
         self._drop_struct_types.clear()
         self._map_value_types.clear()
+        self._option_value_types.clear()
         self._immutable_bindings.clear()
         self._slot_bindings.clear()
         self._numeric_types.clear()
@@ -5316,6 +5330,16 @@ class Translator:
             for value_type in [self._map_value_type_name(param.ty)]
             if value_type is not None
         }
+        # `p: Option<S>` is a chain subject: the payload name lets `p?.x`
+        # check the field against `S` instead of the `Option` wrapper.
+        previous_option_value_types = self._option_value_types
+        self._option_value_types = {
+            param.pattern.name: payload
+            for param in fn.params
+            if isinstance(param.pattern, PatIdent)
+            for payload in [self._option_value_type_name(param.ty)]
+            if payload is not None
+        }
         previous_immutable_bindings = self._immutable_bindings
         self._immutable_bindings = {
             param.pattern.name
@@ -5378,6 +5402,7 @@ class Translator:
             self._binding_types = previous_binding_types
             self._self_receiver_mutable = previous_self_mutable
             self._map_value_types = previous_map_value_types
+            self._option_value_types = previous_option_value_types
             self._immutable_bindings = previous_immutable_bindings
             self._slot_bindings = previous_slot_bindings
             self._numeric_types = previous_numeric_types
@@ -6948,6 +6973,17 @@ class Translator:
             self._map_value_types[s.pattern.name] = map_value_type
         else:
             self._map_value_types.pop(s.pattern.name, None)
+        # `let s: Option<S>` keeps the payload name: a later `s?.x` field step
+        # must be checked against `S`, and the binding type only says "Option".
+        option_value_type = self._option_value_type_name(s.ty)
+        if option_value_type is None and isinstance(s.value, OptionSome):
+            # `let s = Some(S { .. })` names the payload in the value itself, so
+            # the annotation is not the only way a chain learns its struct.
+            option_value_type = self._known_expr_type(s.value.value)
+        if option_value_type is not None:
+            self._option_value_types[s.pattern.name] = option_value_type
+        else:
+            self._option_value_types.pop(s.pattern.name, None)
         if self._is_map_slot_expr(s.value):
             self._slot_bindings.add(s.pattern.name)
         else:
@@ -8449,6 +8485,92 @@ class Translator:
         if isinstance(expr, Paren):
             return self._known_expr_type(expr.inner)
         return literal_type_name(expr)
+
+    def _option_value_type_name(self, ty: Type | None) -> str | None:
+        """The payload type name of an `Option<T>` annotation, or None.
+
+        The binding table records only `"Option"`, so a chain that asks what
+        `s?.x` steps through needs this second name. A payload that is itself a
+        collection (`Option<Vec<i64>>`) or a scalar (`Option<i64>`) answers a
+        name this check then finds no struct for, and the field step is left
+        alone — the map is a hint, never a refusal by itself.
+        """
+        if not isinstance(ty, TypeName):
+            return None
+        resolved = self._resolve_alias_type(ty)
+        if isinstance(resolved, TypeName):
+            ty = resolved
+        if ty.name != "Option" or not ty.args:
+            return None
+        payload = ty.args[0]
+        if isinstance(payload, TypeRef):
+            payload = payload.inner
+        if isinstance(payload, TypeName):
+            return payload.name
+        return None
+
+    def _chain_subject_struct(self, subject: Expr) -> str | None:
+        """The struct a `?.` chain runs on, when the annotation names one."""
+        while isinstance(subject, Paren):
+            subject = subject.inner
+        binding = None
+        if isinstance(subject, Ident):
+            binding = self._option_value_types.get(subject.name)
+        if binding is not None:
+            return binding
+        type_name = self._known_expr_type(subject)
+        if type_name is None:
+            return None
+        if type_name.startswith("Option<") and type_name.endswith(">"):
+            return type_name[len("Option<") : -1]
+        if type_name == "Option":
+            return None
+        return type_name
+
+    def _check_field_exists(
+        self,
+        struct_type: str | None,
+        field_name: str,
+        node: Expr,
+    ) -> None:
+        """Refuse a field no struct declares, at the position of the access.
+
+        Only a type this program declares statically can be refused: a name
+        that is not in `struct_fields` is either a host type, a collection or a
+        value whose type the front end never learned, and guessing there would
+        refuse working code. A union's members are reached through its variants,
+        not through `struct_fields` alone, so unions are left alone too.
+        """
+        if struct_type is None:
+            return
+        declared = self.struct_fields.get(struct_type)
+        if declared is None or field_name in declared:
+            return
+        if struct_type in self.union_names or struct_type in self.enum_names:
+            return
+        from compiler.core.suggest import did_you_mean
+
+        raise TranslateError(
+            f"`{struct_type}` has no field `{field_name}`",
+            node.line,
+            node.col,
+            getattr(node, "span", None),
+            suggestions=did_you_mean(field_name, declared),
+            name=field_name,
+        )
+
+    def _check_chain_fields(self, chain: OptChain) -> None:
+        """Walk a chain's field steps until a step's type stops being known."""
+        current = self._chain_subject_struct(chain.base)
+        for kind, key in chain.steps:
+            if current is None:
+                return
+            if kind != "field":
+                # A call or index step answers a type this front end does not
+                # track; the remaining steps stay unchecked rather than guessed.
+                return
+            self._check_field_exists(current, str(key), chain)
+            current = self.struct_field_types.get(current, {}).get(str(key))
 
     def _fold_const_call(self, e: Call) -> ast.expr | None:
         """Fold a call to a `const fn` whose arguments are all literals.
@@ -11654,6 +11776,9 @@ class Translator:
         if isinstance(e, OptChain):
             # R1-1: `a?.f` / `a?.m(..)` / `a?[i]` becomes one helper call so the
             # short circuit lives in one place for every backend that supports it.
+            # A field step names a member the payload must carry: a misspelled
+            # one is E003 at check time, never a `None` that hides the typo.
+            self._check_chain_fields(e)
             steps: list[ast.expr] = []
             for kind, key in e.steps:
                 if kind == "field":
@@ -12625,6 +12750,15 @@ class Translator:
                     return result
             return self._handle_tail_methods(e, recv)
         if isinstance(e, Field):
+            if not e.name.isdigit():
+                # A struct this program declares has a fixed field list: a
+                # misspelled name is E003 here, not an `AttributeError` at run
+                # time whose position is the whole program.
+                self._check_field_exists(
+                    self._known_expr_type(e.receiver),
+                    e.name,
+                    e,
+                )
             recv = self.translate_expr(e.receiver)
             if e.name.isdigit():
                 return ast.Subscript(
@@ -12989,6 +13123,14 @@ class Translator:
                 )
             return ast.Name(id=e.name, ctx=ast.Store())
         if isinstance(e, Field):
+            if not e.name.isdigit():
+                # The store path gets the same field check as the load path:
+                # `s.missing = 1` is the same typo, one statement later.
+                self._check_field_exists(
+                    self._known_expr_type(e.receiver),
+                    e.name,
+                    e,
+                )
             recv = self.translate_expr(e.receiver)
             if e.name.isdigit():
                 return ast.Subscript(

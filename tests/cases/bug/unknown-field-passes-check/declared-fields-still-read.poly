@@ -1,0 +1,13 @@
+// bug: unknown-field-passes-check
+// template: unknown_field_passes_check
+// expect: stdout ['1', 'Some(2)', 'None']
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 2 });
+    let q: Point = Point { x: 1 };
+    println!("{}", q.x);
+    println!("{:?}", p?.x);
+    let none: Option<Point> = Option::None;
+    println!("{:?}", none?.x);
+}

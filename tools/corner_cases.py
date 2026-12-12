@@ -746,6 +746,67 @@ fn main() {
     ]
 
 
+def _unknown_field_passes_check(record: bug_index.Record) -> list[Case]:
+    """A field no struct declares is E003 at check time, dot or `?.`.
+
+    Both halves of the incident are here: the plain access that only fell over
+    at run time, and the chain step that answered `None` and hid the typo
+    behind an empty optional.
+    """
+    return [
+        Case(
+            record.id,
+            "unknown_field_passes_check",
+            "plain-field-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p: Point = Point { x: 1 };
+    let r = p.missing;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unknown_field_passes_check",
+            "chain-field-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 1 });
+    let r = p?.missing;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unknown_field_passes_check",
+            "declared-fields-still-read",
+            "program",
+            {"stdout": ["1", "Some(2)", "None"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 2 });
+    let q: Point = Point { x: 1 };
+    println!("{}", q.x);
+    println!("{:?}", p?.x);
+    let none: Option<Point> = Option::None;
+    println!("{:?}", none?.x);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -765,6 +826,7 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "rtld_handle_value": _rtld_handle_value,
     "antibug_rule_ids": _antibug_rule_ids,
     "optional_chain_call_step": _optional_chain_call_step,
+    "unknown_field_passes_check": _unknown_field_passes_check,
 }
 
 
