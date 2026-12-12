@@ -2008,6 +2008,144 @@ def cmd_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doc(args: argparse.Namespace) -> int:
+    """Point at the manual page for a topic: a code, a clause, or a heading.
+
+    The three kinds share one entry point because the reader does not
+    distinguish them either: `polyglot doc E003`, `polyglot doc 14.6` and
+    `polyglot doc guard` are the same question — "where is this written down?"
+    """
+    from api import manual
+    from api.i18n import I18nError, is_english, label, translated_explainer
+
+    root = Path(__file__).resolve().parent.parent
+    topic = (getattr(args, "topic", None) or "").strip()
+    if not topic:
+        print(
+            "error: name a topic: an error code (E003), a SPEC clause (14.6), "
+            "or a word from the manual",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        lang = _lang_of(args)
+    except I18nError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    kind = manual.kind_of(topic)
+
+    if kind == "code":
+        code = topic.upper()
+        entry = _ERROR_EXPLAINERS.get(code)
+        if entry is None:
+            print(f"error: unknown code '{code}'", file=sys.stderr)
+            print("known codes: " + ", ".join(_ERROR_EXPLAINERS), file=sys.stderr)
+            return 1
+        if not is_english(lang):
+            try:
+                entry = translated_explainer(lang, code, entry)
+            except I18nError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 2
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "topic": topic,
+                        "kind": "code",
+                        "code": code,
+                        "lang": lang,
+                        "title": entry["title"],
+                        "meaning": entry["meaning"],
+                        "tip": entry["tip"],
+                        "page": "docs/error-codes.md",
+                    }
+                )
+            )
+            return 0
+        print(f"{code}  {entry['title']}")
+        print()
+        print(f"  {label(lang, 'meaning')} {entry['meaning']}")
+        print(f"  {label(lang, 'tip')} {entry['tip']}")
+        print()
+        print(f"  see: docs/error-codes.md — polyglot explain {code} --example")
+        return 0
+
+    if kind == "clause":
+        section = manual.clause(root, topic)
+        if section is None:
+            print(f"error: SPECIFICATION.md has no clause {topic}", file=sys.stderr)
+            print(
+                "  headings look like 14.6; polyglot doc 14 lists 14.x", file=sys.stderr
+            )
+            return 1
+        body = (
+            section.body if getattr(args, "full", False) else section.body[: args.lines]
+        )
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "topic": topic,
+                        "kind": "clause",
+                        "number": section.number,
+                        "heading": section.heading,
+                        "path": section.path,
+                        "line": section.line,
+                        "body": body,
+                        "truncated": body != section.body,
+                    }
+                )
+            )
+            return 0
+        print(f"{section.heading}  ({section.path}:{section.line})")
+        print()
+        for line in body:
+            print(f"  {line}".rstrip())
+        if body != section.body:
+            print()
+            print(
+                f"  … {len(section.body) - len(body)} more line(s); --full prints all"
+            )
+        return 0
+
+    matches = manual.search(topic, root, limit=args.limit)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "topic": topic,
+                    "kind": "text",
+                    "matches": [
+                        {
+                            "path": match.path,
+                            "line": match.line,
+                            "heading": match.heading,
+                            "text": match.text,
+                        }
+                        for match in matches
+                    ],
+                }
+            )
+        )
+        return 0
+    if not matches:
+        print(f"error: nothing in the manual mentions '{topic}'", file=sys.stderr)
+        print(
+            "  polyglot docs lists the pages; polyglot explain lists the codes",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"{len(matches)} match(es) for '{topic}':")
+    print()
+    for match in matches:
+        print(match.render())
+    if len(matches) >= args.limit:
+        print()
+        print(f"  (capped at {args.limit}; --limit raises it)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="polyglot",
@@ -2212,6 +2350,50 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Print the explanation as one JSON object"
     )
     explain_p.set_defaults(func=cmd_explain)
+
+    doc_p = sub.add_parser(
+        "doc",
+        help="Find a code, a SPEC clause or a heading in the manual",
+        description=(
+            "Answer where a topic is written down: an error code prints its "
+            "meaning and tip, a clause number quotes SPECIFICATION.md, and any "
+            "other word searches the entry documents and docs/*.md with headings "
+            "ranked first."
+        ),
+        epilog=(
+            "Examples:\n  polyglot doc E003\n  polyglot doc 14.6\n"
+            "  polyglot doc guard --limit 3"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    doc_p.add_argument(
+        "topic",
+        nargs="?",
+        default=None,
+        help="An error code (E003), a SPEC clause (14.6) or a word (guard)",
+    )
+    doc_p.add_argument(
+        "--lang",
+        default=None,
+        help="Message language for a code lookup (default en or POLYGLOT_LANG)",
+    )
+    doc_p.add_argument(
+        "--limit",
+        type=int,
+        default=12,
+        metavar="N",
+        help="Matches to print (default: 12)",
+    )
+    doc_p.add_argument(
+        "--lines",
+        type=int,
+        default=40,
+        metavar="N",
+        help="Body lines to quote from a clause (default: 40)",
+    )
+    doc_p.add_argument("--full", action="store_true", help="Quote the whole clause")
+    doc_p.add_argument("--json", action="store_true", help="Print one JSON object")
+    doc_p.set_defaults(func=cmd_doc)
 
     symbols_p = sub.add_parser(
         "symbols",

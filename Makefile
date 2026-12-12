@@ -70,6 +70,14 @@ bug-index:
 boundaries:
 	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
 
+# Version pins against the files that use them: the python floor the linter
+# parses, one floor per project, and CI literals that must equal the toolchain
+# file. Notes (a bare dev requirement) are printed but do not fail; --strict
+# refuses them for a caller who wants a reproducible install.
+audit-deps:
+	$(PYTHON) tools/audit_deps.py
+
+
 corner-cases-check:
 	$(PYTHON) tools/corner_cases.py --check
 
@@ -120,7 +128,7 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index boundaries corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:
