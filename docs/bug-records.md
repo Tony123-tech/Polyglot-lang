@@ -61,8 +61,8 @@ drifted apart in either direction; `make corner-cases-report` prints the ledger
 — one row per record with its templates, its case count, or its
 `Template-note`.
 
-The current index holds 22 records, all fixed. Seventeen of them carry templates
-and produce 38 cases, all passing: the parser and front-end records
+The current index holds 24 records, all fixed. Nineteen of them carry templates
+and produce 43 cases, all passing: the parser and front-end records
 (`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,
 `token_span_literal`, `group_mismatch`, `struct_body_anchor`),
 `rtld-default-not-null` (`rtld_handle_value`), `derive-list-ignored`
@@ -73,7 +73,12 @@ six R1/R2 records closed in `c021224` (`extend_method_helper`,
 `optional-chain-call-step` (`optional_chain_call_step`), and
 `unknown-field-passes-check` (`unknown_field_passes_check`), which carries the
 two halves of one defect: the plain `.missing` that only fell over at run time,
-and the `?.missing` that answered `None`. The remaining five say `none`
+and the `?.missing` that answered `None`, plus the two records that closed the
+remaining `?.` refusals: `optional-chain-plain-subject`
+(`optional_chain_plain_subject`), where a plain subject degraded the operator
+to a dot, and `dot-after-chain-wrapper` (`dot_after_chain_wrapper`), where a
+`.` after a hop reached the wrapper with no member list to check against. The
+remaining five say `none`
 with a `Template-note`: `parity-stage-missing-backend` (the case is CI's own
 run), `incremental-rebuild-warm-scope` (needs cargo), `python-310-grammar`
 (needs a 3.10 interpreter), `wasm-string-heap-overlap` (needs wasmtime),

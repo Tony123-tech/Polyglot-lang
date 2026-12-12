@@ -2188,7 +2188,10 @@ resolved against that struct's declaration, so `p.missing` and `p?.missing` are
 E003 at check time instead of an `AttributeError` at run time or a `None` that
 hides the typo. A plain `.` after a `?.` step applies
 to the `Option` the chain produced, so `w?.inner.x` is not a way to continue
-past a hop — write `w?.inner?.x`.
+past a hop — write `w?.inner?.x`. That `.` may only name a member of the
+`Option` itself (`is_some`, `is_none`, `unwrap`, `unwrap_or`, `map`, `and_then`,
+`filter`, `take`, `ok_or`, …); `w?.inner.len()` is E003 that says so, because
+`len` belongs to the payload and the hop has to be written out.
 
 ### 14.3 Trailing blocks
 

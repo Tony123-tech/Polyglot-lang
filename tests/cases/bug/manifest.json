@@ -494,7 +494,7 @@
       "kind": "program",
       "expectation": {
         "error": "E014",
-        "known_failure": true
+        "known_failure": false
       },
       "file": "tests/cases/bug/optional-chain-plain-subject/plain-subject-is-e014.poly"
     },
@@ -534,7 +534,7 @@
       "kind": "program",
       "expectation": {
         "error": "E003",
-        "known_failure": true
+        "known_failure": false
       },
       "file": "tests/cases/bug/dot-after-chain-wrapper/wrapper-member-is-e003.poly"
     },

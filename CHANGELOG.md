@@ -4,6 +4,17 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The two remaining `?.` refusals are wired. `?.` on a value that is not an
+  `Option` is now E014 naming the type it found: before, a struct subject
+  silently degraded the operator to a `.` and printed the field, and the
+  specification's E014 was never raised. And a `.` after a `?.` hop is checked
+  against the wrapper's API, so `a?.b.len()` is E003 that names both ways out
+  (write `?.len()` as a further hop, or `.unwrap()` first) instead of a run-time
+  `object of type '_Option' has no len()`, with `is_some`, `unwrap`, `map` and
+  the rest still working. The E014 explainer and all six catalogs gained the
+  `?.` face, and `test_option_member_table_matches_the_runtime_class` reads
+  `_Option` so the member list cannot drift. `optional_chain_plain_subject` and
+  `dot_after_chain_wrapper` take the index to 24 records / 43 cases.
 - A field name is now checked against the struct that declares it: `p.missing`
   and `p?.missing` are `E003` at check time, with the declared fields offered
   when a name is close. Before, the plain form fell over at run time with an

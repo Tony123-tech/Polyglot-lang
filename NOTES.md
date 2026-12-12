@@ -5234,7 +5234,8 @@ attribute's brace the body and the field lookup fails with
 - Area: optional chaining `?.`, the subject's type
 - Symptom: `p?.x` on a plain struct passed `check` and printed `1`, because the `?.` degraded to a `.`; the specification's E014 for a non-`Option` subject was never raised
 - Root: the runtime helper unwraps only an `_Option` subject and otherwise treats the value as the payload, and no check-time branch asked what the subject's type was
-- Fixed: false
+- Fixed: true
+- Fix-commit: 2ae2802
 - Note-section: `p?.x` on a plain struct — the operator that never asked for an `Option`
 - Spec-ref: 14.2
 - Gen-template: optional_chain_plain_subject
@@ -5244,7 +5245,8 @@ attribute's brace the body and the field lookup fails with
 - Area: optional chaining `?.`, a `.` on the chain's result
 - Symptom: `a?.b.len()` passed `check` and failed at run time with a codeless `object of type '_Option' has no len()`, while `a?.b.c` failed with a codeless `AttributeError`
 - Root: a postfix `.` after a chain is a `MethodCall`/`Field` on the `OptChain` node, whose type was unknown, so no member check ran and the wrapper's API was never mirrored
-- Fixed: false
+- Fixed: true
+- Fix-commit: 2ae2802
 - Note-section: `a?.b.len()` — the `.` that landed on the wrapper
 - Spec-ref: 14.2
 - Gen-template: dot_after_chain_wrapper
