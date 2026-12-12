@@ -119,3 +119,42 @@ def test_native_lane_refuses_the_python_only_methods_by_name() -> None:
             parse(lex('fn main() { println!("{:?}", [1, 2].tally()); }'))
         )
     assert "tally" in str(raised.value)
+
+
+def test_the_native_refusal_codes_are_e007() -> None:
+    """SPEC 14.4 / 14.9 name the native lane's code, so a test has to read it.
+
+    The refusal grew out of `UnsupportedNativePatternError` (E007, "stable Rust
+    cannot represent this"), not out of a missing lowering (E003, the code the
+    c99 / zig / wasm / jit lanes raise). The spec said E003 for a while; these
+    two assertions are what keeps the sentence honest.
+    """
+    from backends.errors import UnsupportedNativePatternError
+    from backends.rust.codegen import RustCodegen
+
+    for source, method in (
+        ('fn main() { println!("{:?}", [1, 2].tally()); }', "tally"),
+        ('fn main() { println!("{:?}", [1, 2].each_cons(2)); }', "each_cons"),
+    ):
+        with pytest.raises(UnsupportedNativePatternError) as raised:
+            RustCodegen().generate(parse(lex(source)))
+        assert raised.value.code == "E007", method
+        assert method in str(raised.value)
+
+    with pytest.raises(UnsupportedNativePatternError) as raised:
+        RustCodegen().generate(
+            parse(
+                lex(
+                    """
+struct S { xs: Vec<i64> }
+
+fn main() {
+    let s: Option<S> = Option::None;
+    let r = s?.xs?[0];
+}
+"""
+                )
+            )
+        )
+    assert raised.value.code == "E007"
+    assert "?[i]" in str(raised.value)

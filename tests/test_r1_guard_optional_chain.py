@@ -370,30 +370,27 @@ fn main() {
 
 
 def test_field_check_leaves_an_untracked_receiver_alone() -> None:
-    """A call result carries no static type, so the run-time check answers."""
-    _check_only(
-        """
+    """A subject the front end cannot name still answers at run time.
+
+    A free function's declaration is now readable, so the untracked case is an
+    associated function (`Point::make()`), whose answer the chain resolver does
+    not follow. The run-time helper is the backstop there, and it reports the
+    same E003.
+    """
+    source = """
 struct Point { x: i32 }
 
-fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
+impl Point {
+    fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
+}
 
 fn main() {
-    let r = make()?.missing;
+    let r = Point::make()?.missing;
 }
 """
-    )
+    _check_only(source)
     with pytest.raises(OptionalChainMemberError) as raised:
-        run(
-            """
-struct Point { x: i32 }
-
-fn make() -> Option<Point> { Option::Some(Point { x: 1 }) }
-
-fn main() {
-    let r = make()?.missing;
-}
-"""
-        )
+        run(source)
     assert raised.value.code == "E003"
     assert "`missing` is not a field on Point" in str(raised.value)
 
@@ -543,3 +540,106 @@ fn main() {
         "Option::Some(_opt_0.twice()), Option::None => Option::None }"
     ) in rust
     assert "Option::Some(some)" not in rust
+
+
+def test_an_option_binding_is_iterable() -> None:
+    """`Option` is a zero-or-one sequence, so a `for` loop reads it directly."""
+    assert run(
+        """
+fn main() {
+    let a: Option<i64> = Some(5);
+    let b: Option<i64> = None;
+    for v in a { println!("a {}", v); }
+    for v in b { println!("b {}", v); }
+    println!("done");
+}
+"""
+    ) == ["a 5", "done"]
+
+
+def test_into_iter_on_an_option_yields_the_payload() -> None:
+    """`into_iter` hands the receiver back, so the receiver must be iterable."""
+    assert run(
+        """
+struct Point { x: i64 }
+
+fn main() {
+    let some: Option<Point> = Some(Point { x: 1 });
+    let none: Option<Point> = None;
+    for v in some.into_iter() { println!("{}", v.x); }
+    for v in none.into_iter() { println!("{}", v.x); }
+    println!("done");
+}
+"""
+    ) == ["1", "done"]
+
+
+def test_the_option_iterator_yields_at_most_once() -> None:
+    """Two loops over the same `Some` each see one payload, never two."""
+    from backends.python.translator import _Option
+
+    some = _Option.some(7)
+    assert list(some) == [7]
+    assert list(some) == [7]
+    assert list(_Option.none()) == []
+
+
+def test_a_call_subject_is_checked_against_its_declared_payload() -> None:
+    """`make()?.missing` is E003: the callee answers `Option<Point>`."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Point { x: i64 }
+
+fn make() -> Option<Point> {
+    Some(Point { x: 1 })
+}
+
+fn main() {
+    let r = make()?.missing;
+}
+"""
+        )
+    assert raised.value.code == "E003"
+    assert "`Point` has no field `missing`" in str(raised.value)
+
+
+def test_a_call_subject_that_is_not_an_option_is_e014() -> None:
+    """`make_plain()?.x` is E014: a declared `Point` has nothing to step through."""
+    from backends.errors import OptionalChainSubjectError
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only(
+            """
+struct Point { x: i64 }
+
+fn make_plain() -> Point {
+    Point { x: 1 }
+}
+
+fn main() {
+    let r = make_plain()?.x;
+}
+"""
+        )
+    assert raised.value.code == "E014"
+    assert "`Point` is not one" in str(raised.value)
+
+
+def test_a_call_subject_with_a_declared_payload_still_reads() -> None:
+    """The new subject path never refuses a chain that names a real field."""
+    assert run(
+        """
+struct Point { x: i64 }
+
+fn make() -> Option<Point> {
+    Some(Point { x: 1 })
+}
+
+fn main() {
+    println!("{:?}", make()?.x);
+}
+"""
+    ) == ["Some(1)"]

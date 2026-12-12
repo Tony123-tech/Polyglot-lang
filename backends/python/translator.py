@@ -3002,6 +3002,14 @@ class _Option:
     def iter(self):
         return [self._value] if self._is_some else []
 
+    def __iter__(self):
+        # An `Option` is a zero-or-one sequence, which is why `for v in opt`
+        # and `opt.into_iter()` both work in the languages this mirrors. The
+        # transpiled `into_iter()` hands the wrapper itself back, so without
+        # this hook `for v in opt.into_iter()` raised a bare TypeError.
+        if self._is_some:
+            yield self._value
+
     def insert(self, value):
         self._is_some = True
         self._value = value
@@ -4516,6 +4524,10 @@ class Translator:
         self._function_signatures: dict[str, list[str | None]] = {}
         self._function_param_types: dict[str, list[Type | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
+        # The return type *node* of a free function, kept alongside the name
+        # above: a `?.` chain needs the `Option<T>` payload, which a flat string
+        # no longer carries. Filled in pass 1 like every other type table.
+        self._function_return_nodes: dict[str, Type] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
         self.generic_struct_names: set[str] = set()
         self.generic_type_names: set[str] = set()
@@ -4618,6 +4630,7 @@ class Translator:
         self._function_signatures.clear()
         self._function_param_types.clear()
         self._function_return_types.clear()
+        self._function_return_nodes.clear()
         self._method_return_types.clear()
         self.impl_blocks.clear()
         self._extend_helpers.clear()
@@ -4727,6 +4740,8 @@ class Translator:
                 self._function_return_types[item.name] = self._binding_type_name(
                     item.ret
                 )
+                if item.ret is not None:
+                    self._function_return_nodes[item.name] = item.ret
                 if item.is_const and item.body is not None:
                     self._const_fn_bodies[item.name] = item
             elif isinstance(item, TraitDecl):
@@ -8548,6 +8563,44 @@ class Translator:
             return payload.name
         return None
 
+    def _call_declared_name(self, subject: Expr) -> str | None:
+        """The declared answer of a free-function call, when it is a plain name.
+
+        A call used as the subject of `?.` answers whatever its `fn` declares,
+        so `make()?.x` must not be typed from thin air just because the value
+        is not a local. Only an `Option<T>` payload and a plain struct name are
+        read here; a collection, a scalar, an `impl` method (`Self::make()`) or
+        a function this program does not declare all answer None and leave the
+        chain unchecked, exactly as an unresolved binding does.
+        """
+        name = self._call_fn_name(subject)
+        if name is None:
+            return None
+        declared = self._function_return_nodes.get(name)
+        if not isinstance(declared, TypeName):
+            return None
+        resolved = self._resolve_alias_type(declared)
+        if isinstance(resolved, TypeName):
+            return resolved.name
+        return None
+
+    def _call_fn_name(self, subject: Expr) -> str | None:
+        """The single-segment name a call expression resolves to."""
+        if not isinstance(subject, Call):
+            return None
+        if isinstance(subject.func, Ident):
+            return subject.func.name
+        if isinstance(subject.func, Path) and len(subject.func.segments) == 1:
+            return subject.func.segments[0]
+        return None
+
+    def _call_option_payload(self, subject: Expr) -> str | None:
+        """The `T` in a `fn ... -> Option<T>`, when the call names one."""
+        name = self._call_fn_name(subject)
+        if name is None:
+            return None
+        return self._option_value_type_name(self._function_return_nodes.get(name))
+
     def _chain_subject_struct(self, subject: Expr) -> str | None:
         """The struct a `?.` chain runs on, when the annotation names one."""
         while isinstance(subject, Paren):
@@ -8557,6 +8610,12 @@ class Translator:
             binding = self._option_value_types.get(subject.name)
         if binding is not None:
             return binding
+        payload = self._call_option_payload(subject)
+        if payload is not None:
+            return payload
+        declared = self._call_declared_name(subject)
+        if declared is not None and declared != "Option":
+            return declared
         type_name = self._known_expr_type(subject)
         if type_name is None:
             return None
@@ -8605,7 +8664,9 @@ class Translator:
             subject = subject.inner
         if isinstance(subject, (OptionSome, OptionNone)):
             return
-        type_name = self._known_expr_type(subject)
+        type_name = self._call_declared_name(subject)
+        if type_name is None:
+            type_name = self._known_expr_type(subject)
         if type_name is None:
             return
         if type_name == "Option" or type_name.startswith("Option<"):
