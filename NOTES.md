@@ -5232,6 +5232,68 @@ reaches the tail, and a distance search only when the name is absent from the
 vocabulary. The suggestion list is the same one the field case would print,
 since both call `compiler/core/suggest.py`.
 
+## Names nothing refuses — why R1-5 has no identifier, type, path or unit site yet
+
+**Question:** R1-5 lists seven sites. Field and method hints are in; identifier,
+type, keyword, unit and module-path hints are not. This batch probed all five
+before writing any of them.
+
+**What the probe found:** `let total = 1; println!("{}", totl);` compiles, a
+`Piont` annotation with a `Piont { .. }` literal compiles, `std::pirntln(..)`
+compiles, and `let t: mss = 5;` compiles while units are in scope. The keyword
+case is the odd one out: `gurad n > 0 else { .. }` is accepted by the parser as
+something, and only a later position reports `expected expression, got ELSE`.
+
+**Why that blocks the sites:** a hint is computed where the diagnostic is
+*created*. These four have no creation point — identifiers lower to the target
+language's names verbatim, type annotations are erased before code generation,
+a module path resolves lazily, and the units checker is deliberately
+conservative about operands it cannot prove. Adding a hint would mean adding a
+name-resolution pass first, which is a slice of its own and not something to
+graft onto a diagnostic this round.
+
+**Decision:** record the gap (`unknown-name-passes-check`, fixed: false) and
+leave the four sites open, rather than bolt a distance search onto a compiler
+that never refuses the name. The unit name is the nearest candidate for a small
+follow-up: `check_units` already holds the declared table, so a typo against a
+declared unit could be refused there without a resolver.
+
+## Half a shared lowering layer — observe before replacing
+
+**Question:** the two lanes desugar the same R1 surface twice: `?.` in
+`backends/python/translator.py`, again in `backends/rust/codegen.py`; `with`,
+guards and units likewise. "One language, several backends" therefore rests on
+two hand-written interpretations that can drift without any test noticing, and
+a full shared lowering layer is too large to land before R1 is finished.
+
+**Decision (the half that is safe now):** build the observation half only.
+`api/lowering.py` turns the front end's AST into one canonical IR tree and
+names the nodes the R1 surface is made of — `OptionalChain`, `RecordUpdate`,
+`GuardBind`, `GuardCheck`, `UnitLiteral` — with every other node keeping its
+AST name. `polyglot lowering <file>` prints it, `--summary` prints one count
+per kind, `--json` prints the tree, and
+`tests/cases/lowering/r1_surface.summary.json` pins the counts as a snapshot.
+
+**What it deliberately does not do:** no backend reads this tree, no desugaring
+moves out of the translators, and the command is not in the gate as a diff
+against either lane — that comparison needs a second consumer, and inventing
+one now would be the replacement by the back door. The observer exists so a
+later phase can ask "do the lanes agree with this record?" instead of
+comparing two translators by eye.
+
+**Contracts written into the IR, because both lanes already honour them and a
+diff that ignored them would report false drift:** a unit literal keeps its
+base value and its unit (`10_ms` is value 10, unit `ms`) since every backend
+erases the unit; a guard keeps its halves apart, `GuardBind` for the pattern
+and `GuardCheck` for the condition, both carrying the else block; a record
+update is `RecordUpdate` rather than a `StructLiteral` with a merged field
+list, because the field list of the new value is what the desktop needs to
+name.
+
+**Cost:** one dataclass walk per invocation, no new dependency, and eight
+tests. The command is outside `make check`: it is a tool a person runs, not a
+gate that can fail a commit.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5670,4 +5732,15 @@ attribute's brace the body and the field lookup fails with
 - Note-section: A typo'd method compiled, then failed at run time
 - Spec-ref: 14.9
 - Gen-template: container_method_typo
+<!-- END BUG -->
+
+<!-- BUG: unknown-name-passes-check -->
+- Area: name resolution, unknown identifiers, type names and module segments
+- Symptom: `let total = 1; println!("{}", totl);` compiles and fails at run time with a codeless `NameError`; a type annotation and struct literal written with a typo of a declared struct (`Piont`) and a misspelled module segment (`std::pirntln`) compile as well; an unknown unit name in an annotation (`let t: mss = 5;`) compiles and is silently treated as a host type
+- Root: the front end has no name resolution pass to refuse at. Identifiers lower to the target language's names verbatim, type annotations are erased before code generation, and a module path is resolved lazily at run time, so there is no creation point where R1-5 could attach an identifier, type, path or unit hint
+- Fixed: false
+- Note-section: Names nothing refuses — why R1-5 has no identifier, type, path or unit site yet
+- Spec-ref: 14.9
+- Gen-template: none
+- Template-note: the symptom is a compile that silently passes; the generator's case model records stdout or an error code, and neither shape can express "this should not have compiled"
 <!-- END BUG -->

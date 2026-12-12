@@ -4,6 +4,14 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot lowering <file>` prints the canonical lowering tree — Phase 0 of a
+  shared lowering layer that observes before it replaces. `api/lowering.py`
+  turns the AST into one IR tree and names the R1 surface (`OptionalChain`,
+  `RecordUpdate`, `GuardBind`, `GuardCheck`, `UnitLiteral`); `--summary` prints
+  counts per kind, `--json` the tree, and
+  `tests/cases/lowering/r1_surface.summary.json` pins the counts. No backend
+  reads this tree and no desugaring moved: the command exists so a later phase
+  can compare lanes against one record.
 - A method typo on a typed container or string is E003 at check time instead of
   a run-time `AttributeError`. `xs.lengh()` on a `Vec` and `s.lenth()` on an
   inferred string used to compile and then die with `'list' object has no
