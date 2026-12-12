@@ -414,6 +414,102 @@ fn main() {
     ) == ["1", "7"]
 
 
+def test_optional_chain_rejects_a_plain_subject() -> None:
+    """`?.` steps through an `Option`; a struct subject is E014."""
+    from backends.errors import OptionalChainSubjectError
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only(
+            """
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    let r = p?.x;
+}
+"""
+        )
+    assert raised.value.code == "E014"
+    assert "`?.` needs an `Option`, but `Point` is not one" in str(raised.value)
+
+
+def test_optional_chain_rejects_a_scalar_subject() -> None:
+    """A scalar subject is the same defect, and says so in the same words."""
+    from backends.errors import OptionalChainSubjectError
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only("fn main() { let n: i64 = 1; let r = n?.x; }")
+    assert raised.value.code == "E014"
+    assert "`i64` is not one" in str(raised.value)
+
+
+def test_optional_chain_still_takes_none_and_some_literals() -> None:
+    """`None?.x` and `Some(..)?.x` are `Option` subjects and keep stepping."""
+    assert run(
+        """
+struct Point { x: i32 }
+
+fn main() {
+    println!("{:?}", None?.x);
+    println!("{:?}", Some(Point { x: 1 })?.x);
+}
+"""
+    ) == ["None", "Some(1)"]
+
+
+def test_dot_after_a_chain_refuses_a_wrapper_member() -> None:
+    """`a?.b.len()` asks the wrapper for `len`: E003 with both ways out."""
+    from backends.errors import TranslateError
+
+    with pytest.raises(TranslateError) as raised:
+        _check_only(
+            """
+struct Box { b: i64 }
+
+fn main() {
+    let a: Option<Box> = Option::None;
+    let r = a?.b.len();
+}
+"""
+        )
+    assert raised.value.code == "E003"
+    assert "`len` is not a member of `Option`" in str(raised.value)
+    assert "`?.len()`" in str(raised.value)
+    assert "`.unwrap()`" in str(raised.value)
+
+
+def test_option_api_on_a_chain_result_still_runs() -> None:
+    """The wrapper's own API is what a `.` after a `?.` is for."""
+    assert run(
+        """
+struct Box { b: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { b: 1 });
+    println!("{}", some?.b.is_some());
+    println!("{}", some?.b.unwrap());
+    let none: Option<Box> = Option::None;
+    println!("{}", none?.b.is_some());
+}
+"""
+    ) == ["true", "1", "false"]
+
+
+def test_option_member_table_matches_the_runtime_class() -> None:
+    """The refusal list and `_Option` cannot drift apart."""
+    import inspect
+
+    from backends.python.translator import _OPTION_MEMBERS, _Option
+
+    declared = {
+        name
+        for name, member in inspect.getmembers(_Option, predicate=callable)
+        if not name.startswith("_") and name not in {"some", "none"}
+    }
+    assert declared <= _OPTION_MEMBERS
+    assert len(_OPTION_MEMBERS) >= 20
+
+
 def test_optional_chain_parses_a_call_step() -> None:
     """`a?.m(1, 2)` is one `OptChain` whose second step carries the arguments."""
     chain = _first_opt_chain(parse(lex("fn main() { let x = a?.b?.m(1, 2); }")))

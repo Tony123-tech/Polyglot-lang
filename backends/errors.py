@@ -344,6 +344,21 @@ class GuardError(RoundOneError):
     note_text = "a guard must leave the enclosing scope when it fails"
 
 
+class OptionalChainSubjectError(RoundOneError):
+    """`?.` applied to a subject that is not an `Option` (R1-1).
+
+    The spec pairs this with the `guard` rule under E014: both are R1-1 forms
+    whose operand does not fit the form, and both are refused where the operand
+    is still named.
+    """
+
+    code = "E014"
+    help_text = "use `.` for a plain value, or wrap it: `Option::Some(value)`"
+    note_text = (
+        "`?.` steps through an `Option`; a plain subject has nothing to step through"
+    )
+
+
 class CallableArgError(RoundOneError):
     """Trailing block and `&.name` misuse (R1-2)."""
 

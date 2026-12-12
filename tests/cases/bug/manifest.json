@@ -486,6 +486,73 @@
       },
       "control": true,
       "file": "tests/cases/bug/unknown-field-passes-check/declared-fields-still-read.poly"
+    },
+    {
+      "id": "optional-chain-plain-subject.plain-subject-is-e014",
+      "bug": "optional-chain-plain-subject",
+      "template": "optional_chain_plain_subject",
+      "kind": "program",
+      "expectation": {
+        "error": "E014",
+        "known_failure": true
+      },
+      "file": "tests/cases/bug/optional-chain-plain-subject/plain-subject-is-e014.poly"
+    },
+    {
+      "id": "optional-chain-plain-subject.plain-dot-still-reads",
+      "bug": "optional-chain-plain-subject",
+      "template": "optional_chain_plain_subject",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "1"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/optional-chain-plain-subject/plain-dot-still-reads.poly"
+    },
+    {
+      "id": "optional-chain-plain-subject.none-literal-is-an-option",
+      "bug": "optional-chain-plain-subject",
+      "template": "optional_chain_plain_subject",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "None",
+          "Some(1)"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/optional-chain-plain-subject/none-literal-is-an-option.poly"
+    },
+    {
+      "id": "dot-after-chain-wrapper.wrapper-member-is-e003",
+      "bug": "dot-after-chain-wrapper",
+      "template": "dot_after_chain_wrapper",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": true
+      },
+      "file": "tests/cases/bug/dot-after-chain-wrapper/wrapper-member-is-e003.poly"
+    },
+    {
+      "id": "dot-after-chain-wrapper.wrapper-api-still-runs",
+      "bug": "dot-after-chain-wrapper",
+      "template": "dot_after_chain_wrapper",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "true",
+          "1",
+          "false"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/dot-after-chain-wrapper/wrapper-api-still-runs.poly"
     }
   ]
 }

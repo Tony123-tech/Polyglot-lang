@@ -1,0 +1,12 @@
+// bug: dot-after-chain-wrapper
+// template: dot_after_chain_wrapper
+// expect: stdout ['true', '1', 'false']
+struct Box { b: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { b: 1 });
+    println!("{}", some?.b.is_some());
+    println!("{}", some?.b.unwrap());
+    let none: Option<Box> = Option::None;
+    println!("{}", none?.b.is_some());
+}

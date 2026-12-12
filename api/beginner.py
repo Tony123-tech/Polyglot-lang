@@ -71,7 +71,8 @@ PLAIN: dict[str, str] = {
     ),
     "E014": (
         "A guard must exit the scope when it fails. Add `return`, `break`, `continue` "
-        "or `panic!` to the else block."
+        "or `panic!` to the else block. This code also appears when `?.` is used on "
+        "a value that is not an `Option`: a plain value has nothing to skip."
     ),
     "E012": (
         "Two files export the same name. Write `file::name` to say which one you mean."

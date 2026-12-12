@@ -1,0 +1,9 @@
+// bug: dot-after-chain-wrapper
+// template: dot_after_chain_wrapper
+// expect: stdout None
+struct Box { b: i64 }
+
+fn main() {
+    let a: Option<Box> = Option::None;
+    let r = a?.b.len();
+}

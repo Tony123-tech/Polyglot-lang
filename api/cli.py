@@ -1792,15 +1792,21 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         "tip": "Pass the closure where the signature declares it, or add the parameter the call needs.",
     },
     "E014": {
-        "title": "guard else block does not exit",
+        "title": "a `guard` must exit the scope, or `?.` needs an `Option`",
         "meaning": (
             "A `guard` statement must leave the enclosing scope when its condition "
             "fails; otherwise execution falls through to the code that expects the "
-            "checked value."
+            "checked value. The same code is used when `?.` is applied to a value "
+            "that is not an `Option`: a chain steps through an `Option`, so a plain "
+            "value has nothing to step through."
         ),
         "wrong": 'fn main(o: Option<i64>) -> i64 { guard let v = o else { println!("none"); }; v }',
         "fixed": "fn main(o: Option<i64>) -> i64 { guard let v = o else { return 0 }; v }",
-        "tip": "Write `return`, `break`, `continue` or `panic!` as the last step of the else block.",
+        "tip": (
+            "Write `return`, `break`, `continue` or `panic!` as the last step of the "
+            "else block; for `?.`, write `.` on a plain value, or wrap it in "
+            "`Option::Some(value)`."
+        ),
     },
     "E012": {
         "title": "ambiguous import",

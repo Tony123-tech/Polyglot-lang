@@ -4821,6 +4821,87 @@ check was not missing because it was hard — `struct_fields` was already there
 and already used by `with` — it was missing because the field path never asked
 a question that the method path did.
 
+## `p?.x` on a plain struct — the operator that never asked for an `Option`
+
+**Symptom:** the short-circuit contract of `?.` is "an absent hop answers
+`Option::None`", and a subject that is not an `Option` has no hop to be absent
+from. The compiler accepted it anyway:
+
+```poly
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p?.x);
+}
+```
+
+`polyglot check` exits 0 and the program prints `1`: the `?.` quietly behaved
+as a `.`. Worse, when the step did not resolve the answer was E003 from the
+run time rather than the E014 the specification names, so the code a reader is
+told to write for a mistyped hop was the code for a different defect. The
+specification has said since Round 1 that "the subject must be an `Option`; a
+non-`Option` subject is E014"; nothing in the compiler asked the question.
+
+**Cause:** `_runtime_opt_chain` unwraps only when the subject happens to be an
+`_Option` (it is an `isinstance` test), and otherwise takes the subject as the
+payload and walks the steps with `getattr`. The typing layer knew the subject's
+name — `_binding_types` had `"Point"` for it — but the chain lowering never
+looked: the only questions asked were about the steps, never about the thing
+they step through.
+
+**Fix:** `_check_chain_subject` runs before the chain is lowered. It resolves
+the subject through the same `_known_expr_type` the field check uses, accepts
+`None`/`Some(..)` literals and anything whose type is an `Option` or unknown,
+and raises `OptionalChainSubjectError` (E014) when the type is anything
+else, naming it: `?.` needs an `Option`, but `Point` is not one. `p?.x` on a
+struct, an `i64`, or a `Vec` now stops at `check`; `None?.x`, `Some(..)?.x` and
+an `Option<Point>` subject still step, and `.` on the same struct keeps working.
+
+**Lesson:** a rule that lives only in the specification is not a rule. This is
+the second defect of the same shape in two rounds — method steps were "refused
+by name (E003)" and nothing refused them, and a non-`Option` subject was "E014"
+and nothing raised it. The spec's refusal clauses are the ones to audit: each
+one needs a branch that raises, and a case that proves the branch is reached.
+
+## `a?.b.len()` — the `.` that landed on the wrapper
+
+**Symptom:** `a?.b` answers an `Option<Box>`, and the `.` that follows it applies
+to that `Option`, not to the `Box`. So `a?.b.len()` is a request for `len` on
+the wrapper:
+
+```
+TypeError: object of type '_Option' has no len()
+```
+
+with no error code and no position. On the same spot `a?.b.is_some()` returns
+`true` and `a?.b.unwrap()` returns the payload, because those really are
+members of the wrapper — the defect was not that the `.` was wrong, it was
+that nothing said which members the wrapper has. The field form was quietly
+worse: `a?.b.c` compiled and failed with a codeless `AttributeError`.
+
+**Cause:** a postfix `.` after a chain is an ordinary `MethodCall` (or `Field`)
+whose receiver is the `OptChain` node. The `OptChain` node carries no type, so
+`_known_expr_type` answered `None` and every check stood down. The wrapper is a
+class in the emitted runtime; its member list was never mirrored on the
+compiler side, so nothing could be compared against.
+
+**Fix:** `_OPTION_MEMBERS` mirrors `_Option`'s public API (`is_some`, `unwrap`,
+`map`, `take`, `ok_or`, …) and `_OPTION_PASSTHROUGH_METHODS` carries the three
+methods the language rewrites for any value (`clone`, `into_iter`, `to_owned`).
+`_check_chain_result_member` runs on the load path, the store path and the
+method call, so `a?.b.len()`, `a?.b.c` and `a.b.len()` on an `Option` are
+E003 that name both ways out: write `?.len()` as a further hop, or `.unwrap()`
+first. A `.` that names a real member (`is_some`, `unwrap`, `map`, …) is left
+alone. `test_option_member_table_matches_the_runtime_class` reads `_Option` with
+`inspect` and fails if the table loses a member.
+
+**Lesson:** a wrapper type is a type, and its API is an interface. "One more
+hop answers an `Option`" is the whole reason `?.` chains compose, so the
+`Option` that a hop produces has to be visible to the checker as an `Option` —
+otherwise the next `.` is checked against nothing and the run time invents a
+message. The list is short enough to mirror; the mirroring is the work.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5147,4 +5228,24 @@ attribute's brace the body and the field lookup fails with
 - Note-section: A misspelled field on a known struct — `check` passes it, the chain answers `None`
 - Spec-ref: 14.2
 - Gen-template: unknown_field_passes_check
+<!-- END BUG -->
+
+<!-- BUG: optional-chain-plain-subject -->
+- Area: optional chaining `?.`, the subject's type
+- Symptom: `p?.x` on a plain struct passed `check` and printed `1`, because the `?.` degraded to a `.`; the specification's E014 for a non-`Option` subject was never raised
+- Root: the runtime helper unwraps only an `_Option` subject and otherwise treats the value as the payload, and no check-time branch asked what the subject's type was
+- Fixed: false
+- Note-section: `p?.x` on a plain struct — the operator that never asked for an `Option`
+- Spec-ref: 14.2
+- Gen-template: optional_chain_plain_subject
+<!-- END BUG -->
+
+<!-- BUG: dot-after-chain-wrapper -->
+- Area: optional chaining `?.`, a `.` on the chain's result
+- Symptom: `a?.b.len()` passed `check` and failed at run time with a codeless `object of type '_Option' has no len()`, while `a?.b.c` failed with a codeless `AttributeError`
+- Root: a postfix `.` after a chain is a `MethodCall`/`Field` on the `OptChain` node, whose type was unknown, so no member check ran and the wrapper's API was never mirrored
+- Fixed: false
+- Note-section: `a?.b.len()` — the `.` that landed on the wrapper
+- Spec-ref: 14.2
+- Gen-template: dot_after_chain_wrapper
 <!-- END BUG -->

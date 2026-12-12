@@ -2896,6 +2896,45 @@ class _OnceLock:
         return _Option.some(self._value)
 
 
+# What `_Option` answers directly, so a `.` after a `?.` chain can be judged.
+# The list follows the class below; a member added there must be added here,
+# and `tests/test_r1_guard_optional_chain.py` holds a control that reads the
+# class itself and refuses to let the two drift.
+_OPTION_MEMBERS = frozenset(
+    {
+        "is_some",
+        "is_none",
+        "unwrap",
+        "unwrap_or",
+        "map",
+        "unwrap_or_else",
+        "and_then",
+        "or_else",
+        "filter",
+        "transpose",
+        "zip",
+        "iter",
+        "insert",
+        "get_or_insert",
+        "get_or_insert_with",
+        "map_or",
+        "map_or_else",
+        "is_some_and",
+        "is_none_or",
+        "replace",
+        "take",
+        "ok_or",
+        "ok_or_else",
+    }
+)
+# Methods the language rewrites for any value, so they survive on an `Option`.
+_OPTION_PASSTHROUGH_METHODS = frozenset({"clone", "into_iter", "to_owned"})
+# `Option` methods the translator lowers to a free helper rather than to a
+# method on `_Option` (`a.and(b)` becomes `_option_and(a, b)`), so they belong
+# to the wrapper's API even though the class below never defines them.
+_OPTION_HELPER_METHODS = frozenset({"and", "or", "xor"})
+
+
 class _Option:
     __slots__ = ("_is_some", "_value")
 
@@ -8559,6 +8598,77 @@ class Translator:
             name=field_name,
         )
 
+    def _check_chain_subject(self, chain: OptChain) -> None:
+        """`?.` steps through an `Option`; a plain subject is E014."""
+        subject = chain.base
+        while isinstance(subject, Paren):
+            subject = subject.inner
+        if isinstance(subject, (OptionSome, OptionNone)):
+            return
+        type_name = self._known_expr_type(subject)
+        if type_name is None:
+            return
+        if type_name == "Option" or type_name.startswith("Option<"):
+            return
+        from backends.errors import OptionalChainSubjectError
+
+        raise OptionalChainSubjectError(
+            f"`?.` needs an `Option`, but `{type_name}` is not one",
+            chain.line,
+            chain.col,
+            getattr(chain, "span", None),
+        )
+
+    def _chain_result_label(self, receiver: Expr) -> str | None:
+        """Name the `Option` a `.` is about to reach, or None when it is not one."""
+        inner = receiver
+        while isinstance(inner, Paren):
+            inner = inner.inner
+        if isinstance(inner, OptChain):
+            return "the chain"
+        if self._known_expr_type(inner) == "Option":
+            return "this `Option`"
+        return None
+
+    def _check_chain_result_member(self, receiver: Expr, name: str, node: Expr) -> None:
+        """Refuse a member the wrapper does not carry after a `?.` result.
+
+        `a?.b` answers an `Option`, so `a?.b.len()` asks the wrapper for `len`
+        and used to fail at run time with `object of type '_Option' has no
+        len()`. The wrapper's own API (`is_some`, `unwrap`, ...) keeps working;
+        anything else is E003 with the two ways out named in the message.
+        """
+        label = self._chain_result_label(receiver)
+        if label is None:
+            return
+        if (
+            name in _OPTION_MEMBERS
+            or name in _OPTION_PASSTHROUGH_METHODS
+            or name in _OPTION_HELPER_METHODS
+        ):
+            return
+        wanted = f"?.{name}" + ("()" if isinstance(node, MethodCall) else "")
+        from compiler.core.suggest import did_you_mean
+
+        if label == "the chain":
+            detail = (
+                f"the chain answers an `Option`, so write `{wanted}` as a further "
+                f"hop or call `.unwrap()` first"
+            )
+        else:
+            detail = (
+                f"this value is an `Option`, so call `.unwrap()` first or write "
+                f"`{wanted}` to step through it"
+            )
+        raise TranslateError(
+            f"`{name}` is not a member of `Option`: {detail}",
+            node.line,
+            node.col,
+            getattr(node, "span", None),
+            suggestions=list(did_you_mean(name, _OPTION_MEMBERS)),
+            name=name,
+        )
+
     def _check_chain_fields(self, chain: OptChain) -> None:
         """Walk a chain's field steps until a step's type stops being known."""
         current = self._chain_subject_struct(chain.base)
@@ -11776,8 +11886,10 @@ class Translator:
         if isinstance(e, OptChain):
             # R1-1: `a?.f` / `a?.m(..)` / `a?[i]` becomes one helper call so the
             # short circuit lives in one place for every backend that supports it.
-            # A field step names a member the payload must carry: a misspelled
-            # one is E003 at check time, never a `None` that hides the typo.
+            # The subject must be an `Option` (E014), and a field step names a
+            # member the payload must carry: a misspelled one is E003 at check
+            # time, never a `None` that hides the typo.
+            self._check_chain_subject(e)
             self._check_chain_fields(e)
             steps: list[ast.expr] = []
             for kind, key in e.steps:
@@ -12696,6 +12808,9 @@ class Translator:
             return ast.Call(func=func, args=args, keywords=[])
         if isinstance(e, MethodCall):
             self._check_usize_method_args(e)
+            # `a?.b.len()` reaches the wrapper: name the two ways out instead
+            # of letting the run time answer `object of type '_Option' has no len()`.
+            self._check_chain_result_member(e.receiver, e.method, e)
             recv = self.translate_expr(e.receiver)
             if e.method == "into_iter" and not e.args:
                 return recv
@@ -12753,7 +12868,9 @@ class Translator:
             if not e.name.isdigit():
                 # A struct this program declares has a fixed field list: a
                 # misspelled name is E003 here, not an `AttributeError` at run
-                # time whose position is the whole program.
+                # time whose position is the whole program. A `.` after a `?.`
+                # lands on the wrapper instead, which has its own member list.
+                self._check_chain_result_member(e.receiver, e.name, e)
                 self._check_field_exists(
                     self._known_expr_type(e.receiver),
                     e.name,
@@ -13125,7 +13242,9 @@ class Translator:
         if isinstance(e, Field):
             if not e.name.isdigit():
                 # The store path gets the same field check as the load path:
-                # `s.missing = 1` is the same typo, one statement later.
+                # `s.missing = 1` is the same typo, one statement later. A chain
+                # result has no writable field, so the wrapper list answers first.
+                self._check_chain_result_member(e.receiver, e.name, e)
                 self._check_field_exists(
                     self._known_expr_type(e.receiver),
                     e.name,

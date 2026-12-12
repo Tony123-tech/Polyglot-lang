@@ -807,6 +807,99 @@ fn main() {
     ]
 
 
+def _optional_chain_plain_subject(record: bug_index.Record) -> list[Case]:
+    """`?.` on a value that is not an `Option` is E014, not a silent `None`."""
+    return [
+        Case(
+            record.id,
+            "optional_chain_plain_subject",
+            "plain-subject-is-e014",
+            "program",
+            {"error": "E014"},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    let r = p?.x;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "optional_chain_plain_subject",
+            "plain-dot-still-reads",
+            "program",
+            {"stdout": ["1"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p.x);
+}
+""",
+            control=True,
+        ),
+        Case(
+            record.id,
+            "optional_chain_plain_subject",
+            "none-literal-is-an-option",
+            "program",
+            {"stdout": ["None", "Some(1)"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    println!("{:?}", None?.x);
+    println!("{:?}", Some(Point { x: 1 })?.x);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _dot_after_chain_wrapper(record: bug_index.Record) -> list[Case]:
+    """A `.` after a `?.` reaches the wrapper, so only its API is legal there."""
+    return [
+        Case(
+            record.id,
+            "dot_after_chain_wrapper",
+            "wrapper-member-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Box { b: i64 }
+
+fn main() {
+    let a: Option<Box> = Option::None;
+    let r = a?.b.len();
+}
+""",
+        ),
+        Case(
+            record.id,
+            "dot_after_chain_wrapper",
+            "wrapper-api-still-runs",
+            "program",
+            {"stdout": ["true", "1", "false"]},
+            body="""
+struct Box { b: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { b: 1 });
+    println!("{}", some?.b.is_some());
+    println!("{}", some?.b.unwrap());
+    let none: Option<Box> = Option::None;
+    println!("{}", none?.b.is_some());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -827,6 +920,8 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "antibug_rule_ids": _antibug_rule_ids,
     "optional_chain_call_step": _optional_chain_call_step,
     "unknown_field_passes_check": _unknown_field_passes_check,
+    "optional_chain_plain_subject": _optional_chain_plain_subject,
+    "dot_after_chain_wrapper": _dot_after_chain_wrapper,
 }
 
 
