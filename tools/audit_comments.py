@@ -48,7 +48,35 @@ SYNTAX = {
 
 HASH_NAMES = {"Makefile", "Dockerfile"}
 
-SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "build", ".mypy_cache"}
+SKIP_DIRS = {
+    ".git",
+    "__pycache__",
+    "node_modules",
+    ".venv",
+    "build",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".artifacts",
+    ".ruff_cache",
+}
+
+
+def walk(root: pathlib.Path):
+    """Yield every file under `root`, pruning SKIP_DIRS before descending.
+
+    `root.rglob("*")` visited `build/` (thousands of pytest temp trees),
+    `.venv` and `.git` and discarded them afterwards, which made this audit
+    take minutes on a tree that had just run the gate.
+    """
+    stack = [root]
+    while stack:
+        folder = stack.pop()
+        for entry in sorted(folder.iterdir()):
+            if entry.is_dir():
+                if entry.name not in SKIP_DIRS:
+                    stack.append(entry)
+            elif entry.is_file():
+                yield entry
 
 
 def python_comments(path: pathlib.Path) -> list[tuple[int, str]]:
@@ -119,11 +147,7 @@ def generic_comments(
 def collect(root: pathlib.Path) -> tuple[list[tuple[str, int, str]], list[str]]:
     hits: list[tuple[str, int, str]] = []
     scanned: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
-            continue
+    for path in walk(root):
         ext = path.suffix
         if ext in SYNTAX:
             spec = SYNTAX[ext]
@@ -145,8 +169,8 @@ def collect(root: pathlib.Path) -> tuple[list[tuple[str, int, str]], list[str]]:
 def outside_comments(root: pathlib.Path) -> list[tuple[str, int, str]]:
     """Lines holding Han characters that are not part of a comment."""
     leaks = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in SYNTAX:
+    for path in walk(root):
+        if path.suffix not in SYNTAX:
             continue
         if path.parts and "i18n" in path.parts:
             continue
