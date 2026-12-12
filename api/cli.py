@@ -1847,6 +1847,28 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
 }
 
 
+def cmd_lowering(args: argparse.Namespace) -> int:
+    """Print the canonical lowering tree — an observer, not a code source."""
+    from api import lowering
+
+    program = _load_program(args.path)
+    tree = lowering.lower_program(program)
+    if getattr(args, "summary", False):
+        counts = lowering.summary(tree)
+        if getattr(args, "json", False):
+            print(json.dumps(counts, indent=2, sort_keys=True))
+            return 0
+        for kind, count in counts.items():
+            print(f"{count:5d}  {kind}")
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(tree, indent=2, ensure_ascii=False, sort_keys=False))
+        return 0
+    for line in lowering.render(tree):
+        print(line)
+    return 0
+
+
 def cmd_symbols(args: argparse.Namespace) -> int:
     """Print the mangled-name table for imported modules."""
     program = _load_program(args.path)
@@ -2394,6 +2416,31 @@ def build_parser() -> argparse.ArgumentParser:
     doc_p.add_argument("--full", action="store_true", help="Quote the whole clause")
     doc_p.add_argument("--json", action="store_true", help="Print one JSON object")
     doc_p.set_defaults(func=cmd_doc)
+
+    lowering_p = sub.add_parser(
+        "lowering",
+        help="Print the canonical lowering tree of a program",
+        description=(
+            "Print the one IR tree the shared lowering layer will compare "
+            "against: the R1 surface appears as OptionalChain, RecordUpdate, "
+            "GuardBind, GuardCheck and UnitLiteral, and every other node keeps "
+            "its AST name. This observes only; no backend reads this tree."
+        ),
+        epilog=(
+            "Examples:\n  polyglot lowering main.poly\n"
+            "  polyglot lowering main.poly --summary\n"
+            "  polyglot lowering main.poly --json | jq .items"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    lowering_p.add_argument("path", help="Entry .poly file")
+    lowering_p.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print one count per node kind instead of the tree",
+    )
+    lowering_p.add_argument("--json", action="store_true", help="Emit JSON")
+    lowering_p.set_defaults(func=cmd_lowering)
 
     symbols_p = sub.add_parser(
         "symbols",
