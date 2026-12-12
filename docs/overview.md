@@ -97,6 +97,7 @@ make core           # front end, analysis, diagnostics: no Rust, no Zig
 make check          # format, lint, docs, cross-backend parity, skip gate
 make check-fast     # the static half of `check`: seconds, no suite run
 make matrix         # cross-backend value parity on every buildable lane
+make lowering-diff  # reference tree vs both lane seams, per R1 feature
 make test-slow      # native/slow suite
 python3 tools/check_docs_sync.py
 ```

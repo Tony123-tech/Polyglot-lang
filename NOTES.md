@@ -5294,6 +5294,54 @@ name.
 tests. The command is outside `make check`: it is a tool a person runs, not a
 gate that can fail a commit.
 
+## Phase 2 of the observer — the lanes answer the same question
+
+**Question:** Phase 0 printed one tree and left the obvious next question
+unanswered: do the two lanes still agree with that tree? Comparing whole trees
+is the wrong test, because the lanes are free to desugar differently — Python
+turns `?.` into `_opt_chain(...)`, Rust into a `match` — so a tree diff would
+report drift on every correct lane.
+
+**Decision:** compare the parts that *are* contractual. `api/lowering_diff.py`
+reports, per R1 feature, the reference tree's count and a verdict per lane:
+does that lane's output for this program still contain the named seam its
+desugaring must pass through (`_opt_chain(`, `_struct_with(`,
+`_polyglot_guard_`, `if not ` for Python; `Option::None => Option::None`,
+`let mut _with_`, `let Some(`, `if !(` for Rust), and for `UnitLiteral`, does
+the unit suffix actually disappear (`\b10_ms\b` must not survive as a literal).
+`polyglot lowering diff <file>` prints the table, `--json` the rows, and
+`--emit-record` the NOTES block a drift would be filed as; the exit code is 1
+when anything drifted, 0 otherwise.
+
+**Verdict precedence, and why:** `drift` beats `lane-error` beats `expected`
+beats `match`. A lane that refuses the source is not evidence of agreement, but
+it is also not evidence of divergence — reporting it as `drift` would send
+someone hunting a desugaring bug that is a front-end refusal. An allowlisted
+pair (`lowering_allowlist.toml`, `[[allow]] feature/lane/reason`) is reported
+as `expected` rather than silently dropped, so the exemption stays visible in
+the table.
+
+**A false-drift trap found while writing the erasure check, and the fix:** the
+first version asked whether any lane text contains the bare substring `_ms` or
+`_s`. Both lanes carry their own helpers with those fragments
+(`polyglot_sleep_ms`, `_some`), so the check fired on healthy output. Absence
+has to be spelled as what the unit really is — a numeric literal with that
+suffix, `\b\d+(?:\.\d+)?_<unit>\b` — and only then is a surviving `10_ms`
+evidence. The same lesson applies to every seam: a marker is a shape, not a
+word.
+
+**What it deliberately does not do:** no line numbers, no node-by-node
+alignment, and no reading of the lane's IR — it compares text the two existing
+translators already emit, so the diff cannot itself become a third
+interpretation of the language. `make lowering-diff` runs `check-lowering`
+(report plus its eleven tests) in `make check`; `check-fast` stays static and
+does not run it.
+
+**Cost:** one `ast.unparse` of the Python output and one Rust generation per
+file, no new dependency, a 12-line allowlist file that is empty on purpose —
+today every feature matches on both lanes, and an empty allowlist is the honest
+record of that.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and

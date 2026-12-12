@@ -4,6 +4,16 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `polyglot lowering diff <file>` reports, per R1 feature, whether both lanes
+  still desugar through the same named seam. `api/lowering_diff.py` compares
+  seams rather than trees — Python's `_opt_chain(...)` and Rust's `match` are
+  both correct — and reports `match` / `drift` / `not-in-source` /
+  `lane-error`, plus `expected` for a pair listed in `lowering_allowlist.toml`.
+  The unit check asks for a *numeric literal with the unit suffix* rather than
+  a bare `_ms` substring, because both lanes carry helpers containing it.
+  `--json` prints rows, `--emit-record` prints the NOTES bug block, exit code
+  1 on drift. `make lowering-diff` runs the report; `make check-lowering` adds
+  its eleven tests and joins `make check`.
 - `polyglot lowering <file>` prints the canonical lowering tree — Phase 0 of a
   shared lowering layer that observes before it replaces. `api/lowering.py`
   turns the AST into one IR tree and names the R1 surface (`OptionalChain`,
