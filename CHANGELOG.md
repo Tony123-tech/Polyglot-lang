@@ -4,6 +4,31 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `with` now checks that its base is a record. `xs with { len: 1 }` on a `Vec`
+  (or on a scalar, an `Option<T>` or a host type) is E016 naming the type, where
+  it used to emit a field read and die with a codeless
+  `AttributeError: list has no field 'len'`.
+- Two `#[extend]` blocks that declare the same method on the same type are
+  E016, as SPEC 14.6 says; before, the later block silently replaced the
+  earlier helper and the program ran the second body with no diagnostic.
+- Backend refusals carry the code they promise. `api/cli.py` printed a code only
+  for runtime failures, so the c99, wasm and jit lanes and
+  `WasmUnavailableError` (whose docstring keeps `E013` for a host to branch on)
+  all printed codelessly. The formatter now prints any declared `code`, and the
+  three construct-refusal classes declare `E003`; a host that cannot run a lane
+  at all (`JITUnavailableError`) stays codeless on purpose.
+- `?.` chain subjects now cover three call shapes: a free function, an
+  associated function (`Point::make()`) and a method call on a known receiver
+  (`p.get()`). `_method_return_nodes` records each `impl`/`#[extend]` answer,
+  so `p.get()?.missing` is E003 at check time. A callee the call's spelling
+  does not name (a function in a binding) still answers at run time.
+- `_OPTION_MEMBERS` is read off `_Option` at import instead of copied by hand,
+  so the member check cannot lose a method the wrapper gains.
+- One gap is recorded open rather than claimed fixed: `zig-lane-refuses-late`.
+  The Round-1 collection methods are not refused by name on the zig lane — a
+  small literal lowers to an anonymous struct, the call is emitted verbatim and
+  `zig build-lib` fails in its own words. The index is 31 records, 30 fixed,
+  23 templates, 54 cases.
 - `Option` is a sequence on the python lane. `_Option.__iter__` yields the
   payload at most once, so `for v in o` and `for v in o.into_iter()` work;
   before, `into_iter` handed the wrapper back and the loop died with a codeless

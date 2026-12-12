@@ -4963,10 +4963,18 @@ which loses `Option<T>`'s payload; it now also records `_function_return_nodes`
 for free functions. `_call_option_payload` reads the payload of an
 `Option<T>` answer (`make()?.x` is checked against `Point`), and
 `_call_declared_name` reads a plain struct answer so `make_plain()?.x` is E014
-naming `Point`. Anything the table does not hold — an `impl` method
-(`Self::make()`), a collection, a scalar, a function this program does not
-declare — answers `None` and leaves the chain alone, so the check never
-invents a refusal.
+naming `Point`.
+
+The second pass over the same hole added the two other call shapes: an
+associated function (`Point::make()`) and a method call whose receiver type is
+known (`p.get()`). `_method_return_nodes` records each `impl` and `#[extend]`
+method's declared answer next to the flat string the older code used, and
+`_call_declared_type` reads it for both shapes — `Self::` resolves against
+`_current_impl_type` when the chain is inside the `impl`. What is still
+untracked is a callee the call's spelling does not name: a function held in a
+binding (`let f = make; f()?.missing`), a method on a receiver of unknown type
+and a collection or scalar answer. Those answer `None` and the run-time helper
+reports them, so the check never invents a refusal.
 
 **Lesson:** "the type is unknown" has to mean *unknown*, not *not a binding*.
 Every new subject shape (call, method call, `if` expression, match arm) is a
@@ -4998,6 +5006,127 @@ The c99/zig/wasm/jit cells keep E003, which is what those lanes raise.
 **Lesson:** "refused by name" is half a promise; the code is the other half.
 A spec sentence that no test reads is a comment, and comments about
 diagnostics age faster than the diagnostics do.
+
+## `xs with { len: 1 }` — the record update that accepted a list
+
+**Symptom:** `with` is a record update, so its base has to be a record. A list
+had no fields to replace, and the program said so one level too late:
+
+```
+AttributeError: list has no field 'len'
+```
+
+with no code, no position and no mention of `with`.
+
+**Cause:** the field check ran only when the base was an `Ident` bound to a
+type in `_binding_types`, and only to compare field names against
+`struct_fields`. Nothing asked whether the base *was* a struct, so a `Vec`, an
+`i64`, an `Option<T>` or a host type fell through to `_struct_with`, which
+copied the value and then read a field off it at run time.
+
+**Fix:** `_expr_struct_type` (which already resolves an `Ident`, a struct
+literal, a field and an `impl` call) answers the base's type; a type that is
+not in `struct_fields` is E016 naming it (`with` needs a struct, but `Vec` is
+not one), and a declared struct keeps the unknown-field check it already had.
+An untyped base is still left alone: refusing on a guess would refuse working
+code.
+
+**Lesson:** "field names must exist" presupposes that fields exist. The second
+half of the promise needs its own check, and it needs it *before* the emit
+path, because the emit path is where the codeless AttributeError was born.
+
+## Two `#[extend]` blocks, one method name — the conflict that silently won
+
+**Symptom:** SPEC 14.6 says two extension blocks that declare the same method
+for the same type are E016. They were not:
+
+```poly
+#[extend] impl S { fn twice(self) -> i64 { self.n * 2 } }
+#[extend] impl S { fn twice(self) -> i64 { self.n * 3 } }
+```
+
+printed `6`, i.e. the second body, with no diagnostic at all.
+
+**Cause:** pass 1 wrote `_extend_helpers[(target, method)] = helper_name` for
+every `#[extend]` method and never looked at what was already there, so the
+later block overwrote the earlier one's entry. Nothing else noticed, because
+the helper name is derived from the target and the method — the second block
+aimed at the same slot.
+
+**Fix:** the registration raises E016 when the key is already present, naming
+the method and the type. The check runs in pass 1, before any helper is
+emitted, and it keys on the same registry the emitter reads, so a duplicate
+cannot be introduced by a path the check does not see.
+
+**Lesson:** a lookup table filled by "last writer wins" is a silent merge
+policy. Where the spec says two declarations conflict, the write has to be a
+read first — the overwrite *is* the bug, not a side effect of it.
+
+## Refusals that carried a code and printed without one
+
+**Symptom:** three lanes promise a code and printed none of it:
+
+```
+error: the c99 backend does not support `println!` macro at line 1; ...
+  note: C99UnsupportedError
+```
+
+`C99UnsupportedError` had no `code`, `WasmUnsupportedError` had none,
+`JITUnsupportedError` had none — and even `WasmUnavailableError`, whose
+docstring says it keeps `E013` so a host can branch on it, printed codelessly,
+because `api/cli.py` read `error.code` **only when `runtime_failure` was set**.
+SPEC 14.9's third column ("E003 by name") and every "❌ E003" cell in
+`docs/backend-matrix.md` therefore described something the tool never did.
+
+**Cause:** the formatter's code line was written when the only coded errors
+were `TranslateError` (which carries its own `format()`) and runtime guards
+(which set `runtime_failure`). Every later refusal class was added on the
+assumption that declaring `code` was enough; it was not.
+
+**Fix:** the formatter reads `error.code` whenever the class declares one, and
+the three construct-refusal classes declare `E003` — the code whose title is
+already "translation error (unsupported construct)". `WasmUnavailableError`
+keeps `E013` and no longer repeats the code inside its prose, since the block
+now prints it. A host that cannot run a lane at all (`JITUnavailableError`:
+not macOS on arm64) is *not* a construct refusal, so it stays codeless on
+purpose.
+
+**Lesson:** a diagnostic contract has two halves — the class declares the code
+and the renderer prints it — and a test that reads only the class proves half.
+`tests/test_diagnostic_contract.py` now reads both, through the same payload an
+editor sees.
+
+## The zig lane refuses a new method too late
+
+**Symptom:** the Round-1 collection surface is refused by name on the python
+and native lanes, and on the zig lane it is not refused at all:
+
+```
+$ polyglot build --backend zig tally.poly
+Zig build-lib failed:
+polyglot_zig.zig:246:31: error: no field or member function named 'tally' in
+        'struct { comptime comptime_int = 1, comptime comptime_int = 2 }'
+```
+
+Zig's own words, no Polyglot code, no source position, and no mention of the
+method being unsupported.
+
+**Cause:** a small `[1, 2]` literal lowers to a Zig anonymous struct rather
+than a `PolyVec`, so the call never reaches `_emit_vec_method` — the only
+place on that lane with a name-based refusal ("Vec method ... is not
+supported by the Zig backend"). The generic method emitter falls through and
+prints the call verbatim, leaving zigc to discover the problem.
+
+**Status:** open. The record stays `Fixed: false` with no fix commit: making
+this right needs the zig Vec lowering to keep the method surface (or a
+front-end refusal that does not depend on the receiver's lowering), and the
+gate host has no guarantee of the zig toolchain. `docs/backend-matrix.md`
+keeps the cell open rather than claiming the row.
+
+**Lesson:** "refused by name" is a property of a lane's *front end*, not of its
+diagnostics. A lane that emits a call it cannot resolve has not refused
+anything; it has deferred the refusal to a compiler that speaks a different
+language.
 
 ## Bug records — machine-readable
 
@@ -5381,4 +5510,49 @@ attribute's brace the body and the field lookup fails with
 - Spec-ref: 14.4, 14.9
 - Gen-template: none
 - Template-note: the claim is about the native lane's diagnostic code, which the generator cannot execute (no `cargo` on the gate host); `tests/test_r1_trailing_enumerable.py` pins both codes instead
+<!-- END BUG -->
+
+<!-- BUG: with-base-must-be-a-struct -->
+- Area: record update `with`, the base's type
+- Symptom: `xs with { len: 1 }` on a `Vec` failed at run time with a codeless `AttributeError: list has no field 'len'`, and the same shape on a scalar or an `Option` did the same
+- Root: the field check ran only for an `Ident` bound to a type, and only compared field names against `struct_fields`; nothing asked whether the base was a struct before `_struct_with` read a field off it
+- Fixed: true
+- Fix-commit: 363f14d
+- Note-section: `xs with { len: 1 }` — the record update that accepted a list
+- Spec-ref: 14.6
+- Gen-template: with_on_a_non_struct
+<!-- END BUG -->
+
+<!-- BUG: duplicate-extend-method -->
+- Area: `#[extend]` blocks, two declarations of one method
+- Symptom: two extension blocks on one type declaring `twice` both compiled, and the second body silently replaced the first (`6` instead of E016)
+- Root: pass 1 wrote `_extend_helpers[(target, method)]` unconditionally, so the later block overwrote the earlier registration and nothing compared the two
+- Fixed: true
+- Fix-commit: 363f14d
+- Note-section: Two `#[extend]` blocks, one method name — the conflict that silently won
+- Spec-ref: 14.6
+- Gen-template: duplicate_extend_method
+<!-- END BUG -->
+
+<!-- BUG: backend-refusal-codes-dropped -->
+- Area: diagnostics, the code on a backend refusal
+- Symptom: the c99, wasm and jit lanes printed `error:` with no code and `note: C99UnsupportedError`, and `WasmUnavailableError` lost the `E013` its docstring promised, while SPEC 14.9 and the backend matrix said those refusals carry E003
+- Root: `api/cli.py` read `error.code` only when `runtime_failure` was set, and the three construct-refusal classes never declared a code in the first place
+- Fixed: true
+- Fix-commit: 363f14d
+- Note-section: Refusals that carried a code and printed without one
+- Spec-ref: 14.9, 10.31
+- Gen-template: none
+- Template-note: the case is a diagnostic contract, not a language case; `tests/test_diagnostic_contract.py` reads the code from the class, the five-line block and the JSON payload for every lane
+<!-- END BUG -->
+
+<!-- BUG: zig-lane-refuses-late -->
+- Area: the zig lane, the Round-1 collection surface
+- Symptom: `xs.tally()` is not refused by name on the zig lane; the emitted `xs.tally()` reaches `zig build-lib`, which fails with `no field or member function named 'tally'` in Zig's own words, with no code and no position in the Polyglot source
+- Root: a small `[1, 2]` literal lowers to a Zig anonymous struct rather than `PolyVec`, so the method call never reaches `_emit_vec_method`, whose "not supported by the Zig backend" refusal is the only name-based one; the fallback emits the call verbatim
+- Fixed: false
+- Note-section: The zig lane refuses a new method too late
+- Spec-ref: 14.9, 1.7
+- Gen-template: none
+- Template-note: needs the Zig toolchain on the gate host and a Vec lowering that keeps the method surface; until then the row in `docs/backend-matrix.md` stays open
 <!-- END BUG -->

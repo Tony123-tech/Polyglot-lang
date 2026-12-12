@@ -630,6 +630,67 @@
       },
       "control": true,
       "file": "tests/cases/bug/chain-subject-return-type-unknown/call-chain-reads-the-payload.poly"
+    },
+    {
+      "id": "with-base-must-be-a-struct.vec-base-is-e016",
+      "bug": "with-base-must-be-a-struct",
+      "template": "with_on_a_non_struct",
+      "kind": "program",
+      "expectation": {
+        "error": "E016",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/with-base-must-be-a-struct/vec-base-is-e016.poly"
+    },
+    {
+      "id": "with-base-must-be-a-struct.scalar-base-is-e016",
+      "bug": "with-base-must-be-a-struct",
+      "template": "with_on_a_non_struct",
+      "kind": "program",
+      "expectation": {
+        "error": "E016",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/with-base-must-be-a-struct/scalar-base-is-e016.poly"
+    },
+    {
+      "id": "with-base-must-be-a-struct.struct-base-still-updates",
+      "bug": "with-base-must-be-a-struct",
+      "template": "with_on_a_non_struct",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "9 2"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/with-base-must-be-a-struct/struct-base-still-updates.poly"
+    },
+    {
+      "id": "duplicate-extend-method.second-block-is-e016",
+      "bug": "duplicate-extend-method",
+      "template": "duplicate_extend_method",
+      "kind": "program",
+      "expectation": {
+        "error": "E016",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/duplicate-extend-method/second-block-is-e016.poly"
+    },
+    {
+      "id": "duplicate-extend-method.one-block-still-registers",
+      "bug": "duplicate-extend-method",
+      "template": "duplicate_extend_method",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "6"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/duplicate-extend-method/one-block-still-registers.poly"
     }
   ]
 }

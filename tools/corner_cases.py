@@ -1018,6 +1018,107 @@ fn main() {
     ]
 
 
+def _with_on_a_non_struct(record: bug_index.Record) -> list[Case]:
+    """`with` replaces fields, so a base that declares none is E016."""
+    return [
+        Case(
+            record.id,
+            "with_on_a_non_struct",
+            "vec-base-is-e016",
+            "program",
+            {"error": "E016"},
+            body="""
+fn main() {
+    let xs = [1, 2];
+    let ys = xs with { len: 1 };
+}
+""",
+        ),
+        Case(
+            record.id,
+            "with_on_a_non_struct",
+            "scalar-base-is-e016",
+            "program",
+            {"error": "E016"},
+            body="""
+fn main() {
+    let n: i64 = 1;
+    let m = n with { x: 2 };
+}
+""",
+        ),
+        Case(
+            record.id,
+            "with_on_a_non_struct",
+            "struct-base-still-updates",
+            "program",
+            {"stdout": ["9 2"]},
+            body="""
+struct Point { x: i64, y: i64 }
+
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    let q = p with { x: 9 };
+    println!("{} {}", q.x, q.y);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _duplicate_extend_method(record: bug_index.Record) -> list[Case]:
+    """Two `#[extend]` blocks on one type may not declare the same method."""
+    return [
+        Case(
+            record.id,
+            "duplicate_extend_method",
+            "second-block-is-e016",
+            "program",
+            {"error": "E016"},
+            body="""
+struct S { n: i64 }
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 2 }
+}
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 3 }
+}
+
+fn main() {
+    let s = S { n: 2 };
+    println!("{}", s.twice());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "duplicate_extend_method",
+            "one-block-still-registers",
+            "program",
+            {"stdout": ["6"]},
+            body="""
+struct S { n: i64 }
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 3 }
+}
+
+fn main() {
+    let s = S { n: 2 };
+    println!("{}", s.twice());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -1042,6 +1143,8 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "dot_after_chain_wrapper": _dot_after_chain_wrapper,
     "option_into_iter_is_not_iterable": _option_into_iter_is_not_iterable,
     "chain_subject_return_type_unknown": _chain_subject_return_type_unknown,
+    "with_on_a_non_struct": _with_on_a_non_struct,
+    "duplicate_extend_method": _duplicate_extend_method,
 }
 
 

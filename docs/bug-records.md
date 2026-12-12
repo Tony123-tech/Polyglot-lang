@@ -61,8 +61,10 @@ drifted apart in either direction; `make corner-cases-report` prints the ledger
 — one row per record with its templates, its case count, or its
 `Template-note`.
 
-The current index holds 27 records, all fixed. Twenty-one of them carry templates
-and produce 49 cases, all passing: the parser and front-end records
+The current index holds 31 records. Thirty are fixed and one is deliberately
+left open (`zig-lane-refuses-late`, whose cell in `docs/backend-matrix.md`
+stays open too). Twenty-three of them carry templates and produce 54 cases,
+all passing: the parser and front-end records
 (`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,
 `token_span_literal`, `group_mismatch`, `struct_body_anchor`),
 `rtld-default-not-null` (`rtld_handle_value`), `derive-list-ignored`
@@ -83,13 +85,20 @@ the two records closed in `db036c8`: `option-into-iter-is-not-iterable`
 a list but was not itself iterable, and
 `chain-subject-return-type-unknown` (`chain_subject_return_type_unknown`), where
 a call subject was typed from nothing instead of from the callee's declaration.
-The remaining six say `none`
+The records closed after those — `with-base-must-be-a-struct`
+(`with_on_a_non_struct`), where a `with` base that was not a struct fell through
+to a codeless run-time attribute read, and `duplicate-extend-method`
+(`duplicate_extend_method`), where two `#[extend]` blocks on one type silently
+overwrote each other — take the same route. The remaining seven say `none`
 with a `Template-note`: `parity-stage-missing-backend` (the case is CI's own
 run), `incremental-rebuild-warm-scope` (needs cargo), `python-310-grammar`
 (needs a 3.10 interpreter), `wasm-string-heap-overlap` (needs wasmtime),
 `parser-guard-token-slice` (would need a lexer that emits trivia, testing the
-fake rather than the slice), and `native-refusal-codes-drift` (the claim is a
-diagnostic code only the native lane raises).
+fake rather than the slice), `native-refusal-codes-drift` (the claim is a
+diagnostic code only the native lane raises), `backend-refusal-codes-dropped`
+(the case is the diagnostic contract, read by `tests/test_diagnostic_contract.py`),
+and `zig-lane-refuses-late` (needs the zig toolchain and a Vec lowering that
+keeps the method surface).
 
 ## Templates
 

@@ -1,0 +1,14 @@
+// bug: duplicate-extend-method
+// template: duplicate_extend_method
+// expect: stdout ['6']
+struct S { n: i64 }
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 3 }
+}
+
+fn main() {
+    let s = S { n: 2 };
+    println!("{}", s.twice());
+}
