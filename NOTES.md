@@ -4744,6 +4744,83 @@ neighbour's semantics are wrong in a way no parser test can see. The spec said
 method steps were "refused by name (E003)"; nothing refused them, because the
 refusal was never written — the feature was not declined, it was forgotten.
 
+## A misspelled field on a known struct — `check` passes it, the chain answers `None`
+
+**Symptom:** with
+
+```poly
+struct S { x: i32 }
+
+fn main() {
+    let s = S { x: 1 };
+    let r = s.missing;
+}
+```
+
+`polyglot check` exits 0, and the program then fails at run time with
+`AttributeError: 'S' object has no attribute 'missing'` — an exception the CLI
+formats as an uncaught Python error, because it carries no code. The same
+annotation drives the chain form
+
+```poly
+struct S { x: i32 }
+
+fn main() {
+    let s: Option<S> = Option::Some(S { x: 1 });
+    let r = s?.missing;
+}
+```
+
+and that one is worse: `check` exits 0 *and* running it prints nothing at all.
+`s?.missing` answers `Option::None`, so a typo in a field name is
+indistinguishable from a genuinely absent value, and the program continues down
+the `None` path of its own accord. Two probes made the shape clear: `.missing`
+and `?.missing` both passed `check`, while `s?.x` and `s.x` on the declared
+field kept working, and `s?.misssing()` (a call step) already produced E003.
+Field steps were the one kind of step that never asked whether the member
+exists.
+
+**Cause:** field existence was never a check. `Field` lowering went straight to
+`ast.Attribute(value=recv, attr=e.name)`, and the chain helper's field branch
+read
+
+```python
+if not hasattr(current, "missing"):
+    return _Option.none()
+```
+
+so the runtime treated "this member does not exist" as "this hop is absent".
+The translator holds `struct_fields` (declared on every `StructDecl` and
+`ExceptionDecl`) and `struct_field_types`, and the `with` update and the struct
+pattern already consulted them — the plain field access and the chain field
+step were the two paths that did not. Part of the reason is that the front end
+does not track the payload of an `Option`: `let s: Option<S>` records the
+binding as `"Option"` and drops `S`, so a chain check had nothing to check
+against unless the payload name is carried alongside.
+
+**Fix:** a field access now asks the type. `_known_expr_type` resolves a
+receiver (annotation, parameter type, struct literal, field of a known struct)
+to a type name; when that name is a struct this program declares and does not
+carry the field, the translator raises E003 (`S` has no field `missing`) with
+the nearest declared fields as a suggestion. Both the plain
+`.` path and the chain path run the same check, the chain walking its steps so
+the first step whose receiver type is known is the one that fails, and a new
+`_option_value_types` map (annotated `let`, `Option<T>` parameters, restored
+around each function like `_map_value_types`) supplies the payload name a chain
+starts from. In the runtime helper the field branch now raises
+`OptionalChainMemberError` instead of returning `None`, which is the same E003
+the call step already raised. `s.missing` and `s?.missing` both stop at
+`check`, `s?.x` still answers `Some(1)`, and `some?.xs?[1]` still short
+circuits.
+
+**Lesson:** "absent step" is a fact about a value; "no such member" is a fact
+about a type. A runtime that answers `None` for both cannot tell an `Option`
+that is legitimately empty from code that names a field the struct never had,
+and the static layer is the only place where those two can be separated. The
+check was not missing because it was hard — `struct_fields` was already there
+and already used by `with` — it was missing because the field path never asked
+a question that the method path did.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5059,4 +5136,15 @@ attribute's brace the body and the field lookup fails with
 - Note-section: `a?.m()` — the chain's `Option` called as a method
 - Spec-ref: 14.2
 - Gen-template: optional_chain_call_step
+<!-- END BUG -->
+
+<!-- BUG: unknown-field-passes-check -->
+- Area: member access, a field name no struct declares
+- Symptom: `s.missing` and `s?.missing` both pass `polyglot check`; the plain form then fails at run time with a codeless `AttributeError`, and the chain form answers `Option::None`, so a misspelled field passes for an empty optional
+- Root: `Field` lowering emitted `ast.Attribute` without consulting `struct_fields`, and the chain helper's field branch returned `_Option.none()` for a member that does not exist
+- Fixed: true
+- Fix-commit: ee39df1
+- Note-section: A misspelled field on a known struct — `check` passes it, the chain answers `None`
+- Spec-ref: 14.2
+- Gen-template: unknown_field_passes_check
 <!-- END BUG -->

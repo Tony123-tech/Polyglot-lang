@@ -2182,7 +2182,11 @@ A method that answers `Option` is unwrapped like an `Option`-valued field, so
 `w?.first()` answers `Option<i64>`, not `Option<Option<i64>>`, and a `None`
 result short-circuits the remaining steps. A member name that does not exist on
 the value is E003 rather than `Option::None`: an absent optional step and a
-misspelled method are different defects. A plain `.` after a `?.` step applies
+misspelled method are different defects. The same rule covers fields: when the
+checker knows the struct a value has, a field step and a plain `.` are both
+resolved against that struct's declaration, so `p.missing` and `p?.missing` are
+E003 at check time instead of an `AttributeError` at run time or a `None` that
+hides the typo. A plain `.` after a `?.` step applies
 to the `Option` the chain produced, so `w?.inner.x` is not a way to continue
 past a hop — write `w?.inner?.x`.
 

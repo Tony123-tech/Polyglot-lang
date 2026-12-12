@@ -456,7 +456,7 @@
       "kind": "program",
       "expectation": {
         "error": "E003",
-        "known_failure": true
+        "known_failure": false
       },
       "file": "tests/cases/bug/unknown-field-passes-check/plain-field-is-e003.poly"
     },
@@ -467,7 +467,7 @@
       "kind": "program",
       "expectation": {
         "error": "E003",
-        "known_failure": true
+        "known_failure": false
       },
       "file": "tests/cases/bug/unknown-field-passes-check/chain-field-is-e003.poly"
     },

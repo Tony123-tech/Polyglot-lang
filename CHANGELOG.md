@@ -4,6 +4,16 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A field name is now checked against the struct that declares it: `p.missing`
+  and `p?.missing` are `E003` at check time, with the declared fields offered
+  when a name is close. Before, the plain form fell over at run time with an
+  `AttributeError` carrying no code, and the chain form answered
+  `Option::None`, so a misspelled field passed for an empty optional and the
+  program took the `None` path. The check covers the load and the store path,
+  follows a chain's field steps once the payload type is known (`Option<T>`
+  annotations, `Some(..)` values, parameters), and the runtime helper raises
+  `OptionalChainMemberError` for a missing field instead of returning `None`.
+  `unknown_field_passes_check` takes the index to 22 records / 38 cases.
 - Optional chaining gained a call step: `a?.m(..)` and `a?.m { .. }` run the
   method on the value inside the `Option`, so a `None` subject skips the call
   instead of asking the `Option` to be callable (it used to raise
