@@ -5190,6 +5190,48 @@ they are written today — a target literal in a `uses:` line, the zig download
 URL. A workflow that pins a toolchain through a variable is invisible to it, and
 the tool says nothing rather than guessing.
 
+## A typo'd method compiled, then failed at run time
+
+**Question:** `polyglot check` accepts `xs.lengh()` on a `Vec`, and the program
+fails only when it runs, with `'list' object has no attribute 'lengh'`. The
+front end already knows `xs` is a `Vec`, so why is the typo invisible?
+
+**Decision:** at the one point where a method call would fall through to `recv
+.method(...)` untouched — the tail of `_handle_tail_methods` — a name close to
+one the value really answers is refused as E003 with a `help:` hint. The check
+runs for the four types whose surface this backend owns: `Vec`, `VecDeque`,
+`String`/`str`, `BTreeMap`/`HashMap`. R1-5's matcher already existed for fields
+and for the `Option` wrapper; this is the same question asked of the method
+surface, so the typo becomes a check-time refusal instead of a run-time
+`AttributeError`.
+
+**Where the vocabulary comes from:** the dispatch table
+(`_METHOD_HANDLER_NAMES`), the names that rewrite to a free function (`clone`,
+`to_owned`, `len`, `iter`, ...), the `Option` wrapper's members, and — the part
+the first draft got wrong — the *host object's* own surface, read with
+`dir()`: a `Vec` is a Python `list` at run time and the tail emits
+`recv.method(...)` verbatim, so `reverse`, `sort`, `clear` and `extend` are
+language surface even when no branch names them. A `VecDeque` lowers to the
+runtime `_VecDeque`, so its surface is read off that class. Without the host
+half the check refused fourteen working tests, which is exactly the failure
+mode a whitelist built from branches alone produces.
+
+**What it leaves alone:** only a name within the suggestion threshold of one of
+those names is refused; `xs.frobnicate()` is not close to anything and stays a
+host attribute error. A well-spelled method from the wrong family
+(`s.push(1)` on a `String`) is also left alone, because no table records which
+family a handler belongs to, and a refusal there would be a guess.
+
+**Binding coverage:** an annotated binding (`let s: String = ...`) is already
+in `_binding_types`; an inferred one (`let s = "hi"`, and `let u = s`) was not,
+so `translate_let` now records it in `_string_bindings` for the method check.
+`Vec` bindings were already visible to `_is_vec_expr`.
+
+**Cost:** one set lookup plus `dir()` of five builtin types per method call that
+reaches the tail, and a distance search only when the name is absent from the
+vocabulary. The suggestion list is the same one the field case would print,
+since both call `compiler/core/suggest.py`.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5617,4 +5659,15 @@ attribute's brace the body and the field lookup fails with
 - Spec-ref: 14.9, 1.7
 - Gen-template: none
 - Template-note: needs the Zig toolchain on the gate host and a Vec lowering that keeps the method surface; until then the row in `docs/backend-matrix.md` stays open
+<!-- END BUG -->
+
+<!-- BUG: method-typo-passes-check -->
+- Area: diagnostics, a method name on a container or string binding
+- Symptom: `xs.lengh()` on a `Vec` and `s.lenth()` on an inferred string both compiled; the program failed only at run time with a codeless `'list'/'str' object has no attribute ...`
+- Root: the method path lowered whatever name the source carried to an attribute call; only the `Option` wrapper and struct fields were checked, so no candidate list was consulted for a container method
+- Fixed: true
+- Fix-commit: 2a1d593
+- Note-section: A typo'd method compiled, then failed at run time
+- Spec-ref: 14.9
+- Gen-template: container_method_typo
 <!-- END BUG -->

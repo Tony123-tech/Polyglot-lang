@@ -1,0 +1,7 @@
+// bug: method-typo-passes-check
+// template: container_method_typo
+// expect: stdout None
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let n = xs.lengh();
+}

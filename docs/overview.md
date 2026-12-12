@@ -95,10 +95,15 @@ Python 3.10 or later is required.
 ```sh
 make core           # front end, analysis, diagnostics: no Rust, no Zig
 make check          # format, lint, docs, cross-backend parity, skip gate
+make check-fast     # the static half of `check`: seconds, no suite run
 make matrix         # cross-backend value parity on every buildable lane
 make test-slow      # native/slow suite
 python3 tools/check_docs_sync.py
 ```
+
+`make check-fast` is `make check` without `skip-check` (and without any
+pytest run): every step is static or a handful of compiles, so it is the
+between-edits gate, while `check` and `make finish` stay the pre-commit one.
 
 `make check` runs its stages cheapest first. `cross-consistency` compiles the
 same bad source on both backends and compares the code, line and column; it

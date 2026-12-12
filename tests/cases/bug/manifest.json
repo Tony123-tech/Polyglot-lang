@@ -691,6 +691,43 @@
       },
       "control": true,
       "file": "tests/cases/bug/duplicate-extend-method/one-block-still-registers.poly"
+    },
+    {
+      "id": "method-typo-passes-check.vec-method-typo-is-e003",
+      "bug": "method-typo-passes-check",
+      "template": "container_method_typo",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/method-typo-passes-check/vec-method-typo-is-e003.poly"
+    },
+    {
+      "id": "method-typo-passes-check.string-method-typo-is-e003",
+      "bug": "method-typo-passes-check",
+      "template": "container_method_typo",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/method-typo-passes-check/string-method-typo-is-e003.poly"
+    },
+    {
+      "id": "method-typo-passes-check.real-methods-still-run",
+      "bug": "method-typo-passes-check",
+      "template": "container_method_typo",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "3",
+          "2"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/method-typo-passes-check/real-methods-still-run.poly"
     }
   ]
 }

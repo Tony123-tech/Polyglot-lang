@@ -61,9 +61,9 @@ drifted apart in either direction; `make corner-cases-report` prints the ledger
 — one row per record with its templates, its case count, or its
 `Template-note`.
 
-The current index holds 31 records. Thirty are fixed and one is deliberately
+The current index holds 32 records. Thirty-one are fixed and one is deliberately
 left open (`zig-lane-refuses-late`, whose cell in `docs/backend-matrix.md`
-stays open too). Twenty-three of them carry templates and produce 54 cases,
+stays open too). Twenty-four of them carry templates and produce 57 cases,
 all passing: the parser and front-end records
 (`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,
 `token_span_literal`, `group_mismatch`, `struct_body_anchor`),

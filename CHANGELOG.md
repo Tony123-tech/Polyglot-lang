@@ -4,6 +4,25 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A method typo on a typed container or string is E003 at check time instead of
+  a run-time `AttributeError`. `xs.lengh()` on a `Vec` and `s.lenth()` on an
+  inferred string used to compile and then die with `'list' object has no
+  attribute 'lengh'`; the tail of `_handle_tail_methods` — the one place a name
+  would become `recv.method(...)` untouched — now consults R1-5's matcher
+  against the dispatch table plus the host object's own surface (`dir(list)`,
+  `dir(str)`, `dir(dict)`, the runtime `_VecDeque`), so `reverse`, `sort` and
+  `clear` stay legal while a near-miss is refused with a `help:` line. A name
+  far from every real one stays a host attribute error; refusing it would be a
+  guess.
+- `tools/audit_comments.py` prunes its walk (`.git`, `.venv`, `build`,
+  `node_modules`, caches) instead of walking everything and filtering after
+  `rglob`; on a tree that has just run the gate that is three seconds instead of
+  a timeout.
+- `make check-fast` runs the static half of `make check` — format, lint, pylint,
+  docs sync, parity, bug index, corner cases — in seconds, leaving `check`
+  and `make finish` (which re-run the suite for the skip inventory) as the
+  pre-commit gate.
+
 - `polyglot doc <topic>` answers where something is written down: a code prints
   the explainer entry `explain` owns (so the two cannot drift) plus its page, a
   SPEC clause number quotes the clause up to the next heading of the same level,
