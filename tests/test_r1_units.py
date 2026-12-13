@@ -123,3 +123,65 @@ fn f(x: f64<ms>) -> f64<s> { x as f64<s> }
     assert dimension == [("s", 1)] or dimension == (("s", 1),)
     assert scale == pytest.approx(0.001)
     check_units(program)
+
+
+def test_an_unknown_unit_in_a_parameter_annotation_is_refused() -> None:
+    program = parse(
+        lex(
+            """
+unit ms;
+fn wait(d: f64<mss>) -> f64<ms> { d }
+fn main() { println!("x"); }
+"""
+        )
+    )
+    with pytest.raises(UnitMismatchError) as raised:
+        check_units(program)
+    message = str(raised.value)
+    assert "unknown unit `mss`" in message
+    assert "did you mean `ms`" in message
+    assert raised.value.code == "E017"
+
+
+def test_an_unknown_unit_in_a_return_annotation_is_refused() -> None:
+    program = parse(
+        lex(
+            """
+unit s;
+fn tick() -> f64<sc> { 1.0 }
+fn main() { println!("x"); }
+"""
+        )
+    )
+    with pytest.raises(UnitMismatchError) as raised:
+        check_units(program)
+    assert "did you mean `s`" in str(raised.value)
+
+
+def test_a_far_name_gets_no_suggestion() -> None:
+    program = parse(
+        lex(
+            """
+unit ms;
+fn main() { let t: f64<frobnicate> = 5.0; println!("{}", t); }
+"""
+        )
+    )
+    with pytest.raises(UnitMismatchError) as raised:
+        check_units(program)
+    message = str(raised.value)
+    assert "unknown unit `frobnicate`" in message
+    assert "did you mean" not in message
+
+
+def test_a_known_unit_annotation_without_a_unit_carrying_value_passes() -> None:
+    """A lone annotation is still checked, but a declared unit is fine."""
+    program = parse(
+        lex(
+            """
+unit ms;
+fn main() { let t: f64<ms> = 5.0; println!("{}", t); }
+"""
+        )
+    )
+    check_units(program)

@@ -14,6 +14,7 @@ as a limitation in `docs/round1/r1-4-units-of-measure.md`.
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import fields, is_dataclass
 
 from backends.errors import UnitMismatchError
@@ -178,7 +179,12 @@ def unit_signature(
                 span,
             )
         if piece not in table:
-            raise UnitMismatchError(f"unknown unit `{piece}`", line, col, span)
+            raise UnitMismatchError(
+                f"unknown unit `{piece}`{_suggestion(piece, table)}",
+                line,
+                col,
+                span,
+            )
         info = table[piece]
         for base, exponent in info.dimension:
             dimension[base] = dimension.get(base, 0) + exponent * sign
@@ -188,6 +194,29 @@ def unit_signature(
         tuple(sorted((base, exp) for base, exp in dimension.items() if exp)),
         scale,
     )
+
+
+def _suggestion(piece: str, table: dict[str, _Unit]) -> str:
+    """A `did you mean` tail for a near miss, or an empty string for a far one."""
+    close = difflib.get_close_matches(piece, sorted(table), n=1, cutoff=0.6)
+    return f"; did you mean `{close[0]}`?" if close else ""
+
+
+def _require_known_unit(
+    text: str | None,
+    table: dict[str, _Unit],
+    line: int,
+    col: int,
+    span=None,
+) -> None:
+    """Validate a unit written in an annotation, even if no value is compared.
+
+    `let t: mss = 5;` used to pass because the checker only resolved the
+    annotation when the initialiser carried a unit of its own; a lone annotation
+    is still a claim, and an unknown name in it is E017.
+    """
+    if text:
+        unit_signature(text, table, line, col, span)
 
 
 def _type_unit(ty: object) -> str | None:
@@ -306,6 +335,7 @@ def _children(node: object):
 
 def _bind(stmt: LetStmt, env: dict[str, str | None], table: dict[str, _Unit]) -> None:
     unit = _type_unit(stmt.ty)
+    _require_known_unit(unit, table, stmt.line, stmt.col, getattr(stmt, "span", None))
     if isinstance(stmt.pattern, PatIdent):
         env[stmt.pattern.name] = unit
     if unit and stmt.value is not None:
@@ -502,6 +532,7 @@ def _children(node: object):
 
 def _bind(stmt: LetStmt, env: dict[str, str | None], table: dict[str, _Unit]) -> None:
     unit = _type_unit(stmt.ty)
+    _require_known_unit(unit, table, stmt.line, stmt.col, getattr(stmt, "span", None))
     if isinstance(stmt.pattern, PatIdent):
         env[stmt.pattern.name] = unit
     if unit and stmt.value is not None:
@@ -531,8 +562,23 @@ def check_units(program: Program) -> None:
             continue
         env: dict[str, str | None] = {}
         for param in item.params:
+            param_unit = _type_unit(param.ty)
+            _require_known_unit(
+                param_unit,
+                table,
+                item.line,
+                item.col,
+                getattr(param, "span", None),
+            )
             if isinstance(param.pattern, PatIdent):
-                env[param.pattern.name] = _type_unit(param.ty)
+                env[param.pattern.name] = param_unit
+        _require_known_unit(
+            _type_unit(item.ret),
+            table,
+            item.line,
+            item.col,
+            getattr(item, "span", None),
+        )
         _check_block(item.body, env, table, _type_unit(item.ret))
 
 
