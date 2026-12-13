@@ -388,7 +388,9 @@ def _ast_to_dict(value: object) -> Any:
     if _is_ast_node(value):
         result: dict[str, Any] = {"kind": type(value).__name__}
         for field in fields(value):
-            if field.name in {"line", "col", "span", "source_lines"}:
+            # `cfg_dropped` is an analysis annotation recorded on `Program` (10.202),
+            # not syntax, so it stays out of the serialized shape.
+            if field.name in {"line", "col", "span", "source_lines", "cfg_dropped"}:
                 continue
             result[field.name] = _ast_to_dict(getattr(value, field.name))
         result["line"] = value.line

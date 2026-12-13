@@ -165,7 +165,9 @@ class ReplSession:
         body = f"let {_VALUE_NAME} = {line};" if expression else line
         source = _WRAPPER_HEAD + body + _WRAPPER_TAIL
         program = parse(lex(source))
-        module = Translator().translate_program(program)
+        module = Translator().translate_program(
+            program, extra_names=frozenset(self.namespace)
+        )
         function = next(
             node
             for node in module.body
@@ -195,7 +197,9 @@ class ReplSession:
             program = load_program(path)
             from backends.python.translator import Translator
 
-            module = Translator().translate_program(program)
+            module = Translator().translate_program(
+                program, extra_names=frozenset(self.namespace)
+            )
             module = ast.fix_missing_locations(module)
             self._execute(module)
         except Exception as error:

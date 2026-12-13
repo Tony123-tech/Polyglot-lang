@@ -34,7 +34,7 @@ __all__ = [
     "ast_walk",
 ]
 
-_METADATA_FIELDS = frozenset({"line", "col", "span", "source_lines"})
+_METADATA_FIELDS = frozenset({"line", "col", "span", "source_lines", "cfg_dropped"})
 _LITERAL_NODES = (ast.LitInt, ast.LitFloat, ast.LitBool, ast.LitStr, ast.LitChar)
 
 

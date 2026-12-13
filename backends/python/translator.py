@@ -46,6 +46,7 @@ import operator
 import re
 import struct
 import sys
+from collections.abc import Iterable
 from functools import cmp_to_key, reduce
 from typing import ClassVar
 from urllib.parse import quote as _urllib_quote
@@ -4517,6 +4518,360 @@ class _RenameLoads(ast.NodeTransformer):
         return node
 
 
+def _runtime_namespace(target_width: int | None = None) -> dict:
+    """Every host name the generated module may use, built before translation.
+
+    The Python lane does not only emit calls to declared functions: part of
+    the language surface is spelled as a bare host name (`drop`,
+    `encode_uri_component`, `_panic`). `translate_program` reads the keys of
+    this table before it decides whether a bare callee is answerable, so a
+    name that nothing declares and the namespace does not define is an E003
+    at check time instead of a `NameError` afterwards.
+
+    `target_width` keeps the cast helpers it has always had: `None` installs
+    the general functions, 32 or 64 installs width-bound lambdas.
+    """
+    ns: dict = {
+        "__name__": "",
+        "dataclass": _import_dataclass(),
+        "_UnionBase": _UnionBase,
+        "Enum": _import_enum(),
+        "auto": _import_auto(),
+        "_math": math,
+    }
+    # Host seam for std:fs. These names are reserved by the compiler and
+    # only reachable from trusted programs; untrusted compilation is
+    # rejected by PythonBackend._check_trust before reaching this point.
+    ns.update(_FS_HOST_FUNCTIONS)
+    ns["_panic"] = _runtime_panic
+    ns["_rust_debug"] = _runtime_debug
+    ns["_rust_display"] = _runtime_display
+    ns["_polyglot_copy"] = _runtime_struct_copy
+    ns["_polyglot_move"] = _runtime_move
+    ns["_strong_new"] = _runtime_strong_new
+    ns["_refcell_new"] = _runtime_refcell_new
+    ns["_unsafecell_new"] = _runtime_unsafecell_new
+    ns["_manual_new"] = _runtime_manual_new
+    ns["_atomic_new"] = _runtime_atomic_new
+    ns["_Ordering"] = _Ordering
+    ns["_mutex_new"] = _runtime_mutex_new
+    ns["_rwlock_new"] = _runtime_rwlock_new
+    ns["_condvar_new"] = _runtime_condvar_new
+    ns["_channel_new"] = _runtime_channel_new
+    ns["_maybe_uninit_new"] = _runtime_maybe_uninit_new
+    ns["_thread_spawn"] = _runtime_thread_spawn
+    ns["_barrier_new"] = _runtime_barrier_new
+    ns["_ptr_alloc"] = _runtime_ptr_alloc
+    ns["_ptr_read"] = _runtime_ptr_read
+    ns["_ptr_write"] = _runtime_ptr_write
+    ns["_ptr_free"] = _runtime_ptr_free
+    ns["_lanes_splat"] = _runtime_lanes_splat
+    ns["_lanes_binop"] = _runtime_lanes_binop
+    ns["_lanes_cmp"] = _runtime_lanes_cmp
+    ns["_mask_select"] = _runtime_mask_select
+    ns["_mask_any"] = _runtime_mask_any
+    ns["_mask_all"] = _runtime_mask_all
+    ns["_mask_count"] = _runtime_mask_count
+    ns["_Lanes"] = _Lanes
+    ns["_LaneMask"] = _LaneMask
+    ns["_deref_store"] = _runtime_deref_store
+    ns["_strong_count"] = _runtime_strong_count
+    ns["_cell_new"] = _runtime_cell_new
+    ns["_mem_forget"] = _runtime_mem_forget
+    ns["_scope_drop"] = _scope_drop
+    ns["_polyglot_deref"] = _runtime_deref
+    ns["_pin_new"] = _runtime_pin_new
+    ns["_phantom_data"] = _runtime_phantom_data
+    ns["_catch_unwind"] = _runtime_catch_unwind
+    ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
+    ns["_assert"] = _runtime_assert
+    ns["_assert_eq"] = _runtime_assert_eq
+    ns["_assert_ne"] = _runtime_assert_ne
+    ns["_rust_len"] = _runtime_rust_len
+    ns["_rust_slice"] = _runtime_rust_slice
+    ns["_Option"] = _Option
+    ns["_iter_next"] = _iter_next
+    ns["_OptionTypes"] = (_Option, _RuntimeOption)
+    ns["_iflet_match"] = _iflet_match
+    ns["_VecDeque"] = _VecDeque
+    ns["_LinkedList"] = _LinkedList
+    ns["_FrozenSet"] = _FrozenSet
+    ns["_BitSet"] = _BitSet
+    ns["_result_block"] = _result_block
+    ns["_fmt"] = _fmt
+    ns["_hashset_new"] = _hashset_new
+    ns["_StaticBox"] = _StaticBox
+    ns["_BinaryHeap"] = _BinaryHeap
+    ns["_OnceLock"] = _OnceLock
+    ns["_raise"] = _raise
+    ns["_seq_remove"] = _seq_remove
+    ns["_f64_is_nan"] = _f64_is_nan
+    ns["_f64_is_infinite"] = _f64_is_infinite
+    ns["_f64_is_finite"] = _f64_is_finite
+    ns["_Result"] = _Result
+    ns["_ResultErrSentinel"] = _ResultErrSentinel
+    ns["Json"] = _Json
+    ns["_Json"] = _Json
+    ns["ArrayBuffer"] = _ArrayBuffer
+    ns["DataView"] = _DataView
+    ns["Error"] = _Error
+    ns["_json_parse"] = _json_parse
+    ns["_json_encode"] = _json_encode
+    ns["_PythonEnumVariant"] = _PythonEnumVariant
+    ns["_clone"] = _runtime_clone
+    ns["_struct_rest"] = _runtime_struct_rest
+    ns["_cmp_to_key"] = cmp_to_key
+    ns["_reduce"] = reduce
+    ns["_vec_retain"] = _runtime_vec_retain
+    ns["_vec_dedup"] = _runtime_vec_dedup
+    ns["_vec_dedup_by"] = _runtime_vec_dedup_by
+    ns["_vec_binary_search"] = _runtime_vec_binary_search
+    ns["_vec_split_at"] = _runtime_vec_split_at
+    ns["_vec_is_sorted_by"] = _runtime_vec_is_sorted_by
+    ns["_vec_starts_with"] = _runtime_vec_starts_with
+    ns["_vec_ends_with"] = _runtime_vec_ends_with
+    ns["_vec_windows"] = _runtime_vec_windows
+    ns["_vec_chunks"] = _runtime_vec_chunks
+    ns["_vec_drop_while"] = _runtime_vec_drop_while
+    ns["_vec_each_cons"] = _runtime_vec_each_cons
+    ns["_vec_each_slice"] = _runtime_vec_each_slice
+    ns["_vec_chunk_while"] = _runtime_vec_chunk_while
+    ns["_vec_group_by"] = _runtime_vec_group_by
+    ns["_vec_tally"] = _runtime_vec_tally
+    ns["_vec_interleave"] = _runtime_vec_interleave
+    ns["_opt_chain"] = _runtime_opt_chain
+    ns["_struct_with"] = _runtime_struct_with
+    ns["_vec_chunks_exact"] = _runtime_vec_chunks_exact
+    ns["_vec_rchunks"] = _runtime_vec_rchunks
+    ns["_vec_rchunks_exact"] = _runtime_vec_rchunks_exact
+    ns["_vec_concat"] = _runtime_vec_concat
+    ns["_vec_swap_remove"] = _runtime_vec_swap_remove
+    ns["_vec_dedup_by_key"] = _runtime_vec_dedup_by_key
+    ns["_vec_is_sorted_by_key"] = _runtime_vec_is_sorted_by_key
+    ns["_vec_position"] = _runtime_vec_position
+    ns["_vec_any"] = _runtime_vec_any
+    ns["_vec_all"] = _runtime_vec_all
+    ns["_vec_min"] = _runtime_vec_min
+    ns["_vec_max"] = _runtime_vec_max
+    ns["_vec_sum"] = _runtime_vec_sum
+    ns["_vec_product"] = _runtime_vec_product
+    ns["_vec_rev"] = _runtime_vec_rev
+    ns["_vec_skip"] = _runtime_vec_skip
+    ns["_vec_enumerate"] = _runtime_vec_enumerate
+    ns["_vec_zip"] = _runtime_vec_zip
+    ns["_option_and"] = _runtime_option_and
+    ns["_option_or"] = _runtime_option_or
+    ns["_option_xor"] = _runtime_option_xor
+    ns["_vec_flatten"] = _runtime_vec_flatten
+    ns["_vec_chain"] = _runtime_vec_chain
+    ns["_vec_count"] = _runtime_vec_count
+    ns["_block_on"] = _runtime_block_on
+    ns["_join"] = _runtime_join
+    ns["_yield_now"] = _runtime_yield_now
+    ns["_sleep_ms"] = _runtime_sleep_ms
+    ns["_spawn"] = _runtime_spawn
+    ns["_select"] = _runtime_select
+    ns["_vec_flat_map"] = _runtime_vec_flat_map
+    ns["_vec_step_by"] = _runtime_vec_step_by
+    ns["_vec_split_first"] = _runtime_vec_split_first
+    ns["_vec_split_last"] = _runtime_vec_split_last
+    ns["_filter"] = _runtime_filter
+    ns["_take_while"] = _runtime_take_while
+    ns["_skip_while"] = _runtime_skip_while
+    ns["_collect"] = _runtime_collect
+    ns["_vec_get"] = _runtime_vec_get
+    ns["_lookup"] = _runtime_lookup
+    ns["_poly_at"] = _poly_at
+    ns["_member_ref"] = _runtime_member_ref
+    ns["_vec_push"] = _runtime_vec_push
+    ns["_vec_pop"] = _runtime_vec_pop
+    ns["_vec_truncate"] = _runtime_vec_truncate
+    ns["_vec_rotate"] = _runtime_vec_rotate
+    ns["_vec_fill"] = _runtime_vec_fill
+    ns["_vec_swap"] = _runtime_vec_swap
+    ns["_vec_extend_from_slice"] = _runtime_vec_extend_from_slice
+    ns["_vec_resize"] = _runtime_vec_resize
+    ns["_vec_split_off"] = _runtime_vec_split_off
+    ns["_vec_partition"] = _runtime_vec_partition
+    ns["_vec_drain"] = _runtime_vec_drain
+    ns["_vec_extract_if"] = _runtime_vec_extract_if
+    ns["_vec_resize_with"] = _runtime_vec_resize_with
+    ns["_vec_fill_with"] = _runtime_vec_fill_with
+    ns["_vec_partition_point"] = _runtime_vec_partition_point
+    ns["_vec_binary_search_by"] = _runtime_vec_binary_search_by
+    ns["_vec_binary_search_by_key"] = _runtime_vec_binary_search_by_key
+    ns["_vec_swap_with_slice"] = _runtime_vec_swap_with_slice
+    ns["_string_repeat"] = _runtime_string_repeat
+    ns["_string_find"] = _runtime_string_find
+    ns["_string_rfind"] = _runtime_string_rfind
+    ns["_string_strip"] = _runtime_string_strip
+    ns["_string_split_once"] = _runtime_string_split_once
+    ns["_string_splitn"] = _runtime_string_splitn
+    ns["_string_rsplit"] = _runtime_string_rsplit
+    ns["_string_matches"] = _runtime_string_matches
+    ns["_string_replacen"] = _runtime_string_replacen
+    ns["_string_split_terminator"] = _runtime_string_split_terminator
+    ns["_string_rsplit_terminator"] = _runtime_string_rsplit_terminator
+    ns["_string_lines"] = _runtime_string_lines
+    ns["_string_is_char_boundary"] = _runtime_string_is_char_boundary
+    ns["_string_char_indices"] = _runtime_string_char_indices
+    ns["_string_trim_matches"] = _runtime_string_trim_matches
+    ns["_string_trim_matches_side"] = _runtime_string_trim_matches_side
+    ns["_string_to_ascii_lowercase"] = _runtime_string_to_ascii_lowercase
+    ns["_string_to_ascii_uppercase"] = _runtime_string_to_ascii_uppercase
+    ns["_string_slice"] = _runtime_string_slice
+    ns["_string_index_of"] = _runtime_string_index_of
+    ns["_string_last_index_of"] = _runtime_string_last_index_of
+    ns["_string_includes"] = _runtime_string_includes
+    ns["_string_char_at"] = _runtime_string_char_at
+    ns["_string_pad"] = _runtime_string_pad
+    ns["_poly_slice"] = _poly_slice
+    ns["_poly_index_of"] = _poly_index_of
+    ns["_poly_last_index_of"] = _poly_last_index_of
+    ns["_poly_includes"] = _poly_includes
+    ns["_poly_at"] = _poly_at
+    ns["_poly_concat"] = _poly_concat
+    ns["_poly_replace_all"] = _poly_replace_all
+    ns["_poly_char_at"] = _poly_char_at
+    ns["_poly_pad"] = _poly_pad
+    ns["_poly_lower"] = _poly_lower
+    ns["_poly_upper"] = _poly_upper
+    ns["_iter_take"] = _runtime_iter_take
+    ns["_iter_drop"] = _runtime_iter_drop
+    ns["_iter_to_array"] = _runtime_iter_to_array
+    ns["encode_uri_component"] = _runtime_uri_encode_component
+    ns["decode_uri_component"] = _runtime_uri_decode_component
+    ns["encode_uri"] = _runtime_uri_encode
+    ns["decode_uri"] = _runtime_uri_decode
+    ns["_number_to_base"] = _runtime_number_to_base
+    ns["_number_to_fixed"] = _runtime_number_to_fixed
+    ns["_number_to_exponential"] = _runtime_number_to_exponential
+    ns["_number_to_precision"] = _runtime_number_to_precision
+    ns["_number_sign"] = _runtime_number_sign
+    ns["_number_clamp"] = _runtime_number_clamp
+    ns["_number_min"] = _runtime_number_min
+    ns["_number_max"] = _runtime_number_max
+    ns["_vec_at"] = _runtime_vec_at
+    ns["_vec_slice"] = _runtime_vec_slice
+    ns["_vec_to_reversed"] = _runtime_vec_to_reversed
+    ns["_vec_to_sorted"] = _runtime_vec_to_sorted
+    ns["_vec_with_index"] = _runtime_vec_with_index
+    ns["_vec_join"] = _runtime_vec_join
+    ns["_vec_includes"] = _runtime_vec_includes
+    ns["_vec_index_of"] = _runtime_vec_index_of
+    ns["_vec_last_index_of"] = _runtime_vec_last_index_of
+    ns["_vec_every"] = _runtime_vec_every
+    ns["_vec_find_last"] = _runtime_vec_find_last
+    ns["_vec_find_last_index"] = _runtime_vec_find_last_index
+    ns["_vec_reduce_right"] = _runtime_vec_reduce_right
+    ns["_string_replace_range"] = _runtime_string_replace_range
+    ns["_string_insert_str"] = _runtime_string_insert_str
+    ns["_string_insert"] = _runtime_string_insert
+    ns["_string_remove"] = _runtime_string_remove
+    ns["_string_truncate"] = _runtime_string_truncate
+    ns["_string_split_at"] = _runtime_string_split_at
+    ns["_string_split_off"] = _runtime_string_split_off
+    ns["_string_retain"] = _runtime_string_retain
+    ns["_string_match_indices"] = _runtime_string_match_indices
+    ns["_string_split_inclusive"] = _runtime_string_split_inclusive
+    ns["_result_parse"] = _runtime_parse
+    ns["_char_to_digit"] = _runtime_char_to_digit
+    ns["_char_is_ascii_alphabetic"] = _runtime_char_is_ascii_alphabetic
+    ns["_char_is_ascii_digit"] = _runtime_char_is_ascii_digit
+    ns["_char_is_ascii_alphanumeric"] = _runtime_char_is_ascii_alphanumeric
+    ns["_char_is_ascii_whitespace"] = _runtime_char_is_ascii_whitespace
+    ns["_char_is_ascii_uppercase"] = _runtime_char_is_ascii_uppercase
+    ns["_char_is_ascii_lowercase"] = _runtime_char_is_ascii_lowercase
+    ns["_char_is_ascii_punctuation"] = _runtime_char_is_ascii_punctuation
+    ns["_char_len_utf8"] = _runtime_char_len_utf8
+    ns["_char_len_utf16"] = _runtime_char_len_utf16
+    ns["_char_is_control"] = _runtime_char_is_control
+    ns["_char_is_ascii_hexdigit"] = _runtime_char_is_ascii_hexdigit
+    ns["_char_eq_ignore_ascii_case"] = _runtime_char_eq_ignore_ascii_case
+    ns["_char_is_ascii_control"] = _runtime_char_is_ascii_control
+    ns["_map_insert"] = _runtime_map_insert
+    ns["_map_get"] = _runtime_map_get
+    ns["_map_get_mut"] = _runtime_map_get_mut
+    ns["_map_remove"] = _runtime_map_remove
+    ns["_map_retain"] = _runtime_map_retain
+    ns["_map_keys"] = _runtime_map_keys
+    ns["_map_values"] = _runtime_map_values
+    ns["_map_iter_mut"] = _runtime_map_iter_mut
+    ns["_map_values_mut"] = _runtime_map_values_mut
+    ns["_map_iter"] = _runtime_map_iter
+    ns["_map_drain"] = _runtime_map_drain
+    ns["_map_extend"] = _runtime_map_extend
+    ns["_map_get_key_value"] = _runtime_map_get_key_value
+    ns["_map_remove_entry"] = _runtime_map_remove_entry
+    ns["_map_entry"] = _runtime_map_entry
+    ns["_map_slot_set"] = _runtime_map_slot_set
+    ns["_map_slot_aug"] = _runtime_map_slot_aug
+    # M3 helpers
+    ns["_btreemap_new"] = btreemap_new
+    ns["_btreemap_insert"] = btreemap_insert_with_prev
+    ns["_btreemap_get"] = btreemap_get
+    ns["_btreemap_remove"] = btreemap_remove
+    ns["_btreemap_contains"] = btreemap_contains
+    ns["_btreemap_len"] = btreemap_len
+    ns["_btreemap_is_empty"] = btreemap_is_empty
+    ns["_btreemap_keys"] = btreemap_keys
+    ns["_btreemap_values"] = btreemap_values
+    ns["_btreemap_iter"] = btreemap_iter
+    ns["_btreemap_entry"] = btreemap_entry
+    ns["_btreemap_get_mut"] = btreemap_get_mut
+    ns["_btreemap_first_key_value"] = btreemap_first_key_value
+    ns["_btreemap_pop_first"] = btreemap_pop_first
+    ns["_btreemap_range"] = btreemap_range
+    ns["_hashset_new"] = hashset_new
+    ns["_hashset_insert"] = hashset_insert
+    ns["_hashset_contains"] = hashset_contains
+    ns["_hashset_get_mut"] = hashset_get_mut
+    ns["_hashset_remove"] = hashset_remove
+    ns["_hashset_len"] = hashset_len
+    ns["_hashset_is_empty"] = hashset_is_empty
+    ns["_hashset_iter"] = hashset_iter
+    ns["_hashset_is_subset"] = hashset_is_subset
+    if target_width is None:
+        ns["_cast"] = _runtime_cast
+        ns["_cast_isize"] = cast_isize
+        ns["_cast_usize"] = cast_usize
+    else:
+        ns["_cast"] = lambda value, ty: _runtime_cast(
+            value,
+            ty,
+            target_width=target_width,
+        )
+        ns["_cast_isize"] = lambda value: cast_isize(
+            value,
+            target_width=target_width,
+        )
+        ns["_cast_usize"] = lambda value: cast_usize(
+            value,
+            target_width=target_width,
+        )
+    for _name, _fn in {
+        "i8": cast_i8,
+        "i16": cast_i16,
+        "i32": cast_i32,
+        "i64": cast_i64,
+        "i128": cast_i128,
+        "u8": cast_u8,
+        "u16": cast_u16,
+        "u32": cast_u32,
+        "u64": cast_u64,
+        "u128": cast_u128,
+    }.items():
+        ns[f"_cast_{_name}"] = _fn
+    ns["drop"] = _runtime_drop
+    ns["_dyn"] = _runtime_dyn
+    ns["_dyn_downcast"] = _runtime_dyn_downcast
+    ns["_div"] = _runtime_int_div
+    ns["_mod"] = _runtime_int_rem
+    ns["_at"] = _runtime_at
+    ns["_at_mut"] = _runtime_at_mut
+    return ns
+
+
 class Translator:
     def __init__(self) -> None:
         self.namespace: dict = {}
@@ -4530,6 +4885,14 @@ class Translator:
         self.struct_field_types: dict[str, dict[str, str]] = {}
         self.struct_field_type_nodes: dict[str, dict[str, Type]] = {}
         self._current_impl_type: str | None = None
+        #: Names a declaration or binding introduces anywhere in the program,
+        #: collected once per program so a bare call can be refused at
+        #: translation time instead of failing with a `NameError` at run time.
+        self._declared_names: set[str] = set()
+        self._call_candidates: set[str] = set()
+        #: Names the runtime namespace defines, filled on first use so a
+        #: program with no calls pays nothing.
+        self._runtime_names: frozenset[str] | None = None
         self.enum_names: set[str] = set()
         self.enum_variants: dict[str, set[str]] = {}
         self.enum_variant_fields: dict[str, dict[str, list[Type]]] = {}
@@ -4615,7 +4978,13 @@ class Translator:
 
     # ---- entry -------------------------------------------------------------
 
-    def translate_program(self, program: Program) -> ast.Module:
+    def translate_program(
+        self, program: Program, *, extra_names: Iterable[str] = ()
+    ) -> ast.Module:
+        # `extra_names` is the REPL's: a session compiles one line at a time,
+        # so `twice` was declared in a file that is already in the namespace
+        # and no longer in this program. The caller that owns that namespace
+        # says which names it holds.
         # Ownership is a language rule, not a backend rule: check it once here
         # so every translation path (run, check, compile) reports the same E009.
         from backends.move_check import check_moves
@@ -4627,7 +4996,18 @@ class Translator:
 
         check_units(program)
         validate_program_features(program)
+        # `monomorphize` builds a fresh `Program`, so the names the configuration
+        # dropped are read before that copy is made.
+        dropped = frozenset(getattr(program, "cfg_dropped", ()))
         program = monomorphize(program)
+        # R1-5: collect the names a binder introduces in one walk of the
+        # program, before any body is translated. A bare call to a name that
+        # is not in this set is an E003 here, which is the same place `check`
+        # and `run` both pass through.
+        from compiler.analysis.names import bound_names, callable_candidates
+
+        self._declared_names = bound_names(program) | set(dropped) | set(extra_names)
+        self._call_candidates = callable_candidates(program) | set(extra_names)
         self.struct_names.clear()
         self.struct_fields.clear()
         self.struct_field_types.clear()
@@ -4952,344 +5332,7 @@ class Translator:
         module = self.translate_program(program)
         code = compile(module, "<polyglot>", "exec")
         module_name = f"_polyglot_generated_{next(_MODULE_COUNTER)}"
-        ns: dict = {
-            "__name__": module_name,
-            "dataclass": _import_dataclass(),
-            "_UnionBase": _UnionBase,
-            "Enum": _import_enum(),
-            "auto": _import_auto(),
-            "_math": math,
-        }
-        # Host seam for std:fs. These names are reserved by the compiler and
-        # only reachable from trusted programs; untrusted compilation is
-        # rejected by PythonBackend._check_trust before reaching this point.
-        ns.update(_FS_HOST_FUNCTIONS)
-        ns["_panic"] = _runtime_panic
-        ns["_rust_debug"] = _runtime_debug
-        ns["_rust_display"] = _runtime_display
-        ns["_polyglot_copy"] = _runtime_struct_copy
-        ns["_polyglot_move"] = _runtime_move
-        ns["_strong_new"] = _runtime_strong_new
-        ns["_refcell_new"] = _runtime_refcell_new
-        ns["_unsafecell_new"] = _runtime_unsafecell_new
-        ns["_manual_new"] = _runtime_manual_new
-        ns["_atomic_new"] = _runtime_atomic_new
-        ns["_Ordering"] = _Ordering
-        ns["_mutex_new"] = _runtime_mutex_new
-        ns["_rwlock_new"] = _runtime_rwlock_new
-        ns["_condvar_new"] = _runtime_condvar_new
-        ns["_channel_new"] = _runtime_channel_new
-        ns["_maybe_uninit_new"] = _runtime_maybe_uninit_new
-        ns["_thread_spawn"] = _runtime_thread_spawn
-        ns["_barrier_new"] = _runtime_barrier_new
-        ns["_ptr_alloc"] = _runtime_ptr_alloc
-        ns["_ptr_read"] = _runtime_ptr_read
-        ns["_ptr_write"] = _runtime_ptr_write
-        ns["_ptr_free"] = _runtime_ptr_free
-        ns["_lanes_splat"] = _runtime_lanes_splat
-        ns["_lanes_binop"] = _runtime_lanes_binop
-        ns["_lanes_cmp"] = _runtime_lanes_cmp
-        ns["_mask_select"] = _runtime_mask_select
-        ns["_mask_any"] = _runtime_mask_any
-        ns["_mask_all"] = _runtime_mask_all
-        ns["_mask_count"] = _runtime_mask_count
-        ns["_Lanes"] = _Lanes
-        ns["_LaneMask"] = _LaneMask
-        ns["_deref_store"] = _runtime_deref_store
-        ns["_strong_count"] = _runtime_strong_count
-        ns["_cell_new"] = _runtime_cell_new
-        ns["_mem_forget"] = _runtime_mem_forget
-        ns["_scope_drop"] = _scope_drop
-        ns["_polyglot_deref"] = _runtime_deref
-        ns["_pin_new"] = _runtime_pin_new
-        ns["_phantom_data"] = _runtime_phantom_data
-        ns["_catch_unwind"] = _runtime_catch_unwind
-        ns["_runtime_non_exhaustive_match"] = _runtime_non_exhaustive_match
-        ns["_assert"] = _runtime_assert
-        ns["_assert_eq"] = _runtime_assert_eq
-        ns["_assert_ne"] = _runtime_assert_ne
-        ns["_rust_len"] = _runtime_rust_len
-        ns["_rust_slice"] = _runtime_rust_slice
-        ns["_Option"] = _Option
-        ns["_iter_next"] = _iter_next
-        ns["_OptionTypes"] = (_Option, _RuntimeOption)
-        ns["_iflet_match"] = _iflet_match
-        ns["_VecDeque"] = _VecDeque
-        ns["_LinkedList"] = _LinkedList
-        ns["_FrozenSet"] = _FrozenSet
-        ns["_BitSet"] = _BitSet
-        ns["_result_block"] = _result_block
-        ns["_fmt"] = _fmt
-        ns["_hashset_new"] = _hashset_new
-        ns["_StaticBox"] = _StaticBox
-        ns["_BinaryHeap"] = _BinaryHeap
-        ns["_OnceLock"] = _OnceLock
-        ns["_raise"] = _raise
-        ns["_seq_remove"] = _seq_remove
-        ns["_f64_is_nan"] = _f64_is_nan
-        ns["_f64_is_infinite"] = _f64_is_infinite
-        ns["_f64_is_finite"] = _f64_is_finite
-        ns["_Result"] = _Result
-        ns["_ResultErrSentinel"] = _ResultErrSentinel
-        ns["Json"] = _Json
-        ns["_Json"] = _Json
-        ns["ArrayBuffer"] = _ArrayBuffer
-        ns["DataView"] = _DataView
-        ns["Error"] = _Error
-        ns["_json_parse"] = _json_parse
-        ns["_json_encode"] = _json_encode
-        ns["_PythonEnumVariant"] = _PythonEnumVariant
-        ns["_clone"] = _runtime_clone
-        ns["_struct_rest"] = _runtime_struct_rest
-        ns["_cmp_to_key"] = cmp_to_key
-        ns["_reduce"] = reduce
-        ns["_vec_retain"] = _runtime_vec_retain
-        ns["_vec_dedup"] = _runtime_vec_dedup
-        ns["_vec_dedup_by"] = _runtime_vec_dedup_by
-        ns["_vec_binary_search"] = _runtime_vec_binary_search
-        ns["_vec_split_at"] = _runtime_vec_split_at
-        ns["_vec_is_sorted_by"] = _runtime_vec_is_sorted_by
-        ns["_vec_starts_with"] = _runtime_vec_starts_with
-        ns["_vec_ends_with"] = _runtime_vec_ends_with
-        ns["_vec_windows"] = _runtime_vec_windows
-        ns["_vec_chunks"] = _runtime_vec_chunks
-        ns["_vec_drop_while"] = _runtime_vec_drop_while
-        ns["_vec_each_cons"] = _runtime_vec_each_cons
-        ns["_vec_each_slice"] = _runtime_vec_each_slice
-        ns["_vec_chunk_while"] = _runtime_vec_chunk_while
-        ns["_vec_group_by"] = _runtime_vec_group_by
-        ns["_vec_tally"] = _runtime_vec_tally
-        ns["_vec_interleave"] = _runtime_vec_interleave
-        ns["_opt_chain"] = _runtime_opt_chain
-        ns["_struct_with"] = _runtime_struct_with
-        ns["_vec_chunks_exact"] = _runtime_vec_chunks_exact
-        ns["_vec_rchunks"] = _runtime_vec_rchunks
-        ns["_vec_rchunks_exact"] = _runtime_vec_rchunks_exact
-        ns["_vec_concat"] = _runtime_vec_concat
-        ns["_vec_swap_remove"] = _runtime_vec_swap_remove
-        ns["_vec_dedup_by_key"] = _runtime_vec_dedup_by_key
-        ns["_vec_is_sorted_by_key"] = _runtime_vec_is_sorted_by_key
-        ns["_vec_position"] = _runtime_vec_position
-        ns["_vec_any"] = _runtime_vec_any
-        ns["_vec_all"] = _runtime_vec_all
-        ns["_vec_min"] = _runtime_vec_min
-        ns["_vec_max"] = _runtime_vec_max
-        ns["_vec_sum"] = _runtime_vec_sum
-        ns["_vec_product"] = _runtime_vec_product
-        ns["_vec_rev"] = _runtime_vec_rev
-        ns["_vec_skip"] = _runtime_vec_skip
-        ns["_vec_enumerate"] = _runtime_vec_enumerate
-        ns["_vec_zip"] = _runtime_vec_zip
-        ns["_option_and"] = _runtime_option_and
-        ns["_option_or"] = _runtime_option_or
-        ns["_option_xor"] = _runtime_option_xor
-        ns["_vec_flatten"] = _runtime_vec_flatten
-        ns["_vec_chain"] = _runtime_vec_chain
-        ns["_vec_count"] = _runtime_vec_count
-        ns["_block_on"] = _runtime_block_on
-        ns["_join"] = _runtime_join
-        ns["_yield_now"] = _runtime_yield_now
-        ns["_sleep_ms"] = _runtime_sleep_ms
-        ns["_spawn"] = _runtime_spawn
-        ns["_select"] = _runtime_select
-        ns["_vec_flat_map"] = _runtime_vec_flat_map
-        ns["_vec_step_by"] = _runtime_vec_step_by
-        ns["_vec_split_first"] = _runtime_vec_split_first
-        ns["_vec_split_last"] = _runtime_vec_split_last
-        ns["_filter"] = _runtime_filter
-        ns["_take_while"] = _runtime_take_while
-        ns["_skip_while"] = _runtime_skip_while
-        ns["_collect"] = _runtime_collect
-        ns["_vec_get"] = _runtime_vec_get
-        ns["_lookup"] = _runtime_lookup
-        ns["_poly_at"] = _poly_at
-        ns["_member_ref"] = _runtime_member_ref
-        ns["_vec_push"] = _runtime_vec_push
-        ns["_vec_pop"] = _runtime_vec_pop
-        ns["_vec_truncate"] = _runtime_vec_truncate
-        ns["_vec_rotate"] = _runtime_vec_rotate
-        ns["_vec_fill"] = _runtime_vec_fill
-        ns["_vec_swap"] = _runtime_vec_swap
-        ns["_vec_extend_from_slice"] = _runtime_vec_extend_from_slice
-        ns["_vec_resize"] = _runtime_vec_resize
-        ns["_vec_split_off"] = _runtime_vec_split_off
-        ns["_vec_partition"] = _runtime_vec_partition
-        ns["_vec_drain"] = _runtime_vec_drain
-        ns["_vec_extract_if"] = _runtime_vec_extract_if
-        ns["_vec_resize_with"] = _runtime_vec_resize_with
-        ns["_vec_fill_with"] = _runtime_vec_fill_with
-        ns["_vec_partition_point"] = _runtime_vec_partition_point
-        ns["_vec_binary_search_by"] = _runtime_vec_binary_search_by
-        ns["_vec_binary_search_by_key"] = _runtime_vec_binary_search_by_key
-        ns["_vec_swap_with_slice"] = _runtime_vec_swap_with_slice
-        ns["_string_repeat"] = _runtime_string_repeat
-        ns["_string_find"] = _runtime_string_find
-        ns["_string_rfind"] = _runtime_string_rfind
-        ns["_string_strip"] = _runtime_string_strip
-        ns["_string_split_once"] = _runtime_string_split_once
-        ns["_string_splitn"] = _runtime_string_splitn
-        ns["_string_rsplit"] = _runtime_string_rsplit
-        ns["_string_matches"] = _runtime_string_matches
-        ns["_string_replacen"] = _runtime_string_replacen
-        ns["_string_split_terminator"] = _runtime_string_split_terminator
-        ns["_string_rsplit_terminator"] = _runtime_string_rsplit_terminator
-        ns["_string_lines"] = _runtime_string_lines
-        ns["_string_is_char_boundary"] = _runtime_string_is_char_boundary
-        ns["_string_char_indices"] = _runtime_string_char_indices
-        ns["_string_trim_matches"] = _runtime_string_trim_matches
-        ns["_string_trim_matches_side"] = _runtime_string_trim_matches_side
-        ns["_string_to_ascii_lowercase"] = _runtime_string_to_ascii_lowercase
-        ns["_string_to_ascii_uppercase"] = _runtime_string_to_ascii_uppercase
-        ns["_string_slice"] = _runtime_string_slice
-        ns["_string_index_of"] = _runtime_string_index_of
-        ns["_string_last_index_of"] = _runtime_string_last_index_of
-        ns["_string_includes"] = _runtime_string_includes
-        ns["_string_char_at"] = _runtime_string_char_at
-        ns["_string_pad"] = _runtime_string_pad
-        ns["_poly_slice"] = _poly_slice
-        ns["_poly_index_of"] = _poly_index_of
-        ns["_poly_last_index_of"] = _poly_last_index_of
-        ns["_poly_includes"] = _poly_includes
-        ns["_poly_at"] = _poly_at
-        ns["_poly_concat"] = _poly_concat
-        ns["_poly_replace_all"] = _poly_replace_all
-        ns["_poly_char_at"] = _poly_char_at
-        ns["_poly_pad"] = _poly_pad
-        ns["_poly_lower"] = _poly_lower
-        ns["_poly_upper"] = _poly_upper
-        ns["_iter_take"] = _runtime_iter_take
-        ns["_iter_drop"] = _runtime_iter_drop
-        ns["_iter_to_array"] = _runtime_iter_to_array
-        ns["encode_uri_component"] = _runtime_uri_encode_component
-        ns["decode_uri_component"] = _runtime_uri_decode_component
-        ns["encode_uri"] = _runtime_uri_encode
-        ns["decode_uri"] = _runtime_uri_decode
-        ns["_number_to_base"] = _runtime_number_to_base
-        ns["_number_to_fixed"] = _runtime_number_to_fixed
-        ns["_number_to_exponential"] = _runtime_number_to_exponential
-        ns["_number_to_precision"] = _runtime_number_to_precision
-        ns["_number_sign"] = _runtime_number_sign
-        ns["_number_clamp"] = _runtime_number_clamp
-        ns["_number_min"] = _runtime_number_min
-        ns["_number_max"] = _runtime_number_max
-        ns["_vec_at"] = _runtime_vec_at
-        ns["_vec_slice"] = _runtime_vec_slice
-        ns["_vec_to_reversed"] = _runtime_vec_to_reversed
-        ns["_vec_to_sorted"] = _runtime_vec_to_sorted
-        ns["_vec_with_index"] = _runtime_vec_with_index
-        ns["_vec_join"] = _runtime_vec_join
-        ns["_vec_includes"] = _runtime_vec_includes
-        ns["_vec_index_of"] = _runtime_vec_index_of
-        ns["_vec_last_index_of"] = _runtime_vec_last_index_of
-        ns["_vec_every"] = _runtime_vec_every
-        ns["_vec_find_last"] = _runtime_vec_find_last
-        ns["_vec_find_last_index"] = _runtime_vec_find_last_index
-        ns["_vec_reduce_right"] = _runtime_vec_reduce_right
-        ns["_string_replace_range"] = _runtime_string_replace_range
-        ns["_string_insert_str"] = _runtime_string_insert_str
-        ns["_string_insert"] = _runtime_string_insert
-        ns["_string_remove"] = _runtime_string_remove
-        ns["_string_truncate"] = _runtime_string_truncate
-        ns["_string_split_at"] = _runtime_string_split_at
-        ns["_string_split_off"] = _runtime_string_split_off
-        ns["_string_retain"] = _runtime_string_retain
-        ns["_string_match_indices"] = _runtime_string_match_indices
-        ns["_string_split_inclusive"] = _runtime_string_split_inclusive
-        ns["_result_parse"] = _runtime_parse
-        ns["_char_to_digit"] = _runtime_char_to_digit
-        ns["_char_is_ascii_alphabetic"] = _runtime_char_is_ascii_alphabetic
-        ns["_char_is_ascii_digit"] = _runtime_char_is_ascii_digit
-        ns["_char_is_ascii_alphanumeric"] = _runtime_char_is_ascii_alphanumeric
-        ns["_char_is_ascii_whitespace"] = _runtime_char_is_ascii_whitespace
-        ns["_char_is_ascii_uppercase"] = _runtime_char_is_ascii_uppercase
-        ns["_char_is_ascii_lowercase"] = _runtime_char_is_ascii_lowercase
-        ns["_char_is_ascii_punctuation"] = _runtime_char_is_ascii_punctuation
-        ns["_char_len_utf8"] = _runtime_char_len_utf8
-        ns["_char_len_utf16"] = _runtime_char_len_utf16
-        ns["_char_is_control"] = _runtime_char_is_control
-        ns["_char_is_ascii_hexdigit"] = _runtime_char_is_ascii_hexdigit
-        ns["_char_eq_ignore_ascii_case"] = _runtime_char_eq_ignore_ascii_case
-        ns["_char_is_ascii_control"] = _runtime_char_is_ascii_control
-        ns["_map_insert"] = _runtime_map_insert
-        ns["_map_get"] = _runtime_map_get
-        ns["_map_get_mut"] = _runtime_map_get_mut
-        ns["_map_remove"] = _runtime_map_remove
-        ns["_map_retain"] = _runtime_map_retain
-        ns["_map_keys"] = _runtime_map_keys
-        ns["_map_values"] = _runtime_map_values
-        ns["_map_iter_mut"] = _runtime_map_iter_mut
-        ns["_map_values_mut"] = _runtime_map_values_mut
-        ns["_map_iter"] = _runtime_map_iter
-        ns["_map_drain"] = _runtime_map_drain
-        ns["_map_extend"] = _runtime_map_extend
-        ns["_map_get_key_value"] = _runtime_map_get_key_value
-        ns["_map_remove_entry"] = _runtime_map_remove_entry
-        ns["_map_entry"] = _runtime_map_entry
-        ns["_map_slot_set"] = _runtime_map_slot_set
-        ns["_map_slot_aug"] = _runtime_map_slot_aug
-        # M3 helpers
-        ns["_btreemap_new"] = btreemap_new
-        ns["_btreemap_insert"] = btreemap_insert_with_prev
-        ns["_btreemap_get"] = btreemap_get
-        ns["_btreemap_remove"] = btreemap_remove
-        ns["_btreemap_contains"] = btreemap_contains
-        ns["_btreemap_len"] = btreemap_len
-        ns["_btreemap_is_empty"] = btreemap_is_empty
-        ns["_btreemap_keys"] = btreemap_keys
-        ns["_btreemap_values"] = btreemap_values
-        ns["_btreemap_iter"] = btreemap_iter
-        ns["_btreemap_entry"] = btreemap_entry
-        ns["_btreemap_get_mut"] = btreemap_get_mut
-        ns["_btreemap_first_key_value"] = btreemap_first_key_value
-        ns["_btreemap_pop_first"] = btreemap_pop_first
-        ns["_btreemap_range"] = btreemap_range
-        ns["_hashset_new"] = hashset_new
-        ns["_hashset_insert"] = hashset_insert
-        ns["_hashset_contains"] = hashset_contains
-        ns["_hashset_get_mut"] = hashset_get_mut
-        ns["_hashset_remove"] = hashset_remove
-        ns["_hashset_len"] = hashset_len
-        ns["_hashset_is_empty"] = hashset_is_empty
-        ns["_hashset_iter"] = hashset_iter
-        ns["_hashset_is_subset"] = hashset_is_subset
-        if target_width is None:
-            ns["_cast"] = _runtime_cast
-            ns["_cast_isize"] = cast_isize
-            ns["_cast_usize"] = cast_usize
-        else:
-            ns["_cast"] = lambda value, ty: _runtime_cast(
-                value,
-                ty,
-                target_width=target_width,
-            )
-            ns["_cast_isize"] = lambda value: cast_isize(
-                value,
-                target_width=target_width,
-            )
-            ns["_cast_usize"] = lambda value: cast_usize(
-                value,
-                target_width=target_width,
-            )
-        for _name, _fn in {
-            "i8": cast_i8,
-            "i16": cast_i16,
-            "i32": cast_i32,
-            "i64": cast_i64,
-            "i128": cast_i128,
-            "u8": cast_u8,
-            "u16": cast_u16,
-            "u32": cast_u32,
-            "u64": cast_u64,
-            "u128": cast_u128,
-        }.items():
-            ns[f"_cast_{_name}"] = _fn
-        ns["drop"] = _runtime_drop
-        ns["_dyn"] = _runtime_dyn
-        ns["_dyn_downcast"] = _runtime_dyn_downcast
-        ns["_div"] = _runtime_int_div
-        ns["_mod"] = _runtime_int_rem
-        ns["_at"] = _runtime_at
-        ns["_at_mut"] = _runtime_at_mut
+        ns = _runtime_namespace(target_width)
 
         # Register the namespace as a module so @dataclass can look it up
         # via sys.modules[cls.__module__]. A unique name avoids clobbering
@@ -5956,6 +5999,111 @@ class Translator:
         if isinstance(func, Path) and len(func.segments) == 1:
             return func.segments[0]
         return None
+
+    #: Constructor and host spellings the language reserves without a
+    #: declaration, all of them defined by the runtime namespace.
+    _PRELUDE_HOST_NAMES = frozenset(
+        {"Some", "None", "Ok", "Err", "drop", "self", "_Option", "_Result"}
+    )
+
+    def _host_names(self) -> frozenset[str]:
+        """The names the runtime namespace defines, built once per translator."""
+        if self._runtime_names is None:
+            self._runtime_names = frozenset(_runtime_namespace())
+        return self._runtime_names
+
+    def _callee_is_known(self, name: str) -> bool:
+        """True when a declaration, a binding or a host name answers `name`.
+
+        `MACRO_MAP` is deliberately absent: `println` there is the spelling of
+        the *macro* `println!`, and treating it as a callable is exactly the
+        drift that let `println("hi")` reach the interpreter and die there.
+        """
+        if name in self._declared_names or name in self._call_candidates:
+            return True
+        if name in self.foreign_fns or name in self._const_fn_bodies:
+            return True
+        if name in self._PRELUDE_HOST_NAMES or name in self._host_names():
+            return True
+        return hasattr(builtins, name)
+
+    def _pyo3_new_err(self, node) -> ast.Call | None:
+        """`pyo3::exceptions::PyRuntimeError::new_err(m)` becomes an error value.
+
+        PyO3 spells an error as a value and throws it later; `_Error` is the
+        same shape (`kind` plus `message`, raised only by `raise`). Without
+        this branch the tail emitted a bare `new_err` and the call would have
+        been refused, which would make a test fixture that only needs to load
+        unparseable on this lane.
+        """
+        func = node.func
+        if not isinstance(func, Path) or len(func.segments) < 2:
+            return None
+        if func.segments[-1] != "new_err" or len(node.args) != 1:
+            return None
+        kind = func.segments[-2]
+        if kind.startswith("Py") and len(kind) > 2:
+            kind = kind[2:]
+        return ast.Call(
+            func=ast.Name(id="Error", ctx=ast.Load()),
+            args=[self.translate_expr(node.args[0]), ast.Constant(value=kind)],
+            keywords=[],
+        )
+
+    def _require_resolvable_callee(self, func, node) -> None:
+        """Refuse a call whose lowered callee is a bare name nothing binds.
+
+        Both `println("hi")` and `std::math::sqrt(4.0)` reach this tail: one is
+        a one-segment call, the other a path no branch claims, and both lower
+        to `ast.Name`. At run time that name is a `NameError` with no position;
+        here it is an E003 carrying the call's span, so `check` and `run` agree
+        and neither promises a program the other cannot keep.
+
+        A name starting with `_` passes: those spellings are the compiler's own
+        runtime helpers, never reachable from source, and the tail is not the
+        place to police them.
+        """
+        if not isinstance(func, ast.Name):
+            return
+        host = func.id
+        if (
+            self._callee_is_known(host)
+            or host in self._PRELUDE_HOST_NAMES
+            or host.startswith("_")
+            or hasattr(builtins, host)
+        ):
+            return
+        written = (
+            node.func.name
+            if isinstance(node.func, Ident)
+            else "::".join(node.func.segments)
+        )
+        if written == host:
+            message = f"unknown function `{host}`: no declaration answers it"
+        elif host in self._METHOD_HANDLER_NAMES:
+            # `str::concat("a", "b")` is a guess at a method spelled like a
+            # path; naming the shape of the fix saves the next reader the
+            # search that produced this bug.
+            message = (
+                f"unknown name `{host}` in `{written}`: `{host}` is a method "
+                "of a receiver, not a module member"
+            )
+        else:
+            message = f"unknown name `{host}` in `{written}`: nothing defines it"
+        from compiler.core.suggest import did_you_mean
+
+        suggestions = did_you_mean(
+            host,
+            self._call_candidates | {f"{macro}!" for macro in MACRO_MAP},
+        )
+        raise TranslateError(
+            message,
+            node.line,
+            node.col,
+            getattr(node, "span", None),
+            suggestions=suggestions,
+            name=host,
+        )
 
     def _lower_to_type(self, node, expected_ty) -> ast.expr:
         """Translate `node` and erase it to `expected_ty` when the type is a
@@ -12987,7 +13135,11 @@ class Translator:
                     args=[self._translate_closure(e.args[0])],
                     keywords=[],
                 )
+            pyo3_error = self._pyo3_new_err(e)
+            if pyo3_error is not None:
+                return pyo3_error
             func = self.translate_expr(e.func)
+            self._require_resolvable_callee(func, e)
             args = [self.translate_expr(a) for a in e.args]
             if isinstance(e.func, Path) and len(e.func.segments) == 2:
                 payload_types = self.enum_variant_fields.get(

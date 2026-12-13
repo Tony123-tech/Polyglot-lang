@@ -469,6 +469,7 @@ def load_program(
             modules,
             symbols,
             span=program.span,
+            cfg_dropped=frozenset(getattr(program, "cfg_dropped", ())),
         )
     )
 
@@ -510,5 +511,6 @@ def expand_includes(
             modules,
             symbols,
             span=program.span,
+            cfg_dropped=frozenset(getattr(program, "cfg_dropped", ())),
         )
     )

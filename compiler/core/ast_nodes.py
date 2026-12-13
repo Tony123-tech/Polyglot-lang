@@ -135,6 +135,11 @@ class Program(Node):
     source_lines: dict[int, str] = field(default_factory=dict)
     modules: dict[int, str] = field(default_factory=dict)
     symbols: dict[str, str] = field(default_factory=dict)
+    #: Names `#[cfg(...)]` removed from this program. A call site inside a
+    #: branch that `cfg!` folded away still spells one of them, so the lanes
+    #: treat it as a known name (10.202 decides which items exist, not which
+    #: references are legal).
+    cfg_dropped: frozenset[str] = frozenset()
 
 
 # ---------------------------------------------------------------------------

@@ -94,6 +94,7 @@ def _split(text: str) -> list[str]:
 def filter_items(program):
     """Drop items whose `#[cfg(...)]` is false, recursively into inline modules."""
     kept = []
+    dropped: set[str] = set()
     for item in program.items:
         attributes = getattr(item, "attributes", None) or []
         enabled = True
@@ -107,13 +108,34 @@ def filter_items(program):
             if not enabled:
                 break
         if not enabled:
+            _record_dropped(item, dropped)
             continue
         inner = getattr(item, "items", None)
         if isinstance(inner, list):
             item.items = [child for child in inner if _enabled(child)]
+            for child in inner:
+                if child not in item.items:
+                    _record_dropped(child, dropped)
         kept.append(item)
     program.items = kept
+    # A name the configuration removed is still a name the source spells; the
+    # call that reaches it sits in a branch `cfg!` folded away. Recording it
+    # keeps that program compilable, which is what 10.202 promises: the
+    # invocation decides which items exist, not which references are legal.
+    program.cfg_dropped = frozenset(dropped)
     return program
+
+
+def _record_dropped(item: object, into: set[str]) -> None:
+    """Add the name of a dropped item, and of any dropped inline children."""
+    name = getattr(item, "name", None)
+    if isinstance(name, str):
+        into.add(name)
+    children = getattr(item, "items", None)
+    if isinstance(children, list):
+        for child in children:
+            if not _enabled(child):
+                _record_dropped(child, into)
 
 
 def _enabled(item) -> bool:
