@@ -1233,6 +1233,60 @@ fn main() {
     ]
 
 
+def _free_callee_not_declared(record: bug_index.Record) -> list[Case]:
+    """A call whose lowered callee is a bare name nothing binds is E003.
+
+    The control pair keeps the two honest shapes next to the two typos: the
+    macro form that `println` was meant to be, and a local binding that holds
+    a closure, which is a bare name a binder really does answer.
+    """
+    return [
+        Case(
+            record.id,
+            "free_callee_not_declared",
+            "bare-macro-name-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+fn main() {
+    println("hi");
+}
+""",
+        ),
+        Case(
+            record.id,
+            "free_callee_not_declared",
+            "path-member-nobody-defines-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+fn main() -> f64 {
+    std::math::sqrt(4.0)
+}
+""",
+        ),
+        Case(
+            record.id,
+            "free_callee_not_declared",
+            "macro-and-binding-calls-run",
+            "program",
+            {"stdout": ["8", "2"]},
+            body="""
+fn quad(x: i64) -> i64 {
+    x * 4
+}
+
+fn main() {
+    let f = |x: i64| x + 1;
+    println!("{}", quad(2));
+    println!("{}", f(1));
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -1261,6 +1315,7 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "duplicate_extend_method": _duplicate_extend_method,
     "container_method_typo": _container_method_typo,
     "unit_annotation_typo": _unit_annotation_typo,
+    "free_callee_not_declared": _free_callee_not_declared,
 }
 
 

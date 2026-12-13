@@ -1,0 +1,12 @@
+// bug: free-callee-passes-check
+// template: free_callee_not_declared
+// expect: stdout ['8', '2']
+fn quad(x: i64) -> i64 {
+    x * 4
+}
+
+fn main() {
+    let f = |x: i64| x + 1;
+    println!("{}", quad(2));
+    println!("{}", f(1));
+}

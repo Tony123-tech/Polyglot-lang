@@ -1,0 +1,6 @@
+// bug: free-callee-passes-check
+// template: free_callee_not_declared
+// expect: stdout None
+fn main() -> f64 {
+    std::math::sqrt(4.0)
+}

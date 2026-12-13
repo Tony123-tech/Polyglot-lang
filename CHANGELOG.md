@@ -4,6 +4,22 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A call whose callee nothing declares is now refused by `check`, at the call.
+  `println("hi")`, `str::concat("a", "b")` and `std::math::sqrt(4.0)` all
+  returned 0 from `polyglot check` and 1 from `polyglot run` with
+  `error[E003]: unknown name` at `<unknown>`: the generic tail of the `Call`
+  branch lowered the callee without asking what it was, `check` stopped before
+  `exec` and never resolved the name, and only `run`'s Python ran into
+  `NameError`. `_require_resolvable_callee` now inspects the emitted callee and
+  refuses an `ast.Name` no binder answers, with the node's span, a
+  `did you mean` over the call candidates, and three messages that name the
+  shape (`unknown function`, `is a method of a receiver`, `nothing defines it`).
+  The binders come from a new coarse walk in `compiler/analysis/names.py`;
+  `mod`-local functions, names `#[cfg]` dropped (now recorded on `Program` as
+  `cfg_dropped`, 10.202), `pyo3::exceptions::X::new_err` and the REPL's own
+  namespace each got an answer instead of a hole. Values are not covered:
+  `totl` in a `println!` still passes `check`, and `unknown-name-passes-check`
+  keeps that half open.
 - A unit written in an annotation is now resolved even when nothing next to it
   carries a unit. `f64<mss>` in a `let`, a parameter or a return type used to
   pass `check` whenever the initialiser was a bare `5.0`; `_require_known_unit`

@@ -720,7 +720,7 @@ that ownership is one language rule rather than two.
 **Why the borrow pass runs first.** Moving a borrowed value is rejected by both
 passes; which one reports it decides the message. Reporting `use of moved value`
 would describe the symptom, while the borrow is the cause, so the borrow pass
-runs first and reports `cannot move \`s\` because it is borrowed by \`r\``
+runs first and reports `cannot move `s` because it is borrowed by `r``
 (the shape of rustc's `E0505`). A move that leaves nothing borrowed falls
 through to the move pass unchanged.
 
@@ -753,7 +753,7 @@ every iteration where the first one ended.
 ### Bug 1 — every call looked like it produced an owned value
 
 **Symptom:** the full suite failed during collection with
-`error[E009]: use of moved value: \`mixer\`` at `stdlib/random.poly`, a file with
+`error[E009]: use of moved value: `mixer`` at `stdlib/random.poly`, a file with
 no moves in it. `_wadd` returns `u64`.
 
 **Cause:** `_is_owned` answered `True` for any `Call` except `drop`. `mixer`
@@ -774,7 +774,7 @@ returns something owned" turns every numeric helper in the stdlib into a move.
 ### Bug 2 — the arity error lost to the ownership error
 
 **Symptom:** `tests/test_diff_fuzz.py` failed on the seed-2026 E003 template
-`__fs_read_text(p, p)`: the diagnostic was `use of moved value: \`p\`` instead of
+`__fs_read_text(p, p)`: the diagnostic was `use of moved value: `p`` instead of
 `__fs_read_text expects 1 argument, got 2`, and the Python/wasm parity case
 diverged because the Python backend reported `E009` while wasm reported `E003`.
 
@@ -796,7 +796,7 @@ idempotent, and it was - it was just in the wrong place.
 ### Bug 3 — the headline described the pass, not the mistake
 
 **Symptom:** `polyglot check` printed
-`error[E009]: borrow check failed in \`main\`` for a use-after-drop; the test
+`error[E009]: borrow check failed in `main`` for a use-after-drop; the test
 that pinned "the first line names the violation" failed.
 
 **Cause:** `format()` put the function name in the headline and the specific
@@ -804,11 +804,11 @@ reason on the `reason:` line, which is the opposite of the five-line contract
 in the rest of the project: the headline is the message, the `note:` carries
 the context.
 
-**Fix:** the headline is the reason (`error[E009]: use of dropped value: \`s\``),
+**Fix:** the headline is the reason (`error[E009]: use of dropped value: `s``),
 and the context moved to `note: ownership rules enforced before lowering`.
 
 **Note on the note.** It used to name the function
-(`ownership and borrow rules enforced in \`main\``). The move pass cannot
+(`ownership and borrow rules enforced in `main``). The move pass cannot
 produce that text -- `MoveError` never learns which function it is in -- so
 the same program printed one note or the other depending on which of the two
 ownership passes caught it first. The note is now the same string on both
@@ -5460,6 +5460,101 @@ the other. Writing the probe before the fix is what separated them.
 
 **Cost:** one helper, three call sites, four tests, three generated cases.
 
+## `println("hi")` — a call `check` allowed and `run` could not keep
+
+Three one-line programs, all of them accepted by `check` and all of them
+refused by `run` with the same five lines and no position:
+
+```
+fn main() { println("hi"); }          # check 0 / run 1
+fn main() { str::concat("a", "b"); }  # check 0 / run 1
+fn main() { std::math::sqrt(4.0); }   # check 0 / run 1
+```
+
+`run` printed `error[E003]: unknown name: the identifier was never declared`
+over `at: <unknown>`. Three spellings, one answer, two programs disagreeing
+about the same source.
+
+**Why `check` passed:** the generic tail of `translate_expr`'s `Call` branch
+lowered the callee without asking what it was. A one-segment `Ident` became
+`ast.Name(id="println")` — the source spelling, carried into Python as a
+name nobody had bound. A `Path` that no special branch claimed fell through
+`translate_expr(Path)`'s generic case to `ast.Name(id=segments[-1])`, so
+`std::math::sqrt` arrived as a bare `sqrt`. `check` stops before `exec`,
+so both were just strings and both were fine.
+
+**Why `run` failed:** `exec` resolves them. Python raised `NameError`,
+`api/cli.py`'s `_format_five_line` rewrote that into E003 — it is the
+fallback for a name the lane cannot explain — and there was no node left
+to take a span from, hence `<unknown>`. Nothing was wrong with `run`'s
+diagnostic; the hole was that `check` had never asked.
+
+**Ruled out first, by probe:** a missing builtin scope (a purely local
+program ran, and `exec` adds `__builtins__`), a missing `std::io` (nothing
+different about `str::concat`), and terminal versus venv (`sys.executable`
+on both paths). What was left was the translation, and the translation
+agreed with itself — it was just answering a different question in each
+command.
+
+**The fix asks the emitted callee, not the source spelling.** `_require_resolvable_callee`
+runs at the very end of the `Call` branch, after every special case has had
+its chance, and inspects the `ast.expr` the tail produced. Only `ast.Name`
+is interesting: for it the question is whether any binder in the program
+answers that id. The binders come from `compiler/analysis/names.py`, which
+walks the program once and collects every `PatIdent`, `FnDecl` (including
+functions declared inside `mod`), `ConstDecl` and `EnumVariant` name. Answering
+also counts the runtime namespace's own spellings (`drop`,
+`encode_uri_component`), read off `_runtime_namespace` — the table
+`compile_rust` already built, moved out of the function so it can be asked
+without a compile — plus the prelude constructors, Python builtins, and
+`_`-prefixed helpers.
+
+**Coarse on purpose.** The walk does not know scopes: a binding in one function
+answers a call in another. It is not a name-resolution pass and does not
+pretend to be one; it refuses names that *nothing* binds, and says so at the
+call with a span, a did-you-mean over the call candidates, and a message that
+names the shape it saw:
+
+- ``unknown function `println`: no declaration answers it``, with
+  ``did you mean `println!`, `print!` or `eprintln!`?``
+- ``unknown name `concat` in `str::concat`: `concat` is a method of a receiver, not a module member``
+- ``unknown name `sqrt` in `std::math::sqrt`: nothing defines it``
+
+The second message is the one that pays: the path was *plausible*, and the
+diagnostic says why it is not a path at all, instead of pretending a
+one-segment name went missing.
+
+**Three surfaces too broad to refuse, each given an answer instead of a hole:**
+a function inside `mod inner` is a `FnDecl` too, so `inner::helper()` stays
+callable; a name `#[cfg]` removed is recorded on the `Program` as `cfg_dropped`
+(10.202), so the branch `cfg!` folded away over a source call stays compilable —
+without that, three existing cfg tests went red, which is how the field was
+found; and `pyo3::exceptions::X::new_err(m)` lowers to `Error(m, X)`, the lane's
+existing error *value*, rather than to a Python constructor it never had.
+
+**The REPL needed a word:** a session holds names the line does not, so
+`translate_program` takes `extra_names`, and `api/repl.py` passes its
+namespace. Without it, the second line of an interactive session was refused
+for calling the function the first line had defined.
+
+**Boundary that stayed open:** this refuses *calls*. `let total = 1;
+println!("{}", totl);` still compiles and still fails at run time, because a
+value read is not a call; `Piont` in type position and `let t: mss = 5;` are
+untouched. `std::pirntln` is now refused, which closes the module-segment
+half of `unknown-name-passes-check`; its identifier, type-name and unit
+halves stay open, and the unit half is the separate record above this one.
+
+**On the code:** E003 is this lane's only source-level refusal channel (10.31
+calls E003 "well formed, cannot express it"). This case is well formed by
+syntax and not by name, and the front end has no pass that could say so, so
+the refusal reuses the channel and the note says why rather than stretching
+the clause silently.
+
+**Cost:** one analysis module, one tail check, a namespace table moved out of
+`compile_rust` (same contents, no behaviour change, cast helpers keep their
+branch), one keyword argument for the REPL, thirteen tests, three generated
+cases.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5902,7 +5997,7 @@ attribute's brace the body and the field lookup fails with
 
 <!-- BUG: unknown-name-passes-check -->
 - Area: name resolution, unknown identifiers, type names and module segments
-- Symptom: `let total = 1; println!("{}", totl);` compiles and fails at run time with a codeless `NameError`; a type annotation and struct literal written with a typo of a declared struct (`Piont`) and a misspelled module segment (`std::pirntln`) compile as well; an unknown unit name in an annotation (`let t: mss = 5;`) compiles and is silently treated as a host type
+- Symptom: `let total = 1; println!("{}", totl);` compiles and fails at run time with a codeless `NameError`; a type annotation and struct literal written with a typo of a declared struct (`Piont`) compile as well; an unknown unit name in an annotation (`let t: mss = 5;`) compiles and is silently treated as a host type. The module-segment half (`std::pirntln` passed `check`) was the first to close, under `free-callee-passes-check`
 - Root: the front end has no name resolution pass to refuse at. Identifiers lower to the target language's names verbatim, type annotations are erased before code generation, and a module path is resolved lazily at run time, so there is no creation point where R1-5 could attach an identifier, type, path or unit hint
 - Fixed: false
 - Note-section: Names nothing refuses — why R1-5 has no identifier, type, path or unit site yet
@@ -5920,4 +6015,15 @@ attribute's brace the body and the field lookup fails with
 - Note-section: `f64<mss>` — the unit annotation nothing resolved
 - Spec-ref: 14.9
 - Gen-template: unit_annotation_typo
+<!-- END BUG -->
+
+<!-- BUG: free-callee-passes-check -->
+- Area: name resolution, a free call whose callee nothing declares
+- Symptom: `fn main() { println("hi"); }` returned 0 from `polyglot check` and 1 from `polyglot run` as `error[E003]: unknown name: the identifier was never declared` at `<unknown>`; `str::concat("a", "b")` and `std::math::sqrt(4.0)` behaved identically
+- Root: the generic tail of `translate_expr`'s `Call` branch lowered the callee without asking what it was — an `Ident` became `ast.Name` carrying the source spelling and a `Path` fell back to `segments[-1]` — and only `run`'s `exec`, never `check`, resolved that name
+- Fixed: true
+- Fix-commit: e764aff
+- Note-section: `println("hi")` — a call `check` allowed and `run` could not keep
+- Spec-ref: 10.31
+- Gen-template: free_callee_not_declared
 <!-- END BUG -->
