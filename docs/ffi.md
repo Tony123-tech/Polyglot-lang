@@ -1,0 +1,133 @@
+# The foreign-call contract (v1)
+
+Polyglot-lang is a library language before it is an application language. The
+point of the six backends is not to move a codebase into it: it is to write one
+small, typed, memory-checked library and keep calling it from the runtime you
+already ship — Python, C99, Zig.
+
+This page is the contract that makes that promise checkable. It is normative
+for the exporter, and it is already enforced for signatures by
+`polyglot ffi-check` (source: `compiler/analysis/ffi_surface.py`).
+
+> **Status, stated plainly.** The signature contract and its checker exist
+> today. Code generation for the boundary — an importable Python module, a C99
+> header plus implementation — is the next milestone. Nothing on this page
+> claims that `from math import add` works yet; it claims that a `pub fn` which
+> could not work is refused before an exporter is written for it.
+
+## The export surface
+
+Only top-level `pub fn` declarations are exported.
+
+| declared | exported? | why |
+| --- | --- | --- |
+| `pub fn add(...)` at top level | yes | the one unit the contract describes |
+| `fn helper(...)` | no | internal; `pub` is the boundary, not a default |
+| `pub fn main(...)` | no | an entry point, not a library call |
+| methods inside `impl` | no (v1) | receiver conventions are not part of v1 |
+| `pub struct` / `pub enum` | as a type only | usable in a signature, never called directly |
+
+A program may mix exported and internal functions freely; only the exported
+signatures are checked.
+
+## Types that may cross
+
+| polyglot | Python | C99 | Zig | ownership at the boundary |
+| --- | --- | --- | --- | --- |
+| `i8`/`i16`/`i32`/`i64` | `int` | `int8_t` … `int64_t` | `i8` … `i64` | copy |
+| `u8`/`u16`/`u32`/`u64` | `int` | `uint8_t` … `uint64_t` | `u8` … `u64` | copy |
+| `isize`/`usize` | `int` | `ptrdiff_t`/`size_t` | `isize`/`usize` | copy |
+| `f32`/`f64` | `float` | `float`/`double` | `f32`/`f64` | copy |
+| `bool` | `bool` | `bool` (`<stdbool.h>`) | `bool` | copy |
+| `()` | `None` | `void` | `void` | — |
+| `String` | `str` | `poly_string` (UTF-8 bytes + length) | `[]const u8` | copied in, copied out; caller-owned |
+| `Option<T>` | `T \| None` | `bool` out-parameter + value, or a sentinel for pointer types | `?T` | copy of `T` |
+| `Result<T, E>` | `T`, raising `E` as an exception | status enum return + `T` out-parameter | `E!T` | copy of `T` |
+| `Vec<T>` | `list[T]` | `poly_vec_<T>` (pointer + length + capacity) | `[]T` | ownership transfers to the caller |
+| `#[repr(C)] struct` | a generated class with attributes | the same field order as declared | `extern struct` | by value; nested drop helpers see below |
+
+`T` in the table must itself be one of the rows above; the rules are recursive.
+
+### Structs
+
+A struct is exportable only with `#[repr(C)]`, no generic parameters, and
+fields that are themselves exportable. Field order is the declared order; the
+exporter must not reorder, pack or insert padding beyond what the C ABI dictates.
+
+A struct may contain `String` or `Vec` fields. When it does, the exporter must
+emit `<module>_<Struct>_drop`, and the caller must call it once; without that
+call the contained allocations leak. That helper is part of the contract, not
+an optimisation.
+
+### Ownership
+
+- Scalars, `String`, `Option` and `Result` payloads are copied at the boundary.
+- A returned `Vec<T>` transfers ownership. C and Zig callers free it with
+  `<module>_vec_<T>_free`; the Python wrapper frees it when the list is
+  garbage-collected.
+- A `#[repr(C)]` struct is passed by value. If it owns a `String`/`Vec` field,
+  the caller owns the drop obligation described above.
+- The language's borrow checker does not run across the boundary. A foreign
+  caller can hold a stale `Vec` header exactly as a C caller can hold a stale
+  pointer; the contract makes the obligation explicit rather than pretending a
+  lifetime survives.
+
+## What is refused
+
+| refused | code | reason |
+| --- | --- | --- |
+| `&T`, `&mut T` | `FFI001` | a lifetime cannot cross; the caller has no way to honour it |
+| generic function or generic struct instantiation | `FFI002` | v1 has no monomorphised export, so the caller cannot name the type |
+| `[T]`, `[T; N]`, tuples, `dyn`, closures, unknown nominal types | `FFI003` | no v1 mapping exists |
+| a struct without `#[repr(C)]` | `FFI004` | field order is not guaranteed |
+| two exported functions with the same name | `FFI005` | the foreign symbol would collide |
+| an enum | `FFI003` | tagged layouts are not vetted in v1; use a `#[repr(C)]` struct plus a small integer tag |
+
+The checker reports every finding with the declaration and the parameter or
+return position, because that is the sentence a library author needs to act on.
+
+## Symbols and versioning
+
+- One exported function becomes one symbol named `<module>_<fn>`.
+- C99 and native exports use the C ABI (`extern "C"`, `#[no_mangle]` behaviour).
+- The generated header carries `POLYGLOT_FFI_VERSION 1`. An incompatible change
+  to a mapping bumps that integer; a caller can refuse a header it does not
+  understand instead of silently misreading a struct.
+- Python exports keep the declared name (`from math import add`), with the
+  module name taken from the file stem.
+
+## Worked example
+
+`examples/ffi/math.poly` is the shipped sample: `add`, `clamp`, and
+`first_positive` (`Vec<i64> -> Option<i64>`), all exportable, plus one internal
+helper that is not part of the surface.
+
+```sh
+polyglot ffi-check examples/ffi/math.poly     # validates the export surface
+python tools/ffi_check.py                     # the same rules over examples/ffi
+```
+
+A failing file exits `1`; an unparsable file exits `2`. `--json` prints the
+findings as objects for an editor or CI annotation.
+
+## Not in v1
+
+Callbacks and function pointers, async exports, panics crossing into C
+(a panic in an exported function aborts; it does not unwind), multiple return
+values, zero-copy `&str` views, and exported enums. Each of these needs a
+mapping that a caller can reason about without reading the exporter's source;
+none of them has one yet.
+
+## Roadmap, in order
+
+1. Python extension export: generate the module, the `Option`/`Result`/`Vec`
+   conversions, and the exception type; then the README example becomes true.
+2. C99 export: emit the header and the implementation, including
+   `<module>_vec_<T>_free` and struct drop helpers.
+3. Zig export: reuse the C99 layout, emit `extern struct` and error unions.
+4. Fuzz the boundary itself: call the generated Python module with extreme
+   arguments and compare against the lane's direct result, then run the C99
+   header through the existing sanitizer lane.
+
+Until step 1 lands, `polyglot ffi-check` is the honest state of the art: a
+signature either passes the contract or is refused with a reason.

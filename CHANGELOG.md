@@ -4,6 +4,16 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `pub fn` now has a second, stricter meaning at the foreign-call boundary.
+  `docs/ffi.md` writes the v1 contract: scalars, `String`, `Option`, `Result`,
+  `Vec` and `#[repr(C)]` structs may cross; references, generics, enums and
+  plain structs are refused with `FFI001`–`FFI005`, because a lifetime, an
+  unnameable instantiation or an unvetted tag layout cannot be honoured by a
+  Python, C99 or Zig caller. `polyglot ffi-check` (and `make ffi-check` in the
+  gate) enforces it over `examples/ffi`; the checker itself is fuzzed 120
+  mutations deep so it cannot crash on the input it is meant to judge. Code
+  generation for the boundary is the next milestone, and the README says so
+  instead of showing an import that does not work yet.
 - A call whose callee nothing declares is now refused by `check`, at the call.
   `println("hi")`, `str::concat("a", "b")` and `std::math::sqrt(4.0)` all
   returned 0 from `polyglot check` and 1 from `polyglot run` with

@@ -1,0 +1,33 @@
+// A library written to be called from Python, C or Zig.
+//
+// `pub` is the export surface: every `pub fn` below is meant to appear in the
+// generated header/module. Everything without `pub` stays internal. The
+// contract (which types may cross the boundary and how they map) is written in
+// docs/ffi.md and enforced by `polyglot ffi-check`.
+
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+pub fn clamp(x: i64, low: i64, high: i64) -> i64 {
+    if x < low {
+        low
+    } else if x > high {
+        high
+    } else {
+        x
+    }
+}
+
+pub fn first_positive(values: Vec<i64>) -> Option<i64> {
+    for value in values {
+        if value > 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn helper_scale(x: i64) -> i64 {
+    x * 2
+}

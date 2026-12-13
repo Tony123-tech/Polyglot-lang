@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=cdd293ced082 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=fea2aa58e3f3 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,12 +6,13 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**用 Rust 风格写进单个 `.poly` 文件，用 Python 跑——不需要 Rust 工具链，不需要
-`Cargo.toml`，也没有构建步骤。**
+**写一个小而带类型、带内存检查的库——然后在原本的 runtime 里调用它。
+Python、C99 和 Zig 是走出去的门，不是要你搬进去的目的地；不需要 Rust 工具链，
+不需要 `Cargo.toml`，也没有构建步骤。**
 
 ## 快速开始
 
@@ -24,12 +25,29 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 `polyglot run` 只需要 Python 3.10 或更新，别的什么都不需要。`polyglot build`
 另外需要 `cargo` 和 `rustc`；两个都没有就跳过它。
 
-**这门语言适合谁：** 想要显式类型、用 `Option`/`Result` 代替 `None` 和异常、
-整数宽度可预期的 Python 开发者——又不想学 Rust，也不想维护一个 PyO3 项目。
+**这门语言适合谁：** 想给共享逻辑留一个安全落脚点——显式类型、用
+`Option`/`Result` 代替 `None` 和异常、整数宽度可预期——又不想把整个应用搬进
+另一门语言的开发者。
 
 **（目前还）不适合谁：** 今天就要上线大型生产服务的团队。语言还年轻，标准库还
 小，原生这条线还在定型。这个月就要生产级成熟度的话，请用 CPython、Numba 或
 Polars。
+
+## 在原有的技术栈里调用它
+
+共享逻辑写一次；runtime、工具链和生态照旧保留：
+
+```polyglot
+// examples/ffi/math.poly
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+```
+
+`pub fn` 就是导出面。哪些类型可以过界——`Option` 对应 `None`、`Result` 对应
+异常或状态码、谁负责 free 一个 `Vec`——写在 [docs/ffi.md](docs/ffi.md) 里，而
+`polyglot ffi-check examples/ffi/math.poly` 今天就会执行这份合约。生成 Python
+模块和 C99 头文件是下一个里程碑，所以这一页不会声称那个 import 已经能用。
 
 ## 它的不同之处
 
@@ -101,7 +119,7 @@ Polars。
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4619 passed, 62 skipped, 846 deselected
+**当前测试状态：** 4741 passed, 62 skipped, 847 deselected
 （`pytest -q`，收集 5527 个之中跑 4681 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2

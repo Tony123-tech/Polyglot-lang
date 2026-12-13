@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=cdd293ced082 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=fea2aa58e3f3 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,12 +6,13 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Rust 風のコードを 1 つの `.poly` ファイルに書き、Python で動かす——Rust
-ツールチェーンも `Cargo.toml` もビルド手順も要りません。**
+**小さく型付きで、メモリ検査のあるライブラリを 1 つ書く——そして今使っている
+runtime から呼ぶ。Python、C99、Zig は外へ出る扉であって、移住先ではありません。
+Rust ツールチェーンも `Cargo.toml` もビルド手順も要りません。**
 
 ## クイックスタート
 
@@ -25,13 +26,30 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 `polyglot build` は追加で `cargo` と `rustc` を必要とします。どちらも無ければ
 飛ばしてください。
 
-**向いている人:** 明示的な型、`None` や例外の代わりに `Option`/`Result`、予測
-できる整数幅を求めていて、Rust を学ぶのも PyO3 プロジェクトを保守するのも避け
-たい Python 開発者。
+**向いている人:** 共有ロジックに安全な置き場所が欲しい開発者——明示的な型、
+`None` や例外の代わりに `Option`/`Result`、予測できる整数幅——アプリ全体を
+別言語へ移したくない人。
 
 **（まだ）向いていない人:** 今日から大規模な本番サービスを出すチーム。言語は
 若く、標準ライブラリは小さく、ネイティブの話はまだ固まっていません。今月中に
 本番水準の成熟度が必要なら、CPython、Numba、Polars を使ってください。
+
+## 今のスタックから呼べるライブラリ
+
+共有ロジックは一度だけ書く。runtime、ツール、エコシステムはそのまま残す：
+
+```polyglot
+// examples/ffi/math.poly
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+```
+
+`pub fn` がエクスポート面です。どの型が境界を越えられるか——`Option` は
+`None`、`Result` は例外か状態コード、`Vec` の解放は誰か——は
+[docs/ffi.md](docs/ffi.md) に書かれ、`polyglot ffi-check examples/ffi/math.poly`
+が今日その契約を検査します。Python モジュールと C99 ヘッダの生成は次の
+マイルストーンなので、このページは import が動くとは主張していません。
 
 ## 何が違うのか
 
@@ -113,7 +131,7 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4619 passed, 62 skipped, 846 deselected
+**現在のテスト状況:** 4741 passed, 62 skipped, 847 deselected
 （`pytest -q`、収集 5527 件のうち 4681 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:

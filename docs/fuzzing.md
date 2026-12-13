@@ -97,6 +97,26 @@ spanned 0.79–1.01 with 20 distinct values across 27 seeds — the scheduler
 actually ranks now — and exactly one label cleared the hot gate
 (`python:stmt_guard_bind`, 0.32 bugs per thousand cases).
 
+## The FFI boundary
+
+A library language is fuzzed at two seams, and only one of them exists today.
+
+The checker itself is fuzzed: `tests/test_ffi_surface.py` mutates
+`examples/ffi/math.poly` 120 times and asserts that `check_source` either
+returns findings or raises the parser's own error — never an unhandled
+`KeyError` from a shape the mutator invented. A checker that crashes on the
+input it is meant to judge is worse than no checker.
+
+The signature contract is also a gate: `make ffi-check` (and `make check`)
+refuses any `pub fn` in `examples/ffi` that the contract in `docs/ffi.md`
+cannot export. That is signature drift, not a compiler bug, so it fails the
+build instead of becoming a fuzz candidate with a fingerprint.
+
+What is **not** fuzzed yet is the bridge: calling the generated Python module
+with extreme arguments and comparing against the lane's direct result. The
+bridge does not exist, so there is nothing to call; the plan is to reuse the
+existing three layers once it does, with a `ffi_mismatch` kind.
+
 ## Artifacts
 
 Each distinct fingerprint gets `build/fuzz/cases/<kind>_<fingerprint>/`:

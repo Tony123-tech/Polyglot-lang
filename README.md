@@ -5,12 +5,13 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Write Rust-style code in a single `.poly` file and run it with Python — no
-Rust toolchain, no `Cargo.toml`, no build step.**
+**Write one small, typed, memory-checked library — then call it from the
+runtime you already ship. Python, C99 and Zig are doors out, not destinations
+to migrate into; no Rust toolchain, no `Cargo.toml`, no build step.**
 
 ## Quick Start
 
@@ -23,14 +24,33 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 `polyglot run` needs Python 3.10 or later and nothing else. `polyglot build`
 additionally needs `cargo` and `rustc`; skip it if you have neither.
 
-**Who this is for:** Python developers who want explicit types, `Option`/`Result`
-instead of `None` and exceptions, and predictable integer widths — without
-learning Rust or maintaining a PyO3 project.
+**Who this is for:** developers who want one safe place for the logic they
+share — explicit types, `Option`/`Result` instead of `None` and exceptions, and
+predictable integer widths — without moving the rest of the application into a
+new language.
 
 **Who this is not for (yet):** teams shipping a large production service today.
 The language is young, the standard library is small, and the native story is
 still settling. Use CPython, Numba or Polars when you need production maturity
 this month.
+
+## A library you call from your stack
+
+Write the shared logic once; keep the runtime, the tooling and the ecosystem
+you already have:
+
+```polyglot
+// examples/ffi/math.poly
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+```
+
+`pub fn` is the export surface. [docs/ffi.md](docs/ffi.md) writes down which
+types may cross it — `Option` to `None`, `Result` to an exception or a status
+code, who frees a `Vec` — and `polyglot ffi-check examples/ffi/math.poly`
+enforces that contract today. The generated Python module and C99 header are
+the next milestone, so this page does not claim the import works yet.
 
 ## What makes it different
 
@@ -110,8 +130,8 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4619 passed, 62 skipped, 846 deselected
-(`pytest -q`, 4681 of 5527 collected; about eight minutes on an 8-core VM
+**Current test status:** 4741 passed, 62 skipped, 847 deselected
+(`pytest -q`, 4803 of 5650 collected; about eight minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

@@ -47,6 +47,7 @@ help:
 	@echo "make fuzz-deep-layered sampled C lane plus ASan/UBSan through the layered driver"
 	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
+	@echo "make ffi-check     every pub fn in examples/ffi against the FFI contract"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -79,6 +80,11 @@ antibug:
 # failure rather than a generator surprise later.
 bug-index:
 	$(PYTHON) tools/bug_index.py --json $(BUILD)/reports/bugs.json
+
+# The export surface: every `pub fn` in examples/ffi must be callable from
+# Python, C99 or Zig under the contract in docs/ffi.md.
+ffi-check:
+	$(PYTHON) tools/ffi_check.py --quiet
 
 boundaries:
 	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
@@ -219,13 +225,13 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index boundaries audit-deps corner-cases-check check-lowering md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index ffi-check boundaries audit-deps corner-cases-check check-lowering md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
 
 # The static half of `check`, without the two steps that run the suite
 # (`skip-check` re-runs the default lane to inventory skips). Seconds, not
 # minutes, so it can run on every edit; `check`/`make finish` stay the gate a
 # commit has to pass.
-check-fast: antibug bug-index boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors
+check-fast: antibug bug-index ffi-check boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

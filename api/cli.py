@@ -523,6 +523,36 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor_main()
 
 
+def cmd_ffi_check(args: argparse.Namespace) -> int:
+    """Check every `pub fn` against the foreign-call contract (docs/ffi.md)."""
+    from compiler.analysis.ffi_surface import check_source
+
+    path = Path(args.file)
+    if not path.exists():
+        print(f"error: {path} does not exist", file=sys.stderr)
+        return 2
+    try:
+        findings = check_source(path.read_text(encoding="utf-8"))
+    except Exception as error:  # the parse is the user's input, not our bug
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                [
+                    {"code": f.code, "item": f.item, "message": f.message}
+                    for f in findings
+                ],
+                indent=2,
+            )
+        )
+    else:
+        for finding in findings:
+            print(f"{finding.code} {finding.item}: {finding.message}")
+        print(f"{path}: {len(findings)} finding(s)")
+    return 1 if findings else 0
+
+
 def cmd_lint(args: argparse.Namespace) -> int:
     if getattr(args, "cross_file", False):
         from api.lint_project import render as render_project
@@ -2829,6 +2859,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compare medians with a previous `bench --json` file",
     )
     bench_p.set_defaults(func=cmd_bench)
+
+    ffi_p = sub.add_parser(
+        "ffi-check",
+        help="Check every pub fn against the foreign-call contract",
+        description=(
+            "A pub fn is the export surface. This refuses signatures a Python, "
+            "C or Zig caller cannot receive: references, generics, enums, "
+            "non-repr(C) structs. The contract is docs/ffi.md."
+        ),
+    )
+    ffi_p.add_argument("file")
+    ffi_p.add_argument("--json", action="store_true")
+    ffi_p.set_defaults(func=cmd_ffi_check)
 
     lint_p = sub.add_parser(
         "lint",

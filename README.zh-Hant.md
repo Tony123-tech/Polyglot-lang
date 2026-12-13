@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=cdd293ced082 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=fea2aa58e3f3 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,12 +6,13 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**用 Rust 風格寫入單一 `.poly` 檔，用 Python 跑——不需要 Rust 工具鏈、不需要
-`Cargo.toml`、不需要構建步驟。**
+**寫一個細少、有型別、有記憶體檢查嘅函式庫——然後喺你原本嘅 runtime 呼叫佢。
+Python、C99 同 Zig 係走出去嘅門，唔係要你搬過去嘅目的地；唔需要 Rust 工具鏈、
+唔需要 `Cargo.toml`、唔需要構建步驟。**
 
 ## 快速開始
 
@@ -24,11 +25,27 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 `polyglot run` 只需要 Python 3.10 或以上，其他乜都唔要。`polyglot build` 另外
 需要 `cargo` 同 `rustc`；兩樣都冇就跳過佢。
 
-**啱邊啲人：** 想要明確型別、用 `Option`/`Result` 代替 `None` 同例外、整數寬度
-可預期——又唔想學 Rust 或者維護 PyO3 專案嘅 Python 開發者。
+**啱邊啲人：** 想為共用邏輯留一個安全落腳點——明確型別、用 `Option`/`Result`
+代替 `None` 同例外、整數寬度可預期——又唔想將成個應用搬去另一門語言嘅開發者。
 
 **暫時唔啱邊啲人：** 今日就要上大型生產服務嘅團隊。語言仍然年輕、標準庫仍然細、
 原生故事仲未定形。今個月就要生產級成熟度，請用 CPython、Numba 或 Polars。
+
+## 喺你原本嘅技術棧呼叫佢
+
+共用邏輯寫一次；runtime、工具鏈同生態照舊保留：
+
+```polyglot
+// examples/ffi/math.poly
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+```
+
+`pub fn` 就係匯出面。邊啲型別可以過界——`Option` 對 `None`、`Result` 對例外或
+狀態碼、邊個負責 free 一個 `Vec`——寫咗喺 [docs/ffi.md](docs/ffi.md)，而
+`polyglot ffi-check examples/ffi/math.poly` 今日就執行呢份合約。生成 Python
+模組同 C99 標頭係下一個里程碑，所以呢頁唔會聲稱個 import 已經行得通。
 
 ## 佢有咩唔同
 
@@ -98,7 +115,7 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4619 passed, 62 skipped, 846 deselected
+**目前測試狀態：** 4741 passed, 62 skipped, 847 deselected
 （`pytest -q`，收集到 5527 個之中跑 4681 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測

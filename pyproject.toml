@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "polyglot-lang"
 version = "0.5.0"
-description = "A Rust-like language with Python and native PyO3 backends."
+description = "A typed library language you call from Python, C99, Zig and native backends."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
