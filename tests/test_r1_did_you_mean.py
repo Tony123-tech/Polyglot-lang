@@ -5,9 +5,8 @@ from __future__ import annotations
 import pytest
 
 from backends.errors import TranslateError
-from backends.registry import get_backend
 from compiler.core.lexer import lex
-from compiler.core.parser import parse
+from compiler.core.parser import ParseError, parse
 from compiler.core.suggest import (
     MAX_SUGGESTIONS,
     banded_distance,
@@ -18,7 +17,11 @@ from compiler.core.suggest import (
 
 
 def _compile(source: str) -> None:
-    get_backend("python", trusted=True).compile(parse(lex(source)))
+    # The bare-name check is a `check` diagnostic: compilation stays lenient so
+    # an inline-language closure can read the enclosing Python module's names.
+    from backends.python.translator import Translator
+
+    Translator(strict_names=True).translate_program(parse(lex(source)))
 
 
 def test_distance_is_plain_levenshtein_for_near_names() -> None:
@@ -134,3 +137,36 @@ def test_a_far_off_method_name_is_not_guessed() -> None:
         parse(lex("fn main() { let xs = [1, 2].to_vec(); xs.frobnicate(); }"))
     )
     assert translated.body
+
+
+def test_a_bare_unknown_identifier_is_refused_with_a_hint() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile("fn main() -> i64 { let total = 3; totl + 1 }")
+    error = raised.value
+    assert "unknown name `totl`" in str(error)
+    assert error.name == "totl"
+    assert error.suggestions == ["total"]
+
+
+def test_a_bare_identifier_far_from_anything_is_refused_without_a_hint() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile("fn main() -> i64 { frobnicate }")
+    assert raised.value.suggestions == []
+
+
+def test_a_declared_identifier_still_lowers() -> None:
+    _compile("fn main() -> i64 { let total = 3; total + 1 }")
+
+
+def test_a_misspelled_item_keyword_names_the_keyword() -> None:
+    with pytest.raises(ParseError) as raised:
+        parse(lex("stuct Point { x: i64 }"))
+    error = raised.value
+    assert error.suggestions == ["struct"]
+    assert "did you mean `struct`" in error.format()
+
+
+def test_a_far_item_keyword_keeps_the_generic_help() -> None:
+    with pytest.raises(ParseError) as raised:
+        parse(lex("wibble Point { x: i64 }"))
+    assert raised.value.suggestions == []

@@ -856,6 +856,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.92** `polyglot graph <file>` MUST extract calls between declarations and MUST report repeated calls as one edge with a count. `--out FILE` MUST write a dependency-free SVG with one box per declaration and one line per edge; layout MUST place functions by distance from a root and MUST terminate on a cycle. Calls to names that are not declared MUST be listed as external rather than drawn as nodes. See 10.91.
 - **10.93** `polyglot why --file PATH` MUST report, for every typed binding, the declared type, the reconstructed expression type and the rule that produced it, and MUST state that the walk is reconstructed because the checker records no unification steps. A literal that adapts to the annotation MUST be marked as adapting, not as a conflict. The positional `why <file>` diagnostic mode MUST keep its behaviour. See 10.84.
 - **10.94** Change plans MUST hash the normalised shape of every function, MUST report the changed functions and MUST expand the set through callers transitively. The language server MUST NOT re-publish diagnostics for a document whose function hashes are unchanged. The plan MUST describe itself as advisory: checking still runs over the whole program, because the checker has no per-function entry point. See 10.23.
+- **10.289** `polyglot why CODE` (a positional argument that matches `E<three digits>` and names no existing file) MUST print the same fix-oriented explanation as `polyglot explain CODE` and exit 0. A positional path still takes the diagnostic mode of 10.74, and `--file` still takes the inference walk of 10.93. The two forms MUST be distinguishable without guessing: a code is tried only when the argument does not exist as a file.
 - **10.95** `polyglot lint --cross-file ROOT` MUST decide "uncalled" from the union of calls over every `.poly` file under the root, MUST still report unused bindings and inline hints per file, MUST print `path:line:col`, and MUST list a file that does not parse as skipped instead of aborting the scan. See 10.81.
 - **10.96** `polyglot refactor <file>` MUST be read-only and MUST suggest (a) a `for` rewrite for a `while i < …` whose body increments `i` once at the end and indexes with `i`, and (b) an extract-function candidate for two identical statement sequences of at least two statements in one block. It MUST say that nothing was rewritten, because extraction requires free-variable analysis and a scope-aware splice. See 10.92.
 - **10.97** `polyglot game [--level N]` MUST be a plain-text terminal level with no window and no new dependency. A level MUST show the failing source, two candidate edits, and MUST verify the chosen edit with the same `check` path the compiler uses; the output MUST state whether the compiler agrees. `--list` MUST work without a terminal. See 10.40.
@@ -1817,8 +1818,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4748 passed, 62 skipped, 847 deselected, 4810 of
-  5657 collected (about eight minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4760 passed, 62 skipped, 847 deselected, 4822 of
+  5669 collected (about eight minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

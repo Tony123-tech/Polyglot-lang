@@ -4873,7 +4873,12 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
 
 
 class Translator:
-    def __init__(self) -> None:
+    def __init__(self, *, strict_names: bool = False) -> None:
+        #: `check` opts in: an identifier no binder or host name explains is a
+        #: diagnostic there. `compile` leaves it off because an inline-language
+        #: closure legitimately reads names from the enclosing Python module,
+        #: and those names are only visible at exec time, not in this AST.
+        self.strict_names = strict_names
         self.namespace: dict = {}
         self.struct_names: set[str] = set()
         self.union_names: set[str] = set()
@@ -6026,6 +6031,49 @@ class Translator:
         if name in self._PRELUDE_HOST_NAMES or name in self._host_names():
             return True
         return hasattr(builtins, name)
+
+    def _check_known_ident(self, node: Ident) -> None:
+        """Refuse a value name nothing in the program or the host defines.
+
+        A free call was already refused (R1-5 drift fix); a bare identifier
+        `totl` slid through `check` and died at run time with a `NameError`
+        that the CLI then re-labelled as E003. The same set the call check
+        trusts decides here, so this stays permissive: a name a host module,
+        the prelude, a builtin or an `include!` could introduce is not refused.
+        """
+        name = node.name
+        if not self.strict_names:
+            return
+        if getattr(self, "_skip_ident_check", False) or getattr(
+            self, "_in_macro", False
+        ):
+            return
+        if name.startswith(("_method_ref", "_member_ref")):
+            # Synthetic receiver names from method-reference lowering.
+            return
+        if (
+            name in self._declared_names
+            or name in self._call_candidates
+            or name in self.foreign_fns
+            or name in self._const_fn_bodies
+            or name in self._PRELUDE_HOST_NAMES
+            or name in self._host_names()
+            or name in self._METHOD_HANDLER_NAMES
+            or name in _METHOD_REWRITES
+            or hasattr(builtins, name)
+        ):
+            return
+        from compiler.core.suggest import did_you_mean
+
+        guesses = did_you_mean(name, self._call_candidates)
+        raise TranslateError(
+            f"unknown name `{name}`: the identifier was never declared",
+            node.line,
+            node.col,
+            getattr(node, "span", None),
+            suggestions=guesses,
+            name=name,
+        )
 
     def _pyo3_new_err(self, node) -> ast.Call | None:
         """`pyo3::exceptions::PyRuntimeError::new_err(m)` becomes an error value.
@@ -12369,6 +12417,7 @@ class Translator:
                     attr="value",
                     ctx=ast.Load(),
                 )
+            self._check_known_ident(e)
             return ast.Name(id=e.name, ctx=ast.Load())
         if isinstance(e, Path):
             if e.segments == ["PhantomData"]:
@@ -13138,7 +13187,14 @@ class Translator:
             pyo3_error = self._pyo3_new_err(e)
             if pyo3_error is not None:
                 return pyo3_error
-            func = self.translate_expr(e.func)
+            # A call's callee is judged by `_require_resolvable_callee`, whose
+            # message names the macro form; the bare-identifier check must not
+            # pre-empt it.
+            self._skip_ident_check = True
+            try:
+                func = self.translate_expr(e.func)
+            finally:
+                self._skip_ident_check = False
             self._require_resolvable_callee(func, e)
             args = [self.translate_expr(a) for a in e.args]
             if isinstance(e.func, Path) and len(e.func.segments) == 2:
@@ -14291,6 +14347,16 @@ class Translator:
         return [part.strip() for part in parts if part.strip()]
 
     def _translate_select(self, m: MacroCall) -> ast.expr:
+        # Arm bindings exist only as macro token text, so the strict name check
+        # (which reads the pre-expansion AST) would flag `q` in `q => q`.
+        previous_macro = getattr(self, "_in_macro", False)
+        self._in_macro = True
+        try:
+            return self._translate_select_arms(m)
+        finally:
+            self._in_macro = previous_macro
+
+    def _translate_select_arms(self, m: MacroCall) -> ast.expr:
         """`select! { name = future => handler, ... }`, first arm to settle wins."""
 
         raw = m.args if isinstance(m.args, str) else None

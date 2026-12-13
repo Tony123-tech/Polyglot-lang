@@ -185,3 +185,54 @@ fn main() { let t: f64<ms> = 5.0; println!("{}", t); }
         )
     )
     check_units(program)
+
+
+def test_a_hex_literal_cannot_carry_a_suffix() -> None:
+    with pytest.raises(UnitMismatchError) as raised:
+        compile_source("unit m;\nfn main() { let x = 0x10_m; }")
+    assert raised.value.code == "E017"
+    assert "decimal" in str(raised.value)
+
+
+def test_a_scale_difference_is_refused_even_with_the_same_dimension() -> None:
+    with pytest.raises(UnitMismatchError) as raised:
+        compile_source(
+            "unit m;\nunit km = 1000.0_m;\n"
+            "fn main() { let a: f64<km> = 1.0_km; let b: f64<m> = 1.0_m; "
+            "let c = a + b; }"
+        )
+    message = str(raised.value)
+    assert "`km` and `m` are different units" in message
+    assert raised.value.code == "E017"
+
+
+def test_a_modulo_across_dimensions_is_refused() -> None:
+    with pytest.raises(UnitMismatchError) as raised:
+        compile_source(
+            "unit m;\nunit s;\n"
+            "fn main() { let a: i64<m> = 5_m; let b: i64<s> = 2_s; let c = a % b; }"
+        )
+    assert raised.value.code == "E017"
+
+
+def test_a_comparison_across_dimensions_is_refused() -> None:
+    with pytest.raises(UnitMismatchError) as raised:
+        compile_source(
+            "unit m;\nunit s;\n"
+            "fn main() { let a: i64<m> = 5_m; let b: i64<s> = 2_s; "
+            "if a < b { } }"
+        )
+    assert raised.value.code == "E017"
+
+
+def test_multiplication_returns_the_annotated_product_dimension() -> None:
+    assert run(
+        """
+unit m;
+unit s;
+
+fn area(a: f64<m>, b: f64<s>) -> f64<m*s> { a * b }
+
+fn main() { println!("{}", area(2.0_m, 3.0_s)); }
+"""
+    ) == ["6.0"]

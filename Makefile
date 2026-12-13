@@ -1,17 +1,26 @@
-# Every tool goes through uv so the run uses the locked environment: `make`
-# works on a fresh clone with only uv installed, and never picks up a
-# system-wide pytest or ruff of a different version. `--frozen` refuses to
-# rewrite uv.lock mid-run: a gate that silently upgrades a dependency is not a
-# gate. Refresh the lock deliberate with `uv lock`.
+# Every tool runs inside the project environment, so `make` never picks up a
+# system-wide pytest or ruff of a different version. A checkout that already
+# has `.venv` uses it directly: `uv run --frozen` re-resolves the whole lock
+# on some hosts, which turns a five-second smoke loop into a twenty-minute
+# rebuild. A fresh clone without `.venv` still goes through uv, and
+# `--frozen` refuses to rewrite uv.lock mid-run: a gate that silently
+# upgrades a dependency is not a gate. Refresh the lock with `uv lock`.
 UV ?= uv
 UV_RUN ?= $(UV) run --frozen
 # Every artifact a make target creates lives under build/, including the
 # native and Zig caches that otherwise default to ~/.cache.
 export POLYGLOT_CACHE_DIR := $(abspath $(BUILD))/cache
-PYTHON ?= $(UV) run --frozen python
-PYTEST ?= $(UV) run --frozen pytest
-RUFF ?= $(UV) run --frozen ruff
-PYLINT ?= $(UV) run --frozen pylint
+ifeq ($(wildcard .venv/bin/python),)
+PYTHON ?= $(UV_RUN) python
+PYTEST ?= $(UV_RUN) pytest
+RUFF ?= $(UV_RUN) ruff
+PYLINT ?= $(UV_RUN) pylint
+else
+PYTHON ?= .venv/bin/python
+PYTEST ?= .venv/bin/python -m pytest
+RUFF ?= .venv/bin/python -m ruff
+PYLINT ?= .venv/bin/python -m pylint
+endif
 
 # Everything the build writes lands here; `make clean` is one rm.
 BUILD ?= build
@@ -21,7 +30,7 @@ ARTIFACTS ?= .artifacts
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
-        fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check ffi-export
+        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check ffi-export
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -29,6 +38,7 @@ help:
 	@echo "make test-slow    the slow lane (native and toolchain tests)"
 	@echo "make check        the gate: format, lint, docs, parity, skips"
 	@echo "make check-fast   the static half of the gate: no test run"
+	@echo "make smoke        a short loop: lint, FFI gate, R1 and export tests"
 	@echo "make cross-consistency  both backends on the same bad source"
 	@echo "make list-skipped  every skip on this host, with reason and lane"
 	@echo "make bench        the micro benchmark set, JSON under build/bench"
@@ -60,6 +70,17 @@ core:
 
 test:
 	$(PYTEST) -q
+
+# The loop to run while editing, not the gate: lint, the FFI contract, and the
+# modules a change to the front end or the exporter touches. `make check` is
+# still the thing that must pass before a commit.
+SMOKE_TESTS = tests/test_r1_units.py tests/test_r1_did_you_mean.py \
+	tests/test_r1_free_call_names.py tests/test_ffi_export.py tests/test_ffi_surface.py
+
+smoke:
+	$(PYTHON) -m ruff check .
+	$(PYTHON) tools/ffi_check.py --quiet
+	$(PYTEST) -q $(SMOKE_TESTS)
 
 test-slow:
 	$(PYTEST) -q -m "slow and not jit and not integration"

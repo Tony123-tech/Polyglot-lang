@@ -12,6 +12,25 @@ Version history derived from SPECIFICATION.md Section 11.
   Python, C99 or Zig caller. `polyglot ffi-check` (and `make ffi-check` in the
   gate) enforces it over `examples/ffi`; the checker itself is fuzzed 120
   mutations deep so it cannot crash on the input it is meant to judge.
+- An unknown bare identifier is now refused by `check`, not only by `run`.
+  `fn main() -> i64 { let total = 3; totl + 1 }` used to pass `check` and die
+  at run time with a `NameError` the CLI re-labelled E003; the translator now
+  refuses it at the identifier, using the same permissive known-name set as the
+  free-call check (host names, prelude names, builtins and `include!` names
+  stay allowed) and offering `did you mean \`total\`?` when a near candidate
+  exists. The check is a `check` diagnostic, not a compile rule: `compile`
+  stays permissive because an inline-language closure legitimately reads
+  names from the enclosing Python module, and a `select!` arm binder exists
+  only as macro token text — neither is visible in the pre-expansion AST.
+- A misspelled item keyword now names the keyword: `stuct Point { .. }` reports
+  `did you mean \`struct\`?` in the five-line block. Only the item position is
+  hinted, where a bare identifier is never legal; statement positions are not,
+  because a valid identifier there must not be refused to produce a hint.
+- `polyglot why E017` now explains the code instead of reading `E017` as a
+  path and failing with E006. A code argument that names no existing file goes
+  through the `explain` table; a file still gets the diagnostic trace.
+- `make smoke` is the short edit loop (ruff, the FFI gate, and the R1 / export
+  tests, about five seconds here); `make check` remains the commit gate.
 - `polyglot export <file> --out-dir build/ffi` now writes the boundary artifacts.
   Python gets an importable `<stem>.py` whose wrappers turn `Option` into
   `None | T`, `Result` into a return or a raised `Error`, and a `Vec` into a

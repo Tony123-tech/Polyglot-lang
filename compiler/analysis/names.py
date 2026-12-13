@@ -44,6 +44,14 @@ def bound_names(program: ast.Program) -> set[str]:
     """Every name a declaration, parameter or pattern could introduce."""
     names: set[str] = set()
     for node in _walk(program):
+        # A few binders hold their name in a plain string field rather than a
+        # `PatIdent`. Only those node types are read: `Ident` also has a
+        # `name`, and reading every node would make the set contain the very
+        # identifier the check is meant to reject.
+        if isinstance(node, (ast.CatchBlock, ast.PatBinding)):
+            name = getattr(node, "name", None)
+            if isinstance(name, str) and name:
+                names.add(name)
         if isinstance(node, ast.PatIdent):
             names.add(node.name)
         elif isinstance(node, ast.FnDecl):

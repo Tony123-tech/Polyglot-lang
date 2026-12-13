@@ -164,21 +164,49 @@ _UNIT_BASE_TYPES = frozenset({"i64", "f64", "usize", "isize"})
 class ParseError(Exception):
     code = "E003"
 
-    def __init__(self, msg: str, line: int, col: int):
+    def __init__(
+        self,
+        msg: str,
+        line: int,
+        col: int,
+        *,
+        suggestions: list[str] | None = None,
+    ):
         super().__init__(f"{msg} at {line}:{col}")
         self.msg = msg
         self.line = line
         self.col = col
+        self.suggestions = suggestions or []
 
     def format(self) -> str:
-        """The shared five-line block, so a syntax error has a code too."""
+        """The shared five-line block, so a syntax error has a code too.
+
+        A near-miss keyword gets a `did you mean` help line, using the same
+        catalog and threshold as the name hints (R1-5) so the wording matches.
+        """
+        if self.suggestions:
+            from compiler.core.suggest import suggestion_text
+
+            hint = suggestion_text(self.msg_name(), self.suggestions)
+            help_line = (
+                f"  help: {hint}\n"
+                if hint
+                else ("  help: check the syntax at the reported location\n")
+            )
+        else:
+            help_line = "  help: check the syntax at the reported location\n"
         return (
             f"error[{self.code}]: {self.msg}\n"
             f"  reason: {self.msg}\n"
-            "  help: check the syntax at the reported location\n"
+            f"{help_line}"
             "  note: the parser stopped where the grammar expected the next item\n"
             f"  at: line {self.line}, column {self.col}"
         )
+
+    def msg_name(self) -> str | None:
+        """The token value this syntax error is about, if it is a bare name."""
+        match = re.search(r"got IDENT '([^']+)'", self.msg)
+        return match.group(1) if match else None
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +549,40 @@ class Parser:
         if tok.type == TokenType.IDENT and tok.value == "import":
             return self.parse_import_item()
 
+        if tok.type == TokenType.IDENT:
+            # A top-level statement is never legal, so a near-miss here is a
+            # misspelled keyword rather than an identifier the grammar forgot.
+            from compiler.core.suggest import did_you_mean
+
+            keyword_typos = did_you_mean(
+                tok.value,
+                (
+                    "fn",
+                    "struct",
+                    "enum",
+                    "impl",
+                    "trait",
+                    "use",
+                    "mod",
+                    "const",
+                    "static",
+                    "type",
+                    "union",
+                    "exception",
+                    "pub",
+                    "extern",
+                    "async",
+                    "unsafe",
+                    "unit",
+                ),
+            )
+            if keyword_typos:
+                raise ParseError(
+                    f"expected item, got IDENT {tok.value!r}",
+                    tok.line,
+                    tok.col,
+                    suggestions=keyword_typos,
+                )
         self.error(f"expected item, got {tok.type.name} {tok.value!r}")
         raise AssertionError("unreachable")
 

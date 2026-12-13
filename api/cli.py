@@ -650,10 +650,26 @@ def cmd_why(args: argparse.Namespace) -> int:
         )
     if not args.file:
         print(
-            "error: pass a file, or --file <path> for the inference walk",
+            "error: pass a file, a code such as E017, or --file <path> for the "
+            "inference walk",
             file=sys.stderr,
         )
         return 2
+    code_argument = args.file.strip().upper()
+    if re.fullmatch(r"E\d{3}", code_argument) and not Path(args.file).exists():
+        # `why E017` used to be read as a path and fail with E006, which made
+        # the command unusable for the question it is named after. A code that
+        # names no file is an explanation request, not an include.
+        return cmd_explain(
+            argparse.Namespace(
+                code=code_argument,
+                example=False,
+                wiki=False,
+                out=None,
+                json=False,
+                lang=getattr(args, "lang", None),
+            )
+        )
     error = _check_only(args.file)
     if error is None:
         print(f"{args.file}: no diagnostic")
@@ -1275,7 +1291,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     from backends.python.translator import Translator
 
     try:
-        Translator().translate_program(program)
+        Translator(strict_names=True).translate_program(program)
     except Exception as error:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "diagnostics": [_error_payload(error)]}))

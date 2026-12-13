@@ -71,7 +71,7 @@ polyglot fix <file>                    [--check] [--verbose]
 polyglot lint <file>                   [--no-inline] [--inline-only]
 polyglot fmt <files...>                [--check] [--config FILE]
 polyglot hoist <file>                  [--apply] [--check]
-polyglot why <file>
+polyglot why <file|CODE>          [--file PATH]  # a code such as E017 explains itself
 polyglot rename <old> <new>            [--root <dir>] [--check|--dry-run] [--force]
 polyglot profile <file>                [--limit N]
 polyglot diff <before> <after>

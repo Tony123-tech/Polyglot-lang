@@ -268,3 +268,10 @@ def test_existing_why_signature_is_unchanged(tmp_path: Path):
 def test_why_without_a_target_is_usage_error():
     result = _run_cli("why")
     assert result.returncode == 2
+
+
+def test_why_with_an_error_code_explains_the_code():
+    result = _run_cli("why", "E017")
+    assert result.returncode == 0, result.stderr
+    assert "units of measure do not match" in result.stdout
+    assert "Convert with `as`" in result.stdout
