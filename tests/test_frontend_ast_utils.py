@@ -171,6 +171,20 @@ def test_ast_to_json_conventions_and_validation(program: ast.Program) -> None:
         _expect_e003(ast_utils.ast_to_json, bad)
 
 
+def test_ast_json_stays_serialisable_when_cfg_dropped_a_name() -> None:
+    # 10.202 records the names a `#[cfg]` removed on `Program` as a frozenset.
+    # That is an analysis annotation, not syntax: it must not leak into the
+    # serialised shape, which is what broke `json.dumps` once (BUG: free-callee).
+    from compiler.analysis.cfg import filter_items
+
+    program = parse(lex('#[cfg(feature = "x")]\nfn picked() -> i64 { 2 }\n'))
+    assert filter_items(program).cfg_dropped == frozenset({"picked"})
+    encoded = ast_utils.ast_to_json(program)
+    assert "cfg_dropped" not in encoded
+    assert "cfg_dropped" not in json.dumps(encoded)
+    assert json.loads(json.dumps(encoded))["kind"] == "Program"
+
+
 def test_ast_node_kinds_exact_counts_and_validation(program: ast.Program) -> None:
     kinds = ast_utils.ast_node_kinds(program)
     assert kinds == EXPECTED_KINDS
