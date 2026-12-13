@@ -61,9 +61,11 @@ drifted apart in either direction; `make corner-cases-report` prints the ledger
 — one row per record with its templates, its case count, or its
 `Template-note`.
 
-The current index holds 32 records. Thirty-one are fixed and one is deliberately
-left open (`zig-lane-refuses-late`, whose cell in `docs/backend-matrix.md`
-stays open too). Twenty-four of them carry templates and produce 57 cases,
+The current index holds 34 records. Thirty-two are fixed and two are
+deliberately left open: `zig-lane-refuses-late`, whose cell in
+`docs/backend-matrix.md` stays open too, and `unknown-name-passes-check`, which
+needs a name-resolution pass the front end does not have. Twenty-five of them
+carry templates and produce 60 cases,
 all passing: the parser and front-end records
 (`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,
 `token_span_literal`, `group_mismatch`, `struct_body_anchor`),
@@ -89,7 +91,10 @@ The records closed after those — `with-base-must-be-a-struct`
 (`with_on_a_non_struct`), where a `with` base that was not a struct fell through
 to a codeless run-time attribute read, and `duplicate-extend-method`
 (`duplicate_extend_method`), where two `#[extend]` blocks on one type silently
-overwrote each other — take the same route. The remaining seven say `none`
+overwrote each other, and `unit-annotation-typo-passes-check`
+(`unit_annotation_typo`), where a unit written in an annotation with no value
+to compare was never resolved at all — take the same route. The remaining nine
+say `none`
 with a `Template-note`: `parity-stage-missing-backend` (the case is CI's own
 run), `incremental-rebuild-warm-scope` (needs cargo), `python-310-grammar`
 (needs a 3.10 interpreter), `wasm-string-heap-overlap` (needs wasmtime),
@@ -121,6 +126,7 @@ read, not in a placeholder string that has to be interpreted.
 | `guard_option_none` | program | a `None` takes the else branch; a `bool` guard is unchanged (control) |
 | `unit_declared_scale` | program | `as` folds a declared scale; an unrelated base unit is `E017` (control) |
 | `unit_suffix_on_hex` | program | `0x10_ms` is `E017`; `10_ms` still runs (control) |
+| `unit_annotation_typo` | program | `f64<mss>` in a parameter or return type is `E017`; a declared `f64<ms>` annotation runs (control) |
 | `scope_question_bind` | program | two `?` bindings succeed; the first failure leaves the scope with the error |
 | `derive_attribute_list` | program | `#[derive(PartialEq, Debug)]` compares and prints the language shape; `{}` normalises a bool (control) |
 | `rtld_handle_value` | probe | `RTLD_DEFAULT` carries the platform's spelling (`-2` on darwin, `0` elsewhere) |

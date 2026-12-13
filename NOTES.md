@@ -5429,6 +5429,37 @@ for R2's surface rather than arriving as scaffolding.
 **Cost:** three new tools, 21 tests, two snapshot files, one generated page,
 and a gate step that runs in seconds because it never compiles anything.
 
+## `f64<mss>` — the unit annotation nothing resolved
+
+**The hole:** `f64<mss>` in a `let`, a parameter or a return type passed `check`
+whenever the initialiser carried no unit of its own. `let t: f64<mss> = 5.0;`
+compiled, ran, printed `5.0`, and the typo cost nothing until someone wrote
+`5.0_ms` next to it and got E017 for the *value*.
+
+**Why it passed:** `units._bind` resolved the annotation and compared it to
+the value's unit only when the value carried a suffix. A lone annotation was
+never looked at, and `check_units` read params and return types through the
+same permissive path. The checker was asking "do these two units agree",
+never "is this a unit at all" — so an annotation with nothing to disagree
+with was free.
+
+**The fix:** `_require_known_unit` resolves every unit that is written down,
+value or no value: the `let` annotation in `_bind`, each parameter, and the
+return type. An unknown name is E017 as before, and `_suggestion` adds a
+`did you mean` tail when a declared unit is one edit away — `mss` answers
+`ms`, `sc` answers `s`, and `frobnicate` gets no guess at all, because a
+worse hint than none is a worse diagnostic. `difflib` with a `0.6` cutoff
+is the whole mechanism; no edit-distance code was written for it.
+
+**The boundary that stayed open:** `let t: mss = 5;` still compiles. A bare
+name in type position is a *type name*, not a unit — the parser builds
+`TypeName(name='mss', unit=None)` and the type has no resolution pass to
+refuse at, which is the `unknown-name-passes-check` record, not this one.
+Both are real; they are not the same site, and a fix for one does not touch
+the other. Writing the probe before the fix is what separated them.
+
+**Cost:** one helper, three call sites, four tests, three generated cases.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -5878,4 +5909,15 @@ attribute's brace the body and the field lookup fails with
 - Spec-ref: 14.9
 - Gen-template: none
 - Template-note: the symptom is a compile that silently passes; the generator's case model records stdout or an error code, and neither shape can express "this should not have compiled"
+<!-- END BUG -->
+
+<!-- BUG: unit-annotation-typo-passes-check -->
+- Area: units of measure, a unit written in an annotation with no value to compare
+- Symptom: `let t: f64<mss> = 5.0;`, `fn wait(d: f64<mss>)` and `fn tick() -> f64<sc>` all passed `check`; the typo surfaced only once a suffixed literal appeared next to it
+- Root: `units._bind` and `check_units` resolved a written unit only when the initialiser carried a unit of its own, so an annotation with nothing to disagree with was never resolved, and an unknown name in it was never raised
+- Fixed: true
+- Fix-commit: 7b0b06d
+- Note-section: `f64<mss>` — the unit annotation nothing resolved
+- Spec-ref: 14.9
+- Gen-template: unit_annotation_typo
 <!-- END BUG -->

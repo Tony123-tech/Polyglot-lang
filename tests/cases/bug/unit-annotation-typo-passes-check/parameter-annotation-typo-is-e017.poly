@@ -1,0 +1,12 @@
+// bug: unit-annotation-typo-passes-check
+// template: unit_annotation_typo
+// expect: stdout None
+unit ms;
+
+fn wait(d: f64<mss>) -> f64<ms> {
+    d
+}
+
+fn main() {
+    println!("{}", wait(1.0));
+}

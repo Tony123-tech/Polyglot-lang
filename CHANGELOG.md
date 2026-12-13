@@ -4,6 +4,18 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A unit written in an annotation is now resolved even when nothing next to it
+  carries a unit. `f64<mss>` in a `let`, a parameter or a return type used to
+  pass `check` whenever the initialiser was a bare `5.0`; `_require_known_unit`
+  resolves every written unit and raises `E017`, with a `did you mean` tail when
+  a declared unit is one edit away (`mss` -> `ms`) and no guess when it is not.
+  A bare name in type position (`let t: mss = 5;`) is still a type-name hole and
+  stays with the open `unknown-name-passes-check` record.
+- `docs/lowering-ir-spec.md` writes the seam contract down: the five surfaces,
+  the four report states, what an allowlist entry may say, the deliberate
+  non-goals (no shared codegen, no silent fallback) and how a feature or a lane
+  is added. [docs/overview.md](docs/overview.md) links it beside the coverage
+  page.
 - The entry documents speak more than English. `README.md` is published beside
   itself as `README.zh-Hant.md`, `README.zh-Hans.md` and `README.ja.md`, and
   `CONTRIBUTING.md` as `CONTRIBUTING.zh-Hant.md`; each opens with a fingerprint

@@ -103,6 +103,9 @@ make test-slow      # native/slow suite
 python3 tools/check_docs_sync.py
 ```
 
+What a lane promises, and what the table refuses to do, is written down in
+[the seam contract](lowering-ir-spec.md).
+
 `make check-fast` is `make check` without `skip-check` (and without any
 pytest run): every step is static or a handful of compiles, so it is the
 between-edits gate, while `check` and `make finish` stay the pre-commit one.

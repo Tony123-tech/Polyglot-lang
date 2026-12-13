@@ -1171,6 +1171,68 @@ fn main() {
     ]
 
 
+def _unit_annotation_typo(record: bug_index.Record) -> list[Case]:
+    """An unknown unit in an annotation is E017, even with no value to compare.
+
+    The control case is the same shape with a real unit: an annotation alone is
+    still checked, but a declared unit keeps running.
+    """
+    return [
+        Case(
+            record.id,
+            "unit_annotation_typo",
+            "parameter-annotation-typo-is-e017",
+            "program",
+            {"error": "E017"},
+            body="""
+unit ms;
+
+fn wait(d: f64<mss>) -> f64<ms> {
+    d
+}
+
+fn main() {
+    println!("{}", wait(1.0));
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unit_annotation_typo",
+            "return-annotation-typo-is-e017",
+            "program",
+            {"error": "E017"},
+            body="""
+unit s;
+
+fn tick() -> f64<sc> {
+    1.0
+}
+
+fn main() {
+    println!("{}", tick());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unit_annotation_typo",
+            "declared-unit-annotation-runs",
+            "program",
+            {"stdout": ["5.0"]},
+            body="""
+unit ms;
+
+fn main() {
+    let t: f64<ms> = 5.0;
+    println!("{}", t);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -1198,6 +1260,7 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "with_on_a_non_struct": _with_on_a_non_struct,
     "duplicate_extend_method": _duplicate_extend_method,
     "container_method_typo": _container_method_typo,
+    "unit_annotation_typo": _unit_annotation_typo,
 }
 
 

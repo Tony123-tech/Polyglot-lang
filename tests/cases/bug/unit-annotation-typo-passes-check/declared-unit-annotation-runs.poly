@@ -1,0 +1,9 @@
+// bug: unit-annotation-typo-passes-check
+// template: unit_annotation_typo
+// expect: stdout ['5.0']
+unit ms;
+
+fn main() {
+    let t: f64<ms> = 5.0;
+    println!("{}", t);
+}

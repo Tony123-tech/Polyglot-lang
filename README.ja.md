@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=684c6164bcf7 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=23bfc9b42500 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -114,9 +114,9 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 ください。
 
 **現在のテスト状況:** 4584 passed, 62 skipped, 846 deselected
-（`pytest -q`、収集 5492 件のうち 4646 件を実行。`cargo` の無い 8 コア
+（`pytest -q`、収集 5508 件のうち 4662 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
-ホストでは実行される）。バグ記録から生成された 57 件のケースも含まれています:
+ホストでは実行される）。バグ記録から生成された 60 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
 探ったときに見つかった 6 件の記録は、ルールが実装された今は
 `tests/test_probe_regressions.py` で通常のテストとして走ります。

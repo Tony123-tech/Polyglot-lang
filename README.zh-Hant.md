@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=684c6164bcf7 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=23bfc9b42500 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -99,9 +99,9 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
 **目前測試狀態：** 4584 passed, 62 skipped, 846 deselected
-（`pytest -q`，收集到 5492 個之中跑 4646 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
+（`pytest -q`，收集到 5508 個之中跑 4662 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
-生成嘅 57 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
+生成嘅 60 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`
 跑成普通測試。Slow lane 揀 745 個案例；VM 上 `PATH` 有 cargo
 嗰次報 720 passed, 4526 deselected，其中三個案例係環境而唔係程式出錯——rustc

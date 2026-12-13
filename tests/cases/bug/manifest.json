@@ -728,6 +728,42 @@
       },
       "control": true,
       "file": "tests/cases/bug/method-typo-passes-check/real-methods-still-run.poly"
+    },
+    {
+      "id": "unit-annotation-typo-passes-check.parameter-annotation-typo-is-e017",
+      "bug": "unit-annotation-typo-passes-check",
+      "template": "unit_annotation_typo",
+      "kind": "program",
+      "expectation": {
+        "error": "E017",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/unit-annotation-typo-passes-check/parameter-annotation-typo-is-e017.poly"
+    },
+    {
+      "id": "unit-annotation-typo-passes-check.return-annotation-typo-is-e017",
+      "bug": "unit-annotation-typo-passes-check",
+      "template": "unit_annotation_typo",
+      "kind": "program",
+      "expectation": {
+        "error": "E017",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/unit-annotation-typo-passes-check/return-annotation-typo-is-e017.poly"
+    },
+    {
+      "id": "unit-annotation-typo-passes-check.declared-unit-annotation-runs",
+      "bug": "unit-annotation-typo-passes-check",
+      "template": "unit_annotation_typo",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "5.0"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/unit-annotation-typo-passes-check/declared-unit-annotation-runs.poly"
     }
   ]
 }

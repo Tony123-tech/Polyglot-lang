@@ -1,0 +1,12 @@
+// bug: unit-annotation-typo-passes-check
+// template: unit_annotation_typo
+// expect: stdout None
+unit s;
+
+fn tick() -> f64<sc> {
+    1.0
+}
+
+fn main() {
+    println!("{}", tick());
+}
