@@ -5342,6 +5342,53 @@ file, no new dependency, a 12-line allowlist file that is empty on purpose —
 today every feature matches on both lanes, and an empty allowlist is the honest
 record of that.
 
+## Phase 3 — the table became data, the snapshot became the contract
+
+**Question:** Phase 2 left three copies of the same facts: the seam markers
+inside the diff, the allowlist's admitted pairs, and the prose that told a
+reader which features could be compared at all. Three copies drift.
+
+**Decision:** move the seam contract to `api/lowering_adapter.py` as
+`Surface` records — feature, reference kind, per-lane seams, and whether the
+contract is erasure. The diff, the coverage page and the allowlist validator
+read that one table; a lane that changes a seam now breaks one place, and
+`tests/test_lowering_adapter.py` pins the table's shape (every non-erasure
+surface has a seam on every lane, every reference kind is a node the observer
+really emits).
+
+**The allowlist got a status, because "accepted" was hiding two situations.**
+`status = "ok"` is a documented difference; `"pending"` is one accepted until
+an issue closes it, and it carries `issue`/`target` so the reader can follow it;
+`"blocked"` is known and *not* accepted, so the report still fails. Unknown
+feature, lane, status and duplicate pairs are rejected by name at load time
+rather than silently ignored. An exemption now has a reason and an end.
+
+**Two escape hatches, both about scope rather than permission:** `--lane python`
+reads one lane and reports the other `skipped`, so a lane under repair can be
+watched alone; `--strict` fails on a drift the allowlist calls `expected`, so a
+release gate can refuse the whole category without editing the file.
+
+**Snapshots, because a report nobody re-runs is an opinion:**
+`tests/lowering_canon/<case>.json` stores the whole report for each canonical
+case (`plain.poly` for the not-in-source rows, `r1_surface.poly` for all five),
+and `tools/lowering_golden.py` compares byte for byte; `--update` rewrites them
+so a moved seam arrives as a reviewable diff. `docs/lowering-coverage.md` is
+generated from the same table and lists, per feature, the reference kind, both
+seams, the cases and tests that exercise it, and any allowlist entry — with
+`--check` in the gate, so the page cannot claim coverage the code lost.
+
+**What Phase 3 did not do, and why:** there is no `--lowering=shared|legacy`
+switch. A flag that routes codegen through the observer needs the observer to
+be complete enough to lower every construct the lanes lower, and none of the
+alternatives are honest: a flag that silently falls back to legacy is a
+comment, and a flag that half-lowers is a second interpreter with the same
+drift problem plus a new one. The adapter is the prerequisite — seams are
+data, and a lane can be *checked* without being replaced — so the switch waits
+for R2's surface rather than arriving as scaffolding.
+
+**Cost:** three new tools, 21 tests, two snapshot files, one generated page,
+and a gate step that runs in seconds because it never compiles anything.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
