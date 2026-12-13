@@ -61,10 +61,13 @@ drifted apart in either direction; `make corner-cases-report` prints the ledger
 — one row per record with its templates, its case count, or its
 `Template-note`.
 
-The current index holds 35 records. Thirty-three are fixed and two are
+The current index holds 43 records. Thirty-nine are fixed and four are
 deliberately left open: `zig-lane-refuses-late`, whose cell in
-`docs/backend-matrix.md` stays open too, and `unknown-name-passes-check`, which
-needs a name-resolution pass the front end does not have. Twenty-five of them
+`docs/backend-matrix.md` stays open too; `unknown-name-passes-check`, which
+needs a name-resolution pass the front end does not have; and
+`block-let-shadowing-leaks` and `negative-index-wraps`, both found by the fast
+fuzzer on 2026-12-13 and both waiting on a semantics decision rather than a
+one-line fix. Twenty-five of them
 carry templates and produce 63 cases,
 all passing: the parser and front-end records
 (`scope-body-misparse`, `string-new-bare-new`, `stmt_kind_defer`,

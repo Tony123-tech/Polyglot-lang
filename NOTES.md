@@ -6128,3 +6128,79 @@ attribute's brace the body and the field lookup fails with
 - Gen-template: none
 - Template-note: no generated case: the defect lived in a fact the lanes read, and `tests/test_shared_lowering.py::test_every_expression_carries_a_settled_type` pins it by walking the corpus; a generated program would duplicate that walk
 <!-- END BUG -->
+
+<!-- BUG: c99-let-shadowing-redeclared -->
+- Area: C99 lane statement lowering (`stmt_let`)
+- Symptom: `let x = 1; let x = x + 2;` failed to compile with `error: redefinition of 'x'`, and the shadowing seed also emitted a self-read `long long x = (x + 99LL);`
+- Root: `stmt_let` emitted the source name for every binding, but C has one namespace per function, so a rebinding is a redeclaration; the lane had no name map at all
+- Fixed: true
+- Fix-commit: 90c6f89
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Gen-template: none
+- Template-note: the case model compares stdout; a C build error is a different outcome shape, and the seed `shadowing` already pins it through `--baseline`
+<!-- END BUG -->
+
+<!-- BUG: c99-none-argument-unknown-option -->
+- Area: C99 lane call arguments (`expr_call`)
+- Symptom: `take(None)` on `fn take(v: Option<i64>)` emitted `_pl_opt_unknown_none()` and failed with `incompatible type for argument 1 of 'take'`
+- Root: arguments were rendered with `expr`, which derives the type from the node, and a bare `None` has none on its own; only known-type positions went through `value`, which folds `None` into the context `Option<T>`
+- Fixed: true
+- Fix-commit: 90c6f89
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Gen-template: none
+- Template-note: `tests/test_fast_fuzz.py` pins argument rendering through the C-lane oracle; a generated stdout case would need cc on the gate machine
+<!-- END BUG -->
+
+<!-- BUG: c99-vec-preamble-option-type -->
+- Area: C99 lane preamble (`c_type` for `Vec<T>`)
+- Symptom: any program that used `Vec` without naming an `Option` failed with `unknown type name '_PlOpt_i64'` at the `pop`/`first`/`last` helpers
+- Root: the vec helper block is always emitted and its `pop`/`first`/`last` helpers return `Option<element>`, but the `Option` typedef was emitted only when some node asked for an `Option` type
+- Fixed: true
+- Fix-commit: 90c6f89
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Gen-template: none
+- Template-note: the defect is an ordering fact inside the preamble; the `index_edge` seed covers it in `--baseline` and in the C-lane runs
+<!-- END BUG -->
+
+<!-- BUG: c99-chain-index-unguarded -->
+- Area: C99 lane optional-chain index step (`chain_body`)
+- Symptom: `arr?[3]` on a three-element array printed heap garbage (`134481`) while the Python lane answered `None`; `arr?[-3]` read before the buffer
+- Root: the index step emitted `storage.data[i]` with no bounds test, so a miss was an out-of-bounds read instead of `None`
+- Fixed: true
+- Fix-commit: 90c6f89
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Gen-template: none
+- Template-note: the mutation that reaches it is a numeric rewrite of the index; the `chains` seed plus the mutator reproduces it, and a fixed template would freeze one index value
+<!-- END BUG -->
+
+<!-- BUG: py-lane-int-division-floor -->
+- Area: shared Python lane arithmetic (`expr_binary`)
+- Symptom: `-7 / 2` printed `-3.5` and `-7 % 2` printed `1`, while the reference printed `-3` and `-1`
+- Root: the lane emitted the raw Python operator; the reference lowers `/` and `%` through `_div`/`_mod` because Rust truncates toward zero and keeps the dividend's sign
+- Fixed: true
+- Fix-commit: 90c6f89
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Gen-template: none
+- Template-note: `int_math` in `tools/fuzz_targets.py` is the case; the mutation set already varies its operands, and the oracle compares against the reference
+<!-- END BUG -->
+
+<!-- BUG: block-let-shadowing-leaks -->
+- Area: block scoping of `let` in the Python lane and the reference
+- Symptom: `let x = 1; if x > 0 { let x = x + 1; total = total + x; } total + x` answers 4, not 3: the inner binding is still visible outside the block, and the C lane answers 3
+- Root: the Python lane keeps one flat environment dictionary per function and never restores bindings at a block exit, and the reference backend flattens Python blocks the same way, so the two agree with each other and with neither the language nor the C lane
+- Fixed: false
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Gen-template: none
+- Template-note: an open record with the wrong expected value; the `nested_blocks` seed reports it in `--baseline`, and a generated case would encode the leak as the answer
+<!-- END BUG -->
+
+<!-- BUG: negative-index-wraps -->
+- Area: sequence indexing on the Python backend and the reference
+- Symptom: `[1, 2, 3][-1]` answers 3 through `polyglot run`; the C lane answers `None` for the same optional-chain step, and a plain `v[i]` with a negative `i` reads before the buffer
+- Root: the reference guards `i >= len` but not `i < 0`, so Python's negative indexing passes through, and the shared Python lane emits the raw subscript; SPEC 2.9.1 asks for a located `E002` guard on an out-of-bounds read
+- Fixed: false
+- Note-section: Fast differential fuzzing — one sweep, six defects
+- Spec-ref: 2.9.1
+- Gen-template: none
+- Template-note: the record is a semantics decision first (fold from the end, or refuse); a generated case would pick one answer before the spec does
+<!-- END BUG -->
