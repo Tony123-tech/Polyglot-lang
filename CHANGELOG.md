@@ -11,9 +11,17 @@ Version history derived from SPECIFICATION.md Section 11.
   unnameable instantiation or an unvetted tag layout cannot be honoured by a
   Python, C99 or Zig caller. `polyglot ffi-check` (and `make ffi-check` in the
   gate) enforces it over `examples/ffi`; the checker itself is fuzzed 120
-  mutations deep so it cannot crash on the input it is meant to judge. Code
-  generation for the boundary is the next milestone, and the README says so
-  instead of showing an import that does not work yet.
+  mutations deep so it cannot crash on the input it is meant to judge.
+- `polyglot export <file> --out-dir build/ffi` now writes the boundary artifacts.
+  Python gets an importable `<stem>.py` whose wrappers turn `Option` into
+  `None | T`, `Result` into a return or a raised `Error`, and a `Vec` into a
+  list; the module is imported and called in `tests/test_ffi_export.py`. C99
+  gets `<stem>.c` (functions renamed `<stem>_<fn>`) plus a `<stem>.h` that is
+  scalar-only today, compiled with `cc -std=c99` in the same test file; a file
+  exporting `Option`/`Vec`/`String`/struct is refused for C99 with the reason
+  printed and a non-zero exit. Zig gets the lane's `<stem>.zig` with its
+  `export fn __cabi_<fn>` wrappers; this VM has no `zig`, so the test asserts
+  the symbol instead of claiming a build.
 - A call whose callee nothing declares is now refused by `check`, at the call.
   `println("hi")`, `str::concat("a", "b")` and `std::math::sqrt(4.0)` all
   returned 0 from `polyglot check` and 1 from `polyglot run` with

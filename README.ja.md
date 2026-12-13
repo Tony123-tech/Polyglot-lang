@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=fea2aa58e3f3 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=ae367b7d021f -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4748%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -45,11 +45,15 @@ pub fn add(a: i64, b: i64) -> i64 {
 }
 ```
 
-`pub fn` がエクスポート面です。どの型が境界を越えられるか——`Option` は
-`None`、`Result` は例外か状態コード、`Vec` の解放は誰か——は
-[docs/ffi.md](docs/ffi.md) に書かれ、`polyglot ffi-check examples/ffi/math.poly`
-が今日その契約を検査します。Python モジュールと C99 ヘッダの生成は次の
-マイルストーンなので、このページは import が動くとは主張していません。
+`pub fn` がエクスポート面です。どの型が境界を越えられるかは
+[docs/ffi.md](docs/ffi.md) に書かれ、
+`polyglot export examples/ffi/math.poly --out-dir build/ffi` が `math.py`、
+`math.c`／`math.h`、`math.zig` を書き出します。Python モジュールはテストで
+import して実際に呼び出し、C ソースは `cc -std=c99` でコンパイルします。
+能力のマトリクス——Python は `Option`／`Result`／`Vec`、C99 ヘッダは
+`vec_*_free` が入るまでスカラーのみ、Zig はソースだけでこの VM に toolchain が
+ない——は `docs/ffi.md` にあり、このページは exporter が実際に書くものだけを
+主張します。
 
 ## 何が違うのか
 
@@ -131,7 +135,7 @@ pub fn add(a: i64, b: i64) -> i64 {
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4741 passed, 62 skipped, 847 deselected
+**現在のテスト状況:** 4748 passed, 62 skipped, 847 deselected
 （`pytest -q`、収集 5527 件のうち 4681 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=fea2aa58e3f3 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=ae367b7d021f -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4748%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -44,10 +44,13 @@ pub fn add(a: i64, b: i64) -> i64 {
 }
 ```
 
-`pub fn` 就是导出面。哪些类型可以过界——`Option` 对应 `None`、`Result` 对应
-异常或状态码、谁负责 free 一个 `Vec`——写在 [docs/ffi.md](docs/ffi.md) 里，而
-`polyglot ffi-check examples/ffi/math.poly` 今天就会执行这份合约。生成 Python
-模块和 C99 头文件是下一个里程碑，所以这一页不会声称那个 import 已经能用。
+`pub fn` 就是导出面。哪些类型可以过界写在 [docs/ffi.md](docs/ffi.md) 里，而
+`polyglot export examples/ffi/math.poly --out-dir build/ffi` 会写出
+`math.py`、`math.c`／`math.h` 和 `math.zig`。Python 模块在测试里 import 并
+真正调用；C 源码用 `cc -std=c99` 编译。能力矩阵——Python 带
+`Option`／`Result`／`Vec`，C99 头文件在 `vec_*_free` 落地前只支持纯量，Zig 是
+源码但这台机器没有 toolchain——写在 `docs/ffi.md`，所以这一页只声称 exporter
+真的写得出东西。
 
 ## 它的不同之处
 
@@ -119,7 +122,7 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4741 passed, 62 skipped, 847 deselected
+**当前测试状态：** 4748 passed, 62 skipped, 847 deselected
 （`pytest -q`，收集 5527 个之中跑 4681 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2

@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4741%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4748%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -47,10 +47,12 @@ pub fn add(a: i64, b: i64) -> i64 {
 ```
 
 `pub fn` is the export surface. [docs/ffi.md](docs/ffi.md) writes down which
-types may cross it — `Option` to `None`, `Result` to an exception or a status
-code, who frees a `Vec` — and `polyglot ffi-check examples/ffi/math.poly`
-enforces that contract today. The generated Python module and C99 header are
-the next milestone, so this page does not claim the import works yet.
+types may cross it, and `polyglot export examples/ffi/math.poly --out-dir
+build/ffi` writes `math.py`, `math.c`/`math.h` and `math.zig`. The Python module
+is imported and called in the test suite; the C source is compiled with `cc
+-std=c99`. The matrix — Python carries `Option`/`Result`/`Vec`, the C99 header
+is scalar-only until `vec_*_free` lands, Zig is source without a toolchain here
+— is in `docs/ffi.md`, so this page claims only what the exporter writes.
 
 ## What makes it different
 
@@ -130,8 +132,8 @@ the next milestone, so this page does not claim the import works yet.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4741 passed, 62 skipped, 847 deselected
-(`pytest -q`, 4803 of 5650 collected; about eight minutes on an 8-core VM
+**Current test status:** 4748 passed, 62 skipped, 847 deselected
+(`pytest -q`, 4810 of 5657 collected; about eight minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

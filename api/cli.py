@@ -553,6 +553,39 @@ def cmd_ffi_check(args: argparse.Namespace) -> int:
     return 1 if findings else 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    """Write a callable artifact per backend and report refusals."""
+    from api.ffi_export import export_file
+
+    backends = tuple(part.strip() for part in args.backends.split(",") if part.strip())
+    unknown = sorted(set(backends) - {"python", "c99", "zig"})
+    if unknown:
+        print(f"error: unknown backend(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    try:
+        result = export_file(Path(args.file), Path(args.out_dir), backends)
+    except Exception as error:  # the source is the user's input, not our bug
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "stem": result.stem,
+                    "written": {k: str(v) for k, v in result.written.items()},
+                    "refused": result.refused,
+                },
+                indent=2,
+            )
+        )
+    else:
+        for name, path in result.written.items():
+            print(f"wrote {name}: {path}")
+        for name, reason in result.refused.items():
+            print(f"refused {name}: {reason}", file=sys.stderr)
+    return 0 if result.ok else 1
+
+
 def cmd_lint(args: argparse.Namespace) -> int:
     if getattr(args, "cross_file", False):
         from api.lint_project import render as render_project
@@ -2872,6 +2905,25 @@ def build_parser() -> argparse.ArgumentParser:
     ffi_p.add_argument("file")
     ffi_p.add_argument("--json", action="store_true")
     ffi_p.set_defaults(func=cmd_ffi_check)
+
+    export_p = sub.add_parser(
+        "export",
+        help="Write a callable Python module, C source/header or Zig source",
+        description=(
+            "Exports the `pub fn` surface as files another language can call. "
+            "Each backend writes only what it can represent and reports the rest; "
+            "the capability matrix is in docs/ffi.md."
+        ),
+    )
+    export_p.add_argument("file")
+    export_p.add_argument(
+        "--out-dir", default="build/ffi", help="Directory for the artifacts"
+    )
+    export_p.add_argument(
+        "--backends", default="python,c99,zig", help="Comma-separated backend list"
+    )
+    export_p.add_argument("--json", action="store_true")
+    export_p.set_defaults(func=cmd_export)
 
     lint_p = sub.add_parser(
         "lint",

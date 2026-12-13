@@ -1,0 +1,20 @@
+// A second export file, kept separate because the C99 lane cannot carry a
+// `Vec` parameter yet. `polyglot export` refuses the C99 backend for this file
+// and still writes the Python module; see docs/ffi.md for the matrix.
+
+pub fn first_positive(values: Vec<i64>) -> Option<i64> {
+    for value in values {
+        if value > 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+pub fn checked_positive(value: i64) -> Result<i64, i64> {
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err(value)
+    }
+}

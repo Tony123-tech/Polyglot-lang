@@ -9,11 +9,27 @@ This page is the contract that makes that promise checkable. It is normative
 for the exporter, and it is already enforced for signatures by
 `polyglot ffi-check` (source: `compiler/analysis/ffi_surface.py`).
 
-> **Status, stated plainly.** The signature contract and its checker exist
-> today. Code generation for the boundary — an importable Python module, a C99
-> header plus implementation — is the next milestone. Nothing on this page
-> claims that `from math import add` works yet; it claims that a `pub fn` which
-> could not work is refused before an exporter is written for it.
+> **Status, stated plainly.** The signature contract, its checker and the
+> exporter exist. `polyglot export examples/ffi/math.poly --out-dir build/ffi`
+> writes `math.py`, `math.c` + `math.h` and `math.zig`; the generated Python
+> module is imported and called in `tests/test_ffi_export.py`, and the C source
+> is compiled with `cc -std=c99` there. What each backend can carry is a smaller
+> question than what the contract allows — the matrix below is the answer, and
+> a backend that cannot carry a file refuses it instead of writing a file that
+> looks complete.
+
+## What `polyglot export` writes today
+
+| backend | artifacts | carried today | refused or limited |
+| --- | --- | --- | --- |
+| Python | `<stem>.py` | scalars, `String`, `Vec`, `Option`, `Result` | none for the contract types; the module imports the lane's runtime helpers from `backends.python.translator` |
+| C99 | `<stem>.c`, `<stem>.h` | scalar parameters and scalar/`()` returns | a file exporting `Option`/`Vec`/`String`/struct is refused: the header is scalar-only until `vec_*_free` and struct drop helpers exist |
+| Zig | `<stem>.zig` | the lane's `export fn __cabi_<fn>` wrappers | not compiled here (this VM has no `zig`); the test asserts the wrapper symbol, not a build |
+
+The Python wrapper converts at the boundary: `Option<T>` becomes `None | T`,
+`Result<T, E>` returns `T` or raises `Error` with `.code` set to `E`, and a
+`Vec` return is a list. The C functions are renamed `<stem>_<fn>` so two
+libraries can be linked into one binary without colliding.
 
 ## The export surface
 
@@ -120,14 +136,16 @@ none of them has one yet.
 
 ## Roadmap, in order
 
-1. Python extension export: generate the module, the `Option`/`Result`/`Vec`
-   conversions, and the exception type; then the README example becomes true.
-2. C99 export: emit the header and the implementation, including
-   `<module>_vec_<T>_free` and struct drop helpers.
-3. Zig export: reuse the C99 layout, emit `extern struct` and error unions.
+1. ~~Python extension export~~ — **landed as a module, not an extension**:
+   `polyglot export` writes `<stem>.py` and the tests import it. A compiled
+   extension is still open.
+2. C99 export — **scalar headers landed**; `<module>_vec_<T>_free` and struct
+   drop helpers are still the blocker for `Vec`/struct signatures.
+3. Zig export — **source landed**; compiling it needs a `zig` toolchain and a
+   `build.zig`, neither of which this VM has.
 4. Fuzz the boundary itself: call the generated Python module with extreme
    arguments and compare against the lane's direct result, then run the C99
    header through the existing sanitizer lane.
 
-Until step 1 lands, `polyglot ffi-check` is the honest state of the art: a
-signature either passes the contract or is refused with a reason.
+The exporter is the honest state of the art: a backend either writes an
+artifact the tests exercise, or refuses with the reason printed.

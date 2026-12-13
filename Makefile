@@ -21,7 +21,7 @@ ARTIFACTS ?= .artifacts
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
-        fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check
+        fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check ffi-export
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -48,6 +48,7 @@ help:
 	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
 	@echo "make ffi-check     every pub fn in examples/ffi against the FFI contract"
+	@echo "make ffi-export    write math.py / math.c / math.h / math.zig into build/ffi"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -85,6 +86,11 @@ bug-index:
 # Python, C99 or Zig under the contract in docs/ffi.md.
 ffi-check:
 	$(PYTHON) tools/ffi_check.py --quiet
+
+# Write the artifacts docs/ffi.md promises. A backend that cannot carry a file
+# refuses it and this target fails, so a broken export cannot look green.
+ffi-export:
+	$(PYTHON) -m tools.ffi_export examples/ffi/math.poly --out-dir $(BUILD)/ffi
 
 boundaries:
 	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
