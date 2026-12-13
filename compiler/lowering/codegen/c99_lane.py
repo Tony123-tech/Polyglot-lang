@@ -76,6 +76,10 @@ class C99Lane(Lane):
         self.ret_ty: Ty | None = None
         self.uses_upper = False
         self.temps = 0
+        # C has one namespace per function, so a rebound name gets a fresh
+        # spelling here instead of a redeclaration.
+        self.cnames: dict[str, str] = {}
+        self.name_seq = 0
 
     # -- small utilities -------------------------------------------------
 
@@ -88,6 +92,20 @@ class C99Lane(Lane):
             detail,
             getattr(node, "loc", None),
         )
+
+    def cname(self, name: str) -> str:
+        """The C spelling of a source name under the current rebindings."""
+        return self.cnames.get(name, name)
+
+    def rebind(self, name: str) -> str:
+        """Bind *name* again, returning a spelling C will accept."""
+        if name not in self.cnames:
+            self.cnames[name] = name
+            return name
+        self.name_seq += 1
+        fresh = f"{name}__{self.name_seq}"
+        self.cnames[name] = fresh
+        return fresh
 
     def temp(self, hint: str = "t") -> str:
         self.temps += 1
@@ -140,6 +158,9 @@ class C99Lane(Lane):
                 raise self.fail(f"Vec<{element.text}> is a hole in this lane")
             name = self.payload_name(element)
             self.vecs[name] = element
+            # The vec helpers return Option<element>: that Option type and its
+            # helpers must exist even when the program never names one.
+            self.options.setdefault(name, element)
             self.c_type(element, "Vec element")
             return f"_PlVec_{name}"
         if ty.kind == "result":
@@ -179,6 +200,10 @@ class C99Lane(Lane):
         self.struct_order = []
         self.uses_upper = False
         self.temps = 0
+        # C has one namespace per function, so a rebound name gets a fresh
+        # spelling here instead of a redeclaration.
+        self.cnames: dict[str, str] = {}
+        self.name_seq = 0
 
         for item in module.items:
             if isinstance(item, irl.IStruct):
@@ -453,6 +478,13 @@ class C99Lane(Lane):
 
     # -- functions -------------------------------------------------------
 
+    def enter_function(self, fn: irl.IFn) -> None:
+        self.cnames = {}
+        self.name_seq = 0
+        for pattern in fn.params:
+            if isinstance(pattern, irl.PIdent):
+                self.cnames[pattern.name] = pattern.name
+
     def function(self, fn: irl.IFn) -> None:
         if fn.body is None:
             raise self.fail("a bodyless declaration is a foreign import", fn)
@@ -466,9 +498,10 @@ class C99Lane(Lane):
         proto = f"{ret_c} {name}({params})"
         self.protos.append(proto)
         self.out = self.body
+        self.enter_function(fn)
         self.out.line(proto + " {")
         with self.out.indent():
-            self.block_stmts(fn.body)
+            self.block_stmts(fn.body, scoped=False)
             if fn.body.tail is not None:
                 if ret.kind == "unit":
                     code = self.expr(fn.body.tail)
@@ -491,9 +524,10 @@ class C99Lane(Lane):
         head = f"{ret_c} Pl_{owner.name}_{fn.name}({params})"
         self.protos.append(head)
         self.out = self.body
+        self.enter_function(fn)
         self.out.line(head + " {")
         with self.out.indent():
-            self.block_stmts(fn.body)
+            self.block_stmts(fn.body, scoped=False)
             if fn.body.tail is not None:
                 if ret.kind == "unit":
                     code = self.expr(fn.body.tail)
@@ -540,9 +574,16 @@ class C99Lane(Lane):
 
     # -- statements ------------------------------------------------------
 
-    def block_stmts(self, block: irl.Block) -> None:
-        for stmt in block.stmts:
-            self.stmt(stmt)
+    def block_stmts(self, block: irl.Block, *, scoped: bool = True) -> None:
+        saved = self.cnames
+        if scoped:
+            self.cnames = dict(saved)
+        try:
+            for stmt in block.stmts:
+                self.stmt(stmt)
+        finally:
+            if scoped:
+                self.cnames = saved
 
     def stmt(self, stmt: irl.Stmt) -> None:
         if isinstance(stmt, irl.SLet):
@@ -611,9 +652,8 @@ class C99Lane(Lane):
                 else (stmt.pattern.ty or stmt.value.ty)
             )
             code = self.value(stmt.value, ty)
-            self.out.line(
-                f"{self.c_type(ty, f'local {stmt.pattern.name}')} {stmt.pattern.name} = {code};"
-            )
+            local = self.rebind(stmt.pattern.name)
+            self.out.line(f"{self.c_type(ty, f'local {local}')} {local} = {code};")
             return
         code = self.expr(stmt.value)
         if isinstance(stmt.pattern, irl.PWild):
@@ -745,7 +785,7 @@ class C99Lane(Lane):
         if kind is irl.EStr:
             return c_string(expr.value)
         if kind is irl.EVar:
-            return expr.name
+            return self.cname(expr.name)
         if kind is irl.EPath:
             found = self.variant_of(expr.ty)
             if found is not None:
@@ -943,7 +983,9 @@ class C99Lane(Lane):
         if name in {"print", "println"}:
             return self.printf(expr.args, newline=True)
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
-        args = ", ".join(self.expr(arg) for arg in expr.args)
+        # The argument types were settled by the shared pass, so a bare `None`
+        # knows which Option it belongs to at the call site.
+        args = ", ".join(self.value(arg, arg.ty) for arg in expr.args)
         return f"{callee}({args})"
 
     def expr_method(self, expr: irl.EMethod) -> str:
@@ -1148,7 +1190,12 @@ class C99Lane(Lane):
                 else Ty("unknown")
             )
             next_ty = element
-            rendered = f"{storage}.data[{self.expr(argument)}]"
+            at = self.temp("i")
+            lines.append(f"long long {at} = {self.expr(argument)};")
+            # The Python lane answers None for a miss; reading past the buffer
+            # would answer whatever the heap happens to hold.
+            lines.append(f"if ({at} >= 0 && {at} < {storage}.len) {{")
+            rendered = f"{storage}.data[{at}]"
             if remaining:
                 self.chain_body(
                     lines,
@@ -1159,10 +1206,9 @@ class C99Lane(Lane):
                     carry,
                     depth + 1,
                 )
-                lines.append("}")
-                return
-            if result_ty.kind == "opt":
+            elif result_ty.kind == "opt":
                 lines.append(f"{carry} = {self.some_for(result_ty, rendered)};")
+            lines.append("}")
             lines.append("}")
             return
         raise self.fail("a chain index step has no C form")

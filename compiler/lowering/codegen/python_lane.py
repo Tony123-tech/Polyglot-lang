@@ -13,6 +13,23 @@ from compiler.lowering import ir as irl
 from compiler.lowering.codegen.base import Emitter, Lane, py_string, split_format
 from compiler.lowering.types import Ty
 
+INTEGER_KINDS = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "isize",
+        "usize",
+    }
+)
+
 Prelude = '''import sys as _pl_sys
 
 
@@ -119,6 +136,17 @@ def _pl_ok(value):
 
 def _pl_err(value):
     return _pl_Res(False, value)
+
+
+def _pl_div(left, right):
+    """Rust integer `/`: truncate toward zero, not Python's floor."""
+    quotient = abs(left) // abs(right)
+    return quotient if (left < 0) == (right < 0) else -quotient
+
+
+def _pl_mod(left, right):
+    """Rust integer `%`: the remainder keeps the dividend's sign."""
+    return left - _pl_div(left, right) * right
 
 
 def _pl_chain(base, steps):
@@ -1008,6 +1036,13 @@ class PythonLane(Lane):
             return f"({left} and {right})"
         if op == "||":
             return f"({left} or {right})"
+        if op in {"/", "%"}:
+            # Integer division and remainder follow Rust, not Python: the
+            # reference lowers these through _div/_mod for the same reason.
+            operand = expr.left.ty
+            if operand is not None and operand.kind in INTEGER_KINDS:
+                helper = "_pl_div" if op == "/" else "_pl_mod"
+                return f"{helper}({left}, {right})"
         return f"({left} {op} {right})"
 
     def expr_if(self, expr: irl.EIf) -> str:

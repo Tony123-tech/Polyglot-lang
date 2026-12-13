@@ -5609,6 +5609,41 @@ lane ran (it needs no types) and became refusals in C and Zig.
 file of 55 cases, two CLI subcommands plus `gaps`, and a Zig build on every
 run — the slowest test in the file is a zig compile.
 
+## Fast differential fuzzing — one sweep, six defects
+
+The old fuzzers compiled through Cargo, so a run was minutes before the first
+case and a bug report arrived after the reviewer had moved on. `tools/fast_fuzz.py`
+turns the two lowerings that read the same IR into the oracle instead: the
+shared Python lane against the reference takes no compiler at all, and the C
+lane costs one `cc` build per sampled case. On this VM (two cores) the fast
+pass runs **50 000 cases in 159 s** at ~315 cases/s and the C-lane pass ~30
+cases/s.
+
+The cache (`tools/fuzz_cache.py`) is what makes the second run different from
+the first: branch labels are discovered from `ir.py` and the lane sources,
+`source_hash` over `compiler/lowering/**/*.py` decides when they must be
+rebuilt, hits on labels that survive are kept, and a method that appears for
+the first time arrives *uncovered*, which is how a newly added feature becomes
+a target without anyone listing it. Seeds whose features still have uncovered
+labels are weighted up, and one case in ten is the untouched seed.
+
+Three lessons came out of the tuning, each of which had produced a wall of
+false candidates:
+
+- a `SIGALRM` that lands inside `import asyncio` leaves a half-initialised
+  module behind and every later case dies with `NameError: base_events` — so
+  the reference is imported before the first alarm;
+- a pending alarm must be drained (`pthread_sigmask` + `sigtimedwait`) or it
+  fires inside the next case and the pool dies;
+- a lane that hangs on a program the reference rejects at run time is not
+  hanging on valid input, so `invalid_hang` is counted apart from `lane_hang`.
+
+The first full sweep found six defects, five of them in the young C lane and
+one in the Python lane's arithmetic; five are fixed in the same change and one
+is left open because the fix spans both lowerings. Every one of them came with
+a `.poly` file under `build/fuzz/`, and the seed that produced it stayed in
+`tools/fuzz_targets.py`, so the regression is one `--baseline` away.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and

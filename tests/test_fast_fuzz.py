@@ -1,0 +1,181 @@
+"""The fast fuzzer must not lie about what it found.
+
+Three questions are pinned here, because each of them silently ruins a run:
+
+* every seed is a program the front end accepts (an invalid seed spends the
+  whole budget on `parse_error`);
+* every generated case is still grammatical (a mutation that breaks the
+  grammar is a wasted sample, not a bug);
+* the cache answers "what changed" — a hash move rebuilds the labels, a label
+  that survives keeps its hits, and a label that appears for the first time
+  arrives uncovered.
+
+The lane agreement itself is checked through the driver's own `_run_case`, so
+the test fails when the oracle is wired wrong rather than when a lane changes.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from compiler.core.lexer import Lexer
+from compiler.core.parser import Parser
+from tools import fast_fuzz, fuzz_cache, fuzz_targets
+
+
+def parses(source: str) -> bool:
+    """Whether the front end accepts *source*."""
+    try:
+        Parser(Lexer(source).lex()).parse_program()
+    except Exception:
+        return False
+    return True
+
+
+def test_every_seed_parses() -> None:
+    rejected = [seed.name for seed in fuzz_targets.SEEDS if not parses(seed.source)]
+    assert not rejected, f"seeds the front end rejects: {rejected}"
+
+
+def test_seed_names_are_unique() -> None:
+    names = [seed.name for seed in fuzz_targets.SEEDS]
+    assert len(names) == len(set(names))
+
+
+def test_generated_cases_are_grammatical() -> None:
+    for index in range(120):
+        case = fuzz_targets.generate_case(1, index)
+        assert parses(case.source), (
+            f"{case.name} #{index} did not parse: {case.mutations}"
+        )
+
+
+def test_generation_is_deterministic() -> None:
+    first = fuzz_targets.generate_case(7, 42)
+    second = fuzz_targets.generate_case(7, 42)
+    assert first == second
+
+
+def test_generation_varies_with_the_index() -> None:
+    sources = {fuzz_targets.generate_case(3, index).source for index in range(20)}
+    assert len(sources) > 10
+
+
+def test_untouched_seeds_are_reachable() -> None:
+    """One case in ten is the seed itself, so baseline defects keep being sampled."""
+    bare = [fuzz_targets.generate_case(9, index) for index in range(200)]
+    assert any(not case.mutations for case in bare)
+
+
+def test_report_dedupes_one_fingerprint() -> None:
+    report = fast_fuzz.Report()
+    for index in range(3):
+        report.add(
+            fast_fuzz.Outcome(
+                index,
+                "candidate",
+                "c99_build",
+                "error: redefinition of 'x'",
+                fast_fuzz._fingerprint(
+                    "c99_build", "names", "error: redefinition of 'x'"
+                ),
+                "fn main() -> i64 { 1 }",
+                "shadowing",
+                "names",
+                (),
+            )
+        )
+    assert len(report.candidates) == 1
+    assert report.kinds["c99_build"] == 3
+
+
+def test_source_hash_moves_when_the_lowering_moves(tmp_path) -> None:
+    package = tmp_path / "compiler" / "lowering"
+    package.mkdir(parents=True)
+    (package / "ir.py").write_text("class SLet:\n    pass\n", encoding="utf-8")
+    before = fuzz_cache.source_hash(tmp_path)
+    (package / "ir.py").write_text(
+        "class SLet:\n    pass\n\nclass SWhile:\n    pass\n", encoding="utf-8"
+    )
+    assert fuzz_cache.source_hash(tmp_path) != before
+
+
+def test_cache_rebuild_keeps_surviving_hits(tmp_path) -> None:
+    package = tmp_path / "compiler" / "lowering"
+    (package / "codegen").mkdir(parents=True)
+    (package / "ir.py").write_text("class SLet:\n    pass\n", encoding="utf-8")
+    (package / "codegen" / "python_lane.py").write_text(
+        "class PythonLane:\n    def stmt_let(self):\n        pass\n", encoding="utf-8"
+    )
+    cache = tmp_path / "coverage.json"
+    guide = fuzz_cache.load(cache, repo=tmp_path)
+    fuzz_cache.merge_hits(guide, {"ir:SLet", "python:stmt_let"}, cases=4)
+    fuzz_cache.save(guide, cache)
+
+    # A new method appears: the hash moves, the old hits are not thrown away,
+    # and the new label is uncovered.
+    (package / "codegen" / "python_lane.py").write_text(
+        "class PythonLane:\n    def stmt_let(self):\n        pass\n\n"
+        "    def expr_chain(self):\n        pass\n",
+        encoding="utf-8",
+    )
+    rebuilt = fuzz_cache.load(cache, repo=tmp_path)
+    assert rebuilt.rebuilds >= 1
+    assert "ir:SLet" in rebuilt.hits
+    assert "python:stmt_let" in rebuilt.hits
+    assert "python:expr_chain" not in rebuilt.hits
+    assert "python:expr_chain" in rebuilt.uncovered
+
+
+def test_discover_targets_reads_the_ir_and_the_lanes(tmp_path) -> None:
+    package = tmp_path / "compiler" / "lowering"
+    (package / "codegen").mkdir(parents=True)
+    (package / "ir.py").write_text("class SLet:\n    pass\n", encoding="utf-8")
+    (package / "codegen" / "c99_lane.py").write_text(
+        "class C99Lane:\n    def expr_chain(self):\n        pass\n\n    def helper(self):\n        pass\n",
+        encoding="utf-8",
+    )
+    labels = fuzz_cache.discover_targets(tmp_path)
+    assert "ir:SLet" in labels
+    assert "c99:expr_chain" in labels
+    assert "c99:helper" not in labels
+
+
+def test_weight_prefers_an_uncovered_feature() -> None:
+    guide = fuzz_cache.Guide(
+        targets=["python:expr_chain", "python:stmt_let"],
+        hits=["python:stmt_let"],
+    )
+    assert guide.weight_for(("chain",)) > guide.weight_for(("let",))
+
+
+def test_allow_list_moves_known_drifts_out_of_the_count() -> None:
+    report = fast_fuzz.Report()
+    report.add(
+        fast_fuzz.Outcome(
+            0,
+            "candidate",
+            "lane_refuses",
+            "exception surface",
+            fast_fuzz._fingerprint("lane_refuses", "exception", "exception surface"),
+            "fn main() -> i64 { 1 }",
+            "defers",
+            "exception",
+            (),
+        )
+    )
+    report.expected_kinds({"expected": {"lane_refuses": {"features": ["exception"]}}})
+    assert not report.bugs
+    assert report.expected["lane_refuses"] == 1
+
+
+@pytest.mark.slow
+def test_the_lane_agrees_with_the_reference_on_a_seed() -> None:
+    """One seed, both oracles: a wiring mistake fails here, not in a 50 k run."""
+    fast_fuzz._init_worker(0)
+    seed = next(item for item in fuzz_targets.SEEDS if item.name == "surface")
+    outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
+    assert outcome.status == "agree", outcome.detail
+    assert json.dumps(outcome.hits) is not None

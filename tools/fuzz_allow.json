@@ -1,0 +1,17 @@
+{
+  "note": "Drifts the report calls expected, with the reason they are known. A candidate only leaves the bug count when its kind and feature match an entry here.",
+  "expected": {
+    "reference_raises": {
+      "features": ["exception"],
+      "reason": "the reference backend rejects DeferStmt (E003) while the Python lane lowers defer/errdefer; documented in NOTES"
+    },
+    "lane_refuses": {
+      "features": ["exception"],
+      "reason": "exception surface is a named hole outside the Python lane"
+    },
+    "ir_gap": {
+      "features": ["exception"],
+      "reason": "exception syntax still lowers to IR nodes the generic report calls gaps"
+    }
+  }
+}

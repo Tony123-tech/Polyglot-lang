@@ -20,7 +20,8 @@ ARTIFACTS ?= .artifacts
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
-        corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering
+        corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
+        fuzz-fast fuzz-deep fuzz-baseline fuzz-check
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -38,6 +39,9 @@ help:
 	@echo "make lowering-diff  three-way report: reference tree vs both lane seams"
 	@echo "make check-lowering  that report plus its tests, as a gate"
 	@echo "make check-shared-lowering  the emitting half: three lanes vs the reference stdout (compiles C and Zig)"
+	@echo "make fuzz-fast     50 000 differential cases in a five-minute budget"
+	@echo "make fuzz-deep     the C-lane oracle on every sampled case (needs cc)"
+	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -73,6 +77,31 @@ bug-index:
 
 boundaries:
 	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
+
+# The fuzzer reads the repo in place, so it prefers the checkout's interpreter:
+# a `uv run --frozen` there can rebuild the editable package, which is minutes
+# before a single case has run.
+FUZZ_PY ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,$(PYTHON))
+FUZZ_CASES ?= 50000
+FUZZ_SECONDS ?= 300
+FUZZ_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+
+# The five-minute pass: the shared Python lane against the reference, thousands
+# of cases per second, coverage merged back into build/fuzz/coverage.json.
+fuzz-fast:
+	$(FUZZ_PY) tools/fast_fuzz.py --cases $(FUZZ_CASES) --seconds $(FUZZ_SECONDS) \
+		--workers $(FUZZ_JOBS) --artifacts $(BUILD)/fuzz/fast
+
+# The C-lane oracle costs a `cc` build per case, so it is sampled, not swept.
+fuzz-deep:
+	$(FUZZ_PY) tools/fast_fuzz.py --cases 3000 --seconds 240 --workers $(FUZZ_JOBS) \
+		--c99-every 1 --artifacts $(BUILD)/fuzz/deep
+
+fuzz-baseline:
+	$(FUZZ_PY) tools/fast_fuzz.py --baseline --artifacts $(BUILD)/fuzz/baseline
+
+fuzz-check:
+	$(PYTEST) -q tests/test_fast_fuzz.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still
 # desugar through the same named seam; a missing seam is a drift, and a drift
