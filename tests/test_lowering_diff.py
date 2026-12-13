@@ -127,3 +127,94 @@ def test_the_allowlist_is_read_as_pairs(tmp_path: Path) -> None:
         ("RecordUpdate", "python"),
     }
     assert lowering_diff.load_allowlist(tmp_path / "missing.toml") == set()
+
+
+def test_a_pending_entry_is_accepted_with_its_issue(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allow.toml"
+    allowlist.write_text(
+        '[[allow]]\nfeature = "UnitLiteral"\nlane = "rust"\n'
+        'status = "pending"\nissue = "#R2-units"\ntarget = "R2"\n',
+        encoding="utf-8",
+    )
+    entries = lowering_diff.load_entries(allowlist)
+    assert entries[0].accepted() is True
+    assert entries[0].issue == "#R2-units"
+    assert entries[0].target == "R2"
+
+
+def test_a_blocked_entry_stays_a_drift(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allow.toml"
+    allowlist.write_text(
+        '[[allow]]\nfeature = "GuardBind"\nlane = "python"\n'
+        'status = "blocked"\nreason = "not agreed"\n',
+        encoding="utf-8",
+    )
+    assert lowering_diff.load_allowlist(allowlist) == set()
+
+
+def test_an_unknown_status_is_an_error_worth_reading(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allow.toml"
+    allowlist.write_text(
+        '[[allow]]\nfeature = "UnitLiteral"\nlane = "rust"\nstatus = "maybe"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown status"):
+        lowering_diff.load_entries(allowlist)
+
+
+def test_a_duplicate_entry_is_an_error(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allow.toml"
+    allowlist.write_text(
+        '[[allow]]\nfeature = "UnitLiteral"\nlane = "rust"\n'
+        '[[allow]]\nfeature = "UnitLiteral"\nlane = "rust"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        lowering_diff.load_entries(allowlist)
+
+
+def test_an_unknown_feature_is_an_error(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allow.toml"
+    allowlist.write_text(
+        '[[allow]]\nfeature = "Frobnicate"\nlane = "rust"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown feature"):
+        lowering_diff.load_entries(allowlist)
+
+
+def test_one_lane_can_be_read_alone(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["lowering", "diff", str(SOURCE), "--lane", "rust"]) == 0
+    out = capsys.readouterr().out
+    assert "python" not in out.splitlines()[0]
+    report = lowering_diff.diff(str(SOURCE), lanes=("rust",))
+    assert report.rows[0].python == "skipped"
+    assert report.rows[0].rust == "match"
+
+
+def test_strict_fails_on_an_expected_drift(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    allowlist = tmp_path / "allow.toml"
+    allowlist.write_text(
+        "".join(
+            f'[[allow]]\nfeature = "{feature}"\nlane = "python"\nstatus = "pending"\n'
+            for feature in ("OptionalChain", "RecordUpdate", "GuardBind", "GuardCheck")
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(lowering_diff, "_python_text", lambda path: "")
+    assert main(["lowering", "diff", str(SOURCE), "--allowlist", str(allowlist)]) == 0
+    assert (
+        main(
+            [
+                "lowering",
+                "diff",
+                str(SOURCE),
+                "--allowlist",
+                str(allowlist),
+                "--strict",
+            ]
+        )
+        == 1
+    )

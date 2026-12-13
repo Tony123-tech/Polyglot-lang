@@ -1,0 +1,46 @@
+{
+  "case": "r1_surface.poly",
+  "drift": 0,
+  "rows": [
+    {
+      "feature": "OptionalChain",
+      "missing": [],
+      "python": "match",
+      "reference": 1,
+      "rust": "match",
+      "verdict": "match"
+    },
+    {
+      "feature": "RecordUpdate",
+      "missing": [],
+      "python": "match",
+      "reference": 1,
+      "rust": "match",
+      "verdict": "match"
+    },
+    {
+      "feature": "GuardBind",
+      "missing": [],
+      "python": "match",
+      "reference": 1,
+      "rust": "match",
+      "verdict": "match"
+    },
+    {
+      "feature": "GuardCheck",
+      "missing": [],
+      "python": "match",
+      "reference": 1,
+      "rust": "match",
+      "verdict": "match"
+    },
+    {
+      "feature": "UnitLiteral",
+      "missing": [],
+      "python": "match",
+      "reference": 1,
+      "rust": "match",
+      "verdict": "match"
+    }
+  ]
+}

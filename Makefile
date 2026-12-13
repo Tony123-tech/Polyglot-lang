@@ -82,8 +82,12 @@ lowering-diff:
 	$(PYTHON) tools/lowering_report.py
 
 check-lowering:
-	$(PYTEST) -q tests/test_lowering.py tests/test_lowering_diff.py
+	$(PYTEST) -q tests/test_lowering.py tests/test_lowering_diff.py \
+		tests/test_lowering_adapter.py tests/test_lowering_golden.py \
+		tests/test_lowering_coverage.py
 	$(PYTHON) tools/lowering_report.py
+	$(PYTHON) tools/lowering_golden.py
+	$(PYTHON) tools/lowering_coverage.py --check
 
 # Version pins against the files that use them: the python floor the linter
 # parses, one floor per project, and CI literals that must equal the toolchain

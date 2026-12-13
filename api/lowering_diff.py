@@ -34,31 +34,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from api.lowering import lower_program
+from api.lowering_adapter import LANES, SURFACES, erased
 
-#: The seams each lane documented for the R1 surface. A change here is a
-#: deliberate decision, which is exactly why the table is pinned by tests.
+#: The seam contract lives in `api/lowering_adapter.py` so the diff, the
+#: coverage report and the allowlist validator read one table. The diff keeps
+#: `FEATURES` as the dict shape its loop wants.
 FEATURES: dict[str, dict[str, tuple[str, ...]]] = {
-    "OptionalChain": {
-        "python": ("_opt_chain(",),
-        "rust": ("Option::None => Option::None",),
-    },
-    "RecordUpdate": {
-        "python": ("_struct_with(",),
-        "rust": ("let mut _with_",),
-    },
-    "GuardBind": {
-        "python": ("_polyglot_guard_",),
-        "rust": ("let Some(",),
-    },
-    "GuardCheck": {
-        "python": ("if not ",),
-        "rust": ("if !(",),
-    },
+    item.feature: {lane: item.seam(lane) for lane in LANES}
+    for item in SURFACES
+    if not item.erasure
 }
 
 #: Features whose only contract is erasure: the unit suffix must not survive
 #: into the generated text. The unit names are read from the reference tree.
-ERASED = "UnitLiteral"
+ERASED: str = erased()[0]
 
 
 def _suffix_pattern(unit: str) -> re.Pattern[str]:
@@ -156,20 +145,68 @@ def _rust_text(path: str) -> str:
     return RustCodegen().generate(program)
 
 
-def load_allowlist(path: Path) -> set[tuple[str, str]]:
-    """`(feature, lane)` pairs a lane documents as a deliberate difference."""
+#: A allowlist entry's status decides whether a drift stays a failure:
+#: `ok` and `pending` are accepted (documented, or known and scheduled),
+#: `blocked` is known and *not* accepted — it reports drift, so the exemption
+#: cannot quietly become permanent.
+ACCEPTED_STATUSES = frozenset({"ok", "pending"})
+KNOWN_STATUSES = ACCEPTED_STATUSES | {"blocked"}
+
+
+@dataclass(frozen=True)
+class AllowEntry:
+    feature: str
+    lane: str
+    status: str = "ok"
+    issue: str = ""
+    reason: str = ""
+    target: str = ""
+
+    def accepted(self) -> bool:
+        return self.status in ACCEPTED_STATUSES
+
+
+def load_entries(path: Path) -> list[AllowEntry]:
+    """Every `[[allow]]` entry, with its status validated against the table."""
     if not path.exists():
-        return set()
+        return []
     from _compat import toml as tomllib
 
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    pairs: set[tuple[str, str]] = set()
-    for entry in data.get("allow", []):
-        feature = str(entry.get("feature", ""))
-        lane = str(entry.get("lane", ""))
-        if feature and lane:
-            pairs.add((feature, lane))
-    return pairs
+    entries: list[AllowEntry] = []
+    problems: list[str] = []
+    for raw in data.get("allow", []):
+        feature = str(raw.get("feature", ""))
+        lane = str(raw.get("lane", ""))
+        status = str(raw.get("status", "ok"))
+        if feature not in FEATURES and feature not in erased():
+            problems.append(f"unknown feature {feature!r}")
+        if lane not in LANES:
+            problems.append(f"unknown lane {lane!r}")
+        if status not in KNOWN_STATUSES:
+            problems.append(f"unknown status {status!r}")
+        if (feature, lane) in {(item.feature, item.lane) for item in entries}:
+            problems.append(f"duplicate entry {feature}/{lane}")
+        entries.append(
+            AllowEntry(
+                feature=feature,
+                lane=lane,
+                status=status,
+                issue=str(raw.get("issue", "")),
+                reason=str(raw.get("reason", "")),
+                target=str(raw.get("target", "")),
+            )
+        )
+    if problems:
+        raise ValueError("lowering allowlist: " + "; ".join(problems))
+    return entries
+
+
+def load_allowlist(path: Path) -> set[tuple[str, str]]:
+    """`(feature, lane)` pairs a lane documents as an accepted difference."""
+    return {
+        (entry.feature, entry.lane) for entry in load_entries(path) if entry.accepted()
+    }
 
 
 def _lane_verdict(
@@ -186,8 +223,10 @@ def _lane_verdict(
     return "match", ()
 
 
-def diff(path: str, *, allowlist: Path | None = None) -> Report:
-    """Compare the reference tree against both lane seams for one program."""
+def diff(
+    path: str, *, allowlist: Path | None = None, lanes: tuple[str, ...] = LANES
+) -> Report:
+    """Compare the reference tree against the lane seams named in `lanes`."""
     reference = lower_program(
         __import__(
             "compiler.core.include_expander", fromlist=["load_program"]
@@ -198,7 +237,9 @@ def diff(path: str, *, allowlist: Path | None = None) -> Report:
 
     lane_texts: dict[str, str] = {}
     lane_errors: dict[str, str] = {}
-    for lane, reader in (("python", _python_text), ("rust", _rust_text)):
+    readers = {"python": _python_text, "rust": _rust_text}
+    for lane in lanes:
+        reader = readers[lane]
         try:
             lane_texts[lane] = reader(path)
         except Exception as error:
@@ -211,12 +252,18 @@ def diff(path: str, *, allowlist: Path | None = None) -> Report:
         present = counts.get(feature, 0)
         if present == 0:
             rows.append(
-                Row(feature, 0, "not-in-source", "not-in-source", "not-in-source")
+                Row(
+                    feature,
+                    0,
+                    "not-in-source",
+                    "not-in-source",
+                    "not-in-source",
+                )
             )
             continue
-        verdicts: dict[str, str] = {}
+        verdicts: dict[str, str] = {lane: "skipped" for lane in LANES}
         missing: list[str] = []
-        for lane in ("python", "rust"):
+        for lane in lanes:
             if lane in lane_errors:
                 verdicts[lane] = "lane-error"
                 continue
@@ -240,6 +287,7 @@ def diff(path: str, *, allowlist: Path | None = None) -> Report:
             verdicts = {
                 lane: ("drift" if hits[lane] else "match") for lane in lane_texts
             }
+        verdicts = {lane: verdicts.get(lane, "skipped") for lane in LANES}
         missing = tuple(
             f"unit suffix survived in {lane}: {', '.join(hits[lane])}"
             for lane in hits
@@ -276,14 +324,15 @@ def _row(
     return Row(feature, present, python, rust, verdict, missing)
 
 
-def format_report(report: Report) -> list[str]:
+def format_report(report: Report, *, lanes: tuple[str, ...] = LANES) -> list[str]:
     """A table a person reads: one row per feature, verdict last."""
     width = max(len("feature"), *(len(row.feature) for row in report.rows))
-    lines = [f"{'feature':<{width}}  {'ref':>3}  python      rust        verdict"]
+    heads = "  ".join(f"{lane:<11}" for lane in lanes)
+    lines = [f"{'feature':<{width}}  {'ref':>3}  {heads}  verdict"]
     for row in report.rows:
+        cells = "  ".join(f"{getattr(row, lane):<11}" for lane in lanes)
         lines.append(
-            f"{row.feature:<{width}}  {row.reference:>3}  "
-            f"{row.python:<11}  {row.rust:<10}  {row.verdict}"
+            f"{row.feature:<{width}}  {row.reference:>3}  {cells}  {row.verdict}"
         )
     if report.drifts:
         lines.append("")

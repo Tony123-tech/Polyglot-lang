@@ -25,7 +25,13 @@ ALLOWLIST = Path(__file__).resolve().parent.parent / "lowering_allowlist.toml"
 
 def main(argv: list[str]) -> int:
     as_json = "--json" in argv
-    paths = [arg for arg in argv if not arg.startswith("--")]
+    emit_records = "--emit-records" in argv
+    out = _option(argv, "--out")
+    paths = [
+        arg
+        for index, arg in enumerate(argv)
+        if not arg.startswith("--") and (index == 0 or argv[index - 1] not in {"--out"})
+    ]
     if not paths:
         paths = sorted(str(path) for path in CASES.glob("*.poly"))
     if not paths:
@@ -56,7 +62,27 @@ def main(argv: list[str]) -> int:
             for line in lowering_diff.format_report(report):
                 print(f"  {line}")
             print()
-    return 1 if any(report.drifts for report in reports) else 0
+    drifting = [report for report in reports if report.drifts]
+    if emit_records:
+        blocks = "\n".join(lowering_diff.bug_record_text(item) for item in drifting)
+        if out:
+            target = Path(out)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(blocks, encoding="utf-8")
+            print(f"lowering-report: wrote {len(drifting)} record(s) to {out}")
+        elif blocks:
+            print(blocks)
+    return 1 if drifting else 0
+
+
+def _option(argv: list[str], name: str) -> str | None:
+    """The value of `--name value` or `--name=value`, or None."""
+    for index, arg in enumerate(argv):
+        if arg == name and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith(f"{name}="):
+            return arg.split("=", 1)[1]
+    return None
 
 
 if __name__ == "__main__":

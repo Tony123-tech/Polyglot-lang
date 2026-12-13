@@ -1858,28 +1858,38 @@ def _lowering_diff(args: argparse.Namespace, paths: list[str]) -> int:
         )
         return 2
     allowlist = getattr(args, "allowlist", None)
+    lanes = tuple(getattr(args, "lane", None) or lowering_diff.LANES)
     report = lowering_diff.diff(
         paths[0],
         allowlist=Path(allowlist) if allowlist else None,
+        lanes=lanes,
     )
     if getattr(args, "json", False):
         print(
             json.dumps(
                 {
                     "path": report.path,
+                    "lanes": list(lanes),
                     "rows": [row.as_dict() for row in report.rows],
                     "drift": len(report.drifts),
+                    "expected": [
+                        row.feature for row in report.rows if row.verdict == "expected"
+                    ],
                 },
                 indent=2,
             )
         )
     else:
-        for line in lowering_diff.format_report(report):
+        for line in lowering_diff.format_report(report, lanes=lanes):
             print(line)
     if getattr(args, "emit_record", False) and report.drifts:
         print()
         print(lowering_diff.bug_record_text(report))
-    return 1 if report.drifts else 0
+    failing = report.drifts or (
+        getattr(args, "strict", False)
+        and any(row.verdict == "expected" for row in report.rows)
+    )
+    return 1 if failing else 0
 
 
 def cmd_lowering(args: argparse.Namespace) -> int:
@@ -2503,6 +2513,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--emit-record",
         action="store_true",
         help="Print the NOTES bug block a drift would be recorded as",
+    )
+    lowering_p.add_argument(
+        "--lane",
+        action="append",
+        choices=("python", "rust"),
+        help="Read only this lane (repeatable); default reads both",
+    )
+    lowering_p.add_argument(
+        "--strict",
+        action="store_true",
+        help="Also fail on a drift the allowlist calls expected",
     )
     lowering_p.set_defaults(func=cmd_lowering)
 

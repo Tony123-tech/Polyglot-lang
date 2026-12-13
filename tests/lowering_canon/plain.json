@@ -1,0 +1,38 @@
+{
+  "case": "plain.poly",
+  "drift": 0,
+  "rows": [
+    {
+      "feature": "OptionalChain",
+      "missing": [],
+      "python": "not-in-source",
+      "reference": 0,
+      "rust": "not-in-source",
+      "verdict": "not-in-source"
+    },
+    {
+      "feature": "RecordUpdate",
+      "missing": [],
+      "python": "not-in-source",
+      "reference": 0,
+      "rust": "not-in-source",
+      "verdict": "not-in-source"
+    },
+    {
+      "feature": "GuardBind",
+      "missing": [],
+      "python": "not-in-source",
+      "reference": 0,
+      "rust": "not-in-source",
+      "verdict": "not-in-source"
+    },
+    {
+      "feature": "GuardCheck",
+      "missing": [],
+      "python": "not-in-source",
+      "reference": 0,
+      "rust": "not-in-source",
+      "verdict": "not-in-source"
+    }
+  ]
+}
