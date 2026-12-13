@@ -133,6 +133,7 @@ deleting the directory is the reset button.
 .venv/bin/python tools/fuzz_driver.py --target 'c99:*' --mode deep  # a label family
 .venv/bin/python tools/fuzz_driver.py --target @hot --cases 2000    # tight bug rate
 .venv/bin/python tools/fuzz_driver.py --target @bug --cases 2000    # live fingerprints
+.venv/bin/python tools/fuzz_driver.py --hot-every 5 --cases 50000   # every 5th run is hot
 .venv/bin/python tools/fuzz_driver.py --baseline                    # parity table
 .venv/bin/python tools/fuzz_driver.py --minimize --cases 2000        # reduce new bugs
 ```
@@ -146,6 +147,11 @@ keys (`c99:*`, `*:expr_*`), or `@hot` / `@bug`, which read the store. An empty
 `@hot` set prints a warning and runs the whole corpus — no label clearing both
 gates is information, not a reason to refuse work — while a glob that matches
 nothing stops the run.
+
+`--hot-every N` (default 5 in `make fuzz`) turns every Nth run into a hot
+round: the whole budget goes to the labels that cleared the density gate,
+because the weighted sampler only ever reaches them by luck. An empty hot set
+falls back to the normal stream, so a healthy store still gets its sweep.
 
 Deep mode pays the C build on every `--every`-th clean case (default 8) and
 `--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail` for

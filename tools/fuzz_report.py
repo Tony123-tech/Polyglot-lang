@@ -28,6 +28,7 @@ class RunStats:
     parse_errors: int = 0
     known: int = 0
     mode: str = "fast"
+    hot_round: bool = False
     scope: tuple[str, ...] = ("base", "python", "ir")
 
     def rates(self) -> float:
@@ -41,14 +42,14 @@ def render(cache: fuzz_state.Cache, stats: RunStats, artifacts: Path) -> str:
     lines = [
         "# Fast fuzzer report",
         "",
-        f"- mode: `{stats.mode}`",
+        f"- mode: `{stats.mode}`" + (" (hot round)" if stats.hot_round else ""),
         f"- cases: {stats.cases} in {stats.seconds:.1f}s ({stats.rates():.0f}/s)",
         f"- labels: {total} discovered, {in_scope} in scope for `{stats.mode}`, "
         f"{cache.coverage(stats.scope):.0%} of them reached",
         "- states: "
         + ", ".join(f"{name}={counts.get(name, 0)}" for name in fuzz_state.STATES),
         f"- runs: {cache.runs}, harvested seeds: {cache.harvested}",
-        f"- distinct bugs this run: {len(stats.bugs)} (known fingerprints: {stats.known})",
+        f"- distinct bugs this run: {len(stats.bugs)} ({stats.known} repeat hits)",
         "",
         "## Statuses",
         "",

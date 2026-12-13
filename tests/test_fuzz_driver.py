@@ -72,6 +72,27 @@ def test_hot_uses_the_sample_gate_and_falls_back_when_empty():
     )
 
 
+def test_a_scheduled_hot_round_only_runs_on_its_interval():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    assert fuzz_driver.scheduled_hot(cache, run=5, every=0) is None
+    cache.targets["python:stmt_guard_bind"] = fuzz_state.Target(
+        "python:stmt_guard_bind", state=fuzz_state.KNOWN_BUG, cases=900, bugs=3
+    )
+    assert fuzz_driver.scheduled_hot(cache, run=4, every=5) is None
+    fixed = fuzz_driver.scheduled_hot(cache, run=5, every=5)
+    assert fixed and all(
+        "guard" in case.expects or "chain" in case.expects for case in fixed
+    )
+
+
+def test_a_scheduled_hot_round_falls_back_when_nothing_is_hot():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    cache.targets["python:expr_chain"] = fuzz_state.Target(
+        "python:expr_chain", state=fuzz_state.COVERED, cases=900, bugs=0
+    )
+    assert fuzz_driver.scheduled_hot(cache, run=5, every=5) is None
+
+
 def test_an_unknown_target_stops_the_run_instead_of_fuzzing_nothing():
     cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
     try:

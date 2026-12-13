@@ -152,6 +152,24 @@ def resolve_target(
     return cases
 
 
+def scheduled_hot(
+    cache: fuzz_state.Cache, run: int, every: int
+) -> list[fuzz_corpus.Case] | None:
+    """The case list for a scheduled hot round, or ``None`` for a normal one.
+
+    Every Nth run spends its whole budget on the labels that clear the density
+    gate, instead of hoping the weighted sampler happens to land on them. An
+    empty hot set falls back to the normal stream: the schedule should not
+    stall waiting for a hot label to appear.
+    """
+    if every <= 0 or run % every:
+        return None
+    keys = cache.hot()
+    if not keys:
+        return None
+    return fuzz_corpus.by_labels(REPO, keys) or None
+
+
 def _specs(
     cases: int,
     cache: fuzz_state.Cache,
@@ -228,7 +246,8 @@ def run(
     minimize_cap: int,
     sanitize: bool,
     allow_path: Path,
-    quiet: bool,
+    hot_every: int = 0,
+    quiet: bool = False,
 ) -> tuple[fuzz_state.Cache, fuzz_report.RunStats]:
     """Run the budget and fold every outcome into the store."""
     fast_fuzz._init_worker(0)  # the parent needs the alarm and the counters too
@@ -251,6 +270,9 @@ def run(
         initargs=(0,),
     )
     fixed = resolve_target(cache, target, stamp_run)
+    if fixed is None:
+        fixed = scheduled_hot(cache, stamp_run, hot_every)
+        stats.hot_round = fixed is not None
     specs = _specs(
         cases,
         cache,
@@ -424,6 +446,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--target", metavar="LABEL", help="only fuzz seeds mentioning this label"
     )
+    parser.add_argument(
+        "--hot-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help="every Nth run spends its budget on the hot labels (0 = never)",
+    )
     parser.add_argument("--state", type=Path, default=BUILD / "state.json")
     parser.add_argument("--artifacts", type=Path, default=BUILD)
     parser.add_argument(
@@ -460,6 +489,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         minimize_cap=max(0, args.minimize_cap),
         sanitize=args.sanitize,
         allow_path=args.allow,
+        hot_every=args.hot_every,
         quiet=args.quiet,
     )
     report = fuzz_report.write(cache, stats, args.artifacts)

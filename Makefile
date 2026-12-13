@@ -39,7 +39,8 @@ help:
 	@echo "make lowering-diff  three-way report: reference tree vs both lane seams"
 	@echo "make check-lowering  that report plus its tests, as a gate"
 	@echo "make check-shared-lowering  the emitting half: three lanes vs the reference stdout (compiles C and Zig)"
-	@echo "make fuzz          50 000 cases through the layered driver (state-aware)"
+	@echo "make fuzz          50 000 cases through the layered driver (state-aware;"
+	@echo "                   every 5th run targets the hot labels, FUZZ_HOT_EVERY=0 off)"
 	@echo "make fuzz-sanity   every seed once: a smoke test for a lowering change"
 	@echo "make fuzz-fast     the 50 000-case sweep through the older single-funnel driver"
 	@echo "make fuzz-deep     the C lane on every sampled case (needs cc)"
@@ -89,6 +90,8 @@ FUZZ_PY ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,$(PYTHON))
 FUZZ_CASES ?= 50000
 FUZZ_SECONDS ?= 300
 FUZZ_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+# Every Nth run spends its budget on the labels that cleared the hot gate.
+FUZZ_HOT_EVERY ?= 5
 
 # The five-minute pass: the shared Python lane against the reference, thousands
 # of cases per second, coverage merged back into build/fuzz/coverage.json.
@@ -109,7 +112,8 @@ fuzz-baseline:
 # oracle and would eat into the five-minute budget.
 fuzz:
 	$(FUZZ_PY) tools/fuzz_driver.py --cases $(FUZZ_CASES) --seconds $(FUZZ_SECONDS) \
-		--workers $(FUZZ_JOBS) --mode fast --artifacts $(BUILD)/fuzz/ultimate
+		--workers $(FUZZ_JOBS) --mode fast --hot-every $(FUZZ_HOT_EVERY) \
+		--artifacts $(BUILD)/fuzz/ultimate
 
 fuzz-sanity:
 	$(FUZZ_PY) tools/fuzz_driver.py --mode sanity --workers $(FUZZ_JOBS) \
@@ -124,7 +128,7 @@ fuzz-deep-layered:
 fuzz-state:
 	$(FUZZ_PY) -c "from pathlib import Path; from tools import fuzz_state as s; \
 	c = s.load(Path('$(BUILD)/fuzz/state.json'), repo=Path('.')); \
-	print(c.counts()); print(f'{c.coverage():.0%} of {len(c.targets)} labels, runs={c.runs}, cases={c.cases}')"
+	print(c.counts()); print(f'{c.coverage():.0%} of {len(c.targets)} labels, runs={c.runs}, cases={c.cases}'); print('hot:', c.hot())"
 
 fuzz-check:
 	$(PYTEST) -q tests/test_fast_fuzz.py tests/test_fuzz_state.py \
