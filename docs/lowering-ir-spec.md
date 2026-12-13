@@ -111,3 +111,46 @@ report, the golden comparison and the coverage check in one go.
 4. Regenerate the coverage page: `tools/lowering_coverage.py`.
 5. If a lane lags, add an allowlist entry with `status`, `issue`, `reason`
    and `target` instead of weakening the table.
+
+## 8. The emitting half — `compiler/lowering`
+
+The observer in `api/lowering.py` answers "what does the front end mean?" and
+is read by nobody. The emitting half is a second, separate package,
+`compiler/lowering/`, that three lanes *do* read:
+
+| Piece | What it owns |
+|-------|--------------|
+| `ir.py` | One node per construct, total over the AST: an unknown node becomes `EUnsupported`/`SUnsupported`/`IUnsupported` carrying the AST class name, so a hole is reportable instead of invisible. |
+| `types.py` | Every type fact a lane could need, computed once: `Expr.ty` and `Pat.ty` are filled for assignment values, match/range patterns, impl methods, top-level constants and `if` branches with a `Some`/`None` arm (`common()` merges `opt(unknown)` into `opt(T)`). A lane reads types; it never infers them. |
+| `lower.py` | AST to IR, including the erasures the lanes agree on: a unit literal keeps its base value and drops its unit. |
+| `driver.py` | `lower_text` (parse, lower, annotate), `emit` / `try_emit` by lane name, `gaps`, `capabilities`, `LANE_CLASSES`. |
+| `codegen/base.py` | `Lane`, `Emitter`, `NotLowered(lane, node, detail, loc)` and the string/format helpers. `NotLowered` prints as `error[E002]`-shaped prose naming the lane, the node and the line. |
+
+The lanes are peers, not fallbacks:
+
+- `python_lane.py` reads like the reference backend, because it is checked
+  against it: same stdout on every corpus case, `Vec`, `str`, `Result`, `?`,
+  guards, chains, `with`, enums with payloads, defer/errdefer/catch/raise.
+- `c99_lane.py` spells values it cannot hold in an expression as GNU statement
+  expressions, uses a tagged struct for enums, typedef'd `_PlOpt_*`/`_PlRes_*`
+  and a small `_PlVec_*` runtime, and refuses exceptions.
+- `zig_lane.py` targets Zig 0.17, where `@cImport` and `std.fs.File` are gone:
+  it declares `extern fn fwrite` for stdout, uses `_Vec(T)`/`_Res(T)` generics,
+  `?T` with `orelse`, and labeled blocks for values.
+
+A loop or an `if` in statement position is emitted as a statement, not wrapped
+in `({ ... })`: gcc warns (`-Wsequence-point`) when a statement expression's
+loop condition reads a variable its body writes, and the warning is right —
+the value is thrown away anyway.
+
+Refusal is the interface for a hole. `polyglot lowering emit x.poly --lane c99`
+on a program with `raise`/`catch` exits 1 with `error[E002]: the c99 lane has no
+lowering for IError at 1:1: exception needs the raise/catch path this lane
+omits` and a note listing the remaining IR holes. Nothing is guessed, and no
+lane silently degrades to another language.
+
+`tests/test_shared_lowering.py` is the contract: every corpus case lowers with
+`gaps == {}`; the Python lane matches the reference stdout (or the written
+expectation for `defers`, which the reference rejects); the C99 and Zig lanes
+compile with `-Wall -Werror` and match that same stdout; both refuse `defers`
+by name. Toolchain-missing cases skip rather than fail.

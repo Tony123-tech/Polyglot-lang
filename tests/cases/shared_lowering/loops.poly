@@ -1,0 +1,12 @@
+fn main() -> i64 {
+    let mut total = 0;
+    for i in 0..5 { total = total + i; }
+    let mut j = 0;
+    while j < 3 { j = j + 1; }
+    let mut k = 0;
+    loop {
+        k = k + 1;
+        if k >= 4 { break; }
+    }
+    total + j + k
+}

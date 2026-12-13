@@ -1859,6 +1859,14 @@ def _lowering_diff(args: argparse.Namespace, paths: list[str]) -> int:
         return 2
     allowlist = getattr(args, "allowlist", None)
     lanes = tuple(getattr(args, "lane", None) or lowering_diff.LANES)
+    unknown = [lane for lane in lanes if lane not in lowering_diff.LANES]
+    if unknown:
+        print(
+            f"error: `lowering diff` reads the observer lanes {', '.join(lowering_diff.LANES)}; "
+            f"{', '.join(unknown)} belong to `lowering emit`",
+            file=sys.stderr,
+        )
+        return 2
     report = lowering_diff.diff(
         paths[0],
         allowlist=Path(allowlist) if allowlist else None,
@@ -1892,6 +1900,88 @@ def _lowering_diff(args: argparse.Namespace, paths: list[str]) -> int:
     return 1 if failing else 0
 
 
+def _lowering_emit(args: argparse.Namespace, paths: list[str]) -> int:
+    """Emit code for one lane from the shared lowering IR.
+
+    The lane is named, never guessed: a program is lowered once and each target
+    prints its own text, or refuses with E002 and says which node it cannot
+    spell. `--out` writes the text to a file; without it the text is stdout.
+    """
+    from compiler.lowering import driver
+    from compiler.lowering.codegen.base import NotLowered
+
+    if len(paths) != 1:
+        print(
+            "error: `lowering emit` takes one file: polyglot lowering emit main.poly --lane c99",
+            file=sys.stderr,
+        )
+        return 2
+    lane = (getattr(args, "lane", None) or ["python"])[-1]
+    if lane not in driver.LANE_CLASSES:
+        print(
+            f"error: unknown lane {lane!r}; known lanes: {', '.join(sorted(driver.LANE_CLASSES))}",
+            file=sys.stderr,
+        )
+        return 2
+    path = Path(paths[0])
+    source = path.read_text(encoding="utf-8")
+    module = driver.lower_text(source)
+    try:
+        text = driver.emit(module, lane, source_name=path.name)
+    except NotLowered as error:
+        print(f"error[E002]: {error}", file=sys.stderr)
+        gaps = driver.gaps(module)
+        if gaps:
+            print(
+                "note: the shared IR still has holes here: "
+                + ", ".join(f"{name}({count})" for name, count in gaps.items()),
+                file=sys.stderr,
+            )
+        return 1
+    out = getattr(args, "out", None)
+    if out:
+        Path(out).write_text(text, encoding="utf-8")
+        print(f"wrote {out} ({len(text.splitlines())} lines, lane {lane})")
+        return 0
+    sys.stdout.write(text)
+    return 0
+
+
+def _lowering_lanes(args: argparse.Namespace) -> int:
+    """Print what each lane can emit, before anybody runs one."""
+    from compiler.lowering import driver
+
+    if getattr(args, "json", False):
+        print(json.dumps({name: driver.capabilities(name) for name in driver.LANE_CLASSES}, indent=2))
+        return 0
+    for name in sorted(driver.LANE_CLASSES):
+        print(f"{name}:")
+        for feature, sentence in driver.capabilities(name).items():
+            print(f"  {feature:12s} {sentence}")
+        print()
+    return 0
+
+
+def _lowering_gaps(args: argparse.Namespace, paths: list[str]) -> int:
+    """Report the nodes the shared IR does not model yet, by AST class name."""
+    from compiler.lowering import driver
+
+    if len(paths) != 1:
+        print("error: `lowering gaps` takes one file", file=sys.stderr)
+        return 2
+    module = driver.lower_text(Path(paths[0]).read_text(encoding="utf-8"))
+    gaps = driver.gaps(module)
+    if getattr(args, "json", False):
+        print(json.dumps(gaps, indent=2, sort_keys=True))
+        return 0
+    if not gaps:
+        print("no gaps: every node in this program has an IR home")
+        return 0
+    for name, count in gaps.items():
+        print(f"{count:5d}  {name}")
+    return 0
+
+
 def cmd_lowering(args: argparse.Namespace) -> int:
     """Print the canonical lowering tree — an observer, not a code source.
 
@@ -1904,6 +1994,12 @@ def cmd_lowering(args: argparse.Namespace) -> int:
     paths: list[str] = list(getattr(args, "path", []) or [])
     if paths and paths[0] == "diff":
         return _lowering_diff(args, paths[1:])
+    if paths and paths[0] == "emit":
+        return _lowering_emit(args, paths[1:])
+    if paths and paths[0] == "lanes":
+        return _lowering_lanes(args)
+    if paths and paths[0] == "gaps":
+        return _lowering_gaps(args, paths[1:])
     if len(paths) != 1:
         print(
             "error: name one file, or `diff <file>`: polyglot lowering main.poly",
@@ -2517,8 +2613,14 @@ def build_parser() -> argparse.ArgumentParser:
     lowering_p.add_argument(
         "--lane",
         action="append",
-        choices=("python", "rust"),
-        help="Read only this lane (repeatable); default reads both",
+        choices=("python", "c99", "zig", "rust"),
+        help="Lane to read or emit (repeatable); `emit` uses the last one",
+    )
+    lowering_p.add_argument(
+        "--out",
+        default=None,
+        metavar="FILE",
+        help="With `emit`, write the text here instead of stdout",
     )
     lowering_p.add_argument(
         "--strict",

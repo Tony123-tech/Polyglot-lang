@@ -1,0 +1,27 @@
+// The R1 surface, lowered once: `?.`, `with`, `guard`, and an erased unit.
+struct Point { x: i64, y: i64 }
+unit ms;
+
+fn make(flag: bool) -> Option<Point> {
+    if flag {
+        Some(Point { x: 1, y: 2 })
+    } else {
+        None
+    }
+}
+
+fn total(limit: i64) -> i64 {
+    guard limit > 0 else { return 0; };
+    let t = 10_ms;
+    let p = make(limit > 1);
+    let x = p?.x;
+    guard let Some(v) = x else { return -1; };
+    let q = Point { x: 3, y: 4 };
+    let moved = q with { x: 9 };
+    println!("v={} moved={} t={}", v, moved.x, t);
+    v + moved.x + t
+}
+
+fn main() -> i64 {
+    total(2) + total(0) + total(1)
+}

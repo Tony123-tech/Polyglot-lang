@@ -1,0 +1,1163 @@
+"""The Zig lane: shared IR -> one Zig translation unit.
+
+The same IR that the Python and C lanes read; only the spelling is Zig's.  Two
+things make this lane cheaper than the C one: `?T` already *is* an Option, so
+`?.` becomes an `if`-capture, and Zig generics let one `_Vec(T)` / `_Res(T)`
+cover every payload type instead of a struct per instantiation.
+
+Printing goes through libc `fwrite` rather than `std.debug.print` on purpose:
+the shared contract is that a program's stdout looks the same on every lane, and
+`std.debug.print` writes to stderr.
+"""
+
+from __future__ import annotations
+
+from compiler.lowering import ir as irl
+from compiler.lowering.codegen.base import Emitter, Lane, split_format
+from compiler.lowering.types import Ty
+
+CAPABILITIES = {
+    "functions": "scalars, str, structs, Option and Result returns; recursion",
+    "scalars": "i64 / bool / f64 / char / str literals and operators",
+    "option": "`?T` for Option, `orelse` / `.?` for unwrap, `null` for None",
+    "optchain": "`?.field` and `?.method(..)` as `if`-captures, short-circuit",
+    "guard": "guard let as `orelse` with a noreturn else block, guard cond as `if`",
+    "with": "record update as a struct literal that copies the untouched fields",
+    "units": "unit literal erased to its base value",
+    "control": "if / match / loop / while / for-range / break / continue / return",
+    "structs": "struct decl, struct literal, field access, impl methods",
+    "enums": "tagged union and `switch` with payload captures",
+    "vectors": "_Vec(T) over i64/f64/bool/char/str, push/pop/first/last/get/len",
+    "results": "_Res(T) with unwrap/unwrap_or/is_ok/is_err and `?`",
+    "print": "print / println! through libc fwrite",
+    "defer": "no lowering (explicit hole)",
+    "catch": "no lowering (explicit hole)",
+    "closures": "no lowering (explicit hole)",
+}
+
+_PRELUDE = '''const std = @import("std");
+
+extern var stdout: *anyopaque;
+extern fn fwrite(ptr: [*]const u8, size: usize, count: usize, stream: *anyopaque) usize;
+
+/// Every `print` in a lowered program goes through this: one buffer, one write,
+/// stdout like every other lane.
+fn _pl_write(comptime format: []const u8, args: anytype) void {
+    var buffer: [4096]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
+    _ = fwrite(text.ptr, 1, text.len, stdout);
+}
+
+fn _Vec(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        data: []T = &.{},
+        len: usize = 0,
+        cap: usize = 0,
+
+        fn from(items: []const T) Self {
+            var out = Self{};
+            if (items.len == 0) return out;
+            const memory = std.heap.page_allocator.alloc(T, items.len) catch unreachable;
+            @memcpy(memory, items);
+            out.data = memory;
+            out.len = items.len;
+            out.cap = items.len;
+            return out;
+        }
+
+        fn reserve(self: *Self, need: usize) void {
+            if (self.cap >= need) return;
+            var cap: usize = if (self.cap == 0) 4 else self.cap;
+            while (cap < need) cap *= 2;
+            const memory = std.heap.page_allocator.alloc(T, cap) catch unreachable;
+            if (self.len > 0) @memcpy(memory[0..self.len], self.data[0..self.len]);
+            self.data = memory;
+            self.cap = cap;
+        }
+
+        fn push(self: *Self, item: T) void {
+            self.reserve(self.len + 1);
+            self.data[self.len] = item;
+            self.len += 1;
+        }
+
+        fn pop(self: *Self) ?T {
+            if (self.len == 0) return null;
+            self.len -= 1;
+            return self.data[self.len];
+        }
+
+        fn first(self: Self) ?T {
+            if (self.len == 0) return null;
+            return self.data[0];
+        }
+
+        fn last(self: Self) ?T {
+            if (self.len == 0) return null;
+            return self.data[self.len - 1];
+        }
+
+        fn get(self: Self, index: i64) ?T {
+            if (index < 0) return null;
+            if (index >= @as(i64, @intCast(self.len))) return null;
+            return self.data[@intCast(index)];
+        }
+
+        fn count(self: Self) i64 {
+            return @intCast(self.len);
+        }
+    };
+}
+
+fn _Res(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        ok: bool,
+        value: T,
+        code: i64,
+
+        fn unwrap(self: Self) T {
+            if (!self.ok) @panic("unwrap on an Err Result");
+            return self.value;
+        }
+
+        fn unwrapOr(self: Self, fallback: T) T {
+            return if (self.ok) self.value else fallback;
+        }
+    };
+}
+
+fn _pl_ok(comptime T: type, value: T) _Res(T) {
+    return .{ .ok = true, .value = value, .code = 0 };
+}
+
+fn _pl_err(comptime T: type, code: i64) _Res(T) {
+    return .{ .ok = false, .value = undefined, .code = code };
+}
+
+fn _pl_upper(text: [:0]const u8) [:0]const u8 {
+    const out = std.heap.page_allocator.allocSentinel(u8, text.len, 0) catch unreachable;
+    for (text, 0..) |ch, index| {
+        out[index] = if (ch >= 'a' and ch <= 'z') ch - 32 else ch;
+    }
+    return out;
+}
+'''
+
+
+class ZigLane(Lane):
+    """Emit a Zig translation unit from the shared IR."""
+
+    name = "zig"
+    capabilities = CAPABILITIES
+
+    def __init__(self) -> None:
+        self.module: irl.Module | None = None
+        self.body = Emitter()
+        self.out = self.body
+        self.struct_fields: dict[str, list[tuple[str, Ty]]] = {}
+        self.enums: dict[str, list[tuple[str, list[Ty] | None]]] = {}
+        self.impls: dict[str, list[irl.IFn]] = {}
+        self.ret_ty: Ty | None = None
+        self.temps = 0
+
+    # -- small utilities -------------------------------------------------
+
+    def fail(self, detail: str, node: object | None = None) -> Exception:
+        from compiler.lowering.codegen.base import NotLowered
+
+        return NotLowered(
+            self.name,
+            type(node).__name__ if node is not None else "construct",
+            detail,
+            getattr(node, "loc", None),
+        )
+
+    def temp(self, hint: str = "t") -> str:
+        self.temps += 1
+        return f"_{hint}{self.temps}"
+
+    def c_type(self, ty: Ty | None, what: str = "value") -> str:
+        if ty is None or ty.kind == "unknown":
+            raise self.fail(f"no settled type for {what}")
+        if ty.kind == "i64":
+            return "i64"
+        if ty.kind == "f64":
+            return "f64"
+        if ty.kind == "bool":
+            return "bool"
+        if ty.kind == "char":
+            return "u8"
+        if ty.kind == "str":
+            return "[:0]const u8"
+        if ty.kind == "unit":
+            return "void"
+        if ty.kind == "struct":
+            found = self.variant_of(ty)
+            if found is not None:
+                return f"Pl_{found[0]}"
+            return f"Pl_{ty.name}"
+        if ty.kind in {"vec", "arr"}:
+            if not ty.args:
+                raise self.fail("a Vec with no element type")
+            return f"_Vec({self.c_type(ty.args[0], 'Vec element')})"
+        if ty.kind == "opt":
+            if not ty.args:
+                raise self.fail("an Option with no payload type")
+            return f"?{self.c_type(ty.args[0], 'Option payload')}"
+        if ty.kind == "result":
+            if len(ty.args) != 2:
+                raise self.fail("a Result without a value/error pair")
+            return f"_Res({self.c_type(ty.args[0], 'Result value')})"
+        raise self.fail(f"{ty.text} has no Zig spelling in this lane")
+
+    def variant_of(self, ty: Ty | None) -> tuple[str, int, str] | None:
+        if ty is None or ty.kind != "struct" or "::" not in ty.name:
+            return None
+        owner, _, variant = ty.name.rpartition("::")
+        for index, (name, _) in enumerate(self.enums.get(owner, [])):
+            if name == variant:
+                return owner, index, variant
+        return None
+
+    # -- entry -----------------------------------------------------------
+
+    def emit(self, module: irl.Module, *, source_name: str = "main.poly") -> str:
+        self.module = module
+        self.body = Emitter()
+        self.out = self.body
+        self.struct_fields = {}
+        self.enums = {}
+        self.impls = {}
+        self.ret_ty = None
+        self.temps = 0
+
+        for item in module.items:
+            if isinstance(item, irl.IStruct):
+                if item.generics:
+                    raise self.fail("a generic struct needs monomorphisation first", item)
+                self.struct_fields[item.name] = [
+                    (name, ty.ty if ty.ty is not None else Ty("unknown"))
+                    for name, ty, _ in item.fields
+                ]
+            elif isinstance(item, irl.IEnum):
+                self.enums[item.name] = [
+                    (
+                        name,
+                        None if payload is None else [
+                            entry.ty if entry.ty is not None else Ty("unknown") for entry in payload
+                        ],
+                    )
+                    for name, payload in item.variants
+                ]
+            elif isinstance(item, irl.IImpl):
+                owner = item.ty.ty
+                if owner is None or owner.kind != "struct":
+                    raise self.fail("extension methods on a non-struct type", item)
+                self.impls.setdefault(owner.name, []).extend(item.methods)
+
+        for item in module.items:
+            if isinstance(item, (irl.IStruct, irl.IEnum)):
+                continue
+            if isinstance(item, irl.IFn):
+                self.function(item)
+            elif isinstance(item, irl.IImpl):
+                owner = item.ty.ty
+                assert owner is not None
+                for method in item.methods:
+                    self.method(method, owner)
+            elif isinstance(item, irl.IConst):
+                self.const(item)
+            elif isinstance(item, irl.IUnit):
+                self.body.line(f"// unit {item.name}: erased before code generation")
+            elif isinstance(item, (irl.ITypeAlias, irl.IUse, irl.IImport, irl.IInclude, irl.ITrait)):
+                self.body.line(f"// {type(item).__name__} {getattr(item, 'name', '')}: no Zig form")
+            elif isinstance(item, irl.IError):
+                raise self.fail("`exception` needs the catch path this lane omits", item)
+            else:
+                raise self.fail("this item has no Zig form in this lane", item)
+
+        parts = [f"// Lowered from {source_name} by the shared lowering layer.", _PRELUDE, ""]
+        declarations = self.declarations()
+        if declarations:
+            parts.append(declarations)
+            parts.append("")
+        parts.append(self.body.text().rstrip("\n"))
+        parts.append("")
+        parts.append(self.entry(module))
+        return "\n".join(parts).rstrip("\n") + "\n"
+
+    def declarations(self) -> str:
+        out = Emitter()
+        for name, variants in self.enums.items():
+            out.line(f"const Pl_{name} = union(enum) {{")
+            with out.indent():
+                for variant, payload in variants:
+                    if payload is None:
+                        out.line(f"{variant},")
+                        continue
+                    storage = ", ".join(self.c_type(ty, f"{name}::{variant}") for ty in payload)
+                    out.line(f"{variant}: {storage},")
+            out.line("};")
+        for name, fields in self.struct_fields.items():
+            if not fields:
+                out.line(f"const Pl_{name} = struct {{}};")
+                continue
+            out.line(f"const Pl_{name} = struct {{")
+            with out.indent():
+                for field_name, ty in fields:
+                    if ty.kind == "unit":
+                        out.line(f"// {field_name}: unit has no storage")
+                        continue
+                    out.line(f"{field_name}: {self.c_type(ty, f'field {name}.{field_name}')},")
+            out.line("};")
+        return out.text().rstrip("\n")
+
+    def entry(self, module: irl.Module) -> str:
+        out = Emitter()
+        main = next((fn for fn in module.functions() if fn.name == "main"), None)
+        if main is None:
+            out.line("pub fn main() void {}")
+            return out.text().rstrip("\n")
+        out.line("pub fn main() void {")
+        with out.indent():
+            ret = main.ret.ty if main.ret is not None else Ty("unit")
+            if ret is None or ret.kind == "unit":
+                out.line("pl_main();")
+            else:
+                out.line(f"const result: {self.c_type(ret, 'main return')} = pl_main();")
+                out.line(f'_pl_write("{self.format_for(ret)}\\n", .{{result}});')
+        out.line("}")
+        return out.text().rstrip("\n")
+
+    # -- functions -------------------------------------------------------
+
+    def function(self, fn: irl.IFn) -> None:
+        if fn.body is None:
+            raise self.fail("a bodyless declaration is a foreign import", fn)
+        name = "pl_main" if fn.name == "main" else fn.name
+        ret = fn.ret.ty if fn.ret is not None else Ty("unit")
+        if ret is None:
+            ret = Ty("unit")
+        self.ret_ty = ret
+        params = self.parameters(fn)
+        self.out.line(f"fn {name}({params}) {self.c_type(ret, 'return type')} {{")
+        with self.out.indent():
+            self.block_stmts(fn.body)
+            if fn.body.tail is not None:
+                if ret.kind == "unit":
+                    self.expr_statement(fn.body.tail)
+                else:
+                    self.out.line(f"return {self.value(fn.body.tail, ret)};")
+        self.out.line("}")
+        self.out.blank()
+
+    def method(self, fn: irl.IFn, owner: Ty) -> None:
+        if fn.body is None:
+            raise self.fail("a bodyless method", fn)
+        ret = fn.ret.ty if fn.ret is not None else Ty("unit")
+        if ret is None:
+            ret = Ty("unit")
+        self.ret_ty = ret
+        params = self.parameters(fn, owner=owner)
+        self.out.line(f"fn Pl_{owner.name}_{fn.name}({params}) {self.c_type(ret, 'method return')} {{")
+        with self.out.indent():
+            self.block_stmts(fn.body)
+            if fn.body.tail is not None:
+                if ret.kind == "unit":
+                    self.expr_statement(fn.body.tail)
+                else:
+                    self.out.line(f"return {self.value(fn.body.tail, ret)};")
+        self.out.line("}")
+        self.out.blank()
+
+    def parameters(self, fn: irl.IFn, owner: Ty | None = None) -> str:
+        rendered = []
+        for param in fn.params:
+            if param.name == "self":
+                if owner is None:
+                    raise self.fail("`self` outside an impl block", fn)
+                rendered.append(f"self: Pl_{owner.name}")
+                continue
+            ty = param.ty.ty if param.ty is not None else None
+            rendered.append(f"{param.name}: {self.c_type(ty, f'parameter {param.name}')}")
+        if owner is not None and "self" not in [param.name for param in fn.params]:
+            rendered.insert(0, f"self: Pl_{owner.name}")
+        return ", ".join(rendered)
+
+    def const(self, item: irl.IConst) -> None:
+        ty = item.ty.ty if item.ty is not None else (item.value.ty if item.value is not None else None)
+        code = self.value(item.value, ty) if item.value is not None else "undefined"
+        self.body.line(f"const {item.name}: {self.c_type(ty, 'const type')} = {code};")
+
+    # -- statements ------------------------------------------------------
+
+    def block_stmts(self, block: irl.Block) -> None:
+        for stmt in block.stmts:
+            self.stmt(stmt)
+
+    def expr_statement(self, expr: irl.Expr | None) -> None:
+        code = self.expr(expr)
+        if not code:
+            return
+        if code.startswith(("if ", "while ", "for ", "switch ", "{ ")):
+            self.out.line(code)
+        else:
+            self.out.line(f"{code};")
+
+    def stmt(self, stmt: irl.Stmt) -> None:
+        if isinstance(stmt, irl.SLet):
+            self.stmt_let(stmt)
+            return
+        if isinstance(stmt, irl.SExpr):
+            self.expr_statement(stmt.expr)
+            return
+        if isinstance(stmt, irl.SGuardCheck):
+            cond = self.expr(stmt.cond)
+            self.out.line(f"if (!({cond})) {{")
+            with self.out.indent():
+                self.block_stmts(stmt.else_block)
+            self.out.line("}")
+            return
+        if isinstance(stmt, irl.SGuardBind):
+            self.guard_bind(stmt)
+            return
+        raise self.fail("defer/errdefer/catch need the exit path this lane omits", stmt)
+
+    def diverges(self, lines: list[str] | None = None) -> bool:
+        """Does this block end in a statement that leaves control flow?"""
+        source = list(self.out._lines) if lines is None else lines
+        for line in reversed(source):
+            text = line.strip()
+            if not text:
+                continue
+            return text.startswith(("return", "break", "continue", "unreachable", "@panic"))
+        return False
+
+    def render_stmts(self, block: irl.Block) -> list[str]:
+        buffer = Emitter()
+        previous = self.out
+        self.out = buffer
+        try:
+            self.block_stmts(block)
+        finally:
+            self.out = previous
+        return [line.strip() for line in buffer.text().splitlines() if line.strip()]
+
+    def guard_bind(self, stmt: irl.SGuardBind) -> None:
+        ty = stmt.value.ty or Ty("unknown")
+        if ty.kind != "opt":
+            raise self.fail("guard let over a non-Option value", stmt)
+        payload = ty.args[0] if ty.args else Ty("unknown")
+        name = self.payload_name(stmt.pattern, ty)
+        if name is None:
+            raise self.fail("guard let with a pattern that binds no single name", stmt)
+        body = self.render_stmts(stmt.else_block)
+        if self.diverges(body):
+            self.out.line(f"const {name}: {self.c_type(payload, 'guard payload')} = {self.expr(stmt.value)} orelse {{")
+            with self.out.indent():
+                for line in body:
+                    self.out.line(line)
+            self.out.line("};")
+            return
+        self.out.line(f"const {name}: {self.c_type(payload, 'guard payload')} = {self.expr(stmt.value)} orelse orelse_blk: {{")
+        with self.out.indent():
+            for line in body:
+                self.out.line(line)
+            self.out.line("break :orelse_blk unreachable;")
+        self.out.line("};")
+
+    def payload_name(self, pattern: irl.Pat, ty: Ty | None) -> str | None:
+        """The single name a `Some(x)`-shaped pattern binds."""
+        if isinstance(pattern, irl.PIdent):
+            return pattern.name
+        if isinstance(pattern, irl.PEnum) and len(pattern.args) == 1 and isinstance(pattern.args[0], irl.PIdent):
+            return pattern.args[0].name
+        if isinstance(pattern, irl.PPath):
+            return None
+        return None
+
+    def stmt_let(self, stmt: irl.SLet) -> None:
+        if stmt.bang:
+            raise self.fail("`let!` needs a scope construct this lane has not lowered", stmt)
+        if stmt.value is None:
+            raise self.fail("a binding without a value", stmt)
+        if not isinstance(stmt.pattern, irl.PIdent):
+            raise self.fail("a destructuring binding other than `let Some(x) = ..`", stmt)
+        declared = stmt.ty.ty if stmt.ty is not None and stmt.ty.ty is not None else None
+        ty = declared or (stmt.pattern.ty or stmt.value.ty)
+        keyword = "var" if (stmt.mutable or stmt.pattern.mutable) else "const"
+        code = self.value(stmt.value, ty)
+        self.out.line(f"{keyword} {stmt.pattern.name}: {self.c_type(ty, f'local {stmt.pattern.name}')} = {code};")
+
+    # -- coercion at a known type ---------------------------------------
+
+    def value(self, expr: irl.Expr | None, ty: Ty | None) -> str:
+        if expr is not None and ty is not None:
+            if ty.kind == "opt" and isinstance(expr, irl.ENone):
+                return "null"
+            if ty.kind == "opt" and isinstance(expr, irl.ESome):
+                return self.expr(expr.value)
+            if ty.kind == "result" and isinstance(expr, irl.EOk):
+                return f"_pl_ok({self.c_type(ty.args[0], 'Result value')}, {self.expr(expr.value)})"
+            if ty.kind == "result" and isinstance(expr, irl.EErr):
+                return f"_pl_err({self.c_type(ty.args[0], 'Result value')}, {self.expr(expr.value)})"
+            if ty.kind in {"vec", "arr"} and isinstance(expr, irl.EArray):
+                return self.array_value(expr)
+        return self.expr(expr)
+
+    def array_value(self, expr: irl.EArray) -> str:
+        if not expr.elems:
+            raise self.fail("an empty array literal has no Zig form", expr)
+        element = expr.elems[0].ty
+        storage = self.c_type(element, "array element")
+        items = ", ".join(self.value(item, element) for item in expr.elems)
+        return f"_Vec({storage}).from(&[_]{storage}{{ {items} }})"
+
+    # -- expressions -----------------------------------------------------
+
+    def expr(self, expr: irl.Expr | None) -> str:
+        if expr is None:
+            return ""
+        kind = type(expr)
+        if kind is irl.EInt:
+            return str(expr.value)
+        if kind is irl.EFloat:
+            return repr(float(expr.value))
+        if kind is irl.EBool:
+            return "true" if expr.value else "false"
+        if kind is irl.EChar:
+            value = ord(expr.value[0]) if expr.value else 0
+            return f"@as(u8, {value})"
+        if kind is irl.EStr:
+            return self.string_literal(expr.value)
+        if kind is irl.EVar:
+            return expr.name
+        if kind is irl.EPath:
+            found = self.variant_of(expr.ty)
+            if found is not None:
+                return f"Pl_{found[0]}.{found[2]}"
+            raise self.fail("a path expression that is not an enum variant", expr)
+        if kind is irl.ESome:
+            ty = expr.ty
+            if ty is None or ty.kind != "opt":
+                raise self.fail("`Some` whose payload type the shared pass did not settle", expr)
+            return self.value(expr.value, ty.args[0])
+        if kind is irl.ENone:
+            return "null"
+        if kind is irl.EBinary:
+            return self.expr_binary(expr)
+        if kind is irl.EUnary:
+            operand = self.expr(expr.operand)
+            if expr.op in {"&", "&mut", "*"}:
+                return operand
+            if expr.op == "!":
+                return f"(!{operand})"
+            return f"(-{operand})"
+        if kind is irl.EAssign:
+            return f"{self.expr(expr.target)} = {self.expr(expr.value)}"
+        if kind is irl.ECompoundAssign:
+            return f"{self.expr(expr.target)} {expr.op}= {self.expr(expr.value)}"
+        if kind is irl.ECall:
+            return self.expr_call(expr)
+        if kind is irl.EField:
+            return f"{self.wrap(expr.receiver)}.{expr.name}"
+        if kind is irl.EMethod:
+            return self.expr_method(expr)
+        if kind is irl.EOptChain:
+            return self.expr_chain(expr)
+        if kind is irl.EStructInit:
+            return self.struct_value(expr.path, expr.fields, expr.rest)
+        if kind is irl.EStructUpdate:
+            return self.struct_update(expr)
+        if kind is irl.EArray:
+            return self.array_value(expr)
+        if kind is irl.EIndex:
+            return f"{self.wrap(expr.receiver)}.data[@intCast({self.expr(expr.index)})]"
+        if kind is irl.EIf:
+            return self.expr_if(expr)
+        if kind is irl.EIfLet:
+            return self.expr_iflet(expr)
+        if kind is irl.EMatch:
+            return self.expr_match(expr)
+        if kind is irl.EBlock:
+            return self.block_value(expr.body, expr.ty or Ty("unit"))
+        if kind is irl.ELoop:
+            return self.block_text("while (true) {", expr.body)
+        if kind is irl.EWhile:
+            return self.block_text(f"while ({self.expr(expr.cond)}) {{", expr.body)
+        if kind is irl.EFor:
+            return self.expr_for(expr)
+        if kind is irl.EWhileLet:
+            return self.expr_while_let(expr)
+        if kind is irl.EReturn:
+            if expr.value is None:
+                return "return"
+            return f"return {self.expr(expr.value)}"
+        if kind is irl.EBreak:
+            if expr.label is not None:
+                return f"break :{expr.label}"
+            return "break"
+        if kind is irl.EContinue:
+            return "continue"
+        if kind is irl.EMacro:
+            return self.expr_macro(expr)
+        if kind is irl.ECast:
+            return self.expr_cast(expr)
+        if kind is irl.ETryOp:
+            return self.expr_try(expr)
+        if kind is irl.EOk:
+            ty = expr.ty
+            if ty is None or ty.kind != "result":
+                raise self.fail("`Ok` whose type the shared pass did not settle", expr)
+            return f"_pl_ok({self.c_type(ty.args[0], 'Result value')}, {self.expr(expr.value)})"
+        if kind is irl.EErr:
+            ty = expr.ty
+            if ty is None or ty.kind != "result":
+                raise self.fail("`Err` whose type the shared pass did not settle", expr)
+            return f"_pl_err({self.c_type(ty.args[0], 'Result value')}, {self.expr(expr.value)})"
+        if kind is irl.ERaise:
+            raise self.fail("`raise` needs the catch path this lane omits", expr)
+        raise self.fail("this expression has no Zig form in this lane", expr)
+
+    def string_literal(self, text: str) -> str:
+        out = ['"']
+        for char in text:
+            if char == "\\":
+                out.append("\\\\")
+            elif char == '"':
+                out.append('\\"')
+            elif char == "\n":
+                out.append("\\n")
+            elif char == "\t":
+                out.append("\\t")
+            elif ord(char) < 32:
+                out.append(f"\\x{ord(char):02x}")
+            else:
+                out.append(char)
+        out.append('"')
+        return "".join(out)
+
+    def wrap(self, expr: irl.Expr | None) -> str:
+        code = self.expr(expr)
+        if isinstance(expr, (irl.EBinary, irl.EUnary, irl.EIf, irl.EMatch, irl.EBlock, irl.EAssign, irl.ECast)):
+            return f"({code})"
+        return code
+
+    def expr_binary(self, expr: irl.EBinary) -> str:
+        left = self.expr(expr.left)
+        right = self.expr(expr.right)
+        op = expr.op
+        if op == "&&":
+            return f"({left} and {right})"
+        if op == "||":
+            return f"({left} or {right})"
+        left_ty = expr.left.ty or Ty("unknown")
+        if op in {"==", "!="} and left_ty.kind == "str":
+            comparison = f"std.mem.eql(u8, {left}, {right})"
+            return f"({comparison})" if op == "==" else f"(!{comparison})"
+        return f"({left} {op} {right})"
+
+    def expr_call(self, expr: irl.ECall) -> str:
+        found = self.variant_of(expr.ty)
+        if found is not None:
+            owner, _, variant = found
+            payload = dict(self.enums[owner]).get(variant)
+            args = ", ".join(self.expr(arg) for arg in expr.args)
+            if payload is None:
+                return f"Pl_{owner}.{variant}"
+            if len(payload) == 1:
+                return f"Pl_{owner}{{ .{variant} = {args} }}"
+            return f"Pl_{owner}{{ .{variant} = .{{ {args} }} }}"
+        name = ""
+        if isinstance(expr.callee, irl.EVar):
+            name = expr.callee.name
+        elif isinstance(expr.callee, irl.EPath):
+            name = "::".join(expr.callee.segments)
+        if name in {"print", "println"}:
+            return self.printf(expr.args)
+        callee = "pl_main" if name == "main" else self.expr(expr.callee)
+        args = ", ".join(self.expr(arg) for arg in expr.args)
+        return f"{callee}({args})"
+
+    def expr_method(self, expr: irl.EMethod) -> str:
+        recv = self.wrap(expr.receiver)
+        ty = expr.receiver.ty or Ty("unknown")
+        args = [self.expr(arg) for arg in expr.args]
+        name = expr.method
+        if ty.kind == "opt":
+            if name == "unwrap_or":
+                return f"({recv} orelse {args[0]})"
+            if name in {"unwrap", "expect"}:
+                return f'({recv} orelse @panic("unwrap on a None Option"))'
+            if name == "is_some":
+                return f"({recv} != null)"
+            if name == "is_none":
+                return f"({recv} == null)"
+            raise self.fail(f"`{name}` on {ty.text} has no Zig form", expr)
+        if ty.kind == "result":
+            if name == "unwrap":
+                return f"{recv}.unwrap()"
+            if name == "unwrap_or":
+                return f"{recv}.unwrapOr({args[0]})"
+            if name == "is_ok":
+                return f"({recv}.ok)"
+            if name == "is_err":
+                return f"(!{recv}.ok)"
+            raise self.fail(f"`{name}` on {ty.text} has no Zig form", expr)
+        if ty.kind == "str":
+            if name == "len":
+                return f"@as(i64, @intCast({recv}.len))"
+            if name == "to_upper":
+                return f"_pl_upper({recv})"
+            if name in {"trim", "clone", "to_owned"}:
+                return recv
+            if name == "contains":
+                return f"(std.mem.indexOf(u8, {recv}, {args[0]}) != null)"
+            if name == "starts_with":
+                return f"(std.mem.startsWith(u8, {recv}, {args[0]}))"
+            if name == "ends_with":
+                return f"(std.mem.endsWith(u8, {recv}, {args[0]}))"
+            raise self.fail(f"`{name}` on str has no Zig form", expr)
+        if ty.kind in {"vec", "arr"}:
+            if not ty.args:
+                raise self.fail(f"{ty.text} with no element type", expr)
+            if name == "len":
+                return f"{recv}.count()"
+            if name == "push":
+                return f"{recv}.push({args[0]})"
+            if name == "pop":
+                return f"{recv}.pop()"
+            if name == "first":
+                return f"{recv}.first()"
+            if name == "last":
+                return f"{recv}.last()"
+            if name == "get":
+                return f"{recv}.get({args[0]})"
+            if name in {"clone", "into_iter"}:
+                return recv
+            raise self.fail(f"`{name}` on {ty.text} has no Zig form", expr)
+        if ty.kind == "struct":
+            return f"Pl_{ty.name}_{name}({', '.join([recv] + args)})"
+        raise self.fail(f"`{name}` on {ty.text} has no Zig form", expr)
+
+    def struct_value(self, path: str, fields, rest: irl.Expr | None) -> str:
+        items = ", ".join(f".{name} = {self.expr(value)}" for name, value in fields)
+        if rest is None:
+            return f"Pl_{path}{{ {items} }}"
+        base = self.expr(rest)
+        overridden = {name for name, _ in fields}
+        copied = ", ".join(
+            f".{name} = {base}.{name}" for name, _ in self.struct_fields.get(path, []) if name not in overridden
+        )
+        joined = ", ".join(part for part in [items, copied] if part)
+        return f"Pl_{path}{{ {joined} }}"
+
+    def struct_update(self, expr: irl.EStructUpdate) -> str:
+        ty = expr.base.ty or Ty("unknown")
+        if ty.kind != "struct":
+            raise self.fail("`with` on a non-struct value", expr)
+        base = self.expr(expr.base)
+        overridden = {field for field, _ in expr.fields}
+        overrides = ", ".join(f".{field} = {self.expr(value)}" for field, value in expr.fields)
+        copied = ", ".join(
+            f".{field} = {base}.{field}" for field, _ in self.struct_fields.get(ty.name, []) if field not in overridden
+        )
+        joined = ", ".join(part for part in [overrides, copied] if part)
+        return f"Pl_{ty.name}{{ {joined} }}"
+
+    def expr_chain(self, expr: irl.EOptChain) -> str:
+        base_ty = expr.base.ty or Ty("unknown")
+        if base_ty.kind != "opt":
+            raise self.fail("a `?.` whose base is not an Option", expr)
+        final = self.chain_result_type(expr)
+        if not final.is_known:
+            raise self.fail("a chain whose payload type the shared pass did not settle", expr)
+        return self.chain_text(self.expr(expr.base), base_ty, list(expr.steps), final)
+
+    def chain_result_type(self, expr: irl.EOptChain) -> Ty:
+        base_ty = expr.base.ty or Ty("unknown")
+        current = base_ty.args[0] if base_ty.kind == "opt" and base_ty.args else base_ty
+        for step, argument in expr.steps:
+            if step == "field":
+                current = self.field_type(current, argument)
+            elif step == "call":
+                current = self.method_type(current, argument[0])
+            else:
+                current = current.args[0] if current.kind in {"arr", "vec"} and current.args else Ty("unknown")
+        return current
+
+    def chain_text(self, base: str, base_ty: Ty, steps: list, final: Ty) -> str:
+        payload = base_ty.args[0] if base_ty.args else Ty("unknown")
+        if not steps:
+            if payload.kind == "opt":
+                return base
+            return f"@as(?{self.c_type(payload, 'chain payload')}, {base})"
+        step, argument = steps[0]
+        remaining = steps[1:]
+        capture = self.temp("c")
+        if step == "field":
+            next_ty = self.field_type(payload, argument)
+            if remaining:
+                inner = self.chain_text(f"{capture}.{argument}", next_ty, remaining, final)
+            elif next_ty.kind == "opt":
+                inner = f"{capture}.{argument}"
+            else:
+                inner = f"@as(?{self.c_type(next_ty, 'chain step')}, {capture}.{argument})"
+            return f"(if ({base}) |{capture}| {inner} else null)"
+        if step == "call":
+            method, args = argument
+            rendered = ", ".join(self.expr(arg) for arg in args)
+            call = f"Pl_{payload.name}_{method}({capture}{', ' if rendered else ''}{rendered})"
+            next_ty = self.method_type(payload, method)
+            if remaining:
+                inner = self.chain_text(call, next_ty, remaining, final)
+            elif next_ty.kind == "opt":
+                inner = call
+            else:
+                inner = f"@as(?{self.c_type(next_ty, 'chain step')}, {call})"
+            return f"(if ({base}) |{capture}| {inner} else null)"
+        if step == "index":
+            return f"(if ({base}) |{capture}| {capture}.data[@intCast({self.expr(argument)})] else null)"
+        raise self.fail("a chain index step has no Zig form")
+
+    def field_type(self, ty: Ty, name: str) -> Ty:
+        if ty.kind != "struct":
+            raise self.fail(f"a field step on {ty.text}")
+        for field_name, field_ty in self.struct_fields.get(ty.name, []):
+            if field_name == name:
+                return field_ty
+        raise self.fail(f"`{name}` is not a field on {ty.name}")
+
+    def method_type(self, ty: Ty, name: str) -> Ty:
+        if ty.kind != "struct":
+            raise self.fail(f"a method step on {ty.text}")
+        for method in self.impls.get(ty.name, []):
+            if method.name == name:
+                return method.ret.ty if method.ret is not None else Ty("unknown")
+        raise self.fail(f"`{name}` has no impl on {ty.name}")
+
+    # -- control expressions --------------------------------------------
+
+    def block_text(self, header: str, body: irl.Block) -> str:
+        inner = Emitter()
+        previous = self.out
+        self.out = inner
+        try:
+            self.block_stmts(body)
+        finally:
+            self.out = previous
+        pieces = [line.strip() for line in inner.text().splitlines() if line.strip()]
+        if body.tail is not None:
+            tail = self.expr(body.tail)
+            if tail:
+                pieces.append(tail if tail.startswith(("if ", "while ")) else f"{tail};")
+        return f"{header} {' '.join(pieces)} }}"
+
+    def block_value(self, body: irl.Block, ty: Ty) -> str:
+        """A block used as a value: a labelled block that breaks with the tail."""
+        if ty.kind == "unit":
+            return self.block_text("{", body)
+        label = self.temp("blk")
+        lines = [f"{label}: {{"]
+        self.branch_lines(body, ty, label, lines)
+        lines.append("unreachable; }")
+        return " ".join(lines)
+
+    def branch_lines(self, body: irl.Block, ty: Ty, label: str, lines: list[str]) -> None:
+        inner = Emitter()
+        previous = self.out
+        self.out = inner
+        try:
+            self.block_stmts(body)
+        finally:
+            self.out = previous
+        for line in inner.text().splitlines():
+            if line.strip():
+                lines.append(line.strip())
+        if body.tail is not None:
+            if ty.kind == "unit":
+                tail = self.expr(body.tail)
+                if tail:
+                    lines.append(tail if tail.startswith(("if ", "while ")) else f"{tail};")
+            else:
+                lines.append(f"break :{label} {self.value(body.tail, ty)};")
+
+    def expr_if(self, expr: irl.EIf) -> str:
+        ty = expr.ty or Ty("unknown")
+        cond = self.expr(expr.cond)
+        if ty.kind == "unit":
+            then = self.block_text("{", expr.then)
+            text = f"if ({cond}) {then}"
+            if expr.els is not None:
+                if isinstance(expr.els, irl.Block):
+                    text += f" else {self.block_text('{', expr.els)}"
+                else:
+                    text += f" else {{ {self.expr(expr.els)}; }}"
+            return text
+        label = self.temp("blk")
+        lines = [f"{label}: {{ if ({cond}) {{"]
+        self.branch_lines(expr.then, ty, label, lines)
+        if expr.els is not None:
+            lines.append("} else {")
+            if isinstance(expr.els, irl.Block):
+                self.branch_lines(expr.els, ty, label, lines)
+            else:
+                lines.append(f"break :{label} {self.value(expr.els, ty)};")
+        lines.append("} unreachable; }")
+        return " ".join(lines)
+
+    def expr_iflet(self, expr: irl.EIfLet) -> str:
+        ty = expr.ty or Ty("unknown")
+        value_ty = expr.value.ty or Ty("unknown")
+        if value_ty.kind != "opt":
+            raise self.fail("`if let` over a non-Option value", expr)
+        name = self.payload_name(expr.pattern, value_ty)
+        if name is None:
+            raise self.fail("`if let` with a pattern that binds no single name", expr)
+        payload = value_ty.args[0] if value_ty.args else Ty("unknown")
+        labelled = f"|{name}|"
+        if ty.kind == "unit":
+            text = f"if ({self.expr(expr.value)}) {labelled} {self.block_text('{', expr.then)}"
+            if expr.els is not None:
+                if isinstance(expr.els, irl.Block):
+                    text += f" else {self.block_text('{', expr.els)}"
+                else:
+                    text += f" else {{ {self.expr(expr.els)}; }}"
+            return text
+        label = self.temp("blk")
+        lines = [f"{label}: {{ if ({self.expr(expr.value)}) {labelled} {{"]
+        self.branch_lines(expr.then, ty, label, lines)
+        if expr.els is not None:
+            lines.append("} else {")
+            if isinstance(expr.els, irl.Block):
+                self.branch_lines(expr.els, ty, label, lines)
+            else:
+                lines.append(f"break :{label} {self.value(expr.els, ty)};")
+        lines.append("} unreachable; }")
+        return " ".join(lines)
+
+    def expr_for(self, expr: irl.EFor) -> str:
+        if expr.label is not None:
+            raise self.fail("a labelled for loop", expr)
+        if not isinstance(expr.pattern, irl.PIdent):
+            raise self.fail("a refutable for-pattern", expr)
+        if not isinstance(expr.iter, irl.ERange):
+            raise self.fail("for over a non-range iterable", expr)
+        start = self.expr(expr.iter.start) if expr.iter.start is not None else "0"
+        if expr.iter.end is None:
+            raise self.fail("an open-ended range", expr)
+        end = self.expr(expr.iter.end)
+        op = "<=" if expr.iter.inclusive else "<"
+        name = expr.pattern.name
+        inner = Emitter()
+        previous = self.out
+        self.out = inner
+        try:
+            self.block_stmts(expr.body)
+        finally:
+            self.out = previous
+        pieces = [line.strip() for line in inner.text().splitlines() if line.strip()]
+        return f"{{ var {name}: i64 = {start}; while ({name} {op} {end}) : ({name} += 1) {{ {' '.join(pieces)} }} }}"
+
+    def expr_while_let(self, expr: irl.EWhileLet) -> str:
+        if expr.label is not None:
+            raise self.fail("a labelled while let", expr)
+        ty = expr.value.ty or Ty("unknown")
+        if ty.kind != "opt":
+            raise self.fail("while let over a non-Option value", expr)
+        payload = ty.args[0] if ty.args else Ty("unknown")
+        name = self.payload_name(expr.pattern, ty)
+        if name is None:
+            raise self.fail("while let with a pattern that binds no single name", expr)
+        subject = self.temp("wl")
+        guard = f"if (!({self.expr(expr.guard)})) break; " if expr.guard is not None else ""
+        inner = Emitter()
+        previous = self.out
+        self.out = inner
+        try:
+            self.block_stmts(expr.body)
+        finally:
+            self.out = previous
+        pieces = [line.strip() for line in inner.text().splitlines() if line.strip()]
+        return (
+            f"{{ while (true) {{ const {subject}: {self.c_type(ty, 'while let subject')} = {self.expr(expr.value)}; "
+            f"const {name}: {self.c_type(payload, 'while let payload')} = {subject} orelse break; "
+            f"{guard}{' '.join(pieces)} }} }}"
+        )
+
+    def pattern_test(self, pattern: irl.Pat, code: str) -> str:
+        if isinstance(pattern, (irl.PWild, irl.PIdent, irl.PBind)):
+            return "true"
+        if isinstance(pattern, irl.PLit):
+            return f"{code} == {self.expr(pattern.value)}"
+        if isinstance(pattern, irl.PRange):
+            parts = []
+            if pattern.start is not None:
+                parts.append(f"{code} >= {self.expr(pattern.start)}")
+            if pattern.end is not None:
+                op = "<=" if pattern.inclusive else "<"
+                parts.append(f"{code} {op} {self.expr(pattern.end)}")
+            return " and ".join(parts) or "true"
+        if isinstance(pattern, irl.POr):
+            return " or ".join(f"({self.pattern_test(alt, code)})" for alt in pattern.alts)
+        if isinstance(pattern, irl.PPath):
+            leaf = pattern.path.split("::")[-1]
+            if leaf == "None":
+                return f"({code} == null)"
+            if leaf == "Some":
+                return f"({code} != null)"
+            raise self.fail("this path pattern has no Zig form", pattern)
+        raise self.fail("this pattern has no Zig form", pattern)
+
+    def expr_match(self, expr: irl.EMatch) -> str:
+        ty = expr.ty or Ty("unknown")
+        scratch_ty = expr.scrutinee.ty or Ty("unknown")
+        subject = self.temp("ms")
+        prefix = f"const {subject}: {self.c_type(scratch_ty, 'match subject')} = {self.expr(expr.scrutinee)}; "
+        if scratch_ty.kind == "struct" and self.enums.get(scratch_ty.name):
+            return self.match_enum(expr, ty, subject, prefix)
+        return self.match_chain(expr, ty, subject, prefix, scratch_ty)
+
+    def match_enum(self, expr: irl.EMatch, ty: Ty, subject: str, prefix: str) -> str:
+        """A tagged union is a Zig `switch`: the owner of the tag owns the arms."""
+        label = self.temp("blk")
+        prongs = []
+        default = None
+        for arm in expr.arms:
+            if arm.guard is not None:
+                raise self.fail("an enum arm with a guard", arm)
+            if isinstance(arm.pattern, irl.PWild):
+                default = arm
+                continue
+            if not isinstance(arm.pattern, (irl.PEnum, irl.PPath)):
+                raise self.fail("an enum arm that is not a variant pattern", arm.pattern)
+            variant = arm.pattern.path.split("::")[-1]
+            payload = None
+            if isinstance(arm.pattern, irl.PEnum) and arm.pattern.args:
+                inner = arm.pattern.args[0]
+                if not isinstance(inner, irl.PIdent):
+                    raise self.fail("an enum payload pattern other than a name", arm.pattern)
+                payload = inner.name
+            capture = f"|{payload}|" if payload is not None else ""
+            prongs.append(f".{variant} => {capture} {{ {self.arm_body(arm.body, ty, label)} }}")
+        if default is not None:
+            prongs.append(f"else => {{ {self.arm_body(default.body, ty, label)} }}")
+        switch = f"switch ({subject}) {{ {', '.join(prongs)} }}"
+        if ty.kind == "unit":
+            return f"{{ {prefix} {switch} }}"
+        return f"{label}: {{ {prefix} {switch} unreachable; }}"
+
+    def arm_body(self, body: irl.Expr, ty: Ty, label: str) -> str:
+        if isinstance(body, irl.EBlock):
+            if ty.kind == "unit":
+                return self.block_text("{", body.body).strip("{} ").strip()
+            lines: list[str] = []
+            self.branch_lines(body.body, ty, label, lines)
+            return " ".join(lines)
+        if ty.kind == "unit":
+            code = self.expr(body)
+            return code if code.startswith(("if ", "while ", "for ")) else f"{code};"
+        return f"break :{label} {self.value(body, ty)};"
+
+    def match_chain(self, expr: irl.EMatch, ty: Ty, subject: str, prefix: str, scratch_ty: Ty) -> str:
+        """Option and integer matches: an `if` ladder over the same subject."""
+        label = self.temp("blk")
+        arms: list[str] = []
+        first = True
+        for arm in expr.arms:
+            name = None
+            is_some = False
+            if isinstance(arm.pattern, irl.PEnum) and len(arm.pattern.args) == 1:
+                inner = arm.pattern.args[0]
+                name = inner.name if isinstance(inner, irl.PIdent) else None
+                if name is None:
+                    raise self.fail("an Option payload pattern other than a name", arm.pattern)
+                is_some = arm.pattern.path.split("::")[-1] == "Some"
+            elif isinstance(arm.pattern, irl.PIdent):
+                name = arm.pattern.name
+            capture = f"|{name}|" if name is not None else ""
+            if is_some:
+                head = f"if ({subject}) {capture}"
+            else:
+                condition = self.pattern_test(arm.pattern, subject)
+                if arm.guard is not None:
+                    guard = self.expr(arm.guard)
+                    condition = f"({condition}) and ({guard})" if condition != "true" else guard
+                head = f"{'if' if first else 'else if'} ({condition})"
+            first = False
+            arms.append(f"{head} {{ {self.arm_body(arm.body, ty, label)} }}")
+        joined = " ".join(arms)
+        if ty.kind == "unit":
+            return f"{{ {prefix} {joined} }}"
+        return f"{label}: {{ {prefix} {joined} unreachable; }}"
+
+    # -- printing --------------------------------------------------------
+
+    def format_for(self, ty: Ty | None) -> str:
+        if ty is None:
+            return "{d}"
+        if ty.kind == "i64":
+            return "{d}"
+        if ty.kind == "f64":
+            return "{d}"
+        if ty.kind == "bool":
+            return "{}"
+        if ty.kind == "char":
+            return "{c}"
+        if ty.kind == "str":
+            return "{s}"
+        raise self.fail(f"printing a {ty.text} has no Zig form")
+
+    def printf(self, args: list[irl.Expr]) -> str:
+        values: list[str] = []
+        if args and isinstance(args[0], irl.EStr):
+            pieces, count = split_format(args[0].value)
+            conversions = [self.format_for(arg.ty) for arg in args[1:]]
+            if len(conversions) != count:
+                raise self.fail("a format string whose placeholder count does not match its arguments")
+            body = pieces[0]
+            for index, conv in enumerate(conversions):
+                body += conv + pieces[index + 1]
+            body += "\n"
+            values = [self.expr(arg) for arg in args[1:]]
+        else:
+            body = " ".join(self.format_for(arg.ty) for arg in args) + "\n"
+            values = [self.expr(arg) for arg in args]
+        return f"_pl_write({self.string_literal(body)}, .{{ {', '.join(values)} }})"
+
+    def expr_macro(self, expr: irl.EMacro) -> str:
+        name = expr.path.rstrip("!")
+        if name in {"println", "print"}:
+            return self.printf(expr.args)
+        raise self.fail(f"the `{expr.path}` macro has no Zig form", expr)
+
+    def expr_cast(self, expr: irl.ECast) -> str:
+        target = expr.target.ty
+        if target is None:
+            raise self.fail("a cast with no settled target type", expr)
+        inner = self.expr(expr.expr)
+        if target.kind == "i64":
+            return f"@intCast({inner})"
+        if target.kind == "f64":
+            return f"@floatFromInt({inner})"
+        if target.kind == "bool":
+            return f"({inner} != 0)"
+        raise self.fail(f"a cast to {target.text} has no Zig form", expr)
+
+    def expr_try(self, expr: irl.ETryOp) -> str:
+        inner = expr.expr.ty
+        if inner is None or inner.kind != "result":
+            raise self.fail("`?` on a value that is not a Result", expr)
+        ret = self.ret_ty
+        if ret is None or ret.kind != "result":
+            raise self.fail("`?` in a function whose return is not a Result", expr)
+        storage = self.temp("q")
+        label = self.temp("blk")
+        value = self.c_type(inner.args[0], "Result value")
+        return (
+            f"{label}: {{ const {storage} = {self.expr(expr.expr)}; "
+            f"if (!{storage}.ok) return _pl_err({value}, {storage}.code); "
+            f"break :{label} {storage}.value; }}"
+        )
