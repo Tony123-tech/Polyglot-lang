@@ -35,7 +35,7 @@ CAPABILITIES = {
     "closures": "no lowering (explicit hole)",
 }
 
-_PRELUDE = '''const std = @import("std");
+_PRELUDE = """const std = @import("std");
 
 extern var stdout: *anyopaque;
 extern fn fwrite(ptr: [*]const u8, size: usize, count: usize, stream: *anyopaque) usize;
@@ -143,7 +143,7 @@ fn _pl_upper(text: [:0]const u8) [:0]const u8 {
     }
     return out;
 }
-'''
+"""
 
 
 class ZigLane(Lane):
@@ -236,7 +236,9 @@ class ZigLane(Lane):
         for item in module.items:
             if isinstance(item, irl.IStruct):
                 if item.generics:
-                    raise self.fail("a generic struct needs monomorphisation first", item)
+                    raise self.fail(
+                        "a generic struct needs monomorphisation first", item
+                    )
                 self.struct_fields[item.name] = [
                     (name, ty.ty if ty.ty is not None else Ty("unknown"))
                     for name, ty, _ in item.fields
@@ -245,8 +247,11 @@ class ZigLane(Lane):
                 self.enums[item.name] = [
                     (
                         name,
-                        None if payload is None else [
-                            entry.ty if entry.ty is not None else Ty("unknown") for entry in payload
+                        None
+                        if payload is None
+                        else [
+                            entry.ty if entry.ty is not None else Ty("unknown")
+                            for entry in payload
                         ],
                     )
                     for name, payload in item.variants
@@ -271,14 +276,24 @@ class ZigLane(Lane):
                 self.const(item)
             elif isinstance(item, irl.IUnit):
                 self.body.line(f"// unit {item.name}: erased before code generation")
-            elif isinstance(item, (irl.ITypeAlias, irl.IUse, irl.IImport, irl.IInclude, irl.ITrait)):
-                self.body.line(f"// {type(item).__name__} {getattr(item, 'name', '')}: no Zig form")
+            elif isinstance(
+                item, (irl.ITypeAlias, irl.IUse, irl.IImport, irl.IInclude, irl.ITrait)
+            ):
+                self.body.line(
+                    f"// {type(item).__name__} {getattr(item, 'name', '')}: no Zig form"
+                )
             elif isinstance(item, irl.IError):
-                raise self.fail("`exception` needs the catch path this lane omits", item)
+                raise self.fail(
+                    "`exception` needs the catch path this lane omits", item
+                )
             else:
                 raise self.fail("this item has no Zig form in this lane", item)
 
-        parts = [f"// Lowered from {source_name} by the shared lowering layer.", _PRELUDE, ""]
+        parts = [
+            f"// Lowered from {source_name} by the shared lowering layer.",
+            _PRELUDE,
+            "",
+        ]
         declarations = self.declarations()
         if declarations:
             parts.append(declarations)
@@ -297,7 +312,9 @@ class ZigLane(Lane):
                     if payload is None:
                         out.line(f"{variant},")
                         continue
-                    storage = ", ".join(self.c_type(ty, f"{name}::{variant}") for ty in payload)
+                    storage = ", ".join(
+                        self.c_type(ty, f"{name}::{variant}") for ty in payload
+                    )
                     out.line(f"{variant}: {storage},")
             out.line("};")
         for name, fields in self.struct_fields.items():
@@ -310,7 +327,9 @@ class ZigLane(Lane):
                     if ty.kind == "unit":
                         out.line(f"// {field_name}: unit has no storage")
                         continue
-                    out.line(f"{field_name}: {self.c_type(ty, f'field {name}.{field_name}')},")
+                    out.line(
+                        f"{field_name}: {self.c_type(ty, f'field {name}.{field_name}')},"
+                    )
             out.line("};")
         return out.text().rstrip("\n")
 
@@ -326,7 +345,9 @@ class ZigLane(Lane):
             if ret is None or ret.kind == "unit":
                 out.line("pl_main();")
             else:
-                out.line(f"const result: {self.c_type(ret, 'main return')} = pl_main();")
+                out.line(
+                    f"const result: {self.c_type(ret, 'main return')} = pl_main();"
+                )
                 out.line(f'_pl_write("{self.format_for(ret)}\\n", .{{result}});')
         out.line("}")
         return out.text().rstrip("\n")
@@ -361,7 +382,9 @@ class ZigLane(Lane):
             ret = Ty("unit")
         self.ret_ty = ret
         params = self.parameters(fn, owner=owner)
-        self.out.line(f"fn Pl_{owner.name}_{fn.name}({params}) {self.c_type(ret, 'method return')} {{")
+        self.out.line(
+            f"fn Pl_{owner.name}_{fn.name}({params}) {self.c_type(ret, 'method return')} {{"
+        )
         with self.out.indent():
             self.block_stmts(fn.body)
             if fn.body.tail is not None:
@@ -381,13 +404,19 @@ class ZigLane(Lane):
                 rendered.append(f"self: Pl_{owner.name}")
                 continue
             ty = param.ty.ty if param.ty is not None else None
-            rendered.append(f"{param.name}: {self.c_type(ty, f'parameter {param.name}')}")
+            rendered.append(
+                f"{param.name}: {self.c_type(ty, f'parameter {param.name}')}"
+            )
         if owner is not None and "self" not in [param.name for param in fn.params]:
             rendered.insert(0, f"self: Pl_{owner.name}")
         return ", ".join(rendered)
 
     def const(self, item: irl.IConst) -> None:
-        ty = item.ty.ty if item.ty is not None else (item.value.ty if item.value is not None else None)
+        ty = (
+            item.ty.ty
+            if item.ty is not None
+            else (item.value.ty if item.value is not None else None)
+        )
         code = self.value(item.value, ty) if item.value is not None else "undefined"
         self.body.line(f"const {item.name}: {self.c_type(ty, 'const type')} = {code};")
 
@@ -432,7 +461,9 @@ class ZigLane(Lane):
             text = line.strip()
             if not text:
                 continue
-            return text.startswith(("return", "break", "continue", "unreachable", "@panic"))
+            return text.startswith(
+                ("return", "break", "continue", "unreachable", "@panic")
+            )
         return False
 
     def render_stmts(self, block: irl.Block) -> list[str]:
@@ -455,13 +486,17 @@ class ZigLane(Lane):
             raise self.fail("guard let with a pattern that binds no single name", stmt)
         body = self.render_stmts(stmt.else_block)
         if self.diverges(body):
-            self.out.line(f"const {name}: {self.c_type(payload, 'guard payload')} = {self.expr(stmt.value)} orelse {{")
+            self.out.line(
+                f"const {name}: {self.c_type(payload, 'guard payload')} = {self.expr(stmt.value)} orelse {{"
+            )
             with self.out.indent():
                 for line in body:
                     self.out.line(line)
             self.out.line("};")
             return
-        self.out.line(f"const {name}: {self.c_type(payload, 'guard payload')} = {self.expr(stmt.value)} orelse orelse_blk: {{")
+        self.out.line(
+            f"const {name}: {self.c_type(payload, 'guard payload')} = {self.expr(stmt.value)} orelse orelse_blk: {{"
+        )
         with self.out.indent():
             for line in body:
                 self.out.line(line)
@@ -472,7 +507,11 @@ class ZigLane(Lane):
         """The single name a `Some(x)`-shaped pattern binds."""
         if isinstance(pattern, irl.PIdent):
             return pattern.name
-        if isinstance(pattern, irl.PEnum) and len(pattern.args) == 1 and isinstance(pattern.args[0], irl.PIdent):
+        if (
+            isinstance(pattern, irl.PEnum)
+            and len(pattern.args) == 1
+            and isinstance(pattern.args[0], irl.PIdent)
+        ):
             return pattern.args[0].name
         if isinstance(pattern, irl.PPath):
             return None
@@ -480,16 +519,24 @@ class ZigLane(Lane):
 
     def stmt_let(self, stmt: irl.SLet) -> None:
         if stmt.bang:
-            raise self.fail("`let!` needs a scope construct this lane has not lowered", stmt)
+            raise self.fail(
+                "`let!` needs a scope construct this lane has not lowered", stmt
+            )
         if stmt.value is None:
             raise self.fail("a binding without a value", stmt)
         if not isinstance(stmt.pattern, irl.PIdent):
-            raise self.fail("a destructuring binding other than `let Some(x) = ..`", stmt)
-        declared = stmt.ty.ty if stmt.ty is not None and stmt.ty.ty is not None else None
+            raise self.fail(
+                "a destructuring binding other than `let Some(x) = ..`", stmt
+            )
+        declared = (
+            stmt.ty.ty if stmt.ty is not None and stmt.ty.ty is not None else None
+        )
         ty = declared or (stmt.pattern.ty or stmt.value.ty)
         keyword = "var" if (stmt.mutable or stmt.pattern.mutable) else "const"
         code = self.value(stmt.value, ty)
-        self.out.line(f"{keyword} {stmt.pattern.name}: {self.c_type(ty, f'local {stmt.pattern.name}')} = {code};")
+        self.out.line(
+            f"{keyword} {stmt.pattern.name}: {self.c_type(ty, f'local {stmt.pattern.name}')} = {code};"
+        )
 
     # -- coercion at a known type ---------------------------------------
 
@@ -542,7 +589,9 @@ class ZigLane(Lane):
         if kind is irl.ESome:
             ty = expr.ty
             if ty is None or ty.kind != "opt":
-                raise self.fail("`Some` whose payload type the shared pass did not settle", expr)
+                raise self.fail(
+                    "`Some` whose payload type the shared pass did not settle", expr
+                )
             return self.value(expr.value, ty.args[0])
         if kind is irl.ENone:
             return "null"
@@ -641,7 +690,18 @@ class ZigLane(Lane):
 
     def wrap(self, expr: irl.Expr | None) -> str:
         code = self.expr(expr)
-        if isinstance(expr, (irl.EBinary, irl.EUnary, irl.EIf, irl.EMatch, irl.EBlock, irl.EAssign, irl.ECast)):
+        if isinstance(
+            expr,
+            (
+                irl.EBinary,
+                irl.EUnary,
+                irl.EIf,
+                irl.EMatch,
+                irl.EBlock,
+                irl.EAssign,
+                irl.ECast,
+            ),
+        ):
             return f"({code})"
         return code
 
@@ -749,7 +809,9 @@ class ZigLane(Lane):
         base = self.expr(rest)
         overridden = {name for name, _ in fields}
         copied = ", ".join(
-            f".{name} = {base}.{name}" for name, _ in self.struct_fields.get(path, []) if name not in overridden
+            f".{name} = {base}.{name}"
+            for name, _ in self.struct_fields.get(path, [])
+            if name not in overridden
         )
         joined = ", ".join(part for part in [items, copied] if part)
         return f"Pl_{path}{{ {joined} }}"
@@ -760,9 +822,13 @@ class ZigLane(Lane):
             raise self.fail("`with` on a non-struct value", expr)
         base = self.expr(expr.base)
         overridden = {field for field, _ in expr.fields}
-        overrides = ", ".join(f".{field} = {self.expr(value)}" for field, value in expr.fields)
+        overrides = ", ".join(
+            f".{field} = {self.expr(value)}" for field, value in expr.fields
+        )
         copied = ", ".join(
-            f".{field} = {base}.{field}" for field, _ in self.struct_fields.get(ty.name, []) if field not in overridden
+            f".{field} = {base}.{field}"
+            for field, _ in self.struct_fields.get(ty.name, [])
+            if field not in overridden
         )
         joined = ", ".join(part for part in [overrides, copied] if part)
         return f"Pl_{ty.name}{{ {joined} }}"
@@ -773,7 +839,9 @@ class ZigLane(Lane):
             raise self.fail("a `?.` whose base is not an Option", expr)
         final = self.chain_result_type(expr)
         if not final.is_known:
-            raise self.fail("a chain whose payload type the shared pass did not settle", expr)
+            raise self.fail(
+                "a chain whose payload type the shared pass did not settle", expr
+            )
         return self.chain_text(self.expr(expr.base), base_ty, list(expr.steps), final)
 
     def chain_result_type(self, expr: irl.EOptChain) -> Ty:
@@ -785,7 +853,11 @@ class ZigLane(Lane):
             elif step == "call":
                 current = self.method_type(current, argument[0])
             else:
-                current = current.args[0] if current.kind in {"arr", "vec"} and current.args else Ty("unknown")
+                current = (
+                    current.args[0]
+                    if current.kind in {"arr", "vec"} and current.args
+                    else Ty("unknown")
+                )
         return current
 
     def chain_text(self, base: str, base_ty: Ty, steps: list, final: Ty) -> str:
@@ -800,11 +872,15 @@ class ZigLane(Lane):
         if step == "field":
             next_ty = self.field_type(payload, argument)
             if remaining:
-                inner = self.chain_text(f"{capture}.{argument}", next_ty, remaining, final)
+                inner = self.chain_text(
+                    f"{capture}.{argument}", next_ty, remaining, final
+                )
             elif next_ty.kind == "opt":
                 inner = f"{capture}.{argument}"
             else:
-                inner = f"@as(?{self.c_type(next_ty, 'chain step')}, {capture}.{argument})"
+                inner = (
+                    f"@as(?{self.c_type(next_ty, 'chain step')}, {capture}.{argument})"
+                )
             return f"(if ({base}) |{capture}| {inner} else null)"
         if step == "call":
             method, args = argument
@@ -852,7 +928,9 @@ class ZigLane(Lane):
         if body.tail is not None:
             tail = self.expr(body.tail)
             if tail:
-                pieces.append(tail if tail.startswith(("if ", "while ")) else f"{tail};")
+                pieces.append(
+                    tail if tail.startswith(("if ", "while ")) else f"{tail};"
+                )
         return f"{header} {' '.join(pieces)} }}"
 
     def block_value(self, body: irl.Block, ty: Ty) -> str:
@@ -865,7 +943,9 @@ class ZigLane(Lane):
         lines.append("unreachable; }")
         return " ".join(lines)
 
-    def branch_lines(self, body: irl.Block, ty: Ty, label: str, lines: list[str]) -> None:
+    def branch_lines(
+        self, body: irl.Block, ty: Ty, label: str, lines: list[str]
+    ) -> None:
         inner = Emitter()
         previous = self.out
         self.out = inner
@@ -880,7 +960,9 @@ class ZigLane(Lane):
             if ty.kind == "unit":
                 tail = self.expr(body.tail)
                 if tail:
-                    lines.append(tail if tail.startswith(("if ", "while ")) else f"{tail};")
+                    lines.append(
+                        tail if tail.startswith(("if ", "while ")) else f"{tail};"
+                    )
             else:
                 lines.append(f"break :{label} {self.value(body.tail, ty)};")
 
@@ -916,7 +998,6 @@ class ZigLane(Lane):
         name = self.payload_name(expr.pattern, value_ty)
         if name is None:
             raise self.fail("`if let` with a pattern that binds no single name", expr)
-        payload = value_ty.args[0] if value_ty.args else Ty("unknown")
         labelled = f"|{name}|"
         if ty.kind == "unit":
             text = f"if ({self.expr(expr.value)}) {labelled} {self.block_text('{', expr.then)}"
@@ -972,7 +1053,9 @@ class ZigLane(Lane):
         if name is None:
             raise self.fail("while let with a pattern that binds no single name", expr)
         subject = self.temp("wl")
-        guard = f"if (!({self.expr(expr.guard)})) break; " if expr.guard is not None else ""
+        guard = (
+            f"if (!({self.expr(expr.guard)})) break; " if expr.guard is not None else ""
+        )
         inner = Emitter()
         previous = self.out
         self.out = inner
@@ -1001,7 +1084,9 @@ class ZigLane(Lane):
                 parts.append(f"{code} {op} {self.expr(pattern.end)}")
             return " and ".join(parts) or "true"
         if isinstance(pattern, irl.POr):
-            return " or ".join(f"({self.pattern_test(alt, code)})" for alt in pattern.alts)
+            return " or ".join(
+                f"({self.pattern_test(alt, code)})" for alt in pattern.alts
+            )
         if isinstance(pattern, irl.PPath):
             leaf = pattern.path.split("::")[-1]
             if leaf == "None":
@@ -1032,16 +1117,22 @@ class ZigLane(Lane):
                 default = arm
                 continue
             if not isinstance(arm.pattern, (irl.PEnum, irl.PPath)):
-                raise self.fail("an enum arm that is not a variant pattern", arm.pattern)
+                raise self.fail(
+                    "an enum arm that is not a variant pattern", arm.pattern
+                )
             variant = arm.pattern.path.split("::")[-1]
             payload = None
             if isinstance(arm.pattern, irl.PEnum) and arm.pattern.args:
                 inner = arm.pattern.args[0]
                 if not isinstance(inner, irl.PIdent):
-                    raise self.fail("an enum payload pattern other than a name", arm.pattern)
+                    raise self.fail(
+                        "an enum payload pattern other than a name", arm.pattern
+                    )
                 payload = inner.name
             capture = f"|{payload}|" if payload is not None else ""
-            prongs.append(f".{variant} => {capture} {{ {self.arm_body(arm.body, ty, label)} }}")
+            prongs.append(
+                f".{variant} => {capture} {{ {self.arm_body(arm.body, ty, label)} }}"
+            )
         if default is not None:
             prongs.append(f"else => {{ {self.arm_body(default.body, ty, label)} }}")
         switch = f"switch ({subject}) {{ {', '.join(prongs)} }}"
@@ -1061,7 +1152,9 @@ class ZigLane(Lane):
             return code if code.startswith(("if ", "while ", "for ")) else f"{code};"
         return f"break :{label} {self.value(body, ty)};"
 
-    def match_chain(self, expr: irl.EMatch, ty: Ty, subject: str, prefix: str, scratch_ty: Ty) -> str:
+    def match_chain(
+        self, expr: irl.EMatch, ty: Ty, subject: str, prefix: str, scratch_ty: Ty
+    ) -> str:
         """Option and integer matches: an `if` ladder over the same subject."""
         label = self.temp("blk")
         arms: list[str] = []
@@ -1073,7 +1166,9 @@ class ZigLane(Lane):
                 inner = arm.pattern.args[0]
                 name = inner.name if isinstance(inner, irl.PIdent) else None
                 if name is None:
-                    raise self.fail("an Option payload pattern other than a name", arm.pattern)
+                    raise self.fail(
+                        "an Option payload pattern other than a name", arm.pattern
+                    )
                 is_some = arm.pattern.path.split("::")[-1] == "Some"
             elif isinstance(arm.pattern, irl.PIdent):
                 name = arm.pattern.name
@@ -1084,7 +1179,9 @@ class ZigLane(Lane):
                 condition = self.pattern_test(arm.pattern, subject)
                 if arm.guard is not None:
                     guard = self.expr(arm.guard)
-                    condition = f"({condition}) and ({guard})" if condition != "true" else guard
+                    condition = (
+                        f"({condition}) and ({guard})" if condition != "true" else guard
+                    )
                 head = f"{'if' if first else 'else if'} ({condition})"
             first = False
             arms.append(f"{head} {{ {self.arm_body(arm.body, ty, label)} }}")
@@ -1116,7 +1213,9 @@ class ZigLane(Lane):
             pieces, count = split_format(args[0].value)
             conversions = [self.format_for(arg.ty) for arg in args[1:]]
             if len(conversions) != count:
-                raise self.fail("a format string whose placeholder count does not match its arguments")
+                raise self.fail(
+                    "a format string whose placeholder count does not match its arguments"
+                )
             body = pieces[0]
             for index, conv in enumerate(conversions):
                 body += conv + pieces[index + 1]

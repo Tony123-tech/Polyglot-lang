@@ -40,7 +40,7 @@ _INCLUDES = """#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>"""
 
-_HELPERS = '''/* Helpers every program from this lane carries. */
+_HELPERS = """/* Helpers every program from this lane carries. */
 static char *_pl_upper(const char *text) {
     size_t length = strlen(text);
     char *out = (char *)malloc(length + 1);
@@ -52,7 +52,7 @@ static char *_pl_upper(const char *text) {
     out[length] = '\\0';
     return out;
 }
-'''
+"""
 
 
 class C99Lane(Lane):
@@ -79,10 +79,15 @@ class C99Lane(Lane):
 
     # -- small utilities -------------------------------------------------
 
-    def fail(self, detail: str, node: object | None = None) -> "Exception":
+    def fail(self, detail: str, node: object | None = None) -> Exception:
         from compiler.lowering.codegen.base import NotLowered
 
-        return NotLowered(self.name, type(node).__name__ if node is not None else "construct", detail, getattr(node, "loc", None))
+        return NotLowered(
+            self.name,
+            type(node).__name__ if node is not None else "construct",
+            detail,
+            getattr(node, "loc", None),
+        )
 
     def temp(self, hint: str = "t") -> str:
         self.temps += 1
@@ -178,7 +183,9 @@ class C99Lane(Lane):
         for item in module.items:
             if isinstance(item, irl.IStruct):
                 if item.generics:
-                    raise self.fail("a generic struct needs monomorphisation first", item)
+                    raise self.fail(
+                        "a generic struct needs monomorphisation first", item
+                    )
                 self.struct_order.append(item.name)
                 self.struct_fields[item.name] = {
                     name: (ty.ty if ty.ty is not None else Ty("unknown"))
@@ -187,10 +194,14 @@ class C99Lane(Lane):
             elif isinstance(item, irl.IEnum):
                 variants = []
                 for name, payload in item.variants:
-                    variants.append((
-                        name,
-                        None if payload is None else [self.enum_payload(entry) for entry in payload],
-                    ))
+                    variants.append(
+                        (
+                            name,
+                            None
+                            if payload is None
+                            else [self.enum_payload(entry) for entry in payload],
+                        )
+                    )
                 self.enums[item.name] = variants
             elif isinstance(item, irl.IImpl):
                 owner = item.ty.ty
@@ -212,14 +223,24 @@ class C99Lane(Lane):
                 self.const(item)
             elif isinstance(item, irl.IUnit):
                 self.body.line(f"/* unit {item.name}: erased before code generation */")
-            elif isinstance(item, (irl.ITypeAlias, irl.IUse, irl.IImport, irl.IInclude, irl.ITrait)):
-                self.body.line(f"/* {type(item).__name__} {getattr(item, 'name', '')}: no C form */")
+            elif isinstance(
+                item, (irl.ITypeAlias, irl.IUse, irl.IImport, irl.IInclude, irl.ITrait)
+            ):
+                self.body.line(
+                    f"/* {type(item).__name__} {getattr(item, 'name', '')}: no C form */"
+                )
             elif isinstance(item, irl.IError):
-                raise self.fail("`exception` needs the raise/catch path this lane omits", item)
+                raise self.fail(
+                    "`exception` needs the raise/catch path this lane omits", item
+                )
             else:
                 raise self.fail("this item has no C form in this lane", item)
 
-        parts = [f"/* Lowered from {source_name} by the shared lowering layer. */", _INCLUDES, ""]
+        parts = [
+            f"/* Lowered from {source_name} by the shared lowering layer. */",
+            _INCLUDES,
+            "",
+        ]
         structs = self.struct_decls()
         if structs:
             parts.append(structs)
@@ -274,8 +295,12 @@ class C99Lane(Lane):
                     if ty.kind in {"opt", "vec", "result", "arr"}:
                         raise self.fail(
                             f"struct field {name}.{field_name} of {ty.text} needs a declaration "
-                            "this lane emits after the struct", irl.Loc())
-                    out.line(f"{self.c_type(ty, f'field {name}.{field_name}')} {field_name};")
+                            "this lane emits after the struct",
+                            irl.Loc(),
+                        )
+                    out.line(
+                        f"{self.c_type(ty, f'field {name}.{field_name}')} {field_name};"
+                    )
             out.line("};")
         return out.text().rstrip("\n")
 
@@ -305,7 +330,9 @@ class C99Lane(Lane):
                                 for index, ty in enumerate(payload):
                                     if ty.kind == "unit":
                                         continue
-                                    out.line(f"{self.c_type(ty, f'{name}::{variant}.{index}')} _{index};")
+                                    out.line(
+                                        f"{self.c_type(ty, f'{name}::{variant}.{index}')} _{index};"
+                                    )
                             out.line(f"}} {variant};")
                     out.line("} payload;")
             out.line("};")
@@ -333,10 +360,20 @@ class C99Lane(Lane):
                 return owner, index, variant
         return None
 
-    def enum_literal(self, owner: str, index: int, variant: str, args: list[str], payload: list[Ty] | None) -> str:
+    def enum_literal(
+        self,
+        owner: str,
+        index: int,
+        variant: str,
+        args: list[str],
+        payload: list[Ty] | None,
+    ) -> str:
         if payload is None or not args:
             return f"(Pl_{owner}){{ .tag = {index} }}"
-        items = ", ".join(f".payload.{variant}._{position} = {value}" for position, value in enumerate(args))
+        items = ", ".join(
+            f".payload.{variant}._{position} = {value}"
+            for position, value in enumerate(args)
+        )
         return f"(Pl_{owner}){{ .tag = {index}, {items} }}"
 
     def option_decls(self) -> str:
@@ -348,19 +385,27 @@ class C99Lane(Lane):
             out.line(f"typedef struct {{ bool has; {storage} value; }} _PlOpt_{name};")
             out.line(f"static _PlOpt_{name} _pl_opt_{name}_some({storage} value) {{")
             with out.indent():
-                out.line(f"_PlOpt_{name} out; out.has = true; out.value = value; return out;")
+                out.line(
+                    f"_PlOpt_{name} out; out.has = true; out.value = value; return out;"
+                )
             out.line("}")
             out.line(f"static _PlOpt_{name} _pl_opt_{name}_none(void) {{")
             with out.indent():
-                out.line(f"_PlOpt_{name} out; out.has = false; out.value = {self.zero(payload)}; return out;")
+                out.line(
+                    f"_PlOpt_{name} out; out.has = false; out.value = {self.zero(payload)}; return out;"
+                )
             out.line("}")
-            out.line(f"static bool _pl_opt_{name}_take(_PlOpt_{name} value, {storage} *out) {{")
+            out.line(
+                f"static bool _pl_opt_{name}_take(_PlOpt_{name} value, {storage} *out) {{"
+            )
             with out.indent():
                 out.line("if (!value.has) { return false; }")
                 out.line("*out = value.value;")
                 out.line("return true;")
             out.line("}")
-            out.line(f"static {storage} _pl_opt_{name}_unwrap_or(_PlOpt_{name} value, {storage} fallback) {{")
+            out.line(
+                f"static {storage} _pl_opt_{name}_unwrap_or(_PlOpt_{name} value, {storage} fallback) {{"
+            )
             with out.indent():
                 out.line("return value.has ? value.value : fallback;")
             out.line("}")
@@ -468,7 +513,9 @@ class C99Lane(Lane):
                 rendered.append(f"Pl_{owner.name} self")
                 continue
             ty = param.ty.ty if param.ty is not None else None
-            rendered.append(f"{self.c_type(ty, f'parameter {param.name}')} {param.name}")
+            rendered.append(
+                f"{self.c_type(ty, f'parameter {param.name}')} {param.name}"
+            )
         if owner is not None and "self" not in [param.name for param in fn.params]:
             rendered.insert(0, f"Pl_{owner.name} self")
         if not rendered:
@@ -476,12 +523,20 @@ class C99Lane(Lane):
         return ", ".join(rendered)
 
     def const(self, item: irl.IConst) -> None:
-        ty = item.ty.ty if item.ty is not None else (item.value.ty if item.value is not None else None)
+        ty = (
+            item.ty.ty
+            if item.ty is not None
+            else (item.value.ty if item.value is not None else None)
+        )
         code = self.expr(item.value) if item.value is not None else "0"
         if "({" in code:
-            raise self.fail("a const initialiser that needs a statement expression", item)
+            raise self.fail(
+                "a const initialiser that needs a statement expression", item
+            )
         keyword = "static " if item.static else ""
-        self.body.line(f"{keyword}const {self.c_type(ty, 'const type')} {item.name} = {code};")
+        self.body.line(
+            f"{keyword}const {self.c_type(ty, 'const type')} {item.name} = {code};"
+        )
 
     # -- statements ------------------------------------------------------
 
@@ -519,7 +574,9 @@ class C99Lane(Lane):
             if ty.kind != "opt":
                 raise self.fail("guard let over a non-Option value", stmt)
             subject = self.temp("g")
-            self.out.line(f"{self.c_type(ty, 'guard subject')} {subject} = {self.expr(stmt.value)};")
+            self.out.line(
+                f"{self.c_type(ty, 'guard subject')} {subject} = {self.expr(stmt.value)};"
+            )
             payload = ty.args[0] if ty.args else Ty("unknown")
             storage = self.temp("gv")
             self.out.line(f"{self.c_type(payload, 'guard payload')} {storage};")
@@ -527,7 +584,9 @@ class C99Lane(Lane):
             with self.out.indent():
                 self.block_stmts(stmt.else_block)
             self.out.line("}")
-            container = subject if isinstance(stmt.pattern, (irl.PEnum, irl.PPath)) else storage
+            container = (
+                subject if isinstance(stmt.pattern, (irl.PEnum, irl.PPath)) else storage
+            )
             decls, assigns = self.bind(stmt.pattern, container)
             for line in decls:
                 self.out.line(line)
@@ -540,19 +599,29 @@ class C99Lane(Lane):
 
     def stmt_let(self, stmt: irl.SLet) -> None:
         if stmt.bang:
-            raise self.fail("`let!` needs a scope construct this lane has not lowered", stmt)
+            raise self.fail(
+                "`let!` needs a scope construct this lane has not lowered", stmt
+            )
         if stmt.value is None:
             raise self.fail("a binding without a value", stmt)
         if isinstance(stmt.pattern, irl.PIdent):
-            ty = stmt.ty.ty if stmt.ty is not None and stmt.ty.ty is not None else (stmt.pattern.ty or stmt.value.ty)
+            ty = (
+                stmt.ty.ty
+                if stmt.ty is not None and stmt.ty.ty is not None
+                else (stmt.pattern.ty or stmt.value.ty)
+            )
             code = self.value(stmt.value, ty)
-            self.out.line(f"{self.c_type(ty, f'local {stmt.pattern.name}')} {stmt.pattern.name} = {code};")
+            self.out.line(
+                f"{self.c_type(ty, f'local {stmt.pattern.name}')} {stmt.pattern.name} = {code};"
+            )
             return
         code = self.expr(stmt.value)
         if isinstance(stmt.pattern, irl.PWild):
             return
         subject = self.temp("l")
-        self.out.line(f"{self.c_type(stmt.value.ty, 'let subject')} {subject} = {code};")
+        self.out.line(
+            f"{self.c_type(stmt.value.ty, 'let subject')} {subject} = {code};"
+        )
         if stmt.else_block is not None:
             cond = self.test(stmt.pattern, subject)
             self.out.line(f"if (!({cond})) {{")
@@ -617,20 +686,31 @@ class C99Lane(Lane):
             raise self.fail("an or-pattern that binds names", pattern)
         if isinstance(pattern, irl.PIdent):
             ty = pattern.ty or Ty("unknown")
-            return [f"{self.c_type(ty, f'binding {pattern.name}')} {pattern.name} = {code};"], []
+            return [
+                f"{self.c_type(ty, f'binding {pattern.name}')} {pattern.name} = {code};"
+            ], []
         if isinstance(pattern, irl.PBind):
             decls, assigns = self.bind(pattern.inner, code)
             ty = pattern.ty or Ty("unknown")
-            head = [f"{self.c_type(ty, f'binding {pattern.name}')} {pattern.name} = {code};"]
+            head = [
+                f"{self.c_type(ty, f'binding {pattern.name}')} {pattern.name} = {code};"
+            ]
             return head + decls, assigns
-        if isinstance(pattern, irl.PEnum) and self.enum_variant(pattern.path) is not None:
+        if (
+            isinstance(pattern, irl.PEnum)
+            and self.enum_variant(pattern.path) is not None
+        ):
             owner, _, variant = self.enum_variant(pattern.path)
             payload = dict(self.enums[owner]).get(variant)
             decls: list[str] = []
             for position, sub in enumerate(pattern.args):
                 if not isinstance(sub, irl.PIdent):
                     raise self.fail("a nested payload pattern has no C form", pattern)
-                fallback = payload[position] if payload and position < len(payload) else Ty("unknown")
+                fallback = (
+                    payload[position]
+                    if payload and position < len(payload)
+                    else Ty("unknown")
+                )
                 ty = sub.ty if sub.ty is not None and sub.ty.is_known else fallback
                 decls.append(
                     f"{self.c_type(ty, f'binding {sub.name}')} {sub.name} = {code}.payload.{variant}._{position};"
@@ -642,7 +722,9 @@ class C99Lane(Lane):
                 return [], []
             if isinstance(payload, irl.PIdent):
                 ty = payload.ty or Ty("unknown")
-                return [f"{self.c_type(ty, f'binding {payload.name}')} {payload.name} = {code}.value;"], []
+                return [
+                    f"{self.c_type(ty, f'binding {payload.name}')} {payload.name} = {code}.value;"
+                ], []
             raise self.fail("a nested payload pattern has no C form", pattern)
         raise self.fail("this pattern has no C binding", pattern)
 
@@ -702,7 +784,9 @@ class C99Lane(Lane):
         if kind is irl.EIndex:
             return f"{self.indexable(expr.receiver)}[{self.expr(expr.index)}]"
         if kind is irl.EStructInit:
-            fields = ", ".join(f".{name} = {self.expr(value)}" for name, value in expr.fields)
+            fields = ", ".join(
+                f".{name} = {self.expr(value)}" for name, value in expr.fields
+            )
             if expr.rest is None:
                 return f"(Pl_{expr.path}){{ {fields} }}"
             # `Struct { ..base, x: 1 }`: copy the base, then override the listed fields.
@@ -751,11 +835,15 @@ class C99Lane(Lane):
             raise self.fail("`raise` needs the catch path this lane omits", expr)
         if kind is irl.EOk:
             ty = expr.ty
-            name = self.payload_name(ty.args[0] if ty is not None and ty.args else Ty("unknown"))
+            name = self.payload_name(
+                ty.args[0] if ty is not None and ty.args else Ty("unknown")
+            )
             return f"_pl_res_{name}_ok({self.expr(expr.value)})"
         if kind is irl.EErr:
             ty = expr.ty
-            name = self.payload_name(ty.args[0] if ty is not None and ty.args else Ty("unknown"))
+            name = self.payload_name(
+                ty.args[0] if ty is not None and ty.args else Ty("unknown")
+            )
             return f"_pl_res_{name}_err({self.expr(expr.value)})"
         if kind is irl.ETryOp:
             return self.expr_try(expr)
@@ -805,7 +893,18 @@ class C99Lane(Lane):
 
     def wrap(self, expr: irl.Expr | None) -> str:
         code = self.expr(expr)
-        if isinstance(expr, (irl.EBinary, irl.EUnary, irl.EIf, irl.EMatch, irl.EBlock, irl.EAssign, irl.ECompoundAssign)):
+        if isinstance(
+            expr,
+            (
+                irl.EBinary,
+                irl.EUnary,
+                irl.EIf,
+                irl.EMatch,
+                irl.EBlock,
+                irl.EAssign,
+                irl.ECompoundAssign,
+            ),
+        ):
             return f"({code})"
         return code
 
@@ -830,7 +929,9 @@ class C99Lane(Lane):
             owner, index, variant = found
             table = dict(self.enums[owner])
             return self.enum_literal(
-                owner, index, variant,
+                owner,
+                index,
+                variant,
                 [self.expr(arg) for arg in expr.args],
                 table.get(variant),
             )
@@ -945,23 +1046,53 @@ class C99Lane(Lane):
             elif step == "call":
                 current = self.method_type(current, argument[0])
             else:
-                current = current.args[0] if current.kind in {"arr", "vec"} and current.args else Ty("unknown")
+                current = (
+                    current.args[0]
+                    if current.kind in {"arr", "vec"} and current.args
+                    else Ty("unknown")
+                )
         return current
 
     def expr_chain(self, expr: irl.EOptChain) -> str:
         result_ty = opt(self.chain_result_type(expr))
         settled = expr.ty
-        if settled is not None and settled.kind == "opt" and settled.args and settled.args[0].is_known:
+        if (
+            settled is not None
+            and settled.kind == "opt"
+            and settled.args
+            and settled.args[0].is_known
+        ):
             result_ty = settled
         if result_ty.args and not result_ty.args[0].is_known:
-            raise self.fail("a chain whose payload type the shared pass did not settle", expr)
+            raise self.fail(
+                "a chain whose payload type the shared pass did not settle", expr
+            )
         carry = self.temp("c")
-        lines = [f"{self.c_type(result_ty, 'chain result')} {carry} = {self.none_for(result_ty)};"]
-        self.chain_body(lines, self.expr(expr.base), expr.base.ty or Ty("unknown"), list(expr.steps), result_ty, carry, 0)
+        lines = [
+            f"{self.c_type(result_ty, 'chain result')} {carry} = {self.none_for(result_ty)};"
+        ]
+        self.chain_body(
+            lines,
+            self.expr(expr.base),
+            expr.base.ty or Ty("unknown"),
+            list(expr.steps),
+            result_ty,
+            carry,
+            0,
+        )
         lines.append(f"{carry};")
         return "({ " + " ".join(lines) + " })"
 
-    def chain_body(self, lines: list[str], base: str, base_ty: Ty, steps: list, result_ty: Ty, carry: str, depth: int) -> None:
+    def chain_body(
+        self,
+        lines: list[str],
+        base: str,
+        base_ty: Ty,
+        steps: list,
+        result_ty: Ty,
+        carry: str,
+        depth: int,
+    ) -> None:
         if base_ty.kind != "opt":
             raise self.fail("a `?.` whose base is not an Option")
         payload = base_ty.args[0] if base_ty.args else Ty("unknown")
@@ -976,11 +1107,21 @@ class C99Lane(Lane):
         if step == "field":
             next_ty = self.field_type(payload, argument)
             if remaining:
-                self.chain_body(lines, f"{storage}.{argument}", next_ty, remaining, result_ty, carry, depth + 1)
+                self.chain_body(
+                    lines,
+                    f"{storage}.{argument}",
+                    next_ty,
+                    remaining,
+                    result_ty,
+                    carry,
+                    depth + 1,
+                )
             elif next_ty.kind == "opt":
                 lines.append(f"{carry} = {storage}.{argument};")
             else:
-                lines.append(f"{carry} = {self.some_for(result_ty, f'{storage}.{argument}')};")
+                lines.append(
+                    f"{carry} = {self.some_for(result_ty, f'{storage}.{argument}')};"
+                )
             lines.append("}")
             return
         if step == "call":
@@ -989,7 +1130,9 @@ class C99Lane(Lane):
             call = f"Pl_{payload.name}_{method}({storage}{', ' if rendered else ''}{rendered})"
             next_ty = self.method_type(payload, method)
             if remaining:
-                self.chain_body(lines, call, next_ty, remaining, result_ty, carry, depth + 1)
+                self.chain_body(
+                    lines, call, next_ty, remaining, result_ty, carry, depth + 1
+                )
                 lines.append("}")
                 return
             if next_ty.kind == "opt":
@@ -999,11 +1142,23 @@ class C99Lane(Lane):
             lines.append("}")
             return
         if step == "index":
-            element = payload.args[0] if payload.kind in {"arr", "vec"} and payload.args else Ty("unknown")
+            element = (
+                payload.args[0]
+                if payload.kind in {"arr", "vec"} and payload.args
+                else Ty("unknown")
+            )
             next_ty = element
             rendered = f"{storage}.data[{self.expr(argument)}]"
             if remaining:
-                self.chain_body(lines, rendered, Ty("arr", (next_ty,)), remaining, result_ty, carry, depth + 1)
+                self.chain_body(
+                    lines,
+                    rendered,
+                    Ty("arr", (next_ty,)),
+                    remaining,
+                    result_ty,
+                    carry,
+                    depth + 1,
+                )
                 lines.append("}")
                 return
             if result_ty.kind == "opt":
@@ -1079,7 +1234,9 @@ class C99Lane(Lane):
             if code and code != "0":
                 lines.append(f"{code};")
 
-    def branch_value(self, block: irl.Block, tmp: str, lines: list[str], ty: Ty | None = None) -> None:
+    def branch_value(
+        self, block: irl.Block, tmp: str, lines: list[str], ty: Ty | None = None
+    ) -> None:
         for stmt in block.stmts:
             self.sub_stmt(stmt, lines)
         if block.tail is not None:
@@ -1104,7 +1261,9 @@ class C99Lane(Lane):
         subject = self.temp("ils")
         lines = ["({"]
         value = self.expr(expr.value)
-        lines.append(f"{self.c_type(expr.value.ty, 'if let subject')} {subject} = {value};")
+        lines.append(
+            f"{self.c_type(expr.value.ty, 'if let subject')} {subject} = {value};"
+        )
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'if let result')} {tmp};")
         cond = self.test(expr.pattern, subject)
@@ -1130,7 +1289,9 @@ class C99Lane(Lane):
         tmp = self.temp("m")
         subject = self.temp("ms")
         lines = ["({"]
-        lines.append(f"{self.c_type(expr.scrutinee.ty, 'match subject')} {subject} = {self.expr(expr.scrutinee)};")
+        lines.append(
+            f"{self.c_type(expr.scrutinee.ty, 'match subject')} {subject} = {self.expr(expr.scrutinee)};"
+        )
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'match result')} {tmp};")
         first = True
@@ -1241,10 +1402,18 @@ class C99Lane(Lane):
             storage = self.temp("wlv")
             self.out.line("while (1) {")
             with self.out.indent():
-                self.out.line(f"{self.c_type(ty, 'while let subject')} {subject} = {self.expr(expr.value)};")
+                self.out.line(
+                    f"{self.c_type(ty, 'while let subject')} {subject} = {self.expr(expr.value)};"
+                )
                 self.out.line(f"{self.c_type(payload, 'while let payload')} {storage};")
-                self.out.line(f"if (!{self.take_name(ty)}({subject}, &{storage})) {{ break; }}")
-                container = subject if isinstance(expr.pattern, (irl.PEnum, irl.PPath)) else storage
+                self.out.line(
+                    f"if (!{self.take_name(ty)}({subject}, &{storage})) {{ break; }}"
+                )
+                container = (
+                    subject
+                    if isinstance(expr.pattern, (irl.PEnum, irl.PPath))
+                    else storage
+                )
                 decls, assigns = self.bind(expr.pattern, container)
                 for line in decls:
                     self.out.line(line)
@@ -1286,10 +1455,14 @@ class C99Lane(Lane):
         subject = self.temp("wl")
         storage = self.temp("wlv")
         lines = ["({", "while (1) {"]
-        lines.append(f"{self.c_type(ty, 'while let subject')} {subject} = {self.expr(expr.value)};")
+        lines.append(
+            f"{self.c_type(ty, 'while let subject')} {subject} = {self.expr(expr.value)};"
+        )
         lines.append(f"{self.c_type(payload, 'while let payload')} {storage};")
         lines.append(f"if (!{self.take_name(ty)}({subject}, &{storage})) {{ break; }}")
-        container = subject if isinstance(expr.pattern, (irl.PEnum, irl.PPath)) else storage
+        container = (
+            subject if isinstance(expr.pattern, (irl.PEnum, irl.PPath)) else storage
+        )
         decls, assigns = self.bind(expr.pattern, container)
         lines.extend(decls)
         lines.extend(assigns)
@@ -1314,7 +1487,10 @@ class C99Lane(Lane):
         end = self.expr(iterable.end)
         op = "<=" if iterable.inclusive else "<"
         var = expr.pattern.name
-        lines = ["({", f"for (long long {var} = {start}; {var} {op} {end}; {var} += 1) {{"]
+        lines = [
+            "({",
+            f"for (long long {var} = {start}; {var} {op} {end}; {var} += 1) {{",
+        ]
         self.block_to_lines(expr.body, lines)
         lines.append("}")
         lines.append("})")
@@ -1322,7 +1498,9 @@ class C99Lane(Lane):
 
     # -- vectors and results ---------------------------------------------
 
-    def vec_method(self, expr: irl.EMethod, ty: Ty, recv: str, name: str, args: list[str]) -> str:
+    def vec_method(
+        self, expr: irl.EMethod, ty: Ty, recv: str, name: str, args: list[str]
+    ) -> str:
         """An array and a vector are the same value here, so one method table serves both."""
         if not ty.args:
             raise self.fail(f"{ty.text} with no element type", expr)
@@ -1353,7 +1531,9 @@ class C99Lane(Lane):
         out = Emitter()
         for name, element in sorted(self.vecs.items()):
             storage = self.c_type(element, f"Vec<{element.text}> element")
-            out.line(f"typedef struct {{ {storage} *data; long long len; long long cap; }} _PlVec_{name};")
+            out.line(
+                f"typedef struct {{ {storage} *data; long long len; long long cap; }} _PlVec_{name};"
+            )
         return out.text().rstrip("\n")
 
     def vec_decls(self) -> str:
@@ -1363,34 +1543,52 @@ class C99Lane(Lane):
             option = self.c_type(opt(element), "Vec payload Option")
             out.line(f"static _PlVec_{name} _pl_vec_{name}_new(void) {{")
             with out.indent():
-                out.line(f"_PlVec_{name} out; out.data = NULL; out.len = 0; out.cap = 0; return out;")
+                out.line(
+                    f"_PlVec_{name} out; out.data = NULL; out.len = 0; out.cap = 0; return out;"
+                )
             out.line("}")
-            out.line(f"static _PlVec_{name} _pl_vec_{name}_from({storage} *items, long long count) {{")
+            out.line(
+                f"static _PlVec_{name} _pl_vec_{name}_from({storage} *items, long long count) {{"
+            )
             with out.indent():
                 out.line(f"_PlVec_{name} out = _pl_vec_{name}_new();")
-                out.line(f"if (count > 0) {{")
+                out.line("if (count > 0) {")
                 with out.indent():
-                    out.line(f"out.data = ({storage} *)malloc(sizeof({storage}) * (size_t)count);")
-                    out.line("memcpy(out.data, items, sizeof(" + storage + ") * (size_t)count);")
+                    out.line(
+                        f"out.data = ({storage} *)malloc(sizeof({storage}) * (size_t)count);"
+                    )
+                    out.line(
+                        "memcpy(out.data, items, sizeof("
+                        + storage
+                        + ") * (size_t)count);"
+                    )
                     out.line("out.len = count; out.cap = count;")
                 out.line("}")
                 out.line("return out;")
             out.line("}")
-            out.line(f"static void _pl_vec_{name}_reserve(_PlVec_{name} *vec, long long need) {{")
+            out.line(
+                f"static void _pl_vec_{name}_reserve(_PlVec_{name} *vec, long long need) {{"
+            )
             with out.indent():
                 out.line("if (vec->cap >= need) { return; }")
                 out.line("long long cap = vec->cap > 0 ? vec->cap : 4;")
                 out.line("while (cap < need) { cap *= 2; }")
-                out.line(f"vec->data = ({storage} *)realloc(vec->data, sizeof({storage}) * (size_t)cap);")
+                out.line(
+                    f"vec->data = ({storage} *)realloc(vec->data, sizeof({storage}) * (size_t)cap);"
+                )
                 out.line("vec->cap = cap;")
             out.line("}")
-            out.line(f"static void _pl_vec_{name}_push(_PlVec_{name} *vec, {storage} item) {{")
+            out.line(
+                f"static void _pl_vec_{name}_push(_PlVec_{name} *vec, {storage} item) {{"
+            )
             with out.indent():
                 out.line(f"_pl_vec_{name}_reserve(vec, vec->len + 1);")
                 out.line("vec->data[vec->len] = item;")
                 out.line("vec->len += 1;")
             out.line("}")
-            out.line(f"static long long _pl_vec_{name}_len(_PlVec_{name} vec) {{ return vec.len; }}")
+            out.line(
+                f"static long long _pl_vec_{name}_len(_PlVec_{name} vec) {{ return vec.len; }}"
+            )
             out.line(f"static {option} _pl_vec_{name}_pop(_PlVec_{name} *vec) {{")
             with out.indent():
                 out.line(f"if (vec->len <= 0) {{ return _pl_opt_{name}_none(); }}")
@@ -1407,9 +1605,13 @@ class C99Lane(Lane):
                 out.line(f"if (vec.len <= 0) {{ return _pl_opt_{name}_none(); }}")
                 out.line(f"return _pl_opt_{name}_some(vec.data[vec.len - 1]);")
             out.line("}")
-            out.line(f"static {option} _pl_vec_{name}_get(_PlVec_{name} vec, long long index) {{")
+            out.line(
+                f"static {option} _pl_vec_{name}_get(_PlVec_{name} vec, long long index) {{"
+            )
             with out.indent():
-                out.line(f"if (index < 0 || index >= vec.len) {{ return _pl_opt_{name}_none(); }}")
+                out.line(
+                    f"if (index < 0 || index >= vec.len) {{ return _pl_opt_{name}_none(); }}"
+                )
                 out.line(f"return _pl_opt_{name}_some(vec.data[index]);")
             out.line("}")
         return out.text().rstrip("\n")
@@ -1418,31 +1620,47 @@ class C99Lane(Lane):
         out = Emitter()
         for name, value_ty in sorted(self.results.items()):
             storage = self.c_type(value_ty, f"Result<{value_ty.text}, _> value")
-            out.line(f"typedef struct {{ bool ok; {storage} value; long long error; }} _PlRes_{name};")
+            out.line(
+                f"typedef struct {{ bool ok; {storage} value; long long error; }} _PlRes_{name};"
+            )
             out.line(f"static _PlRes_{name} _pl_res_{name}_ok({storage} value) {{")
             with out.indent():
-                out.line(f"_PlRes_{name} out; out.ok = true; out.value = value; out.error = 0; return out;")
+                out.line(
+                    f"_PlRes_{name} out; out.ok = true; out.value = value; out.error = 0; return out;"
+                )
             out.line("}")
             out.line(f"static _PlRes_{name} _pl_res_{name}_err(long long error) {{")
             with out.indent():
-                out.line(f"_PlRes_{name} out; out.ok = false; out.value = {self.zero(value_ty)}; out.error = error; return out;")
+                out.line(
+                    f"_PlRes_{name} out; out.ok = false; out.value = {self.zero(value_ty)}; out.error = error; return out;"
+                )
             out.line("}")
-            out.line(f"static bool _pl_res_{name}_is_ok(_PlRes_{name} value) {{ return value.ok; }}")
-            out.line(f"static bool _pl_res_{name}_is_err(_PlRes_{name} value) {{ return !value.ok; }}")
+            out.line(
+                f"static bool _pl_res_{name}_is_ok(_PlRes_{name} value) {{ return value.ok; }}"
+            )
+            out.line(
+                f"static bool _pl_res_{name}_is_err(_PlRes_{name} value) {{ return !value.ok; }}"
+            )
             out.line(f"static {storage} _pl_res_{name}_unwrap(_PlRes_{name} value) {{")
             with out.indent():
                 out.line("if (!value.ok) {")
                 with out.indent():
-                    out.line('fprintf(stderr, "unwrap on an Err(%lld) Result\\n", value.error);')
+                    out.line(
+                        'fprintf(stderr, "unwrap on an Err(%lld) Result\\n", value.error);'
+                    )
                     out.line("exit(1);")
                 out.line("}")
                 out.line("return value.value;")
             out.line("}")
-            out.line(f"static {storage} _pl_res_{name}_unwrap_or(_PlRes_{name} value, {storage} fallback) {{")
+            out.line(
+                f"static {storage} _pl_res_{name}_unwrap_or(_PlRes_{name} value, {storage} fallback) {{"
+            )
             with out.indent():
                 out.line("return value.ok ? value.value : fallback;")
             out.line("}")
-            out.line(f"static _PlRes_{name} _pl_res_{name}_propagate_error(_PlRes_{name} value) {{ return value; }}")
+            out.line(
+                f"static _PlRes_{name} _pl_res_{name}_propagate_error(_PlRes_{name} value) {{ return value; }}"
+            )
         return out.text().rstrip("\n")
 
     # -- printing --------------------------------------------------------
@@ -1472,7 +1690,9 @@ class C99Lane(Lane):
             escaped = [piece.replace("%", "%%") for piece in pieces]
             conversions = [self.conversion(arg.ty) for arg in args[1:]]
             if len(conversions) != count:
-                raise self.fail("a format string whose placeholder count does not match its arguments")
+                raise self.fail(
+                    "a format string whose placeholder count does not match its arguments"
+                )
             body = escaped[0]
             for index, conv in enumerate(conversions):
                 body += conv + escaped[index + 1]

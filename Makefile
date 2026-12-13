@@ -20,7 +20,7 @@ ARTIFACTS ?= .artifacts
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
-        corner-cases corner-cases-check lowering-diff check-lowering
+        corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -37,6 +37,7 @@ help:
 	@echo "make corner-cases expand those records into tests/cases/bug"
 	@echo "make lowering-diff  three-way report: reference tree vs both lane seams"
 	@echo "make check-lowering  that report plus its tests, as a gate"
+	@echo "make check-shared-lowering  the emitting half: three lanes vs the reference stdout (compiles C and Zig)"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -86,6 +87,11 @@ check-lowering:
 		tests/test_lowering_adapter.py tests/test_lowering_golden.py \
 		tests/test_lowering_coverage.py
 	$(PYTHON) tools/lowering_report.py
+
+# Slow on purpose: every corpus case is compiled with cc and zig and its
+# stdout compared to the reference backend. Not part of `make check`.
+check-shared-lowering:
+	$(PYTEST) -q tests/test_shared_lowering.py
 	$(PYTHON) tools/lowering_golden.py
 	$(PYTHON) tools/lowering_coverage.py --check
 

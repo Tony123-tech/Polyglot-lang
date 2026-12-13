@@ -19,7 +19,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -49,11 +49,12 @@ def _module(name: str):
     return driver.lower_text(_path(name).read_text(encoding="utf-8"))
 
 
-@lru_cache(maxsize=None)
+@cache
 def _reference(name: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "api.cli", "run", str(_path(name))],
         cwd=str(ROOT.parent),
+        check=False,
         capture_output=True,
         text=True,
         timeout=120,
@@ -87,9 +88,20 @@ def test_every_expression_carries_a_settled_type(name: str) -> None:
     for node in irl.walk(module.items):
         if isinstance(node, irl.Expr) and isinstance(
             node,
-            (irl.EInt, irl.EStr, irl.EBool, irl.EChar, irl.EVar, irl.ECall, irl.EMethod, irl.EField),
+            (
+                irl.EInt,
+                irl.EStr,
+                irl.EBool,
+                irl.EChar,
+                irl.EVar,
+                irl.ECall,
+                irl.EMethod,
+                irl.EField,
+            ),
         ):
-            assert node.ty is not None, f"{type(node).__name__} at {node.loc} has no type"
+            assert node.ty is not None, (
+                f"{type(node).__name__} at {node.loc} has no type"
+            )
 
 
 def test_the_lane_table_names_its_holes() -> None:
@@ -111,7 +123,11 @@ def test_the_python_lane_matches_the_reference_stdout(name: str) -> None:
         pytest.skip(f"the reference backend refused {name}")
     text = driver.emit(_module(name), "python", source_name=f"{name}.poly")
     finished = subprocess.run(
-        [sys.executable, "-c", text], capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", text],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
     assert finished.returncode == 0, finished.stderr
     assert finished.stdout == reference.stdout
@@ -120,7 +136,11 @@ def test_the_python_lane_matches_the_reference_stdout(name: str) -> None:
 def test_the_python_lane_runs_the_program_the_reference_refuses() -> None:
     text = driver.emit(_module("defers"), "python", source_name="defers.poly")
     finished = subprocess.run(
-        [sys.executable, "-c", text], capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", text],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
     assert finished.returncode == 0, finished.stderr
     assert finished.stdout == DEFERS_EXPECTED
@@ -136,7 +156,9 @@ def _cc() -> str | None:
 
 
 @pytest.mark.parametrize("name", ORACLED)
-def test_the_c99_lane_compiles_and_matches_the_reference(name: str, tmp_path: Path) -> None:
+def test_the_c99_lane_compiles_and_matches_the_reference(
+    name: str, tmp_path: Path
+) -> None:
     compiler = _cc()
     if compiler is None:
         pytest.skip("no C compiler on this machine")
@@ -148,13 +170,25 @@ def test_the_c99_lane_compiles_and_matches_the_reference(name: str, tmp_path: Pa
     binary = tmp_path / name
     source.write_text(text, encoding="utf-8")
     build = subprocess.run(
-        [compiler, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-         "-o", str(binary), str(source)],
+        [
+            compiler,
+            "-std=gnu11",
+            "-Wall",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-variable",
+            "-o",
+            str(binary),
+            str(source),
+        ],
+        check=False,
         capture_output=True,
         text=True,
     )
     assert build.returncode == 0, build.stderr
-    finished = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
+    finished = subprocess.run(
+        [str(binary)], check=False, capture_output=True, text=True, timeout=120
+    )
     assert finished.returncode == 0
     assert finished.stdout == reference.stdout
 
@@ -172,7 +206,9 @@ def test_the_c99_lane_refuses_the_exception_surface_by_name() -> None:
 
 
 @pytest.mark.parametrize("name", ORACLED)
-def test_the_zig_lane_compiles_and_matches_the_reference(name: str, tmp_path: Path) -> None:
+def test_the_zig_lane_compiles_and_matches_the_reference(
+    name: str, tmp_path: Path
+) -> None:
     zig = _zig()
     if zig is None:
         pytest.skip("no zig on this machine")
@@ -185,12 +221,15 @@ def test_the_zig_lane_compiles_and_matches_the_reference(name: str, tmp_path: Pa
     source.write_text(text, encoding="utf-8")
     build = subprocess.run(
         [zig, "build-exe", "-lc", f"-femit-bin={binary}", str(source)],
+        check=False,
         capture_output=True,
         text=True,
         timeout=300,
     )
     assert build.returncode == 0, build.stderr
-    finished = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
+    finished = subprocess.run(
+        [str(binary)], check=False, capture_output=True, text=True, timeout=120
+    )
     assert finished.returncode == 0
     assert finished.stdout == reference.stdout
 
@@ -211,11 +250,26 @@ def test_emit_writes_the_text_to_a_file(tmp_path: Path) -> None:
     from api.cli import main
 
     out = tmp_path / "chains.c"
-    assert main(["lowering", "emit", str(_path("chains")), "--lane", "c99", "--out", str(out)]) == 0
+    assert (
+        main(
+            [
+                "lowering",
+                "emit",
+                str(_path("chains")),
+                "--lane",
+                "c99",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
     assert "pl_main" in out.read_text(encoding="utf-8")
 
 
-def test_emit_prints_a_refusal_with_its_code(capsys: pytest.CaptureFixture[str]) -> None:
+def test_emit_prints_a_refusal_with_its_code(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     from api.cli import main
 
     assert main(["lowering", "emit", str(_path("defers")), "--lane", "zig"]) == 1

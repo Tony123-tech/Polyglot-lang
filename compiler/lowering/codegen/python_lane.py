@@ -351,8 +351,20 @@ class PythonLane(Lane):
             value = self.expr(item.value) if item.value is not None else "None"
             self.out.line(f"{item.name} = {value}")
             self.out.blank()
-        elif isinstance(item, (irl.IUnit, irl.ITypeAlias, irl.IUse, irl.IImport, irl.IInclude, irl.ITrait)):
-            self.out.line(f"# {type(item).__name__} {getattr(item, 'name', '')} has no run-time form.")
+        elif isinstance(
+            item,
+            (
+                irl.IUnit,
+                irl.ITypeAlias,
+                irl.IUse,
+                irl.IImport,
+                irl.IInclude,
+                irl.ITrait,
+            ),
+        ):
+            self.out.line(
+                f"# {type(item).__name__} {getattr(item, 'name', '')} has no run-time form."
+            )
         elif isinstance(item, irl.IMod):
             for sub in item.items or []:
                 self.item(sub)
@@ -368,7 +380,11 @@ class PythonLane(Lane):
         self.out.line(f"class {item.name}:")
         with self.out.indent():
             self.out.line(f'"""A lowered {kind}."""')
-            self.out.line("__slots__ = (" + ", ".join(repr(name) for name in names) + ")" if names else "pass")
+            self.out.line(
+                "__slots__ = (" + ", ".join(repr(name) for name in names) + ")"
+                if names
+                else "pass"
+            )
             if names:
                 self.out.line("")
                 self.out.line(f"def __init__(self, {', '.join(names)}):")
@@ -379,7 +395,13 @@ class PythonLane(Lane):
                 self.out.line("def __repr__(self):")
                 with self.out.indent():
                     body = ", ".join(f"{name}=%r" for name in names)
-                    self.out.line(f'return "{item.name}({body})" % (' + ", ".join(f"self.{name}" for name in names) + ",)" if names else "")
+                    self.out.line(
+                        f'return "{item.name}({body})" % ('
+                        + ", ".join(f"self.{name}" for name in names)
+                        + ",)"
+                        if names
+                        else ""
+                    )
                 self.out.line("")
                 self.out.line("def __eq__(self, other):")
                 with self.out.indent():
@@ -387,8 +409,11 @@ class PythonLane(Lane):
                     with self.out.indent():
                         self.out.line("return NotImplemented")
                     self.out.line(
-                        "return (" + ", ".join(f"self.{name}" for name in names) + ",) == ("
-                        + ", ".join(f"other.{name}" for name in names) + ",)"
+                        "return ("
+                        + ", ".join(f"self.{name}" for name in names)
+                        + ",) == ("
+                        + ", ".join(f"other.{name}" for name in names)
+                        + ",)"
                     )
             for method in self.impl_methods.get(item.name, []):
                 self.out.line("")
@@ -415,7 +440,9 @@ class PythonLane(Lane):
                 self.out.line(f"if not isinstance(other, {item.name}):")
                 with self.out.indent():
                     self.out.line("return NotImplemented")
-                self.out.line("return (self.tag, self.payload) == (other.tag, other.payload)")
+                self.out.line(
+                    "return (self.tag, self.payload) == (other.tag, other.payload)"
+                )
             for name, payload in item.variants:
                 self.out.line("")
                 self.out.line("@staticmethod")
@@ -424,7 +451,9 @@ class PythonLane(Lane):
                     self.out.line(f"return {item.name}({name!r}, payload)")
         self.out.blank()
 
-    def function(self, fn: irl.IFn, owner: str | None = None, in_class: bool = False) -> None:
+    def function(
+        self, fn: irl.IFn, owner: str | None = None, in_class: bool = False
+    ) -> None:
         if fn.body is None:
             raise self.refuse(fn, "a bodyless declaration is a foreign import")
         self.fn = fn
@@ -521,9 +550,7 @@ class PythonLane(Lane):
             self.out.line(f"if not ({cond}):")
             with self.out.indent():
                 self.block_stmts(stmt.else_block)
-        elif isinstance(stmt, irl.SDefer):
-            self.defer_body(stmt)
-        elif isinstance(stmt, irl.SErrDefer):
+        elif isinstance(stmt, (irl.SDefer, irl.SErrDefer)):
             self.defer_body(stmt)
         elif isinstance(stmt, irl.SCatch):
             self.stmt_catch(stmt)
@@ -534,7 +561,9 @@ class PythonLane(Lane):
 
     def stmt_let(self, stmt: irl.SLet) -> None:
         if stmt.bang:
-            raise self.refuse(stmt, "`let!` needs a scope construct this lane has not lowered")
+            raise self.refuse(
+                stmt, "`let!` needs a scope construct this lane has not lowered"
+            )
         if stmt.value is None:
             raise self.refuse(stmt, "a binding without a value")
         code = self.expr(stmt.value)
@@ -588,7 +617,11 @@ class PythonLane(Lane):
             self.block_stmts(stmt.handler)
 
     def is_temp(self, code: str) -> bool:
-        return code.startswith("_") and code[1:2].isalpha() and code.endswith(tuple("0123456789"))
+        return (
+            code.startswith("_")
+            and code[1:2].isalpha()
+            and code.endswith(tuple("0123456789"))
+        )
 
     # -- patterns ---------------------------------------------------------
 
@@ -598,7 +631,9 @@ class PythonLane(Lane):
         self.out.line(f"{tmp} = {code}")
         return tmp
 
-    def pattern_bind(self, pattern: irl.Pat, code: str, strict: bool = False) -> tuple[str, list[str]]:
+    def pattern_bind(
+        self, pattern: irl.Pat, code: str, strict: bool = False
+    ) -> tuple[str, list[str]]:
         """A Python condition for the pattern plus the bindings it introduces.
 
         *code* is wrapped in parentheses on every use: a rendered operand can be
@@ -638,7 +673,6 @@ class PythonLane(Lane):
             return "True", binds
         if isinstance(pattern, irl.PEnum):
             leaf = pattern.path.split("::")[-1]
-            owner = pattern.path.split("::")[-2] if "::" in pattern.path else ""
             if leaf == "Some":
                 cond = f"{code}.some"
                 binds: list[str] = []
@@ -662,7 +696,9 @@ class PythonLane(Lane):
                 return f"not {code}.is_ok()", binds
             binds = []
             for index, arg in enumerate(pattern.args):
-                _c, arg_binds = self.pattern_bind(arg, f"{code}.payload[{index}]", strict)
+                _c, arg_binds = self.pattern_bind(
+                    arg, f"{code}.payload[{index}]", strict
+                )
                 binds.extend(arg_binds)
             return f"{code}.tag == {leaf!r}", binds
         if isinstance(pattern, irl.PStruct):
@@ -724,13 +760,22 @@ class PythonLane(Lane):
         if kind is irl.EOptChain:
             return self.expr_chain(expr)
         if kind is irl.EStructInit:
-            args = ", ".join(f"{name}={self.expr(value)}" for name, value in expr.fields)
-            if expr.path in self.enum_variants or expr.path.split("::")[0] in self.enum_variants:
-                raise self.refuse(expr, "enum construction is spelled `Enum::Variant(..)`")
+            args = ", ".join(
+                f"{name}={self.expr(value)}" for name, value in expr.fields
+            )
+            if (
+                expr.path in self.enum_variants
+                or expr.path.split("::")[0] in self.enum_variants
+            ):
+                raise self.refuse(
+                    expr, "enum construction is spelled `Enum::Variant(..)`"
+                )
             return f"{expr.path}({args})"
         if kind is irl.EStructUpdate:
             tmp = self.temp("w")
-            args = ", ".join(f"{name}={self.expr(value)}" for name, value in expr.fields)
+            args = ", ".join(
+                f"{name}={self.expr(value)}" for name, value in expr.fields
+            )
             self.out.line(f"{tmp} = _pl_with({self.expr(expr.base)}, {args})")
             return tmp
         if kind is irl.ETuple:
@@ -745,7 +790,11 @@ class PythonLane(Lane):
             if expr.end is None:
                 raise self.refuse(expr, "an open-ended range")
             end = self.expr(expr.end)
-            return f"range({start}, {end} + 1)" if expr.inclusive else f"range({start}, {end})"
+            return (
+                f"range({start}, {end} + 1)"
+                if expr.inclusive
+                else f"range({start}, {end})"
+            )
         if kind is irl.EUnary:
             operand = self.expr(expr.operand)
             if expr.op in {"&", "&mut", "*"}:
@@ -821,7 +870,9 @@ class PythonLane(Lane):
         if kind is irl.EAwait:
             return self.expr(expr.expr)
         if kind is irl.EClosure:
-            raise self.refuse(expr, "a closure needs capture conversion, which this lane omits")
+            raise self.refuse(
+                expr, "a closure needs capture conversion, which this lane omits"
+            )
         if kind is irl.EPath:
             name = "::".join(expr.segments)
             if "::" in name:
@@ -854,7 +905,6 @@ class PythonLane(Lane):
         return f"{callee}({', '.join(args)})"
 
     def expr_method(self, expr: irl.EMethod) -> str:
-        receiver = self.expr(expr.receiver)
         recv = self.wrap(expr.receiver)
         args = [self.expr(arg) for arg in expr.args]
         ty = expr.receiver.ty
@@ -863,7 +913,19 @@ class PythonLane(Lane):
         if kind in {"opt", "result"} or kind == "unknown":
             if name == "unwrap_or_else":
                 return f"{recv}.unwrap_or_else(lambda: {args[0]})"
-            if name in {"unwrap", "expect", "unwrap_or", "is_some", "is_none", "is_ok", "is_err", "ok", "ok_or", "clone", "map"}:
+            if name in {
+                "unwrap",
+                "expect",
+                "unwrap_or",
+                "is_some",
+                "is_none",
+                "is_ok",
+                "is_err",
+                "ok",
+                "ok_or",
+                "clone",
+                "map",
+            }:
                 if name == "map":
                     return f"{recv}.map(lambda _pl_v: {args[0]})"
                 return f"{recv}.{name}({', '.join(args)})"
@@ -901,18 +963,26 @@ class PythonLane(Lane):
                 return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
             if name in {"first", "last"}:
                 tmp = self.temp("io")
-                self.out.line(f"{tmp} = {recv}[0] if {recv} else None" if name == "first" else f"{tmp} = {recv}[-1] if {recv} else None")
+                self.out.line(
+                    f"{tmp} = {recv}[0] if {recv} else None"
+                    if name == "first"
+                    else f"{tmp} = {recv}[-1] if {recv} else None"
+                )
                 return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
             if name == "get":
                 tmp = self.temp("get")
                 idx = args[0]
-                self.out.line(f"{tmp} = {recv}[{idx}] if 0 <= {idx} < len({recv}) else None")
+                self.out.line(
+                    f"{tmp} = {recv}[{idx}] if 0 <= {idx} < len({recv}) else None"
+                )
                 return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
             if name in {"clone", "into_iter"}:
                 return recv
         if kind == "struct":
             return f"{recv}.{name}({', '.join(args)})"
-        raise self.refuse(expr, f"`{name}` on {ty.text if ty else '?'} has no lowering here")
+        raise self.refuse(
+            expr, f"`{name}` on {ty.text if ty else '?'} has no lowering here"
+        )
 
     def expr_chain(self, expr: irl.EOptChain) -> str:
         base = self.expr(expr.base)
@@ -995,7 +1065,7 @@ class PythonLane(Lane):
             self.out.line(f"{keyword} {cond}:")
             with self.out.indent():
                 self.out.lines(binds)
-                self.branch_value(arm.body if not isinstance(arm.body, irl.Expr) else arm.body, tmp)
+                self.branch_value(arm.body, tmp)
         self.out.line("else:")
         with self.out.indent():
             self.out.line("pass")
@@ -1020,7 +1090,11 @@ class PythonLane(Lane):
         if label is None:
             return None
         self.temps += 1
-        return {"brk": f"_pl_brk{self.temps}", "cont": f"_pl_cnt{self.temps}", "label": label}
+        return {
+            "brk": f"_pl_brk{self.temps}",
+            "cont": f"_pl_cnt{self.temps}",
+            "label": label,
+        }
 
     def loop_footer(self, flags: dict[str, str] | None) -> None:
         if flags is None:
@@ -1125,22 +1199,28 @@ class PythonLane(Lane):
         if name in {"println", "print"}:
             args = expr.args
             if not args and expr.raw is None:
-                return f"print()" if name == "println" else f"print(end='')"
+                return "print()" if name == "println" else "print(end='')"
             first = args[0] if args else None
             if isinstance(first, irl.EStr) and len(args) >= 1:
-                pieces, count = split_format(first.value)
+                count = split_format(first.value)[1]
                 rest = ", ".join(self.expr(arg) for arg in args[1:])
-                body = pieces[0]
-                for index, piece in enumerate(pieces[1:]):
-                    body += "{}" + piece
-                template = None
                 if count == 0:
                     text = py_string(first.value)
-                    return f"print({text})" if name == "println" else f"print({text}, end='')"
+                    return (
+                        f"print({text})"
+                        if name == "println"
+                        else f"print({text}, end='')"
+                    )
                 call = f"_pl_fmt({py_string(first.value)}, {rest})"
-                return f"print({call})" if name == "println" else f"print({call}, end='')"
+                return (
+                    f"print({call})" if name == "println" else f"print({call}, end='')"
+                )
             rendered = ", ".join(self.expr(arg) for arg in args)
-            return f"print({rendered})" if name == "println" else f"print({rendered}, end='')"
+            return (
+                f"print({rendered})"
+                if name == "println"
+                else f"print({rendered}, end='')"
+            )
         if name == "panic":
             args = expr.args
             message = self.expr(args[0]) if args else py_string("panic")
@@ -1148,7 +1228,9 @@ class PythonLane(Lane):
         if name == "assert":
             args = expr.args
             condition = self.expr(args[0]) if args else "False"
-            message = self.expr(args[1]) if len(args) > 1 else py_string("assertion failed")
+            message = (
+                self.expr(args[1]) if len(args) > 1 else py_string("assertion failed")
+            )
             return f"_pl_assert({condition}, {message})"
         if name == "stringify":
             text = expr.raw or ""

@@ -49,7 +49,9 @@ lower_source = lower_text
 def lane(name: str) -> Lane:
     """Instantiate a lane by name."""
     if name not in LANE_CLASSES:
-        raise KeyError(f"unknown lane {name!r}; known lanes: {', '.join(sorted(LANE_CLASSES))}")
+        raise KeyError(
+            f"unknown lane {name!r}; known lanes: {', '.join(sorted(LANE_CLASSES))}"
+        )
     return LANE_CLASSES[name]()
 
 
@@ -72,7 +74,9 @@ def capabilities(name: str) -> dict[str, str]:
     return dict(lane(name).capabilities)
 
 
-def try_emit(module: irl.Module, name: str, *, source_name: str = "main.poly") -> tuple[str | None, str | None]:
+def try_emit(
+    module: irl.Module, name: str, *, source_name: str = "main.poly"
+) -> tuple[str | None, str | None]:
     """Emit, answering ``(text, error)`` instead of raising."""
     try:
         return emit(module, name, source_name=source_name), None

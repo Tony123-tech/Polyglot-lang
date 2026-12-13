@@ -30,7 +30,7 @@ class Ty:
     """
 
     kind: str
-    args: tuple["Ty", ...] = ()
+    args: tuple[Ty, ...] = ()
     name: str = ""
     mutable: bool = False
 
@@ -200,12 +200,19 @@ def common(left: Ty, right: Ty) -> Ty:
         return left
     if left.is_numeric and right.is_numeric:
         return F64 if "f64" in {left.kind, right.kind} else I64
-    if left.kind == right.kind and left.kind in {"opt", "result", "vec", "arr", "ref"}:
-        # `Some(4)` and `None` join to one `Option<i64>`: the container shape
-        # agrees, only the payload was unknown on one side.
-        if len(left.args) == len(right.args) and left.args:
-            merged = tuple(common(left_arg, right_arg) for left_arg, right_arg in zip(left.args, right.args))
-            return Ty(left.kind, merged, mutable=left.mutable)
+    # `Some(4)` and `None` join to one `Option<i64>`: the container shape
+    # agrees, only the payload was unknown on one side.
+    if (
+        left.kind == right.kind
+        and left.kind in {"opt", "result", "vec", "arr", "ref"}
+        and len(left.args) == len(right.args)
+        and left.args
+    ):
+        merged = tuple(
+            common(left_arg, right_arg)
+            for left_arg, right_arg in zip(left.args, right.args)
+        )
+        return Ty(left.kind, merged, mutable=left.mutable)
 
     if left.kind == "unit":
         return right
@@ -222,7 +229,9 @@ def common(left: Ty, right: Ty) -> Ty:
 class _Env:
     """A scope chain of name -> Ty, with struct/enum facts attached to the module."""
 
-    def __init__(self, structs: dict[str, Ty], enums: dict[str, list[str]], funcs: dict[str, Ty]):
+    def __init__(
+        self, structs: dict[str, Ty], enums: dict[str, list[str]], funcs: dict[str, Ty]
+    ):
         self.scopes: list[dict[str, Ty]] = [{}]
         self.structs = structs
         self.enums = enums
@@ -255,9 +264,7 @@ def annotate(module: object) -> None:
 
     structs: dict[str, Ty] = {}
     for item in module.items:  # type: ignore[attr-defined]
-        if isinstance(item, irl.IStruct):
-            structs[item.name] = named(item.name)
-        elif isinstance(item, irl.IError):
+        if isinstance(item, (irl.IStruct, irl.IError)):
             structs[item.name] = named(item.name)
     fields: dict[str, dict[str, Ty]] = {
         item.name: {name: parse_type(ty.text) for name, ty, _ in item.fields}
@@ -274,8 +281,15 @@ def annotate(module: object) -> None:
         if isinstance(item, irl.IFn):
             funcs[item.name] = parse_type(item.ret.text) if item.ret else UNIT
     constants: dict[str, Ty] = {
-        item.name: (item.ty.ty if item.ty is not None and item.ty.ty is not None
-                    else (item.value.ty if item.value is not None and item.value.ty is not None else UNKNOWN))
+        item.name: (
+            item.ty.ty
+            if item.ty is not None and item.ty.ty is not None
+            else (
+                item.value.ty
+                if item.value is not None and item.value.ty is not None
+                else UNKNOWN
+            )
+        )
         for item in module.items  # type: ignore[attr-defined]
         if isinstance(item, irl.IConst)
     }
@@ -297,7 +311,7 @@ def annotate(module: object) -> None:
         expr.ty = ty
         return ty
 
-    def _infer(expr: irl.Expr, env: _Env) -> Ty:  # noqa: PLR0911, PLR0912
+    def _infer(expr: irl.Expr, env: _Env) -> Ty:
         kind = type(expr)
         if kind is irl.EInt:
             return I64
@@ -370,7 +384,9 @@ def annotate(module: object) -> None:
             if name == "Ok":
                 return result(infer(expr.args[0], env) if expr.args else UNKNOWN)  # type: ignore[attr-defined]
             if name == "Err":
-                return result(UNKNOWN, infer(expr.args[0], env) if expr.args else UNKNOWN)  # type: ignore[attr-defined]
+                return result(
+                    UNKNOWN, infer(expr.args[0], env) if expr.args else UNKNOWN
+                )  # type: ignore[attr-defined]
             if name in {"print", "println"}:
                 return UNIT
             if name in funcs:
@@ -403,7 +419,9 @@ def annotate(module: object) -> None:
                     current = field_ty(current, payload)
                 elif step == "index":
                     infer(payload, env)
-                    current = current.args[0] if current.kind in {"vec", "arr"} else UNKNOWN
+                    current = (
+                        current.args[0] if current.kind in {"vec", "arr"} else UNKNOWN
+                    )
                 else:
                     name, args = payload
                     for arg in args:
@@ -525,7 +543,7 @@ def annotate(module: object) -> None:
             return UNIT
         return UNKNOWN
 
-    def _method_ty(receiver: Ty, method: str, args, env: _Env) -> Ty:  # noqa: PLR0911
+    def _method_ty(receiver: Ty, method: str, args, env: _Env) -> Ty:
         if receiver.kind == "opt":
             inner = receiver.args[0]
             if method in {"unwrap", "expect"}:
@@ -556,7 +574,14 @@ def annotate(module: object) -> None:
         if receiver.kind == "str":
             if method in {"len", "count"}:
                 return I64
-            if method in {"to_upper", "to_lower", "trim", "clone", "to_owned", "replace"}:
+            if method in {
+                "to_upper",
+                "to_lower",
+                "trim",
+                "clone",
+                "to_owned",
+                "replace",
+            }:
                 return STR
             if method in {"contains", "starts_with", "ends_with"}:
                 return BOOL
@@ -602,7 +627,11 @@ def annotate(module: object) -> None:
             if stmt.value is not None:
                 infer(stmt.value, env)
             declared = stmt.ty.ty if stmt.ty is not None and stmt.ty.ty else None
-            ty = declared or (stmt.value.ty if stmt.value is not None else UNKNOWN) or UNKNOWN
+            ty = (
+                declared
+                or (stmt.value.ty if stmt.value is not None else UNKNOWN)
+                or UNKNOWN
+            )
             bind_pattern(stmt.pattern, ty, env)
             if stmt.else_block is not None:
                 block_ty(stmt.else_block, env)
@@ -649,7 +678,9 @@ def annotate(module: object) -> None:
         if isinstance(pattern, irl.PEnum):
             # A payload pattern binds the payload type, not the container: the
             # arm is entered only when the variant matched.
-            payload = ty.args[0] if ty.kind in {"opt", "result"} and ty.args else UNKNOWN
+            payload = (
+                ty.args[0] if ty.kind in {"opt", "result"} and ty.args else UNKNOWN
+            )
             pattern.ty = ty
             for arg in pattern.args:
                 bind_pattern(arg, payload, env)

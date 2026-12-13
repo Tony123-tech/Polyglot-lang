@@ -13,8 +13,9 @@ refusal is a sentence in a report, a guess is a bug nobody sees.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
-from typing import Iterable
+from typing import ClassVar
 
 LANES: tuple[str, ...] = ("python", "c99", "zig")
 
@@ -150,10 +151,12 @@ class Lane:
     name: str = ""
     #: One line per feature the lane can emit, keyed by a stable name.  The
     #: driver prints this table so a reader knows the boundary before running.
-    capabilities: dict[str, str] = {}
+    capabilities: ClassVar[dict[str, str]] = {}
 
     def emit(self, module: object, *, source_name: str = "main.poly") -> str:
         raise NotImplementedError
 
-    def refuse(self, node: object, detail: str = "") -> "NotLowered":
-        return NotLowered(self.name, type(node).__name__, detail, getattr(node, "loc", None))
+    def refuse(self, node: object, detail: str = "") -> NotLowered:
+        return NotLowered(
+            self.name, type(node).__name__, detail, getattr(node, "loc", None)
+        )

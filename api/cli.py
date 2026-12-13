@@ -1952,7 +1952,12 @@ def _lowering_lanes(args: argparse.Namespace) -> int:
     from compiler.lowering import driver
 
     if getattr(args, "json", False):
-        print(json.dumps({name: driver.capabilities(name) for name in driver.LANE_CLASSES}, indent=2))
+        print(
+            json.dumps(
+                {name: driver.capabilities(name) for name in driver.LANE_CLASSES},
+                indent=2,
+            )
+        )
         return 0
     for name in sorted(driver.LANE_CLASSES):
         print(f"{name}:")

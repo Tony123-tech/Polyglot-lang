@@ -87,7 +87,7 @@ class PIdent(Pat):
 
 @dataclass
 class PLit(Pat):
-    value: "Expr" = None  # type: ignore[assignment]
+    value: Expr = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -120,8 +120,8 @@ class POr(Pat):
 
 @dataclass
 class PRange(Pat):
-    start: "Expr | None" = None
-    end: "Expr | None" = None
+    start: Expr | None = None
+    end: Expr | None = None
     inclusive: bool = False
 
 
@@ -277,7 +277,7 @@ class EOptChain(Expr):
 class EStructInit(Expr):
     path: str = ""
     fields: list[tuple[str, Expr]] = field(default_factory=list)
-    rest: "Expr | None" = None
+    rest: Expr | None = None
     generics: list[TypeText] = field(default_factory=list)
 
 
@@ -305,8 +305,8 @@ class ERepeat(Expr):
 
 @dataclass
 class ERange(Expr):
-    start: "Expr | None" = None
-    end: "Expr | None" = None
+    start: Expr | None = None
+    end: Expr | None = None
     inclusive: bool = False
 
 
@@ -327,22 +327,22 @@ class EClosure(Expr):
 @dataclass
 class EIf(Expr):
     cond: Expr = None  # type: ignore[assignment]
-    then: "Block" = None  # type: ignore[assignment]
-    els: "Block | Expr | None" = None
+    then: Block = None  # type: ignore[assignment]
+    els: Block | Expr | None = None
 
 
 @dataclass
 class EIfLet(Expr):
     pattern: Pat = None  # type: ignore[assignment]
     value: Expr = None  # type: ignore[assignment]
-    then: "Block" = None  # type: ignore[assignment]
-    els: "Block | Expr | None" = None
+    then: Block = None  # type: ignore[assignment]
+    els: Block | Expr | None = None
 
 
 @dataclass
 class Arm(Node):
     pattern: Pat = None  # type: ignore[assignment]
-    guard: "Expr | None" = None
+    guard: Expr | None = None
     body: Expr = None  # type: ignore[assignment]
 
 
@@ -354,19 +354,19 @@ class EMatch(Expr):
 
 @dataclass
 class EBlock(Expr):
-    body: "Block" = None  # type: ignore[assignment]
+    body: Block = None  # type: ignore[assignment]
 
 
 @dataclass
 class ELoop(Expr):
-    body: "Block" = None  # type: ignore[assignment]
+    body: Block = None  # type: ignore[assignment]
     label: str | None = None
 
 
 @dataclass
 class EWhile(Expr):
     cond: Expr = None  # type: ignore[assignment]
-    body: "Block" = None  # type: ignore[assignment]
+    body: Block = None  # type: ignore[assignment]
     label: str | None = None
 
 
@@ -374,8 +374,8 @@ class EWhile(Expr):
 class EWhileLet(Expr):
     pattern: Pat = None  # type: ignore[assignment]
     value: Expr = None  # type: ignore[assignment]
-    body: "Block" = None  # type: ignore[assignment]
-    guard: "Expr | None" = None
+    body: Block = None  # type: ignore[assignment]
+    guard: Expr | None = None
     label: str | None = None
 
 
@@ -383,19 +383,19 @@ class EWhileLet(Expr):
 class EFor(Expr):
     pattern: Pat = None  # type: ignore[assignment]
     iter: Expr = None  # type: ignore[assignment]
-    body: "Block" = None  # type: ignore[assignment]
+    body: Block = None  # type: ignore[assignment]
     label: str | None = None
 
 
 @dataclass
 class EReturn(Expr):
-    value: "Expr | None" = None
+    value: Expr | None = None
     bang: bool = False
 
 
 @dataclass
 class EBreak(Expr):
-    value: "Expr | None" = None
+    value: Expr | None = None
     label: str | None = None
 
 
@@ -472,9 +472,9 @@ class Stmt(Node):
 class SLet(Stmt):
     pattern: Pat = None  # type: ignore[assignment]
     ty: TypeText | None = None
-    value: "Expr | None" = None
+    value: Expr | None = None
     mutable: bool = False
-    else_block: "Block | None" = None
+    else_block: Block | None = None
     bang: bool = False
 
 
@@ -487,36 +487,36 @@ class SExpr(Stmt):
 class SGuardBind(Stmt):
     pattern: Pat = None  # type: ignore[assignment]
     value: Expr = None  # type: ignore[assignment]
-    else_block: "Block" = None  # type: ignore[assignment]
+    else_block: Block = None  # type: ignore[assignment]
 
 
 @dataclass
 class SGuardCheck(Stmt):
     cond: Expr = None  # type: ignore[assignment]
-    else_block: "Block" = None  # type: ignore[assignment]
+    else_block: Block = None  # type: ignore[assignment]
 
 
 @dataclass
 class SDefer(Stmt):
-    body: "Block | Expr" = None  # type: ignore[assignment]
+    body: Block | Expr = None  # type: ignore[assignment]
 
 
 @dataclass
 class SErrDefer(Stmt):
-    body: "Block | Expr" = None  # type: ignore[assignment]
+    body: Block | Expr = None  # type: ignore[assignment]
 
 
 @dataclass
 class SCatch(Stmt):
-    body: "Block" = None  # type: ignore[assignment]
+    body: Block = None  # type: ignore[assignment]
     name: str = ""
     ty: TypeText = None  # type: ignore[assignment]
-    handler: "Block" = None  # type: ignore[assignment]
+    handler: Block = None  # type: ignore[assignment]
 
 
 @dataclass
 class SItem(Stmt):
-    item: "Item" = None  # type: ignore[assignment]
+    item: Item = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -527,7 +527,7 @@ class SUnsupported(Stmt):
 @dataclass
 class Block(Node):
     stmts: list[Stmt] = field(default_factory=list)
-    tail: "Expr | None" = None
+    tail: Expr | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +552,7 @@ class IFn(Item):
     name: str = ""
     params: list[Param] = field(default_factory=list)
     ret: TypeText | None = None
-    body: "Block | None" = None
+    body: Block | None = None
     attrs: list[str] = field(default_factory=list)
     public: bool = False
     is_const: bool = False
@@ -605,7 +605,7 @@ class IImpl(Item):
 class IConst(Item):
     name: str = ""
     ty: TypeText | None = None
-    value: "Expr | None" = None
+    value: Expr | None = None
     static: bool = False
     mutable: bool = False
 
@@ -636,14 +636,14 @@ class IInclude(Item):
 @dataclass
 class IUnit(Item):
     name: str = ""
-    scale: "Expr | None" = None
+    scale: Expr | None = None
     base: str | None = None
 
 
 @dataclass
 class IMod(Item):
     name: str = ""
-    items: "list[Item] | None" = None
+    items: list[Item] | None = None
 
 
 @dataclass
@@ -658,14 +658,14 @@ class Module:
     items: list[Item] = field(default_factory=list)
     source: str = ""
 
-    def functions(self) -> "list[IFn]":
+    def functions(self) -> list[IFn]:
         """Top-level functions, in source order."""
         return [item for item in self.items if isinstance(item, IFn)]
 
-    def structs(self) -> "list[IStruct]":
+    def structs(self) -> list[IStruct]:
         return [item for item in self.items if isinstance(item, IStruct)]
 
-    def enums(self) -> "list[IEnum]":
+    def enums(self) -> list[IEnum]:
         return [item for item in self.items if isinstance(item, IEnum)]
 
 
@@ -674,7 +674,7 @@ class Module:
 # ---------------------------------------------------------------------------
 
 
-def children(node: object) -> "list[object]":
+def children(node: object) -> list[object]:
     """Direct IR children of *node*, in a stable order.
 
     Used by the type pass and the coverage report, so it walks the dataclass
@@ -702,7 +702,7 @@ def children(node: object) -> "list[object]":
     return out
 
 
-def walk(node: object) -> "list[Node]":
+def walk(node: object) -> list[Node]:
     """All IR nodes under *node*, node first, depth-first, deterministic."""
     seen: list[Node] = []
     stack: list[object] = [node]

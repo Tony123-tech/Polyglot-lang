@@ -28,7 +28,9 @@ __all__ = ["lower_program", "print_type"]
 
 
 def _loc(node: object) -> irl.Loc:
-    return irl.Loc(int(getattr(node, "line", 0) or 0), int(getattr(node, "col", 0) or 0))
+    return irl.Loc(
+        int(getattr(node, "line", 0) or 0), int(getattr(node, "col", 0) or 0)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +134,9 @@ def _pattern(node: ast.Pattern | None) -> irl.Pat:
     if isinstance(node, ast.PatBinding):
         return irl.PBind(name=node.name, inner=_pattern(node.inner), loc=_loc(node))
     if isinstance(node, ast.PatRef):
-        return irl.PRef(mutable=node.mutable, inner=_pattern(node.inner), loc=_loc(node))
+        return irl.PRef(
+            mutable=node.mutable, inner=_pattern(node.inner), loc=_loc(node)
+        )
     if isinstance(node, ast.PatBox):
         return irl.PBox(inner=_pattern(node.inner), loc=_loc(node))
     if isinstance(node, ast.PatPath):
@@ -176,7 +180,9 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
     if isinstance(node, ast.LitInt):
         return irl.EInt(value=node.value, raw=node.raw, unit=node.unit, loc=_loc(node))
     if isinstance(node, ast.LitFloat):
-        return irl.EFloat(value=node.value, raw=node.raw, unit=node.unit, loc=_loc(node))
+        return irl.EFloat(
+            value=node.value, raw=node.raw, unit=node.unit, loc=_loc(node)
+        )
     if isinstance(node, ast.LitStr):
         return irl.EStr(value=node.value, loc=_loc(node))
     if isinstance(node, ast.LitBytes):
@@ -201,12 +207,19 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
             loc=_loc(node),
         )
     if isinstance(node, ast.Binary):
-        return irl.EBinary(op=node.op, left=_expr(node.left), right=_expr(node.right), loc=_loc(node))
+        return irl.EBinary(
+            op=node.op, left=_expr(node.left), right=_expr(node.right), loc=_loc(node)
+        )
     if isinstance(node, ast.Assign):
-        return irl.EAssign(target=_expr(node.target), value=_expr(node.value), loc=_loc(node))
+        return irl.EAssign(
+            target=_expr(node.target), value=_expr(node.value), loc=_loc(node)
+        )
     if isinstance(node, ast.CompoundAssign):
         return irl.ECompoundAssign(
-            op=node.op, target=_expr(node.target), value=_expr(node.value), loc=_loc(node)
+            op=node.op,
+            target=_expr(node.target),
+            value=_expr(node.value),
+            loc=_loc(node),
         )
     if isinstance(node, ast.MethodCall):
         return irl.EMethod(
@@ -218,7 +231,9 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
     if isinstance(node, ast.Field):
         return irl.EField(receiver=_expr(node.receiver), name=node.name, loc=_loc(node))
     if isinstance(node, ast.Index):
-        return irl.EIndex(receiver=_expr(node.receiver), index=_expr(node.index), loc=_loc(node))
+        return irl.EIndex(
+            receiver=_expr(node.receiver), index=_expr(node.index), loc=_loc(node)
+        )
     if isinstance(node, ast.OptChain):
         return irl.EOptChain(
             base=_expr(node.base),
@@ -246,7 +261,9 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
     if isinstance(node, ast.ArrayExpr):
         return irl.EArray(elems=[_expr(elem) for elem in node.elems], loc=_loc(node))
     if isinstance(node, ast.RepeatArray):
-        return irl.ERepeat(elem=_expr(node.elem), count=_expr(node.count), loc=_loc(node))
+        return irl.ERepeat(
+            elem=_expr(node.elem), count=_expr(node.count), loc=_loc(node)
+        )
     if isinstance(node, ast.Range):
         return irl.ERange(
             start=None if node.start is None else _expr(node.start),
@@ -255,10 +272,15 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
             loc=_loc(node),
         )
     if isinstance(node, ast.Cast):
-        return irl.ECast(expr=_expr(node.expr), target=_type_text(node.ty), loc=_loc(node))
+        return irl.ECast(
+            expr=_expr(node.expr), target=_type_text(node.ty), loc=_loc(node)
+        )
     if isinstance(node, ast.Closure):
         return irl.EClosure(
-            params=[(_pattern(pattern), None if ty is None else _type_text(ty)) for pattern, ty in node.params],
+            params=[
+                (_pattern(pattern), None if ty is None else _type_text(ty))
+                for pattern, ty in node.params
+            ],
             body=_expr(node.body),
             ret=None if node.ret is None else _type_text(node.ret),
             move=node.is_move,
@@ -298,7 +320,12 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
     if isinstance(node, ast.Loop):
         return irl.ELoop(body=_block(node.body), label=node.label, loc=_loc(node))
     if isinstance(node, ast.While):
-        return irl.EWhile(cond=_expr(node.cond), body=_block(node.body), label=node.label, loc=_loc(node))
+        return irl.EWhile(
+            cond=_expr(node.cond),
+            body=_block(node.body),
+            label=node.label,
+            loc=_loc(node),
+        )
     if isinstance(node, ast.WhileLet):
         return irl.EWhileLet(
             pattern=_pattern(node.pattern),
@@ -332,7 +359,11 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
         return irl.EContinue(label=node.label, loc=_loc(node))
     if isinstance(node, ast.MacroCall):
         args = [] if isinstance(node.args, str) else [_expr(arg) for arg in node.args]
-        raw = node.raw if node.raw is not None else (node.args if isinstance(node.args, str) else None)
+        raw = (
+            node.raw
+            if node.raw is not None
+            else (node.args if isinstance(node.args, str) else None)
+        )
         return irl.EMacro(path=node.path, args=args, raw=raw, loc=_loc(node))
     if isinstance(node, ast.Await):
         return irl.EAwait(expr=_expr(node.expr), loc=_loc(node))
@@ -433,12 +464,14 @@ def _stmt(node: ast.Stmt) -> irl.Stmt:
     if isinstance(node, ast.DeferStmt):
         body = node.body
         return irl.SDefer(
-            body=_block(body) if isinstance(body, ast.Block) else _expr(body), loc=_loc(node)
+            body=_block(body) if isinstance(body, ast.Block) else _expr(body),
+            loc=_loc(node),
         )
     if isinstance(node, ast.ErrDeferStmt):
         body = node.body
         return irl.SErrDefer(
-            body=_block(body) if isinstance(body, ast.Block) else _expr(body), loc=_loc(node)
+            body=_block(body) if isinstance(body, ast.Block) else _expr(body),
+            loc=_loc(node),
         )
     if isinstance(node, ast.CatchBlock):
         return irl.SCatch(
@@ -523,7 +556,12 @@ def _item(node: ast.Item) -> irl.Item:
         return irl.IEnum(
             name=node.name,
             variants=[
-                (variant.name, None if variant.fields is None else [_type_text(ty) for ty in variant.fields])
+                (
+                    variant.name,
+                    None
+                    if variant.fields is None
+                    else [_type_text(ty) for ty in variant.fields],
+                )
                 for variant in node.variants
             ],
             loc=_loc(node),
@@ -556,7 +594,9 @@ def _item(node: ast.Item) -> irl.Item:
     if isinstance(node, ast.UseDecl):
         return irl.IUse(path=node.path, alias=node.alias, loc=_loc(node))
     if isinstance(node, ast.ImportDecl):
-        return irl.IImport(name=node.name, explicit_file=node.explicit_file, loc=_loc(node))
+        return irl.IImport(
+            name=node.name, explicit_file=node.explicit_file, loc=_loc(node)
+        )
     if isinstance(node, ast.IncludeDecl):
         return irl.IInclude(path=node.path, loc=_loc(node))
     if isinstance(node, ast.UnitDecl):
@@ -569,7 +609,9 @@ def _item(node: ast.Item) -> irl.Item:
     if isinstance(node, ast.ModDecl):
         return irl.IMod(
             name=node.name,
-            items=None if node.items is None else [_item(entry) for entry in node.items],
+            items=None
+            if node.items is None
+            else [_item(entry) for entry in node.items],
             loc=_loc(node),
         )
     return irl.IUnsupported(node=type(node).__name__, loc=_loc(node))
