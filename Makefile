@@ -75,7 +75,8 @@ test:
 # modules a change to the front end or the exporter touches. `make check` is
 # still the thing that must pass before a commit.
 SMOKE_TESTS = tests/test_r1_units.py tests/test_r1_did_you_mean.py \
-	tests/test_r1_free_call_names.py tests/test_ffi_export.py tests/test_ffi_surface.py
+	tests/test_r1_free_call_names.py tests/test_ffi_export.py \
+	tests/test_ffi_export_fuzz.py tests/test_ffi_surface.py
 
 smoke:
 	$(PYTHON) -m ruff check .

@@ -1,16 +1,17 @@
 # R1-5 — did-you-mean hints
 
-Status: mostly landed. `compiler/core/suggest.py` (matcher, threshold,
+Status: landed for identifier, keyword, unit and type sites; a qualified-call
+segment and an arbitrary external type remain out of scope. `compiler/core/suggest.py` (matcher, threshold,
 ordering) backs the struct-field, `Option`-member, container/string method,
 unit, qualified-call segment and item-keyword hints, and the bare identifier
 site is now refused by the checker with a hint instead of reaching the
 interpreter as a `NameError`. That identifier check lives in `polyglot check`
 (`Translator(strict_names=True)`): plain compilation stays permissive so an
 inline-language closure can read its enclosing module's names, and a `select!`
-arm binder that exists only as macro text is not mistaken for a typo. The type-name site remains open: an unknown
-annotation is erased to an identity in this lane rather than diagnosed, so
-there is no error to attach a hint to (adding one would be a semantic change,
-not a hint). SPEC target: 14.9.
+arm binder that exists only as macro text is not mistaken for a typo. The type-name site now diagnoses a near miss against the builtin and declared
+type vocabulary (`Strng` → `String`, `Piont` → `Point`). An unrelated unknown
+annotation is still erased: refusing every external type would be a semantic
+change, not a hint. SPEC target: 14.9.
 
 ## 1. Motivation
 

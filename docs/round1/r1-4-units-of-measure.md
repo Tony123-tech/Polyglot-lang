@@ -1,8 +1,10 @@
 # R1-4 — units of measure
 
 Status: landed. Declarations, suffixes, mixing and `as` between declared
-scales all work, the cast folding the `scale(src)/scale(U)` factor; a suffix on
-a hex/binary/octal literal is E017, as the spec says. Code: E017.
+scales all work: a cast folds the `scale(src)/scale(U)` factor at run time
+(`250.0_cm as f64<m>` is `2.5`), while a value without a cast keeps the unit
+it is written in (`250.0_cm` bound to `f64<cm>` prints `250.0`). A suffix on a
+hex/binary/octal literal is E017, as the spec says. Code: E017.
 SPEC target: 14.8.
 
 ## 1. Motivation

@@ -170,3 +170,22 @@ def test_a_far_item_keyword_keeps_the_generic_help() -> None:
     with pytest.raises(ParseError) as raised:
         parse(lex("wibble Point { x: i64 }"))
     assert raised.value.suggestions == []
+
+
+def test_a_misspelled_builtin_type_gets_a_hint() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile("fn main() { let x: Strng = 0; }")
+    assert "unknown type `Strng`" in str(raised.value)
+    assert raised.value.suggestions == ["String"]
+
+
+def test_a_misspelled_declared_type_gets_a_hint() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile("struct Point { x: i64 }\nfn main() { let p: Piont = 0; }")
+    assert raised.value.suggestions == ["Point"]
+
+
+def test_an_unknown_type_far_from_anything_is_left_to_the_lane() -> None:
+    # The lane erases unknown annotations, so refusing an arbitrary external
+    # type would be a semantic change. Only a near miss is diagnosed.
+    _compile("fn main() { let x: Weird = 0; }")

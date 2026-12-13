@@ -339,7 +339,7 @@
       "kind": "program",
       "expectation": {
         "stdout": [
-          "6.25"
+          "5.0"
         ],
         "known_failure": false
       },

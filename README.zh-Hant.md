@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=c455dbf66c40 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=13754892677a -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4760%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4798%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -118,7 +118,7 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4760 passed, 62 skipped, 847 deselected
+**目前測試狀態：** 4798 passed, 62 skipped, 847 deselected
 （`pytest -q`，收集到 5527 個之中跑 4681 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測

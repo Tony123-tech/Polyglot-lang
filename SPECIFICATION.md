@@ -1818,8 +1818,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4760 passed, 62 skipped, 847 deselected, 4822 of
-  5669 collected (about eight minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4798 passed, 62 skipped, 847 deselected, 4860 of
+  5707 collected (about eight minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
@@ -2299,12 +2299,16 @@ and `return`. A mismatch is E017, an unknown base unit is E017, a duplicate
 declaration is E017 and a declaration cycle is E017. A scale difference
 (`m` against `km`) is also E017 in Round 1: there is no implicit rescaling,
 because a silent conversion would hide the arithmetic the caller asked for.
+An explicit `as` between the same dimension folds the scale factor, so
+`250.0_cm as f64<m>` is `2.5`; a value without a cast keeps the unit it is
+written in, so `let x: f64<cm> = 250.0_cm` prints `250.0`.
 Multiplication and division form dimensions (`m / s` is `m/s`) and do not
 require equal inputs.
 
-Code generation erases the unit after checking, so every backend sees a plain
-`f64` or `i64`; a unit never reaches a runtime value and cannot change the
-answer of a program that type-checks.
+Code generation erases the unit from the type, so every backend sees a plain
+`f64` or `i64`. A suffixed literal and an explicit `as` may still carry the
+scale into the runtime value; the type is gone, the magnitude the program
+asked for is not.
 
 ### 14.8 Did-you-mean hints
 
@@ -2320,7 +2324,10 @@ distance grows with the input (`1` for names up to three characters, `2` up to
 six, `3` beyond), at most three candidates are shown, and the order is total
 (distance, then length difference, then the name) so the same program prints
 the same hint on every run and on every backend. Case-only differences are
-compared folded, so `lenght` against `Length` still matches. Hinting adds a
+compared folded, so `lenght` against `Length` still matches. A bare
+identifier with no binder and a type annotation within two edits of a builtin
+or declared type are diagnosed at `check`; an arbitrary external type is left
+to the lane, because this lane erases unknown annotations. Hinting adds a
 `help:` line to an existing code; it never introduces a new error code.
 
 ### 14.9 Backend coverage in Round 1

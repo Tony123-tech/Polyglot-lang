@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=c455dbf66c40 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=13754892677a -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4760%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4798%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -135,7 +135,7 @@ import して実際に呼び出し、C ソースは `cc -std=c99` でコンパ�
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4760 passed, 62 skipped, 847 deselected
+**現在のテスト状況:** 4798 passed, 62 skipped, 847 deselected
 （`pytest -q`、収集 5527 件のうち 4681 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:

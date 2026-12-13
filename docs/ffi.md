@@ -23,7 +23,7 @@ for the exporter, and it is already enforced for signatures by
 | backend | artifacts | carried today | refused or limited |
 | --- | --- | --- | --- |
 | Python | `<stem>.py` | scalars, `String`, `Vec`, `Option`, `Result` | none for the contract types; the module imports the lane's runtime helpers from `backends.python.translator` |
-| C99 | `<stem>.c`, `<stem>.h` | scalar parameters and scalar/`()` returns | a file exporting `Option`/`Vec`/`String`/struct is refused: the header is scalar-only until `vec_*_free` and struct drop helpers exist |
+| C99 | `<stem>.c`, `<stem>.h` | scalar parameters and returns, `String` parameters, `String` and `Vec<i64>` returns, plus `poly_string` / `poly_vec_i64` and their free helpers | a `Vec` parameter, `Option`, `Result` or a struct is refused: the lane itself cannot build those signatures yet, and the exporter does not invent a symbol it cannot implement |
 | Zig | `<stem>.zig` | the lane's `export fn __cabi_<fn>` wrappers | not compiled here (this VM has no `zig`); the test asserts the wrapper symbol, not a build |
 
 The Python wrapper converts at the boundary: `Option<T>` becomes `None | T`,
@@ -80,7 +80,10 @@ an optimisation.
 - Scalars, `String`, `Option` and `Result` payloads are copied at the boundary.
 - A returned `Vec<T>` transfers ownership. C and Zig callers free it with
   `<module>_vec_<T>_free`; the Python wrapper frees it when the list is
-  garbage-collected.
+  garbage-collected. Today the C99 lane can build only `Vec<i64>`, so that is
+  the only vector type the C header declares.
+- A returned `String` is copied into a caller-owned `poly_string`; free it with
+  `<module>_string_free`. A `String` parameter is borrowed for the call only.
 - A `#[repr(C)]` struct is passed by value. If it owns a `String`/`Vec` field,
   the caller owns the drop obligation described above.
 - The language's borrow checker does not run across the boundary. A foreign
@@ -139,8 +142,11 @@ none of them has one yet.
 1. ~~Python extension export~~ — **landed as a module, not an extension**:
    `polyglot export` writes `<stem>.py` and the tests import it. A compiled
    extension is still open.
-2. C99 export — **scalar headers landed**; `<module>_vec_<T>_free` and struct
-   drop helpers are still the blocker for `Vec`/struct signatures.
+2. C99 export — **scalars, String and `Vec<i64>` returns landed**, with the
+   matching free helpers. A `Vec` parameter and structs are still the blocker:
+   the lane does not build a borrowed-vector parameter or an exported struct
+   drop helper yet, so the exporter refuses those files instead of writing a
+   header with no implementation.
 3. Zig export — **source landed**; compiling it needs a `zig` toolchain and a
    `build.zig`, neither of which this VM has.
 4. Fuzz the boundary itself: call the generated Python module with extreme

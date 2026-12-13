@@ -236,3 +236,54 @@ fn area(a: f64<m>, b: f64<s>) -> f64<m*s> { a * b }
 fn main() { println!("{}", area(2.0_m, 3.0_s)); }
 """
     ) == ["6.0"]
+
+
+def test_a_derived_unit_converts_by_its_scale() -> None:
+    assert run(
+        """
+        unit m;
+        unit cm = 0.01 m;
+        fn main() {
+            let x: f64<m> = 250.0_cm as f64<m>;
+            println!("{}", x);
+        }
+        """
+    ) == ["2.5"]
+
+
+def test_a_suffixed_literal_keeps_the_unit_it_is_written_in() -> None:
+    assert run(
+        """
+        unit m;
+        unit cm = 0.01 m;
+        fn main() {
+            let x: f64<cm> = 250.0_cm;
+            println!("{}", x);
+        }
+        """
+    ) == ["250.0"]
+
+
+def test_a_cast_between_scales_folds_the_factor() -> None:
+    assert run(
+        """
+        unit m;
+        unit km = 1000.0 m;
+        fn to_m(d: f64<km>) -> f64<m> { d as f64<m> }
+        fn main() { println!("{}", to_m(2.0_km)); }
+        """
+    ) == ["2000.0"]
+
+
+def test_multiplication_keeps_both_dimensions() -> None:
+    assert run(
+        """
+        unit m;
+        unit s;
+        fn area(w: f64<m>, h: f64<m>) -> f64<m*m> { w * h }
+        fn main() {
+            let a: f64<m*m> = area(2.0_m, 3.0_m);
+            println!("{}", a);
+        }
+        """
+    ) == ["6.0"]

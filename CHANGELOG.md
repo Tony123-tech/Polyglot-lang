@@ -4,6 +4,23 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- `as` between two scales of the same dimension now folds the factor at run
+  time: `250.0_cm as f64<m>` is `2.5`, and `2.0_km as f64<m>` is `2000.0`.
+  The value keeps the unit it is written in (`let x: f64<cm> = 250.0_cm`
+  prints `250.0`), while an explicit cast is the only way to change scale.
+  This closes the gap the `unit-as-conversion-refused` record described.
+- A misspelled type annotation one edit away from a builtin or a declared
+  type is now E003 with a hint: `Strng` suggests `String`, `Piont` suggests
+  `Point`. An unrelated unknown annotation is still erased, because refusing
+  every external type would be a semantic change rather than a hint.
+- The C99 export backend now carries `String` parameters, `String` and
+  `Vec<i64>` returns, with `poly_string` / `poly_vec_i64` and
+  `<stem>_string_free` / `<stem>_vec_i64_free`. The generated `.c` and `.h`
+  are compiled and executed in the test suite, so the boundary is exercised
+  rather than described. `Option`, `Result`, `Vec` parameters and structs are
+  still refused by name.
+- The exporter is fuzzed over 30 return/parameter type mutations: every input
+  ends as a contract refusal or a written artifact, never as a backend crash.
 - `pub fn` now has a second, stricter meaning at the foreign-call boundary.
   `docs/ffi.md` writes the v1 contract: scalars, `String`, `Option`, `Result`,
   `Vec` and `#[repr(C)]` structs may cross; references, generics, enums and

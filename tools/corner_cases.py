@@ -494,7 +494,7 @@ def _unit_declared_scale(record: bug_index.Record) -> list[Case]:
             "unit_declared_scale",
             "km-and-h-to-base",
             "program",
-            {"stdout": ["6.25"]},
+            {"stdout": ["5.0"]},
             body="""
 unit s;
 unit h = 3600 s;
@@ -506,7 +506,7 @@ fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> {
 }
 
 fn main() {
-    let d: f64<km> = 12.5;
+    let d: f64<km> = 36.0;
     let t: f64<h> = 2.0;
     println!(speed(d as f64<m>, t as f64<s>));
 }

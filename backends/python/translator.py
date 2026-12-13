@@ -4951,6 +4951,9 @@ class Translator:
         self._loop_scope_depths: list[int] = []
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
+        #: Declared or suffix unit per binding, used by a runtime `as` cast to
+        #: fold the scale factor (`250_cm as f64<m>` is 2.5).
+        self._binding_units: dict[str, str] = {}
         self._copy_struct_types: set[str] = set()
         self._hash_struct_types: set[str] = set()
         self._ord_struct_types: set[str] = set()
@@ -4997,9 +5000,10 @@ class Translator:
         check_moves(program)
         # R1-4: units are checked once here so every translation entry point
         # (run, check, compile) reports the same E017.
-        from compiler.units import check_units
+        from compiler.units import build_unit_table, check_units
 
         check_units(program)
+        self._unit_table = build_unit_table(program)
         validate_program_features(program)
         # `monomorphize` builds a fresh `Program`, so the names the configuration
         # dropped are read before that copy is made.
@@ -5009,10 +5013,17 @@ class Translator:
         # program, before any body is translated. A bare call to a name that
         # is not in this set is an E003 here, which is the same place `check`
         # and `run` both pass through.
-        from compiler.analysis.names import bound_names, callable_candidates
+        from compiler.analysis.names import (
+            bound_names,
+            callable_candidates,
+            type_names,
+        )
 
         self._declared_names = bound_names(program) | set(dropped) | set(extra_names)
         self._call_candidates = callable_candidates(program) | set(extra_names)
+        self._declared_types = type_names(program)
+        if self.strict_names:
+            self._check_known_types(program)
         self.struct_names.clear()
         self.struct_fields.clear()
         self.struct_field_types.clear()
@@ -5034,6 +5045,7 @@ class Translator:
         self._loop_scope_depths = []
         self._temp_counter = 0
         self._binding_types.clear()
+        self._binding_units.clear()
         self._copy_struct_types.clear()
         self._hash_struct_types.clear()
         self._ord_struct_types.clear()
@@ -5466,12 +5478,20 @@ class Translator:
             defaults=[],
         )
         previous_binding_types = self._binding_types
+        previous_binding_units = self._binding_units
         self._binding_types = {
             param.pattern.name: name
             for param in fn.params
             if isinstance(param.pattern, PatIdent)
             for name in [self._binding_type_name(param.ty)]
             if name is not None
+        }
+        self._binding_units = {
+            param.pattern.name: param.ty.unit
+            for param in fn.params
+            if isinstance(param.pattern, PatIdent)
+            and isinstance(param.ty, TypeName)
+            and param.ty.unit is not None
         }
         if is_method and self._current_impl_type is not None:
             # `self.iter()` must lower to the collection rewrite inside an
@@ -5557,6 +5577,7 @@ class Translator:
                 ]
         finally:
             self._binding_types = previous_binding_types
+            self._binding_units = previous_binding_units
             self._self_receiver_mutable = previous_self_mutable
             self._map_value_types = previous_map_value_types
             self._option_value_types = previous_option_value_types
@@ -6031,6 +6052,83 @@ class Translator:
         if name in self._PRELUDE_HOST_NAMES or name in self._host_names():
             return True
         return hasattr(builtins, name)
+
+    #: Type names the language itself defines. An unknown annotation is
+    #: erased by this lane, so only a near-miss against this vocabulary is a
+    #: diagnostic: refusing an arbitrary unknown type would be a semantic
+    #: change, not a hint.
+    _BUILTIN_TYPES = frozenset(
+        {
+            "i8",
+            "i16",
+            "i32",
+            "i64",
+            "i128",
+            "u8",
+            "u16",
+            "u32",
+            "u64",
+            "u128",
+            "isize",
+            "usize",
+            "f32",
+            "f64",
+            "bool",
+            "char",
+            "String",
+            "str",
+            "Vec",
+            "VecDeque",
+            "Option",
+            "Result",
+            "HashMap",
+            "HashSet",
+            "BTreeMap",
+            "BTreeSet",
+            "Box",
+            "Rc",
+            "Arc",
+            "Cell",
+            "RefCell",
+            "Mutex",
+            "RwLock",
+            "Sender",
+            "Receiver",
+            "Self",
+        }
+    )
+
+    def _check_known_types(self, program: Program) -> None:
+        """Refuse a type annotation one edit away from a known type name."""
+        from compiler.analysis.names import _walk
+        from compiler.core.suggest import banded_distance
+
+        known = self._BUILTIN_TYPES | self._declared_types
+        for node in _walk(program):
+            if not isinstance(node, TypeName):
+                continue
+            name = node.name
+            if name in known or not name:
+                continue
+            # A lowercase unknown such as `f65` or an uppercase typo such as
+            # `Strng` is worth a hint; an arbitrary external type is not.
+            guesses = [
+                candidate
+                for candidate in known
+                if banded_distance(name.lower(), candidate.lower(), 2) <= 2
+                and abs(len(candidate) - len(name)) <= 1
+            ]
+            if not guesses:
+                continue
+            guesses.sort(key=lambda candidate: (len(candidate), candidate))
+            raise TranslateError(
+                f"unknown type `{name}`: no declaration or builtin has that name",
+                node.line,
+                node.col,
+                getattr(node, "span", None),
+                suggestions=guesses[:3],
+                name=name,
+            )
 
     def _check_known_ident(self, node: Ident) -> None:
         """Refuse a value name nothing in the program or the host defines.
@@ -7274,6 +7372,11 @@ class Translator:
             binding_type = "Vec"
         if binding_type in {"Option", "Result", "HashMap"} or binding_type is not None:
             self._binding_types[s.pattern.name] = binding_type
+        unit_name = getattr(s.ty, "unit", None) if s.ty is not None else None
+        if unit_name is None and isinstance(s.value, (LitInt, LitFloat)):
+            unit_name = s.value.unit
+        if unit_name and isinstance(s.pattern, PatIdent):
+            self._binding_units[s.pattern.name] = unit_name
         if binding_type in self._copy_struct_types and not isinstance(
             s.value, StructLiteral
         ):
@@ -9394,10 +9497,41 @@ class Translator:
             return (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
         return (0, (1 << bits) - 1)
 
+    def _unit_of_expr(self, expr) -> str | None:
+        """The unit a value expression is written in, when it is visible here."""
+        if isinstance(expr, (LitInt, LitFloat)):
+            return expr.unit
+        if isinstance(expr, Ident):
+            return self._binding_units.get(expr.name)
+        if isinstance(expr, Paren):
+            return self._unit_of_expr(expr.inner)
+        if isinstance(expr, Cast) and isinstance(expr.ty, TypeName):
+            return expr.ty.unit
+        return None
+
     def translate_cast(self, node: Cast) -> ast.expr:
         inner = self.translate_expr(node.expr)
         if isinstance(node.ty, TypeName):
             target = node.ty.name
+            target_unit = node.ty.unit
+            source_unit = self._unit_of_expr(node.expr)
+            if target in {"f32", "f64"} and target_unit and source_unit:
+                from compiler.units import unit_signature
+
+                source_sig = unit_signature(
+                    source_unit, self._unit_table, node.line, node.col
+                )
+                target_sig = unit_signature(
+                    target_unit, self._unit_table, node.line, node.col
+                )
+                if source_sig is not None and target_sig is not None:
+                    factor = source_sig[1] / target_sig[1]
+                    if factor != 1.0:
+                        inner = ast.BinOp(
+                            left=inner,
+                            op=ast.Mult(),
+                            right=ast.Constant(value=factor),
+                        )
             # Pointer-sized casts keep existing helpers (range-checked)
             if target in {"isize", "usize"}:
                 helper = "_cast_isize" if target == "isize" else "_cast_usize"

@@ -102,3 +102,64 @@ def test_cli_unknown_backend_is_a_usage_error(tmp_path):
         file=str(EXAMPLE), out_dir=str(tmp_path), backends="python,rust", json=False
     )
     assert cmd_export(args) == 2
+
+
+def test_c99_carries_string_and_vec_i64_across_the_boundary(tmp_path):
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if cc is None:
+        pytest.skip("no C compiler in this environment")
+    source = tmp_path / "shapes.poly"
+    source.write_text(
+        """
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+pub fn greet(name: String) -> String { name }
+pub fn nums() -> Vec<i64> { vec![1, 2, 3] }
+""",
+        encoding="utf-8",
+    )
+    result = export_file(source, tmp_path, ("c99",))
+    header = result.written["c99_header"].read_text(encoding="utf-8")
+    assert "poly_string shapes_greet(poly_string name);" in header
+    assert "poly_vec_i64 shapes_nums(void);" in header
+    assert "void shapes_string_free(poly_string *s);" in header
+    assert "void shapes_vec_i64_free(poly_vec_i64 *v);" in header
+
+    main = tmp_path / "main.c"
+    main.write_text(
+        """
+#include <stdio.h>
+#include "shapes.h"
+int main(void) {
+    poly_string name = {"hello", 5};
+    poly_string out = shapes_greet(name);
+    if (out.len != 5 || strcmp(out.data, "hello") != 0) return 2;
+    poly_vec_i64 v = shapes_nums();
+    if (v.len != 3 || v.data[0] != 1 || v.data[2] != 3) return 3;
+    shapes_string_free(&out);
+    shapes_vec_i64_free(&v);
+    printf("%lld\\n", (long long)shapes_add(2, 3));
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    binary = tmp_path / "shapes"
+    completed = subprocess.run(
+        [
+            cc,
+            "-std=c99",
+            f"-I{tmp_path}",
+            str(result.written["c99"]),
+            str(main),
+            "-lm",
+            "-o",
+            str(binary),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    ran = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == "5"

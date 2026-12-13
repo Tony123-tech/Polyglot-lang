@@ -68,3 +68,25 @@ def bound_names(program: ast.Program) -> set[str]:
 def callable_candidates(program: ast.Program) -> set[str]:
     """Names a did-you-mean list may offer to an unknown callee."""
     return declared_functions(program) | bound_names(program)
+
+
+def type_names(program: ast.Program) -> set[str]:
+    """Every type name the program itself introduces."""
+    names: set[str] = set()
+    for item in program.items:
+        if isinstance(
+            item,
+            (
+                ast.StructDecl,
+                ast.UnionDecl,
+                ast.EnumDecl,
+                ast.TraitDecl,
+                ast.TypeAlias,
+                ast.ExceptionDecl,
+            ),
+        ):
+            names.add(item.name)
+    for node in _walk(program):
+        if isinstance(node, ast.GenericParam):
+            names.add(node.name)
+    return names
