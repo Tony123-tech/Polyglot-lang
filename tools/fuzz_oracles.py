@@ -340,11 +340,10 @@ def _origin(hits: tuple[str, ...], kind: str) -> tuple[str, ...]:
     """Which labels a defect is charged to: the lane that failed, else all."""
     if not hits:
         return ()
-    lane = ""
-    if kind.startswith("c99") or kind == "sanitizer_fail":
-        lane = "c99"
-    elif kind in {"unchecked_error", "false_diag"}:
-        lane = "python"
+    # A runtime defect belongs to a lane that emitted code, not to an IR node:
+    # an `ir:` label is coverage, and charging a hang to it would make a
+    # structural node look like a hot spot.
+    lane = "c99" if kind.startswith("c99") or kind == "sanitizer_fail" else "python"
     if lane:
         selected = [label for label in hits if label.startswith(f"{lane}:")]
         if selected:

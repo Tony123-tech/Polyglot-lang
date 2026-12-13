@@ -40,17 +40,39 @@ FIXED = "fixed"
 STATES = (UNCOVERED, COVERED, PENDING, KNOWN_BUG, FIXED)
 
 # How much a label in each state deserves the next slice of the budget.
+# Known-bug is deliberately only 0.15 below uncovered: a label that has already
+# produced a defect must be able to outrank one nobody has touched, once the
+# fingerprint bonus below is applied.
 BASE_WEIGHT = {
     UNCOVERED: 1.0,
     PENDING: 0.9,
-    KNOWN_BUG: 0.7,
+    KNOWN_BUG: 0.85,
     COVERED: 0.25,
     FIXED: 0.3,
 }
+# A live fingerprint is evidence, not a guess: it lifts a label over "never
+# looked at".
+BUG_BONUS = 0.1
 # A label untouched for this many runs gets a revisit bonus, so the schedule
-# cannot starve it by accident.
+# cannot starve it by accident. The bonus steps with the idle time and stops at
+# a ceiling that still cannot beat a live bug.
 DECAY_RUNS = 3
-DECAY_BONUS = 0.25
+DECAY_STEP = 0.1
+DECAY_CAP = 0.3
+# Density is sized in bugs per thousand cases, not per case: at 50k cases a
+# real root cause shows up a handful of times, so a per-case rate never leaves
+# the noise floor. The sample gate keeps a first-run 1/1 hit from looking hot.
+MIN_SAMPLES = 100
+# One root cause per four thousand cases is worth chasing again on a project
+# this young; the 1-per-1000 gate never fires while the lanes are healthy.
+HOT_RATE_PER_MILLE = 0.25
+HOT_BONUS = 0.35
+HOT_CEILING = 4.0
+PRIORITY_CEILING = 1.6
+# The three mixes a seed gets from the labels it aims at.
+MEAN_SHARE = 0.55
+PEAK_SHARE = 0.2
+FLOOR_WEIGHT = 0.25
 
 
 def compiler_hash(repo: Path) -> str:
@@ -95,6 +117,16 @@ class Target:
         """Bugs per case, floored at one case so a first bug is not infinite."""
         return self.bugs / max(self.cases, 1)
 
+    @property
+    def rate_per_mille(self) -> float:
+        """Bugs per thousand cases: the scale that survives a 50k denominator."""
+        return self.bugs / max(self.cases, 1) * 1000.0
+
+    @property
+    def hot(self) -> bool:
+        """Enough samples, and a rate high enough to be worth chasing again."""
+        return self.cases >= MIN_SAMPLES and self.rate_per_mille >= HOT_RATE_PER_MILLE
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "key": self.key,
@@ -131,11 +163,25 @@ class Cache:
     def pending(self) -> list[str]:
         return [key for key, target in self.targets.items() if target.state == PENDING]
 
-    def coverage(self) -> float:
-        if not self.targets:
+    def coverage(self, prefixes: Iterable[str] | None = None) -> float:
+        """Share of the labels this mode can reach that a run has reached.
+
+        ``zig:`` labels are discovered but never fuzzed, and ``c99:`` labels
+        are only reachable in deep mode, so a denominator that counts them
+        makes every fast run look worse than it is.
+        """
+        selected = self.select(prefixes)
+        if not selected:
             return 0.0
-        reached = sum(1 for t in self.targets.values() if t.state != UNCOVERED)
-        return reached / len(self.targets)
+        reached = sum(1 for t in selected if t.state != UNCOVERED)
+        return reached / len(selected)
+
+    def select(self, prefixes: Iterable[str] | None = None) -> list[Target]:
+        """The targets whose key starts with one of *prefixes* (all when None)."""
+        if prefixes is None:
+            return list(self.targets.values())
+        roots = tuple(prefixes)
+        return [t for key, t in self.targets.items() if key.split(":", 1)[0] in roots]
 
     def counts(self) -> dict[str, int]:
         counts = {state: 0 for state in STATES}
@@ -144,24 +190,65 @@ class Cache:
         return counts
 
     def priority(self, key: str, run: int | None = None) -> float:
-        """How much this label deserves the budget right now."""
+        """How much this label deserves the budget right now.
+
+        Four forces, in order: the state's base, a live fingerprint, a hot
+        density that has enough samples behind it, and idle time. A covered
+        label whose verification matches the current compiler is pinned down:
+        nothing should push it back up until the compiler moves.
+        """
         target = self.targets.get(key)
         if target is None:
             return 0.0
         weight = BASE_WEIGHT[target.state]
-        weight += min(1.0, target.density * 3.0)
+        if target.state == KNOWN_BUG and target.fingerprints:
+            weight += BUG_BONUS
+        if target.hot:
+            weight += HOT_BONUS * min(
+                1.0, target.rate_per_mille / (HOT_RATE_PER_MILLE * HOT_CEILING)
+            )
         now = self.runs if run is None else run
-        if now - target.last_touch_run >= DECAY_RUNS:
-            weight += DECAY_BONUS
-        return weight
+        idle = now - target.last_touch_run
+        if idle >= DECAY_RUNS:
+            weight += min(DECAY_CAP, DECAY_STEP * (idle - DECAY_RUNS + 1))
+        if (
+            target.state == COVERED
+            and target.last_verified_compiler
+            and target.last_verified_compiler == self.compiler_hash
+        ):
+            weight = min(weight, BASE_WEIGHT[COVERED] + DECAY_CAP)
+        return min(weight, PRIORITY_CEILING)
 
-    def weight_for(self, expects: Iterable[str]) -> float:
-        """The best priority among the labels a seed says it reaches."""
-        best = 0.05
-        for key in self.targets:
-            if any(part in key for part in expects):
-                best = max(best, self.priority(key))
-        return best
+    def matched(self, expects: Iterable[str]) -> list[Target]:
+        """The targets a seed's tag list claims to reach."""
+        return [
+            target
+            for key, target in self.targets.items()
+            if any(part in key for part in expects)
+        ]
+
+    def weight_for(self, expects: Iterable[str], run: int | None = None) -> float:
+        """How much a seed deserves: the mean and peak of what it can reach.
+
+        A plain ``max`` was the earlier rule and it was a trap: one untouched
+        label made every seed equal, so density and decay never changed the
+        schedule. Averaging keeps a single fresh label from doing that, while
+        the peak still lets one hot path pull its seed forward.
+        """
+        matched = self.matched(expects)
+        if not matched:
+            return FLOOR_WEIGHT
+        now = self.runs if run is None else run
+        scores = [self.priority(target.key, now) for target in matched]
+        return (
+            FLOOR_WEIGHT
+            + MEAN_SHARE * (sum(scores) / len(scores))
+            + PEAK_SHARE * max(scores)
+        )
+
+    def hot(self) -> list[str]:
+        """Labels that clear both the sample gate and the rate gate."""
+        return sorted(key for key, target in self.targets.items() if target.hot)
 
     # -- writing ------------------------------------------------------
 

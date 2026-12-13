@@ -19,6 +19,7 @@ the same index.
 from __future__ import annotations
 
 import random
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,10 +136,37 @@ def generate_for(seed_case: Case, index: int) -> Case:
 
 
 def by_target(repo: Path, target: str) -> list[Case]:
-    """The untouched seeds whose labels mention *target* (for ``--target``)."""
+    """The untouched seeds whose labels mention *target* (a substring match)."""
     cases: list[Case] = []
     for position, seed in enumerate(fuzz_targets.SEEDS):
         if not any(target in part for part in (*seed.expects, seed.feature, seed.name)):
+            continue
+        cases.append(
+            Case(
+                index=position,
+                source=seed.source,
+                name=seed.name,
+                feature=seed.feature,
+                expects=seed.expects,
+                mutations=(),
+            )
+        )
+    return cases
+
+
+def by_labels(repo: Path, keys: Iterable[str]) -> list[Case]:
+    """Seeds that claim to reach at least one of the chosen labels.
+
+    This is how a glob or ``@hot`` target turns into a case stream: the labels
+    are picked from the store, then the seeds whose tag list mentions them are
+    the ones that can pay the debt.
+    """
+    wanted = tuple(keys)
+    if not wanted:
+        return []
+    cases: list[Case] = []
+    for position, seed in enumerate(fuzz_targets.SEEDS):
+        if not any(any(part in key for part in seed.expects) for key in wanted):
             continue
         cases.append(
             Case(

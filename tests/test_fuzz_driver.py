@@ -16,7 +16,7 @@ from tools import fuzz_driver, fuzz_state
 def test_fast_mode_never_asks_for_a_deep_check():
     cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
     specs = fuzz_driver._specs(
-        20, cache, [], deep=False, every=4, target=None, sanitize=True
+        20, cache, [], fixed=None, deep=False, every=4, sanitize=True
     )
     assert all(spec[5] is False and spec[6] is False for spec in specs)
 
@@ -24,27 +24,24 @@ def test_fast_mode_never_asks_for_a_deep_check():
 def test_deep_mode_samples_every_nth_case_and_sanitizes_only_when_asked():
     cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
     sampled = list(
-        fuzz_driver._specs(
-            40, cache, [], deep=True, every=8, target=None, sanitize=True
-        )
+        fuzz_driver._specs(40, cache, [], fixed=None, deep=True, every=8, sanitize=True)
     )
     assert [spec[5] for spec in sampled if spec[0] < 16] == [True] + [False] * 7 + [
         True
     ] + [False] * 7
     unsanitized = list(
-        fuzz_driver._specs(
-            8, cache, [], deep=True, every=8, target=None, sanitize=False
-        )
+        fuzz_driver._specs(8, cache, [], fixed=None, deep=True, every=8, sanitize=False)
     )
     assert unsanitized[0][5] is True and unsanitized[0][6] is False
 
 
-def test_a_target_restricts_the_stream_to_matching_seeds():
+def test_a_substring_target_restricts_the_stream_to_matching_seeds():
     cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    fixed = fuzz_driver.resolve_target(cache, "vec", run=1)
     specs = list(
         itertools.islice(
             fuzz_driver._specs(
-                6, cache, [], deep=False, every=1, target="vec", sanitize=False
+                6, cache, [], fixed=fixed, deep=False, every=1, sanitize=False
             ),
             6,
         )
@@ -53,24 +50,46 @@ def test_a_target_restricts_the_stream_to_matching_seeds():
     assert {spec[2] for spec in specs} <= expected
 
 
+def test_a_glob_target_selects_by_label_family():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    cache.targets["c99:expr_chain"] = fuzz_state.Target("c99:expr_chain")
+    cache.targets["python:expr_chain"] = fuzz_state.Target("python:expr_chain")
+    fixed = fuzz_driver.resolve_target(cache, "c99:*", run=1)
+    assert fixed
+    assert all(any("chain" in part for part in case.expects) for case in fixed)
+
+
+def test_hot_uses_the_sample_gate_and_falls_back_when_empty():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    assert fuzz_driver.resolve_target(cache, "@hot", run=1) is None
+    target = fuzz_state.Target(
+        "python:expr_chain", state=fuzz_state.KNOWN_BUG, cases=100, bugs=2
+    )
+    cache.targets[target.key] = target
+    fixed = fuzz_driver.resolve_target(cache, "@hot", run=1)
+    assert fixed and all(
+        any("chain" in part for part in case.expects) for case in fixed
+    )
+
+
 def test_an_unknown_target_stops_the_run_instead_of_fuzzing_nothing():
     cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
     try:
-        list(
-            fuzz_driver._specs(
-                1,
-                cache,
-                [],
-                deep=False,
-                every=1,
-                target="no-such-label",
-                sanitize=False,
-            )
-        )
+        fuzz_driver.resolve_target(cache, "no-such-label", run=1)
     except SystemExit as exit_error:
         assert "no-such-label" in str(exit_error)
     else:  # pragma: no cover - the failure is the point
         raise AssertionError("an unknown target should stop the run")
+
+
+def test_an_unknown_at_name_is_rejected():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    try:
+        fuzz_driver.resolve_target(cache, "@everything", run=1)
+    except SystemExit as exit_error:
+        assert "@everything" in str(exit_error)
+    else:  # pragma: no cover
+        raise AssertionError("@everything should not be accepted")
 
 
 def test_the_allow_list_matches_kind_and_feature():

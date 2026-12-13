@@ -101,12 +101,10 @@ def test_a_runtime_guard_on_both_sides_stays_a_plain_both_raise():
 
 
 def test_origin_charges_the_failing_lane_when_it_is_known():
-    hits = ("python:expr_chain", "c99:chain_body")
-    assert fuzz_oracles._origin(hits, "value_mismatch") == (
-        "python:expr_chain",
-        "c99:chain_body",
-    )
+    hits = ("python:expr_chain", "c99:chain_body", "ir:PLit")
+    assert fuzz_oracles._origin(hits, "value_mismatch") == ("python:expr_chain",)
     assert fuzz_oracles._origin(hits, "c99_mismatch") == ("c99:chain_body",)
+    assert fuzz_oracles._origin(("ir:PLit",), "value_mismatch") == ("ir:PLit",)
     assert fuzz_oracles._origin((), "value_mismatch") == ()
 
 

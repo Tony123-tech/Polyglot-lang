@@ -51,9 +51,23 @@ uncovered → covered → pending_revalidate → known_bug → fixed
 * `covered` — reached and clean under a recorded compiler hash.
 * `pending_revalidate` — reached before, but the lowering changed since; the
   old hit no longer means what it did.
-* `known_bug` — a fingerprint is charged to this label. Priority rises with
-  bug density (`bugs / cases`), capped.
+* `known_bug` — a fingerprint is charged to this label. A live fingerprint
+  lifts it above a never-touched label: base 0.85 plus 0.1.
 * `fixed` — the label's defect was closed by hand; still worth a revisit.
+
+Priority is four forces in order: the state's base, the fingerprint bonus, a
+hot density, and idle time. Density is measured in **bugs per thousand cases**
+and gated at `MIN_SAMPLES = 100` and `0.25 bugs per thousand cases` (one root
+cause per four thousand cases): a first-run `1 bug / 1 case` hit must not look
+hot, and a per-case rate is unreadable at 50k cases where a real root cause
+appears a handful of times. A timeout is re-run once, serially, before it is
+believed: on a loaded two-core box the alarm occasionally fires late on a case
+that finishes in five milliseconds, and a hang is expensive to believe. Idle
+time adds `DECAY_STEP` per run past `DECAY_RUNS` up to `DECAY_CAP`, so a quiet
+label returns to the schedule without ever beating a live defect. A seed's
+weight is `0.25 + 0.55 * mean + 0.20 * peak` over the labels its tag list
+reaches: a plain `max` was the earlier rule and it was a trap, because one
+untouched label made every seed equal.
 
 Three hashes decide what survives a change:
 
@@ -65,8 +79,23 @@ Three hashes decide what survives a change:
 
 That third row is the point: a compiler change must not leave labels marked
 clean when nothing has re-run them, and must not throw away the knowledge
-either. `--target` and the decay bonus (`DECAY_RUNS`, `DECAY_BONUS`) keep the
-schedule from starving a quiet label forever.
+either.
+
+Coverage is counted against what a mode can reach, not against everything
+discovered: `zig:` labels are never fuzzed and `c99:` labels only run in deep
+mode, so the fast denominator is `base`, `python` and `ir`. Without that split a
+healthy fast pass looked like 12% coverage when 71% of its reachable labels had
+been hit. The `ir:` labels were unreachable for a second reason — only lane
+methods were wrapped, so no `ir:` label could ever be marked — and the driver
+now also wraps each IR node's constructor, which turns "this node was
+constructed" into the hit.
+
+Measured on a 50k fast run (2 workers, 243.6s, 205/s): 119 labels in scope,
+84 reached (71%), 57 of 96 `ir:` labels constructed, 2 root causes
+(`false_diag` on a non-`mut` rebind and on `.x` off an `Option`). Seed weights
+spanned 0.79–1.01 with 20 distinct values across 27 seeds — the scheduler
+actually ranks now — and exactly one label cleared the hot gate
+(`python:stmt_guard_bind`, 0.32 bugs per thousand cases).
 
 ## Artifacts
 
@@ -101,6 +130,9 @@ deleting the directory is the reset button.
 .venv/bin/python tools/fuzz_driver.py --mode sanity                # every seed once
 .venv/bin/python tools/fuzz_driver.py --mode deep --every 8 --sanitize
 .venv/bin/python tools/fuzz_driver.py --target expr_chain --cases 2000
+.venv/bin/python tools/fuzz_driver.py --target 'c99:*' --mode deep  # a label family
+.venv/bin/python tools/fuzz_driver.py --target @hot --cases 2000    # tight bug rate
+.venv/bin/python tools/fuzz_driver.py --target @bug --cases 2000    # live fingerprints
 .venv/bin/python tools/fuzz_driver.py --baseline                    # parity table
 .venv/bin/python tools/fuzz_driver.py --minimize --cases 2000        # reduce new bugs
 ```
@@ -108,6 +140,12 @@ deleting the directory is the reset button.
 `make fuzz`, `make fuzz-sanity`, `make fuzz-deep-layered`, `make fuzz-state`
 and `make fuzz-baseline` wrap the common ones. `make fuzz-state` prints the
 state counts and coverage without running anything.
+
+`--target` takes three forms: a substring (`expr_chain`), a glob over label
+keys (`c99:*`, `*:expr_*`), or `@hot` / `@bug`, which read the store. An empty
+`@hot` set prints a warning and runs the whole corpus — no label clearing both
+gates is information, not a reason to refuse work — while a glob that matches
+nothing stops the run.
 
 Deep mode pays the C build on every `--every`-th clean case (default 8) and
 `--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail` for

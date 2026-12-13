@@ -55,23 +55,29 @@ def test_density_counts_one_fingerprint_once_per_label():
     assert target.density == 2 / max(1, target.cases)
 
 
-def test_priority_prefers_uncovered_over_covered_and_rewards_density():
-    cache = cache_with("python:expr_chain", "python:wrap", "c99:stmt_let")
-    quiet, noisy = cache.targets["python:expr_chain"], cache.targets["python:wrap"]
+def test_priority_prefers_uncovered_over_covered():
+    cache = cache_with("python:expr_chain", "c99:stmt_let")
     for _ in range(100):
-        cache.touch(["python:expr_chain", "python:wrap"], "c1", 1)
+        cache.touch(["python:expr_chain"], "c1", 1)
     cache.verify("python:expr_chain", "c1")
-    cache.verify("python:wrap", "c1")
-    cache.attribute(["python:expr_chain"], "fp-one", "c1")
-    for fingerprint in ("fp-one", "fp-two", "fp-three", "fp-four"):
-        cache.attribute(["python:wrap"], fingerprint, "c1")
-    assert cache.priority("python:wrap", run=1) > cache.priority(
-        "python:expr_chain", run=1
-    )
     assert cache.priority("c99:stmt_let", run=1) > cache.priority(
         "python:expr_chain", run=1
     )
-    assert quiet.cases == noisy.cases == 100
+
+
+def test_a_hot_label_outranks_a_label_with_one_bug_in_a_cold_corner():
+    cache = cache_with("python:expr_chain", "python:wrap")
+    for _ in range(100):
+        cache.touch(["python:expr_chain"], "c1", 1)
+    cache.attribute(["python:expr_chain"], "fp-hot", "c1")
+    for _ in range(8000):
+        cache.touch(["python:wrap"], "c1", 1)
+    cache.attribute(["python:wrap"], "fp-cold", "c1")
+    assert cache.targets["python:expr_chain"].hot is True
+    assert cache.targets["python:wrap"].hot is False
+    assert cache.priority("python:expr_chain", run=1) > cache.priority(
+        "python:wrap", run=1
+    )
 
 
 def test_a_quiet_label_gets_a_revisit_bonus_after_the_decay_window():
@@ -81,6 +87,7 @@ def test_a_quiet_label_gets_a_revisit_bonus_after_the_decay_window():
     fresh = cache.priority("python:expr_chain", run=1)
     stale = cache.priority("python:expr_chain", run=1 + fuzz_state.DECAY_RUNS)
     assert stale > fresh
+    assert stale <= fuzz_state.BASE_WEIGHT[fuzz_state.COVERED] + fuzz_state.DECAY_CAP
 
 
 def test_load_wipes_the_store_when_the_generator_hash_moved(tmp_path):

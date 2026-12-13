@@ -129,6 +129,38 @@ def _instrument(base: type, prefix: tuple[str, ...]) -> None:
             setattr(cls, name, record(label, attribute))
 
 
+def _instrument_ir() -> None:
+    """Record which IR node classes the lowering actually constructs.
+
+    The labels include one per IR class, but only lane methods used to be
+    wrapped, so every ``ir:`` label stayed uncovered forever and counted
+    against coverage. Wrapping the generated ``__init__`` makes a node
+    construction the event that marks its class reached.
+    """
+    from compiler.lowering import ir as ir_module
+
+    for name, node in list(vars(ir_module).items()):
+        if not isinstance(node, type) or node.__module__ != ir_module.__name__:
+            continue
+        initialiser = node.__dict__.get("__init__")
+        if not callable(initialiser) or getattr(initialiser, "_fuzz_label", ""):
+            continue
+        label = f"ir:{name}"
+
+        def wrapped(
+            self: Any,
+            *args: Any,
+            _fn: Any = initialiser,
+            _label: str = label,
+            **kwargs: Any,
+        ) -> None:
+            _HITS.add(_label)
+            _fn(self, *args, **kwargs)
+
+        wrapped._fuzz_label = label  # type: ignore[attr-defined]
+        node.__init__ = wrapped  # type: ignore[method-assign]
+
+
 class _Timeout(Exception):
     """The program ran past the per-case budget."""
 
@@ -593,6 +625,7 @@ def _init_worker(c99_every: int = 0) -> None:
     if c99_every and _C99_DIR is None:
         _C99_DIR = Path(tempfile.mkdtemp(prefix="fuzz-c99-"))
     _instrument(driver.LANE_CLASSES["python"].__mro__[-2], PREFIXES)
+    _instrument_ir()
     signal.signal(signal.SIGALRM, _alarm)
 
 

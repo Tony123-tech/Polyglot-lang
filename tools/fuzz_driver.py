@@ -29,6 +29,7 @@ what happens to each outcome before it is counted.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import multiprocessing as mp
 import os
@@ -57,6 +58,17 @@ BUILD = REPO / "build" / "fuzz"
 # One case per worker dispatch. Raising this amortises pickle cost but makes a
 # late deadline overshoot by a whole batch, which matters at 200 cases/s.
 BATCH = 16
+
+
+def coverage_scope(mode: str) -> tuple[str, ...]:
+    """Which label families this mode can actually reach.
+
+    ``zig:`` is never fuzzed and ``c99:`` only runs in deep mode; counting
+    them in the fast denominator makes a healthy run look uncovered.
+    """
+    if mode == "deep":
+        return ("base", "python", "ir", "c99")
+    return ("base", "python", "ir")
 
 
 def _expected(
@@ -96,22 +108,61 @@ def _work(
     return payload
 
 
+def resolve_target(
+    cache: fuzz_state.Cache, target: str | None, run: int
+) -> list[fuzz_corpus.Case] | None:
+    """Turn ``--target`` into a seed list.
+
+    Three forms: a substring (``expr_chain``), a glob over labels
+    (``c99:*``), and two names that read the store — ``@hot`` (enough
+    samples and a bug rate above the gate) and ``@bug`` (a live
+    fingerprint). ``@hot`` falls back to the whole corpus with a warning
+    rather than refusing to run: an empty hot set is information, not an
+    error.
+    """
+    if target is None:
+        return None
+    if target.startswith("@"):
+        if target == "@hot":
+            keys = cache.hot()
+        elif target == "@bug":
+            keys = sorted(key for key, t in cache.targets.items() if t.fingerprints)
+        else:
+            raise SystemExit(f"unknown @target {target!r}; use @hot or @bug")
+        if not keys:
+            print(f"warning: {target} is empty, running the whole corpus")
+            return None
+        cases = fuzz_corpus.by_labels(REPO, keys)
+        if not cases:
+            raise SystemExit(f"{target} selected {len(keys)} label(s) no seed reaches")
+        return cases
+    if any(ch in target for ch in "*?["):
+        keys = [key for key in cache.targets if fnmatch.fnmatchcase(key, target)]
+        if not keys:
+            raise SystemExit(f"no label matches {target!r}")
+        cases = fuzz_corpus.by_labels(REPO, keys)
+        if not cases:
+            raise SystemExit(
+                f"{len(keys)} label(s) match {target!r} but no seed reaches them"
+            )
+        return cases
+    cases = fuzz_corpus.by_target(REPO, target)
+    if not cases:
+        raise SystemExit(f"no seed mentions {target!r}")
+    return cases
+
+
 def _specs(
     cases: int,
     cache: fuzz_state.Cache,
     harvested: list[Path],
     *,
+    fixed: list[fuzz_corpus.Case] | None,
     deep: bool,
     every: int,
-    target: str | None,
     sanitize: bool,
 ) -> Iterator[tuple[int, str, str, str, tuple[str, ...], bool, bool]]:
     """The case stream: deterministic, weighted by the store, never materialised."""
-    fixed: list[fuzz_corpus.Case] = []
-    if target:
-        fixed = fuzz_corpus.by_target(REPO, target)
-        if not fixed:
-            raise SystemExit(f"no seed mentions {target!r}")
     for index in range(cases):
         if fixed:
             seed = fixed[index % len(fixed)]
@@ -128,6 +179,23 @@ def _specs(
             sampled,
             sampled and sanitize,
         )
+
+
+def _confirmed_flake(payload: dict[str, Any]) -> bool:
+    """Re-run a timeout once before believing it.
+
+    Under two-core load the per-case alarm occasionally fires late on a case
+    that finishes in five milliseconds. A hang is rare and expensive to
+    believe, so it gets one serial second opinion.
+    """
+    verdict = fuzz_oracles.evaluate(
+        payload["index"],
+        payload["source"],
+        name=payload["name"],
+        feature=payload["feature"],
+        mutations=tuple(payload["mutations"]),
+    )
+    return not (verdict.status == "candidate" and verdict.kind == payload["kind"])
 
 
 def _minimize(
@@ -168,7 +236,7 @@ def run(
     deep_mode = mode == "deep"
     harvested = fuzz_corpus.load(REPO)
     stamp_run = cache.runs + 1
-    stats = fuzz_report.RunStats(mode=mode)
+    stats = fuzz_report.RunStats(mode=mode, scope=coverage_scope(mode))
     seen: set[str] = set()
     candidates: list[dict[str, Any]] = []
     allow = fast_fuzz._load_allow(allow_path)
@@ -182,13 +250,14 @@ def run(
         initializer=fast_fuzz._init_worker,
         initargs=(0,),
     )
+    fixed = resolve_target(cache, target, stamp_run)
     specs = _specs(
         cases,
         cache,
         harvested,
+        fixed=fixed,
         deep=deep_mode,
         every=every,
-        target=target,
         sanitize=sanitize,
     )
     try:
@@ -203,15 +272,14 @@ def run(
             if status == "lane_refuses":
                 continue
             fresh = cache.touch(hits, cache.compiler_hash, stamp_run)
-            for label in fresh:
-                if status == "agree":
-                    fuzz_corpus.harvest(
-                        REPO,
-                        payload["source"],
-                        f"{stamp_run:03d}-{payload['index']:06d}-{fuzz_artifacts.slug(payload['name'])}",
-                    )
-                    cache.harvest(1)
-                    stats.harvested += 1
+            if fresh and status == "agree" and mode != "sanity":
+                fuzz_corpus.harvest(
+                    REPO,
+                    payload["source"],
+                    f"{stamp_run:03d}-{payload['index']:06d}-{fuzz_artifacts.slug(payload['name'])}",
+                )
+                cache.harvest(1)
+                stats.harvested += 1
             if status == "agree":
                 for label in hits:
                     cache.verify(label, cache.compiler_hash)
@@ -219,6 +287,9 @@ def run(
             if status != "candidate":
                 continue
             kind = payload["kind"]
+            if kind in {"lane_hang", "reference_hang"} and _confirmed_flake(payload):
+                stats.statuses["flake"] = stats.statuses.get("flake", 0) + 1
+                continue
             stats.kinds[kind] = stats.kinds.get(kind, 0) + 1
             excuse = _expected(
                 expected_map, kind, payload["feature"], payload["fingerprint"]
@@ -395,7 +466,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     print(
         f"{stats.cases} cases in {stats.seconds:.1f}s ({stats.rates():.0f}/s), "
         f"{len(stats.bugs)} distinct bugs, {stats.harvested} seeds harvested, "
-        f"coverage {cache.coverage():.0%}"
+        f"coverage {cache.coverage(stats.scope):.0%} in scope"
     )
     print(f"report: {report}")
     if args.json:
