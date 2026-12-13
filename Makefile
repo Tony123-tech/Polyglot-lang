@@ -21,7 +21,7 @@ ARTIFACTS ?= .artifacts
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
-        fuzz-fast fuzz-deep fuzz-baseline fuzz-check
+        fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -39,9 +39,13 @@ help:
 	@echo "make lowering-diff  three-way report: reference tree vs both lane seams"
 	@echo "make check-lowering  that report plus its tests, as a gate"
 	@echo "make check-shared-lowering  the emitting half: three lanes vs the reference stdout (compiles C and Zig)"
-	@echo "make fuzz-fast     50 000 differential cases in a five-minute budget"
-	@echo "make fuzz-deep     the C-lane oracle on every sampled case (needs cc)"
+	@echo "make fuzz          50 000 cases through the layered driver (state-aware)"
+	@echo "make fuzz-sanity   every seed once: a smoke test for a lowering change"
+	@echo "make fuzz-fast     the 50 000-case sweep through the older single-funnel driver"
+	@echo "make fuzz-deep     the C lane on every sampled case (needs cc)"
+	@echo "make fuzz-deep-layered sampled C lane plus ASan/UBSan through the layered driver"
 	@echo "make fuzz-baseline every seed once, with a parity table"
+	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -100,8 +104,31 @@ fuzz-deep:
 fuzz-baseline:
 	$(FUZZ_PY) tools/fast_fuzz.py --baseline --artifacts $(BUILD)/fuzz/baseline
 
+# The layered driver: state-aware schedule, three-layer oracle, executable
+# artifacts. `--minimize` is off by default because a reduction re-runs the
+# oracle and would eat into the five-minute budget.
+fuzz:
+	$(FUZZ_PY) tools/fuzz_driver.py --cases $(FUZZ_CASES) --seconds $(FUZZ_SECONDS) \
+		--workers $(FUZZ_JOBS) --mode fast --artifacts $(BUILD)/fuzz/ultimate
+
+fuzz-sanity:
+	$(FUZZ_PY) tools/fuzz_driver.py --mode sanity --workers $(FUZZ_JOBS) \
+		--artifacts $(BUILD)/fuzz/sanity
+
+# Deep mode pays a `cc` build (and optionally sanitizers) on every Nth clean
+# case; N defaults to 8 so the pass stays near the fast one in wall time.
+fuzz-deep-layered:
+	$(FUZZ_PY) tools/fuzz_driver.py --cases 3000 --seconds 240 --workers $(FUZZ_JOBS) \
+		--mode deep --every 8 --sanitize --artifacts $(BUILD)/fuzz/deep-layered
+
+fuzz-state:
+	$(FUZZ_PY) -c "from pathlib import Path; from tools import fuzz_state as s; \
+	c = s.load(Path('$(BUILD)/fuzz/state.json'), repo=Path('.')); \
+	print(c.counts()); print(f'{c.coverage():.0%} of {len(c.targets)} labels, runs={c.runs}, cases={c.cases}')"
+
 fuzz-check:
-	$(PYTEST) -q tests/test_fast_fuzz.py
+	$(PYTEST) -q tests/test_fast_fuzz.py tests/test_fuzz_state.py \
+		tests/test_fuzz_oracles.py tests/test_fuzz_artifacts.py tests/test_fuzz_driver.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still
 # desugar through the same named seam; a missing seam is a drift, and a drift

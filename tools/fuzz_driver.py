@@ -1,0 +1,423 @@
+"""The ultimate driver: plan, run, remember, and explain.
+
+It replaces `fast_fuzz.py`'s sweep loop with four extra pieces that the plain
+loop cannot do:
+
+* **A store** (`fuzz_state`): per-label state machine, bug density, decay, and
+  three hashes that decide what survives a change to the compiler or to the
+  generator. Cases are drawn from seeds weighted by what the store knows, so a
+  label that keeps producing defects crowds out the ones that have been quiet.
+* **A funnel** (`fuzz_oracles`): cheap run comparison on every case, diagnostic
+  comparison only when the run agreed, a C build and sanitizers only in `deep`.
+* **Executable artifacts** (`fuzz_artifacts`): a directory per fingerprint with
+  a reproduces-itself script and, when asked, a delta-debugged reduction.
+* **A corpus** (`fuzz_corpus`) that grows: a case that reached a label for the
+  first time is kept and mutated on later runs.
+
+Modes:
+
+* ``fast``  — layers 1 and 2, in-process only. This is the 5-minute 50k pass.
+* ``deep``  — the same, plus layer 3 on every ``--every``-th clean case.
+* ``sanity`` — the untouched seeds once, no mutations: a smoke test for a
+  change that touched the lowering.
+
+The loop is deliberately the same shape as before: a generator of cases, an
+unordered pool of workers, a deadline, a fingerprint-keyed count. What is new is
+what happens to each outcome before it is counted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import os
+import sys
+import time
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tools import (
+    fast_fuzz,
+    fuzz_artifacts,
+    fuzz_corpus,
+    fuzz_oracles,
+    fuzz_report,
+    fuzz_state,
+    fuzz_targets,
+)
+
+REPO = Path(__file__).resolve().parent.parent
+BUILD = REPO / "build" / "fuzz"
+
+# One case per worker dispatch. Raising this amortises pickle cost but makes a
+# late deadline overshoot by a whole batch, which matters at 200 cases/s.
+BATCH = 16
+
+
+def _expected(
+    reason_map: dict[str, Any], kind: str, feature: str, fingerprint: str
+) -> str | None:
+    """The allow-file's excuse for this drift, if it has one."""
+    entry = reason_map.get(kind)
+    if not isinstance(entry, dict):
+        return None
+    known = entry.get("fingerprints")
+    if isinstance(known, list) and known and fingerprint not in known:
+        return None
+    features = entry.get("features", [])
+    if features and feature not in features:
+        return None
+    return str(entry.get("reason", "expected"))
+
+
+def _work(
+    spec: tuple[int, str, str, str, tuple[str, ...], bool, bool],
+) -> dict[str, Any]:
+    """Execute one case in a worker: this is the only function that compiles."""
+    index, source, name, feature, mutations, deep, sanitize = spec
+    verdict = fuzz_oracles.evaluate(
+        index,
+        source,
+        name=name,
+        feature=feature,
+        mutations=mutations,
+        deep=deep,
+        sanitize=sanitize,
+    )
+    payload = verdict.as_dict()
+    payload["source"] = verdict.source
+    payload["hits"] = list(verdict.hits)
+    payload["origin"] = list(verdict.origin)
+    return payload
+
+
+def _specs(
+    cases: int,
+    cache: fuzz_state.Cache,
+    harvested: list[Path],
+    *,
+    deep: bool,
+    every: int,
+    target: str | None,
+    sanitize: bool,
+) -> Iterator[tuple[int, str, str, str, tuple[str, ...], bool, bool]]:
+    """The case stream: deterministic, weighted by the store, never materialised."""
+    fixed: list[fuzz_corpus.Case] = []
+    if target:
+        fixed = fuzz_corpus.by_target(REPO, target)
+        if not fixed:
+            raise SystemExit(f"no seed mentions {target!r}")
+    for index in range(cases):
+        if fixed:
+            seed = fixed[index % len(fixed)]
+            case = fuzz_corpus.generate_for(seed, index)
+        else:
+            case = fuzz_corpus.generate(index, cache, harvested)
+        sampled = deep and (index % max(1, every) == 0)
+        yield (
+            index,
+            case.source,
+            case.name,
+            case.feature,
+            case.mutations,
+            sampled,
+            sampled and sanitize,
+        )
+
+
+def _minimize(
+    source: str,
+    fingerprint: str,
+    *,
+    deep: bool,
+    attempts: int,
+) -> str:
+    """Delta-debug *source* while the same fingerprint keeps coming back."""
+
+    def still_bugs(candidate: str) -> bool:
+        verdict = fuzz_oracles.evaluate(0, candidate, deep=deep)
+        return verdict.fingerprint == fingerprint
+
+    return fuzz_artifacts.minimize(source, still_bugs, attempts=attempts)
+
+
+def run(
+    *,
+    cases: int,
+    seconds: float,
+    workers: int,
+    mode: str,
+    every: int,
+    target: str | None,
+    state_path: Path,
+    artifacts: Path,
+    minimize: bool,
+    minimize_cap: int,
+    sanitize: bool,
+    allow_path: Path,
+    quiet: bool,
+) -> tuple[fuzz_state.Cache, fuzz_report.RunStats]:
+    """Run the budget and fold every outcome into the store."""
+    fast_fuzz._init_worker(0)  # the parent needs the alarm and the counters too
+    cache = fuzz_state.load(state_path, repo=REPO)
+    deep_mode = mode == "deep"
+    harvested = fuzz_corpus.load(REPO)
+    stamp_run = cache.runs + 1
+    stats = fuzz_report.RunStats(mode=mode)
+    seen: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    allow = fast_fuzz._load_allow(allow_path)
+    expected_map = dict(allow.get("expected", {}))
+
+    started = time.perf_counter()
+    deadline = started + seconds
+    context = mp.get_context("fork")
+    pool = context.Pool(
+        processes=max(1, workers),
+        initializer=fast_fuzz._init_worker,
+        initargs=(0,),
+    )
+    specs = _specs(
+        cases,
+        cache,
+        harvested,
+        deep=deep_mode,
+        every=every,
+        target=target,
+        sanitize=sanitize,
+    )
+    try:
+        for payload in pool.imap_unordered(_work, specs, chunksize=1):
+            stats.cases += 1
+            status = payload["status"]
+            stats.statuses[status] = stats.statuses.get(status, 0) + 1
+            hits = tuple(payload.get("hits", ()))
+            if status == "parse_error":
+                stats.parse_errors += 1
+                continue
+            if status == "lane_refuses":
+                continue
+            fresh = cache.touch(hits, cache.compiler_hash, stamp_run)
+            for label in fresh:
+                if status == "agree":
+                    fuzz_corpus.harvest(
+                        REPO,
+                        payload["source"],
+                        f"{stamp_run:03d}-{payload['index']:06d}-{fuzz_artifacts.slug(payload['name'])}",
+                    )
+                    cache.harvest(1)
+                    stats.harvested += 1
+            if status == "agree":
+                for label in hits:
+                    cache.verify(label, cache.compiler_hash)
+                continue
+            if status != "candidate":
+                continue
+            kind = payload["kind"]
+            stats.kinds[kind] = stats.kinds.get(kind, 0) + 1
+            excuse = _expected(
+                expected_map, kind, payload["feature"], payload["fingerprint"]
+            )
+            if excuse is not None:
+                stats.statuses["expected"] = stats.statuses.get("expected", 0) + 1
+                continue
+            fingerprint = payload["fingerprint"]
+            if fingerprint in seen:
+                stats.known += 1
+                continue
+            seen.add(fingerprint)
+            origin = tuple(payload.get("origin", ()))
+            cache.attribute(origin or hits, fingerprint, cache.compiler_hash)
+            record = fuzz_artifacts.Case(
+                fingerprint=fingerprint,
+                kind=kind,
+                name=payload["name"],
+                feature=payload["feature"],
+                index=payload["index"],
+                mutations=tuple(payload["mutations"]),
+                compiler_hash=cache.compiler_hash,
+                targets_hash=cache.targets_hash,
+                run=stamp_run,
+            )
+            directory = artifacts / "cases" / f"{kind}_{fingerprint}"
+            reduced = None
+            if minimize and len(candidates) < minimize_cap:
+                reduced = _minimize(
+                    payload["source"],
+                    fingerprint,
+                    deep=deep_mode,
+                    attempts=160,
+                )
+            fuzz_artifacts.write_case(
+                directory, payload["source"], payload, record, minimized=reduced
+            )
+            candidates.append(
+                {
+                    "kind": kind,
+                    "fingerprint": fingerprint,
+                    "layer": payload["layer"],
+                    "detail": payload["detail"],
+                    "feature": payload["feature"],
+                    "name": payload["name"],
+                    "index": payload["index"],
+                    "mutations": list(payload["mutations"]),
+                    "path": str(directory),
+                    "reduced": reduced is not None
+                    and reduced.strip() != payload["source"].strip(),
+                }
+            )
+            if not quiet:
+                print(f"[{kind}] {fingerprint} {payload['detail'][:110]}")
+            if time.perf_counter() >= deadline:
+                break
+    finally:
+        pool.terminate()
+        pool.join()
+
+    stats.seconds = time.perf_counter() - started
+    stats.bugs = candidates
+    cache.runs = stamp_run
+    cache.cases += stats.cases
+    fuzz_state.save(cache, state_path)
+    return cache, stats
+
+
+def baseline(*, deep: bool, artifacts: Path, quiet: bool) -> int:
+    """Run the untouched seeds once and print a parity table."""
+    fast_fuzz._init_worker(0)
+    artifacts.mkdir(parents=True, exist_ok=True)
+    rows: list[tuple[str, str, str, str]] = []
+    bugs = 0
+    for index, seed in enumerate(fuzz_targets.SEEDS):
+        verdict = fuzz_oracles.evaluate(
+            index,
+            seed.source,
+            name=seed.name,
+            feature=seed.feature,
+            deep=deep,
+            sanitize=deep,
+        )
+        detail = verdict.detail
+        if verdict.kind == "sanitizer_fail":
+            detail = f"c99 sanitizer: {detail}"
+        elif verdict.extra:
+            detail = " ".join(f"{key}: {value}" for key, value in verdict.extra.items())
+        rows.append((seed.name, seed.feature, verdict.status, detail))
+        if verdict.status == "candidate" and verdict.fingerprint:
+            bugs += 1
+            record = fuzz_artifacts.Case(
+                fingerprint=verdict.fingerprint,
+                kind=verdict.kind,
+                name=seed.name,
+                feature=seed.feature,
+                index=index,
+                mutations=(),
+                compiler_hash="",
+                targets_hash="",
+                run=0,
+            )
+            fuzz_artifacts.write_case(
+                artifacts / f"{verdict.kind}_{verdict.fingerprint}",
+                seed.source,
+                verdict.as_dict(),
+                record,
+            )
+    width = max(len(row[0]) for row in rows) if rows else 0
+    for name, feature, status, detail in rows:
+        print(f"{name:<{width}}  {feature:<14}  {status:<26}  {detail[:90]}")
+    print(f"\n{bugs} of {len(rows)} seeds disagree")
+    return 0
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="fuzz_driver",
+        description="Layered differential fuzz for the shared lowering lanes.",
+    )
+    parser.add_argument("--cases", type=int, default=50000)
+    parser.add_argument("--seconds", type=float, default=300.0)
+    parser.add_argument("--workers", type=int, default=max(1, os.cpu_count() or 1))
+    parser.add_argument("--mode", choices=("fast", "deep", "sanity"), default="fast")
+    parser.add_argument(
+        "--every",
+        type=int,
+        default=8,
+        metavar="N",
+        help="in deep mode, run the C build and sanitizers on every Nth clean case",
+    )
+    parser.add_argument(
+        "--target", metavar="LABEL", help="only fuzz seeds mentioning this label"
+    )
+    parser.add_argument("--state", type=Path, default=BUILD / "state.json")
+    parser.add_argument("--artifacts", type=Path, default=BUILD)
+    parser.add_argument(
+        "--minimize", action="store_true", help="delta-debug new candidates"
+    )
+    parser.add_argument("--minimize-cap", type=int, default=4)
+    parser.add_argument(
+        "--sanitize", action="store_true", help="add ASan/UBSan to the C build"
+    )
+    parser.add_argument(
+        "--allow", type=Path, default=REPO / "tools" / "fuzz_allow.json"
+    )
+    parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--quiet", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.baseline:
+        return baseline(
+            deep=args.mode == "deep", artifacts=args.artifacts, quiet=args.quiet
+        )
+
+    cases = len(fuzz_targets.SEEDS) if args.mode == "sanity" else args.cases
+    cache, stats = run(
+        cases=cases,
+        seconds=args.seconds,
+        workers=args.workers,
+        mode="fast" if args.mode == "sanity" else args.mode,
+        every=args.every,
+        target=args.target,
+        state_path=args.state,
+        artifacts=args.artifacts,
+        minimize=args.minimize,
+        minimize_cap=max(0, args.minimize_cap),
+        sanitize=args.sanitize,
+        allow_path=args.allow,
+        quiet=args.quiet,
+    )
+    report = fuzz_report.write(cache, stats, args.artifacts)
+    print(
+        f"{stats.cases} cases in {stats.seconds:.1f}s ({stats.rates():.0f}/s), "
+        f"{len(stats.bugs)} distinct bugs, {stats.harvested} seeds harvested, "
+        f"coverage {cache.coverage():.0%}"
+    )
+    print(f"report: {report}")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "cases": stats.cases,
+                    "seconds": round(stats.seconds, 2),
+                    "statuses": stats.statuses,
+                    "kinds": stats.kinds,
+                    "bugs": stats.bugs,
+                    "harvested": stats.harvested,
+                    "coverage": round(cache.coverage(), 4),
+                },
+                indent=2,
+            )
+        )
+    return 0
+
+
+__all__ = ["BATCH", "BUILD", "REPO", "baseline", "run"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

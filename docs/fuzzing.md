@@ -1,97 +1,146 @@
-# Fast differential fuzzing
+# Fuzzing the shared lowering
 
-`tools/fast_fuzz.py` answers one question as cheaply as possible: for a program
-the front end accepts, do the lanes that read the shared IR agree with each
-other? Two lanes reading the same IR make a free oracle — no golden files, no
-expected stdout to maintain.
+Two lanes read one IR, so a program both accept is a free oracle: compare what
+they print and return, and a disagreement is either a lowering defect or a
+missing check. No golden files, no expected output to maintain.
 
-The budget the driver is built around is **50 000 cases in five minutes on a
-two-core machine**. On the reference VM (`nproc=2`) a 50 000-case Python-lane
-run takes about 160 s at ~315 cases/s, so the budget holds with room to spare;
-the C-lane mode is far slower because every case pays a `cc` build.
+There are two drivers. `tools/fuzz_driver.py` is the layered one: it keeps a
+state store, weighs seeds by what the store knows, runs the expensive checks
+only on cases that survive the cheap ones, and writes an executable artifact
+per defect. `tools/fast_fuzz.py` is the older single-funnel sweep; it still
+works and is kept because it is the cheapest possible baseline.
 
-## Two oracles, two speeds
+The budget is **50 000 cases in five minutes on a two-core machine**. On the
+reference VM (`nproc=2`) the layered fast pass ran 50 000 cases in 246 s
+(203 cases/s), so the budget holds with room to spare. The C lane is where the
+defects are and it is far slower: one `cc` build per sampled case caps it near
+30 cases/s.
 
-| mode | oracle | cost | typical rate |
+## The funnel
+
+Every case is asked the cheapest question that can still catch something.
+
+| layer | checks | cost | when |
 | --- | --- | --- | --- |
-| default | shared Python lane vs `backends/python` (the reference) | in-process, no compiler | ~300/s |
-| `--c99-every N` | shared Python lane vs shared C99 lane, built with `cc` and run | one `cc` build per sampled case | ~30/s |
+| 1 | `value_mismatch`, `lane_hang`, `runtime_divergence`, `reference_divergence`, `emit_crash` | in-process, milliseconds | every case |
+| 2 | `false_diag` (reference refused, lane ran), `unchecked_error` (lane emitted broken Python) | one extra reference compile, only on layer-1 agreement | every case |
+| 3 | `c99_mismatch`, `c99_build`, `sanitizer_fail` | one `cc` build, optionally ASan/UBSan | sampled, `--mode deep` |
 
-The Python-lane mode is the fast pass: it catches lowering defects and the
-Python lane's own divergence from the reference. The C99 mode is where the
-young lane lives, so it is where the defects are; sampling keeps the cost
-bounded. Zig is not fuzzed: `zig build-exe` costs seconds per case, so it
-belongs to the corpus tests, not to a 50 000-case sweep.
+The order matters: paying a `cc` build on the ~80% of cases whose run already
+agrees would take the pass from hundreds of cases a second to single digits.
+Layer 2 exists because a run comparison cannot see a missing check: a program
+the reference refuses but the lane happily executes prints the right thing, and
+agreement is exactly the wrong answer.
 
-Both oracles require the reference to *accept* the program: a mutation that
-trips the reference's type checker is counted as `reference_refused` and
-dropped, because the lanes are lowerings, not checkers. For the same reason a
-lane that hangs on a program the reference rejects at run time is counted as
-`invalid_hang`, not as a hang bug.
+One class is reported but not counted as a lane's bug: when the reference
+accepts a program and *then* dies inside its own generated code (`oracle_hole`,
+typically `TypeError` or `AttributeError`), both sides lost the same way and
+the defect is in the shared front end, not in a lowering. Charging it to
+`python:*` labels would be a lie about where the bug lives.
 
-## The pieces
+## The store
 
-- `tools/fuzz_targets.py` — 27 seed programs, each tagged with the lowering
-  features it reaches, plus seven mutations (`numbers`, `strings`, `optional`,
-  `try`, `compare`, `method`, `conditions`). One case in ten is the untouched
-  seed. `generate_case(seed, index)` is deterministic: the same pair always
-  yields the same bytes, so a candidate is reproducible from its index alone.
-  A mutation that produces an ungrammatical program is discarded and replaced
-  by a smaller one, so the sample is not wasted on `parse_error`.
-- `tools/fuzz_cache.py` — the coverage cache. `discover_targets` reads the
-  branch labels out of the IR and the lanes (`ir:SLet`, `python:expr_chain`,
-  `c99:chain_body`, …) and `source_hash` hashes `compiler/lowering/**/*.py`.
-  When the hash moves the labels are rebuilt, hits on labels that still exist
-  survive, and a label that appears for the first time arrives *uncovered* —
-  which is how a newly added method becomes a fuzzing target without being
-  told. The cache lives in `build/fuzz/coverage.json`: a run artifact, not a
-  repository file.
-- `tools/fast_fuzz.py` — the driver. Cases go to a `multiprocessing` pool in
-  chunks of 64; each worker records which lane methods ran by wrapping them,
-  and the parent merges those hits back into the cache. Artifacts land in
-  `build/fuzz/<run>/`: one `.poly` per distinct fingerprint, `index.json`, and
-  `report.md`.
-- `tools/fuzz_allow.json` — drifts the report calls expected, with the reason
-  they are known (today: the exception surface, which the reference refuses by
-  design).
+`build/fuzz/state.json` — a run artifact, not a repository file — remembers one
+record per label with a state machine:
 
-## Commands
-
-```sh
-tools/fast_fuzz.py --cases 50000 --seconds 300            # the five-minute pass
-tools/fast_fuzz.py --cases 3000 --seconds 240 --c99-every 1   # the C-lane pass
-tools/fast_fuzz.py --baseline                             # every seed, one line each
-tools/fast_fuzz.py --cases 200 --json                     # machine-readable bugs
+```
+uncovered → covered → pending_revalidate → known_bug → fixed
 ```
 
-`make fuzz-fast`, `make fuzz-deep` and `make fuzz-baseline` wrap the first
-three. `--baseline` is the useful one after a change: it runs the untouched
-seeds and prints a parity table, with a disagreement written out to
-`build/fuzz/baseline/` as a `.poly` file.
+* `uncovered` — never reached. Highest priority.
+* `covered` — reached and clean under a recorded compiler hash.
+* `pending_revalidate` — reached before, but the lowering changed since; the
+  old hit no longer means what it did.
+* `known_bug` — a fingerprint is charged to this label. Priority rises with
+  bug density (`bugs / cases`), capped.
+* `fixed` — the label's defect was closed by hand; still worth a revisit.
+
+Three hashes decide what survives a change:
+
+| hash | covers | when it moves |
+| --- | --- | --- |
+| `schema_version` | the store's shape | a structural change wipes the store |
+| `targets_hash` | `fuzz_targets.py`, `fuzz_cache.py` | every hit is dropped: it answered a different question |
+| `compiler_hash` | `compiler/lowering/**/*.py` | hits are kept but every clean label becomes `pending_revalidate` |
+
+That third row is the point: a compiler change must not leave labels marked
+clean when nothing has re-run them, and must not throw away the knowledge
+either. `--target` and the decay bonus (`DECAY_RUNS`, `DECAY_BONUS`) keep the
+schedule from starving a quiet label forever.
+
+## Artifacts
+
+Each distinct fingerprint gets `build/fuzz/cases/<kind>_<fingerprint>/`:
+
+- `source.poly` — the program that failed;
+- `manifest.json` — kind, layer, detail, seed, index, mutations, both hashes,
+  the run number, and the labels the defect is charged to;
+- `lane.log`, `reference.log` — what each side did;
+- `reproduce.sh` — runs `check`, `run`, both `lowering emit` lanes, and the C
+  build, so the case reproduces without this driver;
+- `minimized.poly` — only with `--minimize`: a line/literal delta reduction
+  that keeps the same fingerprint.
+
+The minimizer knows nothing about the language. It deletes a line or shrinks a
+number and asks the oracle whether the same fingerprint comes back. That is
+enough to turn a 20-line mutation into the three lines that matter, and it
+avoids the git archaeology a smarter reducer would need.
+
+## Corpus
+
+`tools/fuzz_targets.py` holds 27 seed programs and seven mutations; that file
+is the campaign's taste and is not edited by the fuzzer. A case that reaches a
+label for the first time is copied into `build/fuzz/corpus/` and mutated on
+later runs (one case in eight, by default). The corpus is capped at 256 files;
+deleting the directory is the reset button.
+
+## Modes and commands
+
+```sh
+.venv/bin/python tools/fuzz_driver.py --cases 50000 --seconds 300   # fast pass
+.venv/bin/python tools/fuzz_driver.py --mode sanity                # every seed once
+.venv/bin/python tools/fuzz_driver.py --mode deep --every 8 --sanitize
+.venv/bin/python tools/fuzz_driver.py --target expr_chain --cases 2000
+.venv/bin/python tools/fuzz_driver.py --baseline                    # parity table
+.venv/bin/python tools/fuzz_driver.py --minimize --cases 2000        # reduce new bugs
+```
+
+`make fuzz`, `make fuzz-sanity`, `make fuzz-deep-layered`, `make fuzz-state`
+and `make fuzz-baseline` wrap the common ones. `make fuzz-state` prints the
+state counts and coverage without running anything.
+
+Deep mode pays the C build on every `--every`-th clean case (default 8) and
+`--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail`. Zig
+is not fuzzed: `zig build-exe` costs seconds per case, so it belongs to the
+corpus tests, not to a sweep.
 
 ## Reading a candidate
 
-A candidate's fingerprint is `sha1(kind|feature|slug(detail))`, so the same
-defect reached by two mutations is one line, not two. The kinds are:
+A fingerprint is `sha1(kind|feature|slug(detail))` with digits and paths
+normalised, so the same defect reached by two mutations is one line.
 
 | kind | what it means |
 | --- | --- |
-| `lower_crash` / `emit_crash` | an exception escaped the lane |
+| `emit_crash` / `parse_crash` | an exception escaped the lane or the parser |
 | `lane_refuses` | the lane refused a program the reference ran |
-| `lane_hang` | the lane did not finish a program the reference finished |
-| `ir_gap` | IR nodes the generic report has no lowering for |
-| `runtime_divergence` | one side raised, the other did not |
-| `stdout_mismatch` | both finished, the printed bytes differ |
-| `c99_emit_crash` / `c99_build` / `c99_run` / `c99_hang` / `c99_mismatch` | the C lane's share of the same three questions |
+| `lane_hang` | the lane did not finish; the reference did |
+| `runtime_divergence` | one side raised, the other returned |
+| `reference_divergence` | the reference raised, the lane returned |
+| `value_mismatch` | both finished; stdout or return value differs |
+| `false_diag` | the reference refused what the lane executed |
+| `unchecked_error` | the lane emitted Python that fails at run time |
+| `c99_*` / `sanitizer_fail` | the C lane's share of the same questions |
 
-Every candidate is written out as a `.poly` file and can be replayed with
-`polyglot run`; `polyglot lowering emit <file> --lane c99` prints the C the
-lane produced, which is usually enough to see the defect.
+`oracle_hole`, `both_raise`, `both_hang`, `reference_refused`, `invalid_hang`
+and `expected` are statuses, not bugs. `expected` comes from
+`tools/fuzz_allow.json`, which matches on kind, feature and optionally a
+fingerprint — a drift with a written reason, including the known OPEN semantic
+items in `NOTES.md`.
 
 ## What the first runs found
 
-The 2026-12-13 sweep found six defects; five are fixed in the same change and
-one is recorded open in `NOTES.md`:
+The 2026-12-13 sweep found six defects; five were fixed in the same change and
+the sixth is recorded open:
 
 1. C redefinition under `let` shadowing (`shadowing` seed).
 2. A bare `None` argument emitted as `_pl_opt_unknown_none()`, not the callee's
@@ -106,12 +155,24 @@ one is recorded open in `NOTES.md`:
    Python lane and the reference, while the C lane scopes it correctly —
    recorded open, because the fix spans both lowerings.
 
+The layered driver then found two layer-2 drifts the run comparison cannot see,
+and both are the same shape: the lane executes a program the reference refuses.
+It reassigns `total = total + …` on a non-`mut` binding (`vec_mut`), and it
+reads `p.x` on an `Option` instead of stepping through it (`option`/`chains`).
+Whether the lane owes those checks or is entitled to assume a checked AST is a
+decision for the language, so they are left as candidates rather than fixed
+here.
+
 ## Limits worth knowing
 
+- The Python lane is healthy against the reference: a 50 000-case sweep found
+  no new defect there. The output comes from the young C lane, whose ceiling is
+  ~30 cases/s, so "bugs per minute" is bounded by `cc`, not by the pool.
 - A lane refusing a construct the reference supports is a capability gap, not
   a bug, until the lane claims that construct; the report separates the two.
-- The C99 oracle compares stdout *and* the value `main` returns, because the
-  C driver prints the return value itself.
-- The driver never runs the reference's `main` through its own guard path; it
-  executes the compiled namespace directly, so a program that prints inside
-  `main` is compared on those prints plus the return value.
+- The C oracle compares stdout *and* the value `main` returns, because the C
+  driver prints the return value itself.
+- The driver executes the reference's compiled namespace directly, so a program
+  that prints inside `main` is compared on those prints plus the return value.
+- Mutations sometimes produce programs that are type-invalid; those land in
+  `reference_refused` or `oracle_hole` and do not inflate the bug count.

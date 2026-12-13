@@ -1,0 +1,136 @@
+"""The funnel's rules, tested without a compiler wherever possible.
+
+`classify` is pure, so every branch that decides "bug or not" is pinned here:
+a lane that hangs where the reference finishes, a reference that refuses what
+the lane ran, a reference that accepts and then dies in its own emitted code
+(the front end's hole, not the lane's), and a genuine value disagreement.
+"""
+
+from __future__ import annotations
+
+from tools import fast_fuzz, fuzz_oracles, fuzz_targets
+
+
+def observe(kind="ok", stdout="", value=None, error_type="", detail=""):
+    return fuzz_oracles.Observation(
+        kind=kind, stdout=stdout, value=value, error_type=error_type, detail=detail
+    )
+
+
+def test_identical_runs_agree():
+    assert (
+        fuzz_oracles.classify(
+            observe(stdout="3\n", value=3), observe(stdout="3\n", value=3), feature="f"
+        )[0]
+        == "agree"
+    )
+
+
+def test_different_stdout_is_a_value_mismatch_at_layer_one():
+    status, kind, layer, detail = fuzz_oracles.classify(
+        observe(stdout="3\n", value=3), observe(stdout="4\n", value=4), feature="f"
+    )
+    assert (status, kind, layer) == ("candidate", "value_mismatch", 1)
+    assert "3" in detail and "4" in detail
+
+
+def test_lane_timeout_where_the_reference_finishes_is_a_bug():
+    status, kind, layer, _ = fuzz_oracles.classify(
+        observe(kind="timeout"), observe(value=1), feature="f"
+    )
+    assert (status, kind, layer) == ("candidate", "lane_hang", 1)
+
+
+def test_both_timing_out_is_not_a_bug():
+    assert (
+        fuzz_oracles.classify(
+            observe(kind="timeout"), observe(kind="timeout"), feature="f"
+        )[0]
+        == "both_hang"
+    )
+
+
+def test_a_reference_refusal_that_the_lane_ran_is_a_false_diagnosis():
+    status, kind, layer, detail = fuzz_oracles.classify(
+        observe(value=1),
+        observe(kind="refused", detail="E003 unsupported"),
+        feature="exception",
+    )
+    assert (status, kind, layer) == ("candidate", "false_diag", 2)
+    assert "E003" in detail
+
+
+def test_a_refusal_both_sides_respect_is_not_a_bug():
+    assert (
+        fuzz_oracles.classify(
+            observe(kind="raise"), observe(kind="refused", detail="E003"), feature="f"
+        )[0]
+        == "reference_refused"
+    )
+
+
+def test_a_lane_emitting_broken_python_is_a_candidate():
+    status, kind, layer, detail = fuzz_oracles.classify(
+        observe(kind="raise", error_type="TypeError", detail="bad call"),
+        observe(value=2),
+        feature="f",
+    )
+    assert (status, kind, layer) == ("candidate", "unchecked_error", 2)
+    assert "bad call" in detail
+
+
+def test_both_sides_dying_in_generated_code_is_the_front_ends_hole():
+    status, kind, _, detail = fuzz_oracles.classify(
+        observe(kind="raise", error_type="TypeError", detail="x"),
+        observe(kind="raise", error_type="TypeError", detail="y"),
+        feature="f",
+    )
+    assert status == "oracle_hole" and kind == ""
+    assert "front end" in detail
+
+
+def test_a_runtime_guard_on_both_sides_stays_a_plain_both_raise():
+    assert (
+        fuzz_oracles.classify(
+            observe(kind="raise", error_type="RuntimeFailure", detail="E002"),
+            observe(kind="raise", error_type="RuntimeFailure", detail="E002"),
+            feature="f",
+        )[0]
+        == "both_raise"
+    )
+
+
+def test_origin_charges_the_failing_lane_when_it_is_known():
+    hits = ("python:expr_chain", "c99:chain_body")
+    assert fuzz_oracles._origin(hits, "value_mismatch") == (
+        "python:expr_chain",
+        "c99:chain_body",
+    )
+    assert fuzz_oracles._origin(hits, "c99_mismatch") == ("c99:chain_body",)
+    assert fuzz_oracles._origin((), "value_mismatch") == ()
+
+
+def test_a_seed_evaluates_to_agree_through_the_real_lanes():
+    fast_fuzz._init_worker(0)
+    seed = fuzz_targets.SEEDS[0]
+    verdict = fuzz_oracles.evaluate(
+        0, seed.source, name=seed.name, feature=seed.feature
+    )
+    assert verdict.status == "agree"
+    assert verdict.lane.stdout == verdict.reference.stdout
+
+
+def test_garbage_fails_to_parse_rather_than_pretending_to_be_a_bug():
+    verdict = fuzz_oracles.evaluate(0, "fn main( {")
+    assert verdict.status == "parse_error"
+
+
+def test_a_fingerprint_is_stable_across_numbers_and_paths():
+    first = fuzz_oracles._fingerprint(
+        "value_mismatch", "f", "lane stdout='3' at /tmp/a.py:7"
+    )
+    second = fuzz_oracles._fingerprint(
+        "value_mismatch", "f", "lane stdout='9' at /tmp/b.py:8"
+    )
+    assert first == second
+    assert fuzz_oracles._fingerprint("lane_hang", "f", "x") != first

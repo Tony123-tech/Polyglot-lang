@@ -1,0 +1,187 @@
+"""Write a candidate out so that it can be replayed without this driver.
+
+A fingerprint in a JSON file is not a bug report. Each candidate gets a
+directory that holds the failing program, the two sides' logs, a manifest that
+says which hash and which mutation produced it, a `reproduce.sh` that runs the
+same program through the same lanes, and — when the driver was asked to — a
+`minimized.poly` produced by shrinking the program while the fingerprint holds.
+
+The minimizer is a plain line/literal delta debugger: it knows nothing about
+the language, it only asks the oracle "does this still fail the same way".
+That is enough to turn a 20-line mutation into the three lines that matter, and
+it avoids the git-history archaeology that a smarter reducer would need.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import stat
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+_NUMBER = re.compile(r"(?<![\w.])\d+\b")
+_COMMENT = re.compile(r"//.*$")
+
+
+@dataclass
+class Case:
+    """The provenance of a candidate, written next to the program."""
+
+    fingerprint: str
+    kind: str
+    name: str
+    feature: str
+    index: int
+    mutations: tuple[str, ...]
+    compiler_hash: str
+    targets_hash: str
+    run: int
+
+
+def write_case(
+    directory: Path,
+    source: str,
+    verdict: dict,
+    case: Case,
+    *,
+    minimized: str | None = None,
+    reproduce: Iterable[str] = (),
+) -> Path:
+    """Create the case directory and return it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "source.poly").write_text(source, encoding="utf-8")
+    (directory / "manifest.json").write_text(
+        json.dumps(
+            {
+                "fingerprint": case.fingerprint,
+                "kind": case.kind,
+                "status": verdict["status"],
+                "layer": verdict["layer"],
+                "detail": verdict["detail"],
+                "seed": case.name,
+                "feature": case.feature,
+                "index": case.index,
+                "mutations": list(case.mutations),
+                "compiler_hash": case.compiler_hash,
+                "targets_hash": case.targets_hash,
+                "run": case.run,
+                "origin": list(verdict.get("origin", ())),
+                "extra": verdict.get("extra", {}),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (directory / "lane.log").write_text(_side_log(verdict["lane"]), encoding="utf-8")
+    (directory / "reference.log").write_text(
+        _side_log(verdict["reference"]), encoding="utf-8"
+    )
+    if minimized is not None:
+        (directory / "minimized.poly").write_text(minimized, encoding="utf-8")
+    script = directory / "reproduce.sh"
+    script.write_text(_reproduce_script(directory, reproduce), encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+    return directory
+
+
+def _side_log(side: dict) -> str:
+    lines = [
+        f"kind: {side.get('kind', '')}",
+        f"error_type: {side.get('error_type', '')}",
+        f"detail: {side.get('detail', '')}",
+        f"value: {side.get('value', '')}",
+        "stdout:",
+        side.get("stdout", ""),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _reproduce_script(directory: Path, extra: Iterable[str]) -> str:
+    name = (
+        "minimized.poly" if (directory / "minimized.poly").exists() else "source.poly"
+    )
+    lines = [
+        "#!/bin/sh",
+        "set -eu",
+        'cd "$(dirname "$0")"',
+        'POLY="${POLY:-.venv/bin/python -m api.cli}"',
+        f'"$POLY" check {name} || true',
+        f'"$POLY" run {name} || true',
+        f'"$POLY" lowering emit {name} --lane python --out lane.py || true',
+        f'"$POLY" lowering emit {name} --lane c99 --out lane.c || true',
+        "if command -v cc >/dev/null 2>&1; then",
+        "  cc -std=gnu11 -w lane.c -o lane && ./lane || true",
+        "fi",
+    ]
+    lines.extend(extra)
+    return "\n".join(lines) + "\n"
+
+
+def minimize(
+    source: str,
+    predicate: Callable[[str], bool],
+    *,
+    attempts: int = 240,
+) -> str:
+    """Shrink *source* while ``predicate`` keeps answering true.
+
+    Two moves only: delete a line, or shrink a number literal. Both keep the
+    shape of the program, so a reduced case still reads as the bug it is.
+    """
+    best = source
+    spent = 0
+    changed = True
+    while changed and spent < attempts:
+        changed = False
+        for candidate in _candidates(best):
+            if spent >= attempts:
+                break
+            spent += 1
+            if candidate.strip() == best.strip():
+                continue
+            try:
+                ok = predicate(candidate)
+            except Exception:
+                ok = False
+            if ok:
+                best = candidate
+                changed = True
+                break
+    return best
+
+
+def _candidates(source: str) -> Iterable[str]:
+    lines = source.splitlines()
+    for index in range(len(lines)):
+        stripped = lines[index].strip()
+        if not stripped or stripped in {"{", "}"}:
+            continue
+        yield "\n".join(lines[:index] + lines[index + 1 :]) + "\n"
+    for index, line in enumerate(lines):
+        code, _, comment = line.partition("//")
+        for match in _NUMBER.finditer(code):
+            for value in ("0", "1"):
+                if match.group() != value:
+                    yield (
+                        "\n".join(
+                            lines[:index]
+                            + [code[: match.start()] + value + code[match.end() :]]
+                            + lines[index + 1 :]
+                        )
+                        + "\n"
+                    )
+        if comment:
+            yield "\n".join(lines[:index] + [code.rstrip()] + lines[index + 1 :]) + "\n"
+
+
+def slug(value: str, limit: int = 48) -> str:
+    """A directory-safe fragment for a detail string."""
+    text = re.sub(r"[^A-Za-z0-9]+", "-", value).strip("-").lower()
+    return text[:limit] or "case"
+
+
+__all__ = ["Case", "minimize", "slug", "write_case"]
