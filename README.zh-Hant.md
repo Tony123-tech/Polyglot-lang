@@ -1,0 +1,112 @@
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=06c569e8dc53 -->
+# polyglot-lang
+
+<!-- md-i18n-switcher: begin -->
+[English](README.md) · [繁體中文](README.zh-Hant.md) · [简体中文](README.zh-Hans.md) · [日本語](README.ja.md)
+<!-- md-i18n-switcher: end -->
+
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
+![Backends](https://img.shields.io/badge/backends-6-informational)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+**用 Rust 風格寫入單一 `.poly` 檔，用 Python 跑——不需要 Rust 工具鏈、不需要
+`Cargo.toml`、不需要構建步驟。**
+
+## 快速開始
+
+```sh
+pip install polyglot-lang
+polyglot new myapp
+cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
+```
+
+`polyglot run` 只需要 Python 3.10 或以上，其他乜都唔要。`polyglot build` 另外
+需要 `cargo` 同 `rustc`；兩樣都冇就跳過佢。
+
+**啱邊啲人：** 想要明確型別、用 `Option`/`Result` 代替 `None` 同例外、整數寬度
+可預期——又唔想學 Rust 或者維護 PyO3 專案嘅 Python 開發者。
+
+**暫時唔啱邊啲人：** 今日就要上大型生產服務嘅團隊。語言仍然年輕、標準庫仍然細、
+原生故事仲未定形。今個月就要生產級成熟度，請用 CPython、Numba 或 Polars。
+
+## 佢有咩唔同
+
+- **所有權會拒收，而且只拒一次。** `E009` 抓 use-after-move、雙重 drop 同
+  borrow 對 move 嘅衝突。判斷喺任何後端跑之前、由同一條共用 pass 做一次，所以
+  Python 同原生後端唔可能對同一段程式有兩種講法。
+- **六個後端，一個 CLI。** Python 冇工具鏈都跑得；原生編譯成 PyO3 擴充；WASM、
+  Zig 同 C99 係要自己開嘅研究模式，佢哋嘅限制係寫落文件，唔係用一句「支援」帶過。
+- **有真意義嘅 layout 屬性同真 C ABI。** `#[repr(C)]` 同 `#[repr(packed)]` 喺
+  Rust、C99 同 Zig 上揀宣告次序；`union` 一份儲存幾種標量檢視；`#[no_mangle]`
+  同 `extern "C"` 匯出同匯入真正嘅 C 符號，測試用 `nm -D` 加第二個翻譯單元把住
+  呢點。Python 保留 dict 語義，WASM 拒絕佢建模不了嘅嘢，`#[repr(transparent)]`
+  喺任何原生後端輸出之前先驗證。
+- **借鑑設計，但老實標籤。** Gleam 式全 ADT、Elixir/OTP 式 actor、Mojo 式值語義
+  都喺純 Python 入面建模同測試。佢哋唔會叫真嘅 Gleam、Mojo 或 MLIR 工具鏈，文件
+  有寫明。
+- **規格會承認自己未做嘅嘢。** 第 13 節標明係路線圖，WASM 後端叫「只做計算」，
+  10.58 寫明後端對等性喺邊度停。
+- **預設英文，八個目錄隨傳隨到。** 診斷區塊同 `explain` 預設印英文；`--lang
+  zh-Hant`（或 `zh-Hans`、`ja`、`es`、`ru`、`hi`、`yue`）切換佢哋，翻譯框下面
+  仍然逐字保留編譯器自己嗰句。
+- 型別喺編譯期檢查；綁定除非你寫 `let mut`，否則不可變。穩定碼 `E001`、`E002`、
+  `E003`、`E004`、`E005`、`E006`、`E007`、`E008`、`E009`、`E010`、`E011`、`E012`
+  各帶修正提示（`polyglot explain E001`），LSP 發佈同一套診斷。
+
+> **老實講嘅限制，擺喺最前**
+> 只支援 Python `3.10`+，因為更舊嘅解釋器未有嗰啲語法 ·
+> Python 後端跑遞歸 `fib` 比 CPython 慢大約 15 倍 ·
+> WASM 係 `i64`/`bool` 只做計算 · Zig 索引唔做檢查，越界讀係未定義行為 ·
+> 研究面唔喺 Tier 1 對等契約之內。每個限制為何存在、乜嘢可以拉高 Python 下限，
+> 喺 [docs/compatibility_plan.md](docs/compatibility_plan.md)；*tier*、*parity*
+> 同 *bounded NLL* 等名詞嘅定義喺 [docs/glossary.md](docs/glossary.md)。
+
+## 接住讀邊度
+
+- [SECURITY.md](SECURITY.md) —— 採用任何嘢之前先讀：威脅模型、已知不完整處
+  （有界借用檢查、保守終止證明、後端寬度）、宿主語言洩漏，同埋為何內建沙箱
+  唔係隔離邊界。
+- [GUIDE.md](GUIDE.md) —— 由第一個檔到所有權，逐步教學。
+- [SPECIFICATION.md](SPECIFICATION.md) —— 語言規格。
+- [docs/cli.md](docs/cli.md) —— 每個指令、佢嘅旗標，同驗證指令。
+- [docs/backends.md](docs/backends.md) —— 後端層級、對等表、Zig/C99 子集、
+  平台邊界、已知限制。
+- [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core 喺
+  邊度結束、實驗框架喺邊度開始、真拆分會按乜次序做，同 `make boundaries` 把住
+  嘅 import 規則。
+- [docs/r2/](docs/r2/README.md) —— Round 2 提案，寫喺寫程式之前：computation
+  expressions（已落地，SPEC 15）、structural conformance、lazy streams 同
+  `#[tracing]`。
+- [docs/triage.md](docs/triage.md) —— 標籤分類法，同四條比標籤更緊要嘅規則。
+- [docs/antibug/rules.md](docs/antibug/rules.md) —— 100 條防 bug 規則，每條標明
+  `auto`（由 `make antibug` 強制）或 `review`（由審查者判斷），每條都綁住一個
+  本專案真係犯過嘅錯。
+- [docs/bug-records.md](docs/bug-records.md) —— 同每個 `NOTES.md` 缺陷並排嘅
+  `<!-- BUG: id -->` 區塊、`make bug-index` 驗證啲乜，同 `tools/corner_cases.py`
+  點樣把每個區塊展開成本來可以捉到佢嘅案例（`make corner-cases`）。
+- [bench/README.md](bench/README.md) —— 四個 benchmark 工作負載、各自量啲乜，
+  同為何 checksum 比計時更重要。
+- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E018`，附含義同 SPEC 條款。
+- [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) —— 實驗性 Region-GC
+  模型：兩個 region、一條放置規則、佢必須拒絕嘅反例，同喺 collector 出現之前
+  把住呢啲規則嘅 `E018` 檢查。
+- [docs/cheatsheet.md](docs/cheatsheet.md) —— 一頁紙，擺喺編輯器旁邊。
+- [examples/README.md](examples/README.md) —— 同測試並排嘅可跑範例。
+- [NOTES.md](NOTES.md) —— 設計決定、逐批歷史同 bug 教訓（包括隔離層級同
+  `X-Trusted-Token` 嘅 Security 一節）。
+
+初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
+
+**目前測試狀態：** 4417 passed, 62 skipped, 846 deselected，另有 6 個 `xfail`
+（`pytest -q`，收集到 5331 個之中跑 4485 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
+分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
+生成嘅十四個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過。六個
+`xfail` 係探測 R1/R2 面時搵到嘅開放記錄（`tests/test_probe_regressions.py`）；
+規則落地之後佢哋會翻成 pass。Slow lane 揀 745 個案例；VM 上 `PATH` 有 cargo
+嗰次報 720 passed, 4526 deselected，其中三個案例係環境而唔係程式出錯——rustc
+1.97 改咗一則訊息嘅措辭，另外兩個要一個 VM 冇裝嘅 wasm runtime。
+只限平台嘅 JIT（`-m jit`）同靠宿主嘅（`-m integration`）套件預設 deselected，
+喺各自嘅 job 跑。
+
+MIT 授權 —— 見 [LICENSE](LICENSE)。

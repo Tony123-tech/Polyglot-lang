@@ -1,5 +1,9 @@
 # Contributing to polyglot-lang
 
+<!-- md-i18n-switcher: begin -->
+[English](CONTRIBUTING.md) · [繁體中文](CONTRIBUTING.zh-Hant.md)
+<!-- md-i18n-switcher: end -->
+
 Thanks for your interest. This document explains how to set up
 the project, run tests, and submit changes.
 
@@ -343,6 +347,20 @@ Open issues that use them right now:
 
 Filter by `good first issue` and comment on the issue before starting, so two
 people do not take the same task.
+
+## Translating the entry documents
+
+`README.md` and `CONTRIBUTING.md` are published in 繁體中文, 简体中文 and 日本語
+as well (for CONTRIBUTING, 繁體中文 so far). A translation is a sibling file
+named for its tag (`README.zh-Hant.md`), opens with a fingerprint line, and
+carries a language switcher under its first heading. `make md-i18n-check`
+refuses a translation whose fingerprint no longer matches the English, whose
+heading skeleton or link set differs from the source's, or whose switcher lists
+a page that does not exist — a translation that dropped a section still reads
+naturally, which is exactly why the check exists. A missing translation is
+coverage, not a defect. Read `docs/i18n/README.md` before adding a language;
+after editing a translation, run `python tools/md_i18n.py --bless <file>`, which
+records the new fingerprint in one line and touches nothing else.
 
 ## Vocabulary and compatibility
 

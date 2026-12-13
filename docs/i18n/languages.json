@@ -1,0 +1,10 @@
+{
+  "source_language": "en",
+  "languages": {
+    "en": "English",
+    "zh-Hant": "繁體中文",
+    "zh-Hans": "简体中文",
+    "ja": "日本語"
+  },
+  "documents": ["README.md", "CONTRIBUTING.md"]
+}

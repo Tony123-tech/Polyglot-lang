@@ -73,6 +73,12 @@ boundaries:
 corner-cases-check:
 	$(PYTHON) tools/corner_cases.py --check
 
+# Translated README/CONTRIBUTING pages: stale fingerprints, a heading or link
+# that the English has and the translation lost, a switcher listing a page
+# nobody wrote. A missing translation is coverage, not a failure.
+md-i18n-check:
+	$(PYTHON) tools/md_i18n.py --check
+
 # Regenerate the corner cases from the records. `--check` in the gate compares
 # the manifest instead of writing it, so a record edited without regenerating
 # fails here rather than silently losing its cases.
@@ -120,7 +126,7 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index boundaries corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index boundaries corner-cases-check md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

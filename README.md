@@ -1,5 +1,9 @@
 # polyglot-lang
 
+<!-- md-i18n-switcher: begin -->
+[English](README.md) · [繁體中文](README.zh-Hant.md) · [简体中文](README.zh-Hans.md) · [日本語](README.ja.md)
+<!-- md-i18n-switcher: end -->
+
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)

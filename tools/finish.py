@@ -43,6 +43,9 @@ GATES: tuple[Gate, ...] = (
     ("errors", [sys.executable, "-m", "pylint", "-E", "."]),
     ("docs-sync", [sys.executable, "tools/check_docs_sync.py"]),
     ("docs-lint", [sys.executable, "tools/lint_docs.py"]),
+    # Translations beside their source: fingerprint, heading skeleton, links.
+    # Cheap (four files of regex), so it sits before the test suite.
+    ("md-i18n", [sys.executable, "tools/md_i18n.py", "--check"]),
     ("tests", [sys.executable, "tools/check_skips.py"]),
 )
 

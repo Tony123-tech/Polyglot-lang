@@ -1,0 +1,130 @@
+<!-- md-i18n-meta: source=README.md lang=ja sha=06c569e8dc53 -->
+# polyglot-lang
+
+<!-- md-i18n-switcher: begin -->
+[English](README.md) · [繁體中文](README.zh-Hant.md) · [简体中文](README.zh-Hans.md) · [日本語](README.ja.md)
+<!-- md-i18n-switcher: end -->
+
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Tests](https://img.shields.io/badge/tests-4232%20passing-brightgreen)
+![Backends](https://img.shields.io/badge/backends-6-informational)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+**Rust 風のコードを 1 つの `.poly` ファイルに書き、Python で動かす——Rust
+ツールチェーンも `Cargo.toml` もビルド手順も要りません。**
+
+## クイックスタート
+
+```sh
+pip install polyglot-lang
+polyglot new myapp
+cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
+```
+
+`polyglot run` に必要なのは Python 3.10 以降だけで、他は何もいりません。
+`polyglot build` は追加で `cargo` と `rustc` を必要とします。どちらも無ければ
+飛ばしてください。
+
+**向いている人:** 明示的な型、`None` や例外の代わりに `Option`/`Result`、予測
+できる整数幅を求めていて、Rust を学ぶのも PyO3 プロジェクトを保守するのも避け
+たい Python 開発者。
+
+**（まだ）向いていない人:** 今日から大規模な本番サービスを出すチーム。言語は
+若く、標準ライブラリは小さく、ネイティブの話はまだ固まっていません。今月中に
+本番水準の成熟度が必要なら、CPython、Numba、Polars を使ってください。
+
+## 何が違うのか
+
+- **所有権は拒否し、しかも一度だけ。** `E009` が use-after-move、二重 drop、
+  借用とムーブの衝突を捕まえます。判定はどのバックエンドが走る前でも同じ共有
+  パスで一度だけ行われるので、Python とネイティブのバックエンドが同じプログラ
+  ムについて違うことを言うことはありません。
+- **6 つのバックエンド、1 つの CLI。** Python はツールチェーン無しでどこでも
+  動きます。ネイティブは PyO3 拡張へコンパイルします。WASM、Zig、C99 は自分で
+  有効にする研究モードで、その限界は「対応」の一言で流さず文書に書いてあります。
+- **意味のあるレイアウト属性と本物の C ABI。** `#[repr(C)]` と `#[repr(packed)]`
+  は Rust、C99、Zig で宣言順を選びます。`union` は 1 つのストレージに複数の
+  スカラー視点を与えます。`#[no_mangle]` と `extern "C"` は実際の C シンボルを
+  公開・取り込み、テストが `nm -D` と 2 つ目の翻訳単位でそれを守っています。
+  Python は dict の意味論を保ち、WASM はモデル化できないものを拒否し、
+  `#[repr(transparent)]` はどちらのネイティブバックエンドが出力する前にも検証
+  されます。
+- **借りてきた設計に、正直なラベル。** Gleam 風の全 ADT、Elixir/OTP 風の
+  actor、Mojo 風の値意味論は純 Python でモデル化・テストされています。本物の
+  Gleam、Mojo、MLIR ツールチェーンは呼ばず、文書にもそう書いてあります。
+- **やっていないことを認める仕様。** 第 13 節はロードマップと明記され、WASM
+  バックエンドは「計算専用」と呼ばれ、10.58 はバックエンドの等価性がどこで止ま
+  るかを述べています。
+- **既定は英語、要求に応じて 8 つのカタログ。** 診断ブロックと `explain` は
+  既定で英語を出します。`--lang zh-Hant`（または `zh-Hans`、`ja`、`es`、`ru`、
+  `hi`、`yue`）で切り替わり、翻訳された枠の下にコンパイラ自身の文がそのまま
+  残ります。
+- 型はコンパイル時に検査されます。バインディングは `let mut` と書かない限り
+  不変です。安定コード `E001`、`E002`、`E003`、`E004`、`E005`、`E006`、`E007`、
+  `E008`、`E009`、`E010`、`E011`、`E012` には修正ヒントが付き
+  （`polyglot explain E001`）、LSP も同じ診断を配信します。
+
+> **正直な限界を、最初に**
+> Python `3.10`+ のみ。古いインタプリタにはあの構文が無いため ·
+> Python バックエンドの再帰 `fib` は CPython よりおよそ 15 倍遅い ·
+> WASM は `i64`/`bool` の計算専用 · Zig の添字は検査されず、範囲外の読み取りは
+> 未定義動作 · 研究面は Tier 1 等価契約の外にある。各限界がなぜあるのか、
+> Python の下限を何が引き上げるのかは
+> [docs/compatibility_plan.md](docs/compatibility_plan.md) に、*tier*、*parity*、
+> *bounded NLL* といった用語の定義は
+> [docs/glossary.md](docs/glossary.md) にあります。
+
+## 次に読む場所
+
+- [SECURITY.md](SECURITY.md) —— 何かを採用する前に読んでください。脅威モデル、
+  既知の不完全さ（有界の借用検査、保守的な停止証明、バックエンドの幅）、
+  ホスト言語の漏れ、そして内蔵サンドボックスが隔離境界ではない理由。
+- [GUIDE.md](GUIDE.md) —— 最初のファイルから所有権までの段階的なチュートリアル。
+- [SPECIFICATION.md](SPECIFICATION.md) —— 言語仕様。
+- [docs/cli.md](docs/cli.md) —— すべてのコマンド、そのフラグ、検証コマンド。
+- [docs/backends.md](docs/backends.md) —— バックエンドの階層、等価表、Zig/C99
+  のサブセット、プラットフォーム境界、既知の制限。
+- [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core が
+  どこで終わり実験フレームワークがどこから始まるか、本当の分割が取る順序、
+  そして `make boundaries` が守る import 規則。
+- [docs/r2/](docs/r2/README.md) —— コードより先に書かれた Round 2 の提案:
+  computation expressions（実装済み、SPEC 15）、structural conformance、
+  lazy streams、`#[tracing]`。
+- [docs/triage.md](docs/triage.md) —— ラベルの分類と、ラベルより大事な 4 つの
+  ルール。
+- [docs/antibug/rules.md](docs/antibug/rules.md) —— 100 条の防バグルール。各条は
+  `auto`（`make antibug` が強制）か `review`（レビュアーが判断）と示され、
+  どれもこのプロジェクトが実際に犯した間違いに結び付いています。
+- [docs/bug-records.md](docs/bug-records.md) —— すべての `NOTES.md` の欠陥の
+  隣に置かれる `<!-- BUG: id -->` ブロック、`make bug-index` が検証するもの、
+  そして `tools/corner_cases.py` が各ブロックを「それを捕まえられたはずの
+  ケース」に展開する仕組み（`make corner-cases`）。
+- [bench/README.md](bench/README.md) —— 4 つのベンチマーク作業負荷、それぞれが
+  測るもの、そしてなぜ checksum が計時より大事なのか。
+- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E018` と意味、SPEC 条項。
+- [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) —— 実験的な Region-GC
+  モデル: 2 つのリージョン、1 つの配置規則、拒否すべき反例、そしてコレクタが
+  存在する前にそれらを守る `E018` 検査。
+- [docs/cheatsheet.md](docs/cheatsheet.md) —— エディタの隣に置く 1 ページ。
+- [examples/README.md](examples/README.md) —— テストの隣にある実行可能な例。
+- [NOTES.md](NOTES.md) —— 設計判断、バッチごとの履歴、バグの教訓（隔離レベル
+  と `X-Trusted-Token` の Security 節を含む）。
+
+初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
+ください。
+
+**現在のテスト状況:** 4417 passed, 62 skipped, 846 deselected、加えて 6 つの
+`xfail`（`pytest -q`、収集 5331 件のうち 4485 件を実行。`cargo` の無い 8 コア
+VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
+ホストでは実行される）。バグ記録から生成された 14 件のケースも含まれています:
+バグが開いている間は `xfail` として走り、修正後は通ります。6 つの `xfail` は
+R1/R2 の面を探ったときに見つかった未解決の記録
+（`tests/test_probe_regressions.py`）で、ルールが実装されれば pass に変わります。
+slow lane は 745 件を選び、`PATH` に cargo がある VM は 720 passed,
+4526 deselected と報告しましたが、うち 3 件はコードではなく環境による失敗です
+——rustc 1.97 がメッセージの文言を変え、2 件は VM に入れていない wasm
+ランタイムを必要とします。プラットフォーム限定の JIT（`-m jit`）とホスト依存
+（`-m integration`）のスイートは既定で deselected となり、それぞれのジョブで
+実行されます。
+
+MIT ライセンス —— [LICENSE](LICENSE) を参照。

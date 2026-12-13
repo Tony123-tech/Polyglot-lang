@@ -4,6 +4,15 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- The entry documents speak more than English. `README.md` is published beside
+  itself as `README.zh-Hant.md`, `README.zh-Hans.md` and `README.ja.md`, and
+  `CONTRIBUTING.md` as `CONTRIBUTING.zh-Hant.md`; each opens with a fingerprint
+  line and a language switcher. `tools/md_i18n.py` proves the fingerprint
+  matches the English, the heading skeleton and the link set are the source's,
+  and the switcher lists only pages that exist; `make md-i18n-check` joins
+  `make check`, and twelve tests in `tests/test_md_i18n.py` hold the rules.
+  A missing translation is reported as coverage, not refused, so a language can
+  land one document at a time. The policy is `docs/i18n/README.md`.
 - The corner-case generator grew into a ledger: every record now either
   produces cases or carries a `Template-note` saying why it cannot, and
   `--report` prints one row per record. Nine templates were added

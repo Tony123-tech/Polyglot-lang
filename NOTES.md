@@ -4715,6 +4715,47 @@ passes.
 reason the document gives" are different guarantees, and only the first one was
 ever checked.
 
+## Translated pages — siblings, a fingerprint, and a switcher that cannot lie
+
+**Question:** where do translations live, and what stops a language list from
+promising pages nobody wrote?
+
+**Decision:** beside the source, never in a language sub-directory:
+`README.zh-Hant.md` next to `README.md`, `CONTRIBUTING.zh-Hant.md` next to
+`CONTRIBUTING.md`. Each translated file carries one fingerprint comment and a
+switcher block that `tools/md_i18n.py --switcher` regenerates from the files
+that exist. `--check` refuses a stale fingerprint, a heading skeleton or link
+set that differs from the source's, and a switcher naming a page that is not
+there; a missing translation is coverage and only `--report` counts it.
+
+**Why siblings:** a translation in `docs/i18n/zh-Hant/` has to rewrite every
+relative link (`../../../SECURITY.md`), and the moment one link is rewritten by
+hand it can point at a different file than the English does, with nothing to
+compare against. Siblings keep `[GUIDE.md](GUIDE.md)` byte-identical, so the
+checker can demand that the two pages link to the same set of files — the
+strongest structural claim cheap to verify.
+
+**Why a fingerprint and not a diff:** a diff tells you *what* changed and
+nothing about whether the translation now covers it. A twelve-hex digest of the
+source bytes answers one question honestly — "has the English moved since a
+human last read this translation and said it matches?" — and `--bless` is that
+statement, recorded in one line. The tool never rewrites prose and never claims
+the prose is good; `docs/i18n/README.md` says so in one paragraph rather than
+in a footnote.
+
+**Why a missing translation must not fail the gate:** translations arrive one
+document, one language at a time, and a gate that refuses the gap would either
+be disabled or be fed placeholder pages. Placeholders are the failure mode this
+project keeps meeting elsewhere (the `E013` that printed without its code, the
+matrix cell that claimed "E003 by name" for a lane that did not). A page that
+exists and drifted fails; a page that does not exist is absent from the
+switcher, so the reader is never sent to it.
+
+**Cost:** the checker proves shape, not meaning. A translator who writes fluent
+nonsense under the right headings passes, and only review catches that. Said
+plainly in `docs/i18n/README.md` so nobody reads a green gate as a translated
+page that a reader can trust.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
