@@ -130,3 +130,46 @@ def test_a_runtime_guard_keeps_its_own_sentence() -> None:
     error = TypeError("Condvar::wait needs a Mutex guard")
     block = _format_five_line_english(error)
     assert "Condvar::wait needs a Mutex guard" in block
+
+
+# Every lane that cannot express a construct declares a code, and the CLI prints
+# it. SPEC 14.9 and `docs/backend-matrix.md` promise one; before, the formatter
+# read `code` only for runtime failures, so all three lanes printed codelessly.
+LANE_REFUSALS = [
+    ("c99", 'fn main() { println!("hi"); }', "E003"),
+    ("wasm", 'fn main() { println!("hi"); }', "E003"),
+    ("native", 'fn main() { println!("{:?}", [1, 2].tally()); }', "E007"),
+]
+
+
+@pytest.mark.parametrize(("lane", "source", "code"), LANE_REFUSALS)
+def test_a_backend_refusal_carries_and_prints_its_code(
+    lane: str, source: str, code: str
+) -> None:
+    """The refusal names a code in the text block and in the JSON payload."""
+    with pytest.raises(Exception) as caught:
+        get_backend(lane, trusted=True).compile(parse(lex(source)))
+    error = caught.value
+    assert getattr(error, "code", None) == code, str(error)
+    assert (
+        _format_five_line_english(error).splitlines()[0].startswith(f"error[{code}]:")
+    )
+    assert _error_payload(error)["code"] == code
+
+
+def test_a_host_that_cannot_run_a_lane_is_not_a_code() -> None:
+    """`not available on this host` is not a construct refusal, so it has no code."""
+    from backends.wasm.codegen import WasmUnavailableError
+
+    capability = WasmUnavailableError("`std:fs`")
+    assert capability.code == "E013"
+    assert (
+        _format_five_line_english(capability).splitlines()[0].startswith("error[E013]:")
+    )
+    assert "E013:" not in str(capability)
+
+    from backends.jit.backend import JITUnavailableError
+
+    host = JITUnavailableError("the JIT backend requires macOS on Apple Silicon")
+    assert getattr(host, "code", None) is None
+    assert _format_five_line_english(host).splitlines()[0].startswith("error:")

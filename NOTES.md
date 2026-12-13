@@ -4755,6 +4755,679 @@ switcher, so the reader is never sent to it.
 nonsense under the right headings passes, and only review catches that. Said
 plainly in `docs/i18n/README.md` so nobody reads a green gate as a translated
 page that a reader can trust.
+## `a?.m()` — the chain's `Option` called as a method
+
+**Symptom:** `some?.twice()` on `Option<Box>` compiled and then raised
+`TypeError: '_Option' object is not callable` with `at: <unknown>`. On the
+native lane the same source emitted `match Option::Some(a) { … }`, which wraps a
+subject that is already an `Option`, so no step after the first hop can
+type-check once the method call is in the expression.
+
+**Cause:** two separate gaps. The `?.` postfix appended a field step and
+`continue`d, so the `(` that followed the member name was left to the generic
+postfix call and became `Call(OptChain, ..)` — a call on the chain's result. And
+the native lowering treated the subject as a plain value, so a second step
+matched `Option::Some(subject)` and bound the `Option` itself rather than its
+payload.
+
+**Fix:** `a?.m(..)` and `a?.m { .. }` are now a `("call", (name, args))` step
+read inside the `?.` branch, so a `None` subject skips the call. The Python
+helper resolves the method on the value it has reached and raises when the name
+does not exist (E003, not `None`), unwraps an `Option`-returning method the way
+it already unwrapped an `Option`-valued field, and the native lane matches the
+subject once and then takes plain accesses. `test_optional_chain_method_step_*`
+and `test_native_lane_matches_the_subject_once` pass.
+
+**Lesson:** a postfix operator that only claims part of its own syntax (`?.`
+without the call that follows the name) hands the rest to a neighbour, and the
+neighbour's semantics are wrong in a way no parser test can see. The spec said
+method steps were "refused by name (E003)"; nothing refused them, because the
+refusal was never written — the feature was not declined, it was forgotten.
+
+## A misspelled field on a known struct — `check` passes it, the chain answers `None`
+
+**Symptom:** with
+
+```poly
+struct S { x: i32 }
+
+fn main() {
+    let s = S { x: 1 };
+    let r = s.missing;
+}
+```
+
+`polyglot check` exits 0, and the program then fails at run time with
+`AttributeError: 'S' object has no attribute 'missing'` — an exception the CLI
+formats as an uncaught Python error, because it carries no code. The same
+annotation drives the chain form
+
+```poly
+struct S { x: i32 }
+
+fn main() {
+    let s: Option<S> = Option::Some(S { x: 1 });
+    let r = s?.missing;
+}
+```
+
+and that one is worse: `check` exits 0 *and* running it prints nothing at all.
+`s?.missing` answers `Option::None`, so a typo in a field name is
+indistinguishable from a genuinely absent value, and the program continues down
+the `None` path of its own accord. Two probes made the shape clear: `.missing`
+and `?.missing` both passed `check`, while `s?.x` and `s.x` on the declared
+field kept working, and `s?.misssing()` (a call step) already produced E003.
+Field steps were the one kind of step that never asked whether the member
+exists.
+
+**Cause:** field existence was never a check. `Field` lowering went straight to
+`ast.Attribute(value=recv, attr=e.name)`, and the chain helper's field branch
+read
+
+```python
+if not hasattr(current, "missing"):
+    return _Option.none()
+```
+
+so the runtime treated "this member does not exist" as "this hop is absent".
+The translator holds `struct_fields` (declared on every `StructDecl` and
+`ExceptionDecl`) and `struct_field_types`, and the `with` update and the struct
+pattern already consulted them — the plain field access and the chain field
+step were the two paths that did not. Part of the reason is that the front end
+does not track the payload of an `Option`: `let s: Option<S>` records the
+binding as `"Option"` and drops `S`, so a chain check had nothing to check
+against unless the payload name is carried alongside.
+
+**Fix:** a field access now asks the type. `_known_expr_type` resolves a
+receiver (annotation, parameter type, struct literal, field of a known struct)
+to a type name; when that name is a struct this program declares and does not
+carry the field, the translator raises E003 (`S` has no field `missing`) with
+the nearest declared fields as a suggestion. Both the plain
+`.` path and the chain path run the same check, the chain walking its steps so
+the first step whose receiver type is known is the one that fails, and a new
+`_option_value_types` map (annotated `let`, `Option<T>` parameters, restored
+around each function like `_map_value_types`) supplies the payload name a chain
+starts from. In the runtime helper the field branch now raises
+`OptionalChainMemberError` instead of returning `None`, which is the same E003
+the call step already raised. `s.missing` and `s?.missing` both stop at
+`check`, `s?.x` still answers `Some(1)`, and `some?.xs?[1]` still short
+circuits.
+
+**Lesson:** "absent step" is a fact about a value; "no such member" is a fact
+about a type. A runtime that answers `None` for both cannot tell an `Option`
+that is legitimately empty from code that names a field the struct never had,
+and the static layer is the only place where those two can be separated. The
+check was not missing because it was hard — `struct_fields` was already there
+and already used by `with` — it was missing because the field path never asked
+a question that the method path did.
+
+## `p?.x` on a plain struct — the operator that never asked for an `Option`
+
+**Symptom:** the short-circuit contract of `?.` is "an absent hop answers
+`Option::None`", and a subject that is not an `Option` has no hop to be absent
+from. The compiler accepted it anyway:
+
+```poly
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p?.x);
+}
+```
+
+`polyglot check` exits 0 and the program prints `1`: the `?.` quietly behaved
+as a `.`. Worse, when the step did not resolve the answer was E003 from the
+run time rather than the E014 the specification names, so the code a reader is
+told to write for a mistyped hop was the code for a different defect. The
+specification has said since Round 1 that "the subject must be an `Option`; a
+non-`Option` subject is E014"; nothing in the compiler asked the question.
+
+**Cause:** `_runtime_opt_chain` unwraps only when the subject happens to be an
+`_Option` (it is an `isinstance` test), and otherwise takes the subject as the
+payload and walks the steps with `getattr`. The typing layer knew the subject's
+name — `_binding_types` had `"Point"` for it — but the chain lowering never
+looked: the only questions asked were about the steps, never about the thing
+they step through.
+
+**Fix:** `_check_chain_subject` runs before the chain is lowered. It resolves
+the subject through the same `_known_expr_type` the field check uses, accepts
+`None`/`Some(..)` literals and anything whose type is an `Option` or unknown,
+and raises `OptionalChainSubjectError` (E014) when the type is anything
+else, naming it: `?.` needs an `Option`, but `Point` is not one. `p?.x` on a
+struct, an `i64`, or a `Vec` now stops at `check`; `None?.x`, `Some(..)?.x` and
+an `Option<Point>` subject still step, and `.` on the same struct keeps working.
+
+**Lesson:** a rule that lives only in the specification is not a rule. This is
+the second defect of the same shape in two rounds — method steps were "refused
+by name (E003)" and nothing refused them, and a non-`Option` subject was "E014"
+and nothing raised it. The spec's refusal clauses are the ones to audit: each
+one needs a branch that raises, and a case that proves the branch is reached.
+
+## `a?.b.len()` — the `.` that landed on the wrapper
+
+**Symptom:** `a?.b` answers an `Option<Box>`, and the `.` that follows it applies
+to that `Option`, not to the `Box`. So `a?.b.len()` is a request for `len` on
+the wrapper:
+
+```
+TypeError: object of type '_Option' has no len()
+```
+
+with no error code and no position. On the same spot `a?.b.is_some()` returns
+`true` and `a?.b.unwrap()` returns the payload, because those really are
+members of the wrapper — the defect was not that the `.` was wrong, it was
+that nothing said which members the wrapper has. The field form was quietly
+worse: `a?.b.c` compiled and failed with a codeless `AttributeError`.
+
+**Cause:** a postfix `.` after a chain is an ordinary `MethodCall` (or `Field`)
+whose receiver is the `OptChain` node. The `OptChain` node carries no type, so
+`_known_expr_type` answered `None` and every check stood down. The wrapper is a
+class in the emitted runtime; its member list was never mirrored on the
+compiler side, so nothing could be compared against.
+
+**Fix:** `_OPTION_MEMBERS` mirrors `_Option`'s public API (`is_some`, `unwrap`,
+`map`, `take`, `ok_or`, …) and `_OPTION_PASSTHROUGH_METHODS` carries the three
+methods the language rewrites for any value (`clone`, `into_iter`, `to_owned`).
+`_check_chain_result_member` runs on the load path, the store path and the
+method call, so `a?.b.len()`, `a?.b.c` and `a.b.len()` on an `Option` are
+E003 that name both ways out: write `?.len()` as a further hop, or `.unwrap()`
+first. A `.` that names a real member (`is_some`, `unwrap`, `map`, …) is left
+alone. `test_option_member_table_matches_the_runtime_class` reads `_Option` with
+`inspect` and fails if the table loses a member.
+
+**Lesson:** a wrapper type is a type, and its API is an interface. "One more
+hop answers an `Option`" is the whole reason `?.` chains compose, so the
+`Option` that a hop produces has to be visible to the checker as an `Option` —
+otherwise the next `.` is checked against nothing and the run time invents a
+message. The list is short enough to mirror; the mirroring is the work.
+
+## `for v in o.into_iter()` — the `Option` that was not a sequence
+
+**Symptom:** the language offers `into_iter()` for every value, and for an
+`Option` that spelling could not be looped over at all:
+
+```
+TypeError: '_Option' object is not iterable
+```
+
+with no code and no position. `o.iter()` — the other spelling of the same
+idea — answered a list (`[1]` or `[]`) and looped fine, which made the failure
+look like a quirk of one method rather than a missing capability.
+
+**Cause:** `into_iter` and `to_owned`/`clone` are passthrough methods: the
+emitted code hands the receiver straight back, on the premise that every value
+is already the thing the method is supposed to produce. That premise holds for
+a list and a string. It did not hold for the wrapper: `_Option` answered
+`iter()` with a list but had no `__iter__`, so Python found nothing to loop
+over when the receiver came back as itself.
+
+**Fix:** `_Option.__iter__` yields the payload at most once — `Some(v)` loops
+once, `None` loops zero times — which is the shape every language this
+mirrors gives an `Option`. `for v in o`, `for v in o.into_iter()` and
+`for v in o.iter()` now all agree, and `while let Some(v) = o` is untouched.
+`into_iter` stays a passthrough, because now the receiver really is iterable.
+
+**Lesson:** a passthrough method is a promise about the receiver's type, not
+about the method's name. The day the wrapper gained a member list for the `.`
+check it should also have gained the one protocol method that makes it a
+sequence; the two are the same statement — "this wrapper is a value of a known
+shape" — written in two places.
+
+## `make()?.missing` — the chain that never asked what the function returns
+
+**Symptom:** both halves of Section 14.2 went quiet as soon as the subject of a
+`?.` was a call rather than a binding:
+
+```poly
+fn make() -> Option<Point> { Some(Point { x: 1 }) }
+fn make_plain() -> Point { Point { x: 1 } }
+
+let a = make()?.missing;    // passes `check`
+let b = make_plain()?.x;    // passes `check`, prints 1
+```
+
+The first reached the run-time helper, which reported it from line 0, column 0
+because a runtime helper has no source position; the second degraded `?.` to a
+plain `.`, which is exactly the behaviour E014 exists to prevent.
+
+**Cause:** `_chain_subject_struct` and `_check_chain_subject` read two
+sources: the binding tables (`_option_value_types` for the payload) and
+`_known_expr_type`, which answers for literals, fields, bindings and `infer_type`
+results — never for "whatever the callee declares". A call was therefore the
+one subject shape the front end could not name, and an unnamed subject is a
+subject every check stands down for.
+
+**Fix:** pass 1 already recorded `_function_return_types` as a flat string,
+which loses `Option<T>`'s payload; it now also records `_function_return_nodes`
+for free functions. `_call_option_payload` reads the payload of an
+`Option<T>` answer (`make()?.x` is checked against `Point`), and
+`_call_declared_name` reads a plain struct answer so `make_plain()?.x` is E014
+naming `Point`.
+
+The second pass over the same hole added the two other call shapes: an
+associated function (`Point::make()`) and a method call whose receiver type is
+known (`p.get()`). `_method_return_nodes` records each `impl` and `#[extend]`
+method's declared answer next to the flat string the older code used, and
+`_call_declared_type` reads it for both shapes — `Self::` resolves against
+`_current_impl_type` when the chain is inside the `impl`. What is still
+untracked is a callee the call's spelling does not name: a function held in a
+binding (`let f = make; f()?.missing`), a method on a receiver of unknown type
+and a collection or scalar answer. Those answer `None` and the run-time helper
+reports them, so the check never invents a refusal.
+
+**Lesson:** "the type is unknown" has to mean *unknown*, not *not a binding*.
+Every new subject shape (call, method call, `if` expression, match arm) is a
+new hole in a resolver that reads only one table, and a hole in the subject
+resolver silently disables both the field check and the E014 check at once.
+
+## SPEC 14.4 and 14.9 said `E003` — the native lane says `E007`
+
+**Symptom:** the spec was twice specific about the native lane and twice wrong:
+
+```
+$ polyglot check native.poly     # xs.tally()
+error[E007]: `tally` is python-lane only in Round 1 ...
+```
+
+Section 14.4 said "the native lane refuses them by name (E003)" and the 14.9
+table said `E003 by name` for the seven methods and for `?[i]` index steps.
+
+**Cause:** the refusal is `UnsupportedNativePatternError`, whose code is E007 —
+"stable Rust cannot represent this" — and it predates the Round-1 prose. The
+prose was written from the c99/zig/wasm/jit column, where a missing lowering is
+an ordinary `TranslateError` (E003). Two different refusals, one word.
+
+**Fix:** 14.4 and the two 14.9 cells name E007 for the native lane, and
+`tests/test_r1_trailing_enumerable.py` now pins the code of both refusals
+(`tally` and `?[i]`), so the sentence cannot drift away from the binary again.
+The c99/zig/wasm/jit cells keep E003, which is what those lanes raise.
+
+**Lesson:** "refused by name" is half a promise; the code is the other half.
+A spec sentence that no test reads is a comment, and comments about
+diagnostics age faster than the diagnostics do.
+
+## `xs with { len: 1 }` — the record update that accepted a list
+
+**Symptom:** `with` is a record update, so its base has to be a record. A list
+had no fields to replace, and the program said so one level too late:
+
+```
+AttributeError: list has no field 'len'
+```
+
+with no code, no position and no mention of `with`.
+
+**Cause:** the field check ran only when the base was an `Ident` bound to a
+type in `_binding_types`, and only to compare field names against
+`struct_fields`. Nothing asked whether the base *was* a struct, so a `Vec`, an
+`i64`, an `Option<T>` or a host type fell through to `_struct_with`, which
+copied the value and then read a field off it at run time.
+
+**Fix:** `_expr_struct_type` (which already resolves an `Ident`, a struct
+literal, a field and an `impl` call) answers the base's type; a type that is
+not in `struct_fields` is E016 naming it (`with` needs a struct, but `Vec` is
+not one), and a declared struct keeps the unknown-field check it already had.
+An untyped base is still left alone: refusing on a guess would refuse working
+code.
+
+**Lesson:** "field names must exist" presupposes that fields exist. The second
+half of the promise needs its own check, and it needs it *before* the emit
+path, because the emit path is where the codeless AttributeError was born.
+
+## Two `#[extend]` blocks, one method name — the conflict that silently won
+
+**Symptom:** SPEC 14.6 says two extension blocks that declare the same method
+for the same type are E016. They were not:
+
+```poly
+#[extend] impl S { fn twice(self) -> i64 { self.n * 2 } }
+#[extend] impl S { fn twice(self) -> i64 { self.n * 3 } }
+```
+
+printed `6`, i.e. the second body, with no diagnostic at all.
+
+**Cause:** pass 1 wrote `_extend_helpers[(target, method)] = helper_name` for
+every `#[extend]` method and never looked at what was already there, so the
+later block overwrote the earlier one's entry. Nothing else noticed, because
+the helper name is derived from the target and the method — the second block
+aimed at the same slot.
+
+**Fix:** the registration raises E016 when the key is already present, naming
+the method and the type. The check runs in pass 1, before any helper is
+emitted, and it keys on the same registry the emitter reads, so a duplicate
+cannot be introduced by a path the check does not see.
+
+**Lesson:** a lookup table filled by "last writer wins" is a silent merge
+policy. Where the spec says two declarations conflict, the write has to be a
+read first — the overwrite *is* the bug, not a side effect of it.
+
+## Refusals that carried a code and printed without one
+
+**Symptom:** three lanes promise a code and printed none of it:
+
+```
+error: the c99 backend does not support `println!` macro at line 1; ...
+  note: C99UnsupportedError
+```
+
+`C99UnsupportedError` had no `code`, `WasmUnsupportedError` had none,
+`JITUnsupportedError` had none — and even `WasmUnavailableError`, whose
+docstring says it keeps `E013` so a host can branch on it, printed codelessly,
+because `api/cli.py` read `error.code` **only when `runtime_failure` was set**.
+SPEC 14.9's third column ("E003 by name") and every "❌ E003" cell in
+`docs/backend-matrix.md` therefore described something the tool never did.
+
+**Cause:** the formatter's code line was written when the only coded errors
+were `TranslateError` (which carries its own `format()`) and runtime guards
+(which set `runtime_failure`). Every later refusal class was added on the
+assumption that declaring `code` was enough; it was not.
+
+**Fix:** the formatter reads `error.code` whenever the class declares one, and
+the three construct-refusal classes declare `E003` — the code whose title is
+already "translation error (unsupported construct)". `WasmUnavailableError`
+keeps `E013` and no longer repeats the code inside its prose, since the block
+now prints it. A host that cannot run a lane at all (`JITUnavailableError`:
+not macOS on arm64) is *not* a construct refusal, so it stays codeless on
+purpose.
+
+**Lesson:** a diagnostic contract has two halves — the class declares the code
+and the renderer prints it — and a test that reads only the class proves half.
+`tests/test_diagnostic_contract.py` now reads both, through the same payload an
+editor sees.
+
+## The zig lane refuses a new method too late
+
+**Symptom:** the Round-1 collection surface is refused by name on the python
+and native lanes, and on the zig lane it is not refused at all:
+
+```
+$ polyglot build --backend zig tally.poly
+Zig build-lib failed:
+polyglot_zig.zig:246:31: error: no field or member function named 'tally' in
+        'struct { comptime comptime_int = 1, comptime comptime_int = 2 }'
+```
+
+Zig's own words, no Polyglot code, no source position, and no mention of the
+method being unsupported.
+
+**Cause:** a small `[1, 2]` literal lowers to a Zig anonymous struct rather
+than a `PolyVec`, so the call never reaches `_emit_vec_method` — the only
+place on that lane with a name-based refusal ("Vec method ... is not
+supported by the Zig backend"). The generic method emitter falls through and
+prints the call verbatim, leaving zigc to discover the problem.
+
+**Status:** open. The record stays `Fixed: false` with no fix commit: making
+this right needs the zig Vec lowering to keep the method surface (or a
+front-end refusal that does not depend on the receiver's lowering), and the
+gate host has no guarantee of the zig toolchain. `docs/backend-matrix.md`
+keeps the cell open rather than claiming the row.
+
+**Lesson:** "refused by name" is a property of a lane's *front end*, not of its
+diagnostics. A lane that emits a call it cannot resolve has not refused
+anything; it has deferred the refusal to a compiler that speaks a different
+language.
+
+## `polyglot doc` — one question, three shapes, no second index
+
+**Question:** `explain` says what a code means; `docs` lists and serves the
+pages. Neither answers the question a reader actually has while debugging —
+*where is this written down?* — for a clause number, a word from the spec, or a
+code whose meaning is one line of two different pages.
+
+**Decision:** one subcommand with one entry point, `polyglot doc <topic>`, and
+three resolutions, each from a file that already exists:
+
+- `E003` reads `_ERROR_EXPLAINERS`, the same dict `explain` prints, so a code
+  lookup cannot disagree with the code explanation. The translated title comes
+  from the same catalog (`i18n/*.yaml`), which is why `--lang zh-Hant` works
+  without a second translation table.
+- `14.6` quotes `SPECIFICATION.md` up to the next heading of the same level.
+  The body is quoted verbatim, including code fences, because a doc command
+  that reformats the spec becomes a place the spec is wrong.
+- anything else searches the entry pages and `docs/*.md` as text, ranking a
+  matched heading above a mentioned line, and capping matches per file so one
+  chapter cannot fill the screen.
+
+**Why text and not an index:** the manual is prose, and a parser for it would be
+a second thing to keep in step with the first. A heading that contains the term
+outranks a passing mention because that is what the reader means when they type
+`guard`: they want §14.1, not the changelog entry that names it.
+
+**What it refuses:** to guess. An unknown code exits 1 and lists the codes that
+exist; an unknown clause exits 1 and says headings look like `14.6`; an absent
+word exits 1 with the two commands that would find it. No "nearest match", no
+"did you mean" invented from a distance.
+
+**Cost:** a word search reads every page, so it is linear in the manual and
+prints file:line, not page content. That is the deal: the command points, the
+editor opens.
+
+## Dependency pins — audit the copies, never pick a version
+
+**Question:** the repository states the same version in more than one place —
+`requires-python` and the ruff target, one project across `dependencies` and an
+extra, the rust channel in `rust-toolchain.toml` and, when CI writes it out, a
+literal in a workflow, the zig version three times in `ci.yml`. Which copies
+still agree?
+
+**Decision:** `tools/audit_deps.py` compares them and reports two severities.
+An *error* is a disagreement a release would discover: a floor the linter does
+not parse, one project with two different floors, a CI toolchain literal that
+contradicts the file that owns the pin, two zig versions in the workflows. A
+*note* is an unpinned requirement (`fastapi` in the dev extra): the extra is
+allowed to float, and pinning it for the sake of a green line would be a
+decision made by a tool. `--strict` turns notes into failures for a caller who
+wants a reproducible install, and the gate runs without `--strict`.
+
+**Why the tool never suggests a newer version:** a pin here is a decision with a
+reason in a comment (rustc 1.97.1 because native tests assert on its wording; zig
+0.17.1 because that is what the backend was validated against). A tool that
+recommended "latest" would delete the reason, not the drift.
+
+**Cost:** the CI side is read by regex, so it understands the workflow files as
+they are written today — a target literal in a `uses:` line, the zig download
+URL. A workflow that pins a toolchain through a variable is invisible to it, and
+the tool says nothing rather than guessing.
+
+## A typo'd method compiled, then failed at run time
+
+**Question:** `polyglot check` accepts `xs.lengh()` on a `Vec`, and the program
+fails only when it runs, with `'list' object has no attribute 'lengh'`. The
+front end already knows `xs` is a `Vec`, so why is the typo invisible?
+
+**Decision:** at the one point where a method call would fall through to `recv
+.method(...)` untouched — the tail of `_handle_tail_methods` — a name close to
+one the value really answers is refused as E003 with a `help:` hint. The check
+runs for the four types whose surface this backend owns: `Vec`, `VecDeque`,
+`String`/`str`, `BTreeMap`/`HashMap`. R1-5's matcher already existed for fields
+and for the `Option` wrapper; this is the same question asked of the method
+surface, so the typo becomes a check-time refusal instead of a run-time
+`AttributeError`.
+
+**Where the vocabulary comes from:** the dispatch table
+(`_METHOD_HANDLER_NAMES`), the names that rewrite to a free function (`clone`,
+`to_owned`, `len`, `iter`, ...), the `Option` wrapper's members, and — the part
+the first draft got wrong — the *host object's* own surface, read with
+`dir()`: a `Vec` is a Python `list` at run time and the tail emits
+`recv.method(...)` verbatim, so `reverse`, `sort`, `clear` and `extend` are
+language surface even when no branch names them. A `VecDeque` lowers to the
+runtime `_VecDeque`, so its surface is read off that class. Without the host
+half the check refused fourteen working tests, which is exactly the failure
+mode a whitelist built from branches alone produces.
+
+**What it leaves alone:** only a name within the suggestion threshold of one of
+those names is refused; `xs.frobnicate()` is not close to anything and stays a
+host attribute error. A well-spelled method from the wrong family
+(`s.push(1)` on a `String`) is also left alone, because no table records which
+family a handler belongs to, and a refusal there would be a guess.
+
+**Binding coverage:** an annotated binding (`let s: String = ...`) is already
+in `_binding_types`; an inferred one (`let s = "hi"`, and `let u = s`) was not,
+so `translate_let` now records it in `_string_bindings` for the method check.
+`Vec` bindings were already visible to `_is_vec_expr`.
+
+**Cost:** one set lookup plus `dir()` of five builtin types per method call that
+reaches the tail, and a distance search only when the name is absent from the
+vocabulary. The suggestion list is the same one the field case would print,
+since both call `compiler/core/suggest.py`.
+
+## Names nothing refuses — why R1-5 has no identifier, type, path or unit site yet
+
+**Question:** R1-5 lists seven sites. Field and method hints are in; identifier,
+type, keyword, unit and module-path hints are not. This batch probed all five
+before writing any of them.
+
+**What the probe found:** `let total = 1; println!("{}", totl);` compiles, a
+`Piont` annotation with a `Piont { .. }` literal compiles, `std::pirntln(..)`
+compiles, and `let t: mss = 5;` compiles while units are in scope. The keyword
+case is the odd one out: `gurad n > 0 else { .. }` is accepted by the parser as
+something, and only a later position reports `expected expression, got ELSE`.
+
+**Why that blocks the sites:** a hint is computed where the diagnostic is
+*created*. These four have no creation point — identifiers lower to the target
+language's names verbatim, type annotations are erased before code generation,
+a module path resolves lazily, and the units checker is deliberately
+conservative about operands it cannot prove. Adding a hint would mean adding a
+name-resolution pass first, which is a slice of its own and not something to
+graft onto a diagnostic this round.
+
+**Decision:** record the gap (`unknown-name-passes-check`, fixed: false) and
+leave the four sites open, rather than bolt a distance search onto a compiler
+that never refuses the name. The unit name is the nearest candidate for a small
+follow-up: `check_units` already holds the declared table, so a typo against a
+declared unit could be refused there without a resolver.
+
+## Half a shared lowering layer — observe before replacing
+
+**Question:** the two lanes desugar the same R1 surface twice: `?.` in
+`backends/python/translator.py`, again in `backends/rust/codegen.py`; `with`,
+guards and units likewise. "One language, several backends" therefore rests on
+two hand-written interpretations that can drift without any test noticing, and
+a full shared lowering layer is too large to land before R1 is finished.
+
+**Decision (the half that is safe now):** build the observation half only.
+`api/lowering.py` turns the front end's AST into one canonical IR tree and
+names the nodes the R1 surface is made of — `OptionalChain`, `RecordUpdate`,
+`GuardBind`, `GuardCheck`, `UnitLiteral` — with every other node keeping its
+AST name. `polyglot lowering <file>` prints it, `--summary` prints one count
+per kind, `--json` prints the tree, and
+`tests/cases/lowering/r1_surface.summary.json` pins the counts as a snapshot.
+
+**What it deliberately does not do:** no backend reads this tree, no desugaring
+moves out of the translators, and the command is not in the gate as a diff
+against either lane — that comparison needs a second consumer, and inventing
+one now would be the replacement by the back door. The observer exists so a
+later phase can ask "do the lanes agree with this record?" instead of
+comparing two translators by eye.
+
+**Contracts written into the IR, because both lanes already honour them and a
+diff that ignored them would report false drift:** a unit literal keeps its
+base value and its unit (`10_ms` is value 10, unit `ms`) since every backend
+erases the unit; a guard keeps its halves apart, `GuardBind` for the pattern
+and `GuardCheck` for the condition, both carrying the else block; a record
+update is `RecordUpdate` rather than a `StructLiteral` with a merged field
+list, because the field list of the new value is what the desktop needs to
+name.
+
+**Cost:** one dataclass walk per invocation, no new dependency, and eight
+tests. The command is outside `make check`: it is a tool a person runs, not a
+gate that can fail a commit.
+
+## Phase 2 of the observer — the lanes answer the same question
+
+**Question:** Phase 0 printed one tree and left the obvious next question
+unanswered: do the two lanes still agree with that tree? Comparing whole trees
+is the wrong test, because the lanes are free to desugar differently — Python
+turns `?.` into `_opt_chain(...)`, Rust into a `match` — so a tree diff would
+report drift on every correct lane.
+
+**Decision:** compare the parts that *are* contractual. `api/lowering_diff.py`
+reports, per R1 feature, the reference tree's count and a verdict per lane:
+does that lane's output for this program still contain the named seam its
+desugaring must pass through (`_opt_chain(`, `_struct_with(`,
+`_polyglot_guard_`, `if not ` for Python; `Option::None => Option::None`,
+`let mut _with_`, `let Some(`, `if !(` for Rust), and for `UnitLiteral`, does
+the unit suffix actually disappear (`\b10_ms\b` must not survive as a literal).
+`polyglot lowering diff <file>` prints the table, `--json` the rows, and
+`--emit-record` the NOTES block a drift would be filed as; the exit code is 1
+when anything drifted, 0 otherwise.
+
+**Verdict precedence, and why:** `drift` beats `lane-error` beats `expected`
+beats `match`. A lane that refuses the source is not evidence of agreement, but
+it is also not evidence of divergence — reporting it as `drift` would send
+someone hunting a desugaring bug that is a front-end refusal. An allowlisted
+pair (`lowering_allowlist.toml`, `[[allow]] feature/lane/reason`) is reported
+as `expected` rather than silently dropped, so the exemption stays visible in
+the table.
+
+**A false-drift trap found while writing the erasure check, and the fix:** the
+first version asked whether any lane text contains the bare substring `_ms` or
+`_s`. Both lanes carry their own helpers with those fragments
+(`polyglot_sleep_ms`, `_some`), so the check fired on healthy output. Absence
+has to be spelled as what the unit really is — a numeric literal with that
+suffix, `\b\d+(?:\.\d+)?_<unit>\b` — and only then is a surviving `10_ms`
+evidence. The same lesson applies to every seam: a marker is a shape, not a
+word.
+
+**What it deliberately does not do:** no line numbers, no node-by-node
+alignment, and no reading of the lane's IR — it compares text the two existing
+translators already emit, so the diff cannot itself become a third
+interpretation of the language. `make lowering-diff` runs `check-lowering`
+(report plus its eleven tests) in `make check`; `check-fast` stays static and
+does not run it.
+
+**Cost:** one `ast.unparse` of the Python output and one Rust generation per
+file, no new dependency, a 12-line allowlist file that is empty on purpose —
+today every feature matches on both lanes, and an empty allowlist is the honest
+record of that.
+
+## Phase 3 — the table became data, the snapshot became the contract
+
+**Question:** Phase 2 left three copies of the same facts: the seam markers
+inside the diff, the allowlist's admitted pairs, and the prose that told a
+reader which features could be compared at all. Three copies drift.
+
+**Decision:** move the seam contract to `api/lowering_adapter.py` as
+`Surface` records — feature, reference kind, per-lane seams, and whether the
+contract is erasure. The diff, the coverage page and the allowlist validator
+read that one table; a lane that changes a seam now breaks one place, and
+`tests/test_lowering_adapter.py` pins the table's shape (every non-erasure
+surface has a seam on every lane, every reference kind is a node the observer
+really emits).
+
+**The allowlist got a status, because "accepted" was hiding two situations.**
+`status = "ok"` is a documented difference; `"pending"` is one accepted until
+an issue closes it, and it carries `issue`/`target` so the reader can follow it;
+`"blocked"` is known and *not* accepted, so the report still fails. Unknown
+feature, lane, status and duplicate pairs are rejected by name at load time
+rather than silently ignored. An exemption now has a reason and an end.
+
+**Two escape hatches, both about scope rather than permission:** `--lane python`
+reads one lane and reports the other `skipped`, so a lane under repair can be
+watched alone; `--strict` fails on a drift the allowlist calls `expected`, so a
+release gate can refuse the whole category without editing the file.
+
+**Snapshots, because a report nobody re-runs is an opinion:**
+`tests/lowering_canon/<case>.json` stores the whole report for each canonical
+case (`plain.poly` for the not-in-source rows, `r1_surface.poly` for all five),
+and `tools/lowering_golden.py` compares byte for byte; `--update` rewrites them
+so a moved seam arrives as a reviewable diff. `docs/lowering-coverage.md` is
+generated from the same table and lists, per feature, the reference kind, both
+seams, the cases and tests that exercise it, and any allowlist entry — with
+`--check` in the gate, so the page cannot claim coverage the code lost.
+
+**What Phase 3 did not do, and why:** there is no `--lowering=shared|legacy`
+switch. A flag that routes codegen through the observer needs the observer to
+be complete enough to lower every construct the lanes lower, and none of the
+alternatives are honest: a flag that silently falls back to legacy is a
+comment, and a flag that half-lowers is a second interpreter with the same
+drift problem plus a new one. The adapter is the prerequisite — seams are
+data, and a lane can be *checked* without being replaced — so the switch waits
+for R2's surface rather than arriving as scaffolding.
+
+**Cost:** three new tools, 21 tests, two snapshot files, one generated page,
+and a gate step that runs in seconds because it never compiles anything.
 
 ## Bug records — machine-readable
 
@@ -5060,4 +5733,149 @@ attribute's brace the body and the field lookup fails with
 - Note-section: A hex literal with a unit suffix — right rejection, wrong code
 - Spec-ref: 14.8
 - Gen-template: unit_suffix_on_hex
+<!-- END BUG -->
+
+<!-- BUG: optional-chain-call-step -->
+- Area: optional chaining `?.`, a method step
+- Symptom: `some?.twice()` on `Option<Box>` raised `TypeError: '_Option' object is not callable`, and the native lane wrapped the already-optional subject as `Option::Some(subject)`
+- Root: the `?.` postfix claimed only the member name, so the following `(` became a call on the chain's result; the native lane also wrapped the subject as a plain value
+- Fixed: true
+- Fix-commit: 2757d82
+- Note-section: `a?.m()` — the chain's `Option` called as a method
+- Spec-ref: 14.2
+- Gen-template: optional_chain_call_step
+<!-- END BUG -->
+
+<!-- BUG: unknown-field-passes-check -->
+- Area: member access, a field name no struct declares
+- Symptom: `s.missing` and `s?.missing` both pass `polyglot check`; the plain form then fails at run time with a codeless `AttributeError`, and the chain form answers `Option::None`, so a misspelled field passes for an empty optional
+- Root: `Field` lowering emitted `ast.Attribute` without consulting `struct_fields`, and the chain helper's field branch returned `_Option.none()` for a member that does not exist
+- Fixed: true
+- Fix-commit: ee39df1
+- Note-section: A misspelled field on a known struct — `check` passes it, the chain answers `None`
+- Spec-ref: 14.2
+- Gen-template: unknown_field_passes_check
+<!-- END BUG -->
+
+<!-- BUG: optional-chain-plain-subject -->
+- Area: optional chaining `?.`, the subject's type
+- Symptom: `p?.x` on a plain struct passed `check` and printed `1`, because the `?.` degraded to a `.`; the specification's E014 for a non-`Option` subject was never raised
+- Root: the runtime helper unwraps only an `_Option` subject and otherwise treats the value as the payload, and no check-time branch asked what the subject's type was
+- Fixed: true
+- Fix-commit: 2ae2802
+- Note-section: `p?.x` on a plain struct — the operator that never asked for an `Option`
+- Spec-ref: 14.2
+- Gen-template: optional_chain_plain_subject
+<!-- END BUG -->
+
+<!-- BUG: dot-after-chain-wrapper -->
+- Area: optional chaining `?.`, a `.` on the chain's result
+- Symptom: `a?.b.len()` passed `check` and failed at run time with a codeless `object of type '_Option' has no len()`, while `a?.b.c` failed with a codeless `AttributeError`
+- Root: a postfix `.` after a chain is a `MethodCall`/`Field` on the `OptChain` node, whose type was unknown, so no member check ran and the wrapper's API was never mirrored
+- Fixed: true
+- Fix-commit: 2ae2802
+- Note-section: `a?.b.len()` — the `.` that landed on the wrapper
+- Spec-ref: 14.2
+- Gen-template: dot_after_chain_wrapper
+<!-- END BUG -->
+
+<!-- BUG: option-into-iter-is-not-iterable -->
+- Area: runtime wrapper, `Option` as a sequence
+- Symptom: `for v in o.into_iter()` failed with a codeless `TypeError: '_Option' object is not iterable`, while the same loop over `o.iter()` worked because that method answers a list
+- Root: `into_iter` is a passthrough that hands the receiver back, and `_Option` answered `iter()` with a list but defined no `__iter__`, so the receiver had nothing to loop over
+- Fixed: true
+- Fix-commit: db036c8
+- Note-section: `for v in o.into_iter()` — the `Option` that was not a sequence
+- Spec-ref: 14.2
+- Gen-template: option_into_iter_is_not_iterable
+<!-- END BUG -->
+
+<!-- BUG: chain-subject-return-type-unknown -->
+- Area: optional chaining `?.`, a call as the subject
+- Symptom: `make()?.missing` passed `check` and reported from line 0, column 0 at run time, and `make_plain()?.x` passed `check` and printed `1` by degrading `?.` to `.`
+- Root: `_chain_subject_struct` and `_check_chain_subject` read only the binding tables and `_known_expr_type`, which resolves no call, and pass 1 kept return types as a flat string that loses the `Option<T>` payload
+- Fixed: true
+- Fix-commit: db036c8
+- Note-section: `make()?.missing` — the chain that never asked what the function returns
+- Spec-ref: 14.2
+- Gen-template: chain_subject_return_type_unknown
+<!-- END BUG -->
+
+<!-- BUG: native-refusal-codes-drift -->
+- Area: documentation, the native lane's refusal code
+- Symptom: SPEC 14.4 and two 14.9 cells promised `E003` for a native refusal of `tally`/`each_cons`/`?[i]`, while the binary raises `E007` from `UnsupportedNativePatternError`
+- Root: the refusal predates the Round-1 prose, and the prose was written from the c99/zig/wasm/jit column where a missing lowering is an ordinary `TranslateError` (E003)
+- Fixed: true
+- Fix-commit: db036c8
+- Note-section: SPEC 14.4 and 14.9 said `E003` — the native lane says `E007`
+- Spec-ref: 14.4, 14.9
+- Gen-template: none
+- Template-note: the claim is about the native lane's diagnostic code, which the generator cannot execute (no `cargo` on the gate host); `tests/test_r1_trailing_enumerable.py` pins both codes instead
+<!-- END BUG -->
+
+<!-- BUG: with-base-must-be-a-struct -->
+- Area: record update `with`, the base's type
+- Symptom: `xs with { len: 1 }` on a `Vec` failed at run time with a codeless `AttributeError: list has no field 'len'`, and the same shape on a scalar or an `Option` did the same
+- Root: the field check ran only for an `Ident` bound to a type, and only compared field names against `struct_fields`; nothing asked whether the base was a struct before `_struct_with` read a field off it
+- Fixed: true
+- Fix-commit: 363f14d
+- Note-section: `xs with { len: 1 }` — the record update that accepted a list
+- Spec-ref: 14.6
+- Gen-template: with_on_a_non_struct
+<!-- END BUG -->
+
+<!-- BUG: duplicate-extend-method -->
+- Area: `#[extend]` blocks, two declarations of one method
+- Symptom: two extension blocks on one type declaring `twice` both compiled, and the second body silently replaced the first (`6` instead of E016)
+- Root: pass 1 wrote `_extend_helpers[(target, method)]` unconditionally, so the later block overwrote the earlier registration and nothing compared the two
+- Fixed: true
+- Fix-commit: 363f14d
+- Note-section: Two `#[extend]` blocks, one method name — the conflict that silently won
+- Spec-ref: 14.6
+- Gen-template: duplicate_extend_method
+<!-- END BUG -->
+
+<!-- BUG: backend-refusal-codes-dropped -->
+- Area: diagnostics, the code on a backend refusal
+- Symptom: the c99, wasm and jit lanes printed `error:` with no code and `note: C99UnsupportedError`, and `WasmUnavailableError` lost the `E013` its docstring promised, while SPEC 14.9 and the backend matrix said those refusals carry E003
+- Root: `api/cli.py` read `error.code` only when `runtime_failure` was set, and the three construct-refusal classes never declared a code in the first place
+- Fixed: true
+- Fix-commit: 363f14d
+- Note-section: Refusals that carried a code and printed without one
+- Spec-ref: 14.9, 10.31
+- Gen-template: none
+- Template-note: the case is a diagnostic contract, not a language case; `tests/test_diagnostic_contract.py` reads the code from the class, the five-line block and the JSON payload for every lane
+<!-- END BUG -->
+
+<!-- BUG: zig-lane-refuses-late -->
+- Area: the zig lane, the Round-1 collection surface
+- Symptom: `xs.tally()` is not refused by name on the zig lane; the emitted `xs.tally()` reaches `zig build-lib`, which fails with `no field or member function named 'tally'` in Zig's own words, with no code and no position in the Polyglot source
+- Root: a small `[1, 2]` literal lowers to a Zig anonymous struct rather than `PolyVec`, so the method call never reaches `_emit_vec_method`, whose "not supported by the Zig backend" refusal is the only name-based one; the fallback emits the call verbatim
+- Fixed: false
+- Note-section: The zig lane refuses a new method too late
+- Spec-ref: 14.9, 1.7
+- Gen-template: none
+- Template-note: needs the Zig toolchain on the gate host and a Vec lowering that keeps the method surface; until then the row in `docs/backend-matrix.md` stays open
+<!-- END BUG -->
+
+<!-- BUG: method-typo-passes-check -->
+- Area: diagnostics, a method name on a container or string binding
+- Symptom: `xs.lengh()` on a `Vec` and `s.lenth()` on an inferred string both compiled; the program failed only at run time with a codeless `'list'/'str' object has no attribute ...`
+- Root: the method path lowered whatever name the source carried to an attribute call; only the `Option` wrapper and struct fields were checked, so no candidate list was consulted for a container method
+- Fixed: true
+- Fix-commit: 2a1d593
+- Note-section: A typo'd method compiled, then failed at run time
+- Spec-ref: 14.9
+- Gen-template: container_method_typo
+<!-- END BUG -->
+
+<!-- BUG: unknown-name-passes-check -->
+- Area: name resolution, unknown identifiers, type names and module segments
+- Symptom: `let total = 1; println!("{}", totl);` compiles and fails at run time with a codeless `NameError`; a type annotation and struct literal written with a typo of a declared struct (`Piont`) and a misspelled module segment (`std::pirntln`) compile as well; an unknown unit name in an annotation (`let t: mss = 5;`) compiles and is silently treated as a host type
+- Root: the front end has no name resolution pass to refuse at. Identifiers lower to the target language's names verbatim, type annotations are erased before code generation, and a module path is resolved lazily at run time, so there is no creation point where R1-5 could attach an identifier, type, path or unit hint
+- Fixed: false
+- Note-section: Names nothing refuses — why R1-5 has no identifier, type, path or unit site yet
+- Spec-ref: 14.9
+- Gen-template: none
+- Template-note: the symptom is a compile that silently passes; the generator's case model records stdout or an error code, and neither shape can express "this should not have compiled"
 <!-- END BUG -->

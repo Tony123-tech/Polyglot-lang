@@ -344,6 +344,21 @@ class GuardError(RoundOneError):
     note_text = "a guard must leave the enclosing scope when it fails"
 
 
+class OptionalChainSubjectError(RoundOneError):
+    """`?.` applied to a subject that is not an `Option` (R1-1).
+
+    The spec pairs this with the `guard` rule under E014: both are R1-1 forms
+    whose operand does not fit the form, and both are refused where the operand
+    is still named.
+    """
+
+    code = "E014"
+    help_text = "use `.` for a plain value, or wrap it: `Option::Some(value)`"
+    note_text = (
+        "`?.` steps through an `Option`; a plain subject has nothing to step through"
+    )
+
+
 class CallableArgError(RoundOneError):
     """Trailing block and `&.name` misuse (R1-2)."""
 
@@ -366,3 +381,16 @@ class UnitMismatchError(RoundOneError):
     code = "E017"
     help_text = "convert with `as` before combining different units"
     note_text = "units are part of the type and never convert implicitly"
+
+
+class OptionalChainMemberError(RoundOneError):
+    """A chain step names a member the value it reached does not carry (R1-1).
+
+    Distinct from an absent optional step: `a?.b` answers `None` when `b` is
+    missing from the payload, but `a?.m()` naming a method that does not exist
+    is a defect, so it keeps E003 instead of passing for a `None`.
+    """
+
+    code = "E003"
+    help_text = "check the member name against the value's methods and fields"
+    note_text = "a chain step resolves on the value the chain has reached"

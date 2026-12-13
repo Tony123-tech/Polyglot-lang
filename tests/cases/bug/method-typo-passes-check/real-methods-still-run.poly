@@ -1,0 +1,9 @@
+// bug: method-typo-passes-check
+// template: container_method_typo
+// expect: stdout ['3', '2']
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let s = "hi";
+    println!("{}", xs.len());
+    println!("{}", s.len());
+}

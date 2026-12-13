@@ -158,7 +158,9 @@ def test_e013_for_host_io_namespaces() -> None:
     with pytest.raises(WasmUnavailableError) as error:
         WasmCodegen().generate(parse(lex("fn f() -> i64 { fs::read(1) }")))
     message = str(error.value)
-    assert "E013" in message
+    # The code lives on the class, so the CLI block prints `error[E013]` and the
+    # prose no longer repeats it; the class is what a host branches on.
+    assert error.value.code == "E013"
     assert "fs::read" in message
     assert "line 1" in message
 
@@ -168,7 +170,7 @@ def test_e013_for_environment_builtins() -> None:
         source = f"fn f() -> i64 {{ {call}; 0 }}"
         with pytest.raises(WasmUnavailableError) as error:
             WasmCodegen().generate(parse(lex(source)))
-        assert "E013" in str(error.value)
+        assert error.value.code == "E013"
 
 
 def test_unknown_type_stays_a_plain_unsupported_error() -> None:

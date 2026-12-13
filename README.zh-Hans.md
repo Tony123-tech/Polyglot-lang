@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=06c569e8dc53 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=684c6164bcf7 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -101,12 +101,12 @@ Polars。
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4417 passed, 62 skipped, 846 deselected，另有 6 个 `xfail`
-（`pytest -q`，收集 5331 个之中跑 4485 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4584 passed, 62 skipped, 846 deselected
+（`pytest -q`，收集 5492 个之中跑 4646 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
-生成的十四个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过。六个 `xfail`
-是探测 R1/R2 面时找到的开放记录（`tests/test_probe_regressions.py`）；规则落地
-后它们会翻成通过。Slow lane 选 745 个案例；VM 上 `PATH` 里有 cargo 的那次报告
+生成的 57 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
+面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通
+测试。Slow lane 选 745 个案例；VM 上 `PATH` 里有 cargo 的那次报告
 720 passed, 4526 deselected，其中三个案例是环境而非代码出错——rustc 1.97 改变
 了某条消息的措辞，另外两个需要一个 VM 没装的 wasm 运行时。仅限平台的 JIT
 （`-m jit`）和依赖宿主的（`-m integration`）套件默认 deselected，在各自的 job

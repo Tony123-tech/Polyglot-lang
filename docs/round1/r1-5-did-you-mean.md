@@ -1,6 +1,10 @@
 # R1-5 — did-you-mean hints
 
-Status: design. Code: none (hints attach to existing codes). SPEC target: 14.9.
+Status: partly landed. `compiler/core/suggest.py` (matcher, threshold,
+ordering), the struct-field and `Option`-member hints, and the container/string
+method hint at the tail of `_handle_tail_methods` are implemented and gated;
+identifier, type, keyword, unit and path sites are still open. SPEC target:
+14.9.
 
 ## 1. Motivation
 

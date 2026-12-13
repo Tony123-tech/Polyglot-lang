@@ -176,7 +176,11 @@ def _format_five_line_english(error: Exception) -> str:
     help_text = "fix the reported error and try again"
     note = error.__class__.__name__
     runtime_failure = getattr(error, "runtime_failure", False)
-    code = getattr(error, "code", None) if runtime_failure else None
+    # A class that declares a code is asking to be printed with it. Before,
+    # only runtime failures were read, so `WasmUnavailableError.code = "E013"`
+    # and the c99 / wasm / jit refusals printed codelessly while SPEC 14.9 and
+    # `docs/backend-matrix.md` promised a code.
+    code = getattr(error, "code", None)
     # A Python exception that reaches the CLI has no code only because the
     # language check did not catch it first. Surface it as E003 with a
     # language-shaped headline instead of leaking `name 'x' is not defined`
@@ -1792,15 +1796,21 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         "tip": "Pass the closure where the signature declares it, or add the parameter the call needs.",
     },
     "E014": {
-        "title": "guard else block does not exit",
+        "title": "a `guard` must exit the scope, or `?.` needs an `Option`",
         "meaning": (
             "A `guard` statement must leave the enclosing scope when its condition "
             "fails; otherwise execution falls through to the code that expects the "
-            "checked value."
+            "checked value. The same code is used when `?.` is applied to a value "
+            "that is not an `Option`: a chain steps through an `Option`, so a plain "
+            "value has nothing to step through."
         ),
         "wrong": 'fn main(o: Option<i64>) -> i64 { guard let v = o else { println!("none"); }; v }',
         "fixed": "fn main(o: Option<i64>) -> i64 { guard let v = o else { return 0 }; v }",
-        "tip": "Write `return`, `break`, `continue` or `panic!` as the last step of the else block.",
+        "tip": (
+            "Write `return`, `break`, `continue` or `panic!` as the last step of the "
+            "else block; for `?.`, write `.` on a plain value, or wrap it in "
+            "`Option::Some(value)`."
+        ),
     },
     "E012": {
         "title": "ambiguous import",
@@ -1835,6 +1845,87 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         ),
     },
 }
+
+
+def _lowering_diff(args: argparse.Namespace, paths: list[str]) -> int:
+    """Three-way report: reference tree against both lane seams."""
+    from api import lowering_diff
+
+    if len(paths) != 1:
+        print(
+            "error: `lowering diff` takes one file: polyglot lowering diff main.poly",
+            file=sys.stderr,
+        )
+        return 2
+    allowlist = getattr(args, "allowlist", None)
+    lanes = tuple(getattr(args, "lane", None) or lowering_diff.LANES)
+    report = lowering_diff.diff(
+        paths[0],
+        allowlist=Path(allowlist) if allowlist else None,
+        lanes=lanes,
+    )
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "path": report.path,
+                    "lanes": list(lanes),
+                    "rows": [row.as_dict() for row in report.rows],
+                    "drift": len(report.drifts),
+                    "expected": [
+                        row.feature for row in report.rows if row.verdict == "expected"
+                    ],
+                },
+                indent=2,
+            )
+        )
+    else:
+        for line in lowering_diff.format_report(report, lanes=lanes):
+            print(line)
+    if getattr(args, "emit_record", False) and report.drifts:
+        print()
+        print(lowering_diff.bug_record_text(report))
+    failing = report.drifts or (
+        getattr(args, "strict", False)
+        and any(row.verdict == "expected" for row in report.rows)
+    )
+    return 1 if failing else 0
+
+
+def cmd_lowering(args: argparse.Namespace) -> int:
+    """Print the canonical lowering tree — an observer, not a code source.
+
+    `polyglot lowering diff <file>` shares this command because it answers the
+    next question about the same tree; the positional list is read here rather
+    than through a second parser so `lowering <file>` keeps working.
+    """
+    from api import lowering
+
+    paths: list[str] = list(getattr(args, "path", []) or [])
+    if paths and paths[0] == "diff":
+        return _lowering_diff(args, paths[1:])
+    if len(paths) != 1:
+        print(
+            "error: name one file, or `diff <file>`: polyglot lowering main.poly",
+            file=sys.stderr,
+        )
+        return 2
+    program = _load_program(paths[0])
+    tree = lowering.lower_program(program)
+    if getattr(args, "summary", False):
+        counts = lowering.summary(tree)
+        if getattr(args, "json", False):
+            print(json.dumps(counts, indent=2, sort_keys=True))
+            return 0
+        for kind, count in counts.items():
+            print(f"{count:5d}  {kind}")
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(tree, indent=2, ensure_ascii=False, sort_keys=False))
+        return 0
+    for line in lowering.render(tree):
+        print(line)
+    return 0
 
 
 def cmd_symbols(args: argparse.Namespace) -> int:
@@ -1995,6 +2086,144 @@ def cmd_explain(args: argparse.Namespace) -> int:
     if not is_english(lang):
         print()
         print(f"  {label(lang, 'partial')}")
+    return 0
+
+
+def cmd_doc(args: argparse.Namespace) -> int:
+    """Point at the manual page for a topic: a code, a clause, or a heading.
+
+    The three kinds share one entry point because the reader does not
+    distinguish them either: `polyglot doc E003`, `polyglot doc 14.6` and
+    `polyglot doc guard` are the same question — "where is this written down?"
+    """
+    from api import manual
+    from api.i18n import I18nError, is_english, label, translated_explainer
+
+    root = Path(__file__).resolve().parent.parent
+    topic = (getattr(args, "topic", None) or "").strip()
+    if not topic:
+        print(
+            "error: name a topic: an error code (E003), a SPEC clause (14.6), "
+            "or a word from the manual",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        lang = _lang_of(args)
+    except I18nError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    kind = manual.kind_of(topic)
+
+    if kind == "code":
+        code = topic.upper()
+        entry = _ERROR_EXPLAINERS.get(code)
+        if entry is None:
+            print(f"error: unknown code '{code}'", file=sys.stderr)
+            print("known codes: " + ", ".join(_ERROR_EXPLAINERS), file=sys.stderr)
+            return 1
+        if not is_english(lang):
+            try:
+                entry = translated_explainer(lang, code, entry)
+            except I18nError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 2
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "topic": topic,
+                        "kind": "code",
+                        "code": code,
+                        "lang": lang,
+                        "title": entry["title"],
+                        "meaning": entry["meaning"],
+                        "tip": entry["tip"],
+                        "page": "docs/error-codes.md",
+                    }
+                )
+            )
+            return 0
+        print(f"{code}  {entry['title']}")
+        print()
+        print(f"  {label(lang, 'meaning')} {entry['meaning']}")
+        print(f"  {label(lang, 'tip')} {entry['tip']}")
+        print()
+        print(f"  see: docs/error-codes.md — polyglot explain {code} --example")
+        return 0
+
+    if kind == "clause":
+        section = manual.clause(root, topic)
+        if section is None:
+            print(f"error: SPECIFICATION.md has no clause {topic}", file=sys.stderr)
+            print(
+                "  headings look like 14.6; polyglot doc 14 lists 14.x", file=sys.stderr
+            )
+            return 1
+        body = (
+            section.body if getattr(args, "full", False) else section.body[: args.lines]
+        )
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "topic": topic,
+                        "kind": "clause",
+                        "number": section.number,
+                        "heading": section.heading,
+                        "path": section.path,
+                        "line": section.line,
+                        "body": body,
+                        "truncated": body != section.body,
+                    }
+                )
+            )
+            return 0
+        print(f"{section.heading}  ({section.path}:{section.line})")
+        print()
+        for line in body:
+            print(f"  {line}".rstrip())
+        if body != section.body:
+            print()
+            print(
+                f"  … {len(section.body) - len(body)} more line(s); --full prints all"
+            )
+        return 0
+
+    matches = manual.search(topic, root, limit=args.limit)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "topic": topic,
+                    "kind": "text",
+                    "matches": [
+                        {
+                            "path": match.path,
+                            "line": match.line,
+                            "heading": match.heading,
+                            "text": match.text,
+                        }
+                        for match in matches
+                    ],
+                }
+            )
+        )
+        return 0
+    if not matches:
+        print(f"error: nothing in the manual mentions '{topic}'", file=sys.stderr)
+        print(
+            "  polyglot docs lists the pages; polyglot explain lists the codes",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"{len(matches)} match(es) for '{topic}':")
+    print()
+    for match in matches:
+        print(match.render())
+    if len(matches) >= args.limit:
+        print()
+        print(f"  (capped at {args.limit}; --limit raises it)")
     return 0
 
 
@@ -2202,6 +2431,101 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Print the explanation as one JSON object"
     )
     explain_p.set_defaults(func=cmd_explain)
+
+    doc_p = sub.add_parser(
+        "doc",
+        help="Find a code, a SPEC clause or a heading in the manual",
+        description=(
+            "Answer where a topic is written down: an error code prints its "
+            "meaning and tip, a clause number quotes SPECIFICATION.md, and any "
+            "other word searches the entry documents and docs/*.md with headings "
+            "ranked first."
+        ),
+        epilog=(
+            "Examples:\n  polyglot doc E003\n  polyglot doc 14.6\n"
+            "  polyglot doc guard --limit 3"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    doc_p.add_argument(
+        "topic",
+        nargs="?",
+        default=None,
+        help="An error code (E003), a SPEC clause (14.6) or a word (guard)",
+    )
+    doc_p.add_argument(
+        "--lang",
+        default=None,
+        help="Message language for a code lookup (default en or POLYGLOT_LANG)",
+    )
+    doc_p.add_argument(
+        "--limit",
+        type=int,
+        default=12,
+        metavar="N",
+        help="Matches to print (default: 12)",
+    )
+    doc_p.add_argument(
+        "--lines",
+        type=int,
+        default=40,
+        metavar="N",
+        help="Body lines to quote from a clause (default: 40)",
+    )
+    doc_p.add_argument("--full", action="store_true", help="Quote the whole clause")
+    doc_p.add_argument("--json", action="store_true", help="Print one JSON object")
+    doc_p.set_defaults(func=cmd_doc)
+
+    lowering_p = sub.add_parser(
+        "lowering",
+        help="Print the canonical lowering tree of a program",
+        description=(
+            "Print the one IR tree the shared lowering layer will compare "
+            "against: the R1 surface appears as OptionalChain, RecordUpdate, "
+            "GuardBind, GuardCheck and UnitLiteral, and every other node keeps "
+            "its AST name. This observes only; no backend reads this tree."
+        ),
+        epilog=(
+            "Examples:\n  polyglot lowering main.poly\n"
+            "  polyglot lowering main.poly --summary\n"
+            "  polyglot lowering main.poly --json | jq .items"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    lowering_p.add_argument(
+        "path",
+        nargs="*",
+        help="Entry .poly file, or `diff <file>`",
+    )
+    lowering_p.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print one count per node kind instead of the tree",
+    )
+    lowering_p.add_argument("--json", action="store_true", help="Emit JSON")
+    lowering_p.add_argument(
+        "--allowlist",
+        default=None,
+        metavar="FILE",
+        help="TOML list of (feature, lane) drifts this lane documents",
+    )
+    lowering_p.add_argument(
+        "--emit-record",
+        action="store_true",
+        help="Print the NOTES bug block a drift would be recorded as",
+    )
+    lowering_p.add_argument(
+        "--lane",
+        action="append",
+        choices=("python", "rust"),
+        help="Read only this lane (repeatable); default reads both",
+    )
+    lowering_p.add_argument(
+        "--strict",
+        action="store_true",
+        help="Also fail on a drift the allowlist calls expected",
+    )
+    lowering_p.set_defaults(func=cmd_lowering)
 
     symbols_p = sub.add_parser(
         "symbols",

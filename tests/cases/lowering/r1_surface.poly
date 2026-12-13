@@ -1,0 +1,16 @@
+struct Point { x: i64, y: i64 }
+unit ms;
+
+fn make() -> Option<Point> { Option::Some(Point { x: 1, y: 2 }) }
+
+fn total(limit: i64) -> i64 {
+    guard limit > 0 else { return 0; };
+    let t = 10_ms;
+    let p = make();
+    let x = p?.x;
+    guard let Some(v) = x else { return 0; };
+    let q = Point { x: 3, y: 4 };
+    let moved = q with { x: 9 };
+    let r = x.unwrap_or(0);
+    r + moved.x + t
+}

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=06c569e8dc53 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=684c6164bcf7 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -113,13 +113,13 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4417 passed, 62 skipped, 846 deselected、加えて 6 つの
-`xfail`（`pytest -q`、収集 5331 件のうち 4485 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4584 passed, 62 skipped, 846 deselected
+（`pytest -q`、収集 5492 件のうち 4646 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
-ホストでは実行される）。バグ記録から生成された 14 件のケースも含まれています:
-バグが開いている間は `xfail` として走り、修正後は通ります。6 つの `xfail` は
-R1/R2 の面を探ったときに見つかった未解決の記録
-（`tests/test_probe_regressions.py`）で、ルールが実装されれば pass に変わります。
+ホストでは実行される）。バグ記録から生成された 57 件のケースも含まれています:
+バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
+探ったときに見つかった 6 件の記録は、ルールが実装された今は
+`tests/test_probe_regressions.py` で通常のテストとして走ります。
 slow lane は 745 件を選び、`PATH` に cargo がある VM は 720 passed,
 4526 deselected と報告しましたが、うち 3 件はコードではなく環境による失敗です
 ——rustc 1.97 がメッセージの文言を変え、2 件は VM に入れていない wasm

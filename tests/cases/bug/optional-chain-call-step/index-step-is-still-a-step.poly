@@ -1,0 +1,11 @@
+// bug: optional-chain-call-step
+// template: optional_chain_call_step
+// expect: stdout ['Some(5)', 'None']
+struct Holder { xs: Vec<i64> }
+
+fn main() {
+    let h: Option<Holder> = Option::Some(Holder { xs: [4, 5, 6] });
+    println!("{:?}", h?.xs?[1]);
+    let none: Option<Holder> = Option::None;
+    println!("{:?}", none?.xs?[1]);
+}

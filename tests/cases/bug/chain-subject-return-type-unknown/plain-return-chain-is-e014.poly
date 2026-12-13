@@ -1,0 +1,12 @@
+// bug: chain-subject-return-type-unknown
+// template: chain_subject_return_type_unknown
+// expect: stdout None
+struct Point { x: i32 }
+
+fn make_plain() -> Point {
+    Point { x: 1 }
+}
+
+fn main() {
+    let r = make_plain()?.x;
+}

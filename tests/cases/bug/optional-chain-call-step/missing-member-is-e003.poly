@@ -1,0 +1,9 @@
+// bug: optional-chain-call-step
+// template: optional_chain_call_step
+// expect: stdout None
+struct Box { n: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 1 });
+    println!("{:?}", some?.missing());
+}

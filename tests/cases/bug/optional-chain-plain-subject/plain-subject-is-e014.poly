@@ -1,0 +1,9 @@
+// bug: optional-chain-plain-subject
+// template: optional_chain_plain_subject
+// expect: stdout None
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    let r = p?.x;
+}

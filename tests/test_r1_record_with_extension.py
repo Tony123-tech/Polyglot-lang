@@ -104,3 +104,84 @@ fn main() { let p = Point { x: 5 }; println!("{}", p.twice()); }
         )
     )
     assert "fn twice" in text
+
+
+def test_a_non_struct_base_is_refused() -> None:
+    """`with` replaces fields, so a value with no fields is E016, not a crash.
+
+    Before, `xs with { len: 1 }` emitted a read of `len` off the value and the
+    program died with a codeless `AttributeError: list has no field 'len'`.
+    """
+    with pytest.raises(UpdateExtensionError) as raised:
+        run(
+            """
+fn main() {
+    let xs = [1, 2];
+    let ys = xs with { len: 1 };
+}
+"""
+        )
+    assert raised.value.code == "E016"
+    assert "`with` needs a struct, but `Vec` is not one" in str(raised.value)
+
+    with pytest.raises(UpdateExtensionError) as raised:
+        run(
+            """
+fn main() {
+    let n: i64 = 1;
+    let m = n with { x: 2 };
+}
+"""
+        )
+    assert raised.value.code == "E016"
+    assert "`i64` is not one" in str(raised.value)
+
+
+def test_two_extend_blocks_may_not_declare_the_same_method() -> None:
+    """Two `#[extend]` blocks on one type with one name is E016 (SPEC 14.6).
+
+    Before, the later block silently replaced the earlier helper, so the
+    program ran the second body with no diagnostic at all.
+    """
+    with pytest.raises(UpdateExtensionError) as raised:
+        run(
+            """
+struct S { n: i64 }
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 2 }
+}
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 3 }
+}
+
+fn main() {
+    let s = S { n: 2 };
+    println!("{}", s.twice());
+}
+"""
+        )
+    assert raised.value.code == "E016"
+    assert "two `#[extend]` blocks declare `twice` on S" in str(raised.value)
+
+
+def test_a_field_and_a_method_may_share_a_name() -> None:
+    """`p.name` and `p.name()` are different spellings, so both may exist."""
+    assert run(
+        """
+struct User { name: String }
+
+#[extend]
+impl User {
+    fn name(self) -> String { self.name.clone() }
+}
+
+fn main() {
+    let u = User { name: String::from("ada") };
+    println!("{} {}", u.name, u.name());
+}
+"""
+    ) == ["ada ada"]

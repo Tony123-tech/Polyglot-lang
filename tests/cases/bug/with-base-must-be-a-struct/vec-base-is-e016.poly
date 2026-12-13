@@ -1,0 +1,7 @@
+// bug: with-base-must-be-a-struct
+// template: with_on_a_non_struct
+// expect: stdout None
+fn main() {
+    let xs = [1, 2];
+    let ys = xs with { len: 1 };
+}

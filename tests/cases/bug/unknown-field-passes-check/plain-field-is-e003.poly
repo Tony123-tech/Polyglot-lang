@@ -1,0 +1,9 @@
+// bug: unknown-field-passes-check
+// template: unknown_field_passes_check
+// expect: stdout None
+struct Point { x: i32 }
+
+fn main() {
+    let p: Point = Point { x: 1 };
+    let r = p.missing;
+}

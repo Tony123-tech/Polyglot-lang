@@ -1,0 +1,7 @@
+// bug: with-base-must-be-a-struct
+// template: with_on_a_non_struct
+// expect: stdout None
+fn main() {
+    let n: i64 = 1;
+    let m = n with { x: 2 };
+}

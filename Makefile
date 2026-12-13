@@ -18,15 +18,16 @@ BUILD ?= build
 ARTIFACTS ?= .artifacts
 
 .PHONY: help core test test-slow lint lint-errors lint-comments format \
-        format-check matrix docs-sync skip-check cross-consistency check finish \
+        format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
-        corner-cases corner-cases-check
+        corner-cases corner-cases-check lowering-diff check-lowering
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
 	@echo "make test         the default lane (excludes slow, jit, integration)"
 	@echo "make test-slow    the slow lane (native and toolchain tests)"
 	@echo "make check        the gate: format, lint, docs, parity, skips"
+	@echo "make check-fast   the static half of the gate: no test run"
 	@echo "make cross-consistency  both backends on the same bad source"
 	@echo "make list-skipped  every skip on this host, with reason and lane"
 	@echo "make bench        the micro benchmark set, JSON under build/bench"
@@ -34,6 +35,8 @@ help:
 	@echo "make bug-index    validate the BUG blocks in NOTES.md, JSON under build/reports"
 	@echo "make boundaries    fail when core code imports an experiment"
 	@echo "make corner-cases expand those records into tests/cases/bug"
+	@echo "make lowering-diff  three-way report: reference tree vs both lane seams"
+	@echo "make check-lowering  that report plus its tests, as a gate"
 	@echo "make finish       the gate plus a verdict line and head commit"
 	@echo "make clean        remove build output"
 	@echo "make clean-all    also remove caches, test temp trees, artifacts"
@@ -69,6 +72,30 @@ bug-index:
 
 boundaries:
 	$(PYTHON) tools/boundaries.py --json $(BUILD)/reports/boundaries.json
+
+# The Phase 2 observer: for each R1 feature, `match` means both lanes still
+# desugar through the same named seam; a missing seam is a drift, and a drift
+# not listed in lowering_allowlist.toml fails the target. It compares seams
+# rather than trees because the lanes are free to lower differently, and only
+# the seam and the erased unit are contractual.
+lowering-diff:
+	$(PYTHON) tools/lowering_report.py
+
+check-lowering:
+	$(PYTEST) -q tests/test_lowering.py tests/test_lowering_diff.py \
+		tests/test_lowering_adapter.py tests/test_lowering_golden.py \
+		tests/test_lowering_coverage.py
+	$(PYTHON) tools/lowering_report.py
+	$(PYTHON) tools/lowering_golden.py
+	$(PYTHON) tools/lowering_coverage.py --check
+
+# Version pins against the files that use them: the python floor the linter
+# parses, one floor per project, and CI literals that must equal the toolchain
+# file. Notes (a bare dev requirement) are printed but do not fail; --strict
+# refuses them for a caller who wants a reproducible install.
+audit-deps:
+	$(PYTHON) tools/audit_deps.py
+
 
 corner-cases-check:
 	$(PYTHON) tools/corner_cases.py --check
@@ -126,7 +153,13 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index boundaries corner-cases-check md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index boundaries audit-deps corner-cases-check check-lowering md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+
+# The static half of `check`, without the two steps that run the suite
+# (`skip-check` re-runs the default lane to inventory skips). Seconds, not
+# minutes, so it can run on every edit; `check`/`make finish` stay the gate a
+# commit has to pass.
+check-fast: antibug bug-index boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

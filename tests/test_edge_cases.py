@@ -312,9 +312,11 @@ def test_jit_requires_apple_silicon_or_reports_unsupported():
     }:
         assert backend.compile(parse(lex(source)))["main"]() == 1
     else:
-        from backends.jit.errors import JITUnsupportedError
+        # A host that cannot run the lane is not a construct refusal, so it
+        # raises `JITUnavailableError` (no code) rather than `E003`.
+        from backends.jit.errors import JITUnavailableError
 
-        with pytest.raises(JITUnsupportedError):
+        with pytest.raises(JITUnavailableError):
             backend.compile(parse(lex(source)))
 
 

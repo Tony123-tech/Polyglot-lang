@@ -110,14 +110,14 @@ this month.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4417 passed, 62 skipped, 846 deselected, plus 6
-`xfail` (`pytest -q`, 4485 of 5331 collected; about eight minutes on an 8-core
-VM without `cargo`, so the 62 skips are `native` cases and a host with the
-toolchains runs them instead). The fourteen cases generated from the bug
-records are included: they ran as `xfail` while the bugs were open and pass now
-that they are fixed. The six `xfail`s are the open records found by probing the
-R1/R2 surfaces (`tests/test_probe_regressions.py`); they flip to passes when the
-rules land. The slow lane selects 745 cases; the
+**Current test status:** 4584 passed, 62 skipped, 846 deselected
+(`pytest -q`, 4646 of 5492 collected; about eight minutes on an 8-core VM
+without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
+runs them instead). The 57 cases generated from the bug records are
+included: they ran as `xfail` while the bugs were open and pass now that they
+are fixed, and the six records found by probing the R1/R2 surfaces run as
+ordinary tests in `tests/test_probe_regressions.py` since the rules landed.
+The slow lane selects 745 cases; the
 VM run with cargo on `PATH` reported 720 passed, 4526 deselected, with three
 cases failing on environment rather than code — rustc 1.97 rewords one message,
 and two cases need a wasm runtime that VM does not install.

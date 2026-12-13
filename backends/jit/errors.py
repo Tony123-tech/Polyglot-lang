@@ -8,7 +8,12 @@ class JITError(Exception):
 
 
 class JITUnsupportedError(JITError):
-    """The source uses a construct the JIT backend does not lower yet."""
+    """The source uses a construct the JIT backend does not lower yet.
+
+    E003 is the construct-level code, as on the c99 and wasm lanes.
+    """
+
+    code = "E003"
 
     def __init__(
         self,
@@ -21,6 +26,10 @@ class JITUnsupportedError(JITError):
         if line is not None:
             message = f"{message} (line {line}, column {col})"
         super().__init__(message)
+
+
+class JITUnavailableError(JITError):
+    """The host cannot run this backend at all, so no source is at fault."""
 
 
 class JITCompileError(JITError):

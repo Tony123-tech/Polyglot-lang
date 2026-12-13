@@ -684,6 +684,493 @@ def _antibug_rule_ids(record: bug_index.Record) -> list[Case]:
     ]
 
 
+def _optional_chain_call_step(record: bug_index.Record) -> list[Case]:
+    """`a?.m(..)` runs the method on the payload, never on the `Option`."""
+    return [
+        Case(
+            record.id,
+            "optional_chain_call_step",
+            "method-step-on-some",
+            "program",
+            {"stdout": ["Some(42)", "Some(30)", "None"]},
+            body="""
+struct Box { n: i64 }
+
+impl Box {
+    fn twice(self) -> i64 { self.n * 2 }
+    fn plus(self, add: i64) -> i64 { self.n + add }
+}
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 21 });
+    println!("{:?}", some?.twice());
+    println!("{:?}", some?.plus(9));
+    let none: Option<Box> = Option::None;
+    println!("{:?}", none?.twice());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "optional_chain_call_step",
+            "missing-member-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Box { n: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { n: 1 });
+    println!("{:?}", some?.missing());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "optional_chain_call_step",
+            "index-step-is-still-a-step",
+            "program",
+            {"stdout": ["Some(5)", "None"]},
+            body="""
+struct Holder { xs: Vec<i64> }
+
+fn main() {
+    let h: Option<Holder> = Option::Some(Holder { xs: [4, 5, 6] });
+    println!("{:?}", h?.xs?[1]);
+    let none: Option<Holder> = Option::None;
+    println!("{:?}", none?.xs?[1]);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _unknown_field_passes_check(record: bug_index.Record) -> list[Case]:
+    """A field no struct declares is E003 at check time, dot or `?.`.
+
+    Both halves of the incident are here: the plain access that only fell over
+    at run time, and the chain step that answered `None` and hid the typo
+    behind an empty optional.
+    """
+    return [
+        Case(
+            record.id,
+            "unknown_field_passes_check",
+            "plain-field-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p: Point = Point { x: 1 };
+    let r = p.missing;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unknown_field_passes_check",
+            "chain-field-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 1 });
+    let r = p?.missing;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "unknown_field_passes_check",
+            "declared-fields-still-read",
+            "program",
+            {"stdout": ["1", "Some(2)", "None"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p: Option<Point> = Option::Some(Point { x: 2 });
+    let q: Point = Point { x: 1 };
+    println!("{}", q.x);
+    println!("{:?}", p?.x);
+    let none: Option<Point> = Option::None;
+    println!("{:?}", none?.x);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _optional_chain_plain_subject(record: bug_index.Record) -> list[Case]:
+    """`?.` on a value that is not an `Option` is E014, not a silent `None`."""
+    return [
+        Case(
+            record.id,
+            "optional_chain_plain_subject",
+            "plain-subject-is-e014",
+            "program",
+            {"error": "E014"},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    let r = p?.x;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "optional_chain_plain_subject",
+            "plain-dot-still-reads",
+            "program",
+            {"stdout": ["1"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p.x);
+}
+""",
+            control=True,
+        ),
+        Case(
+            record.id,
+            "optional_chain_plain_subject",
+            "none-literal-is-an-option",
+            "program",
+            {"stdout": ["None", "Some(1)"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    println!("{:?}", None?.x);
+    println!("{:?}", Some(Point { x: 1 })?.x);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _dot_after_chain_wrapper(record: bug_index.Record) -> list[Case]:
+    """A `.` after a `?.` reaches the wrapper, so only its API is legal there."""
+    return [
+        Case(
+            record.id,
+            "dot_after_chain_wrapper",
+            "wrapper-member-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Box { b: i64 }
+
+fn main() {
+    let a: Option<Box> = Option::None;
+    let r = a?.b.len();
+}
+""",
+        ),
+        Case(
+            record.id,
+            "dot_after_chain_wrapper",
+            "wrapper-api-still-runs",
+            "program",
+            {"stdout": ["true", "1", "false"]},
+            body="""
+struct Box { b: i64 }
+
+fn main() {
+    let some: Option<Box> = Option::Some(Box { b: 1 });
+    println!("{}", some?.b.is_some());
+    println!("{}", some?.b.unwrap());
+    let none: Option<Box> = Option::None;
+    println!("{}", none?.b.is_some());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _option_into_iter_is_not_iterable(record: bug_index.Record) -> list[Case]:
+    """An `Option` is a zero-or-one sequence, so both loop spellings agree."""
+    return [
+        Case(
+            record.id,
+            "option_into_iter_is_not_iterable",
+            "into-iter-yields-the-payload",
+            "program",
+            {"stdout": ["1"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let o: Option<Point> = Some(Point { x: 1 });
+    for v in o.into_iter() {
+        println!("{}", v.x);
+    }
+}
+""",
+        ),
+        Case(
+            record.id,
+            "option_into_iter_is_not_iterable",
+            "into-iter-skips-none",
+            "program",
+            {"stdout": ["done"]},
+            body="""
+struct Point { x: i32 }
+
+fn main() {
+    let o: Option<Point> = None;
+    for v in o.into_iter() {
+        println!("{}", v.x);
+    }
+    println!("done");
+}
+""",
+        ),
+        Case(
+            record.id,
+            "option_into_iter_is_not_iterable",
+            "iter-still-answers-a-list",
+            "program",
+            {"stdout": ["[1]", "[]"]},
+            body="""
+fn main() {
+    let a: Option<i64> = Some(1);
+    let b: Option<i64> = None;
+    println!("{:?}", a.iter());
+    println!("{:?}", b.iter());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _chain_subject_return_type_unknown(record: bug_index.Record) -> list[Case]:
+    """A call subject is typed from the callee's declaration, not from nothing."""
+    return [
+        Case(
+            record.id,
+            "chain_subject_return_type_unknown",
+            "call-chain-field-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+struct Point { x: i32 }
+
+fn make() -> Option<Point> {
+    Some(Point { x: 1 })
+}
+
+fn main() {
+    let r = make()?.missing;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "chain_subject_return_type_unknown",
+            "plain-return-chain-is-e014",
+            "program",
+            {"error": "E014"},
+            body="""
+struct Point { x: i32 }
+
+fn make_plain() -> Point {
+    Point { x: 1 }
+}
+
+fn main() {
+    let r = make_plain()?.x;
+}
+""",
+        ),
+        Case(
+            record.id,
+            "chain_subject_return_type_unknown",
+            "call-chain-reads-the-payload",
+            "program",
+            {"stdout": ["Some(1)"]},
+            body="""
+struct Point { x: i32 }
+
+fn make() -> Option<Point> {
+    Some(Point { x: 1 })
+}
+
+fn main() {
+    println!("{:?}", make()?.x);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _with_on_a_non_struct(record: bug_index.Record) -> list[Case]:
+    """`with` replaces fields, so a base that declares none is E016."""
+    return [
+        Case(
+            record.id,
+            "with_on_a_non_struct",
+            "vec-base-is-e016",
+            "program",
+            {"error": "E016"},
+            body="""
+fn main() {
+    let xs = [1, 2];
+    let ys = xs with { len: 1 };
+}
+""",
+        ),
+        Case(
+            record.id,
+            "with_on_a_non_struct",
+            "scalar-base-is-e016",
+            "program",
+            {"error": "E016"},
+            body="""
+fn main() {
+    let n: i64 = 1;
+    let m = n with { x: 2 };
+}
+""",
+        ),
+        Case(
+            record.id,
+            "with_on_a_non_struct",
+            "struct-base-still-updates",
+            "program",
+            {"stdout": ["9 2"]},
+            body="""
+struct Point { x: i64, y: i64 }
+
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    let q = p with { x: 9 };
+    println!("{} {}", q.x, q.y);
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _duplicate_extend_method(record: bug_index.Record) -> list[Case]:
+    """Two `#[extend]` blocks on one type may not declare the same method."""
+    return [
+        Case(
+            record.id,
+            "duplicate_extend_method",
+            "second-block-is-e016",
+            "program",
+            {"error": "E016"},
+            body="""
+struct S { n: i64 }
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 2 }
+}
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 3 }
+}
+
+fn main() {
+    let s = S { n: 2 };
+    println!("{}", s.twice());
+}
+""",
+        ),
+        Case(
+            record.id,
+            "duplicate_extend_method",
+            "one-block-still-registers",
+            "program",
+            {"stdout": ["6"]},
+            body="""
+struct S { n: i64 }
+
+#[extend]
+impl S {
+    fn twice(self) -> i64 { self.n * 3 }
+}
+
+fn main() {
+    let s = S { n: 2 };
+    println!("{}", s.twice());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _container_method_typo(record: bug_index.Record) -> list[Case]:
+    """A near-miss method on a typed container or string is E003 at check time.
+
+    The control case is the complement: the methods the table really lowers
+    keep running, so the check refuses typos rather than the whole surface.
+    """
+    return [
+        Case(
+            record.id,
+            "container_method_typo",
+            "vec-method-typo-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let n = xs.lengh();
+}
+""",
+        ),
+        Case(
+            record.id,
+            "container_method_typo",
+            "string-method-typo-is-e003",
+            "program",
+            {"error": "E003"},
+            body="""
+fn main() {
+    let s = "hi";
+    let n = s.lenth();
+}
+""",
+        ),
+        Case(
+            record.id,
+            "container_method_typo",
+            "real-methods-still-run",
+            "program",
+            {"stdout": ["3", "2"]},
+            body="""
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let s = "hi";
+    println!("{}", xs.len());
+    println!("{}", s.len());
+}
+""",
+            control=True,
+        ),
+    ]
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -702,6 +1189,15 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "derive_attribute_list": _derive_attribute_list,
     "rtld_handle_value": _rtld_handle_value,
     "antibug_rule_ids": _antibug_rule_ids,
+    "optional_chain_call_step": _optional_chain_call_step,
+    "unknown_field_passes_check": _unknown_field_passes_check,
+    "optional_chain_plain_subject": _optional_chain_plain_subject,
+    "dot_after_chain_wrapper": _dot_after_chain_wrapper,
+    "option_into_iter_is_not_iterable": _option_into_iter_is_not_iterable,
+    "chain_subject_return_type_unknown": _chain_subject_return_type_unknown,
+    "with_on_a_non_struct": _with_on_a_non_struct,
+    "duplicate_extend_method": _duplicate_extend_method,
+    "container_method_typo": _container_method_typo,
 }
 
 

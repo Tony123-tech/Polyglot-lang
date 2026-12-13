@@ -1,0 +1,7 @@
+// bug: method-typo-passes-check
+// template: container_method_typo
+// expect: stdout None
+fn main() {
+    let s = "hi";
+    let n = s.lenth();
+}

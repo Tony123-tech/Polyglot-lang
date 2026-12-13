@@ -1905,14 +1905,34 @@ class Parser:
                 left = Try(tok.line, tok.col, left)
                 continue
 
-            # Postfix: optional chain `?.field` / `?[index]` (R1-1)
+            # Postfix: optional chain `?.field` / `?.method(..)` / `?[index]`
             if tok.type == TokenType.QUESTIONDOT:
                 self.advance()
                 if self.check(TokenType.IDENT) or _is_word_like(self.peek()):
                     member = self.advance().value
                 else:
                     self.error("expected a field name after '?.'")
-                step: tuple[str, object] = ("field", member)
+                # `a?.m()` is a method *step*: the call belongs to the chain, so
+                # a `None` base skips it instead of calling the chain's result.
+                # The parenthesis and the brace are read here rather than left
+                # to the generic postfix call, which would wrap the chain in a
+                # `Call` and ask the `Option` itself to be callable.
+                if self.check(TokenType.LPAREN):
+                    self.advance()
+                    call_args: list[Expr] = []
+                    while not self.check(TokenType.RPAREN):
+                        call_args.append(self.parse_expr())
+                        if not self.eat(TokenType.COMMA):
+                            break
+                    self.expect(TokenType.RPAREN)
+                    step: tuple[str, object] = ("call", (member, call_args))
+                elif self.check(TokenType.LBRACE) and not self._no_struct_literal:
+                    # `a?.m { .. }`: the same trailing-block convention as
+                    # `xs.map { .. }`, where a bare member name plus a block is
+                    # a call with the block as its last argument.
+                    step = ("call", (member, [self._parse_trailing_closure()]))
+                else:
+                    step = ("field", member)
                 if isinstance(left, OptChain):
                     left.steps.append(step)
                 else:

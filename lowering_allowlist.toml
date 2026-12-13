@@ -1,0 +1,17 @@
+# Drifts a lane documents as deliberate. `polyglot lowering diff` prints
+# `expected` for these instead of failing, so an exemption stays visible in
+# the table rather than disappearing.
+#
+# Fields: feature (a surface name), lane (python|rust), status, and optional
+# issue/target/reason for the reader who finds the entry later.
+#   status = "ok"       documented, accepted
+#   status = "pending"  accepted for now, with an issue that will close it
+#   status = "blocked"  known and NOT accepted: the report still fails
+#
+# [[allow]]
+# feature = "GuardBind"
+# lane = "rust"
+# status = "pending"
+# issue = "#R2-guard-let"
+# target = "R2"
+# reason = "the native lane lowers guard let through let-else on purpose"

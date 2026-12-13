@@ -554,11 +554,12 @@ class Index(Node):
 
 @dataclass
 class OptChain(Node):
-    """`a?.b?.c` / `a?[i]`: short-circuit to `None` at the first absent step.
+    """`a?.b?.c` / `a?.m(..)` / `a?[i]`: `None` at the first absent step.
 
-    Steps are `("field", name)` or `("index", expr)`. A method step is not
-    part of R1 because the result of a method is not known to be `Option`
-    without a type-directed rule the front end does not have yet.
+    Steps are `("field", name)`, `("call", (name, args))` or
+    `("index", expr)`. A call step runs the method on the value reached so far;
+    a method that answers `Option` is unwrapped like an `Option`-valued field,
+    so `a?.first()?.x` short-circuits at either hop.
     """
 
     base: Expr

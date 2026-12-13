@@ -86,3 +86,51 @@ def test_a_request_without_candidates_keeps_the_generic_help() -> None:
     error = TranslateError("unsupported node", 1, 1)
     assert "help: change the construct so the backend can lower it" in error.format()
     assert error.suggestions == []
+
+
+def test_a_method_typo_on_a_vec_is_refused() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile("fn main() { let xs = [1, 2].to_vec(); xs.lengh(); }")
+    message = str(raised.value)
+    assert "`Vec` has no method `lengh`" in message
+    assert raised.value.suggestions == ["len"]
+    assert raised.value.code == "E003"
+
+
+def test_a_method_typo_on_an_inferred_string_is_refused() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile('fn main() { let s = "hi"; s.lenth(); }')
+    assert "`String` has no method `lenth`" in str(raised.value)
+    assert raised.value.suggestions == ["len"]
+
+
+def test_a_method_typo_on_an_aliased_string_is_refused() -> None:
+    with pytest.raises(TranslateError) as raised:
+        _compile('fn main() { let s = "hi"; let u = s; u.lenth(); }')
+    assert "`String` has no method `lenth`" in str(raised.value)
+
+
+def test_the_real_methods_still_lower() -> None:
+    assert (
+        _compile("fn main() -> i64 { let xs = [1, 2].to_vec(); xs.len() as i64 }")
+        is None
+    )
+    assert _compile('fn main() -> i64 { let s = "hi"; s.len() as i64 }') is None
+    assert (
+        _compile(
+            "fn main() -> i64 { let xs = [1, 2].to_vec(); xs.push(3); xs.len() as i64 }"
+        )
+        is None
+    )
+
+
+def test_a_far_off_method_name_is_not_guessed() -> None:
+    # Not in the language's vocabulary and not close to any name in it, so no
+    # refusal: the host attribute error stays, because a refusal here would be
+    # a guess about a surface the backend does not own.
+    from backends.python.translator import Translator
+
+    translated = Translator().translate_program(
+        parse(lex("fn main() { let xs = [1, 2].to_vec(); xs.frobnicate(); }"))
+    )
+    assert translated.body

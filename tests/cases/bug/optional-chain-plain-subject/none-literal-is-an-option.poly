@@ -1,0 +1,9 @@
+// bug: optional-chain-plain-subject
+// template: optional_chain_plain_subject
+// expect: stdout ['None', 'Some(1)']
+struct Point { x: i32 }
+
+fn main() {
+    println!("{:?}", None?.x);
+    println!("{:?}", Some(Point { x: 1 })?.x);
+}

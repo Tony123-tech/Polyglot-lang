@@ -749,7 +749,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.28** Float-to-integer `as` casts truncate toward zero in both backends; native saturates at the target bounds while the Python backend wraps the truncated value. See 8.1.5.
 - **10.29** Integer-to-`char` `as` casts accept only `u8` natively (Rust restriction); the Python backend accepts Unicode scalar values and rejects surrogates and values above `0x10FFFF`. See 8.1.6.
 - **10.30** `i64 as bool` is a truthiness conversion in the Python backend and a native compile error (Rust has no such cast). `bool as i64` is `0`/`1` in both backends. See 8.1.7.
-- **10.31** `TranslateError` (E003) is raised only by the Python backend translation path. The native backend reports unsupported constructs as `UnsupportedNativePatternError` (E007) or `RustCompileError` (E004); there is no native E003 path. See 9.3.
+- **10.31** `TranslateError` (E003) is raised only by the Python backend translation path, and the same code is declared by the c99, wasm and jit construct-refusal classes (`C99UnsupportedError`, `WasmUnsupportedError`, `JITUnsupportedError`), whose meaning is identical: the source is well formed and this lane cannot express it. Any class that declares a `code` is printed with it by `api/cli.py`. The native backend reports unsupported constructs as `UnsupportedNativePatternError` (E007) or `RustCompileError` (E004); there is no native E003 path. See 9.3.
 - **10.32 (Retired in v0.4.0).** `String::from(...)` is lowered by both backends; `"...".to_string()` remains equivalent. See 7.2.2.
 - **10.33 (Retired in v0.4.0).** The `vec![...]` macro is lowered by both backends to the shared array AST, including `vec![value; count]`. See 7.2.1.
 - **10.34** The native reactor, its timers, and Unix fd readiness are runtime-internal. The language does not expose async timer or I/O primitives; `polyglot_sleep_ms` and `polyglot_readable` are helpers used by the runtime and tests. See 8.2.2.
@@ -1817,13 +1817,15 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4417 passed, 62 skipped, 846 deselected, plus 6 `xfail`, 4485 of
-  5331 collected (about eight minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4584 passed, 62 skipped, 846 deselected, 4646 of
+  5492 collected (about eight minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
-  them instead and reports no skips); the fourteen cases generated from the bug
+  them instead and reports no skips); the 57 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
-  the defect was open and pass once it is fixed. The six `xfail`s are the open
-  records in `NOTES.md`, pinned by `tests/test_probe_regressions.py`. The
+  the defect was open and pass once it is fixed. The six records found by
+  probing the R1/R2 surfaces, once pinned by `xfail` in
+  `tests/test_probe_regressions.py`, are ordinary tests now that the rules
+  landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
 - `pytest -q -m "slow and not jit and not integration"`: 745 selected on this
@@ -2161,10 +2163,37 @@ fn head(xs: Option<Vec<i64>>) -> Option<i64> {
 ```
 
 The subject must be an `Option`; a non-`Option` subject is E014. A chain may
-contain any number of field and index steps in one expression, and an index
-step past the end of a sequence answers `Option::None` rather than panicking.
-Method steps (`x?.len()`) are not part of Round 1: they are refused by name
-(E003) instead of being lowered as a field read.
+contain any number of field, call and index steps in one expression, and an
+index step past the end of a sequence answers `Option::None` rather than
+panicking.
+
+A call step runs a method on the value the chain has reached so far, so a
+`None` subject skips the call instead of asking the `Option` to be callable:
+
+```poly
+fn twice(w: Option<Outer>) -> Option<i64> {
+    w?.scale(2)
+}
+
+fn head(w: Option<Bag>) -> Option<i64> {
+    w?.first()
+}
+```
+
+A method that answers `Option` is unwrapped like an `Option`-valued field, so
+`w?.first()` answers `Option<i64>`, not `Option<Option<i64>>`, and a `None`
+result short-circuits the remaining steps. A member name that does not exist on
+the value is E003 rather than `Option::None`: an absent optional step and a
+misspelled method are different defects. The same rule covers fields: when the
+checker knows the struct a value has, a field step and a plain `.` are both
+resolved against that struct's declaration, so `p.missing` and `p?.missing` are
+E003 at check time instead of an `AttributeError` at run time or a `None` that
+hides the typo. A plain `.` after a `?.` step applies
+to the `Option` the chain produced, so `w?.inner.x` is not a way to continue
+past a hop — write `w?.inner?.x`. That `.` may only name a member of the
+`Option` itself (`is_some`, `is_none`, `unwrap`, `unwrap_or`, `map`, `and_then`,
+`filter`, `take`, `ok_or`, …); `w?.inner.len()` is E003 that says so, because
+`len` belongs to the payload and the hop has to be written out.
 
 ### 14.3 Trailing blocks
 
@@ -2196,12 +2225,12 @@ mutation, so the copy spelling is the existing `to_sorted`:
 | `chunk_while(f)` | groups split where `f(previous, current)` is false |
 | `group_by(f)` | a map from `f`'s answer to the elements that produced it |
 | `tally` | a map from each element to how often it occurs |
-| `interleave(other)` | alternating elements, ending when the shorter input ends |
+| `interleave(other)` | alternating elements, the longer input finishing the tail |
 
 `each_cons` and `each_slice` with a size `<= 0` are E015, since no window can
 be formed. All seven return fresh values and leave the receiver unchanged.
 The Python lane lowers each one to a runtime helper; the native lane refuses
-them by name (E003) in Round 1 and the gap is recorded in
+them by name (E007) in Round 1 and the gap is recorded in
 `docs/backend-matrix.md`.
 
 ### 14.5 Method references `&.method`
@@ -2226,9 +2255,13 @@ fields replaced:
 let q = p with { x: 9 };
 ```
 
-Every name must be a field of the base type; an unknown name is E016 and
-`with` lists the fields the type has. `with` copies when the base type is
-`Copy` and otherwise moves `base`, matching the ownership rules of Section 3.
+Every name must be a field of the base type; an unknown name is E016. A base
+that is not a struct this program declares — a scalar, a collection, an
+`Option<T>` or a host type — has no fields to replace and is E016 naming the
+type it found. A base whose type the front end never learned is left to the
+run-time helper rather than refused on a guess. `with` copies when the base
+type is `Copy` and otherwise moves `base`, matching the ownership rules of
+Section 3.
 Naming `with` is still allowed for fields and bindings because it is a soft
 keyword.
 
@@ -2294,14 +2327,25 @@ compared folded, so `lenght` against `Length` still matches. Hinting adds a
 | Feature | Python lane | Native (Rust) lane | c99 / zig / wasm / jit |
 | --- | --- | --- | --- |
 | `guard` | yes | yes (`let ... else`) | E003 by name |
-| `?.` field / index steps | yes | field steps yes, index steps E003 | E003 by name |
+| `?.` field / call / index steps | yes (an `Option`-returning method is unwrapped) | field and call steps yes, index steps E007; an `Option`-valued hop is not unwrapped | E003 by name |
 | trailing blocks | yes | yes (closure argument) | E003 by name |
-| the seven new Enumerable methods | yes | E003 by name | E003 by name |
+| the seven new Enumerable methods | yes | E007 by name | E003 by name |
 | `&.method` | yes | yes (method call) | E003 by name |
 | `with` | yes | yes (copy-and-assign) | E003 by name |
 | `#[extend]` | yes | yes (same as `impl`) | E003 by name |
 | `unit` / `f64<u>` | checked, then erased | checked, then erased | checked, then erased |
 | did-you-mean | yes | yes (shared engine) | shared engine |
+
+Every refusal in the third column is a code, not prose: the c99, wasm and jit
+lanes raise their own refusal classes carrying E003 ("translation error —
+unsupported construct") and the CLI prints it, while the one host limit
+("the JIT backend requires macOS on Apple Silicon") intentionally carries no
+code because no source is at fault. The zig lane is the exception: the Round-1
+collection methods are *not* refused by name there — a small literal lowers to
+an anonymous struct, the call is emitted verbatim and `zig build-lib` fails
+with its own message. That gap is recorded open as `zig-lane-refuses-late`,
+and the `zig` cell in `docs/backend-matrix.md` stays open rather than claiming
+the row.
 
 ## 15. Computation expressions (Round 2-1)
 
