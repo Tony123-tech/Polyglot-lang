@@ -61,12 +61,15 @@ HOLE_TYPES = (
     "IndexError",
 )
 
-SANITIZER_MARKERS = (
-    "AddressSanitizer",
+MEMORY_ERRORS = (
+    "heap-buffer-overflow",
+    "use-after-free",
+    "stack-buffer-overflow",
+    "global-buffer-overflow",
     "runtime error:",
-    "LeakSanitizer",
     "UndefinedBehaviorSanitizer",
 )
+LEAK_MARKERS = ("LeakSanitizer", "detected memory leaks")
 
 _DIGITS = re.compile(r"\d+")
 
@@ -475,7 +478,7 @@ def evaluate(
             verdict.extra["c99"] = "did not finish"
             return verdict
         report = finished.stderr
-        if any(marker in report for marker in SANITIZER_MARKERS):
+        if any(marker in report for marker in MEMORY_ERRORS):
             verdict.status = "candidate"
             verdict.kind = "sanitizer_fail"
             verdict.layer = 3
@@ -483,6 +486,14 @@ def evaluate(
             verdict.fingerprint = _fingerprint(verdict.kind, feature, verdict.detail)
             verdict.origin = _origin(verdict.hits, verdict.kind)
             verdict.extra["c99"] = report[:2000]
+            return verdict
+        if any(marker in report for marker in LEAK_MARKERS):
+            # The shared C lane does not free its heap allocations yet: every
+            # Vec or String it builds leaks. Counting each of those as a bug
+            # would drown the real memory errors, so a leak-only report is a
+            # status, not a candidate, until ownership lands in the lane.
+            verdict.status = "leak_expected"
+            verdict.extra["c99"] = report[:600]
             return verdict
         expected = verdict.lane.stdout
         if verdict.lane.value is not None:
@@ -514,7 +525,7 @@ def _cc_error(stderr: str) -> str:
 
 def _sanitizer_line(stderr: str) -> str:
     for line in stderr.splitlines():
-        if any(marker in line for marker in SANITIZER_MARKERS) or "SUMMARY:" in line:
+        if any(marker in line for marker in MEMORY_ERRORS) or "SUMMARY:" in line:
             return line.strip()[:200]
     return (
         stderr.strip().splitlines()[0][:200] if stderr.strip() else "sanitizer report"

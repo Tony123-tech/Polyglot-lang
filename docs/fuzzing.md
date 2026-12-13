@@ -110,7 +110,11 @@ and `make fuzz-baseline` wrap the common ones. `make fuzz-state` prints the
 state counts and coverage without running anything.
 
 Deep mode pays the C build on every `--every`-th clean case (default 8) and
-`--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail`. Zig
+`--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail` for
+memory errors. A leak-only report is `leak_expected`, not a bug: the shared C
+lane does not free its heap allocations yet, so every `Vec` or `String` it
+builds leaks, and counting those would drown the real errors. `c99_build`
+means the lane emitted C that does not compile, and is always a candidate. Zig
 is not fuzzed: `zig build-exe` costs seconds per case, so it belongs to the
 corpus tests, not to a sweep.
 
@@ -131,8 +135,8 @@ normalised, so the same defect reached by two mutations is one line.
 | `unchecked_error` | the lane emitted Python that fails at run time |
 | `c99_*` / `sanitizer_fail` | the C lane's share of the same questions |
 
-`oracle_hole`, `both_raise`, `both_hang`, `reference_refused`, `invalid_hang`
-and `expected` are statuses, not bugs. `expected` comes from
+`oracle_hole`, `both_raise`, `both_hang`, `reference_refused`, `invalid_hang`,
+`leak_expected` and `expected` are statuses, not bugs. `expected` comes from
 `tools/fuzz_allow.json`, which matches on kind, feature and optionally a
 fingerprint — a drift with a written reason, including the known OPEN semantic
 items in `NOTES.md`.

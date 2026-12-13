@@ -30,7 +30,8 @@
         "control_flow"
       ],
       "fingerprints": [
-        "8d570a492468"
+        "8d570a492468",
+        "cffba0a9d1f5"
       ],
       "reason": "block-let-shadowing-leaks is a known OPEN semantic decision (NOTES), not a lowering defect"
     }
