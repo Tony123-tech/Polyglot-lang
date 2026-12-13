@@ -5555,6 +5555,60 @@ the clause silently.
 branch), one keyword argument for the REPL, thirteen tests, three generated
 cases.
 
+## A shared lowering layer that emits — three lanes, one set of type facts
+
+**Question:** the observer phases answered "what does the front end mean?" but
+no backend read the answer. The two translators still desugar `?.`, `with`,
+guards and units each in their own hand, so a third and fourth lane would mean
+a third and fourth interpretation. The emitting half had to be real: one IR,
+and code out of it.
+
+**Decision:** `compiler/lowering/` is a separate package from the observer.
+`ir.py` is total over the AST — an unmodelled node becomes
+`EUnsupported`/`SUnsupported`/`IUnsupported` carrying the AST class name, so
+`polyglot lowering gaps` can report it. `types.py` computes the type facts
+once and writes them onto `Expr.ty` and `Pat.ty`; a lane reads them and never
+infers. A lane that cannot spell a node raises `NotLowered(lane, node, detail,
+loc)`, which the CLI prints as `error[E002]` plus a note listing the IR holes
+still in the program. Nothing is guessed and no lane degrades into another
+language.
+
+**The three lanes, and what each cost:** `python_lane.py` is the reference
+backend's semantics, re-read out of the IR (`Vec`, `str`, `Result`, `?`,
+guards, chains, `with`, payload enums, defer/errdefer/catch/raise).
+`c99_lane.py` needed GNU statement expressions for value position, a tagged
+struct for enums, `_PlOpt_*`/`_PlRes_*` typedefs, a `_PlVec_*` runtime and a
+declaration order that puts the vec typedef before the option typedef that
+names it. `zig_lane.py` runs on 0.17, where `@cImport` and `std.fs.File` no
+longer exist: it declares `extern fn fwrite`, prints through
+`std.fmt.bufPrint` into a buffer, uses `_Vec(T)`/`_Res(T)` generics, `?T` with
+`orelse`, labeled blocks for values and renames the Result field from `error`
+to `code` because `error` is a keyword.
+
+**Refusals that are part of the design:** C99 and Zig refuse `exception`,
+`catch`, `raise`, `defer` and closures by name instead of inventing an exit
+path; `lowering lanes` prints those holes, so the table cannot claim a feature
+a lane dropped. A `for` or an `if` in statement position is emitted as a plain
+statement: wrapping it in `({ ... })` made gcc warn that the loop condition
+reads a variable the body writes, and the value was discarded anyway.
+
+**What the tests pin:** `tests/test_shared_lowering.py` asserts every corpus
+case lowers with `gaps == {}`; the Python lane reproduces the reference stdout
+(or the written expectation for `defers`, which the reference rejects); the
+C99 and Zig lanes compile with `-Wall -Werror` and reproduce the same stdout;
+and both refuse `defers` with a message that names the node. A missing toolchain
+skips, it does not fail.
+
+**Two real defects the typing test found:** `EAssign` returned `UNIT` without
+visiting its target or value, so every right side of an assignment was
+untyped; and `PLit`/`PRange` patterns set their own type but never typed the
+literal expressions inside them. Both were invisible while only the Python
+lane ran (it needs no types) and became refusals in C and Zig.
+
+**Cost:** one package, three lanes, ten corpus cases one file each, one test
+file of 55 cases, two CLI subcommands plus `gaps`, and a Zig build on every
+run — the slowest test in the file is a zig compile.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
@@ -6026,4 +6080,16 @@ attribute's brace the body and the field lookup fails with
 - Note-section: `println("hi")` — a call `check` allowed and `run` could not keep
 - Spec-ref: 10.31
 - Gen-template: free_callee_not_declared
+<!-- END BUG -->
+
+<!-- BUG: assign-and-pattern-types -->
+- Area: shared lowering type facts (`compiler/lowering/types.py`)
+- Symptom: in a `catch` body, `total = risky(-2)` left both the target and the call untyped; in `match n { 0 => 10, 1..=9 => 20 }` the literal and range ends were untyped too. The Python lane never noticed because it needs no types; the C and Zig lanes refused or guessed
+- Root: `_infer` returned `UNIT` for `EAssign` and `ECompoundAssign` without descending into target or value, so no expression on the right of any assignment was ever visited; `bind_pattern` set `pattern.ty` for `PLit`/`PRange` but never inferred the literal expressions they hold
+- Fixed: true
+- Fix-commit: 29c16f4
+- Note-section: A shared lowering layer that emits — three lanes, one set of type facts
+- Spec-ref: 14.4
+- Gen-template: none
+- Template-note: no generated case: the defect lived in a fact the lanes read, and `tests/test_shared_lowering.py::test_every_expression_carries_a_settled_type` pins it by walking the corpus; a generated program would duplicate that walk
 <!-- END BUG -->
