@@ -535,6 +535,8 @@ class CompoundAssign(Node):
 class Call(Node):
     func: Expr
     args: list[Expr]
+    #: `f(a = 1, b = 2)`: one entry per argument, ``None`` for positional.
+    arg_names: list[str | None] = field(default_factory=list)
 
 
 @dataclass
@@ -921,6 +923,10 @@ class FnParam(Node):
     ty: Type | None
     #: True for `own s: String`: the callee takes ownership and destroys it.
     is_owned: bool = False
+    #: `x: i64 = 1`: the value a call may omit. Only trailing parameters carry
+    #: one, and the parser accepts literals only, so no name resolution is
+    #: needed to fold it.
+    default: Expr | None = None
 
 
 @dataclass

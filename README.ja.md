@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4813%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4824%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -136,8 +136,8 @@ import して実際に呼び出し、C ソースは `cc -std=c99` でコンパ�
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4813 passed, 62 skipped, 847 deselected
-（`pytest -q`、収集 5722 件のうち 4875 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4824 passed, 62 skipped, 847 deselected
+（`pytest -q`、収集 5733 件のうち 4886 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

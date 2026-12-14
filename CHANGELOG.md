@@ -8,6 +8,15 @@ Version history derived from SPECIFICATION.md Section 11.
   in place. SIGINT/SIGTERM now stop the loop cleanly so `state.json` is saved
   instead of losing the whole run. A killed 1M attempt with no state was the
   reason this exists.
+- Function parameters may carry a trailing literal default, and calls may use
+  named arguments (`between(step = 5, low = 1)`). The front end rewrites every
+  call into parameter order and fills omitted defaults before either tier-1
+  lane, so the Python and Rust lanes share one calling convention; the native
+  lane fills method defaults too. Positional-after-named, duplicate, unknown,
+  missing and dynamic defaults are refused at the call or the declaration.
+  Overloading by parameter type stays out: two private functions with one name
+  are a parse error, while duplicate `pub` exports keep the FFI surface
+  checker's `FFI005`.
 - `with` on an optional chain is now E016 at check time: `o?.x with { y: 9 }`
   used to compile and then fail at run time with `_Option has no field 'y'`,
   because the payload's struct type was mistaken for the chain's own type.

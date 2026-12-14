@@ -53,6 +53,24 @@ fn main() -> i64 {
 }
 ```
 
+A trailing parameter may carry a literal default, and a call may name its
+arguments. Positional arguments still come first; a default fills only the
+trailing parameters a call omits:
+
+```polyglot
+fn between(low: i64, high: i64 = 10, step: i64 = 1) -> i64 {
+    low + high + step
+}
+
+fn main() {
+    println!("{}", between(1));
+    println!("{}", between(step = 5, low = 1));
+}
+```
+
+Two free functions with one name are refused: overloading by parameter type is
+not part of the call model.
+
 ## Control flow
 
 ```polyglot

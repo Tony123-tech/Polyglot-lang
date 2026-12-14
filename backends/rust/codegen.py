@@ -1966,6 +1966,10 @@ class RustCodegen:
         self.container_bindings: set[str] = set()
         self.vec_element_types: dict[str, str] = {}
         self._function_signatures: dict[str, list[str | None]] = {}
+        self._function_param_names: dict[str, list[str]] = {}
+        self._function_defaults: dict[str, list[Expr | None]] = {}
+        self._method_param_names: dict[tuple[str, str], list[str]] = {}
+        self._method_defaults: dict[tuple[str, str], list[Expr | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
         self._method_return_types: dict[tuple[str, str], str | None] = {}
         self.struct_field_types: dict[str, dict[str, str]] = {}
@@ -2098,6 +2102,10 @@ class RustCodegen:
         self.slice_bindings = set()
         self.binding_types = {}
         self._function_signatures = {}
+        self._function_param_names = {}
+        self._function_defaults = {}
+        self._method_param_names = {}
+        self._method_defaults = {}
         self._function_return_types = {}
         self._method_return_types = {}
         self.struct_field_types = {}
@@ -2168,6 +2176,15 @@ class RustCodegen:
                     if isinstance(ty, TypeName)
                 }
             elif isinstance(item, FnDecl):
+                self._function_param_names[item.name] = [
+                    param.pattern.name
+                    if isinstance(param.pattern, PatIdent)
+                    else f"arg{index}"
+                    for index, param in enumerate(item.params)
+                ]
+                self._function_defaults[item.name] = [
+                    param.default for param in item.params
+                ]
                 self._function_signatures[item.name] = [
                     self._binding_type_name(param.ty) for param in item.params
                 ]
@@ -2185,6 +2202,20 @@ class RustCodegen:
                 if target is not None:
                     for method in item.items:
                         if isinstance(method, FnDecl):
+                            params = [
+                                param
+                                for param in method.params
+                                if not self._is_self_param(param)
+                            ]
+                            self._method_param_names[(target, method.name)] = [
+                                param.pattern.name
+                                if isinstance(param.pattern, PatIdent)
+                                else f"arg{index}"
+                                for index, param in enumerate(params)
+                            ]
+                            self._method_defaults[(target, method.name)] = [
+                                param.default for param in params
+                            ]
                             self._method_return_types[(target, method.name)] = (
                                 self._binding_type_name(method.ret)
                             )
@@ -3462,12 +3493,119 @@ class RustCodegen:
                 return known[0]
         return literal_type_name(expr)
 
-    def _check_call_arguments(self, call: Call) -> None:
+    @staticmethod
+    def _call_name(call: Call) -> str | None:
         if isinstance(call.func, Ident):
-            name = call.func.name
-        elif isinstance(call.func, Path):
-            name = call.func.segments[-1]
-        else:
+            return call.func.name
+        if isinstance(call.func, Path):
+            return call.func.segments[-1]
+        return None
+
+    def _order_call_arguments(self, call: Call, name: str) -> list[Expr]:
+        """Put named and omitted-default arguments into parameter order."""
+        names = self._function_param_names.get(name)
+        if names is None:
+            if any(call.arg_names):
+                raise TranslateError(
+                    f"`{name}` does not accept named arguments",
+                    call.line,
+                    call.col,
+                    getattr(call, "span", None),
+                )
+            return call.args
+        got: dict[str, Expr] = {}
+        positional: list[Expr] = []
+        for index, argument in enumerate(call.args):
+            label = call.arg_names[index] if index < len(call.arg_names) else None
+            if label is None:
+                positional.append(argument)
+                continue
+            if label not in names:
+                from compiler.core.suggest import did_you_mean
+
+                raise TranslateError(
+                    f"`{name}` has no parameter `{label}`",
+                    argument.line,
+                    argument.col,
+                    getattr(argument, "span", None),
+                    suggestions=did_you_mean(label, names),
+                    name=label,
+                )
+            if label in got:
+                raise TranslateError(
+                    f"`{name}` got parameter `{label}` more than once",
+                    argument.line,
+                    argument.col,
+                    getattr(argument, "span", None),
+                )
+            got[label] = argument
+        if len(positional) > len(names):
+            expected = len(names)
+            plural = "" if expected == 1 else "s"
+            raise TranslateError(
+                f"{name} expects {expected} argument{plural}, got "
+                f"{len(positional)}",
+                call.line,
+                call.col,
+                getattr(call, "span", None),
+            )
+        ordered: list[Expr] = []
+        defaults = self._function_defaults.get(name, [])
+        for index, parameter in enumerate(names):
+            if index < len(positional):
+                if parameter in got:
+                    raise TranslateError(
+                        f"`{parameter}` is both positional and named",
+                        call.line,
+                        call.col,
+                        getattr(call, "span", None),
+                    )
+                ordered.append(positional[index])
+            elif parameter in got:
+                ordered.append(got[parameter])
+            elif index < len(defaults) and defaults[index] is not None:
+                ordered.append(defaults[index])
+            else:
+                raise TranslateError(
+                    f"`{name}` is missing argument `{parameter}`",
+                    call.line,
+                    call.col,
+                    getattr(call, "span", None),
+                )
+        return ordered
+
+    def _order_method_arguments(self, call: MethodCall, key: tuple[str, str]) -> list[Expr]:
+        """Fill a method's trailing defaults in the native lowering."""
+        names = self._method_param_names.get(key)
+        if names is None:
+            return call.args
+        defaults = self._method_defaults.get(key, [])
+        if len(call.args) > len(names):
+            expected = len(names)
+            plural = "" if expected == 1 else "s"
+            raise TranslateError(
+                f"{call.method} expects {expected} argument{plural}, got "
+                f"{len(call.args)}",
+                call.line,
+                call.col,
+                getattr(call, "span", None),
+            )
+        ordered = list(call.args)
+        for index in range(len(ordered), len(names)):
+            default = defaults[index] if index < len(defaults) else None
+            if default is None:
+                raise TranslateError(
+                    f"`{call.method}` is missing argument `{names[index]}`",
+                    call.line,
+                    call.col,
+                    getattr(call, "span", None),
+                )
+            ordered.append(default)
+        return ordered
+
+    def _check_call_arguments(self, call: Call) -> None:
+        name = self._call_name(call)
+        if name is None:
             return
         check_host_call_arity(
             name,
@@ -3479,16 +3617,17 @@ class RustCodegen:
         parameter_types = self._function_signatures.get(name)
         if parameter_types is None:
             return
-        if len(call.args) != len(parameter_types):
+        arguments = self._order_call_arguments(call, name)
+        if len(arguments) != len(parameter_types):
             expected = len(parameter_types)
             plural = "" if expected == 1 else "s"
             raise TranslateError(
-                f"{name} expects {expected} argument{plural}, got {len(call.args)}",
+                f"{name} expects {expected} argument{plural}, got {len(arguments)}",
                 call.line,
                 call.col,
                 getattr(call, "span", None),
             )
-        for argument, expected_type in zip(call.args, parameter_types):
+        for argument, expected_type in zip(arguments, parameter_types):
             self._check_type_boundary(
                 self._expr_type(argument),
                 expected_type,
@@ -4220,7 +4359,13 @@ class RustCodegen:
                 and isinstance(e.args[0], LitStr)
             ):
                 return self.expr_to_rust(e.args[0])
-            args = ", ".join(self.expr_to_rust(a) for a in e.args)
+            call_name = self._call_name(e)
+            call_args = (
+                self._order_call_arguments(e, call_name)
+                if call_name and call_name in self._function_param_names
+                else e.args
+            )
+            args = ", ".join(self.expr_to_rust(a) for a in call_args)
             if isinstance(e.func, Ident) and e.func.name in self.foreign_fns:
                 # A foreign call is an unsafe operation in Rust, exactly as it
                 # is in C: the compiler cannot see the callee's contract.
@@ -4258,7 +4403,13 @@ class RustCodegen:
                 )
             recv = self._slice_receiver(e.receiver, self.expr_to_rust(e.receiver))
             if self._is_user_method_call(e):
-                args = ", ".join(self.expr_to_rust(a) for a in e.args)
+                receiver_type = self._expr_struct_type(e.receiver) or self._expr_type(
+                    e.receiver
+                )
+                method_args = self._order_method_arguments(
+                    e, (receiver_type or "", e.method)
+                )
+                args = ", ".join(self.expr_to_rust(a) for a in method_args)
                 return f"{recv}.{e.method}({args})"
             if e.method in {"index_of", "last_index_of"} and len(e.args) == 1:
                 helper = (

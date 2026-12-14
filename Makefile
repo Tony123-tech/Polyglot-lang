@@ -78,7 +78,7 @@ test:
 SMOKE_TESTS = tests/test_r1_units.py tests/test_r1_did_you_mean.py \
 	tests/test_r1_free_call_names.py tests/test_r1_guard_optional_chain.py \
 	tests/test_ffi_export.py tests/test_ffi_export_fuzz.py tests/test_ffi_surface.py \
-	tests/test_fuzz_triage.py
+	tests/test_fuzz_triage.py tests/test_function_arguments.py
 
 smoke:
 	$(PYTHON) -m ruff check .
@@ -173,7 +173,7 @@ fuzz-triage:
 fuzz-check:
 	$(PYTEST) -q tests/test_fast_fuzz.py tests/test_fuzz_state.py \
 		tests/test_fuzz_oracles.py tests/test_fuzz_artifacts.py tests/test_fuzz_driver.py \
-		tests/test_fuzz_triage.py
+		tests/test_fuzz_triage.py tests/test_function_arguments.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still
 # desugar through the same named seam; a missing seam is a drift, and a drift

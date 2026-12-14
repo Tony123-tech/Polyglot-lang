@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4813%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4824%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -123,8 +123,8 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4813 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集 5722 个之中跑 4875 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4824 passed, 62 skipped, 847 deselected
+（`pytest -q`，收集 5733 个之中跑 4886 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

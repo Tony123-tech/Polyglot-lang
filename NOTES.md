@@ -6266,3 +6266,20 @@ find them. The chain step now carries the helper callable and the runtime
 calls `helper(payload, args)`, which keeps `Some` working and lets `None`
 short-circuit before the call. Both cases are pinned in
 `tests/test_r1_guard_optional_chain.py`.
+
+## Function calls: defaults and named arguments
+
+A trailing parameter may now carry a literal default, and a call may name its
+arguments. The design keeps one calling convention across lanes: the front end
+puts every call back into parameter order and fills omitted defaults before
+lowering, so neither backend needs a second call node. Python still emits the
+defaults on the `def` (a method default works without rewriting), and the Rust
+generator expands both free-function and method calls because Rust has no
+default parameters. The parser refuses a non-trailing default, a default that
+is not a literal, a positional argument after a named one, and two private
+functions with one name. The call check refuses unknown, duplicated, missing,
+and positionally-plus-named parameters; an unknown name carries the R1-5 hint.
+
+Overloading by parameter type is deliberately not part of this model. A
+duplicate `pub` function is left to the FFI surface checker, which owns the
+"one symbol, one signature" rule and reports `FFI005`.

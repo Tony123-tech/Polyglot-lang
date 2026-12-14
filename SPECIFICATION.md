@@ -1818,8 +1818,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4813 passed, 62 skipped, 847 deselected, 4875 of
-  5722 collected (about eight minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4824 passed, 62 skipped, 847 deselected, 4886 of
+  5733 collected (about eight minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
@@ -2354,6 +2354,37 @@ an anonymous struct, the call is emitted verbatim and `zig build-lib` fails
 with its own message. That gap is recorded open as `zig-lane-refuses-late`,
 and the `zig` cell in `docs/backend-matrix.md` stays open rather than claiming
 the row.
+
+### 14.10 Function defaults and named arguments
+
+A trailing parameter may declare a literal default:
+
+```poly
+fn between(low: i64, high: i64 = 10, step: i64 = 1) -> i64 {
+    low + high + step
+}
+```
+
+The default must be a literal or a signed literal, so it is folded without
+name resolution, and every parameter after one with a default must declare its
+own. A call may omit trailing defaults, and it may name arguments:
+
+```poly
+between(1)
+between(step = 5, low = 1)
+```
+
+A positional argument cannot follow a named one, a parameter cannot be given
+both positionally and by name, and an unknown or missing name is a translation
+error. The front end puts every call back in parameter order before lowering,
+so the Python and Rust lanes receive one calling convention and a method
+default is filled by the same rule. A default on a method excludes the
+receiver, exactly as a call does.
+
+Two free functions with the same name are a parse error: overloading by
+parameter type is deliberately not part of this call model. A backend that does
+not implement the expansion refuses the declaration rather than emitting a
+short call.
 
 ## 15. Computation expressions (Round 2-1)
 

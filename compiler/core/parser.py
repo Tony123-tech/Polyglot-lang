@@ -371,6 +371,22 @@ class Parser:
         items: list[Item] = []
         while not self.at_end():
             items.append(self.parse_item())
+        seen: dict[str, FnDecl] = {}
+        for item in items:
+            if (
+                isinstance(item, FnDecl)
+                and item.body is not None
+                and not item.is_pub
+            ):
+                previous = seen.get(item.name)
+                if previous is not None:
+                    raise ParseError(
+                        f"function `{item.name}` is declared twice: overloading "
+                        "by parameter type is not supported",
+                        item.line,
+                        item.col,
+                    )
+                seen[item.name] = item
         first = self.tokens[0] if self.tokens else Token(TokenType.EOF, "", 1, 1, 0)
         source_lines = {
             token.line: token.source_line_text
@@ -604,8 +620,18 @@ class Parser:
         generics = self.parse_generics()
         self.expect(TokenType.LPAREN)
         params: list[FnParam] = []
+        saw_default = False
         while not self.check(TokenType.RPAREN):
-            params.append(self.parse_fn_param())
+            param = self.parse_fn_param()
+            if param.default is not None:
+                saw_default = True
+            elif saw_default:
+                raise ParseError(
+                    "a parameter after one with a default needs its own default",
+                    param.line,
+                    param.col,
+                )
+            params.append(param)
             if not self.eat(TokenType.COMMA):
                 break
         self.expect(TokenType.RPAREN)
@@ -702,7 +728,16 @@ class Parser:
 
         self.expect(TokenType.COLON)
         ty = self.parse_type()
-        return FnParam(tok.line, tok.col, pattern, ty, is_owned)
+        default = None
+        if self.eat(TokenType.EQ):
+            default = self.parse_expr()
+            if not _is_literal_default(default):
+                raise ParseError(
+                    "a default argument must be a literal or a signed literal",
+                    default.line,
+                    default.col,
+                )
+        return FnParam(tok.line, tok.col, pattern, ty, is_owned, default)
 
     def _is_self_pattern(self, pattern: Pattern) -> bool:
         """True if the pattern is `self`, `&self, or `&mut self."""
@@ -1868,12 +1903,29 @@ class Parser:
             if tok.type == TokenType.LPAREN:
                 self.advance()
                 args: list[Expr] = []
+                arg_names: list[str | None] = []
                 while not self.check(TokenType.RPAREN):
-                    args.append(self.parse_expr())
+                    if (
+                        self.check(TokenType.IDENT)
+                        and self.tokens[self.i + 1].type == TokenType.EQ
+                    ):
+                        name = self.advance().value
+                        self.advance()
+                        args.append(self.parse_expr())
+                        arg_names.append(name)
+                    else:
+                        if arg_names and arg_names[-1] is not None:
+                            raise ParseError(
+                                "a positional argument cannot follow a named one",
+                                tok.line,
+                                tok.col,
+                            )
+                        args.append(self.parse_expr())
+                        arg_names.append(None)
                     if not self.eat(TokenType.COMMA):
                         break
                 self.expect(TokenType.RPAREN)
-                left = Call(tok.line, tok.col, left, args)
+                left = Call(tok.line, tok.col, left, args, arg_names)
                 left = self._maybe_trailing_block(left)
                 continue
 
@@ -3099,3 +3151,12 @@ def parse_recovering(tokens: list[Token]) -> tuple[Program, list[ParseError]]:
     program = Program(first.line, first.col, items, source_lines)
     _fill_node_spans(program)
     return program, errors
+
+
+def _is_literal_default(node: Expr) -> bool:
+    """True for the values a default may carry without name resolution."""
+    if isinstance(node, (LitInt, LitFloat, LitStr, LitBytes, LitChar, LitBool)):
+        return True
+    return isinstance(node, Unary) and isinstance(
+        node.operand, (LitInt, LitFloat)
+    )

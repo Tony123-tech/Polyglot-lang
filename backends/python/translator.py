@@ -4940,6 +4940,8 @@ class Translator:
         self._const_fold_depth = 0
         self._function_signatures: dict[str, list[str | None]] = {}
         self._function_param_types: dict[str, list[Type | None]] = {}
+        self._function_param_names: dict[str, list[str]] = {}
+        self._function_defaults: dict[str, list[Expr | None]] = {}
         self._function_return_types: dict[str, str | None] = {}
         # The return type *node* of a free function, kept alongside the name
         # above: a `?.` chain needs the `Option<T>` payload, which a flat string
@@ -5184,6 +5186,15 @@ class Translator:
                     ]
                 self._function_param_types[item.name] = [
                     param.ty for param in item.params
+                ]
+                self._function_param_names[item.name] = [
+                    param.pattern.name
+                    if isinstance(param.pattern, PatIdent)
+                    else f"arg{index}"
+                    for index, param in enumerate(item.params)
+                ]
+                self._function_defaults[item.name] = [
+                    param.default for param in item.params
                 ]
                 self._function_signatures[item.name] = [
                     None
@@ -5493,7 +5504,11 @@ class Translator:
             kwonlyargs=[],
             kw_defaults=[],
             kwarg=None,
-            defaults=[],
+            defaults=[
+                self.translate_expr(param.default)
+                for param in fn.params
+                if param.default is not None
+            ],
         )
         previous_binding_types = self._binding_types
         previous_binding_units = self._binding_units
@@ -9293,6 +9308,85 @@ class Translator:
         finally:
             self._const_fold_depth -= 1
 
+    def _order_call_arguments(self, call: Call, name: str) -> list[Expr]:
+        """Put a call's arguments in parameter order, filling defaults.
+
+        Named arguments and omitted trailing defaults are a front-end
+        convenience: every backend receives the same positional call, so an
+        extension method or a chain step cannot see a second calling
+        convention.
+        """
+        names = self._function_param_names.get(name)
+        if names is None:
+            if any(call.arg_names):
+                raise TranslateError(
+                    f"`{name}` does not accept named arguments",
+                    call.line,
+                    call.col,
+                    getattr(call, "span", None),
+                )
+            return call.args
+        got: dict[str, Expr] = {}
+        positional: list[Expr] = []
+        for index, argument in enumerate(call.args):
+            label = call.arg_names[index] if index < len(call.arg_names) else None
+            if label is None:
+                positional.append(argument)
+                continue
+            if label not in names:
+                from compiler.core.suggest import did_you_mean
+
+                raise TranslateError(
+                    f"`{name}` has no parameter `{label}`",
+                    argument.line,
+                    argument.col,
+                    getattr(argument, "span", None),
+                    suggestions=did_you_mean(label, names),
+                    name=label,
+                )
+            if label in got:
+                raise TranslateError(
+                    f"`{name}` got parameter `{label}` more than once",
+                    argument.line,
+                    argument.col,
+                    getattr(argument, "span", None),
+                )
+            got[label] = argument
+        if len(positional) > len(names):
+            expected = len(names)
+            plural = "" if expected == 1 else "s"
+            raise TranslateError(
+                f"{name} expects {expected} argument{plural}, got "
+                f"{len(positional)}",
+                call.line,
+                call.col,
+                getattr(call, "span", None),
+            )
+        ordered: list[Expr] = []
+        defaults = self._function_defaults.get(name, [])
+        for index, parameter in enumerate(names):
+            if index < len(positional):
+                if parameter in got:
+                    raise TranslateError(
+                        f"`{parameter}` is both positional and named",
+                        call.line,
+                        call.col,
+                        getattr(call, "span", None),
+                    )
+                ordered.append(positional[index])
+            elif parameter in got:
+                ordered.append(got[parameter])
+            elif index < len(defaults) and defaults[index] is not None:
+                ordered.append(defaults[index])
+            else:
+                raise TranslateError(
+                    f"`{name}` is missing argument `{parameter}`",
+                    call.line,
+                    call.col,
+                    getattr(call, "span", None),
+                )
+        return ordered
+
     def _check_call_arguments(self, call: Call) -> None:
         if isinstance(call.func, Ident):
             name = call.func.name
@@ -9310,19 +9404,20 @@ class Translator:
         parameter_types = self._function_signatures.get(name)
         if parameter_types is None:
             return
+        arguments = self._order_call_arguments(call, name)
         # A call with the wrong number of arguments has no safe lowering; the
         # host seam's arity table only covers reserved names, so a user `fn`
         # would otherwise reach Python with `takes N positional arguments`.
-        if len(call.args) != len(parameter_types):
+        if len(arguments) != len(parameter_types):
             expected = len(parameter_types)
             plural = "" if expected == 1 else "s"
             raise TranslateError(
-                f"{name} expects {expected} argument{plural}, got {len(call.args)}",
+                f"{name} expects {expected} argument{plural}, got {len(arguments)}",
                 call.line,
                 call.col,
                 getattr(call, "span", None),
             )
-        for argument, expected_type in zip(call.args, parameter_types):
+        for argument, expected_type in zip(arguments, parameter_types):
             self._check_type_boundary(
                 self._known_expr_type(argument),
                 expected_type,
@@ -13408,7 +13503,13 @@ class Translator:
             finally:
                 self._skip_ident_check = False
             self._require_resolvable_callee(func, e)
-            args = [self.translate_expr(a) for a in e.args]
+            callee_name = self._direct_callee_name(e.func)
+            call_args = (
+                self._order_call_arguments(e, callee_name)
+                if callee_name and callee_name in self._function_param_names
+                else e.args
+            )
+            args = [self.translate_expr(a) for a in call_args]
             if isinstance(e.func, Path) and len(e.func.segments) == 2:
                 payload_types = self.enum_variant_fields.get(
                     e.func.segments[0], {}
@@ -13430,7 +13531,7 @@ class Translator:
                 for index, expected in enumerate(param_types):
                     if expected is None or index >= len(args):
                         continue
-                    args[index] = self._lower_to_type(e.args[index], expected)
+                    args[index] = self._lower_to_type(call_args[index], expected)
                     if (
                         isinstance(expected, TypeName)
                         and expected.name in self._drop_struct_types
