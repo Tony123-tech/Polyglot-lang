@@ -177,11 +177,16 @@ def _budget(seconds: float) -> Iterable[None]:
     on the next bytecode, which reads as a hang in the *following* case.
     """
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         yield
     finally:
+        # This must run even if the alarm fires between ``setitimer`` and
+        # ``yield``: an exception raised during context entry used to skip
+        # the cleanup, leaving SIGALRM blocked for every later case in the
+        # worker. From then on the timer was armed but never delivered, so a
+        # genuinely infinite mutation ran forever instead of timing out.
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
         signal.setitimer(signal.ITIMER_REAL, 0)
         try:

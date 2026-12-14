@@ -75,6 +75,19 @@ def _request_stop(signum: int, frame: object) -> None:
     _STOP = True
 
 
+def _init_pool_worker(c99_every: int = 0) -> None:
+    """Initialise a worker and restore SIGTERM so the pool can terminate it.
+
+    Workers are forked from the parent *after* the parent installs
+    ``_request_stop``. That handler is inherited, so ``pool.terminate()``
+    (which sends SIGTERM) only set a flag in the stuck worker and ``join()``
+    waited forever. CI and deadline stops then appeared to hang.
+    """
+    fast_fuzz._init_worker(c99_every)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def _write_progress(
     path: Path | None,
     stats: fuzz_report.RunStats,
@@ -329,7 +342,7 @@ def run(
     context = mp.get_context("fork")
     pool = context.Pool(
         processes=max(1, workers),
-        initializer=fast_fuzz._init_worker,
+        initializer=_init_pool_worker,
         initargs=(0,),
     )
     fixed = resolve_target(cache, target, stamp_run)
@@ -351,6 +364,19 @@ def run(
             stats.seconds = time.perf_counter() - started
             status = payload["status"]
             stats.statuses[status] = stats.statuses.get(status, 0) + 1
+            now = time.perf_counter()
+            # Checkpoint before any ``continue`` below: the agreeing majority
+            # used to skip this block entirely, so a healthy run reported
+            # ``0 cases`` and looked hung for minutes.
+            if (
+                stats.cases - last_progress_cases >= PROGRESS_EVERY
+                or now - last_progress_at >= PROGRESS_SECONDS
+            ):
+                _write_progress(progress_path, stats, cases, candidates, finished=False)
+                last_progress_cases = stats.cases
+                last_progress_at = now
+            if _STOP or now >= deadline:
+                break
             hits = tuple(payload.get("hits", ()))
             if status == "parse_error":
                 stats.parse_errors += 1
@@ -431,13 +457,6 @@ def run(
             if not quiet:
                 print(f"[{kind}] {fingerprint} {payload['detail'][:110]}")
             now = time.perf_counter()
-            if (
-                stats.cases - last_progress_cases >= PROGRESS_EVERY
-                or now - last_progress_at >= PROGRESS_SECONDS
-            ):
-                _write_progress(progress_path, stats, cases, candidates, finished=False)
-                last_progress_cases = stats.cases
-                last_progress_at = now
             if _STOP or now >= deadline:
                 break
     finally:

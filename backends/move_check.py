@@ -1248,7 +1248,7 @@ def _merge(
     return merged
 
 
-def _check_host_arity(node: Any) -> None:
+def _check_host_arity(node: Any, seen: set[int] | None = None) -> None:
     """Report a malformed host-seam call before ownership is considered.
 
     Arity is a signature error, so it has to win over a move diagnostic: the
@@ -1257,14 +1257,19 @@ def _check_host_arity(node: Any) -> None:
     and the native backend has to agree with Python on the code, so every
     caller of `check_moves` runs this scan first.
     """
+    if seen is None:
+        seen = set()
     from backends.errors import HOST_CALL_ARITIES, check_host_call_arity
 
     if isinstance(node, (list, tuple)):
         for item in node:
-            _check_host_arity(item)
+            _check_host_arity(item, seen)
         return
     if not is_dataclass(node) or isinstance(node, type):
         return
+    if id(node) in seen:
+        return
+    seen.add(id(node))
     if isinstance(node, Call) and isinstance(node.func, Ident):
         name = node.func.name
         if name in HOST_CALL_ARITIES:
@@ -1278,7 +1283,7 @@ def _check_host_arity(node: Any) -> None:
     for f in fields(node):
         if f.name in {"line", "col", "span"}:
             continue
-        _check_host_arity(getattr(node, f.name))
+        _check_host_arity(getattr(node, f.name), seen)
 
 
 def check_moves(program: Program) -> None:

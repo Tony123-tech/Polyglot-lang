@@ -11,6 +11,12 @@ Version history derived from SPECIFICATION.md Section 11.
 - R1-5's did-you-mean now covers methods a user struct declares in its `impl`
   block: `p.norn()` on `impl Point { fn norm(..) }` is E003 with
   `did you mean norm?` instead of a run-time `AttributeError`.
+- The progress checkpoint now runs before every `continue`, so a run whose
+  cases all agree no longer reports `0/1,000,000` for minutes. Pool workers
+  reset SIGTERM after fork, so `pool.terminate()` stops a pathological case
+  instead of hanging `join()`. `_check_host_arity` now carries a seen-set,
+  matching the other AST walks, so a repeated node cannot be rescanned
+  recursively.
 
 - A `Vec` index is now normalised and bounds-checked in the C99 lane: a
   negative index counts from the end (`v[-1]` is the last element), and an
