@@ -3,6 +3,8 @@
 Status: landed. `with` updates a record; `#[extend]` registers its methods,
 which lower to module-level functions and are called through the receiver, and
 an untyped receiver resolves when exactly one extension owns the method name.
+A chain result is an `Option`, so `o?.x with { .. }` is E016 rather than a
+run-time `_Option has no field`; `o?.m()` still reaches an extension method.
 Code: E016. SPEC target: 14.6, 13.7.
 
 ## 1. Motivation

@@ -6,7 +6,9 @@ and run. A condition-form guard whose operand is an `Option` now tests
 call step (`a?.m(..)`, `a?.m { .. }`) runs the method on the payload, never on
 the `Option` the chain produced; the Python lane unwraps an `Option`-returning
 method the way it unwraps an `Option`-valued field, and a step that names a
-member the value does not carry is E003 rather than `None`. Code: E014/E003
+member the value does not carry is E003 rather than `None`. An `#[extend]`
+method is a valid call step: the chain carries the lowering helper and calls it
+with the unwrapped payload. Code: E014/E003
 (guard/chain misuse). SPEC target: 14.1, 13.2, 14.2.
 
 ## 1. Motivation
