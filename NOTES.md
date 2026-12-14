@@ -5609,6 +5609,31 @@ lane ran (it needs no types) and became refusals in C and Zig.
 file of 55 cases, two CLI subcommands plus `gaps`, and a Zig build on every
 run — the slowest test in the file is a zig compile.
 
+## `o?` — the Option unwrap that became an AttributeError
+
+`?` was implemented only for `Result`. An `Option<T>` subject lowered to the
+same `.__try__` call, but `_Option` never defined it, so `check` was green and
+`run` stopped with `AttributeError: '_Option' object has no attribute
+'__try__'`. The optional chain had the same hole: `o?.x?` first answers an
+`Option`, then asks it to unwrap itself.
+
+The Python lane has no early-exit wrapper for Option-returning functions, so
+inventing one here would change control flow. The honest boundary is E014 at
+check time, pointing at the supported spelling (`guard let Some(v) = ... else`
+or `match`), with `_Option.__try__` kept as a runtime backstop for an
+untypeable receiver.
+
+<!-- BUG: option-try-attribute-error -->
+- Area: R1-1 optional chaining and `?` on the Python lane
+- Symptom: `fn take(o: Option<i64>) -> Option<i64> { o? }` compiled; calling it raised `AttributeError: '_Option' object has no attribute '__try__'`
+- Root: `Try` lowered every non-`parse` subject to `.__try__`, but only `_Result` defined that method; `_Option` had no equivalent and no early-exit wrapper existed
+- Fixed: true
+- Fix-commit: 92fc8ae
+- Note-section: `o?` — the Option unwrap that became an AttributeError
+- Gen-template: none
+- Template-note: the refusal is a boundary decision, not a generated expected value; a template would have to encode Option-return control flow
+<!-- END BUG -->
+
 ## Fast differential fuzzing — one sweep, six defects
 
 The old fuzzers compiled through Cargo, so a run was minutes before the first
