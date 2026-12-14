@@ -8,6 +8,13 @@ Version history derived from SPECIFICATION.md Section 11.
   in place. SIGINT/SIGTERM now stop the loop cleanly so `state.json` is saved
   instead of losing the whole run. A killed 1M attempt with no state was the
   reason this exists.
+- `with` on an optional chain is now E016 at check time: `o?.x with { y: 9 }`
+  used to compile and then fail at run time with `_Option has no field 'y'`,
+  because the payload's struct type was mistaken for the chain's own type.
+- An `#[extend]` method is now a valid `?.` step: `o?.moved()` calls the
+  module-level helper with the unwrapped payload, so it works on `Some` and
+  short-circuits on `None` instead of failing with `moved is not a method on
+  P` or an `AttributeError`.
 - R1-5's did-you-mean now covers methods a user struct declares in its `impl`
   block: `p.norn()` on `impl Point { fn norm(..) }` is E003 with
   `did you mean norm?` instead of a run-time `AttributeError`.

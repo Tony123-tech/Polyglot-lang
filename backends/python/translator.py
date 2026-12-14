@@ -1136,7 +1136,9 @@ def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
         if current.is_none():
             return _Option.none()
         current = current.unwrap()
-    for kind, key in steps:
+    for step in steps:
+        kind = step[0]
+        key = step[1] if len(step) > 1 else None
         if current is None:
             return _Option.none()
         if kind == "field":
@@ -1153,6 +1155,12 @@ def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
                     col,
                 )
             current = getattr(current, key)
+        elif kind == "static":
+            # An `#[extend]` method carried as a callable: the receiver is the
+            # payload inside the `Option`, not an attribute of it.
+            helper = step[1]
+            method_args = step[2]
+            current = helper(current, *method_args)
         elif kind == "call":
             # `a?.m(args)`: a `None` base skips the call, and a method that
             # answers `None` short-circuits the rest of the chain the way a
@@ -12459,6 +12467,7 @@ class Translator:
             self._check_chain_subject(e)
             self._check_chain_fields(e)
             steps: list[ast.expr] = []
+            current = self._chain_subject_struct(e.base)
             for kind, key in e.steps:
                 if kind == "field":
                     steps.append(
@@ -12467,28 +12476,53 @@ class Translator:
                             ctx=ast.Load(),
                         )
                     )
+                    current = self.struct_field_types.get(current or "", {}).get(
+                        str(key)
+                    )
                 elif kind == "call":
                     name, call_args = key
-                    steps.append(
-                        ast.Tuple(
-                            elts=[
-                                ast.Constant(value="call"),
-                                ast.Tuple(
-                                    elts=[
-                                        ast.Constant(value=name),
-                                        ast.List(
-                                            elts=[
-                                                self.translate_expr(arg)
-                                                for arg in call_args
-                                            ],
-                                            ctx=ast.Load(),
-                                        ),
-                                    ],
-                                    ctx=ast.Load(),
-                                ),
-                            ],
-                            ctx=ast.Load(),
+                    helper = (
+                        self._extend_helpers.get((current, name))
+                        if current is not None
+                        else None
+                    )
+                    translated = [
+                        self.translate_expr(arg) for arg in call_args
+                    ]
+                    if helper is not None:
+                        # An `#[extend]` method is a module-level function, not
+                        # an attribute on the value, so `o?.moved()` cannot use
+                        # the ordinary `getattr` path. Carry the helper itself
+                        # in the step and let the chain call it with the payload
+                        # as the receiver.
+                        steps.append(
+                            ast.Tuple(
+                                elts=[
+                                    ast.Constant(value="static"),
+                                    ast.Name(id=helper, ctx=ast.Load()),
+                                    ast.List(elts=translated, ctx=ast.Load()),
+                                ],
+                                ctx=ast.Load(),
+                            )
                         )
+                    else:
+                        steps.append(
+                            ast.Tuple(
+                                elts=[
+                                    ast.Constant(value="call"),
+                                    ast.Tuple(
+                                        elts=[
+                                            ast.Constant(value=name),
+                                            ast.List(elts=translated, ctx=ast.Load()),
+                                        ],
+                                        ctx=ast.Load(),
+                                    ),
+                                ],
+                                ctx=ast.Load(),
+                            )
+                        )
+                    current = self._method_return_types.get(
+                        (current or "", name)
                     )
                 else:
                     steps.append(
@@ -12500,6 +12534,7 @@ class Translator:
                             ctx=ast.Load(),
                         )
                     )
+                    current = None
             return ast.Call(
                 func=ast.Name(id="_opt_chain", ctx=ast.Load()),
                 args=[
@@ -12517,6 +12552,14 @@ class Translator:
             base = e.base
             from backends.errors import UpdateExtensionError
 
+            if isinstance(base, OptChain):
+                raise UpdateExtensionError(
+                    "`with` needs a struct, but an optional chain answers "
+                    "`Option`: unwrap it first",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             base_type = self._expr_struct_type(base)
             if base_type is None:
                 base_type = self._known_expr_type(base)

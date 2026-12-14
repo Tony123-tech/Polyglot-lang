@@ -14,6 +14,7 @@ from backends.errors import (
     GuardError,
     OptionalChainMemberError,
     TryOnOptionError,
+    UpdateExtensionError,
 )
 from backends.registry import get_backend
 from backends.rust.codegen import RustCodegen
@@ -827,3 +828,42 @@ fn main() {
 }
 """
     ) == ["9", "-1"]
+
+
+
+def test_with_on_an_optional_chain_is_refused() -> None:
+    """`with` needs a struct; a chain answers `Option`, so this is E016."""
+    with pytest.raises(UpdateExtensionError) as raised:
+        get_backend("python", trusted=True).compile(
+            parse(
+                lex(
+                    """
+struct P { x: i64, y: i64 }
+fn main() {
+    let o: Option<P> = Option::Some(P { x: 1, y: 2 });
+    let q = o?.x with { y: 9 };
+    println!("{}", q.y);
+}
+"""
+                )
+            )
+        )
+    assert raised.value.code == "E016"
+    assert "optional chain answers" in str(raised.value)
+
+
+def test_an_extend_method_is_a_chain_step() -> None:
+    """An `#[extend]` method lowers to a helper, so the chain calls it."""
+    assert run(
+        """
+struct P { x: i64, y: i64 }
+#[extend] impl P { fn moved(self) -> P { self with { x: self.x + 1 } } }
+
+fn main() {
+    let o: Option<P> = Option::Some(P { x: 1, y: 2 });
+    println!("{}", o?.moved().unwrap().x);
+    let n: Option<P> = Option::None;
+    println!("{}", n?.moved().is_none());
+}
+"""
+    ) == ["2", "true"]
