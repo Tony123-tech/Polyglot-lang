@@ -545,6 +545,7 @@ class Param(Node):
     name: str = ""
     ty: TypeText = None  # type: ignore[assignment]
     owned: bool = False
+    mutable: bool = False
 
 
 @dataclass

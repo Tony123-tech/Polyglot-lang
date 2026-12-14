@@ -4,6 +4,17 @@ Version history derived from SPECIFICATION.md Section 11.
 
 ## Unreleased
 
+- A `Vec` index is now normalised and bounds-checked in the C99 lane: a
+  negative index counts from the end (`v[-1]` is the last element), and an
+  index outside `[0, len)` exits with `index out of bounds` instead of reading
+  the allocation's tail or the bytes before it. The fuzzer's 22 ASan
+  `heap-buffer-overflow` fingerprints (`v[-3]` lowering to `data[-3]`) all
+  disappear; the 10,000-case deep run after the fix reports 0 distinct bugs.
+- The shared Python lane now refuses an assignment to an immutable binding and
+  a `.field` access on an `Option` before emitting code, matching the
+  reference checker. Two `false_diag` fingerprints are gone at the source
+  rather than allow-listed.
+
 - `as` between two scales of the same dimension now folds the factor at run
   time: `250.0_cm as f64<m>` is `2.5`, and `2.0_km as f64<m>` is `2000.0`.
   The value keeps the unit it is written in (`let x: f64<cm> = 250.0_cm`

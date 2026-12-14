@@ -179,7 +179,7 @@ def test_borrowed_vector_parameter_reads_through_a_pointer():
     )
     assert "long long pg_sum(const pg_vec_i64 *a0);" in text
     assert "(a0->len)" in text
-    assert "(a0->data[v2_i])" in text
+    assert "(a0->data[pg_vec_i64_index((*a0), v2_i)])" in text
 
 
 def test_borrowed_vector_parameter_runs_natively(tmp_path):
@@ -601,3 +601,37 @@ def test_vec_rotate_refuses_a_shared_borrow_and_a_missing_count() -> None:
     short = "fn main() -> i64 { let mut v: Vec<i64> = vec![1]; v.rotate_right(); 1 }"
     with pytest.raises(C99UnsupportedError, match="takes one count"):
         emit(_program(short))
+
+
+def test_negative_vec_index_counts_from_the_end(tmp_path):
+    """A negative index is normalised, not read before the buffer.
+
+    The fuzzer found `v[-3]` lowering to `data[-3]`: ASan reported a
+    heap-buffer-overflow before the allocation. The helper now adds `len` and
+    bounds both ends, so `[-3]` addresses the first element and `[-1]` the last.
+    """
+    source = (
+        "fn main() -> i64 {\n"
+        "    let v = [1, 5, 9];\n"
+        "    let last = v[-3];\n"
+        "    let first = v[-1];\n"
+        "    first + last\n"
+        "}"
+    )
+    text = emit(_program(source))
+    assert "pg_vec_i64_index(v1_v, (-3LL))" in text
+    assert "pg_vec_i64_index(v1_v, (-1LL))" in text
+    assert _run_standalone(source, tmp_path) == 10
+
+
+def test_out_of_bounds_vec_index_exits_instead_of_reading(tmp_path):
+    """An index past `len` exits with a message, never loads the tail."""
+    source = (
+        "fn main() -> i64 {\n"
+        "    let v = [1, 5, 9];\n"
+        "    v[3]\n"
+        "}"
+    )
+    text = emit(_program(source))
+    assert "index out of bounds" in text
+    assert _run_standalone(source, tmp_path) != 0

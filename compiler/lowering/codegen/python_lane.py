@@ -307,6 +307,7 @@ class PythonLane(Lane):
         self.loop_stack: list[dict[str, object]] = []
         self.struct_fields: dict[str, list[str]] = {}
         self.enum_variants: dict[str, list[str]] = {}
+        self.immutable: set[str] = set()
 
     # -- naming -----------------------------------------------------------
 
@@ -487,6 +488,7 @@ class PythonLane(Lane):
         self.fn = fn
         self.defer_stmts = []
         self.err_defer_stmts = []
+        self.immutable = {p.name for p in fn.params if not p.mutable}
         name = fn.name
         params = [param.name for param in fn.params]
         if owner is not None and not in_class:
@@ -587,6 +589,12 @@ class PythonLane(Lane):
         else:
             raise self.refuse(stmt)
 
+    def check_assignable(self, target: irl.Expr, node: irl.Expr) -> None:
+        if isinstance(target, irl.EVar) and target.name in self.immutable:
+            raise self.refuse(
+                node, f"cannot assign to immutable binding `{target.name}`"
+            )
+
     def stmt_let(self, stmt: irl.SLet) -> None:
         if stmt.bang:
             raise self.refuse(
@@ -603,7 +611,12 @@ class PythonLane(Lane):
             self.out.lines(binds)
             return
         if isinstance(stmt.pattern, irl.PIdent):
-            self.out.line(f"{stmt.pattern.name} = {code}")
+            name = stmt.pattern.name
+            if stmt.mutable:
+                self.immutable.discard(name)
+            else:
+                self.immutable.add(name)
+            self.out.line(f"{name} = {code}")
             return
         if isinstance(stmt.pattern, irl.PWild):
             return
@@ -782,6 +795,11 @@ class PythonLane(Lane):
         if kind is irl.EMethod:
             return self.expr_method(expr)
         if kind is irl.EField:
+            receiver_ty = expr.receiver.ty if expr.receiver is not None else None
+            if receiver_ty is not None and receiver_ty.kind == "opt":
+                raise self.refuse(
+                    expr, "`Option` member access needs `?` or `unwrap()`"
+                )
             return f"{self.wrap(expr.receiver)}.{expr.name}"
         if kind is irl.EIndex:
             return f"{self.wrap(expr.receiver)}[{self.expr(expr.index)}]"
@@ -833,8 +851,10 @@ class PythonLane(Lane):
         if kind is irl.EBinary:
             return self.expr_binary(expr)
         if kind is irl.EAssign:
+            self.check_assignable(expr.target, expr)
             return f"{self.expr(expr.target)} = {self.expr(expr.value)}"
         if kind is irl.ECompoundAssign:
+            self.check_assignable(expr.target, expr)
             op = expr.op.rstrip("=")
             return f"{self.expr(expr.target)} = {self.expr(expr.target)} {op} {self.expr(expr.value)}"
         if kind is irl.EIf:

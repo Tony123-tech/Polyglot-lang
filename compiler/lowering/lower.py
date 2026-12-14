@@ -501,6 +501,7 @@ def _fn(node: ast.FnDecl) -> irl.IFn:
                     name=name,
                     ty=_type_text(param.ty),
                     owned=param.is_owned,
+                    mutable=getattr(param.pattern, "mutable", False),
                     loc=_loc(param),
                 )
             )

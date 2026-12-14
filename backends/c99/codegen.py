@@ -334,6 +334,10 @@ class _Var:
     borrowed_ref: bool = False
     #: True when the C value is a mutable pointer (`pg_vec_* *`).
     mut_ref: bool = False
+    #: True when the binding may be assigned to (`let mut` or a `mut` pattern).
+    mutable: bool = False
+    #: Source-level type name, kept for diagnostics (`Option`, `Result`, ...).
+    type_name: str = ""
 
 
 @dataclass
@@ -555,6 +559,7 @@ class CCodeGen:
             "#include <stdint.h>",
             "#include <stdlib.h>",
             "#include <string.h>",
+            "#include <stdio.h>",
             "#include <math.h>",
             "",
             *_MATH_PRELUDE,
@@ -2119,6 +2124,17 @@ class CCodeGen:
                     "    return v;",
                     "}",
                     "",
+                    f"static inline long long {name}_index(const {name} v, "
+                    "long long i) {",
+                    "    if (i < 0) i += v.len;",
+                    "    if (i < 0 || i >= v.len) {",
+                    "        fprintf(stderr, \"index out of bounds: len=%lld "
+                    "index=%lld\\n\", v.len, i);",
+                    "        exit(1);",
+                    "    }",
+                    "    return i;",
+                    "}",
+                    "",
                     f"static inline void {name}_push({name} *v, {elem_ct} x) {{",
                     "    if (v->len == v->cap) {",
                     "        long long ncap = v->cap ? v->cap * 2 : 4;",
@@ -3603,10 +3619,24 @@ class CCodeGen:
         return f'__asm__ volatile ("{template}" {outs_in})'
 
     def _vec_index(self, node: A.Index) -> str:
-        if not self._is_vec_type(self._infer(node.receiver)):
+        receiver_type = self._infer(node.receiver)
+        if not self._is_vec_type(receiver_type):
             raise C99UnsupportedError("indexing", node.line)
+        vec_name = receiver_type
         access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
-        return f"({self._expr(node.receiver)}{access}data[{self._expr(node.index)}])"
+        receiver = self._expr(node.receiver)
+        # A non-negative literal is already in range for the buffer the literal
+        # itself built; keep the direct spelling so generated snapshots stay
+        # stable. A dynamic or negative index counts from the end, like the
+        # Python lane, and is bounded on both sides: a raw `data[i]` let a
+        # negative index read before the buffer (ASan heap-buffer-overflow).
+        if isinstance(node.index, A.LitInt) and node.index.value >= 0:
+            return f"({receiver}{access}data[{node.index.value}LL])"
+        call_receiver = f"(*{receiver})" if access == "->" else receiver
+        return (
+            f"({receiver}{access}data["
+            f"{vec_name}_index({call_receiver}, {self._expr(node.index)})])"
+        )
 
     def _struct_owns_heap(self, c_type: str, line: int, seen=None) -> bool:
         """True when a struct field owns a buffer that must be released.

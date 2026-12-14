@@ -822,7 +822,20 @@ class C99Lane(Lane):
         if kind is irl.EArray:
             return self.array_value(expr)
         if kind is irl.EIndex:
-            return f"{self.indexable(expr.receiver)}[{self.expr(expr.index)}]"
+            receiver_ty = expr.receiver.ty if expr.receiver is not None else None
+            code = self.indexable(expr.receiver)
+            if receiver_ty is not None and receiver_ty.kind in {"vec", "arr"}:
+                name = self.payload_name(
+                    receiver_ty.args[0] if receiver_ty.args else Ty("unknown")
+                )
+                # Normalise negative indexes and check both ends before the
+                # raw load; the unchecked form read before the buffer.
+                vec = self.wrap(expr.receiver)
+                return (
+                    f"{code}[_pl_vec_{name}_index("
+                    f"{code}, {vec}.len, {self.expr(expr.index)})]"
+                )
+            return f"{code}[{self.expr(expr.index)}]"
         if kind is irl.EStructInit:
             fields = ", ".join(
                 f".{name} = {self.expr(value)}" for name, value in expr.fields
@@ -1635,6 +1648,19 @@ class C99Lane(Lane):
             out.line(
                 f"static long long _pl_vec_{name}_len(_PlVec_{name} vec) {{ return vec.len; }}"
             )
+            out.line(
+                f"static long long _pl_vec_{name}_index("
+                f"const {storage} *data, long long len, long long index) {{"
+            )
+            with out.indent():
+                out.line("if (index < 0) { index += len; }")
+                out.line(
+                    'if (index < 0 || index >= len) { '
+                    'fprintf(stderr, "index out of bounds: len=%lld index=%lld\\n", '
+                    'len, index); exit(1); }'
+                )
+                out.line("return index;")
+            out.line("}")
             out.line(f"static {option} _pl_vec_{name}_pop(_PlVec_{name} *vec) {{")
             with out.indent():
                 out.line(f"if (vec->len <= 0) {{ return _pl_opt_{name}_none(); }}")
