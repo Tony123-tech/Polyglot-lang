@@ -6229,3 +6229,40 @@ attribute's brace the body and the field lookup fails with
 - Gen-template: none
 - Template-note: the record is a semantics decision first (fold from the end, or refuse); a generated case would pick one answer before the spec does
 <!-- END BUG -->
+
+<!-- BUG: with-on-optional-chain -->
+- Area: Python lane record update (`StructUpdate`) over an optional chain
+- Symptom: `let q = o?.x with { y: 9 };` compiled, then failed at run time with `_Option has no field 'y'`
+- Root: `StructUpdate` asked `_expr_struct_type` first and `_known_expr_type` second; the chain's payload struct (`P`) came back from the second call, so the lowering emitted field access on the `_Option` wrapper instead of refusing a non-struct base. A chain answers `Option`, so `with` has no struct to copy
+- Fixed: true
+- Fix-commit: ceb2d3a
+- Note-section: R1-1 x R1-3: `with` and extension methods on optional chains
+- Gen-template: none
+- Template-note: the defect is a type decision before lowering; a generated case would need the oracle to know that a chain is not a struct, which is exactly what the test asserts
+<!-- END BUG -->
+
+<!-- BUG: extend-method-on-optional-chain -->
+- Area: Python lane optional-chain call step with `#[extend]` methods
+- Symptom: `o?.moved()` on an `#[extend] impl P` method reported `moved is not a method on P` at check time, and the ordinary `getattr` path would have raised `AttributeError` at run time because the extension lowers to a module-level helper, not an attribute
+- Root: the chain emitted only `("call", name)` steps and the runtime used `getattr`; extension methods live in `_extend_helpers` by `(type, method)` and are called as `helper(receiver, args)`, so the chain had neither the helper nor a way to pass it
+- Fixed: true
+- Fix-commit: ceb2d3a
+- Note-section: R1-1 x R1-3: `with` and extension methods on optional chains
+- Gen-template: none
+- Template-note: the case needs a declared extension and a chain in the same program; the fixed seed in `test_r1_guard_optional_chain.py` is the template
+<!-- END BUG -->
+
+## R1-1 x R1-3: `with` and extension methods on optional chains
+
+The last gaps in the R1 batch sat at the crossing of two slices. `with`
+(R1-3) needs a struct base, and `?.` (R1-1) answers an `Option`; the lowering
+asked for the base's struct type and accepted the *payload* struct, then
+emitted field access on `_Option`. `o?.x with { y: 9 }` compiled and failed
+at run time. The fix refuses the chain at check time as E016.
+
+The second gap was the reverse direction: `?.` reaching an R1-3 extension
+method. Extension methods lower to module-level helpers, so `getattr` cannot
+find them. The chain step now carries the helper callable and the runtime
+calls `helper(payload, args)`, which keeps `Some` working and lets `None`
+short-circuit before the call. Both cases are pinned in
+`tests/test_r1_guard_optional_chain.py`.
