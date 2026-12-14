@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4798%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4813%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -110,6 +110,8 @@ is scalar-only until `vec_*_free` lands, Zig is source without a toolchain here
 - [docs/r2/](docs/r2/README.md) — the Round 2 proposals, written before code:
   computation expressions (shipped, SPEC 15), structural conformance, lazy
   streams and `#[tracing]`.
+- [docs/round1/](docs/round1/README.md) — the five Round 1 ergonomic slices,
+  their landed status, per-backend bounds and the one open zig gap.
 - [docs/triage.md](docs/triage.md) — the label taxonomy, and the four rules that
   matter more than the labels.
 - [docs/antibug/rules.md](docs/antibug/rules.md) — 100 anti-bug rules, each
@@ -132,8 +134,8 @@ is scalar-only until `vec_*_free` lands, Zig is source without a toolchain here
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4798 passed, 62 skipped, 847 deselected
-(`pytest -q`, 4810 of 5657 collected; about eight minutes on an 8-core VM
+**Current test status:** 4813 passed, 62 skipped, 847 deselected
+(`pytest -q`, 4875 of 5722 collected; about eight minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=13754892677a -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=a35d7c833468 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4798%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4813%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -101,6 +101,7 @@ pub fn add(a: i64, b: i64) -> i64 {
 - [docs/r2/](docs/r2/README.md) —— Round 2 提案，写于写代码之前：computation
   expressions（已落地，SPEC 15）、structural conformance、lazy streams 和
   `#[tracing]`。
+- [docs/round1/](docs/round1/README.md) —— 五个 Round 1 人机工学切片、已落地状态、各后端边界和唯一未收的 zig 缺口。
 - [docs/triage.md](docs/triage.md) —— 标签分类法，以及比标签更要紧的四条规则。
 - [docs/antibug/rules.md](docs/antibug/rules.md) —— 100 条防 bug 规则，每条标为
   `auto`（由 `make antibug` 强制）或 `review`（由审查者判断），每条都对应本
@@ -122,8 +123,8 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4798 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集 5527 个之中跑 4681 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4813 passed, 62 skipped, 847 deselected
+（`pytest -q`，收集 5722 个之中跑 4875 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

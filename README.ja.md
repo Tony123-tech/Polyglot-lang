@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=13754892677a -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=a35d7c833468 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4798%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4813%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -112,6 +112,7 @@ import して実際に呼び出し、C ソースは `cc -std=c99` でコンパ�
 - [docs/r2/](docs/r2/README.md) —— コードより先に書かれた Round 2 の提案:
   computation expressions（実装済み、SPEC 15）、structural conformance、
   lazy streams、`#[tracing]`。
+- [docs/round1/](docs/round1/README.md) —— Round 1 の 5 つの人間工学スライス、実装状況、バックエンドごとの境界、唯一未解決の zig ギャップ。
 - [docs/triage.md](docs/triage.md) —— ラベルの分類と、ラベルより大事な 4 つの
   ルール。
 - [docs/antibug/rules.md](docs/antibug/rules.md) —— 100 条の防バグルール。各条は
@@ -135,8 +136,8 @@ import して実際に呼び出し、C ソースは `cc -std=c99` でコンパ�
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4798 passed, 62 skipped, 847 deselected
-（`pytest -q`、収集 5527 件のうち 4681 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4813 passed, 62 skipped, 847 deselected
+（`pytest -q`、収集 5722 件のうち 4875 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

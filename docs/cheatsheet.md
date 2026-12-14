@@ -157,6 +157,10 @@ fn first_positive(xs: Vec<i64>) -> i64 {
     guard let v = xs.first() else { return 0 };
     v
 }
+
+fn main() {
+    println!("{}", first_positive([-1, 2, 3].to_vec()));
+}
 ```
 
 `?.` steps through an `Option`; a missing hop answers `None`. A plain `.`
@@ -169,11 +173,25 @@ struct Outer { inner: Inner }
 fn depth(o: Option<Outer>) -> i64 {
     o?.inner?.x.unwrap_or(0)
 }
+
+fn main() {
+    println!("{}", depth(Option::Some(Outer { inner: Inner { x: 7 } })));
+    println!("{}", depth(Option::None));
+}
 ```
 
+A trailing block is the last closure argument; `&.m` is a method reference:
+
 ```polyglot
-let doubled = xs.map { |x| x * 2 };
-let lengths = ss.map(&.len);
+fn main() {
+    let xs = [1, 2, 3].to_vec();
+    let doubled = xs.map { |x| x * 2 };
+    println!("{}", doubled.len());
+
+    let ss = ["ab", "cde"].to_vec();
+    let lengths = ss.map(&.len);
+    println!("{}", lengths[1]);
+}
 ```
 
 `with` copies a record and replaces fields; `#[extend]` adds methods. A chain
@@ -187,6 +205,12 @@ struct Point { x: i64, y: i64 }
 }
 
 fn bump(p: Point) -> Point { p with { y: p.y + 1 } }
+
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    println!("{}", p.moved().x);
+    println!("{}", bump(p).y);
+}
 ```
 
 Units are checked and then erased. Only dimensions and scales are tracked;
@@ -199,9 +223,9 @@ unit s;
 
 fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> { d / t }
 
-fn main() -> f64<m/s> {
+fn main() {
     let d: f64<m> = 250.0_cm as f64<m>;
-    speed(d, 2.0_s)
+    println!("{}", speed(d, 2.0_s));
 }
 ```
 
