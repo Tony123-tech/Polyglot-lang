@@ -182,6 +182,38 @@ means the lane emitted C that does not compile, and is always a candidate. Zig
 is not fuzzed: `zig build-exe` costs seconds per case, so it belongs to the
 corpus tests, not to a sweep.
 
+## Long runs, watching and triage
+
+A run that is meant to outlive a terminal publishes progress itself:
+
+```sh
+.venv/bin/python tools/fuzz_driver.py --cases 1000000 --seconds 7200 \
+  --workers 2 --mode deep --every 100 --sanitize \
+  --state build/fuzz/c99_1m/state.json \
+  --artifacts build/fuzz/c99_1m/artifacts \
+  --progress build/fuzz/c99_1m/artifacts/progress.json
+
+.venv/bin/python tools/fuzz_watch.py build/fuzz/c99_1m/artifacts/progress.json --follow
+```
+
+`progress.json` is rewritten atomically every 1,000 cases and every five
+seconds; it carries the target, elapsed seconds, cases per second, ETA, the
+status counts and the live fingerprint list. `fuzz_watch` only reads that file,
+so it never attaches to the workers. A missing file means the first checkpoint
+has not happened yet, not that the run died.
+
+After the run, `tools/fuzz_triage.py` walks a run's `cases/` tree, re-proves
+each fingerprint with the same `deep`/`sanitize` flags recorded in the
+manifest, delta-debugs the source, and writes `minimized.poly` plus
+`minimized_attempts`. It exits 1 when a candidate is stale or no longer
+reproduces, because a reduction that cannot prove the fingerprint is worse
+than no reduction:
+
+```sh
+.venv/bin/python tools/fuzz_triage.py build/fuzz/c99_1m/artifacts
+make fuzz-triage FUZZ_TRIAGE_PATH=build/fuzz/c99_1m/artifacts
+```
+
 ## Reading a candidate
 
 A fingerprint is `sha1(kind|feature|slug(detail))` with digits and paths
