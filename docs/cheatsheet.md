@@ -147,6 +147,64 @@ fn main() -> i64 {
 }
 ```
 
+## Round 1 ergonomics
+
+`guard` leaves the scope on failure, so the rest of the body uses the checked
+value without another branch:
+
+```polyglot
+fn first_positive(xs: Vec<i64>) -> i64 {
+    guard let v = xs.first() else { return 0 };
+    v
+}
+```
+
+`?.` steps through an `Option`; a missing hop answers `None`. A plain `.`
+after a hop belongs to the `Option`, so write another `?.` to keep going:
+
+```polyglot
+struct Inner { x: i64 }
+struct Outer { inner: Inner }
+
+fn depth(o: Option<Outer>) -> i64 {
+    o?.inner?.x.unwrap_or(0)
+}
+```
+
+```polyglot
+let doubled = xs.map { |x| x * 2 };
+let lengths = ss.map(&.len);
+```
+
+`with` copies a record and replaces fields; `#[extend]` adds methods. A chain
+answers `Option`, so `o?.x with { .. }` is E016 — unwrap first:
+
+```polyglot
+struct Point { x: i64, y: i64 }
+
+#[extend] impl Point {
+    fn moved(self) -> Point { self with { x: self.x + 1 } }
+}
+
+fn bump(p: Point) -> Point { p with { y: p.y + 1 } }
+```
+
+Units are checked and then erased. Only dimensions and scales are tracked;
+there is no implicit rescaling, so convert with `as`:
+
+```polyglot
+unit m;
+unit cm = 0.01_m;
+unit s;
+
+fn speed(d: f64<m>, t: f64<s>) -> f64<m/s> { d / t }
+
+fn main() -> f64<m/s> {
+    let d: f64<m> = 250.0_cm as f64<m>;
+    speed(d, 2.0_s)
+}
+```
+
 ## Collections
 
 ```polyglot

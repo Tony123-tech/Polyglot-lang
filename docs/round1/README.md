@@ -1,8 +1,9 @@
 # Round 1 sub-batch — design specs (R1-1 … R1-5)
 
-Status: design only. No code has been written, no tests exist, nothing is
-implemented. These five documents are the contract that the implementation
-slices will be measured against.
+Status: landed. The five documents began as a design contract; the
+implementation notes at the end of this page record what shipped and where it
+deviates from the first draft. The normative surface is SPECIFICATION section
+14, and the per-backend matrix is `docs/backend-matrix.md`.
 
 Round 1 is the high-priority slice of the cross-language ergonomics batch. It
 was chosen because each item is front-end first, needs no new runtime, and
@@ -131,3 +132,27 @@ Deliberate deviations from the first draft, each recorded where it belongs:
 - `guard` keeps the `else` keyword instead of letting the block follow the
   condition directly, so a `guard` block never reads like the body of a
   neighbouring `if`.
+
+
+## Where the batch stands (2026-12)
+
+| Slice | Python lane | Native lane | Other lanes | Bound that stays |
+| --- | --- | --- | --- | --- |
+| R1-1 `guard` / `?.` | landed; `?[i]` and `Option`-returning hops unwrap | `guard` landed; field/call steps landed; `?[i]` and `Option`-returning hops are E007 | E003 by name | a plain `.` after `?` names an `Option` member only; `o?.x with {..}` is E016 |
+| R1-2 trailing block / Enumerable / `&.m` | landed | trailing block and `&.m` landed; seven Enumerable methods E007 | E003 by name | `sort` keeps its in-place meaning; copy spelling stays `to_sorted` |
+| R1-3 `with` / `#[extend]` | landed | landed | E003 by name | `with` needs a declared struct base; two extensions for one method are E016 |
+| R1-4 units | landed, erased | landed, erased | erased after check | explicit `as` only; no implicit rescaling; `usize`/non-`i64` integers are out |
+| R1-5 did-you-mean | landed for identifier, keyword, type, field, method, `Option` member, unit | shared engine | shared engine | module-path segments and unimported symbols stay out of scope |
+
+Two crossings were found after the first landing and are now fixed: a chain
+result is not a struct, so `with` on it is E016 rather than a run-time
+`_Option has no field`; and an `#[extend]` method is now a valid `?.` call step
+because the chain carries the lowering helper instead of asking the wrapper
+for an attribute. Both are pinned in
+`tests/test_r1_guard_optional_chain.py`; the bug records are
+`with-on-optional-chain` and `extend-method-on-optional-chain` in `NOTES.md`.
+
+The one open backend gap is `zig-lane-refuses-late`: the seven Enumerable
+methods are not refused by name on the zig lane, so `zig build-lib` reports the
+failure instead of `E003`. It is recorded as an open bug record and marked open
+in `docs/backend-matrix.md`, not claimed as landed.
