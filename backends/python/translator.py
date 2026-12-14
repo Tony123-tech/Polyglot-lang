@@ -9054,6 +9054,8 @@ class Translator:
         attribute error rather than a guess about a surface this backend does
         not own.
         """
+        from compiler.core.suggest import did_you_mean
+
         receiver_type = self._known_expr_type(node.receiver)
         if receiver_type is None and self._is_vec_expr(node.receiver):
             receiver_type = "Vec"
@@ -9067,7 +9069,32 @@ class Translator:
             and node.receiver.name in self._string_bindings
         ):
             receiver_type = "String"
-        if receiver_type is None or receiver_type not in _CONTAINER_TYPES:
+        if receiver_type is None:
+            return
+        # A user struct's methods live in its `impl` blocks. A near miss
+        # (`p.norn()` for `p.norm()`) used to reach CPython and die with a
+        # bare AttributeError; R1-5's hint vocabulary now covers declared
+        # methods too, without guessing at host objects.
+        declared_methods = {
+            method.name
+            for impl in self.impl_blocks.get(receiver_type, ())
+            for method in impl.items
+            if isinstance(method, FnDecl)
+        }
+        if declared_methods:
+            if node.method in declared_methods:
+                return
+            guesses = did_you_mean(node.method, declared_methods)
+            if guesses:
+                raise TranslateError(
+                    f"`{receiver_type}` has no method `{node.method}`",
+                    node.line,
+                    node.col,
+                    getattr(node, "span", None),
+                    suggestions=guesses,
+                    name=node.method,
+                )
+        if receiver_type not in _CONTAINER_TYPES:
             return
         vocabulary = set(Translator._METHOD_HANDLER_NAMES) | _METHOD_REWRITES
         vocabulary |= set(_OPTION_MEMBERS)
@@ -9079,8 +9106,6 @@ class Translator:
             vocabulary |= {name for name in dir(host_type) if not name.startswith("_")}
         if node.method in vocabulary:
             return
-        from compiler.core.suggest import did_you_mean
-
         guesses = did_you_mean(node.method, vocabulary)
         if not guesses:
             return

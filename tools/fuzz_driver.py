@@ -33,6 +33,7 @@ import fnmatch
 import json
 import multiprocessing as mp
 import os
+import signal
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -58,6 +59,60 @@ BUILD = REPO / "build" / "fuzz"
 # One case per worker dispatch. Raising this amortises pickle cost but makes a
 # late deadline overshoot by a whole batch, which matters at 200 cases/s.
 BATCH = 16
+
+#: How often a long run publishes its counters. A progress file is rewritten
+#: atomically, so a watcher never reads half a document.
+PROGRESS_EVERY = 1000
+PROGRESS_SECONDS = 5.0
+
+_STOP = False
+
+
+def _request_stop(signum: int, frame: object) -> None:
+    """Turn SIGINT/SIGTERM into an orderly stop so state is saved."""
+    del signum, frame
+    global _STOP
+    _STOP = True
+
+
+def _write_progress(
+    path: Path | None,
+    stats: fuzz_report.RunStats,
+    target: int,
+    candidates: Sequence[dict[str, Any]],
+    finished: bool,
+) -> None:
+    """Publish one atomic snapshot for `tools/fuzz_watch.py`."""
+    if path is None:
+        return
+    elapsed = stats.seconds
+    rate = stats.rates()
+    eta = (target - stats.cases) / rate if rate > 0 and stats.cases < target else 0.0
+    payload = {
+        "cases": stats.cases,
+        "target": target,
+        "seconds": round(elapsed, 2),
+        "rate": round(rate, 1),
+        "eta_seconds": round(eta, 1),
+        "mode": stats.mode,
+        "statuses": dict(stats.statuses),
+        "kinds": dict(stats.kinds),
+        "candidates": [
+            {
+                "kind": item.get("kind", ""),
+                "fingerprint": item.get("fingerprint", ""),
+                "feature": item.get("feature", ""),
+                "index": item.get("index", -1),
+            }
+            for item in candidates
+        ],
+        "finished": finished,
+        "complete": stats.cases >= target,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(path.name + ".tmp")
+    scratch.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(scratch, path)
 
 
 def coverage_scope(mode: str) -> tuple[str, ...]:
@@ -248,6 +303,7 @@ def run(
     allow_path: Path,
     hot_every: int = 0,
     quiet: bool = False,
+    progress_path: Path | None = None,
 ) -> tuple[fuzz_state.Cache, fuzz_report.RunStats]:
     """Run the budget and fold every outcome into the store."""
     fast_fuzz._init_worker(0)  # the parent needs the alarm and the counters too
@@ -263,6 +319,13 @@ def run(
 
     started = time.perf_counter()
     deadline = started + seconds
+    global _STOP
+    _STOP = False
+    signal.signal(signal.SIGTERM, _request_stop)
+    signal.signal(signal.SIGINT, _request_stop)
+    last_progress_at = started
+    last_progress_cases = 0
+    _write_progress(progress_path, stats, cases, candidates, finished=False)
     context = mp.get_context("fork")
     pool = context.Pool(
         processes=max(1, workers),
@@ -285,6 +348,7 @@ def run(
     try:
         for payload in pool.imap_unordered(_work, specs, chunksize=1):
             stats.cases += 1
+            stats.seconds = time.perf_counter() - started
             status = payload["status"]
             stats.statuses[status] = stats.statuses.get(status, 0) + 1
             hits = tuple(payload.get("hits", ()))
@@ -366,7 +430,15 @@ def run(
             )
             if not quiet:
                 print(f"[{kind}] {fingerprint} {payload['detail'][:110]}")
-            if time.perf_counter() >= deadline:
+            now = time.perf_counter()
+            if (
+                stats.cases - last_progress_cases >= PROGRESS_EVERY
+                or now - last_progress_at >= PROGRESS_SECONDS
+            ):
+                _write_progress(progress_path, stats, cases, candidates, finished=False)
+                last_progress_cases = stats.cases
+                last_progress_at = now
+            if _STOP or now >= deadline:
                 break
     finally:
         pool.terminate()
@@ -377,6 +449,7 @@ def run(
     cache.runs = stamp_run
     cache.cases += stats.cases
     fuzz_state.save(cache, state_path)
+    _write_progress(progress_path, stats, cases, candidates, finished=True)
     return cache, stats
 
 
@@ -466,6 +539,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
         "--allow", type=Path, default=REPO / "tools" / "fuzz_allow.json"
     )
     parser.add_argument("--baseline", action="store_true")
+    parser.add_argument(
+        "--progress",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="atomically publish counters for tools/fuzz_watch.py (default: "
+        "ARTIFACTS/progress.json)",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
@@ -491,6 +572,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         allow_path=args.allow,
         hot_every=args.hot_every,
         quiet=args.quiet,
+        progress_path=args.progress or (args.artifacts / "progress.json"),
     )
     report = fuzz_report.write(cache, stats, args.artifacts)
     print(

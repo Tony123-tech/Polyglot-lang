@@ -2,7 +2,15 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
-## Unreleased
+- Long fuzz runs publish `artifacts/progress.json` every 1,000 cases and on
+  every five seconds, rewritten atomically; `tools/fuzz_watch.py` renders
+  cases, rate, ETA and the latest fingerprints, and `--follow` refreshes it
+  in place. SIGINT/SIGTERM now stop the loop cleanly so `state.json` is saved
+  instead of losing the whole run. A killed 1M attempt with no state was the
+  reason this exists.
+- R1-5's did-you-mean now covers methods a user struct declares in its `impl`
+  block: `p.norn()` on `impl Point { fn norm(..) }` is E003 with
+  `did you mean norm?` instead of a run-time `AttributeError`.
 
 - A `Vec` index is now normalised and bounds-checked in the C99 lane: a
   negative index counts from the end (`v[-1]` is the last element), and an

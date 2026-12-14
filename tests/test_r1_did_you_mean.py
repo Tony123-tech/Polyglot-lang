@@ -189,3 +189,35 @@ def test_an_unknown_type_far_from_anything_is_left_to_the_lane() -> None:
     # The lane erases unknown annotations, so refusing an arbitrary external
     # type would be a semantic change. Only a near miss is diagnosed.
     _compile("fn main() { let x: Weird = 0; }")
+
+
+def test_a_method_typo_on_a_user_struct_is_refused() -> None:
+    """A declared method is vocabulary too, not only container methods.
+
+    `p.norn()` passed `check` and died in CPython with a bare AttributeError.
+    The impl block already lists `norm`, so the same bounded hint rule applies.
+    """
+    source = (
+        "struct Point { x: i64 }\n"
+        "impl Point { fn norm(self) -> i64 { self.x } }\n"
+        "fn main() -> i64 {\n"
+        "    let p = Point { x: 3 };\n"
+        "    p.norn()\n"
+        "}"
+    )
+    with pytest.raises(TranslateError) as raised:
+        _compile(source)
+    assert "`Point` has no method `norn`" in str(raised.value)
+    assert raised.value.suggestions == ["norm"]
+
+
+def test_a_real_user_struct_method_still_lowers() -> None:
+    source = (
+        "struct Point { x: i64 }\n"
+        "impl Point { fn norm(self) -> i64 { self.x } }\n"
+        "fn main() -> i64 {\n"
+        "    let p = Point { x: 3 };\n"
+        "    p.norm()\n"
+        "}"
+    )
+    assert _compile(source) is None
