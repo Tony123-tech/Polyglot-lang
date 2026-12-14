@@ -67,6 +67,8 @@ def write_case(
                 "compiler_hash": case.compiler_hash,
                 "targets_hash": case.targets_hash,
                 "run": case.run,
+                "deep": bool(verdict.get("deep", False)),
+                "sanitize": bool(verdict.get("sanitize", False)),
                 "origin": list(verdict.get("origin", ())),
                 "extra": verdict.get("extra", {}),
             },

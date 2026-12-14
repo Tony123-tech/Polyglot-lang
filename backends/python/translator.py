@@ -3007,6 +3007,16 @@ class _Option:
     def or_else(self, f):
         return self if self._is_some else f()
 
+    def __try__(self):
+        # The checker refuses `Option ?` before emission; this backstop turns
+        # the old AttributeError into an actionable runtime diagnostic for
+        # paths the checker cannot name (a function held in a binding).
+        raise RuntimeFailure(
+            "`?` cannot unwrap an `Option`; use `guard let` or `match`",
+            code="E014",
+            help_text="replace `value?` with `guard let Some(v) = value else { ... }`",
+        )
+
     def filter(self, predicate):
         return self if self._is_some and predicate(self._value) else _Option.none()
 
@@ -13558,6 +13568,17 @@ class Translator:
                 )
             return ast.Await(value=self.translate_expr(e.expr))
         if isinstance(e, Try):
+            from backends.errors import TryOnOptionError
+
+            subject_type = self._known_expr_type(e.expr)
+            if isinstance(e.expr, OptChain) or subject_type == "Option":
+                raise TryOnOptionError(
+                    "`?` cannot unwrap an `Option`: this lane has no "
+                    "Option-returning early-exit wrapper",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             if isinstance(e.expr, MethodCall) and e.expr.method == "parse":
                 value = self.translate_expr(e.expr.receiver)
                 result = ast.Call(

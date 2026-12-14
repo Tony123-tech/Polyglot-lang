@@ -17,6 +17,16 @@ Version history derived from SPECIFICATION.md Section 11.
   instead of hanging `join()`. `_check_host_arity` now carries a seen-set,
   matching the other AST walks, so a repeated node cannot be rescanned
   recursively.
+- `?` on an `Option` or on an optional chain is now E014 at check time. It
+  used to lower to `.__try__` and fail at run time with
+  `AttributeError: '_Option' object has no attribute '__try__'`. The supported
+  spelling is `guard let Some(v) = value else { ... }` or `match`; a trailing
+  `?` after `o?.x` is refused for the same reason.
+- Fuzz reductions now carry the candidate's `feature` and `sanitize` flags,
+  because the fingerprint includes the feature and an omitted one could never
+  match. `manifest.json` records `deep`/`sanitize`, and the new
+  `tools/fuzz_triage.py` (also `make fuzz-triage`) re-proves a candidate and
+  writes `minimized.poly` after the run instead of spending fuzz budget.
 
 - A `Vec` index is now normalised and bounds-checked in the C99 lane: a
   negative index counts from the end (`v[-1]` is the last element), and an

@@ -173,6 +173,8 @@ def _work(
     payload["source"] = verdict.source
     payload["hits"] = list(verdict.hits)
     payload["origin"] = list(verdict.origin)
+    payload["deep"] = deep
+    payload["sanitize"] = sanitize
     return payload
 
 
@@ -290,11 +292,25 @@ def _minimize(
     *,
     deep: bool,
     attempts: int,
+    feature: str = "",
+    sanitize: bool = False,
 ) -> str:
-    """Delta-debug *source* while the same fingerprint keeps coming back."""
+    """Delta-debug *source* while the same fingerprint keeps coming back.
+
+    The fingerprint includes the seed's feature, so a reduction that re-runs
+    without it can never match and silently gives up. Deep cases also rebuild
+    the C lane; reuse the sanitizer setting so the reduced program keeps the
+    same oracle.
+    """
 
     def still_bugs(candidate: str) -> bool:
-        verdict = fuzz_oracles.evaluate(0, candidate, deep=deep)
+        verdict = fuzz_oracles.evaluate(
+            0,
+            candidate,
+            feature=feature,
+            deep=deep,
+            sanitize=sanitize,
+        )
         return verdict.fingerprint == fingerprint
 
     return fuzz_artifacts.minimize(source, still_bugs, attempts=attempts)
@@ -435,6 +451,8 @@ def run(
                     fingerprint,
                     deep=deep_mode,
                     attempts=160,
+                    feature=payload["feature"],
+                    sanitize=payload["sanitize"],
                 )
             fuzz_artifacts.write_case(
                 directory, payload["source"], payload, record, minimized=reduced

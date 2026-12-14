@@ -10,7 +10,11 @@ from typing import Any
 
 import pytest
 
-from backends.errors import GuardError, OptionalChainMemberError
+from backends.errors import (
+    GuardError,
+    OptionalChainMemberError,
+    TryOnOptionError,
+)
 from backends.registry import get_backend
 from backends.rust.codegen import RustCodegen
 from compiler.core.ast_nodes import OptChain
@@ -769,3 +773,57 @@ fn main() {
 }
 """
     ) == ["Some(1)"]
+
+
+def test_try_on_an_option_is_refused_at_check_time() -> None:
+    """`o?` used to emit `.__try__` and fail as `AttributeError` at run time."""
+    with pytest.raises(TryOnOptionError) as raised:
+        _check_only(
+            """
+fn take(o: Option<i64>) -> Option<i64> {
+    o?
+}
+
+fn main() { }
+"""
+        )
+    assert raised.value.code == "E014"
+    assert "`?` cannot unwrap an `Option`" in str(raised.value)
+
+
+def test_try_on_an_optional_chain_is_refused_at_check_time() -> None:
+    """The chain itself answers `Option`, so a trailing `?` is the same defect."""
+    with pytest.raises(TryOnOptionError) as raised:
+        _check_only(
+            """
+struct Inner { x: Option<i64> }
+struct Outer { inner: Option<Inner> }
+
+fn take(o: Option<Outer>) -> Option<i64> {
+    o?.inner?.x?
+}
+
+fn main() { }
+"""
+        )
+    assert raised.value.code == "E014"
+
+
+def test_guard_let_consumes_an_optional_chain_result() -> None:
+    """The supported spelling for the same shape: bind the chain, then guard."""
+    assert run(
+        """
+struct Inner { x: i64 }
+struct Outer { inner: Inner }
+
+fn take(o: Option<Outer>) -> i64 {
+    guard let v = o?.inner?.x else { return -1 };
+    v
+}
+
+fn main() {
+    println!("{}", take(Option::Some(Outer { inner: Inner { x: 9 } })));
+    println!("{}", take(Option::None));
+}
+"""
+    ) == ["9", "-1"]

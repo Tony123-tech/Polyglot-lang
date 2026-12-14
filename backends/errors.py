@@ -359,6 +359,20 @@ class OptionalChainSubjectError(RoundOneError):
     )
 
 
+class TryOnOptionError(RoundOneError):
+    """`?` applied to an `Option` (R1-1).
+
+    `?` early-returns a `Result`; the Python lane has no equivalent
+    Option-returning wrapper yet. Silently lowering it to `.__try__` produced
+    ``AttributeError: '_Option' object has no attribute '__try__'`` at run
+    time, so the form is refused at check time instead.
+    """
+
+    code = "E014"
+    help_text = "use `guard let Some(v) = value else { ... }` or `match`"
+    note_text = "`?` unwraps a `Result`; it does not unwrap an `Option`"
+
+
 class CallableArgError(RoundOneError):
     """Trailing block and `&.name` misuse (R1-2)."""
 

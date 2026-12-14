@@ -30,7 +30,7 @@ ARTIFACTS ?= .artifacts
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
-        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check ffi-export
+        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -57,6 +57,7 @@ help:
 	@echo "make fuzz-deep-layered sampled C lane plus ASan/UBSan through the layered driver"
 	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
+	@echo "make fuzz-triage   re-prove and reduce a run's candidates after the fact"
 	@echo "make ffi-check     every pub fn in examples/ffi against the FFI contract"
 	@echo "make ffi-export    write math.py / math.c / math.h / math.zig into build/ffi"
 	@echo "make finish       the gate plus a verdict line and head commit"
@@ -126,6 +127,7 @@ FUZZ_SECONDS ?= 300
 FUZZ_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 # Every Nth run spends its budget on the labels that cleared the hot gate.
 FUZZ_HOT_EVERY ?= 5
+FUZZ_TRIAGE_PATH ?= $(BUILD)/fuzz/c99_1m/artifacts
 
 # The five-minute pass: the shared Python lane against the reference, thousands
 # of cases per second, coverage merged back into build/fuzz/coverage.json.
@@ -164,9 +166,13 @@ fuzz-state:
 	c = s.load(Path('$(BUILD)/fuzz/state.json'), repo=Path('.')); \
 	print(c.counts()); print(f'{c.coverage():.0%} of {len(c.targets)} labels, runs={c.runs}, cases={c.cases}'); print('hot:', c.hot())"
 
+fuzz-triage:
+	$(FUZZ_PY) tools/fuzz_triage.py $(FUZZ_TRIAGE_PATH) --attempts 200
+
 fuzz-check:
 	$(PYTEST) -q tests/test_fast_fuzz.py tests/test_fuzz_state.py \
-		tests/test_fuzz_oracles.py tests/test_fuzz_artifacts.py tests/test_fuzz_driver.py
+		tests/test_fuzz_oracles.py tests/test_fuzz_artifacts.py tests/test_fuzz_driver.py \
+		tests/test_fuzz_triage.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still
 # desugar through the same named seam; a missing seam is a drift, and a drift
