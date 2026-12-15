@@ -25,7 +25,7 @@ for the exporter, and it is already enforced for signatures by
 | backend | artifacts | carried today | refused or limited |
 | --- | --- | --- | --- |
 | Python | `<stem>.py` | scalars, `String`, `Vec`, `Option`, `Result` | none for the contract types; the module imports the lane's runtime helpers from `backends.python.translator` |
-| C99 | `<stem>.c`, `<stem>.h` | scalars, `String`, by-value `Vec<i64>`, `Option<i64>`, `Option<usize>`, `Result<i64, i64>`, `Result<i64, String>`, and `#[repr(C)]` structs with scalar fields; `--run` compiles and executes | a struct field that is itself a `String`, `Vec` or struct, or a wider `Option`/`Result` payload, is refused for this backend |
+| C99 | `<stem>.c`, `<stem>.h` | every scalar width (`i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `f32`, `f64`, `bool`), `String`, by-value `Vec<i64>`, `Option<i64>`, `Option<usize>`, `Result<i64, i64>`, `Result<i64, String>`, `#[repr(C)]` structs with scalar fields, and `match` arms with or-patterns, guards and binding patterns; `--run` compiles and executes | an `i128`/`u128` literal the lane has no C type for, a struct field that is itself a `String`, `Vec` or struct, or a wider `Option`/`Result` payload, is refused for this backend |
 | Zig | `<stem>.zig` | the lane's `export fn __cabi_<fn>` wrappers | not compiled here (this VM has no `zig`); the test asserts the wrapper symbol, not a build |
 
 The Python wrapper converts at the boundary: `Option<T>` becomes `None | T`,
@@ -102,6 +102,14 @@ the Python and Zig artifacts are still written for the same file.
 - A `#[repr(C)]` struct with scalar fields is passed by value and copied at both
   directions. The C99 exporter does not emit struct fields that own heap
   allocation, so there is no struct-level drop obligation in this lane yet.
+- Every scalar width keeps its exact C width: `i8`/`i16`/`i32` become
+  `int8_t`/`int16_t`/`int32_t`, `u8`/`u16`/`u32` their unsigned counterparts,
+  `f32` becomes `float`, and `isize` becomes `ptrdiff_t`. Integer literals get
+  the matching C suffix, so `1u8 + 255u8` wraps at 8 bits instead of widening
+  to `int`.
+- `panic("message")` in an exported function lowers to `fprintf(stderr, ...)`
+  followed by `abort()`. It does not unwind across the C boundary, and the
+  caller observes a non-zero exit rather than a C++ exception.
 - The language's borrow checker does not run across the boundary. A foreign
   caller can hold a stale `Vec` header exactly as a C caller can hold a stale
   pointer; the contract makes the obligation explicit rather than pretending a
@@ -147,9 +155,9 @@ findings as objects for an editor or CI annotation.
 
 ## Not in v1
 
-Callbacks and function pointers, async exports, panics crossing into C
-(a panic in an exported function aborts; it does not unwind), multiple return
-values, zero-copy `&str` views, and exported enums. Each of these needs a
+Callbacks and function pointers, async exports, multiple return values,
+zero-copy `&str` views, and exported enums. A panic in an exported function
+aborts with its message on stderr; it never unwinds into the foreign caller. Each of these needs a
 mapping that a caller can reason about without reading the exporter's source;
 none of them has one yet.
 
@@ -158,8 +166,9 @@ none of them has one yet.
 1. ~~Python extension export~~ — **landed as a module, not an extension**:
    `polyglot export` writes `<stem>.py` and the tests import it. A compiled
    extension is still open.
-2. C99 export — **scalars, String, `Vec<i64>`, `Option<i64|usize>`,
-   `Result<i64, i64|String>` and `#[repr(C)]` scalar-field structs landed**,
+2. C99 export — **all scalar widths, `String`, `Vec<i64>`, `Option<i64|usize>`,
+   `Result<i64, i64|String>`, `#[repr(C)]` scalar-field structs, `panic` and
+   or/binding patterns in `match` landed**,
    with the matching free helpers and a compiler-executed test for each shape.
    Heap-owning struct fields and wider payloads are still refused.
 3. Zig export — **source landed**; compiling it needs a `zig` toolchain and a

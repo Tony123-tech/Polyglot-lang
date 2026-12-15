@@ -51,6 +51,7 @@ from compiler.analysis.array_lengths import ArrayLengthError, check_array_length
 from compiler.analysis.builtin_macros import expand_builtin_macros
 from compiler.analysis.bytes import expand_byte_strings
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
+from compiler.analysis.definite_assignment import check_definite_assignment
 from compiler.analysis.foundations_check import check_foundations
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.analysis.termination import TerminationError
@@ -100,6 +101,7 @@ def _parse_program(source: str, path: str | None = None) -> Program:
         program = _remember_symbols(expand_includes(program, path))
     program = check_array_lengths(program)
     check_foundations(program)
+    check_definite_assignment(program, source=path)
     return program
 
 
@@ -1952,6 +1954,25 @@ _ERROR_EXPLAINERS: dict[str, dict[str, str]] = {
         "tip": (
             "Store an owned `Gc<T>` in a collected field; keep the borrow in a "
             "local binding for the call that needs it."
+        ),
+    },
+    "E019": {
+        "title": "read of an uninitialized binding",
+        "meaning": (
+            "A `let` without a value starts uninitialized. The checker follows "
+            "each path: an `if` without an `else`, a loop body that may not run, "
+            "or a branch that leaves early can still reach the read without an "
+            "assignment, so the read is an error instead of a wrong runtime value."
+        ),
+        "wrong": "fn main() -> i64 {\n"
+        "    let mut x: i64;\n"
+        "    if false { x = 1; }\n"
+        "    x\n"
+        "}",
+        "fixed": "fn main() -> i64 { let mut x: i64 = 0; x }",
+        "tip": (
+            "Initialize the binding where it is declared, or assign it on every "
+            "path that reaches the read."
         ),
     },
 }

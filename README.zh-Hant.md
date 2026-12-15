@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=04d041577a55 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=53263301bea1 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4841%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -114,7 +114,7 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
   點樣把每個區塊展開成本來可以捉到佢嘅案例（`make corner-cases`）。
 - [bench/README.md](bench/README.md) —— 四個 benchmark 工作負載、各自量啲乜，
   同為何 checksum 比計時更重要。
-- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E018`，附含義同 SPEC 條款。
+- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E019`，附含義同 SPEC 條款。
 - [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) —— 實驗性 Region-GC
   模型：兩個 region、一條放置規則、佢必須拒絕嘅反例，同喺 collector 出現之前
   把住呢啲規則嘅 `E018` 檢查。
@@ -125,8 +125,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4830 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集到 5739 個之中跑 4892 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
+**目前測試狀態：** 4841 passed, 62 skipped, 847 deselected
+（`pytest -q`，收集到 5750 個之中跑 4903 個；喺冇 `cargo` 嘅 8 核 VM 上大約十一
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

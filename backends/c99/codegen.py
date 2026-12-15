@@ -38,19 +38,57 @@ from runtime.feature_gates import check_dyn_bound_ambiguity
 
 #: Scalar types this backend can emit. Everything else is refused by name.
 C_TYPES = {
+    "i8": "int8_t",
+    "i16": "int16_t",
+    "i32": "int32_t",
     "i64": "long long",
+    "isize": "ptrdiff_t",
+    "u8": "uint8_t",
+    "u16": "uint16_t",
+    "u32": "uint32_t",
+    "u64": "unsigned long long",
     "usize": "size_t",
+    "f32": "float",
     "f64": "double",
     "bool": "int",
     "String": "const char *",
 }
 
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
-SCALAR_C_TYPES = {
-    "i64": "long long",
-    "usize": "size_t",
-    "f64": "double",
-    "bool": "int",
+SCALAR_C_TYPES = {name: ctype for name, ctype in C_TYPES.items() if name != "String"}
+
+#: C type -> the suffix a decimal literal needs to keep that type.
+_INT_LITERAL_SUFFIX = {
+    "int8_t": "",
+    "int16_t": "",
+    "int32_t": "",
+    "ptrdiff_t": "L",
+    "long long": "LL",
+    "uint8_t": "",
+    "uint16_t": "",
+    "uint32_t": "U",
+    "unsigned long long": "ULL",
+    "size_t": "ULL",
+}
+
+#: C types whose arithmetic is floating-point.
+_FLOAT_C_TYPES = frozenset({"float", "double"})
+
+#: Every scalar width the `as` and arithmetic rules accept.
+_INT_C_TYPES = frozenset(_INT_LITERAL_SUFFIX)
+
+#: Usual C arithmetic result for two integer operands of different widths.
+_INT_PROMOTION = {
+    "int8_t": "int32_t",
+    "uint8_t": "int32_t",
+    "int16_t": "int32_t",
+    "uint16_t": "int32_t",
+    "int32_t": "int32_t",
+    "uint32_t": "uint32_t",
+    "long long": "long long",
+    "unsigned long long": "unsigned long long",
+    "ptrdiff_t": "long long",
+    "size_t": "size_t",
 }
 
 # `f64::PI` and friends are known at translation time, so the python lane turns
@@ -107,12 +145,16 @@ _MATH_PRELUDE = (
     "static double pg_num_min_f64(double a, double b) { return a < b ? a : b; }",
     "static double pg_num_max_f64(double a, double b) { return a > b ? a : b; }",
     "static long long pg_num_abs_i64(long long v) { return v < 0 ? -v : v; }",
+    "static void pg_panic(const char *message) {",
+    '    fprintf(stderr, "panic: %s\\n", message ? message : "panic");',
+    "    abort();",
+    "}",
 )
 
 #: Base scalar C type -> its pointer form, used for by-ref closure captures.
-_SCALAR_PTR_TYPES: dict[str, str] = {
-    "long long": "long long *",
+_SCALAR_PTR_TYPES: dict[str, str] = {ctype: f"{ctype} *" for ctype in _INT_C_TYPES} | {
     "double": "double *",
+    "float": "float *",
     "int": "int *",
 }
 
@@ -297,6 +339,7 @@ _UNION_FIELD_C_TYPES = frozenset(
         "unsigned long long",
         "float",
         "double",  # bool lowers to int on this backend
+        *sorted(_INT_C_TYPES),
     }
 )
 
@@ -1662,6 +1705,44 @@ class CCodeGen:
             lines.append("")
         return lines
 
+    @staticmethod
+    def _raw_suffix(node: A.Expr) -> str | None:
+        """The width suffix the source wrote after a literal, if any."""
+        raw = getattr(node, "raw", "") or ""
+        for suffix in (
+            "i128",
+            "u128",
+            "isize",
+            "usize",
+            "i16",
+            "i32",
+            "i64",
+            "i8",
+            "u16",
+            "u32",
+            "u64",
+            "u8",
+        ):
+            if raw.endswith(suffix):
+                return suffix
+        return None
+
+    def _int_literal(self, node: A.LitInt) -> tuple[str, str]:
+        suffix = self._raw_suffix(node)
+        if suffix in {"i128", "u128"}:
+            raise C99UnsupportedError("128-bit integer literal", node.line)
+        ctype = C_TYPES.get(suffix or "", C_TYPES["i64"])
+        literal_suffix = _INT_LITERAL_SUFFIX.get(ctype, "LL")
+        return f"{node.value}{literal_suffix}", ctype
+
+    def _float_literal(self, node: A.LitFloat) -> tuple[str, str]:
+        text = repr(float(node.value))
+        if "." not in text and "e" not in text:
+            text += ".0"
+        if self._raw_suffix(node) == "f32":
+            return text + "F", C_TYPES["f32"]
+        return text, C_TYPES["f64"]
+
     def _const_expr(self, node: A.Expr) -> tuple[str, str]:
         """Render a constant initialiser, or refuse what C cannot initialise.
 
@@ -1671,12 +1752,9 @@ class CCodeGen:
         need a run-time initialiser, which this emitter does not build.
         """
         if isinstance(node, A.LitInt):
-            return f"{node.value}LL", C_TYPES["i64"]
+            return self._int_literal(node)
         if isinstance(node, A.LitFloat):
-            text = repr(float(node.value))
-            return (text if ("." in text or "e" in text) else text + ".0"), C_TYPES[
-                "f64"
-            ]
+            return self._float_literal(node)
         if isinstance(node, A.LitBool):
             return ("1" if node.value else "0"), C_TYPES["bool"]
         if isinstance(node, A.LitStr):
@@ -3302,10 +3380,9 @@ class CCodeGen:
 
     def _expr(self, node: A.Expr) -> str:
         if isinstance(node, A.LitInt):
-            return f"{node.value}LL"
+            return self._int_literal(node)[0]
         if isinstance(node, A.LitFloat):
-            text = repr(float(node.value))
-            return text if ("." in text or "e" in text) else text + ".0"
+            return self._float_literal(node)[0]
         if isinstance(node, A.LitBool):
             return "1" if node.value else "0"
         if isinstance(node, A.LitStr):
@@ -3406,11 +3483,11 @@ class CCodeGen:
         self, node: A.MethodCall, receiver: str, receiver_type: str | None
     ) -> str | None:
         """The numeric surface both lanes agree on, written as C calls."""
-        if receiver_type not in ("double", "long long"):
+        if receiver_type not in ("double", "long long", "float"):
             return None
         method = node.method
         args = [self._expr(arg) for arg in node.args]
-        is_float = receiver_type == "double"
+        is_float = receiver_type in _FLOAT_C_TYPES
         if is_float and method in _F64_LIBM_CALLS and not args:
             return f"{_F64_LIBM_CALLS[method]}({receiver})"
         if method == "round" and not args:
@@ -3747,6 +3824,14 @@ class CCodeGen:
     def _match_pattern(self, pat: A.Pattern, scrut: str, line: int) -> str | None:
         if isinstance(pat, A.PatWildcard):
             return None
+        if isinstance(pat, A.PatOr):
+            tests: list[str] = []
+            for alt in pat.alts:
+                test = self._match_pattern(alt, scrut, line)
+                if test is None:
+                    return None
+                tests.append(f"({test})")
+            return "(" + " || ".join(tests) + ")"
         if isinstance(pat, A.PatLiteral) and isinstance(pat.value, A.LitInt):
             return f"{scrut} == {self._expr(pat.value)}"
         if isinstance(pat, A.PatPath):
@@ -3863,12 +3948,26 @@ class CCodeGen:
                 segments = arm.pattern.path.split("::")
                 if len(segments) == 2:
                     covered.add(segments[1])
+            elif isinstance(arm.pattern, A.PatIdent):
+                pattern_test = None
+                bindings = [
+                    (
+                        arm.pattern.name,
+                        _Var(scrut, scrut_type or C_TYPES["i64"]),
+                    )
+                ]
             else:
                 pattern_test = self._match_pattern(arm.pattern, scrut, node.line)
                 if isinstance(arm.pattern, A.PatPath):
                     segments = arm.pattern.path.split("::")
                     if len(segments) == 2:
                         covered.add(segments[1])
+                elif isinstance(arm.pattern, A.PatOr):
+                    for alt in arm.pattern.alts:
+                        if isinstance(alt, A.PatPath):
+                            segments = alt.path.split("::")
+                            if len(segments) == 2:
+                                covered.add(segments[1])
             self._push_scope("arm")
             # Match bindings alias the scrutinee's members; they own no storage
             # of their own, so this scope keeps an empty owned list.
@@ -4065,6 +4164,13 @@ class CCodeGen:
         if not isinstance(node.func, A.Ident):
             raise C99UnsupportedError("call to a non-name", node.line)
         name = node.func.name
+        if name == "panic":
+            if len(node.args) != 1:
+                raise C99UnsupportedError(
+                    f"`panic` with {len(node.args)} arguments (expected one message)",
+                    node.line,
+                )
+            return f"pg_panic({self._expr(node.args[0])})"
         local = self._lookup_local(name)
         if local is not None and local.c_type in self._closure_by_struct:
             spec = self._closure_by_struct[local.c_type]
@@ -4208,9 +4314,9 @@ class CCodeGen:
         if node is None:
             return None
         if isinstance(node, (A.LitInt,)):
-            return C_TYPES["i64"]
+            return self._int_literal(node)[1]
         if isinstance(node, A.LitFloat):
-            return C_TYPES["f64"]
+            return self._float_literal(node)[1]
         if isinstance(node, A.LitBool):
             return C_TYPES["bool"]
         if isinstance(node, A.LitStr):
@@ -4357,12 +4463,16 @@ class CCodeGen:
                 return None
             if node.op == "+" and STRING_C_TYPE in (left, right):
                 return STRING_C_TYPE
-            if left == C_TYPES["f64"] or right == C_TYPES["f64"]:
+            if left in _FLOAT_C_TYPES or right in _FLOAT_C_TYPES:
                 if node.op in BITWISE_OPS:
                     return None
-                return C_TYPES["f64"]
+                if C_TYPES["f64"] in (left, right):
+                    return C_TYPES["f64"]
+                return C_TYPES["f32"]
             if left == C_TYPES["bool"] and right == C_TYPES["bool"]:
                 return None
+            if left in _INT_C_TYPES and right in _INT_C_TYPES:
+                return max(_INT_PROMOTION[left], _INT_PROMOTION[right])
             return C_TYPES["i64"]
         if isinstance(node, A.IfExpr) and not node.then_block.stmts:
             then_type = self._infer(node.then_block.tail)

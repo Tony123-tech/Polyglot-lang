@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=04d041577a55 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=53263301bea1 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4841%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -132,7 +132,7 @@ exporter が実際に書くものだけを主張します。
   ケース」に展開する仕組み（`make corner-cases`）。
 - [bench/README.md](bench/README.md) —— 4 つのベンチマーク作業負荷、それぞれが
   測るもの、そしてなぜ checksum が計時より大事なのか。
-- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E018` と意味、SPEC 条項。
+- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E019` と意味、SPEC 条項。
 - [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) —— 実験的な Region-GC
   モデル: 2 つのリージョン、1 つの配置規則、拒否すべき反例、そしてコレクタが
   存在する前にそれらを守る `E018` 検査。
@@ -144,8 +144,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4830 passed, 62 skipped, 847 deselected
-（`pytest -q`、収集 5739 件のうち 4892 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4841 passed, 62 skipped, 847 deselected
+（`pytest -q`、収集 5750 件のうち 4903 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

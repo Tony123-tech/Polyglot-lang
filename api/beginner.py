@@ -52,6 +52,11 @@ PLAIN: dict[str, str] = {
         "A `Gc` value would hold a borrow into ordinary memory. Store an owned "
         "`Gc<T>` instead."
     ),
+    "E019": (
+        "This variable was declared without a value and may still be empty here. "
+        "Give it a value when you declare it, or set it on every path before you "
+        "read it."
+    ),
     "E009": (
         "A value was used after it was moved, dropped, or while it was borrowed. "
         "Clone it before the move, or finish the borrow before moving it."

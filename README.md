@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4841%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -132,7 +132,7 @@ page claims only what the exporter writes.
   have caught it (`make corner-cases`).
 - [bench/README.md](bench/README.md) — the four benchmark workloads, what each
   measures, and why the checksum matters more than the timing.
-- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E018` with meanings and SPEC clauses.
+- [docs/error-codes.md](docs/error-codes.md) — `E001`–`E019` with meanings and SPEC clauses.
 - [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) — the experimental
   Region-GC model: two regions, one placement rule, the negative cases it must
   refuse, and the `E018` check that enforces them before a collector exists.
@@ -143,8 +143,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4830 passed, 62 skipped, 847 deselected
-(`pytest -q`, 4892 of 5739 collected; about eight minutes on an 8-core VM
+**Current test status:** 4841 passed, 62 skipped, 847 deselected
+(`pytest -q`, 4903 of 5750 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

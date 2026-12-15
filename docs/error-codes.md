@@ -26,6 +26,7 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `E016` | `UpdateExtensionError` | `with { ... }` names a field the record does not have, or an `#[extend]` impl collides with an existing method of the same name. SPEC 14.6. |
 | `E017` | `UnitMismatchError` | Two operands of `+`, `-`, `%`, a comparison, an assignment or a cast carry incompatible units (different dimension, or different scale such as `m` against `km`). Only reported when both sides carry a known unit. SPEC 14.7. |
 | `E018` | `RegionViolation` | A Collectable-region value (`Gc<T>`, SPEC 16) would hold a borrowed reference: a `Gc<&T>` payload, a struct or enum field that is `&T` while the type is used as a `Gc` payload, or a field assignment through a `Gc` handle. Store an owned `Gc<T>` instead. SPEC 16.3. |
+| `E019` | `UninitializedReadError` | A `let` binding without an initializer is read on a path that does not assign it. The message names the binding and the read position; initialize at the declaration or assign on every path. SPEC 3.1, 10.292. |
 | `FFI001` | `ffi_surface` / `polyglot ffi-check` | A reference (`&T` / `&mut T`) is in the export surface; a lifetime cannot cross the C ABI. |
 | `FFI002` | `ffi_surface` / `polyglot ffi-check` | A generic function or generic struct instantiation is exported; v1 has no monomorphised foreign name. |
 | `FFI003` | `ffi_surface` / `polyglot ffi-check` | A type has no v1 mapping (`[T]`, tuple, `dyn`, closure, enum, unknown nominal type, nested container). |

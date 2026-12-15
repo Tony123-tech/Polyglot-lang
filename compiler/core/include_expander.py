@@ -460,7 +460,7 @@ def load_program(
             expanded_items, modules, abs_path
         )
 
-    return check_array_lengths(
+    loaded = check_array_lengths(
         Program(
             program.line,
             program.col,
@@ -472,6 +472,10 @@ def load_program(
             cfg_dropped=frozenset(getattr(program, "cfg_dropped", ())),
         )
     )
+    from compiler.analysis.definite_assignment import check_definite_assignment
+
+    check_definite_assignment(loaded, source=str(abs_path))
+    return loaded
 
 
 def expand_includes(

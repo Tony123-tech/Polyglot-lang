@@ -81,4 +81,8 @@ messages:
   "code.E018.title": "un valor recolectable tomaría prestado de la memoria lineal"
   "code.E018.meaning": "SPEC 16 divide la memoria en dos: la región lineal que vigila el verificador de préstamos y la región recolectada detrás de `Gc<T>`. Un objeto recolectado puede poseer otro objeto recolectado, pero no puede tomar prestado de la región lineal, porque el recolector no ve la ruta por la que termina el préstamo."
   "code.E018.tip": "Guarda un `Gc<T>` propietario en un campo recolectado; mantén el préstamo en un enlace local para la llamada que lo necesita."
+  "code.E019.title": "lectura de un enlace sin inicializar"
+  "code.E019.meaning": "Un `let` sin valor empieza sin inicializar. El verificador sigue cada ruta: un `if` sin `else`, un bucle que puede no ejecutarse, o una rama que sale antes pueden llegar a la lectura sin asignación, así que la lectura es un error en vez de un valor incorrecto en tiempo de ejecución."
+  "code.E019.tip": "Inicializa el enlace donde se declara, o asígnalo en cada ruta que llega a la lectura."
   "plain.E018": "Un valor `Gc` guardaría un préstamo a memoria normal. Usa un `Gc<T>` propietario."
+  "plain.E019": "Esta variable se declaró sin valor y puede seguir vacía aquí. Dale un valor al declararla o asígnalo en cada ruta antes de leerla."

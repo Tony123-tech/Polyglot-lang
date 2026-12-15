@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=04d041577a55 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=53263301bea1 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4841%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -119,7 +119,7 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
   （`make corner-cases`）。
 - [bench/README.md](bench/README.md) —— 四个 benchmark 工作负载、各自测量什么，
   以及为什么 checksum 比计时更重要。
-- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E018`，附含义和 SPEC 条款。
+- [docs/error-codes.md](docs/error-codes.md) —— `E001`–`E019`，附含义和 SPEC 条款。
 - [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) —— 实验性的 Region-GC
   模型：两个 region、一条放置规则、它必须拒绝的反例，以及在 collector 出现之前
   守住这些规则的 `E018` 检查。
@@ -130,8 +130,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4830 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集 5739 个之中跑 4892 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4841 passed, 62 skipped, 847 deselected
+（`pytest -q`，收集 5750 个之中跑 4903 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

@@ -2,6 +2,16 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
+- The C99 lane now carries every scalar width (`i8`…`i64`, `u8`…`u64`,
+  `isize`, `usize`, `f32`, `f64`), with C literal suffixes so narrow arithmetic
+  wraps at the declared width. `panic("...")` lowers to a `stderr` line plus
+  `abort()`, and `match` arms accept or-patterns, guards and binding patterns.
+  A foreign caller test compiles and executes each shape.
+- `let mut x: T;` without an initializer is now checked path by path: an `if`
+  without `else`, a loop that may run zero times, or a branch that does not
+  always reach the read is `E019` (`UninitializedReadError`) instead of a
+  runtime `None` or `0`. Initializing at the declaration, assigning on every
+  path, or returning from the other branch stays accepted.
 - `polyglot export` now carries `Option<usize>`, `Result<i64, String>` and
   `#[repr(C)]` structs with scalar fields into the C99 backend. The public
   header mirrors each shape as its own typedef, and the wrapper converts
