@@ -853,6 +853,19 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.291** `polyglot build FILE --all` MUST write the exporter's Python, C99 and Zig artifacts in one command, using the same `export_file` path as `polyglot export` and the same `<stem>.py`, `<stem>.c`, `<stem>.h`, `<stem>.zig` names. `--out-dir` selects the destination; without it the artifacts sit beside the source. A backend that refuses its shape is reported on stderr and MUST make the command exit 1, while a source-level error exits 2 before any artifact is written. See 10.290 and 10.128.
 - **10.292** A `let` binding without an initializer MUST be checked for definite assignment. The pass is path-sensitive at statement granularity: an `if` without an `else`, a loop that may run zero times, and a branch that does not diverge leave the binding uninitialized after the join, while an `if`/`else` whose branches both assign, an assignment before the read, or a diverging branch does not. Reading such a binding on a path that may not have assigned it MUST raise `E019` (`UninitializedReadError`) with the binding name and read position. It tracks direct name bindings (including tuple and struct patterns and function parameters), method bodies in `impl` blocks, and stops at constructs it cannot model instead of inventing an error. See 3.1 and 10.46.
 - **10.293** The C99 export lane MUST carry every scalar width `i8`–`i64`, `u8`–`u64`, `isize`, `usize`, `f32`, `f64` and `bool`, mapping each to the matching `<stdint.h>`/`<stddef.h>`/`<stdbool.h>` type. Integer literals MUST carry the suffix that keeps the declared width, so narrow arithmetic wraps at that width instead of widening through `int`. `panic("message")` in an exported function MUST lower to a message on `stderr` and `abort()`, and MUST NOT unwind into the foreign caller. `match` arms MUST accept or-patterns, guards and identifier binding patterns over scalar scrutinees; a shape the lane cannot mirror is still refused by name rather than guessed. See 10.128 and 10.290.
+- **10.295** A scalar borrow crosses a call as a pointer, not as a copy. On
+  python an address-taken scalar local is a `_MutCell` and the callee reads and
+  writes it through `get`/`set`; a reference parameter is that cell, so
+  `*r = *r + 1` updates the caller's binding and a second call sees the first
+  write. On c99 `&T`/`&mut T` over a scalar is `const T *`/`T *`, a reference
+  parameter is dereferenced on read and on assignment, and a call argument is
+  the address of the caller's slot. The c99 bus also lowers a struct pattern
+  recursively: each field pattern tests `scrut.field`, a nested struct pattern
+  recurses into that field, `PatBinding` tests its inner pattern and binds the
+  whole field, and an or-pattern without bindings joins the alternatives. A
+  `PatStruct` field whose name is not declared is refused by name. `std::cmp::max`
+  and `std::cmp::min` lower as `((a) > (b) ? (a) : (b))` and the min mirror.
+  See 8.23.39 and 10.294.
 - **10.294** Tier 2 language basics are shared across the lanes that claim them. Two `&mut` borrows of distinct fields or indices of one place are disjoint and MUST be accepted; a borrow of the whole place still conflicts with either. The Python lane carries a real mutable reference for a field or index place (`_MutRef`), so `*r = v` writes the place rather than a copy; `*x` where `x` is a scalar, or a guard the lane did not bind, remains `E003`/a translation error. Labelled `break`/`continue` MUST reach the named loop on python and native, and c99 lowers them to generated `goto` labels with the scope-exit drops for the abandoned blocks. A user `IntoIterator` MUST drive `for` on python (through `__iter__`) and native (through one `.into_iter()` call). `#[repr(C)]` on a unit enum MUST emit on Rust and cross a c99 function boundary as its integer representation; a payload `#[repr(C)]` enum is refused by c99. `pub use` MUST re-export one name, `self::`/`super::` MUST resolve in the flattened module tree, and a facade module MUST pull its own dependency even when the root imports only the facade. A fixed array of scalars MUST lower in c99 as `base name[N]` for a local literal, a parameter and index assignment; an array return or struct field is still refused. A `static`/`static mut` MUST be mutable storage on python, native and c99, with native using a `Mutex<T>` and c99 a file-scope `static`. See 8.23.35, 10.278 and 10.140.
 - **10.88** `polyglot explain --wiki --out FILE` MUST build a static HTML page from the explain metadata with one anchored section per code, and MUST HTML-escape every field. The page is generated from the same table `explain` prints, so a new code appears without a second edit. See 10.84.
 - **10.89** `polyglot fix --cross-backend` MUST run the file on the Python backend and then attempt the native backend. When Python accepts and native rejects, it MUST print the native code and exactly one suggested next move drawn from an explicit table; when both accept it MUST say there is no difference; a missing toolchain MUST exit 2 as unavailable and MUST NOT be reported as a rejection. Advice that has not been verified against the native translator MUST NOT be added to the table. See 10.79.
@@ -1082,6 +1095,15 @@ This section is normative. Each entry MUST reference the requirement or platform
   static cell, `get_or_init(|| body)` MUST run its initialiser at most once —
   the first value is kept and returned by every later call — and `get()` MUST
   answer `Option<T>`, `None` before initialisation. See 10.281.
+- **8.23.39** A scalar borrow MUST cross a function boundary as a real pointer.
+  `fn inc(r: &mut i64)` MUST write the caller's binding, and `fn add_one(r: &i64)`
+  MUST read it, on both the python and c99 lanes; a struct pattern MUST lower
+  on c99 even when a field is itself a struct pattern, a field is bound with
+  `name @ subpattern`, or alternatives join with `|`, and a nested guard MUST
+  see the outer and inner bindings. A `fn(A) -> R` type MUST lower on c99 as a
+  C function pointer, both as a parameter (`apply(double, 5)`) and as a local
+  (`let f: fn(i64) -> i64 = double; f(5)`). `std::cmp::max` and
+  `std::cmp::min` MUST lower on c99 as value comparisons over the two arguments. See 10.295.
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
   a `const fn`, a tuple rest pattern, `VecDeque`, and the derive list must
   behave the same way wherever they are lowered or refused. `try { stmt* tail? }`
@@ -1829,7 +1851,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4855 passed, 62 skipped, 847 deselected, 4903 of
+- `pytest -q`: 4865 passed, 62 skipped, 847 deselected, 4903 of
   5750 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug

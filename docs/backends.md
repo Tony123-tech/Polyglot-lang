@@ -152,7 +152,8 @@ local `Vec<T>` over scalar elements (`i64`/`bool`/`f64`, plus borrowed
 `Vec<String>` element pointers) with `push`/index/`len`/`is_empty`/`contains`,
 `pop`/`first`/`last`/`get` returning `Option<T>`, passed
 by a borrowed `&Vec<T>` parameter, a mutable `&mut Vec<T>` parameter that may
-`push` and assign elements, or returned as an owned value; structs with scalar
+`push` and assign elements, a scalar `&T`/`&mut T` parameter lowered to a C
+pointer and written through on assignment, or returned as an owned value; structs with scalar
 fields, a borrowed `String` field, or a `Vec` field — the last one gets a
 generated `__poly_drop_<Name>` and may be returned by value; local enums — unit variants lower to a C `typedef enum`, single scalar, `String`,
 or local `Vec<i64>` payload variants, and several scalar payload fields as
@@ -169,7 +170,9 @@ exclusive and inclusive range `for`, labelled `break`/`continue` lowered to
 generated `goto` labels, fixed arrays of scalar elements (`base name[N]`,
 array parameters and index assignment, no array return or struct field),
 file-scope `static`/`static mut`, `#[repr(C)]` enums with unit variants, integer
-`match` over literal/wildcard arms with optional guards, and closures over scalar captures — a read-only
+`match` over literal/wildcard arms with optional guards, nested struct
+patterns (including `name @ (a | b)` fields), `std::cmp::max`/`min`, a
+`fn(A) -> R` parameter or local lowered to a C function pointer, and closures over scalar captures — a read-only
 scalar is captured by value and a scalar the closure assigns to by reference
 (pointer field plus pointer callback parameter), each closure lowering to a
 capture struct plus a static callback, its fat struct instance built at the
@@ -182,7 +185,7 @@ local,
 closures capturing `String`/`Vec`/struct/enum values or taking/returning
 aggregates, inline closure invocation `(|x| ...)(1)`, closures crossing the
 FFI boundary,
-non-identifier destructuring patterns,
+tuple/slice/enum patterns the lane has no representation for,
 non-range iterators (including a user `IntoIterator`), and `const` of aggregate
 types or with a run-time initialiser. The artifact is a C translation unit
 compiled with `cc` and loaded over `ctypes`; sources cache under

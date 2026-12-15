@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4855%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4865%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -143,7 +143,7 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4855 passed, 62 skipped, 847 deselected
+**Current test status:** 4865 passed, 62 skipped, 847 deselected
 (`pytest -q`, 4903 of 5750 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are

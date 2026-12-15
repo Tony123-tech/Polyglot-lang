@@ -2,6 +2,23 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
+Tier 3 language edges:
+
+- A `&mut` scalar now crosses a call as a real pointer. The python lane wraps
+  an address-taken local in `_MutCell` and passes that cell, so `inc(&mut x)`
+  updates `x` and a second call sees the first write. The c99 lane emits
+  `const T *`/`T *` parameters, dereferences reads and assignments, and passes
+  the caller's address.
+- The c99 lane lowers nested struct patterns recursively, including a nested
+  `PatStruct`, `name @ (1 | 2)` fields and guards over inner bindings.
+- `std::cmp::max` and `std::cmp::min` lower on c99 instead of falling through
+  to the enum-variant path.
+- A `fn(A) -> R` type lowers on c99 as a C function pointer, as a parameter
+  (`apply(double, 5)`) and as a local (`let f: fn(i64) -> i64 = double`).
+- `tests/test_tier3_language_edges.py` pins nested structs, nested or-patterns,
+  scalar borrows, UTF-8 `len` and `std::cmp` on both lanes, plus the python
+  `Option` helper, `dyn Trait` and function-pointer cases that already worked.
+
 Tier 2 language basics land across the lanes that claim them:
 
 - `static`/`static mut` are mutable storage on python, native and c99. Native

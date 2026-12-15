@@ -2843,6 +2843,21 @@ class _StaticBox:
         self.value = value
 
 
+class _MutCell:
+    """A scalar binding whose address was taken: one cell, read and written in place."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
 class _BinaryHeap:
     """Max-heap: `heapq` is a min-heap, so values are stored negated."""
 
@@ -3977,7 +3992,7 @@ def _runtime_index_ref(seq, index) -> _MutRef:
 
 
 def _runtime_deref_store(target, value) -> None:
-    if isinstance(target, (_CellGuard, _MutexGuard, _MutRef)):
+    if isinstance(target, (_MutCell, _CellGuard, _MutexGuard, _MutRef)):
         target.set(value)
         return
     raise TypeError("dereference assignment target is not a mutable slot")
@@ -4480,7 +4495,7 @@ def _runtime_channel_new() -> tuple[_Sender, _Receiver]:
 
 
 def _runtime_deref(value):
-    if isinstance(value, _MutRef):
+    if isinstance(value, (_MutCell, _MutRef)):
         return value.get()
     if isinstance(value, _Strong):
         return value.value
@@ -4655,6 +4670,9 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_fmt"] = _fmt
     ns["_hashset_new"] = _hashset_new
     ns["_StaticBox"] = _StaticBox
+    ns["_mut_cell"] = _MutCell
+    ns["_cell_read"] = _MutCell.get
+    ns["_cell_write"] = _MutCell.set
     ns["_BinaryHeap"] = _BinaryHeap
     ns["_OnceLock"] = _OnceLock
     ns["_raise"] = _raise
@@ -4926,6 +4944,32 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     return ns
 
 
+def _collect_mut_address_names(node, out: set[str]) -> None:
+    """Names whose address is taken with `&mut name` anywhere in the program."""
+    from dataclasses import fields, is_dataclass
+
+    if (
+        isinstance(node, Unary)
+        and node.op == "&mut"
+        and isinstance(node.operand, Ident)
+    ):
+        out.add(node.operand.name)
+    if not is_dataclass(node):
+        return
+    for info in fields(node):
+        value = getattr(node, info.name, None)
+        if isinstance(value, list):
+            for entry in value:
+                if isinstance(entry, tuple):
+                    for part in entry:
+                        if is_dataclass(part):
+                            _collect_mut_address_names(part, out)
+                elif is_dataclass(entry):
+                    _collect_mut_address_names(entry, out)
+        elif is_dataclass(value):
+            _collect_mut_address_names(value, out)
+
+
 class Translator:
     def __init__(self, *, strict_names: bool = False) -> None:
         #: `check` opts in: an identifier no binder or host name explains is a
@@ -5027,6 +5071,10 @@ class Translator:
         #: Bindings whose annotation is a reference (`&T` / `&mut T`); only
         #: those may be the target under a `*` assignment (Tier 2.6).
         self._reference_bindings: set[str] = set()
+        #: Bindings represented by a `_MutCell` because their address is taken
+        #: with `&mut name` (Tier 3: scalar references cross a call boundary).
+        self._cell_bindings: set[str] = set()
+        self._address_taken: set[str] = set()
         # R1-5: bindings whose value is a string the front end can name. An
         # annotation goes through `_binding_types`; `let s = "hi"` does not,
         # so the method check needs this extra map to refuse `s.lenth()`.
@@ -5532,6 +5580,11 @@ class Translator:
         check_function(
             fn, proven_terminating=getattr(self, "_proven_terminating", None)
         )
+        # Address-taken names are function-local: a `let mut x` in another
+        # function must not turn this function's `x` into a cell.
+        self._cell_bindings = set()
+        self._address_taken = set()
+        _collect_mut_address_names(fn, self._address_taken)
         params: list[ast.arg] = [self.translate_fn_param(p) for p in fn.params]
         has_self = bool(params) and params[0].arg == "self"
         if is_method and not has_self:
@@ -5740,6 +5793,9 @@ class Translator:
             return ast.arg(arg="self", annotation=None)
         if isinstance(p.ty, TypeRef):
             self._reference_bindings.add(name)
+            pointee = self._binding_type_name(p.ty.inner)
+            if pointee in _PRIMITIVE_NUMERIC_TYPES or pointee == "bool":
+                self._cell_bindings.add(name)
         return ast.arg(arg=name, annotation=self._type_or_object(p.ty))
 
     def translate_block_as_fn_body(self, block: Block) -> list[ast.stmt]:
@@ -7028,12 +7084,25 @@ class Translator:
                 e.col,
             )
         value = self.translate_expr(e.value)
+        if isinstance(e.target, Ident) and e.target.name in self._cell_bindings:
+            return ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id=e.target.name, ctx=ast.Load()),
+                        attr="set",
+                        ctx=ast.Load(),
+                    ),
+                    args=[value],
+                    keywords=[],
+                )
+            )
         if isinstance(e.target, Unary) and e.target.op == "*":
             if not self._is_map_slot_expr(e.target.operand):
                 operand = e.target.operand
                 if (
                     isinstance(operand, Ident)
                     and operand.name not in self._reference_bindings
+                    and operand.name not in self._cell_bindings
                     and operand.name not in getattr(self, "_cell_guard_bindings", ())
                 ):
                     raise TranslateError(
@@ -7041,10 +7110,16 @@ class Translator:
                         e.line,
                         e.col,
                     )
+                target_expr = (
+                    ast.Name(id=operand.name, ctx=ast.Load())
+                    if isinstance(operand, Ident)
+                    and operand.name in self._cell_bindings
+                    else self.translate_expr(operand)
+                )
                 return ast.Expr(
                     value=ast.Call(
                         func=ast.Name(id="_deref_store", ctx=ast.Load()),
-                        args=[self.translate_expr(e.target.operand), value],
+                        args=[target_expr, value],
                         keywords=[],
                     )
                 )
@@ -7136,6 +7211,7 @@ class Translator:
                 if (
                     isinstance(operand, Ident)
                     and operand.name not in self._reference_bindings
+                    and operand.name not in self._cell_bindings
                     and operand.name not in getattr(self, "_cell_guard_bindings", ())
                 ):
                     raise TranslateError(
@@ -7143,11 +7219,17 @@ class Translator:
                         e.line,
                         e.col,
                     )
+                target_expr = (
+                    ast.Name(id=operand.name, ctx=ast.Load())
+                    if isinstance(operand, Ident)
+                    and operand.name in self._cell_bindings
+                    else self.translate_expr(operand)
+                )
                 return [
                     ast.Expr(
                         value=ast.Call(
                             func=ast.Name(id="_deref_store", ctx=ast.Load()),
-                            args=[self.translate_expr(e.target.operand), value],
+                            args=[target_expr, value],
                             keywords=[],
                         )
                     )
@@ -7205,6 +7287,26 @@ class Translator:
                         keywords=[],
                     ),
                 ),
+            ]
+        if isinstance(e.target, Ident) and e.target.name in self._cell_bindings:
+            read = ast.Call(
+                func=ast.Name(id="_cell_read", ctx=ast.Load()),
+                args=[ast.Name(id=e.target.name, ctx=ast.Load())],
+                keywords=[],
+            )
+            combined = ast.BinOp(left=read, op=op_map[e.op](), right=value)
+            return [
+                ast.Expr(
+                    value=ast.Call(
+                        func=ast.Attribute(
+                            value=ast.Name(id=e.target.name, ctx=ast.Load()),
+                            attr="set",
+                            ctx=ast.Load(),
+                        ),
+                        args=[combined],
+                        keywords=[],
+                    )
+                )
             ]
         if isinstance(e.target, Ident) and e.target.name in self._numeric_types:
             combined = self._binary_with_op(
@@ -7546,6 +7648,20 @@ class Translator:
             self._slot_bindings.add(s.pattern.name)
         else:
             self._slot_bindings.discard(s.pattern.name)
+        if (
+            s.pattern.name in self._address_taken
+            and not is_reference_binding
+            and (
+                numeric_type is not None
+                or isinstance(s.value, (LitInt, LitFloat, LitBool))
+            )
+        ):
+            self._cell_bindings.add(s.pattern.name)
+            value = ast.Call(
+                func=ast.Name(id="_mut_cell", ctx=ast.Load()),
+                args=[value],
+                keywords=[],
+            )
         return ast.Assign(targets=[target], value=value)
 
     def _pattern_mutable_names(self, pat) -> set[str]:
@@ -12828,6 +12944,12 @@ class Translator:
                     ctx=ast.Load(),
                 )
             self._check_known_ident(e)
+            if e.name in self._cell_bindings:
+                return ast.Call(
+                    func=ast.Name(id="_cell_read", ctx=ast.Load()),
+                    args=[ast.Name(id=e.name, ctx=ast.Load())],
+                    keywords=[],
+                )
             return ast.Name(id=e.name, ctx=ast.Load())
         if isinstance(e, Path):
             if e.segments == ["PhantomData"]:
@@ -13886,6 +14008,22 @@ class Translator:
         )
 
     def _translate_unary(self, e: Unary) -> ast.expr:
+        if (
+            e.op == "&mut"
+            and isinstance(e.operand, Ident)
+            and e.operand.name in self._cell_bindings
+        ):
+            return ast.Name(id=e.operand.name, ctx=ast.Load())
+        if (
+            e.op == "*"
+            and isinstance(e.operand, Ident)
+            and e.operand.name in self._cell_bindings
+        ):
+            return ast.Call(
+                func=ast.Name(id="_polyglot_deref", ctx=ast.Load()),
+                args=[ast.Name(id=e.operand.name, ctx=ast.Load())],
+                keywords=[],
+            )
         operand = self.translate_expr(e.operand)
         if e.op == "-":
             return ast.UnaryOp(op=ast.USub(), operand=operand)
@@ -13898,6 +14036,8 @@ class Translator:
                 keywords=[],
             )
         if e.op == "&mut":
+            if isinstance(e.operand, Ident) and e.operand.name in self._cell_bindings:
+                return ast.Name(id=e.operand.name, ctx=ast.Load())
             # A mutable borrow of a place has to remain a handle, not a copy:
             # `*r = v` must write the field or element the borrow names.
             if isinstance(e.operand, Field):
