@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=46e151815f9f -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=2f19af15b235 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4865%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4866%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -67,6 +67,10 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 - **六个后端，一个 CLI。** Python 在哪都能跑，不需要工具链；原生编译成 PyO3
   扩展；WASM、Zig 和 C99 是要自己打开的研究模式，它们的限制写在文档里，而不是
   被一句「支持」带过去。
+- **语言边界有测试，不是口头声明。** 标量 `&mut` 写回调用方、嵌套 struct
+  pattern 和 or-pattern guard、`fn(A) -> R` 作为参数和局部值、`std::cmp` 两值
+  比较、UTF-8 字节 `len`，都在声称支持的后端上真正运行。逐后端矩阵和拒绝清单在
+  [docs/language-edges.md](docs/language-edges.md)。
 - **有真实含义的布局属性和真正的 C ABI。** `#[repr(C)]` 和 `#[repr(packed)]` 在
   Rust、C99 和 Zig 上决定声明顺序；`union` 让一份存储有几种标量视图；`#[no_mangle]`
   和 `extern "C"` 导出和导入真正的 C 符号，测试用 `nm -D` 加第二个翻译单元守住这
@@ -80,9 +84,9 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 - **默认英文，八个目录随叫随到。** 诊断区块和 `explain` 默认打印英文；`--lang
   zh-Hant`（或 `zh-Hans`、`ja`、`es`、`ru`、`hi`、`yue`）可以切换，翻译框下面
   仍然逐字保留编译器自己的那句话。
-- 类型在编译期检查；绑定除非写了 `let mut`，否则不可变。稳定码 `E001`、`E002`、
-  `E003`、`E004`、`E005`、`E006`、`E007`、`E008`、`E009`、`E010`、`E011`、`E012`
-  各带修复提示（`polyglot explain E001`），LSP 发布同一套诊断。
+- 类型在编译期检查；绑定除非写了 `let mut`，否则不可变。稳定码 `E001`、`E002`、`E003`、`E004`、`E005`、`E006`、`E007`、`E008`、`E009`、`E010`、`E011`、`E012`、`E013`、`E014`、`E015`、`E016`、`E017`、`E018`、`E019`
+  各带修复提示（`polyglot explain E001`），LSP 发布同一套诊断。FFI 检查
+  `FFI001`-`FFI005` 是导出接口的发现，不是运行时错误。
 
 > **如实说明的限制，放在最前**
 > 只支持 Python `3.10`+，因为更旧的解释器没有那些语法 ·
@@ -130,8 +134,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4841 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集 5750 个之中跑 4903 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4866 passed, 62 skipped, 848 deselected
+（`pytest -q`，收集 5776 个之中跑 4928 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

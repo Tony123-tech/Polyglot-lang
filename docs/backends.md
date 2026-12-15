@@ -79,6 +79,13 @@ documented subset:
 | Unquoted `import name;` / `import name.poly;`, local-first resolution, shadow warning, typo suggestions | ✅ | ✅ |
 | `let` tuple/struct destructuring, constant patterns | ✅ | ✅ |
 | Simple `use`, inline `mod`, labelled `break`/`continue` | ✅ | ✅ |
+| Scalar `&T`/`&mut T` parameter, written through to the caller | ✅ | ✅ |
+| Nested struct pattern, nested or-pattern, `name @ subpattern`, guard | ✅ | ✅ |
+| `fn(A) -> R` parameter and local (a real function value) | ✅ | ✅ |
+| `std::cmp::max` / `std::cmp::min` over two values | ✅ | ✅ |
+| `Option::map` / `and_then` over a closure | ✅ | ✅ |
+| `&dyn Trait` from a local borrow | ✅ | ⬜ (SPEC 10.252) |
+| `String::len()` as UTF-8 byte length | ✅ | ✅ |
 | Extended Vec/String/BTreeMap/HashSet methods | ✅ | ✅ |
 | Borrowed `&Vec<T>` / `&String` parameters | ✅ | ✅ (owned `Vec` boundary) |
 | `HashMap::entry(...)` (`or_default`, `or_insert`, `insert`, …) | ✅ | ✅ |
@@ -178,7 +185,8 @@ scalar is captured by value and a scalar the closure assigns to by reference
 capture struct plus a static callback, its fat struct instance built at the
 `let` site and invoked through that local. Not lowered: `String` concatenation,
 `Vec` iteration and `Vec` of non-scalar or generic element types, struct/
-enum/`Option`/`Result` crossing the FFI boundary, a struct field built by moving
+enum/`Option`/`Result` crossing a foreign boundary outside the exporter shapes
+written down in [ffi.md](ffi.md), a struct field built by moving
 an owned local, a `Vec` field inside a multi-field enum variant,
 struct/non-`i64`-`Vec` enum/Option/Result payloads, reassignment of an owned
 local,

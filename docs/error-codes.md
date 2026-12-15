@@ -19,8 +19,8 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `E009` | `MoveError`, `BorrowError` | An ownership violation: an owned value (`String`, `Vec`, struct, enum) is used after it was moved, used or released after `drop(x)`, dropped twice, or moved/assigned while borrowed. The message names the binding and both lines. SPEC 8.16. |
 | `E010` | `LockOrderError` | A lower-rank function calls a strictly higher-rank one; the message prints the witness chain. Ranks come from `#[lock(rank = N)]`. SPEC 10.112. |
 | `E011` | `VisibilityError` | A declaration or struct field in an imported `.poly` file was used without `pub`; the message names the declaring file. SPEC 10.106, 10.110. |
-| `E012` | `NamespaceError` | Two imported files export the same `pub` name and it is used unqualified; qualify with `file_stem::name`. SPEC 10.107.
-| `E013` | `WasmUnavailableError` | The program asks the WASM backend for a host capability the module does not have: file/socket/process/clock/random access (`fs::`, `io::`, `net::`, `env::`, `process::`, `thread::`, `time::` paths, and the `input`/`read`/`write`/`eprint`/`panic`/`rand`/`now` builtins). The message names the construct; use the Python or native backend for that part. SPEC 13.2.10.
+| `E012` | `NamespaceError` | Two imported files export the same `pub` name and it is used unqualified; qualify with `file_stem::name`. SPEC 10.107. |
+| `E013` | `WasmUnavailableError` | The program asks the WASM backend for a host capability the module does not have: file/socket/process/clock/random access (`fs::`, `io::`, `net::`, `env::`, `process::`, `thread::`, `time::` paths, and the `input`/`read`/`write`/`eprint`/`panic`/`rand`/`now` builtins). The message names the construct; use the Python or native backend for that part. SPEC 13.2.10. |
 | `E014` | `GuardError` | A `guard let` or `guard` condition is malformed: the pattern cannot bind, the else block does not diverge, or an optional chain step has no fallback. The message names the binding. SPEC 14.1, 14.2. |
 | `E015` | `CallableArgError` | A callable argument does not match the callee (`&.m` method reference, trailing block, `each_cons`/`each_slice` with a non-positive step). Python lane and native both report it; native refuses a numeric-literal receiver separately. SPEC 14.3, 14.5. |
 | `E016` | `UpdateExtensionError` | `with { ... }` names a field the record does not have, or an `#[extend]` impl collides with an existing method of the same name. SPEC 14.6. |
@@ -32,6 +32,18 @@ regenerated rather than edited, and `--lang` serves translated prose from
 | `FFI003` | `ffi_surface` / `polyglot ffi-check` | A type has no v1 mapping (`[T]`, tuple, `dyn`, closure, enum, unknown nominal type, nested container). |
 | `FFI004` | `ffi_surface` / `polyglot ffi-check` | A struct in the export surface is not `#[repr(C)]`, so a foreign caller cannot rely on its layout. |
 | `FFI005` | `ffi_surface` / `polyglot ffi-check` | Two exported functions share one symbol; the linker would collide. |
+
+The FFI codes belong to the **export surface**, not to the language. A scalar
+`&T`/`&mut T` parameter and a `fn(A) -> R` value are legal inside a program
+(SPEC 8.23.39); `FFI001` only fires when a reference appears in a `pub fn` that
+`polyglot export` would have to hand to a foreign caller, and `FFI003` covers
+`fn(...)`, closures, slices, arrays, tuples, `dyn` and exported enums. No callback
+or function-pointer ABI exists in v1. See [ffi.md](ffi.md).
+
+`E019` is the highest Polyglot diagnostic code in this release. There is no
+`E020`; in particular, this language does not require an `unsafe` block to write a
+`static mut`, and no diagnostic is emitted for that write. A cross-thread
+write to one `static mut` is not modelled (SPEC 8.23.35, 10.294).
 
 Fix hints are local and deterministic (currently an edit only for implicit `as`
 casts under `E001`). The language server publishes every syntax error recovered

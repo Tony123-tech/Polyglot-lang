@@ -669,7 +669,83 @@ This section defines the platform differences permitted by this specification. E
 **Acceptance criteria**
 
 - `tests/test_syntax_batch.py`, `tests/test_codegen_batch.py`, `tests/test_native_n3.py`, `tests/test_native_n4.py`, and `tests/test_native_n7_map.py` cover the paired Python/native surface in 8.23.
+
 - `tests/test_lsp.py` covers recovered multi-diagnostics and UTF-16 positions; `tests/test_runtime_failures.py` covers the Python index-assignment guard; `tests/test_native_n2a_patterns.py` covers shared macro-pattern rejection; `tests/test_flow_diagnostics.py` covers the unreachable-after-return warning.
+
+### 8.24 Language edges: nested data, scalar borrows and callables
+
+This section collects the shapes that cross the boundary between the
+expression grammar and a backend's representation. Each clause names the lanes
+that must lower it; a lane not named MUST refuse it by name rather than emit a
+wrong value. `docs/language-edges.md` is the reader's map and a test name follows
+every claim here.
+
+- **8.24.1** Nested struct access and a nested `Struct` pattern MUST lower on
+  python and c99. A `PatStruct` field that is itself a `PatStruct` recurses into
+  `scrut.field`; a field declared by name but absent from the struct MUST be
+  refused by name; field order MUST remain the declared order. Reading
+  `outer.inner.x` and matching the same depth MUST produce the same values.
+  See 8.23.39 and 10.295.
+- **8.24.2** An or-pattern inside a struct field, a `name @ subpattern` binding
+  and a nested pattern guard MUST be lowered on python and c99. A guard MUST see
+  both the outer and the inner bindings. An or-pattern whose alternatives bind
+  different names MUST be refused, because the arm's binding set would differ
+  per alternative. See 8.23.39 and 10.295.
+- **8.24.3** A scalar `&T` or `&mut T` parameter MUST cross a call as a real
+  pointer on python and c99: `fn inc(r: &mut i64)` MUST write the caller's
+  binding, and `fn add_one(r: &i64)` MUST read the same slot. A write through
+  the reference MUST be visible to a later read in the caller, and a second call
+  MUST see the first call's write. A scalar borrow is not a copy, and a backend
+  that cannot represent it MUST refuse by name. A reference in an exported
+  foreign signature remains `FFI001` (see 8.23.39 and [ffi.md](ffi.md)).
+  `docs/language-edges.md` records the cell/pointer representation.
+- **8.24.4** A `fn(A) -> R` type MUST be a first-class value on python, native
+  and c99. It MUST be accepted as a parameter and as a local binding, and a
+  direct call through either MUST invoke the stored function. On c99 the type
+  MUST lower to a C function pointer, including the `(*)` spelling in a
+  declaration. This is **not** an FFI callback: `fn(...)` in an exported
+  signature remains `FFI003`, and no header declares a function-pointer
+  parameter.
+- **8.24.5** `Option`/`Result` combinators that take a closure value
+  (`Option::map`, `Option::and_then`, `Result::map`, `Result::and_then`) MUST be
+  lowered on python and native. The c99 lane MUST refuse a closure-taking
+  combinator by name; its `Option`/`Result` tagged values are still lowered for
+  `is_some`/`is_none`/`unwrap_or` and for `match`. Type-aware dispatch MUST NOT
+  rewrite a receiver whose type is unknown (SPEC 5.7).
+- **8.24.6** A borrow of a trait object, `&dyn Trait = &value`, MUST dispatch
+  through the trait's declared method table on python. Native MUST NOT be
+  claimed by this clause. A `Box<dyn Trait>` built from a struct literal MUST
+  lower on python, c99 and zig; c99 uses a generated vtable, and a `&mut self`
+  method, a method with parameters, a missing impl or a payload trait with two
+  ambiguous bounds MUST be refused by name. Zig does not drop a boxed value at
+  scope exit (SPEC 10.148). The FFI boundary exports none of these (`FFI003`).
+- **8.24.7** `String::len()` MUST be the UTF-8 byte length on python, native,
+  c99 and wasm. A multi-byte character MUST count as its encoded bytes, not as
+  one character. A `String` crossing the C ABI carries the same byte count in
+  `poly_string.len`; the boundary MUST NOT trim, re-encode or count code points.
+- **8.24.8** `std::cmp::max` and `std::cmp::min` MUST lower as value comparisons
+  over their two arguments on python, native and c99. The c99 form is
+  `((a) > (b) ? (a) : (b))`, with the min mirror. A three-argument or
+  closure-taking variant is outside this clause and MUST be refused by name.
+- **8.24.9** No clause in 8.24 creates a foreign callback, a variadic export, a
+  multiple-return ABI or an exported enum. Those remain outside v1; a backend
+  that would need one MUST refuse instead of approximating it. The language
+  surfaces above do not relax the FFI rule in `docs/ffi.md`.
+
+**Acceptance criteria**
+
+- `tests/test_tier3_language_edges.py` covers 8.24.1-8.24.8 on the lanes each
+  clause names: nested struct and nested or-pattern on both lanes, scalar
+  `&mut`/`&` on both, `std::cmp` on both, `Option` helpers and `&dyn` on python,
+  a function-pointer parameter and local on both, and UTF-8 `len` on both.
+- `tests/test_ffi_export.py` proves that the FFI boundary refuses a reference
+  and a function pointer (`FFI001`/`FFI003`) while the language accepts them
+  (8.24.3, 8.24.4, 8.24.9); `tests/test_ffi_export_structs.py` proves the struct
+  shapes the boundary does carry.
+- `examples/language_edges.poly` runs on the python lane and exercises 8.24.1-8.24.8
+  in one file.
+- `docs/language-edges.md` and `docs/ffi.md` agree on which lane carries which
+  shape; a change to a lane's capability MUST update both.
 
 ## 9. Toolchain and Delivery
 
@@ -1851,8 +1927,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4865 passed, 62 skipped, 847 deselected, 4903 of
-  5750 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4866 passed, 62 skipped, 848 deselected, 4928 of
+  5776 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

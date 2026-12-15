@@ -1,0 +1,65 @@
+// One file that exercises the edges pinned by tests/test_tier3_language_edges.py.
+// It runs on the Python lane; the c99 lane supports the scalar-borrow,
+// nested-pattern, function-pointer and std::cmp parts, not the trait object.
+
+trait Show {
+    fn show(&self) -> i64;
+}
+
+struct Inner {
+    x: i64,
+    y: i64,
+}
+
+struct Outer {
+    inner: Inner,
+    z: i64,
+}
+
+struct Seven {
+    v: i64,
+}
+
+impl Show for Seven {
+    fn show(&self) -> i64 {
+        self.v
+    }
+}
+
+fn inc(r: &mut i64) {
+    *r = *r + 1;
+}
+
+fn add_one(r: &i64) -> i64 {
+    *r + 1
+}
+
+fn double(x: i64) -> i64 {
+    x * 2
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    f(x)
+}
+
+fn main() -> i64 {
+    let mut x = 4;
+    inc(&mut x);
+    x += 10;
+    x = x + 1;
+
+    let o = Outer { inner: Inner { x: 1, y: 2 }, z: 3 };
+    let from_pattern = match o {
+        Outer { inner: Inner { x: n @ (1 | 2), y }, z } if y > 1 => n + y + z,
+        _ => 0,
+    };
+
+    let from_option = Some(3).map(|v| v + 1).and_then(|v| Some(v * 2)).unwrap_or(0);
+    let s = Seven { v: 7 };
+    let dynamic: &dyn Show = &s;
+    let f: fn(i64) -> i64 = double;
+    let utf8 = "é".len() as i64;
+
+    add_one(&x) + from_pattern + from_option + dynamic.show()
+        + apply(f, 5) + std::cmp::max(3, 9) + utf8
+}

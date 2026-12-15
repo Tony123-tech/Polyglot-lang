@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4865%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4866%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -71,6 +71,11 @@ page claims only what the exporter writes.
 - **Six backends, one CLI.** Python runs anywhere with no toolchain; native
   compiles to a PyO3 extension; WASM, Zig and C99 are opt-in research modes whose
   limits are written down rather than glossed over.
+- **Language edges that are tested, not implied.** Scalar `&mut` writes through
+  to the caller, nested struct patterns and or-pattern guards, a `fn(A) -> R`
+  value as a parameter or local, `std::cmp` over two values, and UTF-8 byte
+  `len` all run on the lanes that claim them. The per-lane matrix and the
+  refusals are in [docs/language-edges.md](docs/language-edges.md).
 - **Layout attributes and a real C ABI where they mean something.** `#[repr(C)]` and
   `#[repr(packed)]` select declaration order on Rust, C99 and Zig; `union` gives one storage
   several views with scalar fields; `#[no_mangle]` and `extern "C"` export and import actual
@@ -88,9 +93,11 @@ page claims only what the exporter writes.
   `es`, `ru`, `hi`, `yue`) switches them, keeping the compiler's own sentence
   verbatim underneath the translated frame.
 - Types are checked at compile time; bindings are immutable unless you write
-  `let mut`. Stable codes `E001`, `E002`, `E003`, `E004`, `E005`, `E006`, `E007`,
-  `E008`, `E009`, `E010`, `E011`, `E012` carry fix hints (`polyglot explain E001`),
-  and the LSP publishes the same diagnostics.
+  `let mut`. Stable codes `E001`, `E002`, `E003`, `E004`, `E005`, `E006`,
+  `E007`, `E008`, `E009`, `E010`, `E011`, `E012`, `E013`, `E014`, `E015`,
+  `E016`, `E017`, `E018`, `E019` carry fix hints (`polyglot explain E001`), and
+  the LSP publishes the same diagnostics. The FFI checks `FFI001`-`FFI005` are
+  export-surface findings, not runtime errors.
 
 > **Honest limits, up front**
 > Python `3.10`+ only, because older interpreters predate the syntax ·
@@ -143,8 +150,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4865 passed, 62 skipped, 847 deselected
-(`pytest -q`, 4903 of 5750 collected; about eleven minutes on an 8-core VM
+**Current test status:** 4866 passed, 62 skipped, 848 deselected
+(`pytest -q`, 4928 of 5776 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

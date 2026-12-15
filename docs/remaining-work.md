@@ -105,3 +105,54 @@ modelled. Earlier items stay open too: a format specification inside a hole
 lowering on any lane but python. Still open in the tooling: the debugger tranche (attach, break on
 panic, watch, trace, profile/record) has no source-line map, and the visualizer
 export/diff/explain rows are frontend work on a single-program page.
+
+## The language-edge tranche (SPEC 8.24)
+
+The section above is the **collections/async** tranche that used the name
+"Tier 3" first. This section is the later **language-edge** tranche; the two
+share a number and not a scope, so read the SPEC clause before assuming which
+one a commit means.
+
+Landed with `ca77be8` and pinned by `tests/test_tier3_language_edges.py`:
+
+| Surface | Python | Native | C99 | Evidence |
+| --- | --- | --- | --- | --- |
+| Nested struct read and nested `Struct` pattern | yes | yes | yes | 8.24.1, 10.295 |
+| Or-pattern in a field, `name @ subpattern`, nested guard | yes | yes | yes | 8.24.2 |
+| Scalar `&T` / `&mut T` parameter writes back | `_MutCell` | Rust reference | `const T *` / `T *` | 8.24.3 |
+| `fn(A) -> R` parameter and local | callable | Rust `fn` | C function pointer | 8.24.4 |
+| `Option::map` / `and_then` over a closure | yes | yes | refused by name | 8.24.5 |
+| `&dyn Trait` from a local borrow | method table | not claimed | refused; `Box<dyn>` only | 8.24.6 |
+| `String::len()` is UTF-8 bytes | yes | yes | yes (WASM too) | 8.24.7 |
+| `std::cmp::max` / `min` over two values | yes | yes | ternary | 8.24.8 |
+| `static mut` without `unsafe` | module global | `Mutex<T>` | file-scope `static` | 8.23.35 |
+| Split borrows of distinct fields/indices | `_MutRef` | Rust NLL | not claimed | 10.294 |
+
+Open in this tranche, and deliberately not written as "done":
+
+- **A v1 foreign callback.** Scalar borrows and `fn(A) -> R` are language
+  features, not an FFI ABI. `FFI001` still refuses a reference in an exported
+  signature and `FFI003` still refuses `fn(...)`, closures, arrays, tuples,
+  `dyn` and enums. `tests/test_ffi_export.py` now pins the `fn(...)` refusal, so
+  a future change cannot quietly promote callbacks without a header and an
+  ownership rule.
+- **`&dyn Trait` on native.** The Python lane dispatches through a method table;
+  native trait-object lowering is not claimed by 8.24.6 (see 10.252). Adding it
+  needs a decision about object safety and the ownership of the vtable, not
+  another translation branch.
+- **Closure-taking `Option`/`Result` combinators on C99.** The tagged values
+  lower, the closure-taking combinators do not. A C99 implementation would need
+  the capture-struct/callback plumbing already used for closures, applied to the
+  tagged payload without boxing.
+- **A struct-level drop helper in the C99 export.** The checker accepts nested
+  `#[repr(C)]` structs whose leaves are exportable and `String`/`Vec` fields;
+  the C99 exporter refuses them because it has no `<stem>_<Struct>_free`. The
+  Python and Zig artifacts are still written. This is the most likely next FFI
+  change, and it must add the helper before the field is carried.
+- **A `POLYGLOT_FFI_VERSION` header macro and mismatch refusal.** The header has
+  an include guard only. Versioning is a documentation claim today, not a
+  machine-checkable one.
+- **Fuzzing the foreign boundary itself.** The existing fuzzer drives the
+  language, not the generated Python module or the C header. A boundary fuzzer
+  should compare the wrapper's result with the lane's direct result and run the
+  C header through the sanitizer lane.

@@ -18,6 +18,7 @@ polyglot run examples/hello.poly
 | `hashmap.poly` | `HashMap` key/value storage |
 | `terminates.poly` | A `#[terminates]` function proven total by the checker |
 | `ffi/math.poly` + `ffi/vectors.poly` | Export a library to Python, C99 and Zig; see `ffi/README.md` |
+| `language_edges.poly` | Nested struct patterns, a scalar `&mut` write-back, `Option` helpers, `&dyn`, a function-pointer value and `std::cmp` in one program (Python lane) |
 
 ## Things people actually build
 

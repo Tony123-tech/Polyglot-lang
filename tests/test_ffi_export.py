@@ -87,6 +87,17 @@ def test_export_refuses_a_non_ffi_signature(tmp_path):
         export_file(bad, tmp_path / "out", ("python",))
 
 
+def test_export_refuses_a_language_function_pointer_as_an_ffi_callback(tmp_path):
+    """A `fn` value is legal in the language but is not a v1 callback (FFI003)."""
+    bad = tmp_path / "callback.poly"
+    bad.write_text(
+        "pub fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="FFI003"):
+        export_file(bad, tmp_path / "out", ("python", "c99"))
+
+
 def test_cli_writes_c99_for_vec_option_and_result(tmp_path, capsys):
     code = cli_main(
         [str(VECTOR_EXAMPLE), "--out-dir", str(tmp_path), "--backends", "c99"]

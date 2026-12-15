@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=46e151815f9f -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=2f19af15b235 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4865%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4866%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -72,6 +72,11 @@ exporter が実際に書くものだけを主張します。
 - **6 つのバックエンド、1 つの CLI。** Python はツールチェーン無しでどこでも
   動きます。ネイティブは PyO3 拡張へコンパイルします。WASM、Zig、C99 は自分で
   有効にする研究モードで、その限界は「対応」の一言で流さず文書に書いてあります。
+- **言語の境界も主張ではなくテストで示す。** スカラー `&mut` の呼び出し元への
+  書き戻し、ネストした struct pattern と or-pattern guard、`fn(A) -> R` の引数と
+  ローカル値、`std::cmp` の 2 値比較、UTF-8 バイト長の `len` は、対応を主張する
+  レーンで実際に動きます。レーン別の表と拒否一覧は
+  [docs/language-edges.md](docs/language-edges.md) にあります。
 - **意味のあるレイアウト属性と本物の C ABI。** `#[repr(C)]` と `#[repr(packed)]`
   は Rust、C99、Zig で宣言順を選びます。`union` は 1 つのストレージに複数の
   スカラー視点を与えます。`#[no_mangle]` と `extern "C"` は実際の C シンボルを
@@ -90,9 +95,9 @@ exporter が実際に書くものだけを主張します。
   `hi`、`yue`）で切り替わり、翻訳された枠の下にコンパイラ自身の文がそのまま
   残ります。
 - 型はコンパイル時に検査されます。バインディングは `let mut` と書かない限り
-  不変です。安定コード `E001`、`E002`、`E003`、`E004`、`E005`、`E006`、`E007`、
-  `E008`、`E009`、`E010`、`E011`、`E012` には修正ヒントが付き
-  （`polyglot explain E001`）、LSP も同じ診断を配信します。
+  不変です。安定コード `E001`、`E002`、`E003`、`E004`、`E005`、`E006`、`E007`、`E008`、`E009`、`E010`、`E011`、`E012`、`E013`、`E014`、`E015`、`E016`、`E017`、`E018`、`E019` には修正ヒントが付き
+  （`polyglot explain E001`）、LSP も同じ診断を配信します。FFI の
+  `FFI001`-`FFI005` はエクスポート面の指摘で、実行時エラーではありません。
 
 > **正直な限界を、最初に**
 > Python `3.10`+ のみ。古いインタプリタにはあの構文が無いため ·
@@ -144,8 +149,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4841 passed, 62 skipped, 847 deselected
-（`pytest -q`、収集 5750 件のうち 4903 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4866 passed, 62 skipped, 848 deselected
+（`pytest -q`、収集 5776 件のうち 4928 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

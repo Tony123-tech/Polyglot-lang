@@ -118,3 +118,16 @@ printf("%lld %lld\n", (long long)shifted.x, (long long)shifted.y);
 
 Fields that themselves own a `String` or `Vec`, and nested structs, are refused
 for C99 rather than written with an incomplete layout.
+
+## What v1 deliberately does not export
+
+The language supports scalar `&T`/`&mut T` **inside** a program and a
+`fn(A) -> R` value as a parameter or local. Neither is a v1 foreign callback:
+`polyglot ffi-check` reports `FFI001` for a reference in an exported signature
+and `FFI003` for `fn(...)`, a closure, an array, a tuple, `dyn` or an enum. No
+generated header declares a function-pointer parameter, and the exporter does
+not write a C callback table. If a library needs a callback, keep the loop in
+the caller and pass data through the exported scalar/`Vec`/`#[repr(C)]` shapes.
+
+The header also has no `POLYGLOT_FFI_VERSION` macro yet; versioning is tracked
+in [docs/remaining-work.md](../../docs/remaining-work.md).
