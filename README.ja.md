@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=96c0c637e606 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=04d041577a55 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4825%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -53,13 +53,15 @@ pub fn add(a: i64, b: i64) -> i64 {
 `pub fn` がエクスポート面です。どの型が境界を越えられるかは
 [docs/ffi.md](docs/ffi.md) に書かれ、
 `polyglot export examples/ffi/math.poly --out-dir build/ffi` が `math.py`、
-`math.c`／`math.h`、`math.zig` を書き出します。Python モジュールはテストで
-import して実際に呼び出し、C ソースはテストでコンパイル**して実行**します。
-CLI では `polyglot export ... --backends c99 --run` が同じことをします。C99
-ヘッダはスカラー、`String`、`Vec<i64>`、`Option<i64>`、`Result<i64, i64>` を
-運びます。能力のマトリクス——Python は契約の型をすべて運び、Zig はソースだけ
-でこの VM に toolchain がない——は `docs/ffi.md` にあり、このページは exporter
-が実際に書くものだけを主張します。
+`math.c`／`math.h`、`math.zig` を書き出します。`polyglot build
+examples/ffi/math.poly --all` なら一コマンドで全部です。Python モジュールは
+テストで import して実際に呼び出し、C ソースはテストでコンパイル**して実行**
+します。CLI では `polyglot export ... --backends c99 --run` が同じことをします。
+C99 ヘッダはスカラー、`String`、`Vec<i64>`、`Option<i64>`、`Option<usize>`、
+`Result<i64, i64>`、`Result<i64, String>`、スカラー欄だけの `#[repr(C)]`
+struct を運びます。能力のマトリクス——Python は契約の型をすべて運び、Zig は
+ソースだけでこの VM に toolchain がない——は `docs/ffi.md` にあり、このページは
+exporter が実際に書くものだけを主張します。
 
 ## 何が違うのか
 
@@ -142,8 +144,8 @@ CLI では `polyglot export ... --backends c99 --run` が同じことをしま�
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4825 passed, 62 skipped, 847 deselected
-（`pytest -q`、収集 5734 件のうち 4887 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4830 passed, 62 skipped, 847 deselected
+（`pytest -q`、収集 5739 件のうち 4892 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

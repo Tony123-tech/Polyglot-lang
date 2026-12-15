@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4825%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -53,11 +53,13 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 `pub fn` is the export surface. [docs/ffi.md](docs/ffi.md) writes down which
 types may cross it, and `polyglot export examples/ffi/math.poly --out-dir
-build/ffi` writes `math.py`, `math.c`/`math.h` and `math.zig`. The Python module
+build/ffi` writes `math.py`, `math.c`/`math.h` and `math.zig`; `polyglot build
+examples/ffi/math.poly --all` does the same in one command. The Python module
 is imported and called in the test suite; the C source is compiled **and
 executed** there, and `polyglot export ... --backends c99 --run` does the same
 from the CLI. The C99 header carries scalars, `String`, `Vec<i64>`,
-`Option<i64>` and `Result<i64, i64>`. The matrix — Python carries the full
+`Option<i64>`, `Option<usize>`, `Result<i64, i64>`, `Result<i64, String>` and
+`#[repr(C)]` structs with scalar fields. The matrix — Python carries the full
 contract, Zig is source without a toolchain here — is in `docs/ffi.md`, so this
 page claims only what the exporter writes.
 
@@ -141,8 +143,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4825 passed, 62 skipped, 847 deselected
-(`pytest -q`, 4887 of 5734 collected; about eight minutes on an 8-core VM
+**Current test status:** 4830 passed, 62 skipped, 847 deselected
+(`pytest -q`, 4892 of 5739 collected; about eight minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=96c0c637e606 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=04d041577a55 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4825%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -50,10 +50,12 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 `pub fn` 就是导出面。哪些类型可以过界写在 [docs/ffi.md](docs/ffi.md) 里，而
 `polyglot export examples/ffi/math.poly --out-dir build/ffi` 会写出
-`math.py`、`math.c`／`math.h` 和 `math.zig`。Python 模块在测试里 import 并
+`math.py`、`math.c`／`math.h` 和 `math.zig`；`polyglot build
+examples/ffi/math.poly --all` 一条命令做齐。Python 模块在测试里 import 并
 真正调用；C 源码在测试里编译**并执行**，CLI 用 `polyglot export ... --backends
-c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`Option<i64>`
-和 `Result<i64, i64>`。能力矩阵——Python 带齐合约定型别，Zig 是源码但这台机器
+c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`Option<i64>`、
+`Option<usize>`、`Result<i64, i64>`、`Result<i64, String>`，以及字段为纯量的
+`#[repr(C)]` struct。能力矩阵——Python 带齐合约定型别，Zig 是源码但这台机器
 没有 toolchain——写在 `docs/ffi.md`，所以这一页只声称 exporter 真的写得出
 东西。
 
@@ -128,8 +130,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4825 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集 5734 个之中跑 4887 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4830 passed, 62 skipped, 847 deselected
+（`pytest -q`，收集 5739 个之中跑 4892 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

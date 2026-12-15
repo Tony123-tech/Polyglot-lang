@@ -39,13 +39,19 @@ from runtime.feature_gates import check_dyn_bound_ambiguity
 #: Scalar types this backend can emit. Everything else is refused by name.
 C_TYPES = {
     "i64": "long long",
+    "usize": "size_t",
     "f64": "double",
     "bool": "int",
     "String": "const char *",
 }
 
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
-SCALAR_C_TYPES = {"i64": "long long", "f64": "double", "bool": "int"}
+SCALAR_C_TYPES = {
+    "i64": "long long",
+    "usize": "size_t",
+    "f64": "double",
+    "bool": "int",
+}
 
 # `f64::PI` and friends are known at translation time, so the python lane turns
 # them into literals; spelling them out here is the same answer without a
@@ -3905,10 +3911,20 @@ class CCodeGen:
                 "Option payload of an unsupported type", node.line
             )
         struct = self._options.setdefault(ct, f"pg_option_{_CT_NAME[ct]}")
+        if self._ret_type and self._is_option_type(self._ret_type):
+            struct = self._ret_type
+            payload_ct = self._option_payload_ct(struct)
+            arg = self._expr(node.value)
+            if ct != payload_ct:
+                arg = f"(({payload_ct})({arg}))"
+            return f"({struct}){{ {struct}_some, {{ .some = {arg} }} }}"
         arg = self._expr(node.value)
         return f"({struct}){{ {struct}_some, {{ .some = {arg} }} }}"
 
     def _option_none(self, node: A.OptionNone) -> str:
+        if self._ret_type and self._is_option_type(self._ret_type):
+            struct = self._ret_type
+            return f"({struct}){{ {struct}_none, {{ 0 }} }}"
         if len(self._options) != 1:
             raise C99UnsupportedError(
                 "annotate the `None` constructor with its Option type", node.line

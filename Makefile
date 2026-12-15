@@ -79,7 +79,7 @@ SMOKE_TESTS = tests/test_r1_units.py tests/test_r1_did_you_mean.py \
 	tests/test_r1_free_call_names.py tests/test_r1_guard_optional_chain.py \
 	tests/test_ffi_export.py tests/test_ffi_export_fuzz.py tests/test_ffi_surface.py \
 	tests/test_fuzz_triage.py tests/test_function_arguments.py \
-	tests/test_ffi_export_run.py
+	tests/test_ffi_export_run.py tests/test_ffi_export_structs.py
 
 smoke:
 	$(PYTHON) -m ruff check .

@@ -13,6 +13,12 @@ That writes:
 - `build/ffi/math.c` + `build/ffi/math.h` — linkable from C99;
 - `build/ffi/math.zig` — the Zig source wrapper.
 
+Or write all three at once:
+
+```sh
+polyglot build examples/ffi/math.poly --all --out-dir build/ffi
+```
+
 ## Call it from Python
 
 ```sh
@@ -71,5 +77,44 @@ cc -std=c99 -I build/ffi runner.c build/ffi/vectors.c -lm -o /tmp/vectors_demo
 
 A `Vec` parameter is borrowed for the call; the caller keeps the buffer. A
 returned `Vec` transfers ownership and the caller frees it with
-`vectors_vec_i64_free`. The full contract is in
-[docs/ffi.md](../../docs/ffi.md).
+`vectors_vec_i64_free`.
+
+`Option<usize>` and `Result<i64, String>` use the same tagged-struct shape:
+
+```c
+poly_option_usize found = find_find(xs, 15);
+if (found.tag == poly_option_usize_some) {
+    printf("%zu\n", found.payload.some);
+}
+```
+
+```c
+poly_result_i64_string out = checked_checked(-3);
+if (out.tag == poly_result_i64_string_err) {
+    printf("%.*s\n", (int)out.payload.err.len, out.payload.err.data);
+}
+```
+
+The error `poly_string` is borrowed for reading; do not pass it to a `*_free`
+helper. The full contract is in [docs/ffi.md](../../docs/ffi.md).
+
+## `#[repr(C)]` structs
+
+A `#[repr(C)]` struct with scalar fields is mirrored as a named C typedef and
+crosses by value:
+
+```polyglot
+#[repr(C)]
+pub struct Point { pub x: i64, pub y: i64 }
+
+pub fn shift(p: Point, dx: i64) -> Point { Point { x: p.x + dx, y: p.y } }
+```
+
+```c
+#include "point.h"
+Point shifted = point_shift(point_origin(), 5);
+printf("%lld %lld\n", (long long)shifted.x, (long long)shifted.y);
+```
+
+Fields that themselves own a `String` or `Vec`, and nested structs, are refused
+for C99 rather than written with an incomplete layout.

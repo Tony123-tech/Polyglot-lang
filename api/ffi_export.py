@@ -10,10 +10,12 @@ One library file in, one artifact per backend out:
   __cabi_<fn>`` wrappers.
 
 Capability is per backend and stated, not implied. The C99 header is written for
-scalar signatures only; a file exporting ``Option``/``Vec``/``String``/struct
-gets a refusal for that backend instead of a file that looks complete. Zig is
-not compiled here because the VM has no ``zig``, so the source is delivered and
-the test asserts the wrapper symbol, not a build.
+the shapes the lane can build today: scalars, String, Vec<i64>,
+Option<i64|usize>, Result<i64, i64|String>, and `#[repr(C)]` structs with scalar
+fields. A wider payload or a heap-owning struct field gets a refusal for that
+backend instead of a file that looks complete. Zig is not compiled here because
+the VM has no ``zig``, so the source is delivered and the test asserts the
+wrapper symbol, not a build.
 """
 
 from __future__ import annotations
@@ -144,9 +146,79 @@ def _python_source(items: list[dict], exports: list[dict], program, stem: str) -
     )
 
 
-def _c99_param_type(ty: dict) -> str | None:
-    """The C ABI type a parameter crosses as, or None if unsupported."""
+#: Struct fields the exporter can mirror without an ownership conversion.
+_STRUCT_FIELD_TYPES = {
+    "i64": "int64_t",
+    "usize": "size_t",
+    "f64": "double",
+    "bool": "bool",
+}
+
+#: The tagged ABI types and the lane-internal spelling each maps onto.
+_OPTIONS = {
+    "poly_option_i64": ("int64_t", "pg_option_i64"),
+    "poly_option_usize": ("size_t", "pg_option_usize"),
+}
+_RESULTS = {
+    "poly_result_i64_i64": ("int64_t", "int64_t", "pg_result_i64_i64"),
+    "poly_result_i64_string": (
+        "int64_t",
+        "poly_string",
+        "pg_result_i64_String",
+    ),
+}
+
+
+def _is_repr_c(item: dict) -> bool:
+    return any(
+        attribute.get("name") == "repr" and (attribute.get("args") or "") in {"C", "c"}
+        for attribute in item.get("attributes") or []
+    )
+
+
+def _c99_structs(items: list[dict]) -> dict[str, list[tuple[str, str]]]:
+    """Public layouts for every `#[repr(C)]` struct with scalar fields."""
+    structs: dict[str, list[tuple[str, str]]] = {}
+    for item in items:
+        if item.get("kind") != "StructDecl" or not _is_repr_c(item):
+            continue
+        fields: list[tuple[str, str]] = []
+        for field_name, field_ty, _public in item.get("fields") or []:
+            name = (field_ty or {}).get("name", "")
+            ctype = _STRUCT_FIELD_TYPES.get(name)
+            if ctype is None or (field_ty or {}).get("args"):
+                fields = []
+                break
+            fields.append((field_name, ctype))
+        if fields:
+            structs[item["name"]] = fields
+    return structs
+
+
+def _tagged_name(name: str, args: list[dict]) -> str | None:
+    """The public ABI spelling for an Option/Result instantiation."""
+    if name == "Option" and len(args) == 1:
+        payload = (args[0] or {}).get("name")
+        if payload == "i64":
+            return "poly_option_i64"
+        if payload == "usize":
+            return "poly_option_usize"
+        return None
+    if name == "Result" and len(args) == 2:
+        ok = (args[0] or {}).get("name")
+        err = (args[1] or {}).get("name")
+        if ok == "i64" and err == "i64":
+            return "poly_result_i64_i64"
+        if ok == "i64" and err == "String":
+            return "poly_result_i64_string"
+    return None
+
+
+def _c99_abi_type(ty: dict, structs: dict[str, list[tuple[str, str]]]) -> str | None:
+    """The C ABI type a value crosses as, or None if unsupported."""
     name = (ty or {}).get("name", "")
+    if name in structs:
+        return name
     if name in SCALARS:
         return SCALARS[name]
     if name == "String":
@@ -156,142 +228,124 @@ def _c99_param_type(ty: dict) -> str | None:
         if len(args) == 1 and (args[0] or {}).get("name") == "i64":
             return "poly_vec_i64"
         return None
-    if name == "Option":
-        args = (ty or {}).get("args") or []
-        if len(args) == 1 and (args[0] or {}).get("name") == "i64":
-            return "poly_option_i64"
-        return None
-    if name == "Result":
-        args = (ty or {}).get("args") or []
-        if len(args) == 2 and all((arg or {}).get("name") == "i64" for arg in args):
-            return "poly_result_i64_i64"
-        return None
+    if name in {"Option", "Result"}:
+        return _tagged_name(name, (ty or {}).get("args") or [])
     return None
 
 
-def _c99_return_type(ret: dict) -> str | None:
-    """The C ABI type a return crosses as, or None if unsupported.
+def _c99_param_type(
+    ty: dict, structs: dict[str, list[tuple[str, str]]] | None = None
+) -> str | None:
+    """The C ABI type a parameter crosses as, or None if unsupported."""
+    return _c99_abi_type(ty, structs or {})
 
-    `()` is `void`; `String` returns a copied `poly_string`; `Vec<i64>` is the
-    one owned vector the lane can build today. `Option`/`Result` and other
-    vectors stay refused.
-    """
+
+def _c99_return_type(
+    ret: dict, structs: dict[str, list[tuple[str, str]]] | None = None
+) -> str | None:
+    """`void` for `()`, otherwise one of the exported C ABI types."""
     name = (ret or {}).get("name", "()")
     if name == "()":
         return "void"
-    if name in SCALARS:
-        return SCALARS[name]
-    if name == "String":
-        return "poly_string"
-    if name == "Vec":
-        args = ret.get("args") or []
-        if len(args) == 1 and (args[0] or {}).get("name") == "i64":
-            return "poly_vec_i64"
-        return None
-    if name == "Option":
-        args = ret.get("args") or []
-        if len(args) == 1 and (args[0] or {}).get("name") == "i64":
-            return "poly_option_i64"
-        return None
-    if name == "Result":
-        args = ret.get("args") or []
-        if len(args) == 2 and all((arg or {}).get("name") == "i64" for arg in args):
-            return "poly_result_i64_i64"
-        return None
-    return None
+    return _c99_abi_type(ret, structs or {})
 
 
-def _c99_layout(exports: list[dict], stem: str) -> tuple[str, str] | None:
-    """Header prototypes and the list of ABI helpers, or None if unsupported."""
-    uses_string = False
-    uses_vec = False
+def _c99_layout(
+    exports: list[dict], stem: str, structs: dict[str, list[tuple[str, str]]]
+) -> tuple[str, set[str]] | None:
+    """Header prototypes and the ABI helpers they need, or None if unsupported."""
+    used: set[str] = set()
     prototypes: list[str] = []
     for item in exports:
-        returned = _c99_return_type(item.get("ret") or {})
+        returned = _c99_return_type(item.get("ret") or {}, structs)
         if returned is None:
             return None
         parameters = []
         for index, parameter in enumerate(item.get("params") or []):
-            ctype = _c99_param_type(parameter.get("ty") or {})
+            ctype = _c99_param_type(parameter.get("ty") or {}, structs)
             if ctype is None:
                 return None
+            if ctype in structs:
+                used.add("struct")
+                used.add(ctype)
+            if ctype.startswith("poly_"):
+                used.add(ctype)
             if ctype == "poly_string":
-                uses_string = True
-            if ctype == "poly_vec_i64":
-                uses_vec = True
+                used.add("string_direct")
             name = _argument_names(item)[index]
             parameters.append(f"{ctype} {name}")
-        if returned == "poly_string":
-            uses_string = True
-        if returned == "poly_vec_i64":
-            uses_vec = True
+        if returned in structs:
+            used.add("struct")
+            used.add(returned)
+        if returned.startswith("poly_"):
+            used.add(returned)
+            if returned == "poly_string":
+                used.add("string_direct")
+            if returned == "poly_result_i64_string":
+                used.add("string")
         prototypes.append(
             f"{returned} {stem}_{item['name']}({', '.join(parameters) or 'void'});"
         )
-    uses_option = any(
-        _c99_param_type(p.get("ty") or {}) == "poly_option_i64"
-        or _c99_return_type(item.get("ret") or {}) == "poly_option_i64"
-        for item in exports
-        for p in (item.get("params") or [{}])
-    )
-    uses_result = any(
-        _c99_param_type(p.get("ty") or {}) == "poly_result_i64_i64"
-        or _c99_return_type(item.get("ret") or {}) == "poly_result_i64_i64"
-        for item in exports
-        for p in (item.get("params") or [{}])
-    )
-    used = " ".join(
-        label
-        for label, flag in (
-            ("string", uses_string),
-            ("vec", uses_vec),
-            ("option", uses_option),
-            ("result", uses_result),
-        )
-        if flag
-    )
+    for name in ("poly_string", "poly_vec_i64"):
+        if name in used:
+            used.add(name)
+            if name == "poly_string":
+                used.add("string")
+    if "poly_result_i64_string" in used:
+        used.add("poly_string")
     return "\n".join(prototypes), used
 
 
-def _c99_header(exports: list[dict], stem: str, guard: str) -> str | None:
+def _c99_header(
+    exports: list[dict],
+    stem: str,
+    guard: str,
+    structs: dict[str, list[tuple[str, str]]],
+) -> str | None:
     """A standalone header for the C ABI types this lane can actually carry."""
-    layout = _c99_layout(exports, stem)
+    layout = _c99_layout(exports, stem, structs)
     if layout is None:
         return None
     prototypes, used = layout
-    used_string = "string" in used
-    used_vec = "vec" in used
     typedefs = ""
     helpers = ""
-    if used_string:
+    if "poly_string" in used:
         typedefs += "typedef struct { const char *data; size_t len; } poly_string;\n"
+    if "string_direct" in used:
         helpers += f"void {stem}_string_free(poly_string *s);\n"
-    if "option" in used:
-        typedefs += (
-            "typedef enum { poly_option_i64_some, poly_option_i64_none } "
-            "poly_option_i64_tag;\n"
-            "typedef struct { poly_option_i64_tag tag; "
-            "union { int64_t some; } payload; } poly_option_i64;\n"
-        )
-    if "result" in used:
-        typedefs += (
-            "typedef enum { poly_result_i64_i64_ok, poly_result_i64_i64_err } "
-            "poly_result_i64_i64_tag;\n"
-            "typedef struct { poly_result_i64_i64_tag tag; "
-            "union { int64_t ok; int64_t err; } payload; } poly_result_i64_i64;\n"
-        )
-    if used_vec:
+    for abi, (payload, _lane) in _OPTIONS.items():
+        if abi in used:
+            typedefs += (
+                f"typedef enum {{ {abi}_some, {abi}_none }} {abi}_tag;\n"
+                f"typedef struct {{ {abi}_tag tag; "
+                f"union {{ {payload} some; }} payload; }} {abi};\n"
+            )
+    for abi, (ok, err, _lane) in _RESULTS.items():
+        if abi in used:
+            typedefs += (
+                f"typedef enum {{ {abi}_ok, {abi}_err }} {abi}_tag;\n"
+                f"typedef struct {{ {abi}_tag tag; "
+                f"union {{ {ok} ok; {err} err; }} payload; }} {abi};\n"
+            )
+    if "poly_vec_i64" in used:
         typedefs += (
             "typedef struct { int64_t *data; int64_t len; int64_t cap; } "
             "poly_vec_i64;\n"
         )
         helpers += f"void {stem}_vec_i64_free(poly_vec_i64 *v);\n"
+    struct_typedefs = ""
+    for name, fields in structs.items():
+        if name not in used:
+            continue
+        members = "; ".join(f"{ctype} {fname}" for fname, ctype in fields)
+        struct_typedefs += f"typedef struct {{ {members}; }} {name};\n"
     return (
         "/* generated by `polyglot export`; see docs/ffi.md */\n"
         f"#ifndef {guard}\n#define {guard}\n\n"
         "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n"
         '#ifdef __cplusplus\nextern "C" {\n#endif\n\n'
         + (typedefs + "\n" if typedefs else "")
+        + (struct_typedefs + "\n" if struct_typedefs else "")
         + f"{prototypes}\n\n"
         + (helpers + "\n" if helpers else "")
         + "#ifdef __cplusplus\n}\n#endif\n\n"
@@ -299,7 +353,112 @@ def _c99_header(exports: list[dict], stem: str, guard: str) -> str | None:
     )
 
 
-def _c99_wrappers(exports: list[dict], stem: str) -> str:
+def _c99_convert_param(
+    ctype: str,
+    name: str,
+    local: str,
+    structs: dict[str, list[tuple[str, str]]],
+) -> tuple[list[str], str]:
+    """Declare a lane-internal copy of one public parameter and how to pass it."""
+    if ctype in structs:
+        fields = ", ".join(f"{name}.{fname}" for fname, _ in structs[ctype])
+        return [f"    pg_{ctype} {local} = {{ {fields} }};"], local
+    if ctype == "poly_string":
+        return [], f"{name}.data"
+    if ctype == "poly_vec_i64":
+        return (
+            [
+                f"    pg_vec_i64 {local} = "
+                f"{{ (long long *){name}.data, "
+                f"(long long){name}.len, (long long){name}.cap }};"
+            ],
+            local,
+        )
+    if ctype in _OPTIONS:
+        payload, lane = _OPTIONS[ctype]
+        tag = f"{name}.tag == {ctype}_some ? {lane}_some : {lane}_none"
+        value = f"({payload}){name}.payload.some"
+        return (
+            [f"    {lane} {local} = {{ {tag}, {{ .some = {value} }} }};"],
+            local,
+        )
+    if ctype in _RESULTS:
+        ok, err, lane = _RESULTS[ctype]
+        err_value = (
+            f"{name}.payload.err.data"
+            if err == "poly_string"
+            else f"{name}.payload.err"
+        )
+        lines = [
+            f"    {lane} {local};",
+            f"    {local}.tag = {name}.tag == {ctype}_ok ? {lane}_ok : {lane}_err;",
+            f"    if ({name}.tag == {ctype}_ok) {{",
+            f"        {local}.payload.ok = ({ok}){name}.payload.ok;",
+            "    } else {",
+            f"        {local}.payload.err = {err_value};",
+            "    }",
+        ]
+        return lines, local
+    return [], name
+
+
+def _c99_convert_return(
+    ctype: str,
+    call: str,
+    structs: dict[str, list[tuple[str, str]]],
+) -> list[str]:
+    """Statements that convert a lane return into the public ABI type."""
+    if ctype in structs:
+        fields = ", ".join(f"raw.{fname}" for fname, _ in structs[ctype])
+        return [
+            f"    pg_{ctype} raw = {call};",
+            f"    {ctype} out = {{ {fields} }};",
+            "    return out;",
+        ]
+    if ctype in _OPTIONS:
+        payload, lane = _OPTIONS[ctype]
+        return [
+            f"    {lane} raw = {call};",
+            f"    {ctype} out;",
+            f"    out.tag = raw.tag == {lane}_some ? {ctype}_some : {ctype}_none;",
+            f"    out.payload.some = ({payload})raw.payload.some;",
+            "    return out;",
+        ]
+    if ctype in _RESULTS:
+        ok, err, lane = _RESULTS[ctype]
+        lines = [
+            f"    {lane} raw = {call};",
+            f"    {ctype} out;",
+            f"    out.tag = raw.tag == {lane}_ok ? {ctype}_ok : {ctype}_err;",
+        ]
+        if err == "poly_string":
+            lines += [
+                f"    if (raw.tag == {lane}_ok) {{",
+                f"        out.payload.ok = ({ok})raw.payload.ok;",
+                "    } else {",
+                "        out.payload.err.data = raw.payload.err;",
+                "        out.payload.err.len = raw.payload.err ? "
+                "strlen(raw.payload.err) : 0;",
+                "    }",
+            ]
+        else:
+            lines += [
+                f"    if (raw.tag == {lane}_ok) {{",
+                f"        out.payload.ok = ({ok})raw.payload.ok;",
+                "    } else {",
+                f"        out.payload.err = ({err})raw.payload.err;",
+                "    }",
+            ]
+        lines.append("    return out;")
+        return lines
+    return [f"    return {call};"]
+
+
+def _c99_wrappers(
+    exports: list[dict],
+    stem: str,
+    structs: dict[str, list[tuple[str, str]]],
+) -> str:
     """Definitions of the ABI symbols declared in the header.
 
     The lane keeps its own names (`pg_<fn>`); the exporter renames those to
@@ -307,41 +466,12 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
     conversion instead of asking the lane to know about foreign callers.
     """
     lines: list[str] = []
-    used_string = any(
-        _c99_param_type(p.get("ty") or {}) == "poly_string"
-        or _c99_return_type(item.get("ret") or {}) == "poly_string"
+    if any(
+        _c99_param_type(p.get("ty") or {}, structs) == "poly_string"
+        or _c99_return_type(item.get("ret") or {}, structs) == "poly_string"
         for item in exports
         for p in (item.get("params") or [{}])
-    )
-    used_vec = any(
-        _c99_return_type(item.get("ret") or {}) == "poly_vec_i64"
-        or _c99_param_type(p.get("ty") or {}) == "poly_vec_i64"
-        for item in exports
-        for p in (item.get("params") or [{}])
-    )
-    used_option = any(
-        _c99_param_type(p.get("ty") or {}) == "poly_option_i64"
-        or _c99_return_type(item.get("ret") or {}) == "poly_option_i64"
-        for item in exports
-        for p in (item.get("params") or [{}])
-    )
-    used_result = any(
-        _c99_param_type(p.get("ty") or {}) == "poly_result_i64_i64"
-        or _c99_return_type(item.get("ret") or {}) == "poly_result_i64_i64"
-        for item in exports
-        for p in (item.get("params") or [{}])
-    )
-    if used_string:
-        lines.append("typedef struct { const char *data; size_t len; } poly_string;")
-    if used_vec:
-        lines.append("typedef pg_vec_i64 poly_vec_i64;")
-    if used_option:
-        lines.append("typedef pg_option_i64 poly_option_i64;")
-    if used_result:
-        lines.append("typedef pg_result_i64_i64 poly_result_i64_i64;")
-    if used_string or used_vec or used_option or used_result:
-        lines.append("")
-    if used_string:
+    ):
         lines += [
             f"static char *{stem}__copy_string(const char *value) {{",
             "    if (!value) return 0;",
@@ -355,28 +485,32 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
         ]
     for item in exports:
         name = item["name"]
-        returned = _c99_return_type(item.get("ret") or {})
+        returned = _c99_return_type(item.get("ret") or {}, structs)
         arguments = _argument_names(item)
         params = item.get("params") or []
         signature = (
             ", ".join(
-                f"{_c99_param_type(p.get('ty') or {})} {arguments[i]}"
+                f"{_c99_param_type(p.get('ty') or {}, structs)} {arguments[i]}"
                 for i, p in enumerate(params)
             )
             or "void"
         )
-        call_args = ", ".join(
-            f"{arguments[i]}.data"
-            if _c99_param_type(p.get("ty") or {}) == "poly_string"
-            else arguments[i]
-            for i, p in enumerate(params)
-        )
+        setup: list[str] = []
+        call_args: list[str] = []
+        for i, parameter in enumerate(params):
+            ctype = _c99_param_type(parameter.get("ty") or {}, structs)
+            setup_lines, expression = _c99_convert_param(
+                ctype, arguments[i], f"raw_{arguments[i]}", structs
+            )
+            setup.extend(setup_lines)
+            call_args.append(expression)
         call = (
-            f"{stem}_{name}__impl({call_args})"
+            f"{stem}_{name}__impl({', '.join(call_args)})"
             if call_args
             else f"{stem}_{name}__impl()"
         )
         lines.append(f"{returned} {stem}_{name}({signature}) {{")
+        lines.extend(setup)
         if returned == "void":
             lines.append(f"    {call};")
         elif returned == "poly_string":
@@ -387,8 +521,6 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
                 f"    out.data = {stem}__copy_string(raw);",
                 "    return out;",
             ]
-        elif returned in {"poly_option_i64", "poly_result_i64_i64"}:
-            lines.append(f"    return {call};")
         elif returned == "poly_vec_i64":
             lines += [
                 f"    pg_vec_i64 raw = {call};",
@@ -400,11 +532,16 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
             ]
         elif returned in SCALARS.values():
             lines.append(f"    return {call};")
-        else:  # pragma: no cover - `_c99_layout` already refused this shape
-            raise ValueError(f"unsupported C99 return {returned}")
+        else:
+            lines.extend(_c99_convert_return(returned, call, structs))
         lines.append("}")
         lines.append("")
-    if used_string:
+    if any(
+        _c99_param_type(p.get("ty") or {}, structs) == "poly_string"
+        or _c99_return_type(item.get("ret") or {}, structs) == "poly_string"
+        for item in exports
+        for p in (item.get("params") or [{}])
+    ):
         lines += [
             f"void {stem}_string_free(poly_string *s) {{",
             "    if (!s) return;",
@@ -414,7 +551,12 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
             "}",
             "",
         ]
-    if used_vec:
+    if any(
+        _c99_param_type(p.get("ty") or {}, structs) == "poly_vec_i64"
+        or _c99_return_type(item.get("ret") or {}, structs) == "poly_vec_i64"
+        for item in exports
+        for p in (item.get("params") or [{}])
+    ):
         lines += [
             f"void {stem}_vec_i64_free(poly_vec_i64 *v) {{",
             "    if (!v) return;",
@@ -465,12 +607,15 @@ def export_file(path: Path, out_dir: Path, backends: tuple[str, ...]) -> Export:
     if "c99" in backends:
         from backends.c99 import codegen
 
-        header = _c99_header(exports, stem, f"POLYGLOT_{stem.upper()}_H")
+        structs = _c99_structs(items)
+        header = _c99_header(exports, stem, f"POLYGLOT_{stem.upper()}_H", structs)
         if header is None:
             result.refused["c99"] = (
-                "the C99 lane carries scalars, String, Vec<i64>, Option<i64> and "
-                "Result<i64, i64>; this file exports a struct or a wider payload, "
-                "so only the Python/Zig artifacts were written"
+                "the C99 lane carries scalars, String, Vec<i64>, Option<i64>, "
+                "Option<usize>, Result<i64, i64>, Result<i64, String> and "
+                "`#[repr(C)]` structs with scalar fields; this file exports a "
+                "wider payload or a struct field the lane cannot mirror, so only "
+                "the Python/Zig artifacts were written"
             )
         else:
             emitted = codegen.emit(program)
@@ -478,8 +623,9 @@ def export_file(path: Path, out_dir: Path, backends: tuple[str, ...]) -> Export:
                 emitted = re.sub(
                     rf"\bpg_{item['name']}\b", f"{stem}_{item['name']}__impl", emitted
                 )
+            emitted = f'#include "{stem}.h"\n\n' + emitted
             emitted += "\n/* C ABI wrappers generated by `polyglot export` */\n"
-            emitted += _c99_wrappers(exports, stem)
+            emitted += _c99_wrappers(exports, stem, structs)
             c_path = out_dir / f"{stem}.c"
             c_path.write_text(emitted, encoding="utf-8")
             h_path = out_dir / f"{stem}.h"
@@ -499,7 +645,9 @@ def export_file(path: Path, out_dir: Path, backends: tuple[str, ...]) -> Export:
 
 
 def _c99_arg_declarations(
-    exports: list[dict], stem: str
+    exports: list[dict],
+    stem: str,
+    structs: dict[str, list[tuple[str, str]]],
 ) -> tuple[list[str], dict[str, list[str]]]:
     """Local sample values for every parameter, and their call expressions."""
     lines: list[str] = []
@@ -509,7 +657,7 @@ def _c99_arg_declarations(
         arguments: list[str] = []
         for parameter in item.get("params") or []:
             ty = parameter.get("ty") or {}
-            ctype = _c99_param_type(ty)
+            ctype = _c99_param_type(ty, structs)
             name = (parameter.get("pattern") or {}).get("name") or f"a{counter}"
             counter += 1
             local = f"{name}_{counter}"
@@ -535,16 +683,25 @@ def _c99_arg_declarations(
             elif ctype == "poly_vec_i64":
                 lines.append(f"    int64_t {local}_data[] = {{1, 2, 3}};")
                 lines.append(f"    poly_vec_i64 {local} = {{{local}_data, 3, 3}};")
-            elif ctype == "poly_option_i64":
+            elif ctype in _OPTIONS:
                 lines.append(
-                    f"    poly_option_i64 {local} = "
-                    "{ poly_option_i64_some, { .some = 7 } };"
+                    f"    {ctype} {local} = "
+                    f"{{ {ctype}_some, {{ .some = ({_OPTIONS[ctype][0]})7 }} }};"
                 )
-            elif ctype == "poly_result_i64_i64":
-                lines.append(
-                    f"    poly_result_i64_i64 {local} = "
-                    "{ poly_result_i64_i64_ok, { .ok = 7 } };"
-                )
+            elif ctype in _RESULTS:
+                ok, err, _lane = _RESULTS[ctype]
+                if err == "poly_string":
+                    lines.append(
+                        f"    {ctype} {local} = {{ {ctype}_ok, {{ .ok = ({ok})7 }} }};"
+                    )
+                else:
+                    lines.append(
+                        f"    {ctype} {local} = {{ {ctype}_ok, "
+                        f"{{ .ok = ({ok})7, .err = ({err})1 }} }};"
+                    )
+            elif ctype in structs:
+                fields = ", ".join("1" for _ in structs[ctype])
+                lines.append(f"    {ctype} {local} = {{ {fields} }};")
             else:  # pragma: no cover - `_c99_layout` gates this
                 raise ValueError(f"no smoke value for C type {ctype}")
             arguments.append(local)
@@ -552,9 +709,14 @@ def _c99_arg_declarations(
     return lines, calls
 
 
-def c99_smoke_main(exports: list[dict], stem: str) -> str:
+def c99_smoke_main(
+    exports: list[dict],
+    stem: str,
+    structs: dict[str, list[tuple[str, str]]] | None = None,
+) -> str:
     """A generated C `main` that calls every export with sample arguments."""
-    declarations, calls = _c99_arg_declarations(exports, stem)
+    structs = structs or {}
+    declarations, calls = _c99_arg_declarations(exports, stem, structs)
     lines = [
         "/* generated by `polyglot export --run`: one sample call per export */",
         f'#include "{stem}.h"',
@@ -565,7 +727,7 @@ def c99_smoke_main(exports: list[dict], stem: str) -> str:
     ]
     for item in exports:
         name = item["name"]
-        returned = _c99_return_type(item.get("ret") or {})
+        returned = _c99_return_type(item.get("ret") or {}, structs)
         arguments = ", ".join(calls[name])
         call = f"{stem}_{name}({arguments})"
         if returned == "void":
@@ -586,8 +748,17 @@ def c99_smoke_main(exports: list[dict], stem: str) -> str:
                     f"    {stem}_vec_i64_free(&out_{name});",
                 ]
             )
-        elif returned in {"poly_option_i64", "poly_result_i64_i64"}:
+        elif returned in _OPTIONS or returned in _RESULTS:
             lines.append(f'    printf("%d\\n", (int){call}.tag);')
+        elif returned in structs:
+            first, ctype = structs[returned][0]
+            lines.append(f"    {returned} out_{name} = {call};")
+            if ctype in {"double", "float"}:
+                lines.append(f'    printf("%g\\n", (double)out_{name}.{first});')
+            elif ctype in {"int", "bool"}:
+                lines.append(f'    printf("%d\\n", (int)out_{name}.{first});')
+            else:
+                lines.append(f'    printf("%lld\\n", (long long)out_{name}.{first});')
         elif returned in {"double", "float"}:
             lines.append(f'    printf("%g\\n", (double){call});')
         elif returned == "bool":
@@ -621,7 +792,10 @@ def run_c99(
     if main_path is None:
         main = out_dir / f"{result.stem}_smoke.c"
         main.write_text(
-            c99_smoke_main(_exports(result.items), result.stem), encoding="utf-8"
+            c99_smoke_main(
+                _exports(result.items), result.stem, _c99_structs(result.items)
+            ),
+            encoding="utf-8",
         )
     else:
         main = main_path

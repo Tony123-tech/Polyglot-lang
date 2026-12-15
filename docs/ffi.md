@@ -13,8 +13,9 @@ for the exporter, and it is already enforced for signatures by
 > exporter exist. `polyglot export examples/ffi/math.poly --out-dir build/ffi`
 > writes `math.py`, `math.c` + `math.h` and `math.zig`; the generated Python
 > module is imported and called in `tests/test_ffi_export.py`, and the C source
-> is compiled **and executed** in `tests/test_ffi_export_run.py`; the CLI can do
-> the same with `polyglot export ... --backends c99 --run`. What each backend
+> is compiled **and executed** in `tests/test_ffi_export_run.py` and
+> `tests/test_ffi_export_structs.py`; the CLI can do the same with
+> `polyglot export ... --backends c99 --run`. What each backend
 > can carry is a smaller question than what the contract allows — the matrix
 > below is the answer, and a backend that cannot carry a file refuses it instead
 > of writing a file that looks complete.
@@ -24,7 +25,7 @@ for the exporter, and it is already enforced for signatures by
 | backend | artifacts | carried today | refused or limited |
 | --- | --- | --- | --- |
 | Python | `<stem>.py` | scalars, `String`, `Vec`, `Option`, `Result` | none for the contract types; the module imports the lane's runtime helpers from `backends.python.translator` |
-| C99 | `<stem>.c`, `<stem>.h` | scalars, `String`, by-value `Vec<i64>`, `Option<i64>`, `Result<i64, i64>` and `Vec<i64>` returns, with `poly_string` / `poly_vec_i64` / `poly_option_i64` / `poly_result_i64_i64`; `--run` compiles and executes | a struct is still refused; only `i64` payloads are mapped for `Option`/`Result` |
+| C99 | `<stem>.c`, `<stem>.h` | scalars, `String`, by-value `Vec<i64>`, `Option<i64>`, `Option<usize>`, `Result<i64, i64>`, `Result<i64, String>`, and `#[repr(C)]` structs with scalar fields; `--run` compiles and executes | a struct field that is itself a `String`, `Vec` or struct, or a wider `Option`/`Result` payload, is refused for this backend |
 | Zig | `<stem>.zig` | the lane's `export fn __cabi_<fn>` wrappers | not compiled here (this VM has no `zig`); the test asserts the wrapper symbol, not a build |
 
 The Python wrapper converts at the boundary: `Option<T>` becomes `None | T`,
@@ -59,9 +60,11 @@ signatures are checked.
 | `()` | `None` | `void` | `void` | — |
 | `String` | `str` | `poly_string` (UTF-8 bytes + length) | `[]const u8` | copied in, copied out; caller-owned |
 | `Option<i64>` | `int \| None` | `poly_option_i64` (tag + `some` payload) | `?i64` | copy of `i64` |
+| `Option<usize>` | `int \| None` | `poly_option_usize` (tag + `size_t` payload) | `?usize` | copy of `usize` |
 | `Result<i64, i64>` | `int`, raising the error as an exception | `poly_result_i64_i64` (tag + `ok`/`err`) | `i64!i64` | copy of `i64` |
+| `Result<i64, String>` | `int`, raising the error as an exception | `poly_result_i64_string` (tag + `ok`/`poly_string err`) | `i64![]const u8` | `ok` copied; `err` borrowed for the call and copied to the caller-owned `poly_string` |
 | `Vec<i64>` | `list[int]` | `poly_vec_i64` (pointer + length + capacity) | `[]i64` | parameter borrowed; return transfers to the caller |
-| `#[repr(C)] struct` | a generated class with attributes | the same field order as declared | `extern struct` | by value; nested drop helpers see below |
+| `#[repr(C)] struct` | a generated class with attributes | `typedef struct { ... } Name` with the declared scalar fields | `extern struct` | by value; scalar fields only |
 
 `T` in the table must itself be one of the rows above; the rules are recursive.
 
@@ -76,6 +79,11 @@ emit `<module>_<Struct>_drop`, and the caller must call it once; without that
 call the contained allocations leak. That helper is part of the contract, not
 an optimisation.
 
+The C99 exporter currently mirrors only `#[repr(C)]` structs whose fields are
+`i64`, `usize`, `f64` or `bool`. A struct with a `String`, `Vec`, enum or nested
+struct field is refused for C99 rather than written with an incomplete layout;
+the Python and Zig artifacts are still written for the same file.
+
 ### Ownership
 
 - Scalars, `String`, `Option` and `Result` payloads are copied at the boundary.
@@ -88,8 +96,12 @@ an optimisation.
   the only vector type the C header declares.
 - A returned `String` is copied into a caller-owned `poly_string`; free it with
   `<module>_string_free`. A `String` parameter is borrowed for the call only.
-- A `#[repr(C)]` struct is passed by value. If it owns a `String`/`Vec` field,
-  the caller owns the drop obligation described above.
+- A `Result<i64, String>` carries an error string without an extra copy. The
+  `poly_string` inside the result is borrowed for reading only; do not pass it
+  to `<module>_string_free`, because the lane may point at a static literal.
+- A `#[repr(C)]` struct with scalar fields is passed by value and copied at both
+  directions. The C99 exporter does not emit struct fields that own heap
+  allocation, so there is no struct-level drop obligation in this lane yet.
 - The language's borrow checker does not run across the boundary. A foreign
   caller can hold a stale `Vec` header exactly as a C caller can hold a stale
   pointer; the contract makes the obligation explicit rather than pretending a
@@ -146,11 +158,10 @@ none of them has one yet.
 1. ~~Python extension export~~ — **landed as a module, not an extension**:
    `polyglot export` writes `<stem>.py` and the tests import it. A compiled
    extension is still open.
-2. C99 export — **scalars, String and `Vec<i64>` returns landed**, with the
-   matching free helpers. A `Vec` parameter and structs are still the blocker:
-   the lane does not build a borrowed-vector parameter or an exported struct
-   drop helper yet, so the exporter refuses those files instead of writing a
-   header with no implementation.
+2. C99 export — **scalars, String, `Vec<i64>`, `Option<i64|usize>`,
+   `Result<i64, i64|String>` and `#[repr(C)]` scalar-field structs landed**,
+   with the matching free helpers and a compiler-executed test for each shape.
+   Heap-owning struct fields and wider payloads are still refused.
 3. Zig export — **source landed**; compiling it needs a `zig` toolchain and a
    `build.zig`, neither of which this VM has.
 4. Fuzz the boundary itself: call the generated Python module with extreme

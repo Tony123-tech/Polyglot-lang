@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=96c0c637e606 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=04d041577a55 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4825%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4830%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -48,10 +48,12 @@ pub fn add(a: i64, b: i64) -> i64 {
 
 `pub fn` 就係匯出面。邊啲型別可以過界寫咗喺 [docs/ffi.md](docs/ffi.md)，而
 `polyglot export examples/ffi/math.poly --out-dir build/ffi` 會寫出
-`math.py`、`math.c`／`math.h` 同 `math.zig`。Python 模組喺測試裡 import 並
+`math.py`、`math.c`／`math.h` 同 `math.zig`；`polyglot build
+examples/ffi/math.poly --all` 一個指令做齊。Python 模組喺測試裡 import 並
 真正 call；C 源碼喺測試裡編譯**並執行**，CLI 用 `polyglot export ... --backends
-c99 --run` 做同一件事。C99 標頭帶純量、`String`、`Vec<i64>`、`Option<i64>` 同
-`Result<i64, i64>`。能力矩陣——Python 帶齊合約型別，Zig 係源碼但呢部機冇
+c99 --run` 做同一件事。C99 標頭帶純量、`String`、`Vec<i64>`、`Option<i64>`、
+`Option<usize>`、`Result<i64, i64>`、`Result<i64, String>`，同埋欄位係純量嘅
+`#[repr(C)]` struct。能力矩陣——Python 帶齊合約型別，Zig 係源碼但呢部機冇
 toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫得出嘅嘢。
 
 ## 佢有咩唔同
@@ -123,8 +125,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4825 passed, 62 skipped, 847 deselected
-（`pytest -q`，收集到 5734 個之中跑 4887 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
+**目前測試狀態：** 4830 passed, 62 skipped, 847 deselected
+（`pytest -q`，收集到 5739 個之中跑 4892 個；喺冇 `cargo` 嘅 8 核 VM 上大約八
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

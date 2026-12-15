@@ -1161,6 +1161,21 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
 def cmd_build(args: argparse.Namespace) -> int:
     source_path = Path(args.file)
+    if getattr(args, "all", False):
+        from api.ffi_export import export_file
+
+        out_dir = Path(args.out_dir) if args.out_dir else source_path.parent
+        try:
+            result = export_file(source_path, out_dir, ("python", "c99", "zig"))
+        except Exception as error:  # the source is the user's input, not our bug
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        for path in result.written.values():
+            print(str(path))
+        for name, reason in result.refused.items():
+            print(f"refused {name}: {reason}", file=sys.stderr)
+        return 0 if result.ok else 1
+
     program = _load_program(str(source_path))
     backend_name = args.backend
 
@@ -2749,12 +2764,14 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Compile a .poly file. The native backend produces a Python "
             "extension module, the wasm backend writes a .wat module, and "
-            "both print the artifact path."
+            "both print the artifact path. `--all` exports the pub surface "
+            "for python, c99 and zig in one command."
         ),
         epilog=(
             "Examples:\n"
             "  polyglot build hello.poly\n"
-            "  polyglot build hello.poly --out-dir out/"
+            "  polyglot build hello.poly --out-dir out/\n"
+            "  polyglot build library.poly --all --out-dir out/"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2768,6 +2785,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    build_p.add_argument(
+        "--all",
+        action="store_true",
+        help=(
+            "Export the pub surface for python, c99 and zig at once "
+            "(writes <stem>.py, <stem>.c/.h and <stem>.zig)"
+        ),
+    )
     build_p.add_argument(
         "--backend",
         choices=["python", "native", "wasm", "zig"],

@@ -35,6 +35,7 @@
 - `test --filter` narrows generated cases to a function-name substring, skipped rows listed
 - Combinators: `Option::filter` by-reference closure, `Err(e)` binds the message, mixed `?` rejected identically
 - FFI layout: `#[repr(C)]` and `#[repr(packed)]` select layout on Rust, C99 and Zig; `#[repr(transparent)]` validation on Rust
+- FFI export now carries `Option<usize>`, `Result<i64, String>` and `#[repr(C)]` scalar-field structs into C99, with a public header that mirrors each shape and a wrapper that converts field-by-field; `polyglot build --all` writes Python, C99 and Zig in one command
 - `String::new()` lowered to a bare `new()`; the sibling of the `Vec::new()` branch, found by the benchmark set
 - Latest fixes: `check_program` import order, UTF-8 string indexing in `stdlib`, native cache manifest validation
 

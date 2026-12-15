@@ -2,6 +2,15 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
+- `polyglot export` now carries `Option<usize>`, `Result<i64, String>` and
+  `#[repr(C)]` structs with scalar fields into the C99 backend. The public
+  header mirrors each shape as its own typedef, and the wrapper converts
+  field-by-field to the lane's internal `pg_*` type, so a caller never links
+  two differently named struct tags by accident. Structs with `String`, `Vec`,
+  enum or nested struct fields are still refused for C99.
+- `polyglot build FILE --all` writes the Python, C99 and Zig export artifacts
+  in one command, sharing the `export_file` path and refusing a backend whose
+  shape it cannot carry.
 - Long fuzz runs publish `artifacts/progress.json` every 1,000 cases and on
   every five seconds, rewritten atomically; `tools/fuzz_watch.py` renders
   cases, rate, ETA and the latest fingerprints, and `--follow` refreshes it
