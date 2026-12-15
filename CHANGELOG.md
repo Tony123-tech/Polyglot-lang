@@ -2,6 +2,28 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
+Tier 2 language basics land across the lanes that claim them:
+
+- `static`/`static mut` are mutable storage on python, native and c99. Native
+  uses `std::sync::Mutex<T>` with a copy helper; c99 emits a file-scope
+  `static` instead of `static const`. Zig and wasm still refuse.
+- Labelled `break`/`continue` lower in c99 to generated `goto` labels, with
+  exit drops for the scopes being left.
+- A user `IntoIterator` now drives `for` on python (an `__iter__` bridge) and
+  native (one `.into_iter()` drain), instead of only built-in ranges and `Vec`.
+- `#[repr(C)]` on a unit enum is emitted on Rust, accepted by c99, and a
+  payload enum is refused by c99 rather than lowered as an integer.
+- Two `&mut` borrows of disjoint fields of one struct are accepted; a whole
+  value borrow still conflicts. Python now carries a real mutable reference for
+  field/index places so `*r = v` writes the field instead of a copy.
+- `pub use` re-exports, `self::`/`super::` paths and facade modules resolve in
+  the flattened module tree; a facade pulls its own dependency even when the
+  root imports only the facade.
+- Fixed arrays of scalars lower in c99 (`base name[N]`, parameters, indexing and
+  index assignment); array returns and struct fields are still refused.
+- `tests/test_tier2_language_basics.py` runs each shape, compiles and executes
+  the c99 cases through `cc`.
+
 - The C99 lane now carries every scalar width (`i8`…`i64`, `u8`…`u64`,
   `isize`, `usize`, `f32`, `f64`), with C literal suffixes so narrow arithmetic
   wraps at the declared width. `panic("...")` lowers to a `stderr` line plus

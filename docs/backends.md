@@ -165,8 +165,11 @@ union with a releasable member gets a generated `__poly_drop_*` function, and
 owned locals are released in reverse declaration order when their scope exits —
 the function tail, nested block ends, and early `return`/`break`/`continue`
 edges — with a binding moved into another `let` skipped,
-exclusive and inclusive range `for`, integer `match` over literal/wildcard
-arms with optional guards, and closures over scalar captures — a read-only
+exclusive and inclusive range `for`, labelled `break`/`continue` lowered to
+generated `goto` labels, fixed arrays of scalar elements (`base name[N]`,
+array parameters and index assignment, no array return or struct field),
+file-scope `static`/`static mut`, `#[repr(C)]` enums with unit variants, integer
+`match` over literal/wildcard arms with optional guards, and closures over scalar captures — a read-only
 scalar is captured by value and a scalar the closure assigns to by reference
 (pointer field plus pointer callback parameter), each closure lowering to a
 capture struct plus a static callback, its fat struct instance built at the
@@ -180,8 +183,8 @@ closures capturing `String`/`Vec`/struct/enum values or taking/returning
 aggregates, inline closure invocation `(|x| ...)(1)`, closures crossing the
 FFI boundary,
 non-identifier destructuring patterns,
-non-range iterators, and `const` of aggregate types or with a run-time
-initialiser. The artifact is a C translation unit
+non-range iterators (including a user `IntoIterator`), and `const` of aggregate
+types or with a run-time initialiser. The artifact is a C translation unit
 compiled with `cc` and loaded over `ctypes`; sources cache under
 `~/.cache/polyglot-c99`.
 

@@ -853,6 +853,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.291** `polyglot build FILE --all` MUST write the exporter's Python, C99 and Zig artifacts in one command, using the same `export_file` path as `polyglot export` and the same `<stem>.py`, `<stem>.c`, `<stem>.h`, `<stem>.zig` names. `--out-dir` selects the destination; without it the artifacts sit beside the source. A backend that refuses its shape is reported on stderr and MUST make the command exit 1, while a source-level error exits 2 before any artifact is written. See 10.290 and 10.128.
 - **10.292** A `let` binding without an initializer MUST be checked for definite assignment. The pass is path-sensitive at statement granularity: an `if` without an `else`, a loop that may run zero times, and a branch that does not diverge leave the binding uninitialized after the join, while an `if`/`else` whose branches both assign, an assignment before the read, or a diverging branch does not. Reading such a binding on a path that may not have assigned it MUST raise `E019` (`UninitializedReadError`) with the binding name and read position. It tracks direct name bindings (including tuple and struct patterns and function parameters), method bodies in `impl` blocks, and stops at constructs it cannot model instead of inventing an error. See 3.1 and 10.46.
 - **10.293** The C99 export lane MUST carry every scalar width `i8`–`i64`, `u8`–`u64`, `isize`, `usize`, `f32`, `f64` and `bool`, mapping each to the matching `<stdint.h>`/`<stddef.h>`/`<stdbool.h>` type. Integer literals MUST carry the suffix that keeps the declared width, so narrow arithmetic wraps at that width instead of widening through `int`. `panic("message")` in an exported function MUST lower to a message on `stderr` and `abort()`, and MUST NOT unwind into the foreign caller. `match` arms MUST accept or-patterns, guards and identifier binding patterns over scalar scrutinees; a shape the lane cannot mirror is still refused by name rather than guessed. See 10.128 and 10.290.
+- **10.294** Tier 2 language basics are shared across the lanes that claim them. Two `&mut` borrows of distinct fields or indices of one place are disjoint and MUST be accepted; a borrow of the whole place still conflicts with either. The Python lane carries a real mutable reference for a field or index place (`_MutRef`), so `*r = v` writes the place rather than a copy; `*x` where `x` is a scalar, or a guard the lane did not bind, remains `E003`/a translation error. Labelled `break`/`continue` MUST reach the named loop on python and native, and c99 lowers them to generated `goto` labels with the scope-exit drops for the abandoned blocks. A user `IntoIterator` MUST drive `for` on python (through `__iter__`) and native (through one `.into_iter()` call). `#[repr(C)]` on a unit enum MUST emit on Rust and cross a c99 function boundary as its integer representation; a payload `#[repr(C)]` enum is refused by c99. `pub use` MUST re-export one name, `self::`/`super::` MUST resolve in the flattened module tree, and a facade module MUST pull its own dependency even when the root imports only the facade. A fixed array of scalars MUST lower in c99 as `base name[N]` for a local literal, a parameter and index assignment; an array return or struct field is still refused. A `static`/`static mut` MUST be mutable storage on python, native and c99, with native using a `Mutex<T>` and c99 a file-scope `static`. See 8.23.35, 10.278 and 10.140.
 - **10.88** `polyglot explain --wiki --out FILE` MUST build a static HTML page from the explain metadata with one anchored section per code, and MUST HTML-escape every field. The page is generated from the same table `explain` prints, so a new code appears without a second edit. See 10.84.
 - **10.89** `polyglot fix --cross-backend` MUST run the file on the Python backend and then attempt the native backend. When Python accepts and native rejects, it MUST print the native code and exactly one suggested next move drawn from an explicit table; when both accept it MUST say there is no difference; a missing toolchain MUST exit 2 as unavailable and MUST NOT be reported as a rejection. Advice that has not been verified against the native translator MUST NOT be added to the table. See 10.79.
 - **10.90** The language server's completion MUST append type-aware snippets after the symbol list: `<receiver>push` on a `Vec<T>` receiver MUST offer `<receiver>.push($1)` as a snippet, and `<receiver>len` MUST offer `<receiver>.len()`. The receiver table MUST be built from typed `let` bindings and `vec![...]` initialisers in the parsed document only; a receiver whose type is not visible MUST get no snippet, because guessing would produce an edit the checker rejects. See 10.80.
@@ -1057,9 +1058,14 @@ This section is normative. Each entry MUST reference the requirement or platform
   including one nested below `main`, with each write visible to every later
   read. A `static` MUST NOT be folded as a compile-time constant even when its
   initialiser is a literal, because a `static mut` value changes at run time.
-  `static mut` is python-lane only: the native lane refuses it with `E007`, zig
-  with a named `ZigUnsupportedError`, c99 names `static mut` in its refusal, and
-  wasm reports the global it cannot resolve. See 10.278.
+  A `static mut` MUST be lowered as mutable storage on the python, native and
+  c99 lanes: python keeps the `_StaticBox` slot, native wraps it in a
+  `std::sync::Mutex<T>` and reads through a copy helper, and c99 emits a
+  file-scope `static` object rather than `static const`. The language does not
+  require `unsafe` to write one; the native `Mutex` makes the write sound, and
+  the python and c99 lanes assume single-threaded use. zig refuses it with a
+  named `ZigUnsupportedError` and wasm reports the global it cannot resolve.
+  See 10.278.
 - **8.23.36** `move |args| body` MUST parse wherever `|args| body` parses, with
   or without parameter types, and MUST capture by value at creation: a later
   write to the captured binding MUST be invisible inside the closure, while the
@@ -1309,9 +1315,10 @@ This section is normative. Each entry MUST reference the requirement or platform
   ones included, as a compile-time constant, so `bump()` lowered `COUNTER + 1`
   to `1` and two of three bumps were lost on the CLI path while the same source
   through the API counted correctly. `program_constants` now skips any item
-  whose `is_static` is set. The native lane raises `E007` naming the unsafe
-  rule, zig raises `ZigUnsupportedError`, and c99 distinguishes `static mut`
-  from `static const` in its message. See 8.23.35.
+  whose `is_static` is set. Native lowers `static mut` to a
+  `std::sync::Mutex<T>` plus a `__poly_static_read` copy helper, and c99 emits
+  a file-scope `static` object and allows assignment to it; zig still raises
+  `ZigUnsupportedError`. See 8.23.35.
 - **10.279** `move` stays an ordinary identifier everywhere else: the parser
   looks one token ahead and only treats it as a closure introducer when the next
   token opens the parameter list. `Closure.is_move` carries the flag; the python
@@ -1822,7 +1829,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4841 passed, 62 skipped, 847 deselected, 4903 of
+- `pytest -q`: 4855 passed, 62 skipped, 847 deselected, 4903 of
   5750 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug

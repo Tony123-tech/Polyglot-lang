@@ -21,7 +21,6 @@ import ast
 import pytest
 
 from backends import get_backend
-from backends.errors import UnsupportedNativePatternError
 from backends.python.translator import Translator
 from backends.rust.codegen import RustCodegen
 from compiler.analysis.const_fold import fold_constants, program_constants
@@ -57,6 +56,20 @@ fn main() {
 def test_static_reads_like_a_global(capsys):
     assert _run(STATIC_READ, capsys) == ["10", "20"]
 
+
+STATIC_MUT_NO_PRINT = """
+static mut COUNTER: i64 = 0;
+
+fn bump() -> i64 {
+    COUNTER = COUNTER + 1;
+    return COUNTER;
+}
+
+fn main() -> i64 {
+    bump();
+    bump()
+}
+"""
 
 STATIC_MUT_BUMP = """
 static mut COUNTER: i64 = 0;
@@ -103,10 +116,12 @@ def test_static_mut_writes_through_the_static_box():
     assert ".value" in source
 
 
-def test_native_refuses_static_mut_by_name():
-    with pytest.raises(UnsupportedNativePatternError) as caught:
-        get_backend("native", trusted=True).compile(parse(lex(STATIC_MUT_BUMP)))
-    assert "`static mut` is python-lane only" in str(caught.value)
+def test_native_lowers_static_mut_to_a_mutex():
+    from backends.rust.codegen import RustCodegen
+
+    text = RustCodegen().generate(parse(lex(STATIC_MUT_BUMP)))
+    assert "static COUNTER: std::sync::Mutex<i64>" in text
+    assert "*COUNTER.lock().unwrap()" in text
 
 
 def test_zig_refuses_static_mut_by_name():
@@ -115,10 +130,11 @@ def test_zig_refuses_static_mut_by_name():
     assert "`static mut` is not lowered on the zig backend" in str(caught.value)
 
 
-def test_c99_refuses_static_mut_by_name():
-    with pytest.raises(Exception) as caught:
-        get_backend("c99", trusted=True).compile(parse(lex(STATIC_MUT_BUMP)))
-    assert "`static mut`" in str(caught.value)
+def test_c99_lowers_static_mut_to_file_scope_storage():
+    from backends.c99.codegen import CCodeGen
+
+    text = CCodeGen(parse(lex(STATIC_MUT_NO_PRINT))).emit()
+    assert "static long long pg_const_COUNTER" in text
 
 
 # ---- move closures ---------------------------------------------------------

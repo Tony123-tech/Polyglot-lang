@@ -2069,6 +2069,11 @@ class RustCodegen:
         check_units(program)
         validate_program_features(program)
         program = monomorphize(program)
+        self.static_mut_names = {
+            item.name
+            for item in program.items
+            if isinstance(item, ConstDecl) and item.is_static and item.is_mut
+        }
         self._written_traits = _written_traits(program)
         self._hash_struct_names: set[str] = set()
         self._ord_struct_names: set[str] = set()
@@ -2092,6 +2097,9 @@ class RustCodegen:
         self.foreign_fns = {}
         self._foreign_decls = set()
         self.iterator_types: set[str] = set()
+        # Types with `impl IntoIterator`: `for` must call `into_iter()` once
+        # and drain the returned iterator, not iterate the container itself.
+        self.into_iter_types: set[str] = set()
         self._iter_temps = 0
         self.pyclass_names = set()
         self.generic_struct_names = set()
@@ -2199,6 +2207,12 @@ class RustCodegen:
                     and item.trait.name == "Iterator"
                 ):
                     self.iterator_types.add(target)
+                if (
+                    target is not None
+                    and isinstance(item.trait, TypeName)
+                    and item.trait.name == "IntoIterator"
+                ):
+                    self.into_iter_types.add(target)
                 if target is not None:
                     for method in item.items:
                         if isinstance(method, FnDecl):
@@ -2246,6 +2260,18 @@ class RustCodegen:
         for line in _RUNTIME_PREFIX.strip().splitlines():
             self.emit(line)
         self.emit()
+        if self.static_mut_names:
+            # A mutable static lives behind a Mutex so two threads cannot race
+            # it. Reads copy out under a short lock; writes take the lock for
+            # the assignment only (Tier 2.1).
+            self.emit(
+                "fn __poly_static_read<T: Copy>(cell: &std::sync::Mutex<T>) -> T {"
+            )
+            self.indent()
+            self.emit("*cell.lock().unwrap()")
+            self.dedent()
+            self.emit("}")
+            self.emit()
         self._end_fragment("runtime", runtime_start)
 
         structs = [item for item in program.items if isinstance(item, StructDecl)]
@@ -3022,6 +3048,11 @@ class RustCodegen:
         self.set_origin(e)
         if any(attr.name == "non_exhaustive" for attr in e.attributes):
             self.emit("#[non_exhaustive]")
+        if any(
+            attr.name == "repr" and (attr.args or "").strip().lower() == "c"
+            for attr in e.attributes
+        ):
+            self.emit("#[repr(C)]")
         is_unit_enum = all(variant.fields is None for variant in e.variants)
         if is_unit_enum:
             self.exported_classes.append(e.name)
@@ -3115,17 +3146,14 @@ class RustCodegen:
         self._in_pymethods = False
 
     def generate_const(self, c: ConstDecl) -> None:
-        if c.is_static and c.is_mut:
-            raise UnsupportedNativePatternError(
-                "`static mut` is python-lane only: a mutable global in Rust "
-                "needs an unsafe block at every read and write, which the "
-                "language surface does not carry",
-                c.line,
-                c.col,
-                getattr(c, "span", None),
-            )
         ty = self.type_to_rust(c.ty) if c.ty else "_"
         val = self.expr_to_rust(c.value)
+        if c.is_static and c.is_mut:
+            self.emit(
+                f"static {c.name}: std::sync::Mutex<{ty}> = "
+                f"std::sync::Mutex::new({val});"
+            )
+            return
         keyword = "static" if c.is_static else "const"
         self.emit(f"{keyword} {c.name}: {ty} = {val};")
 
@@ -3250,24 +3278,40 @@ class RustCodegen:
             elif isinstance(expr, MatchExpr):
                 self._emit_match(expr, as_stmt=True)
             elif isinstance(expr, Assign):
-                if isinstance(expr.target, Ident):
-                    self._check_type_boundary(
-                        self._expr_type(expr.value),
-                        self.binding_types.get(expr.target.name),
-                        expr.value,
+                if isinstance(expr.target, Ident) and expr.target.name in getattr(
+                    self, "static_mut_names", set()
+                ):
+                    self.emit(
+                        f"*{expr.target.name}.lock().unwrap() = "
+                        f"{self.expr_to_rust(expr.value)};"
                     )
-                target = expr.target
-                value = self.expr_to_rust(expr.value)
-                place = self._union_place(target)
-                if place is not None:
-                    self.emit(f"unsafe {{ {place} = {value}; }}")
                 else:
-                    self.emit(f"{self.expr_to_rust(target)} = {value};")
+                    if isinstance(expr.target, Ident):
+                        self._check_type_boundary(
+                            self._expr_type(expr.value),
+                            self.binding_types.get(expr.target.name),
+                            expr.value,
+                        )
+                    target = expr.target
+                    value = self.expr_to_rust(expr.value)
+                    place = self._union_place(target)
+                    if place is not None:
+                        self.emit(f"unsafe {{ {place} = {value}; }}")
+                    else:
+                        self.emit(f"{self.expr_to_rust(target)} = {value};")
             elif isinstance(expr, CompoundAssign):
-                self.emit(
-                    f"{self.expr_to_rust(expr.target)} {expr.op} "
-                    f"{self.expr_to_rust(expr.value)};"
-                )
+                if isinstance(expr.target, Ident) and expr.target.name in getattr(
+                    self, "static_mut_names", set()
+                ):
+                    self.emit(
+                        f"*{expr.target.name}.lock().unwrap() {expr.op} "
+                        f"{self.expr_to_rust(expr.value)};"
+                    )
+                else:
+                    self.emit(
+                        f"{self.expr_to_rust(expr.target)} {expr.op} "
+                        f"{self.expr_to_rust(expr.value)};"
+                    )
             elif isinstance(expr, Return):
                 if expr.value is None:
                     self.emit("return;")
@@ -3905,12 +3949,17 @@ class RustCodegen:
         pat = self.pattern_to_rust(f.pattern)
         label = f"'{f.label}: " if f.label else ""
         receiver = self.expr_to_rust(f.iter)
-        if self._expr_type(f.iter) in self.iterator_types:
+        iter_type = self._expr_type(f.iter)
+        if iter_type in self.iterator_types or iter_type in self.into_iter_types:
             # A user type that implements the language `Iterator` trait has no
             # Rust `IntoIterator`, so the loop drains it through `next()`.
+            # `IntoIterator` first performs the language conversion.
             temp = f"__polyglot_iter_{self._iter_temps}"
             self._iter_temps += 1
-            self.emit(f"let mut {temp} = {receiver};")
+            if iter_type in self.into_iter_types:
+                self.emit(f"let mut {temp} = {receiver}.into_iter();")
+            else:
+                self.emit(f"let mut {temp} = {receiver};")
             self.emit(f"{label}while let Some({pat}) = {temp}.next() {{")
         else:
             self.emit(f"{label}for {pat} in {receiver} {{")
@@ -4084,6 +4133,8 @@ class RustCodegen:
         if isinstance(e, LitBool):
             return "true" if e.value else "false"
         if isinstance(e, Ident):
+            if e.name in getattr(self, "static_mut_names", set()):
+                return f"__poly_static_read(&{e.name})"
             return e.name
         if isinstance(e, Path):
             if tuple(e.segments) in PYTHON_LANE_ONLY_PATHS:

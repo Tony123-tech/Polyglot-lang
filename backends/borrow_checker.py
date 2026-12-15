@@ -404,7 +404,14 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         return None
 
     def path_conflicts(left: str, right: str) -> bool:
-        """Whether two places overlap: equal or ancestor/descendant."""
+        """Whether two places overlap: equal or ancestor/descendant.
+
+        Two distinct fields of one struct are disjoint places: `p.x` and
+        `p.y` may be borrowed mutably at the same time. The prefix test
+        therefore only treats a *field chain* as an ancestor when the
+        shorter place is the receiver itself (`p` vs `p.x`); `p.x` is not an
+        ancestor of `p.y`.
+        """
         return (
             left == right
             or left.startswith(right + ".")
@@ -428,7 +435,13 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             if not borrows[t]:
                 del borrows[t]
 
-    def readable(n: str, node: Node, *, new_borrow: bool = False) -> None:
+    def readable(
+        n: str,
+        node: Node,
+        *,
+        new_borrow: bool = False,
+        check_borrows: bool = True,
+    ) -> None:
         state = states.get(n)
         moved_line = state_at.get(n, 0)
         if state == "dropped":
@@ -458,6 +471,9 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 headline=f"use of moved value: `{n}`",
                 move_span=state_span.get(n),
             )
+
+        if not check_borrows:
+            return
 
         # A place under a live `&mut` belongs to that borrow: reading it, let
         # alone borrowing it again, is the conflict rustc calls E0499/E0502.
@@ -839,7 +855,10 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     and (place := place_path(v.operand)) is not None
                 ):
                     root = place.split(".", 1)[0]
-                    readable(root, v, new_borrow=True)
+                    # Check the root's move/drop state, but not the root's
+                    # whole-value borrows: borrowing `p.x` does not conflict
+                    # with a live borrow of the disjoint `p.y`.
+                    readable(root, v, new_borrow=True, check_borrows=False)
                     held = [
                         h
                         for h in live_borrows(place, v.line)

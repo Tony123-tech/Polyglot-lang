@@ -22,6 +22,7 @@ from compiler.core.ast_nodes import (
     Item,
     ModDecl,
     Program,
+    UseDecl,
 )
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
@@ -373,6 +374,40 @@ def _expand_items(
             modules.update(imported.modules)
             merged_lines.update(imported.source_lines)
             continue
+        if isinstance(item, UseDecl):
+            # `pub use inner::answer;` re-exports a name from a module the
+            # current file never imported directly. Resolve the head as a
+            # module when a matching source file exists, so a facade module
+            # can pull its own dependency into the flattened tree (Tier 2.7).
+            segments = item.path.split("::")
+            if len(segments) >= 2 and segments[0] not in {"self", "super"}:
+                try:
+                    used_path = resolve_import(segments[0], False, abs_path.parent)
+                except IncludeNotFoundError:
+                    used_path = None
+                if used_path is not None and Path(used_path).exists():
+                    try:
+                        used = load_program(
+                            used_path,
+                            _stack=stack,
+                            _std_included=std_included,
+                        )
+                    except IncludeCycleError as e:
+                        if (
+                            e.line == 1
+                            and e.col == 1
+                            and e.source_path
+                            in (
+                                None,
+                                abs_path,
+                                Path(used_path).resolve(),
+                            )
+                        ):
+                            raise _wrap_include_error(e, item, abs_path) from e
+                        raise
+                    expanded.extend(used.items)
+                    modules.update(used.modules)
+                    merged_lines.update(used.source_lines)
         modules[id(item)] = _module_origin(abs_path)
         expanded.append(item)
     return expanded

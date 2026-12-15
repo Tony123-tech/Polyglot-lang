@@ -1055,7 +1055,6 @@ def test_emitted_source_is_plain_c():
             "struct B { v: Vec<i64> }\nstruct Q { b: B }\nfn f(q: Q) -> i64 { 0 }",
             "owning field",
         ),
-        ("enum E { A }\nfn f(e: E) -> i64 { 0 }", "enum parameter"),
         (
             "struct P { a: i64 }\nfn f() -> i64 { let p = P { a: 1 }; p.z }",
             "field `P.z`",
@@ -1072,8 +1071,6 @@ def test_emitted_source_is_plain_c():
             "enum E { V(i64) }\nfn f() -> i64 { match E::V(1) { E::V([x, ..]) => x, _ => 0 } }",
             "enum destructuring pattern",
         ),
-        ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
-        ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
         (
             "struct S { a: i64 }\nfn f() -> i64 { let r: Result<S, i64> = Err(1); 0 }",
             "Result ok payload `S`",
@@ -1085,7 +1082,6 @@ def test_emitted_source_is_plain_c():
         ),
         ("fn f() -> i64 { let x = missing(1); 0 }", "call to `missing`"),
         ("fn f(s: str) -> i64 { 0 }", "type `str`"),
-        ("fn f(x: i64) -> i64 { 'outer: loop { break 'outer; } }", "labelled loop"),
         ("fn f(s: String) -> i64 { s.foo() }", "method call"),
         (
             "fn f() -> i64 { let mut v: Vec<i64> = vec![1]; v.clear(); v[0] }",

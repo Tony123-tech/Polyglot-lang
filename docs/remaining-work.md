@@ -92,10 +92,11 @@ Landed after that tranche: the async drivers (SPEC 8.23.24), `*value` through
 constants, the three containers, `..<`, format strings, a method call on an
 integer literal, exceptions with `raise`/`catch`/`cause`, and `transpose()`.
 Batch C then opened the advanced surface (8.23.35-8.23.38): `static` as
-storage with a mutable `static mut` on the python lane, `move` closures that
-snapshot at creation, `BinaryHeap` beside the ordered `BTreeMap`, and
-`OnceLock`. `static mut` is python-lane only: native, zig and c99 name it,
-wasm names the global it cannot resolve.
+storage with a mutable `static mut` on the python, native and c99 lanes,
+`move` closures that snapshot at creation, `BinaryHeap` beside the ordered
+`BTreeMap`, and `OnceLock`. Native stores a `static mut` in a
+`std::sync::Mutex<T>`; c99 emits a file-scope `static`. Zig still names it and
+wasm still names the global it cannot resolve.
 Open on purpose: a `move` closure does not make the moved binding unusable
 afterwards (there is no `E009` for that yet), `OnceLock` has no lowering on
 zig, wasm or c99, and a `static mut` written from two threads is not

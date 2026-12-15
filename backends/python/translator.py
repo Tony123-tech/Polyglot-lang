@@ -3944,8 +3944,40 @@ def _runtime_manual_new(value) -> _ManuallyDrop:
     return _ManuallyDrop(value)
 
 
+class _MutRef:
+    """A settable view of one place (`&mut p.x`, `&mut xs[i]`).
+
+    Scalar values are immutable in Python, so a plain `p.x` would copy on
+    assignment and break the borrow. The proxy keeps a getter/setter pair and
+    lets `*r` read and `*r = v` write the original place.
+    """
+
+    __slots__ = ("_get", "_set")
+
+    def __init__(self, get, set_) -> None:
+        self._get = get
+        self._set = set_
+
+    def get(self):
+        return self._get()
+
+    def set(self, value) -> None:
+        self._set(value)
+
+
+def _runtime_field_ref(obj, field: str) -> _MutRef:
+    return _MutRef(
+        lambda: getattr(obj, field),
+        lambda value: setattr(obj, field, value),
+    )
+
+
+def _runtime_index_ref(seq, index) -> _MutRef:
+    return _MutRef(lambda: seq[index], lambda value: seq.__setitem__(index, value))
+
+
 def _runtime_deref_store(target, value) -> None:
-    if isinstance(target, (_CellGuard, _MutexGuard)):
+    if isinstance(target, (_CellGuard, _MutexGuard, _MutRef)):
         target.set(value)
         return
     raise TypeError("dereference assignment target is not a mutable slot")
@@ -4448,6 +4480,8 @@ def _runtime_channel_new() -> tuple[_Sender, _Receiver]:
 
 
 def _runtime_deref(value):
+    if isinstance(value, _MutRef):
+        return value.get()
     if isinstance(value, _Strong):
         return value.value
     if isinstance(value, (_CellGuard, _MutexGuard)):
@@ -4598,6 +4632,8 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_mem_forget"] = _runtime_mem_forget
     ns["_scope_drop"] = _scope_drop
     ns["_polyglot_deref"] = _runtime_deref
+    ns["_field_ref"] = _runtime_field_ref
+    ns["_index_ref"] = _runtime_index_ref
     ns["_pin_new"] = _runtime_pin_new
     ns["_phantom_data"] = _runtime_phantom_data
     ns["_catch_unwind"] = _runtime_catch_unwind
@@ -4988,6 +5024,9 @@ class Translator:
         # struct its field steps run on. `_binding_types` records only "Option".
         self._option_value_types: dict[str, str] = {}
         self._immutable_bindings: set[str] = set()
+        #: Bindings whose annotation is a reference (`&T` / `&mut T`); only
+        #: those may be the target under a `*` assignment (Tier 2.6).
+        self._reference_bindings: set[str] = set()
         # R1-5: bindings whose value is a string the front end can name. An
         # annotation goes through `_binding_types`; `let s = "hi"` does not,
         # so the method check needs this extra map to refuse `s.lenth()`.
@@ -5699,6 +5738,8 @@ class Translator:
             )
         if name == "self":
             return ast.arg(arg="self", annotation=None)
+        if isinstance(p.ty, TypeRef):
+            self._reference_bindings.add(name)
         return ast.arg(arg=name, annotation=self._type_or_object(p.ty))
 
     def translate_block_as_fn_body(self, block: Block) -> list[ast.stmt]:
@@ -5995,6 +6036,46 @@ class Translator:
                         )
                     )
             methods.extend(self._inherited_defaults(impl, methods))
+            trait_name = (
+                self._type_name_of(impl.trait) if impl.trait is not None else None
+            )
+            if trait_name == "IntoIterator" and not any(
+                isinstance(m, ast.FunctionDef) and m.name == "__iter__" for m in methods
+            ):
+                # Python's `for` asks for `__iter__`, while the language
+                # protocol names the conversion `into_iter` (Tier 2.3).
+                # Bridge the two so `for x in custom` drains the returned
+                # iterator instead of failing with "not iterable".
+                methods.append(
+                    ast.FunctionDef(
+                        name="__iter__",
+                        args=ast.arguments(
+                            posonlyargs=[],
+                            args=[ast.arg(arg="self")],
+                            vararg=None,
+                            kwonlyargs=[],
+                            kw_defaults=[],
+                            kwarg=None,
+                            defaults=[],
+                        ),
+                        body=[
+                            ast.Return(
+                                value=ast.Call(
+                                    func=ast.Attribute(
+                                        value=ast.Name(id="self", ctx=ast.Load()),
+                                        attr="into_iter",
+                                        ctx=ast.Load(),
+                                    ),
+                                    args=[],
+                                    keywords=[],
+                                )
+                            )
+                        ],
+                        decorator_list=[],
+                        returns=None,
+                        type_comment=None,
+                    )
+                )
             return methods
         finally:
             self._current_impl_type = previous_impl_type
@@ -6949,7 +7030,12 @@ class Translator:
         value = self.translate_expr(e.value)
         if isinstance(e.target, Unary) and e.target.op == "*":
             if not self._is_map_slot_expr(e.target.operand):
-                if not self._is_cell_guard_expr(e.target.operand):
+                operand = e.target.operand
+                if (
+                    isinstance(operand, Ident)
+                    and operand.name not in self._reference_bindings
+                    and operand.name not in getattr(self, "_cell_guard_bindings", ())
+                ):
                     raise TranslateError(
                         "dereference assignment target is not a mutable map slot",
                         e.line,
@@ -7046,11 +7132,26 @@ class Translator:
             )
         if isinstance(e.target, Unary) and e.target.op == "*":
             if not self._is_map_slot_expr(e.target.operand):
-                raise TranslateError(
-                    "dereference assignment target is not a mutable map slot",
-                    e.line,
-                    e.col,
-                )
+                operand = e.target.operand
+                if (
+                    isinstance(operand, Ident)
+                    and operand.name not in self._reference_bindings
+                    and operand.name not in getattr(self, "_cell_guard_bindings", ())
+                ):
+                    raise TranslateError(
+                        "dereference assignment target is not a mutable map slot",
+                        e.line,
+                        e.col,
+                    )
+                return [
+                    ast.Expr(
+                        value=ast.Call(
+                            func=ast.Name(id="_deref_store", ctx=ast.Load()),
+                            args=[self.translate_expr(e.target.operand), value],
+                            keywords=[],
+                        )
+                    )
+                ]
             return [
                 ast.Expr(
                     value=ast.Call(
@@ -7309,6 +7410,13 @@ class Translator:
         else:
             self._immutable_bindings.add(s.pattern.name)
         numeric_type = self._numeric_type_name(s.ty)
+        # `let r: &mut i64 = &mut p.x;` holds a reference proxy. Casting it to
+        # i64 here would call int(proxy) and detach it from the place.
+        is_reference_binding = isinstance(s.ty, TypeRef)
+        if is_reference_binding:
+            self._reference_bindings.add(s.pattern.name)
+        else:
+            self._reference_bindings.discard(s.pattern.name)
         inferred_type = self._known_expr_type(s.value) if s.value is not None else None
         self._check_map_key(s.ty, s.line, s.col)
         self._check_type_boundary(
@@ -7329,7 +7437,7 @@ class Translator:
             self._string_bindings.add(s.pattern.name)
         else:
             self._string_bindings.discard(s.pattern.name)
-        if numeric_type is not None:
+        if numeric_type is not None and not is_reference_binding:
             self._numeric_types[s.pattern.name] = numeric_type
         else:
             self._numeric_types.pop(s.pattern.name, None)
@@ -7369,7 +7477,7 @@ class Translator:
             value = ast.Call(
                 func=ast.Name(id="list", ctx=ast.Load()), args=[value], keywords=[]
             )
-        if numeric_type is not None:
+        if numeric_type is not None and not is_reference_binding:
             value = self._coerce_numeric(value, numeric_type)
         binding_type = (
             self._binding_type_with_nested(s.ty)
@@ -13789,7 +13897,29 @@ class Translator:
                 args=[operand],
                 keywords=[],
             )
-        if e.op in ("&", "&mut"):
+        if e.op == "&mut":
+            # A mutable borrow of a place has to remain a handle, not a copy:
+            # `*r = v` must write the field or element the borrow names.
+            if isinstance(e.operand, Field):
+                return ast.Call(
+                    func=ast.Name(id="_field_ref", ctx=ast.Load()),
+                    args=[
+                        self.translate_expr(e.operand.receiver),
+                        ast.Constant(value=e.operand.name),
+                    ],
+                    keywords=[],
+                )
+            if isinstance(e.operand, Index):
+                return ast.Call(
+                    func=ast.Name(id="_index_ref", ctx=ast.Load()),
+                    args=[
+                        self.translate_expr(e.operand.receiver),
+                        self.translate_expr(e.operand.index),
+                    ],
+                    keywords=[],
+                )
+            return operand
+        if e.op == "&":
             return operand
         raise TranslateError(f"unknown unary op {e.op}", e.line, e.col)
 

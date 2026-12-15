@@ -1038,6 +1038,9 @@ class UseDecl(Node):
     path: str
     #: `use utils::parse as p;` binds `p`; None means the leaf name.
     alias: str | None = None
+    #: `pub use outer::Thing;` makes the name visible to importers of this
+    #: module, not just to this file (Tier 2.7).
+    is_pub: bool = False
 
 
 @dataclass

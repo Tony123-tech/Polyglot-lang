@@ -552,6 +552,11 @@ class CCodeGen:
     #: Annotation-driven `Vec` type for an empty `vec![]` in this `let`.
     _vec_hint: str | None = None
     _in_loop: int = 0
+    #: Active loops: (user label or None, break label, continue label,
+    #: body-scope index). A labelled `break`/`continue` searches this stack
+    #: (Tier 2.2).
+    _loop_frames: list[dict[str, object]] = field(default_factory=list)
+    _label_counter: int = 0
     #: Trait name -> its object-safe method signatures, in declaration order.
     #: Only `&self` methods with no parameters and a scalar result are kept;
     #: anything richer is refused when the definition is read.
@@ -1036,6 +1041,8 @@ class CCodeGen:
                     (fname, self._type_of(fty, item.line))
                     for fname, fty, _pub in item.fields
                 ]
+                if any(self._is_array_type(ct) for _f, ct in self._structs[item.name]):
+                    raise C99UnsupportedError("array field in a struct", item.line)
                 if any(
                     attr.name == "repr"
                     and "packed"
@@ -1058,6 +1065,15 @@ class CCodeGen:
             elif isinstance(item, A.EnumDecl):
                 if item.generics:
                     raise C99UnsupportedError("generic enum", item.line)
+                if any(
+                    attr.name == "repr" and (attr.args or "").strip().lower() == "c"
+                    for attr in item.attributes
+                ) and any(variant.fields is not None for variant in item.variants):
+                    raise C99UnsupportedError(
+                        "`#[repr(C)]` enum with a payload (a C enum has only "
+                        "unit variants)",
+                        item.line,
+                    )
                 variants: list[_EnumVariant] = []
                 for variant in item.variants:
                     if variant.fields is None:
@@ -1121,12 +1137,12 @@ class CCodeGen:
                     )
                 params[index] = "char *"
             ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
+            if self._is_array_type(ret):
+                raise C99UnsupportedError("array return value", item.line)
             owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
             owned_vec = self._is_vec_type(ret)
-            if any(self._is_enum_type(p) for p in params):
-                raise C99UnsupportedError("enum parameter", item.line)
-            if self._is_enum_type(ret):
-                raise C99UnsupportedError("enum return value", item.line)
+            # A C `typedef enum` is a plain integer: unit enums cross the
+            # function boundary like any scalar (Tier 2.4).
             for candidate in params:
                 if self._is_struct_type(candidate) and self._struct_owns_heap(
                     candidate, item.line
@@ -1179,9 +1195,10 @@ class CCodeGen:
         for item in self.program.items:
             if not isinstance(item, A.ConstDecl):
                 continue
-            if item.is_static:
-                name = "`static mut`" if item.is_mut else "`static const`"
-                raise C99UnsupportedError(name, item.line)
+            if item.is_static and item.is_mut and item.ty is None:
+                raise C99UnsupportedError(
+                    "`static mut` without a type annotation", item.line
+                )
             if item.ty is not None:
                 self._register_const(item, self._type_of(item.ty, item.line))
             else:
@@ -1698,8 +1715,12 @@ class CCodeGen:
                     item.line,
                 )
             # A pointer type already carries `const` on the pointee; adding
-            # another before it would be a duplicate qualifier.
-            storage = "static" if var.c_type == STRING_C_TYPE else "static const"
+            # another before it would be a duplicate qualifier. A mutable
+            # static is the one file-scope object that stays writable.
+            if item.is_static and item.is_mut:
+                storage = "static"
+            else:
+                storage = "static" if var.c_type == STRING_C_TYPE else "static const"
             lines.append(f"{storage} {var.c_type} {var.c_name} = {text};")
             self._visible_consts.add(name)
             lines.append("")
@@ -2330,9 +2351,33 @@ class CCodeGen:
             if index in sig.ptr_params
             else f"{type_} *a{index}"
             if index in sig.mut_ptr_params
-            else f"{type_} a{index}"
+            else (
+                CCodeGen._decl(type_, f"a{index}")
+                if CCodeGen._is_array_type(type_)
+                else f"{type_} a{index}"
+            )
             for index, type_ in enumerate(sig.param_types)
         )
+
+    @staticmethod
+    def _is_array_type(c_type: str | None) -> bool:
+        return bool(c_type) and "[" in c_type and "]" in c_type
+
+    @staticmethod
+    def _array_element_type(c_type: str) -> str:
+        return c_type.split("[", 1)[0]
+
+    @staticmethod
+    def _array_length_of(c_type: str) -> int:
+        return int(c_type.split("[", 1)[1].rstrip("]"))
+
+    def _array_length(self, ty: A.TypeArray, line: int) -> int:
+        size = ty.size
+        if not isinstance(size, A.LitInt) or size.value <= 0:
+            raise C99UnsupportedError(
+                "array length must be a positive integer literal", line
+            )
+        return size.value
 
     def _type_of(self, ty: A.Type | None, line: int) -> str:
         """Map a Polyglot type onto a C type, or refuse."""
@@ -2343,6 +2388,11 @@ class CCodeGen:
             return dyn_type
         if isinstance(ty, A.TypeUnit):
             return "void"
+        if isinstance(ty, A.TypeArray):
+            base = self._type_of(ty.inner, line)
+            if "[" in base or base == "void":
+                raise C99UnsupportedError("array element type", line)
+            return f"{base}[{self._array_length(ty, line)}]"
         if isinstance(ty, A.TypeName):
             if ty.name in self._unions:
                 return f"pg_{ty.name}"
@@ -2545,22 +2595,30 @@ class CCodeGen:
                 ]
             return [f"{indent}return {expr};"]
         if isinstance(stmt, A.Break):
-            if stmt.label is not None:
-                raise C99UnsupportedError("labelled break", stmt.line)
             if stmt.value is not None:
                 raise C99UnsupportedError("`break` with a value", stmt.line)
             if not self._in_loop:
                 raise C99UnsupportedError("`break` outside a loop", stmt.line)
+            if stmt.label is not None:
+                frame = self._loop_frame(stmt.label, stmt.line)
+                loop_body = int(frame["body_index"])
+                drops = self._drops_from(loop_body, indent)
+                self._mark_terminated(loop_body)
+                return [*drops, f"{indent}goto {frame['break_label']};"]
             loop_body = self._innermost_loop_body()
             drops = self._drops_from(loop_body, indent) if loop_body >= 0 else []
             if loop_body >= 0:
                 self._mark_terminated(loop_body)
             return [*drops, f"{indent}break;"]
         if isinstance(stmt, A.Continue):
-            if stmt.label is not None:
-                raise C99UnsupportedError("labelled continue", stmt.line)
             if not self._in_loop:
                 raise C99UnsupportedError("`continue` outside a loop", stmt.line)
+            if stmt.label is not None:
+                frame = self._loop_frame(stmt.label, stmt.line)
+                loop_body = int(frame["body_index"])
+                drops = self._drops_from(loop_body, indent)
+                self._mark_terminated(loop_body + 1)
+                return [*drops, f"{indent}goto {frame['continue_label']};"]
             loop_body = self._innermost_loop_body()
             drops = self._drops_from(loop_body, indent) if loop_body >= 0 else []
             # Nested blocks entered this iteration are exited too, but the loop
@@ -2656,6 +2714,30 @@ class CCodeGen:
                     owned_list.remove(source_var)
         self._counter += 1
         c_name = f"v{self._counter}_{stmt.pattern.name}"
+        if self._is_array_type(c_type):
+            if not isinstance(stmt.value, A.ArrayExpr):
+                raise C99UnsupportedError(
+                    "array binding must be initialised by an array literal",
+                    stmt.line,
+                )
+            expected = self._array_element_type(c_type)
+            if len(stmt.value.elems) != self._array_length_of(c_type):
+                raise C99UnsupportedError(
+                    "array literal length does not match its annotation",
+                    stmt.line,
+                )
+            for elem in stmt.value.elems:
+                if self._infer(elem) != expected:
+                    raise C99UnsupportedError("array literal element type", stmt.line)
+            rendered = ", ".join(self._expr(elem) for elem in stmt.value.elems)
+            new_var = _Var(c_name=c_name, c_type=c_type)
+            self._scopes[-1][stmt.pattern.name] = new_var
+            decl = (
+                self._decl(c_type, c_name)
+                if self._is_array_type(c_type)
+                else f"{c_type} {c_name}"
+            )
+            return [f"{indent}{decl} = {{ {rendered} }};"]
         owned_string = concat_string or owned_ret_call
         owned_vec = owned_vec_call
         decl_type = "char *" if owned_string else c_type
@@ -2675,8 +2757,18 @@ class CCodeGen:
         if value is None:
             # C has no uninitialised-but-declared form worth relying on; `= 0`
             # keeps the emitted code deterministic under -O2 and under valgrind.
-            return [f"{indent}{decl_type} {c_name} = 0;"]
-        return [f"{indent}{decl_type} {c_name} = {value};"]
+            decl = (
+                self._decl(decl_type, c_name)
+                if self._is_array_type(decl_type)
+                else f"{decl_type} {c_name}"
+            )
+            return [f"{indent}{decl} = 0;"]
+        decl = (
+            self._decl(decl_type, c_name)
+            if self._is_array_type(decl_type)
+            else f"{decl_type} {c_name}"
+        )
+        return [f"{indent}{decl} = {value};"]
 
     def _emit_let_dyn(
         self, stmt: A.LetStmt, dyn_type: str, *, indent: str
@@ -2932,9 +3024,39 @@ class CCodeGen:
             return lines
         raise C99UnsupportedError("`else` branch that is not a block", node.line)
 
+    def _loop_frame(self, label: str | None, line: int) -> dict[str, object]:
+        if label is None:
+            if not self._loop_frames:
+                raise C99UnsupportedError("`break`/`continue` outside a loop", line)
+            return self._loop_frames[-1]
+        for frame in reversed(self._loop_frames):
+            if frame["label"] == label:
+                return frame
+        raise C99UnsupportedError(f"unknown loop label `'{label}`", line)
+
+    def _begin_loop_frame(
+        self, node: A.Loop | A.While | A.For
+    ) -> dict[str, object] | None:
+        if node.label is None:
+            return None
+        self._label_counter += 1
+        key = f"{node.label}_{self._label_counter}"
+        frame = {
+            "label": node.label,
+            "break_label": f"__pg_break_{key}",
+            "continue_label": f"__pg_continue_{key}",
+        }
+        self._loop_frames.append(frame)
+        return frame
+
+    def _end_loop_frame(self, frame: dict[str, object] | None) -> None:
+        if frame is not None:
+            self._loop_frames.pop()
+
     def _emit_while(self, node: A.While, *, indent: str) -> list[str]:
-        if node.label is not None:
-            raise C99UnsupportedError("labelled loop", node.line)
+        frame = self._begin_loop_frame(node)
+        if frame is not None:
+            frame["body_index"] = len(self._scopes)
         lines = [f"{indent}while ({self._expr(node.cond)}) {{"]
         self._in_loop += 1
         try:
@@ -2948,11 +3070,20 @@ class CCodeGen:
             )
         finally:
             self._in_loop -= 1
-        lines.append(f"{indent}}}")
+        if frame is not None:
+            lines.append(f"{indent}    {frame['continue_label']}: ;")
+            lines.append(f"{indent}}}")
+            lines.append(f"{indent}{frame['break_label']}: ;")
+            self._end_loop_frame(frame)
+        else:
+            lines.append(f"{indent}}}")
         return lines
 
     def _emit_for_vec(self, node: A.For, var: _Var, *, indent: str) -> list[str]:
         """`for x in v` over a by-value `Vec<i64>` parameter or local."""
+        frame = self._begin_loop_frame(node)
+        if frame is not None:
+            frame["body_index"] = len(self._scopes) + 1
         if var.c_type != self._vec_c_type("long long"):
             raise C99UnsupportedError("`for` over a non-i64 `Vec`", node.line)
         self._counter += 1
@@ -2981,12 +3112,19 @@ class CCodeGen:
             self._in_loop -= 1
             self._pop_scope()
         lines.append(f"{indent}    }}")
-        lines.append(f"{indent}}}")
+        if frame is not None:
+            lines.append(f"{indent}    {frame['continue_label']}: ;")
+            lines.append(f"{indent}}}")
+            lines.append(f"{indent}{frame['break_label']}: ;")
+            self._end_loop_frame(frame)
+        else:
+            lines.append(f"{indent}}}")
         return lines
 
     def _emit_loop(self, node: A.Loop, *, indent: str) -> list[str]:
-        if node.label is not None:
-            raise C99UnsupportedError("labelled loop", node.line)
+        frame = self._begin_loop_frame(node)
+        if frame is not None:
+            frame["body_index"] = len(self._scopes)
         lines = [f"{indent}while (1) {{"]
         self._in_loop += 1
         try:
@@ -3000,12 +3138,19 @@ class CCodeGen:
             )
         finally:
             self._in_loop -= 1
-        lines.append(f"{indent}}}")
+        if frame is not None:
+            lines.append(f"{indent}    {frame['continue_label']}: ;")
+            lines.append(f"{indent}}}")
+            lines.append(f"{indent}{frame['break_label']}: ;")
+            self._end_loop_frame(frame)
+        else:
+            lines.append(f"{indent}}}")
         return lines
 
     def _emit_for(self, node: A.For, *, indent: str) -> list[str]:
-        if node.label is not None:
-            raise C99UnsupportedError("labelled loop", node.line)
+        frame = self._begin_loop_frame(node)
+        if frame is not None:
+            frame["body_index"] = len(self._scopes)
         if not isinstance(node.pattern, A.PatIdent):
             raise C99UnsupportedError("destructuring loop pattern", node.line)
         if isinstance(node.iter, A.Ident):
@@ -3044,7 +3189,13 @@ class CCodeGen:
         finally:
             self._in_loop -= 1
             self._pop_scope()
-        lines.append(f"{indent}}}")
+        if frame is not None:
+            lines.append(f"{indent}    {frame['continue_label']}: ;")
+            lines.append(f"{indent}}}")
+            lines.append(f"{indent}{frame['break_label']}: ;")
+            self._end_loop_frame(frame)
+        else:
+            lines.append(f"{indent}}}")
         return lines
 
     # ---- expressions -------------------------------------------------------
@@ -3054,13 +3205,17 @@ class CCodeGen:
             if node.name in self._consts and not any(
                 node.name in scope for scope in self._scopes
             ):
-                raise C99UnsupportedError(
-                    f"assignment to `const` `{node.name}`", node.line
-                )
+                const = self._const_items.get(node.name)
+                if const is None or not (const.is_static and const.is_mut):
+                    raise C99UnsupportedError(
+                        f"assignment to `const` `{node.name}`", node.line
+                    )
             var = self._lookup(node.name, node.line)
             return var.c_name
         if isinstance(node, A.Index):
             vec_type = self._infer(node.receiver)
+            if self._is_array_type(vec_type):
+                return f"({self._expr(node.receiver)}[{self._expr(node.index)}])"
             if self._vec_ref_kind(node.receiver) == "const":
                 raise C99UnsupportedError(
                     "assignment through a borrowed `Vec`", node.line
@@ -3283,7 +3438,14 @@ class CCodeGen:
 
     @staticmethod
     def _decl(ct: str, name: str) -> str:
-        """Render a declaration, attaching any trailing ``*`` to the name."""
+        """Render a declaration, attaching any trailing ``*`` to the name.
+
+        An array type is spelled `base name[N]`: C puts the dimension on the
+        declarator, not on the base type.
+        """
+        if "[" in ct:
+            base, dims = ct.split("[", 1)
+            return f"{base} {name}[{dims}"
         if ct.endswith("*"):
             return f"{ct[:-1].rstrip()} *{name}"
         return f"{ct} {name}"
@@ -3727,6 +3889,8 @@ class CCodeGen:
 
     def _vec_index(self, node: A.Index) -> str:
         receiver_type = self._infer(node.receiver)
+        if self._is_array_type(receiver_type):
+            return f"({self._expr(node.receiver)}[{self._expr(node.index)}])"
         if not self._is_vec_type(receiver_type):
             raise C99UnsupportedError("indexing", node.line)
         vec_name = receiver_type

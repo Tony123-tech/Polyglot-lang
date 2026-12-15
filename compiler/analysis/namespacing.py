@@ -126,6 +126,9 @@ class _Table:
         }
         self.declared: dict[str, dict[str, object]] = {}
         self.exported: dict[str, list[str]] = {}
+        # (module origin, name) -> (defining origin, defined name) for
+        # `pub use other::Name;` (Tier 2.7).
+        self.reexports: dict[tuple[str, str], tuple[str, str]] = {}
         for origin, group in self.origins.items():
             names = {}
             for item in group:
@@ -145,17 +148,36 @@ class _Table:
                 segments = item.path.split("::")
                 if len(segments) < 2:
                     continue
-                target = self.alias.get(segments[0])
+                if segments[0] == "self":
+                    # `use self::helper;` names a sibling in the same module.
+                    target = origin
+                elif segments[0] == "super":
+                    # The flattened module tree has no separate namespace for
+                    # `super`; a parent-relative path resolves against this
+                    # module's own declarations first, then the imported
+                    # modules, which is the useful subset.
+                    target = origin
+                else:
+                    target = self.alias.get(segments[0])
                 if target is None:
                     continue
                 name = segments[-1]
                 declaration = self.declared.get(target, {}).get(name)
                 if declaration is None:
-                    continue
+                    reexport = self.reexports.get((target, name))
+                    if reexport is None:
+                        continue
+                    target, name = reexport
+                    declaration = self.declared.get(target, {}).get(name)
+                    if declaration is None:
+                        continue
                 if target != origin and not getattr(declaration, "is_pub", False):
                     continue
                 key = (origin, item.alias or name)
                 self.uses[key] = self.mangle(target, name)
+                if item.is_pub:
+                    self.reexports[(origin, item.alias or name)] = (target, name)
+                    self.exported.setdefault(item.alias or name, []).append(origin)
 
     def mangle(self, origin: str, name: str) -> str:
         prefix = self.prefix.get(origin)
@@ -166,31 +188,58 @@ class _Table:
         return mangled
 
     def candidates(self, name: str, origin: str) -> list[str]:
-        return [
-            candidate
-            for candidate in self.exported.get(name, [])
-            if candidate != origin
-        ]
+        """Modules exporting `name`, collapsing a facade and its source.
+
+        `pub use inner::answer;` makes both `inner` and `facade` export
+        `answer`. They name one declaration, so they are one candidate, not an
+        ambiguity.
+        """
+        seen: set[tuple[str, str]] = set()
+        result: list[str] = []
+        for candidate in self.exported.get(name, []):
+            if candidate == origin:
+                continue
+            target, target_name = self.reexports.get(
+                (candidate, name), (candidate, name)
+            )
+            if (target, target_name) in seen:
+                continue
+            seen.add((target, target_name))
+            result.append(candidate)
+        return result
 
     def resolve(self, name: str, origin: str) -> str | None:
         if name in self.declared.get(origin, {}):
             return self.mangle(origin, name)
-        candidates = [
-            candidate
-            for candidate in self.exported.get(name, [])
-            if candidate != origin
-        ]
+        candidates = self.candidates(name, origin)
         if len(candidates) == 1:
-            return self.mangle(candidates[0], name)
+            origin_of_name = candidates[0]
+            if name not in self.declared.get(origin_of_name, {}):
+                reexport = self.reexports.get((origin_of_name, name))
+                if reexport is not None:
+                    origin_of_name, name = reexport
+            return self.mangle(origin_of_name, name)
         return None
 
 
 def _resolve_qualified(table: _Table, segments: list[str], origin: str) -> str | None:
     alias, name = segments[0], segments[1]
-    target = table.alias.get(alias)
-    if target is None or name not in table.declared.get(target, {}):
+    if alias in {"self", "super"}:
+        target = origin
+    else:
+        target = table.alias.get(alias)
+    if target is None:
         return None
-    if target != origin and not getattr(table.declared[target][name], "is_pub", False):
+    declaration = table.declared.get(target, {}).get(name)
+    if declaration is None:
+        reexport = table.reexports.get((target, name))
+        if reexport is None:
+            return None
+        target, name = reexport
+        declaration = table.declared.get(target, {}).get(name)
+        if declaration is None:
+            return None
+    if target != origin and not getattr(declaration, "is_pub", False):
         raise VisibilityError(name, target, origin, 0, 0)
     return table.mangle(target, name)
 

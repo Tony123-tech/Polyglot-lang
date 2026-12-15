@@ -543,7 +543,7 @@ class Parser:
         if tok.type == TokenType.TRAIT:
             return self.parse_trait(is_pub)
         if tok.type == TokenType.USE:
-            return self.parse_use()
+            return self.parse_use(is_pub=is_pub)
         if tok.type == TokenType.MOD:
             return self.parse_mod()
         if tok.type == TokenType.CONST:
@@ -998,7 +998,7 @@ class Parser:
 
     # ---- use / mod / const / type alias ------------------------------------
 
-    def parse_use(self) -> UseDecl:
+    def parse_use(self, is_pub: bool = False) -> UseDecl:
         tok = self.expect(TokenType.USE)
         parts: list[str] = []
         while (
@@ -1012,7 +1012,7 @@ class Parser:
         if self.eat(TokenType.AS):
             alias = self.expect(TokenType.IDENT).value
         self.expect(TokenType.SEMI)
-        return UseDecl(tok.line, tok.col, "".join(parts), alias)
+        return UseDecl(tok.line, tok.col, "".join(parts), alias, is_pub)
 
     def parse_mod(self) -> ModDecl:
         tok = self.expect(TokenType.MOD)
