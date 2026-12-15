@@ -184,7 +184,8 @@ struct/non-`i64`-`Vec` enum/Option/Result payloads, reassignment of an owned
 local,
 closures capturing `String`/`Vec`/struct/enum values or taking/returning
 aggregates, inline closure invocation `(|x| ...)(1)`, closures crossing the
-FFI boundary,
+FFI boundary, `Option::map`/`and_then` over a closure value, and `&dyn Trait`
+(a boxed `Box<dyn Trait>` built from a struct literal is supported),
 tuple/slice/enum patterns the lane has no representation for,
 non-range iterators (including a user `IntoIterator`), and `const` of aggregate
 types or with a run-time initialiser. The artifact is a C translation unit
