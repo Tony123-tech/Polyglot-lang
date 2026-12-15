@@ -6283,3 +6283,22 @@ and positionally-plus-named parameters; an unknown name carries the R1-5 hint.
 Overloading by parameter type is deliberately not part of this model. A
 duplicate `pub` function is left to the FFI surface checker, which owns the
 "one symbol, one signature" rule and reports `FFI005`.
+
+## FFI export: C99 is compiled and executed, not merely written
+
+`polyglot export` used to stop at "the header and source exist". The new
+`--run` flag (and `run_c99` in `api.ffi_export`) builds the C with the host
+`cc`, links a `main`, and executes it. Without `--main` the exporter writes a
+smoke main that calls every export with sample arguments; with `--main FILE`
+the caller's own main is compiled against the generated header. The test
+`tests/test_ffi_export_run.py` holds both paths, so the contract sentence in
+`docs/ffi.md` is now a build claim.
+
+The C99 lane also stopped refusing `Vec<i64>`, `Option<i64>` and
+`Result<i64, i64>` at the function boundary. Its existing tagged structs were
+already the right layout; the work was to remove the boundary refusal, add an
+index-loop lowering for `for x in v`, and give the exporter header aliases
+(`poly_vec_i64`, `poly_option_i64`, `poly_result_i64_i64`). A `Vec` parameter is
+borrowed: the caller keeps the buffer, the callee never frees it. A returned
+`Vec` still transfers ownership through `poly_vec_i64`. Structs and wider
+payloads stay refused by name.

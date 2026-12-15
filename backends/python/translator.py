@@ -9356,8 +9356,7 @@ class Translator:
             expected = len(names)
             plural = "" if expected == 1 else "s"
             raise TranslateError(
-                f"{name} expects {expected} argument{plural}, got "
-                f"{len(positional)}",
+                f"{name} expects {expected} argument{plural}, got {len(positional)}",
                 call.line,
                 call.col,
                 getattr(call, "span", None),
@@ -12581,9 +12580,7 @@ class Translator:
                         if current is not None
                         else None
                     )
-                    translated = [
-                        self.translate_expr(arg) for arg in call_args
-                    ]
+                    translated = [self.translate_expr(arg) for arg in call_args]
                     if helper is not None:
                         # An `#[extend]` method is a module-level function, not
                         # an attribute on the value, so `o?.moved()` cannot use
@@ -12616,9 +12613,7 @@ class Translator:
                                 ctx=ast.Load(),
                             )
                         )
-                    current = self._method_return_types.get(
-                        (current or "", name)
-                    )
+                    current = self._method_return_types.get((current or "", name))
                 else:
                     steps.append(
                         ast.Tuple(

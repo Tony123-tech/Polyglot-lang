@@ -45,7 +45,9 @@ def _load(case_dir: Path) -> tuple[dict, Path]:
     return manifest, source
 
 
-def triage(case_dir: Path, *, attempts: int, force_deep: bool, force_sanitize: bool) -> dict:
+def triage(
+    case_dir: Path, *, attempts: int, force_deep: bool, force_sanitize: bool
+) -> dict:
     """Prove, reduce and record one candidate directory."""
     from tools.fuzz_driver import _minimize
 
@@ -142,7 +144,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"{row['status']:<14} {row['fingerprint'][:20]:<20} "
                 f"{row.get('before', 0):>5} -> {row.get('after', 0):>5}  {row['case']}"
             )
-    return 1 if any(row["status"] in {"stale", "no-fingerprint"} for row in results) else 0
+    return (
+        1 if any(row["status"] in {"stale", "no-fingerprint"} for row in results) else 0
+    )
 
 
 if __name__ == "__main__":

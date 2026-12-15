@@ -1074,26 +1074,10 @@ class CCodeGen:
             ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
             owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
             owned_vec = self._is_vec_type(ret)
-            if any(
-                self._is_vec_type(candidate)
-                and index not in ptr_params
-                and index not in mut_ptr
-                for index, candidate in enumerate(params)
-            ):
-                raise C99UnsupportedError("`Vec` parameter", item.line)
-
             if any(self._is_enum_type(p) for p in params):
                 raise C99UnsupportedError("enum parameter", item.line)
             if self._is_enum_type(ret):
                 raise C99UnsupportedError("enum return value", item.line)
-            if any(self._is_option_type(p) for p in params):
-                raise C99UnsupportedError("Option parameter", item.line)
-            if self._is_option_type(ret):
-                raise C99UnsupportedError("Option return value", item.line)
-            if any(self._is_result_type(p) for p in params):
-                raise C99UnsupportedError("Result parameter", item.line)
-            if self._is_result_type(ret):
-                raise C99UnsupportedError("Result return value", item.line)
             for candidate in params:
                 if self._is_struct_type(candidate) and self._struct_owns_heap(
                     candidate, item.line
@@ -2128,8 +2112,8 @@ class CCodeGen:
                     "long long i) {",
                     "    if (i < 0) i += v.len;",
                     "    if (i < 0 || i >= v.len) {",
-                    "        fprintf(stderr, \"index out of bounds: len=%lld "
-                    "index=%lld\\n\", v.len, i);",
+                    '        fprintf(stderr, "index out of bounds: len=%lld '
+                    'index=%lld\\n", v.len, i);',
                     "        exit(1);",
                     "    }",
                     "    return i;",
@@ -2883,6 +2867,39 @@ class CCodeGen:
         lines.append(f"{indent}}}")
         return lines
 
+    def _emit_for_vec(self, node: A.For, var: _Var, *, indent: str) -> list[str]:
+        """`for x in v` over a by-value `Vec<i64>` parameter or local."""
+        if var.c_type != self._vec_c_type("long long"):
+            raise C99UnsupportedError("`for` over a non-i64 `Vec`", node.line)
+        self._counter += 1
+        index = f"v{self._counter}_index"
+        self._counter += 1
+        value = f"v{self._counter}_{node.pattern.name}"
+        self._push_scope("loop_var")
+        self._scopes[-1][node.pattern.name] = _Var(value, "long long")
+        self._in_loop += 1
+        lines = [
+            f"{indent}for (long long {index} = 0; {index} < {var.c_name}.len; "
+            f"{index} += 1) {{",
+            f"{indent}    long long {value} = {var.c_name}.data[{index}];",
+            f"{indent}    {{",
+        ]
+        try:
+            lines.extend(
+                self._emit_block(
+                    node.body,
+                    indent=indent + "        ",
+                    as_void_tail=True,
+                    scope_kind="loop_body",
+                )
+            )
+        finally:
+            self._in_loop -= 1
+            self._pop_scope()
+        lines.append(f"{indent}    }}")
+        lines.append(f"{indent}}}")
+        return lines
+
     def _emit_loop(self, node: A.Loop, *, indent: str) -> list[str]:
         if node.label is not None:
             raise C99UnsupportedError("labelled loop", node.line)
@@ -2907,6 +2924,13 @@ class CCodeGen:
             raise C99UnsupportedError("labelled loop", node.line)
         if not isinstance(node.pattern, A.PatIdent):
             raise C99UnsupportedError("destructuring loop pattern", node.line)
+        if isinstance(node.iter, A.Ident):
+            for scope in reversed(self._scopes):
+                if node.iter.name in scope:
+                    var = scope[node.iter.name]
+                    if self._is_vec_type(var.c_type):
+                        return self._emit_for_vec(node, var, indent=indent)
+                    break
         if not isinstance(node.iter, A.Range):
             raise C99UnsupportedError("`for` over a non-range iterator", node.line)
         rng = node.iter

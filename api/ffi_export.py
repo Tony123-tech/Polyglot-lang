@@ -21,6 +21,8 @@ from __future__ import annotations
 import ast
 import dataclasses
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +53,7 @@ class Export:
     stem: str
     written: dict[str, Path] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)
+    items: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -148,8 +151,21 @@ def _c99_param_type(ty: dict) -> str | None:
         return SCALARS[name]
     if name == "String":
         return "poly_string"
-    # A `Vec` parameter is still refused by the C99 lane itself; accepting
-    # one here would emit a prototype with no implementation behind it.
+    if name == "Vec":
+        args = (ty or {}).get("args") or []
+        if len(args) == 1 and (args[0] or {}).get("name") == "i64":
+            return "poly_vec_i64"
+        return None
+    if name == "Option":
+        args = (ty or {}).get("args") or []
+        if len(args) == 1 and (args[0] or {}).get("name") == "i64":
+            return "poly_option_i64"
+        return None
+    if name == "Result":
+        args = (ty or {}).get("args") or []
+        if len(args) == 2 and all((arg or {}).get("name") == "i64" for arg in args):
+            return "poly_result_i64_i64"
+        return None
     return None
 
 
@@ -172,6 +188,16 @@ def _c99_return_type(ret: dict) -> str | None:
         if len(args) == 1 and (args[0] or {}).get("name") == "i64":
             return "poly_vec_i64"
         return None
+    if name == "Option":
+        args = ret.get("args") or []
+        if len(args) == 1 and (args[0] or {}).get("name") == "i64":
+            return "poly_option_i64"
+        return None
+    if name == "Result":
+        args = ret.get("args") or []
+        if len(args) == 2 and all((arg or {}).get("name") == "i64" for arg in args):
+            return "poly_result_i64_i64"
+        return None
     return None
 
 
@@ -191,6 +217,8 @@ def _c99_layout(exports: list[dict], stem: str) -> tuple[str, str] | None:
                 return None
             if ctype == "poly_string":
                 uses_string = True
+            if ctype == "poly_vec_i64":
+                uses_vec = True
             name = _argument_names(item)[index]
             parameters.append(f"{ctype} {name}")
         if returned == "poly_string":
@@ -200,9 +228,29 @@ def _c99_layout(exports: list[dict], stem: str) -> tuple[str, str] | None:
         prototypes.append(
             f"{returned} {stem}_{item['name']}({', '.join(parameters) or 'void'});"
         )
-    return "\n".join(prototypes), ("string" if uses_string else "") + (
-        " vec" if uses_vec else ""
+    uses_option = any(
+        _c99_param_type(p.get("ty") or {}) == "poly_option_i64"
+        or _c99_return_type(item.get("ret") or {}) == "poly_option_i64"
+        for item in exports
+        for p in (item.get("params") or [{}])
     )
+    uses_result = any(
+        _c99_param_type(p.get("ty") or {}) == "poly_result_i64_i64"
+        or _c99_return_type(item.get("ret") or {}) == "poly_result_i64_i64"
+        for item in exports
+        for p in (item.get("params") or [{}])
+    )
+    used = " ".join(
+        label
+        for label, flag in (
+            ("string", uses_string),
+            ("vec", uses_vec),
+            ("option", uses_option),
+            ("result", uses_result),
+        )
+        if flag
+    )
+    return "\n".join(prototypes), used
 
 
 def _c99_header(exports: list[dict], stem: str, guard: str) -> str | None:
@@ -218,6 +266,20 @@ def _c99_header(exports: list[dict], stem: str, guard: str) -> str | None:
     if used_string:
         typedefs += "typedef struct { const char *data; size_t len; } poly_string;\n"
         helpers += f"void {stem}_string_free(poly_string *s);\n"
+    if "option" in used:
+        typedefs += (
+            "typedef enum { poly_option_i64_some, poly_option_i64_none } "
+            "poly_option_i64_tag;\n"
+            "typedef struct { poly_option_i64_tag tag; "
+            "union { int64_t some; } payload; } poly_option_i64;\n"
+        )
+    if "result" in used:
+        typedefs += (
+            "typedef enum { poly_result_i64_i64_ok, poly_result_i64_i64_err } "
+            "poly_result_i64_i64_tag;\n"
+            "typedef struct { poly_result_i64_i64_tag tag; "
+            "union { int64_t ok; int64_t err; } payload; } poly_result_i64_i64;\n"
+        )
     if used_vec:
         typedefs += (
             "typedef struct { int64_t *data; int64_t len; int64_t cap; } "
@@ -252,15 +314,32 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
         for p in (item.get("params") or [{}])
     )
     used_vec = any(
-        _c99_return_type(item.get("ret") or {}) == "poly_vec_i64" for item in exports
+        _c99_return_type(item.get("ret") or {}) == "poly_vec_i64"
+        or _c99_param_type(p.get("ty") or {}) == "poly_vec_i64"
+        for item in exports
+        for p in (item.get("params") or [{}])
+    )
+    used_option = any(
+        _c99_param_type(p.get("ty") or {}) == "poly_option_i64"
+        or _c99_return_type(item.get("ret") or {}) == "poly_option_i64"
+        for item in exports
+        for p in (item.get("params") or [{}])
+    )
+    used_result = any(
+        _c99_param_type(p.get("ty") or {}) == "poly_result_i64_i64"
+        or _c99_return_type(item.get("ret") or {}) == "poly_result_i64_i64"
+        for item in exports
+        for p in (item.get("params") or [{}])
     )
     if used_string:
         lines.append("typedef struct { const char *data; size_t len; } poly_string;")
     if used_vec:
-        lines.append(
-            "typedef struct { int64_t *data; int64_t len; int64_t cap; } poly_vec_i64;"
-        )
-    if used_string or used_vec:
+        lines.append("typedef pg_vec_i64 poly_vec_i64;")
+    if used_option:
+        lines.append("typedef pg_option_i64 poly_option_i64;")
+    if used_result:
+        lines.append("typedef pg_result_i64_i64 poly_result_i64_i64;")
+    if used_string or used_vec or used_option or used_result:
         lines.append("")
     if used_string:
         lines += [
@@ -308,6 +387,8 @@ def _c99_wrappers(exports: list[dict], stem: str) -> str:
                 f"    out.data = {stem}__copy_string(raw);",
                 "    return out;",
             ]
+        elif returned in {"poly_option_i64", "poly_result_i64_i64"}:
+            lines.append(f"    return {call};")
         elif returned == "poly_vec_i64":
             lines += [
                 f"    pg_vec_i64 raw = {call};",
@@ -372,7 +453,7 @@ def export_file(path: Path, out_dir: Path, backends: tuple[str, ...]) -> Export:
 
     program = _without_main(load_program(str(path)))
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = Export(stem=stem)
+    result = Export(stem=stem, items=items)
 
     if "python" in backends:
         module_path = out_dir / f"{stem}.py"
@@ -387,9 +468,9 @@ def export_file(path: Path, out_dir: Path, backends: tuple[str, ...]) -> Export:
         header = _c99_header(exports, stem, f"POLYGLOT_{stem.upper()}_H")
         if header is None:
             result.refused["c99"] = (
-                "the C99 lane carries scalars, String parameters and String or "
-                "Vec<i64> returns; this file exports an Option/Result, a Vec "
-                "parameter or a struct, so only the Python/Zig artifacts were written"
+                "the C99 lane carries scalars, String, Vec<i64>, Option<i64> and "
+                "Result<i64, i64>; this file exports a struct or a wider payload, "
+                "so only the Python/Zig artifacts were written"
             )
         else:
             emitted = codegen.emit(program)
@@ -417,4 +498,156 @@ def export_file(path: Path, out_dir: Path, backends: tuple[str, ...]) -> Export:
     return result
 
 
-__all__ = ["Export", "export_file"]
+def _c99_arg_declarations(
+    exports: list[dict], stem: str
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Local sample values for every parameter, and their call expressions."""
+    lines: list[str] = []
+    calls: dict[str, list[str]] = {}
+    counter = 0
+    for item in exports:
+        arguments: list[str] = []
+        for parameter in item.get("params") or []:
+            ty = parameter.get("ty") or {}
+            ctype = _c99_param_type(ty)
+            name = (parameter.get("pattern") or {}).get("name") or f"a{counter}"
+            counter += 1
+            local = f"{name}_{counter}"
+            if ctype in {
+                "int64_t",
+                "int32_t",
+                "int8_t",
+                "int16_t",
+                "ptrdiff_t",
+                "uint64_t",
+                "uint32_t",
+                "uint8_t",
+                "uint16_t",
+                "size_t",
+            }:
+                lines.append(f"    {ctype} {local} = 1;")
+            elif ctype in {"double", "float"}:
+                lines.append(f"    {ctype} {local} = 1.0;")
+            elif ctype == "bool":
+                lines.append(f"    bool {local} = true;")
+            elif ctype == "poly_string":
+                lines.append(f'    poly_string {local} = {{"polyglot", 8}};')
+            elif ctype == "poly_vec_i64":
+                lines.append(f"    int64_t {local}_data[] = {{1, 2, 3}};")
+                lines.append(f"    poly_vec_i64 {local} = {{{local}_data, 3, 3}};")
+            elif ctype == "poly_option_i64":
+                lines.append(
+                    f"    poly_option_i64 {local} = "
+                    "{ poly_option_i64_some, { .some = 7 } };"
+                )
+            elif ctype == "poly_result_i64_i64":
+                lines.append(
+                    f"    poly_result_i64_i64 {local} = "
+                    "{ poly_result_i64_i64_ok, { .ok = 7 } };"
+                )
+            else:  # pragma: no cover - `_c99_layout` gates this
+                raise ValueError(f"no smoke value for C type {ctype}")
+            arguments.append(local)
+        calls[item["name"]] = arguments
+    return lines, calls
+
+
+def c99_smoke_main(exports: list[dict], stem: str) -> str:
+    """A generated C `main` that calls every export with sample arguments."""
+    declarations, calls = _c99_arg_declarations(exports, stem)
+    lines = [
+        "/* generated by `polyglot export --run`: one sample call per export */",
+        f'#include "{stem}.h"',
+        "#include <stdio.h>",
+        "",
+        "int main(void) {",
+        *declarations,
+    ]
+    for item in exports:
+        name = item["name"]
+        returned = _c99_return_type(item.get("ret") or {})
+        arguments = ", ".join(calls[name])
+        call = f"{stem}_{name}({arguments})"
+        if returned == "void":
+            lines.append(f"    {call};")
+        elif returned == "poly_string":
+            lines.extend(
+                [
+                    f"    poly_string out_{name} = {call};",
+                    f'    printf("%.*s\\n", (int)out_{name}.len, out_{name}.data);',
+                    f"    {stem}_string_free(&out_{name});",
+                ]
+            )
+        elif returned == "poly_vec_i64":
+            lines.extend(
+                [
+                    f"    poly_vec_i64 out_{name} = {call};",
+                    f'    printf("%lld\\n", (long long)out_{name}.len);',
+                    f"    {stem}_vec_i64_free(&out_{name});",
+                ]
+            )
+        elif returned in {"poly_option_i64", "poly_result_i64_i64"}:
+            lines.append(f'    printf("%d\\n", (int){call}.tag);')
+        elif returned in {"double", "float"}:
+            lines.append(f'    printf("%g\\n", (double){call});')
+        elif returned == "bool":
+            lines.append(f'    printf("%d\\n", (int){call});')
+        else:
+            lines.append(f'    printf("%lld\\n", (long long){call});')
+    lines += ["    return 0;", "}", ""]
+    return "\n".join(lines)
+
+
+def run_c99(
+    result: Export,
+    *,
+    main_path: Path | None = None,
+    compiler: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Compile the exported C with a main and execute it.
+
+    Without *main_path* the exporter writes a smoke `main` that calls every
+    export with sample arguments. A supplied main is compiled as-is and must
+    include `<stem>.h`; the header directory is on the include path.
+    """
+    if "c99" not in result.written or "c99_header" not in result.written:
+        raise ValueError(
+            "--run needs the c99 backend to have written source and header"
+        )
+    cc = compiler or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        raise RuntimeError("no C compiler found (tried cc, gcc, clang)")
+    out_dir = result.written["c99"].parent
+    if main_path is None:
+        main = out_dir / f"{result.stem}_smoke.c"
+        main.write_text(
+            c99_smoke_main(_exports(result.items), result.stem), encoding="utf-8"
+        )
+    else:
+        main = main_path
+    executable = out_dir / f"{result.stem}_run"
+    build = subprocess.run(
+        [
+            cc,
+            "-std=c99",
+            "-O0",
+            "-I",
+            str(out_dir),
+            str(main),
+            str(result.written["c99"]),
+            "-lm",
+            "-o",
+            str(executable),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if build.returncode != 0:
+        raise RuntimeError(f"cc failed:\n{build.stderr}")
+    return subprocess.run(
+        [str(executable)], capture_output=True, text=True, check=False, timeout=30
+    )
+
+
+__all__ = ["Export", "c99_smoke_main", "export_file", "run_c99"]

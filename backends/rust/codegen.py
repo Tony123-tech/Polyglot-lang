@@ -3543,8 +3543,7 @@ class RustCodegen:
             expected = len(names)
             plural = "" if expected == 1 else "s"
             raise TranslateError(
-                f"{name} expects {expected} argument{plural}, got "
-                f"{len(positional)}",
+                f"{name} expects {expected} argument{plural}, got {len(positional)}",
                 call.line,
                 call.col,
                 getattr(call, "span", None),
@@ -3574,7 +3573,9 @@ class RustCodegen:
                 )
         return ordered
 
-    def _order_method_arguments(self, call: MethodCall, key: tuple[str, str]) -> list[Expr]:
+    def _order_method_arguments(
+        self, call: MethodCall, key: tuple[str, str]
+    ) -> list[Expr]:
         """Fill a method's trailing defaults in the native lowering."""
         names = self._method_param_names.get(key)
         if names is None:

@@ -1,0 +1,75 @@
+# One Polyglot library, two callers
+
+`math.poly` is the whole library: two `pub fn` exports, plus one private helper
+that stays internal.
+
+```sh
+polyglot export examples/ffi/math.poly --out-dir build/ffi
+```
+
+That writes:
+
+- `build/ffi/math.py` — importable and callable from Python;
+- `build/ffi/math.c` + `build/ffi/math.h` — linkable from C99;
+- `build/ffi/math.zig` — the Zig source wrapper.
+
+## Call it from Python
+
+```sh
+PYTHONPATH=build/ffi python -c 'import math; print(math.add(2, 3))'
+# 5
+```
+
+## Call it from C99
+
+```c
+#include "math.h"
+#include <stdio.h>
+
+int main(void) {
+    printf("%lld\n", (long long)math_add(2, 3));
+    return 0;
+}
+```
+
+```sh
+cc -std=c99 -I build/ffi runner.c build/ffi/math.c -lm -o /tmp/math_demo
+/tmp/math_demo
+# 5
+```
+
+Or let the exporter compile and run a smoke `main` for every export:
+
+```sh
+polyglot export examples/ffi/math.poly --backends c99 --out-dir build/ffi --run
+```
+
+## `Vec`, `Option` and `Result`
+
+`vectors.poly` exports all three. The C99 boundary carries `Vec<i64>` as a
+borrowed `poly_vec_i64` (`data`, `len`, `cap`), and `Option<i64>` /
+`Result<i64, i64>` as tagged structs:
+
+```c
+#include "vectors.h"
+#include <stdio.h>
+
+int main(void) {
+    int64_t data[] = {0, -1, 7};
+    poly_vec_i64 v = {data, 3, 3};
+    poly_option_i64 o = vectors_first_positive(v);
+    printf("%d %lld\n", o.tag == poly_option_i64_some, (long long)o.payload.some);
+    return 0;
+}
+```
+
+```sh
+cc -std=c99 -I build/ffi runner.c build/ffi/vectors.c -lm -o /tmp/vectors_demo
+/tmp/vectors_demo
+# 1 7
+```
+
+A `Vec` parameter is borrowed for the call; the caller keeps the buffer. A
+returned `Vec` transfers ownership and the caller frees it with
+`vectors_vec_i64_free`. The full contract is in
+[docs/ffi.md](../../docs/ffi.md).

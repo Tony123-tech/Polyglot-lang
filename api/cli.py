@@ -555,7 +555,7 @@ def cmd_ffi_check(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     """Write a callable artifact per backend and report refusals."""
-    from api.ffi_export import export_file
+    from api.ffi_export import export_file, run_c99
 
     backends = tuple(part.strip() for part in args.backends.split(",") if part.strip())
     unknown = sorted(set(backends) - {"python", "c99", "zig"})
@@ -583,6 +583,22 @@ def cmd_export(args: argparse.Namespace) -> int:
             print(f"wrote {name}: {path}")
         for name, reason in result.refused.items():
             print(f"refused {name}: {reason}", file=sys.stderr)
+    if getattr(args, "run", False):
+        if "c99" not in result.written:
+            print("error: --run needs the c99 backend", file=sys.stderr)
+            return 2
+        try:
+            completed = run_c99(
+                result, main_path=Path(args.main) if args.main else None
+            )
+        except Exception as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        if completed.stdout:
+            print(completed.stdout, end="")
+        if completed.stderr:
+            print(completed.stderr, end="", file=sys.stderr)
+        return 0 if completed.returncode == 0 else completed.returncode
     return 0 if result.ok else 1
 
 
@@ -2939,6 +2955,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--backends", default="python,c99,zig", help="Comma-separated backend list"
     )
     export_p.add_argument("--json", action="store_true")
+    export_p.add_argument(
+        "--run",
+        action="store_true",
+        help="compile the C99 artifacts with a main and execute them",
+    )
+    export_p.add_argument(
+        "--main",
+        default=None,
+        metavar="FILE",
+        help="C main to compile with --run (default: a generated smoke main)",
+    )
     export_p.set_defaults(func=cmd_export)
 
     lint_p = sub.add_parser(

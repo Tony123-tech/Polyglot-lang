@@ -317,9 +317,9 @@ def test_vec_index_assignment_agrees():
     assert _c99(source)["f"]() == _python(source)["f"]() == 5
 
 
-def test_vec_by_value_parameter_crosses_no_boundary():
-    with pytest.raises(C99UnsupportedError):
-        emit(_program("fn f(v: Vec<i64>) -> i64 { 0 }"))
+def test_vec_by_value_parameter_crosses_the_boundary():
+    text = emit(_program("fn f(v: Vec<i64>) -> i64 { v.len() }"))
+    assert "long long pg_f(pg_vec_i64 a0)" in text
 
 
 def test_struct_field_access_agrees():
@@ -1051,7 +1051,6 @@ def test_emitted_source_is_plain_c():
 @pytest.mark.parametrize(
     "source,needle",
     [
-        ("fn f(v: Vec<i64>) -> i64 { 0 }", "`Vec` parameter"),
         (
             "struct B { v: Vec<i64> }\nstruct Q { b: B }\nfn f(q: Q) -> i64 { 0 }",
             "owning field",
@@ -1075,14 +1074,10 @@ def test_emitted_source_is_plain_c():
         ),
         ("enum E { A }\nfn f(x: E) -> i64 { 0 }", "enum parameter"),
         ("enum E { A }\nfn f() -> E { E::A }", "enum return value"),
-        ("fn f(o: Option<i64>) -> i64 { 0 }", "Option parameter"),
-        ("fn f() -> Option<i64> { Some(1) }", "Option return value"),
         (
             "struct S { a: i64 }\nfn f() -> i64 { let r: Result<S, i64> = Err(1); 0 }",
             "Result ok payload `S`",
         ),
-        ("fn f(r: Result<i64, f64>) -> i64 { 0 }", "Result parameter"),
-        ("fn f() -> Result<i64, f64> { Ok(1) }", "Result return value"),
         ("fn f(x: i64) -> i64 { match x { 1 => 1 } }", "non-exhaustive `match`"),
         (
             "fn f(x: i64) -> i64 { match x { _ if x > 0 => 1 } }",
@@ -1341,3 +1336,30 @@ def test_a_container_key_owns_its_copy():
     # caller cannot leave a dangling key behind.
     assert "_container_copy_string(&m->slots[j].key, key);" in text
     assert "free((void *)m->slots[i].key);" in text
+
+
+def test_vec_option_and_result_cross_the_function_boundary():
+    """The lane can read a by-value Vec and pass tagged scalars back."""
+    source = """
+fn sum(v: Vec<i64>) -> i64 {
+    let mut total: i64 = 0;
+    for value in v { total = total + value; }
+    total
+}
+
+fn maybe(value: i64) -> Option<i64> { Some(value) }
+
+fn read(value: Option<i64>) -> i64 {
+    match value { Some(x) => x, None => 0 }
+}
+
+fn checked(value: i64) -> Result<i64, i64> { Ok(value) }
+
+fn unwrap(value: Result<i64, i64>) -> i64 {
+    match value { Ok(x) => x, Err(e) => e }
+}
+"""
+    text = emit(_program(source))
+    assert "pg_vec_i64" in text and ".data[" in text
+    assert "pg_option_i64" in text
+    assert "pg_result_i64_i64" in text

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=a35d7c833468 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=96c0c637e606 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -33,6 +33,10 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 小，原生这条线还在定型。这个月就要生产级成熟度的话，请用 CPython、Numba 或
 Polars。
 
+> **之前：** 逻辑住在 Python，C 要用就再改写成 Rust。
+> **之后：** 写一次 `math.poly`；`polyglot export --backends python,c99 --run`
+> 写出 `math.py` 和 `math.c`／`math.h`，编译 C 再执行。两边调用同一个库。
+
 ## 在原有的技术栈里调用它
 
 共享逻辑写一次；runtime、工具链和生态照旧保留：
@@ -47,10 +51,11 @@ pub fn add(a: i64, b: i64) -> i64 {
 `pub fn` 就是导出面。哪些类型可以过界写在 [docs/ffi.md](docs/ffi.md) 里，而
 `polyglot export examples/ffi/math.poly --out-dir build/ffi` 会写出
 `math.py`、`math.c`／`math.h` 和 `math.zig`。Python 模块在测试里 import 并
-真正调用；C 源码用 `cc -std=c99` 编译。能力矩阵——Python 带
-`Option`／`Result`／`Vec`，C99 头文件在 `vec_*_free` 落地前只支持纯量，Zig 是
-源码但这台机器没有 toolchain——写在 `docs/ffi.md`，所以这一页只声称 exporter
-真的写得出东西。
+真正调用；C 源码在测试里编译**并执行**，CLI 用 `polyglot export ... --backends
+c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`Option<i64>`
+和 `Result<i64, i64>`。能力矩阵——Python 带齐合约定型别，Zig 是源码但这台机器
+没有 toolchain——写在 `docs/ffi.md`，所以这一页只声称 exporter 真的写得出
+东西。
 
 ## 它的不同之处
 

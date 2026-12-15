@@ -13,17 +13,18 @@ for the exporter, and it is already enforced for signatures by
 > exporter exist. `polyglot export examples/ffi/math.poly --out-dir build/ffi`
 > writes `math.py`, `math.c` + `math.h` and `math.zig`; the generated Python
 > module is imported and called in `tests/test_ffi_export.py`, and the C source
-> is compiled with `cc -std=c99` there. What each backend can carry is a smaller
-> question than what the contract allows — the matrix below is the answer, and
-> a backend that cannot carry a file refuses it instead of writing a file that
-> looks complete.
+> is compiled **and executed** in `tests/test_ffi_export_run.py`; the CLI can do
+> the same with `polyglot export ... --backends c99 --run`. What each backend
+> can carry is a smaller question than what the contract allows — the matrix
+> below is the answer, and a backend that cannot carry a file refuses it instead
+> of writing a file that looks complete.
 
 ## What `polyglot export` writes today
 
 | backend | artifacts | carried today | refused or limited |
 | --- | --- | --- | --- |
 | Python | `<stem>.py` | scalars, `String`, `Vec`, `Option`, `Result` | none for the contract types; the module imports the lane's runtime helpers from `backends.python.translator` |
-| C99 | `<stem>.c`, `<stem>.h` | scalar parameters and returns, `String` parameters, `String` and `Vec<i64>` returns, plus `poly_string` / `poly_vec_i64` and their free helpers | a `Vec` parameter, `Option`, `Result` or a struct is refused: the lane itself cannot build those signatures yet, and the exporter does not invent a symbol it cannot implement |
+| C99 | `<stem>.c`, `<stem>.h` | scalars, `String`, by-value `Vec<i64>`, `Option<i64>`, `Result<i64, i64>` and `Vec<i64>` returns, with `poly_string` / `poly_vec_i64` / `poly_option_i64` / `poly_result_i64_i64`; `--run` compiles and executes | a struct is still refused; only `i64` payloads are mapped for `Option`/`Result` |
 | Zig | `<stem>.zig` | the lane's `export fn __cabi_<fn>` wrappers | not compiled here (this VM has no `zig`); the test asserts the wrapper symbol, not a build |
 
 The Python wrapper converts at the boundary: `Option<T>` becomes `None | T`,
@@ -57,9 +58,9 @@ signatures are checked.
 | `bool` | `bool` | `bool` (`<stdbool.h>`) | `bool` | copy |
 | `()` | `None` | `void` | `void` | — |
 | `String` | `str` | `poly_string` (UTF-8 bytes + length) | `[]const u8` | copied in, copied out; caller-owned |
-| `Option<T>` | `T \| None` | `bool` out-parameter + value, or a sentinel for pointer types | `?T` | copy of `T` |
-| `Result<T, E>` | `T`, raising `E` as an exception | status enum return + `T` out-parameter | `E!T` | copy of `T` |
-| `Vec<T>` | `list[T]` | `poly_vec_<T>` (pointer + length + capacity) | `[]T` | ownership transfers to the caller |
+| `Option<i64>` | `int \| None` | `poly_option_i64` (tag + `some` payload) | `?i64` | copy of `i64` |
+| `Result<i64, i64>` | `int`, raising the error as an exception | `poly_result_i64_i64` (tag + `ok`/`err`) | `i64!i64` | copy of `i64` |
+| `Vec<i64>` | `list[int]` | `poly_vec_i64` (pointer + length + capacity) | `[]i64` | parameter borrowed; return transfers to the caller |
 | `#[repr(C)] struct` | a generated class with attributes | the same field order as declared | `extern struct` | by value; nested drop helpers see below |
 
 `T` in the table must itself be one of the rows above; the rules are recursive.
@@ -78,6 +79,9 @@ an optimisation.
 ### Ownership
 
 - Scalars, `String`, `Option` and `Result` payloads are copied at the boundary.
+- A `Vec<i64>` parameter is borrowed for the call: the caller keeps the buffer
+  and must not free it while the callee runs. The generated C function does not
+  free a parameter's buffer.
 - A returned `Vec<T>` transfers ownership. C and Zig callers free it with
   `<module>_vec_<T>_free`; the Python wrapper frees it when the list is
   garbage-collected. Today the C99 lane can build only `Vec<i64>`, so that is

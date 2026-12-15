@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=a35d7c833468 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=96c0c637e606 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -34,6 +34,11 @@ cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 若く、標準ライブラリは小さく、ネイティブの話はまだ固まっていません。今月中に
 本番水準の成熟度が必要なら、CPython、Numba、Polars を使ってください。
 
+> **Before:** ロジックは Python にあり、C が必要になると Rust で書き直す。
+> **After:** `math.poly` を一度書く。`polyglot export --backends python,c99
+> --run` が `math.py` と `math.c`／`math.h` を書き、C をコンパイルして実行する。
+> 両方の呼び出し元が同じライブラリを使う。
+
 ## 今のスタックから呼べるライブラリ
 
 共有ロジックは一度だけ書く。runtime、ツール、エコシステムはそのまま残す：
@@ -49,11 +54,12 @@ pub fn add(a: i64, b: i64) -> i64 {
 [docs/ffi.md](docs/ffi.md) に書かれ、
 `polyglot export examples/ffi/math.poly --out-dir build/ffi` が `math.py`、
 `math.c`／`math.h`、`math.zig` を書き出します。Python モジュールはテストで
-import して実際に呼び出し、C ソースは `cc -std=c99` でコンパイルします。
-能力のマトリクス——Python は `Option`／`Result`／`Vec`、C99 ヘッダは
-`vec_*_free` が入るまでスカラーのみ、Zig はソースだけでこの VM に toolchain が
-ない——は `docs/ffi.md` にあり、このページは exporter が実際に書くものだけを
-主張します。
+import して実際に呼び出し、C ソースはテストでコンパイル**して実行**します。
+CLI では `polyglot export ... --backends c99 --run` が同じことをします。C99
+ヘッダはスカラー、`String`、`Vec<i64>`、`Option<i64>`、`Result<i64, i64>` を
+運びます。能力のマトリクス——Python は契約の型をすべて運び、Zig はソースだけ
+でこの VM に toolchain がない——は `docs/ffi.md` にあり、このページは exporter
+が実際に書くものだけを主張します。
 
 ## 何が違うのか
 

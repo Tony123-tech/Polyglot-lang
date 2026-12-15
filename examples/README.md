@@ -17,6 +17,7 @@ polyglot run examples/hello.poly
 | `fib.poly` | Recursion and a `for` loop |
 | `hashmap.poly` | `HashMap` key/value storage |
 | `terminates.poly` | A `#[terminates]` function proven total by the checker |
+| `ffi/math.poly` + `ffi/vectors.poly` | Export a library to Python, C99 and Zig; see `ffi/README.md` |
 
 ## Things people actually build
 

@@ -830,7 +830,6 @@ fn main() {
     ) == ["9", "-1"]
 
 
-
 def test_with_on_an_optional_chain_is_refused() -> None:
     """`with` needs a struct; a chain answers `Option`, so this is E016."""
     with pytest.raises(UpdateExtensionError) as raised:

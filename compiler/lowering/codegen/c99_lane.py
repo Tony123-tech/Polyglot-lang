@@ -1655,9 +1655,9 @@ class C99Lane(Lane):
             with out.indent():
                 out.line("if (index < 0) { index += len; }")
                 out.line(
-                    'if (index < 0 || index >= len) { '
+                    "if (index < 0 || index >= len) { "
                     'fprintf(stderr, "index out of bounds: len=%lld index=%lld\\n", '
-                    'len, index); exit(1); }'
+                    "len, index); exit(1); }"
                 )
                 out.line("return index;")
             out.line("}")

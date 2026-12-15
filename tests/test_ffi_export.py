@@ -70,11 +70,13 @@ def test_option_and_result_cross_the_python_boundary(tmp_path):
     assert raised.value.code == -3
 
 
-def test_c99_refuses_what_it_cannot_carry(tmp_path):
+def test_c99_carries_vec_option_and_result(tmp_path):
     result = export_file(VECTOR_EXAMPLE, tmp_path, ("python", "c99"))
-    assert "c99" in result.refused
-    assert "c99" in result.refused and "scalar" in result.refused["c99"]
-    assert not result.ok
+    assert result.ok, result.refused
+    header = result.written["c99_header"].read_text(encoding="utf-8")
+    assert "poly_vec_i64 values" in header
+    assert "poly_option_i64 vectors_first_positive" in header
+    assert "poly_result_i64_i64 vectors_checked_positive" in header
     assert "python" in result.written
 
 
@@ -85,12 +87,13 @@ def test_export_refuses_a_non_ffi_signature(tmp_path):
         export_file(bad, tmp_path / "out", ("python",))
 
 
-def test_cli_reports_refusal_with_nonzero_exit(tmp_path, capsys):
+def test_cli_writes_c99_for_vec_option_and_result(tmp_path, capsys):
     code = cli_main(
         [str(VECTOR_EXAMPLE), "--out-dir", str(tmp_path), "--backends", "c99"]
     )
-    assert code == 1
-    assert "refused c99" in capsys.readouterr().err
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "refused c99" not in err
 
 
 def test_cli_unknown_backend_is_a_usage_error(tmp_path):

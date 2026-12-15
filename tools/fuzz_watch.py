@@ -32,7 +32,11 @@ def render(snapshot: dict) -> str:
     rate = float(snapshot.get("rate", 0))
     eta = _duration(float(snapshot.get("eta_seconds", 0)))
     elapsed = _duration(float(snapshot.get("seconds", 0)))
-    state = "done" if snapshot.get("complete") else ("stopped" if snapshot.get("finished") else "running")
+    state = (
+        "done"
+        if snapshot.get("complete")
+        else ("stopped" if snapshot.get("finished") else "running")
+    )
     candidates = snapshot.get("candidates", [])
     fresh = ", ".join(
         f"{item.get('kind', '?')}:{item.get('fingerprint', '?')}"

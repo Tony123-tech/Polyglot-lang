@@ -626,12 +626,7 @@ def test_negative_vec_index_counts_from_the_end(tmp_path):
 
 def test_out_of_bounds_vec_index_exits_instead_of_reading(tmp_path):
     """An index past `len` exits with a message, never loads the tail."""
-    source = (
-        "fn main() -> i64 {\n"
-        "    let v = [1, 5, 9];\n"
-        "    v[3]\n"
-        "}"
-    )
+    source = "fn main() -> i64 {\n    let v = [1, 5, 9];\n    v[3]\n}"
     text = emit(_program(source))
     assert "index out of bounds" in text
     assert _run_standalone(source, tmp_path) != 0

@@ -373,11 +373,7 @@ class Parser:
             items.append(self.parse_item())
         seen: dict[str, FnDecl] = {}
         for item in items:
-            if (
-                isinstance(item, FnDecl)
-                and item.body is not None
-                and not item.is_pub
-            ):
+            if isinstance(item, FnDecl) and item.body is not None and not item.is_pub:
                 previous = seen.get(item.name)
                 if previous is not None:
                     raise ParseError(
@@ -3157,6 +3153,4 @@ def _is_literal_default(node: Expr) -> bool:
     """True for the values a default may carry without name resolution."""
     if isinstance(node, (LitInt, LitFloat, LitStr, LitBytes, LitChar, LitBool)):
         return True
-    return isinstance(node, Unary) and isinstance(
-        node.operand, (LitInt, LitFloat)
-    )
+    return isinstance(node, Unary) and isinstance(node.operand, (LitInt, LitFloat))

@@ -10,11 +10,7 @@ from tools import fuzz_oracles
 
 def test_immutable_assignment_is_refused_before_execution():
     source = (
-        "fn main() -> i64 {\n"
-        "    let total = 3;\n"
-        "    total = total + 1;\n"
-        "    total\n"
-        "}"
+        "fn main() -> i64 {\n    let total = 3;\n    total = total + 1;\n    total\n}"
     )
     verdict = fuzz_oracles.evaluate(0, source)
     assert verdict.status == "lane_refuses"

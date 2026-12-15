@@ -2599,3 +2599,9 @@ existing generic bound list (SPEC 10.203).
 - Added the Quick Start, the `examples/` directory, and delivery
   acceptance criteria.
 - Recorded the pytest baseline in README and SPEC 12.1.
+- `polyglot export --run` compiles the generated C99 library with a generated
+  smoke `main` (or a supplied `--main FILE`) and executes it, so the C contract
+  is verified end to end instead of only being written. The C99 export surface
+  now carries `Vec<i64>`, `Option<i64>` and `Result<i64, i64>` in parameters and
+  returns, with `poly_vec_i64`, `poly_option_i64` and `poly_result_i64_i64`
+  aliases in the header.

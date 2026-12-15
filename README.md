@@ -13,6 +13,11 @@
 runtime you already ship. Python, C99 and Zig are doors out, not destinations
 to migrate into; no Rust toolchain, no `Cargo.toml`, no build step.**
 
+> **Before:** the logic lives in Python, then gets rewritten in Rust when C needs
+> it. **After:** write `math.poly` once; `polyglot export --backends
+> python,c99 --run` writes `math.py` and `math.c`/`math.h`, compiles the C, and
+> runs the result. Both callers use the same library.
+
 ## Quick Start
 
 ```sh
@@ -49,10 +54,12 @@ pub fn add(a: i64, b: i64) -> i64 {
 `pub fn` is the export surface. [docs/ffi.md](docs/ffi.md) writes down which
 types may cross it, and `polyglot export examples/ffi/math.poly --out-dir
 build/ffi` writes `math.py`, `math.c`/`math.h` and `math.zig`. The Python module
-is imported and called in the test suite; the C source is compiled with `cc
--std=c99`. The matrix — Python carries `Option`/`Result`/`Vec`, the C99 header
-is scalar-only until `vec_*_free` lands, Zig is source without a toolchain here
-— is in `docs/ffi.md`, so this page claims only what the exporter writes.
+is imported and called in the test suite; the C source is compiled **and
+executed** there, and `polyglot export ... --backends c99 --run` does the same
+from the CLI. The C99 header carries scalars, `String`, `Vec<i64>`,
+`Option<i64>` and `Result<i64, i64>`. The matrix — Python carries the full
+contract, Zig is source without a toolchain here — is in `docs/ffi.md`, so this
+page claims only what the exporter writes.
 
 ## What makes it different
 
