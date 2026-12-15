@@ -1818,8 +1818,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4824 passed, 62 skipped, 847 deselected, 4886 of
-  5733 collected (about eight minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4825 passed, 62 skipped, 847 deselected, 4887 of
+  5734 collected (about eight minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
