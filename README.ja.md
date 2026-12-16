@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=2f19af15b235 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=e4ad63df36cc -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4866%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4872%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -77,6 +77,11 @@ exporter が実際に書くものだけを主張します。
   ローカル値、`std::cmp` の 2 値比較、UTF-8 バイト長の `len` は、対応を主張する
   レーンで実際に動きます。レーン別の表と拒否一覧は
   [docs/language-edges.md](docs/language-edges.md) にあります。
+- **下に toolkit を持たない GUI スタック。** `std:gui` は opt-in です。
+  packed-ARGB のソフトウェアラスタ、埋め込み 8x8 ビットマップフォント、
+  panel/label/button のツリー、ヒットテスト、フォーカス、キー配送、PPM キャプ
+  チャ。まだ実ウィンドウは開きません。platform presenter は文書に書いた次の一
+  歩であり、主張ではありません。詳細は [docs/std-gui.md](docs/std-gui.md)。
 - **意味のあるレイアウト属性と本物の C ABI。** `#[repr(C)]` と `#[repr(packed)]`
   は Rust、C99、Zig で宣言順を選びます。`union` は 1 つのストレージに複数の
   スカラー視点を与えます。`#[no_mangle]` と `extern "C"` は実際の C シンボルを
@@ -149,8 +154,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4866 passed, 62 skipped, 848 deselected
-（`pytest -q`、収集 5776 件のうち 4928 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4872 passed, 62 skipped, 848 deselected
+（`pytest -q`、収集 5782 件のうち 4934 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

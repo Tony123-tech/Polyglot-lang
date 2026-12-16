@@ -1,0 +1,903 @@
+// std:gui — a small GUI stack built from scratch.
+//
+// The stack has three parts:
+//
+//   * `Color`, `Rect` and `Image` are a software raster surface. No window
+//     system, no graphics library and no host toolkit is involved.
+//   * a public-domain 8x8 bitmap font is embedded below, so text is pixels the
+//     library draws itself.
+//   * `Node` and `App` are a flat widget tree: layout, hit testing, focus,
+//     mouse/key routing and painting.
+//
+// A platform presenter is deliberately not part of this module yet. `Image`
+// is the boundary: a future Cocoa/XCB/Win32 backend only has to put those
+// pixels on screen and feed events back through `App`. The same module runs on
+// the Python and native lanes; C99 is refused because this module stores
+// `Vec<Node>` and uses `fn` values, which the C99 lane does not lower.
+
+include!("std:fs");
+
+fn gui_min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+fn gui_max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+fn gui_abs_i64(a: i64) -> i64 {
+    if a < 0 { -a } else { a }
+}
+
+// ---------------------------------------------------------------------------
+// Color
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Color {
+    pub r: i64,
+    pub g: i64,
+    pub b: i64,
+    pub a: i64,
+}
+
+impl Color {
+    pub fn rgba(r: i64, g: i64, b: i64, a: i64) -> Color {
+        Color { r: r, g: g, b: b, a: a }
+    }
+
+    pub fn rgb(r: i64, g: i64, b: i64) -> Color {
+        Color { r: r, g: g, b: b, a: 255 }
+    }
+
+    // `0xRRGGBB`, fully opaque.
+    pub fn hex(value: i64) -> Color {
+        let r = (value / 65536) % 256;
+        let g = (value / 256) % 256;
+        let b = value % 256;
+        Color { r: r, g: g, b: b, a: 255 }
+    }
+
+    pub fn with_alpha(self, alpha: i64) -> Color {
+        Color { r: self.r, g: self.g, b: self.b, a: alpha }
+    }
+
+    pub fn argb(self) -> i64 {
+        (((self.a * 256 + self.r) * 256 + self.g) * 256 + self.b)
+    }
+
+    pub fn from_argb(value: i64) -> Color {
+        let a = (value / 16777216) % 256;
+        let r = (value / 65536) % 256;
+        let g = (value / 256) % 256;
+        let b = value % 256;
+        Color { r: r, g: g, b: b, a: a }
+    }
+
+    pub fn is_opaque(self) -> bool {
+        self.a >= 255
+    }
+
+    pub fn is_visible(self) -> bool {
+        self.a > 0
+    }
+
+    pub fn scaled(self, percent: i64) -> Color {
+        let p = gui_max_i64(0, gui_min_i64(percent, 200));
+        let r = gui_min_i64(255, self.r * p / 100);
+        let g = gui_min_i64(255, self.g * p / 100);
+        let b = gui_min_i64(255, self.b * p / 100);
+        Color { r: r, g: g, b: b, a: self.a }
+    }
+
+    pub fn mix(self, other: Color, percent: i64) -> Color {
+        let p = gui_max_i64(0, gui_min_i64(percent, 100));
+        let q = 100 - p;
+        let r = (self.r * q + other.r * p) / 100;
+        let g = (self.g * q + other.g * p) / 100;
+        let b = (self.b * q + other.b * p) / 100;
+        let a = (self.a * q + other.a * p) / 100;
+        Color { r: r, g: g, b: b, a: a }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rect
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+impl Rect {
+    pub fn new(x: i64, y: i64, w: i64, h: i64) -> Rect {
+        Rect { x: x, y: y, w: gui_max_i64(0, w), h: gui_max_i64(0, h) }
+    }
+
+    pub fn right(self) -> i64 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> i64 {
+        self.y + self.h
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+
+    pub fn contains(self, px: i64, py: i64) -> bool {
+        px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+    }
+
+    pub fn intersects(self, other: Rect) -> bool {
+        self.x < other.right() && other.x < self.right()
+            && self.y < other.bottom() && other.y < self.bottom()
+    }
+
+    pub fn inset(self, amount: i64) -> Rect {
+        Rect {
+            x: self.x + amount,
+            y: self.y + amount,
+            w: self.w - amount * 2,
+            h: self.h - amount * 2,
+        }
+    }
+
+    pub fn offset(self, dx: i64, dy: i64) -> Rect {
+        Rect { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h }
+    }
+
+    pub fn clipped(self, width: i64, height: i64) -> Rect {
+        let x0 = gui_max_i64(0, self.x);
+        let y0 = gui_max_i64(0, self.y);
+        let x1 = gui_min_i64(width, self.right());
+        let y1 = gui_min_i64(height, self.bottom());
+        Rect { x: x0, y: y0, w: gui_max_i64(0, x1 - x0), h: gui_max_i64(0, y1 - y0) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Image: the software raster surface
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Image {
+    pub width: i64,
+    pub height: i64,
+    pub pixels: Vec<i64>,
+}
+
+impl Image {
+    pub fn new(width: i64, height: i64, fill: Color) -> Image {
+        let w = gui_max_i64(1, width);
+        let h = gui_max_i64(1, height);
+        let mut pixels: Vec<i64> = [].to_vec();
+        let mut i = 0;
+        while i < w * h {
+            pixels.push(fill.argb());
+            i = i + 1;
+        }
+        Image { width: w, height: h, pixels: pixels }
+    }
+
+    pub fn pixel_count(self) -> i64 {
+        self.width * self.height
+    }
+
+    pub fn get(self, x: i64, y: i64) -> Color {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return Color::rgba(0, 0, 0, 0);
+        }
+        let index = (y * self.width + x) as usize;
+        Color::from_argb(self.pixels[index])
+    }
+
+    pub fn set(&mut self, x: i64, y: i64, color: Color) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let index = (y * self.width + x) as usize;
+        self.pixels[index] = color.argb();
+    }
+
+    // Source-over alpha blend. The destination is treated as opaque; a
+    // translucent source therefore leaves a fully opaque result.
+    pub fn blend(&mut self, x: i64, y: i64, color: Color) {
+        if !color.is_visible() { return; }
+        if color.is_opaque() {
+            self.set(x, y, color);
+            return;
+        }
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let dst = self.get(x, y);
+        let inv = 255 - color.a;
+        let r = (color.r * color.a + dst.r * inv) / 255;
+        let g = (color.g * color.a + dst.g * inv) / 255;
+        let b = (color.b * color.a + dst.b * inv) / 255;
+        self.set(x, y, Color::rgba(r, g, b, 255));
+    }
+
+    pub fn clear(&mut self, color: Color) {
+        let mut i = 0;
+        while i < self.pixels.len() {
+            self.pixels[i] = color.argb();
+            i = i + 1;
+        }
+    }
+
+    pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        let r = rect.clipped(self.width, self.height);
+        if r.is_empty() || !color.is_visible() { return; }
+        let mut y = r.y;
+        while y < r.bottom() {
+            let mut x = r.x;
+            while x < r.right() {
+                self.blend(x, y, color);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    pub fn stroke_rect(&mut self, rect: Rect, thickness: i64, color: Color) {
+        let t = gui_max_i64(1, thickness);
+        self.fill_rect(Rect::new(rect.x, rect.y, rect.w, t), color);
+        self.fill_rect(Rect::new(rect.x, rect.bottom() - t, rect.w, t), color);
+        self.fill_rect(Rect::new(rect.x, rect.y, t, rect.h), color);
+        self.fill_rect(Rect::new(rect.right() - t, rect.y, t, rect.h), color);
+    }
+
+    pub fn line(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, color: Color) {
+        let mut x = x0;
+        let mut y = y0;
+        let dx = gui_abs_i64(x1 - x0);
+        let dy = gui_abs_i64(y1 - y0);
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx - dy;
+        while true {
+            self.blend(x, y, color);
+            if x == x1 && y == y1 { break; }
+            let e2 = err * 2;
+            if e2 > -dy {
+                err = err - dy;
+                x = x + sx;
+            }
+            if e2 < dx {
+                err = err + dx;
+                y = y + sy;
+            }
+        }
+    }
+
+    // A filled circle. Bounding-box scan keeps the routine free of square
+    // roots, so it stays exact under integer arithmetic.
+    pub fn circle(&mut self, cx: i64, cy: i64, radius: i64, color: Color) {
+        let r = gui_max_i64(0, radius);
+        let rr = r * r;
+        let mut y = -r;
+        while y <= r {
+            let mut x = -r;
+            while x <= r {
+                if x * x + y * y <= rr {
+                    self.blend(cx + x, cy + y, color);
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    fn round_inset(distance: i64, radius: i64) -> i64 {
+        let mut dx = 0;
+        while dx < radius {
+            let ox = radius - dx;
+            if ox * ox + distance * distance <= radius * radius {
+                return dx;
+            }
+            dx = dx + 1;
+        }
+        radius
+    }
+
+    pub fn fill_round_rect(&mut self, rect: Rect, radius: i64, color: Color) {
+        let r = gui_max_i64(0, gui_min_i64(radius, gui_min_i64(rect.w, rect.h) / 2));
+        if r == 0 {
+            self.fill_rect(rect, color);
+            return;
+        }
+        let mut row = 0;
+        while row < rect.h {
+            let mut inset = 0;
+            if row < r {
+                inset = Image::round_inset(r - row, r);
+            } else if row >= rect.h - r {
+                inset = Image::round_inset(row - (rect.h - r) + 1, r);
+            }
+            self.fill_rect(Rect::new(rect.x + inset, rect.y + row, rect.w - inset * 2, 1), color);
+            row = row + 1;
+        }
+    }
+
+    pub fn draw_text(&mut self, x: i64, y: i64, text: String, color: Color, scale: i64) {
+        let s = gui_max_i64(1, scale);
+        let lines = text.split("\n");
+        let mut i = 0;
+        let mut line_y = y;
+        while i < lines.len() {
+            self.draw_text_line(x, line_y, lines[i].clone(), color, s);
+            line_y = line_y + 8 * s + 2 * s;
+            i = i + 1;
+        }
+    }
+
+    fn draw_text_line(&mut self, x: i64, y: i64, line: String, color: Color, scale: i64) {
+        let glyphs = font_glyphs();
+        let bytes = line.as_bytes();
+        let mut cursor = x;
+        let mut i = 0;
+        while i < bytes.len() {
+            let code = bytes[i] as i64;
+            let mut index = code - 32;
+            if index < 0 || index > 94 { index = 31; }
+            let glyph = glyphs[index as usize].clone();
+            let mut row = 0;
+            while row < 8 {
+                let mask = glyph.rows[row as usize];
+                let mut divisor = 128;
+                let mut col = 0;
+                while col < 8 {
+                    if (mask / divisor) % 2 == 1 {
+                        self.fill_rect(
+                            Rect::new(cursor + col * scale, y + row * scale, scale, scale),
+                            color,
+                        );
+                    }
+                    divisor = divisor / 2;
+                    col = col + 1;
+                }
+                row = row + 1;
+            }
+            cursor = cursor + 9 * scale;
+            i = i + 1;
+        }
+    }
+
+    pub fn text_width(text: String, scale: i64) -> i64 {
+        let s = gui_max_i64(1, scale);
+        let lines = text.split("\n");
+        let mut widest = 0;
+        let mut i = 0;
+        while i < lines.len() {
+            let n = lines[i].as_bytes().len() as i64;
+            let w = if n == 0 { 0 } else { n * 9 * s - s };
+            if w > widest { widest = w; }
+            i = i + 1;
+        }
+        widest
+    }
+
+    pub fn text_height(text: String, scale: i64) -> i64 {
+        let s = gui_max_i64(1, scale);
+        let lines = text.split("\n");
+        let n = if lines.len() == 0 { 1 } else { lines.len() as i64 };
+        n * 10 * s - 2 * s
+    }
+
+    pub fn blit(&mut self, source: Image, dx: i64, dy: i64) {
+        let mut y = 0;
+        while y < source.height {
+            let mut x = 0;
+            while x < source.width {
+                self.blend(dx + x, dy + y, source.get(x, y));
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    pub fn save_ppm(self, path: String) -> Result<(), String> {
+        write_text(path, self.to_ppm())
+    }
+
+    // Netpbm P3. Text-only because the standard-library host seam writes
+    // text; a small capture is the intended use, not a 4K screenshot.
+    pub fn to_ppm(self) -> String {
+        let mut out = format!("P3\n{} {}\n255\n", self.width, self.height);
+        let mut y = 0;
+        while y < self.height {
+            let mut row = "".to_string();
+            let mut x = 0;
+            while x < self.width {
+                let c = self.get(x, y);
+                row = row + &format!("{} {} {} ", c.r, c.g, c.b);
+                x = x + 1;
+            }
+            out = out + &row + "\n";
+            y = y + 1;
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text: a public-domain 8x8 bitmap font
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Glyph {
+    pub rows: [i64; 8],
+}
+
+// ---------------------------------------------------------------------------
+// Widget tree
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Node {
+    pub id: i64,
+    pub kind: i64, // 0 panel, 1 label, 2 button
+    pub rect: Rect,
+    pub text: String,
+    pub fg: Color,
+    pub bg: Color,
+    pub border: Color,
+    pub scale: i64,
+    pub radius: i64,
+    pub on_click: fn(i64) -> (),
+    pub flow: bool,
+    pub enabled: bool,
+    pub visible: bool,
+}
+
+fn gui_noop(_id: i64) {}
+
+#[derive(Clone)]
+pub struct App {
+    pub title: String,
+    pub width: i64,
+    pub height: i64,
+    pub nodes: Vec<Node>,
+    pub next_id: i64,
+    pub hovered: i64,
+    pub pressed: i64,
+    pub focused: i64,
+    pub background: Color,
+    pub titlebar: Color,
+    pub accent: Color,
+    pub text: Color,
+    pub muted: Color,
+}
+
+impl App {
+    pub fn new(title: String, width: i64, height: i64) -> App {
+        App {
+            title: title,
+            width: gui_max_i64(1, width),
+            height: gui_max_i64(1, height),
+            nodes: [].to_vec(),
+            next_id: 0,
+            hovered: -1,
+            pressed: -1,
+            focused: -1,
+            background: Color::hex(0xf4f5f8),
+            titlebar: Color::hex(0x2f3441),
+            accent: Color::hex(0x2f7cf6),
+            text: Color::hex(0x20242c),
+            muted: Color::hex(0x8b93a3),
+        }
+    }
+
+    pub fn titlebar_height(&self) -> i64 {
+        34
+    }
+
+    pub fn content_rect(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.height - self.titlebar_height())
+    }
+
+    pub fn panel(&mut self, rect: Rect, color: Color) -> i64 {
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        self.nodes.push(Node {
+            id: id,
+            kind: 0,
+            rect: rect,
+            text: "".to_string(),
+            fg: color,
+            bg: color,
+            border: color,
+            scale: 1,
+            radius: 0,
+            on_click: gui_noop,
+            flow: false,
+            enabled: true,
+            visible: true,
+        });
+        id
+    }
+
+    pub fn label(&mut self, text: String, color: Color, scale: i64) -> i64 {
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        self.nodes.push(Node {
+            id: id,
+            kind: 1,
+            rect: Rect::new(0, 0, 120, 10 * scale + 6),
+            text: text,
+            fg: color,
+            bg: color,
+            border: color,
+            scale: gui_max_i64(1, scale),
+            radius: 0,
+            on_click: gui_noop,
+            flow: true,
+            enabled: true,
+            visible: true,
+        });
+        id
+    }
+
+    pub fn button(&mut self, text: String, on_click: fn(i64) -> ()) -> i64 {
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        self.nodes.push(Node {
+            id: id,
+            kind: 2,
+            rect: Rect::new(0, 0, 140, 36),
+            text: text,
+            fg: Color::hex(0xffffff),
+            bg: self.accent,
+            border: Color::hex(0x1f5fc4),
+            scale: 2,
+            radius: 8,
+            on_click: on_click,
+            flow: true,
+            enabled: true,
+            visible: true,
+        });
+        id
+    }
+
+    fn find(&self, id: i64) -> i64 {
+        let mut i = 0;
+        while i < self.nodes.len() {
+            if self.nodes[i].id == id { return i as i64; }
+            i = i + 1;
+        }
+        -1
+    }
+
+    pub fn place(&mut self, id: i64, rect: Rect) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].rect = rect;
+            self.nodes[index as usize].flow = false;
+            true
+        }
+    }
+
+    pub fn set_enabled(&mut self, id: i64, enabled: bool) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].enabled = enabled;
+            true
+        }
+    }
+
+    pub fn set_visible(&mut self, id: i64, visible: bool) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].visible = visible;
+            true
+        }
+    }
+
+    pub fn set_text(&mut self, id: i64, text: String) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].text = text;
+            true
+        }
+    }
+
+    pub fn set_bg(&mut self, id: i64, color: Color) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].bg = color;
+            true
+        }
+    }
+
+    pub fn bounds(&self, id: i64) -> Option<Rect> {
+        let index = self.find(id);
+        if index < 0 { None } else { Some(self.nodes[index as usize].rect.clone()) }
+    }
+
+    fn node_height(node: Node) -> i64 {
+        if node.kind == 2 { return node.rect.h; }
+        if node.kind == 1 { return 10 * node.scale + 6; }
+        node.rect.h
+    }
+
+    // Stack every flow node in `area`, top to bottom. The returned number is
+    // the height the stack actually used, so a caller can grow a panel around
+    // it. A node placed with `place` leaves the flow.
+    pub fn column(&mut self, area: Rect, gap: i64) -> i64 {
+        let mut cursor = area.y;
+        let mut i = 0;
+        while i < self.nodes.len() {
+            if self.nodes[i].flow && self.nodes[i].visible {
+                let h = App::node_height(self.nodes[i].clone());
+                self.nodes[i].rect = Rect::new(area.x, cursor, area.w, h);
+                cursor = cursor + h + gap;
+            }
+            i = i + 1;
+        }
+        let used = cursor - gap - area.y;
+        gui_max_i64(0, used)
+    }
+
+    fn hit_button(&self, x: i64, y: i64) -> i64 {
+        let mut i = self.nodes.len();
+        while i > 0 {
+            i = i - 1;
+            let n = self.nodes[i].clone();
+            if n.kind == 2 && n.visible && n.enabled && n.rect.contains(x, y) {
+                return n.id;
+            }
+        }
+        -1
+    }
+
+    pub fn mouse_move(&mut self, x: i64, y: i64) {
+        self.hovered = self.hit_button(x, y);
+    }
+
+    pub fn mouse_down(&mut self, x: i64, y: i64) {
+        let hit = self.hit_button(x, y);
+        self.pressed = hit;
+        if hit >= 0 { self.focused = hit; }
+    }
+
+    pub fn mouse_up(&mut self, x: i64, y: i64) {
+        let was = self.pressed;
+        self.pressed = -1;
+        if was >= 0 && self.hit_button(x, y) == was {
+            self.fire(was);
+        }
+    }
+
+    pub fn fire(&mut self, id: i64) {
+        let index = self.find(id);
+        if index < 0 { return; }
+        let node = self.nodes[index as usize].clone();
+        if node.visible && node.enabled {
+            (node.on_click)(node.id);
+        }
+    }
+
+    fn next_button(&self, start: i64) -> i64 {
+        let mut i = start + 1;
+        while i < self.nodes.len() as i64 {
+            let n = self.nodes[i as usize].clone();
+            if n.kind == 2 && n.visible && n.enabled { return n.id; }
+            i = i + 1;
+        }
+        let mut j = 0;
+        while j <= start && j < self.nodes.len() as i64 {
+            let n = self.nodes[j as usize].clone();
+            if n.kind == 2 && n.visible && n.enabled { return n.id; }
+            j = j + 1;
+        }
+        -1
+    }
+
+    // Tab moves focus to the next enabled button; Enter/Space activates the
+    // focused one. Key codes follow the platform-independent X11 values:
+    // 9 Tab, 13 Enter, 32 Space, 27 Escape.
+    pub fn key(&mut self, code: i64) -> bool {
+        if code == 9 {
+            let start = if self.focused < 0 { -1 } else { self.find(self.focused) };
+            let next = self.next_button(start);
+            if next >= 0 { self.focused = next; return true; }
+            return false;
+        }
+        if code == 13 || code == 32 {
+            if self.focused >= 0 {
+                self.fire(self.focused);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn focus(&mut self, id: i64) -> bool {
+        if self.find(id) < 0 { false } else {
+            self.focused = id;
+            true
+        }
+    }
+
+    pub fn render_content(&self) -> Image {
+        let mut img = Image::new(self.width, self.height - self.titlebar_height(), self.background);
+        let mut i = 0;
+        while i < self.nodes.len() {
+            let n = self.nodes[i].clone();
+            if n.visible {
+                if n.kind == 0 {
+                    if n.radius > 0 {
+                        img.fill_round_rect(n.rect, n.radius, n.bg);
+                    } else {
+                        img.fill_rect(n.rect, n.bg);
+                    }
+                } else if n.kind == 1 {
+                    img.draw_text(n.rect.x + 4, n.rect.y + 3, n.text, n.fg, n.scale);
+                } else {
+                    self.paint_button(&mut img, n);
+                }
+            }
+            i = i + 1;
+        }
+        img
+    }
+
+    fn paint_button(&self, img: &mut Image, node: Node) {
+        let hovered = node.id == self.hovered;
+        let pressed = node.id == self.pressed;
+        let mut bg = node.bg;
+        if !node.enabled {
+            bg = Color::hex(0xd7dce6);
+        } else if pressed {
+            bg = node.bg.scaled(80);
+        } else if hovered {
+            bg = node.bg.mix(Color::hex(0xffffff), 14);
+        }
+        let radius = node.radius;
+        if node.id == self.focused {
+            img.fill_round_rect(node.rect.inset(-3), radius + 3, Color::hex(0x8ab4ff));
+        }
+        img.fill_round_rect(node.rect.offset(0, 2), radius, Color::hex(0x2a3345).with_alpha(35));
+        img.fill_round_rect(node.rect, radius, node.border);
+        img.fill_round_rect(node.rect.inset(2), radius - 2, bg);
+        let fg = if node.enabled { node.fg } else { self.muted };
+        let tw = Image::text_width(node.text, node.scale);
+        let tx = node.rect.x + (node.rect.w - tw) / 2;
+        let ty = node.rect.y + (node.rect.h - 8 * node.scale) / 2;
+        img.draw_text(tx, ty, node.text, fg, node.scale);
+    }
+
+    pub fn render(&self) -> Image {
+        let content = self.render_content();
+        let mut img = Image::new(self.width, self.height, self.background);
+        let tb = self.titlebar_height();
+        img.fill_rect(Rect::new(0, 0, self.width, tb), self.titlebar);
+        img.fill_rect(Rect::new(0, tb - 5, self.width, 5), Color::hex(0x252a35));
+        img.draw_text(12, (tb - 8 * 2) / 2, self.title, Color::hex(0xffffff), 2);
+        img.circle(self.width - 20, tb / 2 - 2, 7, Color::hex(0x8c97ab).with_alpha(60));
+        img.circle(self.width - 20, tb / 2 - 1, 6, Color::hex(0xe45a5a));
+        img.line(self.width - 23, tb / 2 - 4, self.width - 17, tb / 2 + 2, Color::hex(0xffffff));
+        img.line(self.width - 23, tb / 2 + 2, self.width - 17, tb / 2 - 4, Color::hex(0xffffff));
+        img.blit(content, 0, tb);
+        img.stroke_rect(Rect::new(0, 0, self.width, self.height), 1, Color::hex(0x1f242e));
+        img
+    }
+
+    pub fn save_ppm(&self, path: String) -> Result<(), String> {
+        write_text(path, self.render().to_ppm())
+    }
+
+    pub fn save_content_ppm(&self, path: String) -> Result<(), String> {
+        write_text(path, self.render_content().to_ppm())
+    }
+}
+
+// The 8x8 glyphs below are from `font8x8_basic` (Daniel Hepper, public
+// domain; based on Marcel Sondaar / IBM public-domain VGA fonts). Each row
+// is left-to-right, most significant bit first, so bit 128 is x = 0.
+fn font_glyphs() -> Vec<Glyph> {
+    let mut out: Vec<Glyph> = [].to_vec();
+    out.push(Glyph { rows: [0, 0, 0, 0, 0, 0, 0, 0] }); // ' '
+    out.push(Glyph { rows: [24, 60, 60, 24, 24, 0, 24, 0] }); // '!'
+    out.push(Glyph { rows: [108, 108, 0, 0, 0, 0, 0, 0] }); // '"'
+    out.push(Glyph { rows: [108, 108, 254, 108, 254, 108, 108, 0] }); // '#'
+    out.push(Glyph { rows: [48, 124, 192, 120, 12, 248, 48, 0] }); // '$'
+    out.push(Glyph { rows: [0, 198, 204, 24, 48, 102, 198, 0] }); // '%'
+    out.push(Glyph { rows: [56, 108, 56, 118, 220, 204, 118, 0] }); // '&'
+    out.push(Glyph { rows: [96, 96, 192, 0, 0, 0, 0, 0] }); // "'"
+    out.push(Glyph { rows: [24, 48, 96, 96, 96, 48, 24, 0] }); // '('
+    out.push(Glyph { rows: [96, 48, 24, 24, 24, 48, 96, 0] }); // ')'
+    out.push(Glyph { rows: [0, 102, 60, 255, 60, 102, 0, 0] }); // '*'
+    out.push(Glyph { rows: [0, 48, 48, 252, 48, 48, 0, 0] }); // '+'
+    out.push(Glyph { rows: [0, 0, 0, 0, 0, 48, 48, 96] }); // ','
+    out.push(Glyph { rows: [0, 0, 0, 252, 0, 0, 0, 0] }); // '-'
+    out.push(Glyph { rows: [0, 0, 0, 0, 0, 48, 48, 0] }); // '.'
+    out.push(Glyph { rows: [6, 12, 24, 48, 96, 192, 128, 0] }); // '/'
+    out.push(Glyph { rows: [124, 198, 206, 222, 246, 230, 124, 0] }); // '0'
+    out.push(Glyph { rows: [48, 112, 48, 48, 48, 48, 252, 0] }); // '1'
+    out.push(Glyph { rows: [120, 204, 12, 56, 96, 204, 252, 0] }); // '2'
+    out.push(Glyph { rows: [120, 204, 12, 56, 12, 204, 120, 0] }); // '3'
+    out.push(Glyph { rows: [28, 60, 108, 204, 254, 12, 30, 0] }); // '4'
+    out.push(Glyph { rows: [252, 192, 248, 12, 12, 204, 120, 0] }); // '5'
+    out.push(Glyph { rows: [56, 96, 192, 248, 204, 204, 120, 0] }); // '6'
+    out.push(Glyph { rows: [252, 204, 12, 24, 48, 48, 48, 0] }); // '7'
+    out.push(Glyph { rows: [120, 204, 204, 120, 204, 204, 120, 0] }); // '8'
+    out.push(Glyph { rows: [120, 204, 204, 124, 12, 24, 112, 0] }); // '9'
+    out.push(Glyph { rows: [0, 48, 48, 0, 0, 48, 48, 0] }); // ':'
+    out.push(Glyph { rows: [0, 48, 48, 0, 0, 48, 48, 96] }); // ';'
+    out.push(Glyph { rows: [24, 48, 96, 192, 96, 48, 24, 0] }); // '<'
+    out.push(Glyph { rows: [0, 0, 252, 0, 0, 252, 0, 0] }); // '='
+    out.push(Glyph { rows: [96, 48, 24, 12, 24, 48, 96, 0] }); // '>'
+    out.push(Glyph { rows: [120, 204, 12, 24, 48, 0, 48, 0] }); // '?'
+    out.push(Glyph { rows: [124, 198, 222, 222, 222, 192, 120, 0] }); // '@'
+    out.push(Glyph { rows: [48, 120, 204, 204, 252, 204, 204, 0] }); // 'A'
+    out.push(Glyph { rows: [252, 102, 102, 124, 102, 102, 252, 0] }); // 'B'
+    out.push(Glyph { rows: [60, 102, 192, 192, 192, 102, 60, 0] }); // 'C'
+    out.push(Glyph { rows: [248, 108, 102, 102, 102, 108, 248, 0] }); // 'D'
+    out.push(Glyph { rows: [254, 98, 104, 120, 104, 98, 254, 0] }); // 'E'
+    out.push(Glyph { rows: [254, 98, 104, 120, 104, 96, 240, 0] }); // 'F'
+    out.push(Glyph { rows: [60, 102, 192, 192, 206, 102, 62, 0] }); // 'G'
+    out.push(Glyph { rows: [204, 204, 204, 252, 204, 204, 204, 0] }); // 'H'
+    out.push(Glyph { rows: [120, 48, 48, 48, 48, 48, 120, 0] }); // 'I'
+    out.push(Glyph { rows: [30, 12, 12, 12, 204, 204, 120, 0] }); // 'J'
+    out.push(Glyph { rows: [230, 102, 108, 120, 108, 102, 230, 0] }); // 'K'
+    out.push(Glyph { rows: [240, 96, 96, 96, 98, 102, 254, 0] }); // 'L'
+    out.push(Glyph { rows: [198, 238, 254, 254, 214, 198, 198, 0] }); // 'M'
+    out.push(Glyph { rows: [198, 230, 246, 222, 206, 198, 198, 0] }); // 'N'
+    out.push(Glyph { rows: [56, 108, 198, 198, 198, 108, 56, 0] }); // 'O'
+    out.push(Glyph { rows: [252, 102, 102, 124, 96, 96, 240, 0] }); // 'P'
+    out.push(Glyph { rows: [120, 204, 204, 204, 220, 120, 28, 0] }); // 'Q'
+    out.push(Glyph { rows: [252, 102, 102, 124, 108, 102, 230, 0] }); // 'R'
+    out.push(Glyph { rows: [120, 204, 224, 112, 28, 204, 120, 0] }); // 'S'
+    out.push(Glyph { rows: [252, 180, 48, 48, 48, 48, 120, 0] }); // 'T'
+    out.push(Glyph { rows: [204, 204, 204, 204, 204, 204, 252, 0] }); // 'U'
+    out.push(Glyph { rows: [204, 204, 204, 204, 204, 120, 48, 0] }); // 'V'
+    out.push(Glyph { rows: [198, 198, 198, 214, 254, 238, 198, 0] }); // 'W'
+    out.push(Glyph { rows: [198, 198, 108, 56, 56, 108, 198, 0] }); // 'X'
+    out.push(Glyph { rows: [204, 204, 204, 120, 48, 48, 120, 0] }); // 'Y'
+    out.push(Glyph { rows: [254, 198, 140, 24, 50, 102, 254, 0] }); // 'Z'
+    out.push(Glyph { rows: [120, 96, 96, 96, 96, 96, 120, 0] }); // '['
+    out.push(Glyph { rows: [192, 96, 48, 24, 12, 6, 2, 0] }); // '\\'
+    out.push(Glyph { rows: [120, 24, 24, 24, 24, 24, 120, 0] }); // ']'
+    out.push(Glyph { rows: [16, 56, 108, 198, 0, 0, 0, 0] }); // '^'
+    out.push(Glyph { rows: [0, 0, 0, 0, 0, 0, 0, 255] }); // '_'
+    out.push(Glyph { rows: [48, 48, 24, 0, 0, 0, 0, 0] }); // '`'
+    out.push(Glyph { rows: [0, 0, 120, 12, 124, 204, 118, 0] }); // 'a'
+    out.push(Glyph { rows: [224, 96, 96, 124, 102, 102, 220, 0] }); // 'b'
+    out.push(Glyph { rows: [0, 0, 120, 204, 192, 204, 120, 0] }); // 'c'
+    out.push(Glyph { rows: [28, 12, 12, 124, 204, 204, 118, 0] }); // 'd'
+    out.push(Glyph { rows: [0, 0, 120, 204, 252, 192, 120, 0] }); // 'e'
+    out.push(Glyph { rows: [56, 108, 96, 240, 96, 96, 240, 0] }); // 'f'
+    out.push(Glyph { rows: [0, 0, 118, 204, 204, 124, 12, 248] }); // 'g'
+    out.push(Glyph { rows: [224, 96, 108, 118, 102, 102, 230, 0] }); // 'h'
+    out.push(Glyph { rows: [48, 0, 112, 48, 48, 48, 120, 0] }); // 'i'
+    out.push(Glyph { rows: [12, 0, 12, 12, 12, 204, 204, 120] }); // 'j'
+    out.push(Glyph { rows: [224, 96, 102, 108, 120, 108, 230, 0] }); // 'k'
+    out.push(Glyph { rows: [112, 48, 48, 48, 48, 48, 120, 0] }); // 'l'
+    out.push(Glyph { rows: [0, 0, 204, 254, 254, 214, 198, 0] }); // 'm'
+    out.push(Glyph { rows: [0, 0, 248, 204, 204, 204, 204, 0] }); // 'n'
+    out.push(Glyph { rows: [0, 0, 120, 204, 204, 204, 120, 0] }); // 'o'
+    out.push(Glyph { rows: [0, 0, 220, 102, 102, 124, 96, 240] }); // 'p'
+    out.push(Glyph { rows: [0, 0, 118, 204, 204, 124, 12, 30] }); // 'q'
+    out.push(Glyph { rows: [0, 0, 220, 118, 102, 96, 240, 0] }); // 'r'
+    out.push(Glyph { rows: [0, 0, 124, 192, 120, 12, 248, 0] }); // 's'
+    out.push(Glyph { rows: [16, 48, 124, 48, 48, 52, 24, 0] }); // 't'
+    out.push(Glyph { rows: [0, 0, 204, 204, 204, 204, 118, 0] }); // 'u'
+    out.push(Glyph { rows: [0, 0, 204, 204, 204, 120, 48, 0] }); // 'v'
+    out.push(Glyph { rows: [0, 0, 198, 214, 254, 254, 108, 0] }); // 'w'
+    out.push(Glyph { rows: [0, 0, 198, 108, 56, 108, 198, 0] }); // 'x'
+    out.push(Glyph { rows: [0, 0, 204, 204, 204, 124, 12, 248] }); // 'y'
+    out.push(Glyph { rows: [0, 0, 252, 152, 48, 100, 252, 0] }); // 'z'
+    out.push(Glyph { rows: [28, 48, 48, 224, 48, 48, 28, 0] }); // '{'
+    out.push(Glyph { rows: [24, 24, 24, 0, 24, 24, 24, 0] }); // '|'
+    out.push(Glyph { rows: [224, 48, 48, 28, 48, 48, 224, 0] }); // '}'
+    out.push(Glyph { rows: [118, 220, 0, 0, 0, 0, 0, 0] }); // '~'
+    out
+}

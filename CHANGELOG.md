@@ -2,6 +2,25 @@
 
 Version history derived from SPECIFICATION.md Section 11.
 
+Scratch GUI stack (`std:gui`, SPEC 8.25):
+
+- A new opt-in standard-library module draws a GUI from scratch: a packed-ARGB
+  software raster (`Image`, `Color`, `Rect`), clipped rect/line/circle/rounded
+  rect primitives, integer source-over alpha and a blit.
+- Text is an embedded public-domain 8x8 bitmap font (`font8x8_basic`, Daniel
+  Hepper). `draw_text`, `text_width` and `text_height` are library code, not a
+  host font lookup; a non-ASCII byte renders as `?`.
+- `Node`/`App` provide a flat panel/label/button tree, `column` layout,
+  reversed-order hit testing, hover/pressed/focus state, Tab/Enter routing and
+  a 34-pixel titlebar. `render()` returns the image and `save_ppm()` writes a
+  Netpbm P3 capture through `std:fs`.
+- `tests/test_stdlib_gui.py` pins clipping, 50% alpha = 127, exact font metrics
+  and pixel count, layout geometry, click cancellation, disabled nodes,
+  keyboard activation and the PPM header/pixel count.
+- `std:gui` is not in `std:prelude`; C99 refuses the module because it cannot
+  store `Vec<Node>` with `fn` fields. No platform window is opened yet: the
+  presenter contract is documented, not claimed.
+
 Tier 3 language edges:
 
 - A `&mut` scalar now crosses a call as a real pointer. The python lane wraps

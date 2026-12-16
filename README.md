@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4866%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4872%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -76,6 +76,11 @@ page claims only what the exporter writes.
   value as a parameter or local, `std::cmp` over two values, and UTF-8 byte
   `len` all run on the lanes that claim them. The per-lane matrix and the
   refusals are in [docs/language-edges.md](docs/language-edges.md).
+- **A GUI stack with no toolkit underneath.** `std:gui` is opt-in: a
+  packed-ARGB software raster, an embedded 8x8 bitmap font, a panel/label/button
+  tree with hit testing, focus and key routing, and a PPM capture. It opens no
+  window yet; a platform presenter is the documented next step, not a claim.
+  See [docs/std-gui.md](docs/std-gui.md).
 - **Layout attributes and a real C ABI where they mean something.** `#[repr(C)]` and
   `#[repr(packed)]` select declaration order on Rust, C99 and Zig; `union` gives one storage
   several views with scalar fields; `#[no_mangle]` and `extern "C"` export and import actual
@@ -150,8 +155,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4866 passed, 62 skipped, 848 deselected
-(`pytest -q`, 4928 of 5776 collected; about eleven minutes on an 8-core VM
+**Current test status:** 4872 passed, 62 skipped, 848 deselected
+(`pytest -q`, 4934 of 5782 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

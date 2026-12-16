@@ -93,6 +93,7 @@ documented subset:
 | LSP `publishDiagnostics` on open/change/save | ✅ | ✅ |
 | `#[terminates]` checking, incl. multiple self-recursive calls and mutual cycles with a common measure | ✅ | ✅ |
 | `std:fs` trusted host seam | ✅ (trusted) | ✅ (trusted) |
+| `std:gui` software raster, embedded font and widget tree | ✅ | ⬜ not measured here; `Vec<Node>` and `fn` fields are native surfaces |
 | Async free functions | ✅ (synchronous) | ✅ |
 | Async `&self` / `&mut self` impl methods | ✅ | ✅ |
 | Cross-thread Send awaits, drop-based cancellation, reactor timers | ⬜ | ✅ |
@@ -106,6 +107,12 @@ functions, and `#[repr(transparent)]` on a single-field struct without
 compiler-inserted borrow state. Index reads and assignment targets are guarded
 on the Python backend; native assignment still uses Rust indexing and panics on
 an out-of-range index (SPEC 2.9.1, 8.23, 10.54).
+
+`std:gui` is opt-in and not part of `std:prelude`. The Python lane executes the
+raster, font, layout, event routing and PPM capture; C99 refuses the module
+because it cannot store a `Vec<Node>` with `fn` fields. The native lane is not
+measured in this checkout (no `cargo`), so the table says so instead of claiming
+it. See [std-gui.md](std-gui.md) and SPEC 8.25.
 
 `BTreeMap` iteration is sorted by key in both backends; `HashSet` iteration order
 is unspecified — sort before comparing. `get_mut` on `BTreeMap`/`HashSet`

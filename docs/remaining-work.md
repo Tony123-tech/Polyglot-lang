@@ -156,3 +156,31 @@ Open in this tranche, and deliberately not written as "done":
   language, not the generated Python module or the C header. A boundary fuzzer
   should compare the wrapper's result with the lane's direct result and run the
   C header through the sanitizer lane.
+
+## The scratch GUI tranche (SPEC 8.25)
+
+`std:gui` landed as a from-scratch, opt-in module: a packed-ARGB `Image` raster,
+a public-domain 8x8 font, a flat panel/label/button tree, pointer and keyboard
+routing, and a PPM capture. The Python lane is covered by
+`tests/test_stdlib_gui.py`; `examples/gui/hello.poly` is the visual proof.
+
+Open, and deliberately not written as "done":
+
+- **A platform presenter.** No Cocoa, XCB or Win32 window is opened. The
+  contract is small: create a window, upload `render()`, forward pointer/key
+  calls, request a frame. The model does not need to change for it, but it is
+  still absent.
+- **A native measurement.** `std:gui` uses `Vec<Node>` and `fn(i64) -> ()`
+  fields, which are native surfaces, but this VM has no `cargo`; the docs say
+  "not measured", not "passed". A host with the toolchain should run the GUI
+  test under the native lane and then update the table.
+- **A C99 presenter or representable node.** C99 refuses `Vec<Node>` and `fn`
+  fields. A presenter could take a flat `Vec<i64>` framebuffer, but the widget
+  tree itself has no C99 representation yet.
+- **Text beyond ASCII.** No shaping, kerning, fallback font or IME. A non-ASCII
+  byte renders as `?`.
+- **Clipping, wrapping and scrolling.** Clipping is surface-only, a label does
+  not wrap to its rectangle, and there is no scroll view.
+- **A real encoder and animation loop.** Only Netpbm P3 is written; PNG/JPEG,
+  binary framebuffers, clocks and damage-driven repaint are open.
+- **Accessibility, HiDPI and clipboard.** None of them exist in the model.

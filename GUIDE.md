@@ -363,6 +363,36 @@ fn demo(path: String) -> Result<String, String> {
 `Err` payload is a `PyErr`, so portable code should match on `Err(_)`
 instead of binding the payload as a language string. See SPEC 8.11.
 
+### Drawing a GUI (opt-in)
+
+`include!("std:gui");` adds a software raster, an embedded 8x8 font and a
+small widget tree. It does not wrap a toolkit, and it is not in `std:prelude`;
+a program that does not draw should not pay for the font.
+
+```polyglot
+include!("std:gui");
+
+fn clicked(id: i64) { println!("clicked {}", id); }
+
+fn main() -> i64 {
+    let mut app = App::new("Hello".to_string(), 320, 200);
+    app.panel(Rect::new(12, 12, 296, 96), Color::hex(0xffffff));
+    let title = app.label("Drawn by us".to_string(), Color::hex(0x20242c), 2);
+    app.place(title, Rect::new(28, 28, 240, 20));
+    let button = app.button("Click me".to_string(), clicked);
+    app.place(button, Rect::new(28, 60, 150, 36));
+    match app.save_ppm("build/hello.ppm".to_string()) {
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}
+```
+
+`mouse_move` / `mouse_down` / `mouse_up` and `key` are the event entry points;
+`render()` returns an `Image` for a future platform presenter. The module runs
+on the Python lane today; C99 refuses `Vec<Node>` and `fn` fields. See
+[docs/std-gui.md](docs/std-gui.md).
+
 ## 8. When to use the native backend
 
 The Python backend is fine for most programs. Use the native

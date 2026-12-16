@@ -747,13 +747,70 @@ every claim here.
 - `docs/language-edges.md` and `docs/ffi.md` agree on which lane carries which
   shape; a change to a lane's capability MUST update both.
 
+### 8.25 The opt-in GUI stack (`std:gui`)
+
+- **8.25.1** `std:gui` MUST be a pure `.poly` module: a software raster, an
+  embedded bitmap font and a flat widget tree. It MUST NOT wrap a platform
+  toolkit, a window system or a graphics library. `Image` stores one packed
+  ARGB `i64` per pixel; `fill_rect`, `stroke_rect`, `line`, `circle`,
+  `fill_round_rect` and `blit` MUST clip to the surface rather than refuse an
+  out-of-bounds coordinate.
+- **8.25.2** Alpha compositing MUST be source-over with integer arithmetic:
+  a 50% black source over opaque white produces channel value `127`. A
+  translucent source leaves an opaque destination; a transparent source leaves
+  the destination unchanged.
+- **8.25.3** Text MUST be drawn from the embedded public-domain 8x8 bitmap
+  font, not from a host font. A glyph is eight rows; a non-ASCII byte has no
+  glyph and MUST render as `?` rather than guessing a character. `text_width`
+  and `text_height` MUST advance by `9 * scale` per byte and `10 * scale` per
+  line respectively, so a caller can lay out without asking the host.
+- **8.25.4** `App` MUST hold an ordered `Vec<Node>` of panels, labels and
+  buttons. `column(area, gap)` MUST stack every node whose `flow` flag is true
+  in insertion order and return the used height; `place(id, rect)` MUST set an
+  explicit rectangle and clear the flow flag. Hit testing MUST walk the node
+  list in reverse so the last added clickable node wins. A button callback has
+  type `fn(i64) -> ()` and receives the node id; a disabled or invisible node
+  MUST NOT fire.
+- **8.25.5** Pointer entry points are `mouse_move`, `mouse_down` and
+  `mouse_up` in content coordinates. A click MUST fire only when press and
+  release land on the same enabled button; a press that ends outside MUST
+  cancel. `key(9)` MUST move focus to the next enabled button and wrap;
+  `key(13)` and `key(32)` MUST activate the focused button. `pressed` MUST
+  return to `-1` after every release.
+- **8.25.6** `render()` MUST return the outer window, including a 34-pixel
+  titlebar, and `render_content()` MUST return the body only. `save_ppm()`
+  MUST write a Netpbm P3 capture through `std:fs`; no PNG, JPEG or binary
+  framebuffer encoder is claimed.
+- **8.25.7** The Python lane MUST execute the raster, font, layout, event
+  routing and PPM capture. A lane that cannot represent `Vec<Node>` or an
+  `fn(i64) -> ()` field MUST refuse the module instead of approximating the
+  widget tree; C99 refuses for that reason. No clause in 8.25 creates a
+  platform window, a foreign callback or a new FFI export shape; the presenter
+  in 8.25.8 remains outside the language contract.
+- **8.25.8** A platform presenter is a separate concern: it creates a window,
+  uploads `render()` pixels, translates native events into 8.25.5 calls and
+  requests a frame. The current toolchain ships the model and the headless
+  PPM capture only; opening a window on Cocoa, XCB or Win32 is open work in
+  [remaining-work.md](docs/remaining-work.md), not a claim of 8.25.
+
+**Acceptance criteria**
+
+- `tests/test_stdlib_gui.py` executes clipping, alpha compositing, exact font
+  pixels and metrics, column layout, pointer/keyboard dispatch and a PPM
+  capture on the Python lane.
+- `examples/gui/hello.poly` renders the documented window and writes
+  `build/gui_hello.ppm`; `examples/gui/hello.png` is that capture converted
+  for display only.
+- `docs/std-gui.md` states the same lane support and limits as 8.25.7–8.25.8;
+  a change to the GUI surface MUST update both.
+
 ## 9. Toolchain and Delivery
 
 - **9.1** The toolchain MUST include a lexer, a parser, an AST, both backends, diagnostics that map native errors to source positions, and a module mechanism.
 - **9.2** The module mechanism MUST provide a one-way inclusion directive. `include!("path/to/file.poly");` at item position parses the included file and splices its items at the include site. Relative paths resolve relative to the including file's directory; absolute paths are allowed. Included files MAY contain includes recursively. Cyclic includes MUST be detected and rejected with a five-line error that prints the include chain. A simple `use path::To::Item;` declaration and an inline `mod name { ... }` item block MUST be supported in both backends; a semicolon-only `mod name;` is parsed but loads no external file. Aliases, globs, external module files, and a full module resolver remain Deferred. See 8.23.1 and 10.23.
 - **9.2.1** A bundled standard-library namespace MUST be available as `std:`. `include!("std:<name>");` resolves the name inside the packaged `stdlib/` directory and appends `.poly` when the name has no suffix. The equivalent bare `include("std:<name>");` form MUST be accepted at item position. Names that are absolute, escape `stdlib/`, or do not name a module MUST be rejected with `E006`; cyclic standard-library includes MUST still report `E005`.
 - **9.2.2** Standard-library includes MUST be deduplicated by resolved path across the whole program expansion. Ordinary (non-`std:`) includes remain textual and MAY splice duplicate items, preserving the pre-v0.3.8 contract.
-- **9.2.3** The bundled standard library MUST consist of pure `.poly` modules: `math`, `algo`, `str_utils`, `fs`, `collections`, `numpy`, `linalg`, `random`, and `prelude`. `prelude` includes the other modules, and `numpy` may be re-included by `linalg` and `prelude` without duplicating `NdArray` or its impl blocks. The `stdlib/` package and its `.poly` files MUST ship with the wheel.
+- **9.2.3** The bundled standard library MUST consist of pure `.poly` modules: `math`, `algo`, `str_utils`, `fs`, `collections`, `numpy`, `linalg`, `random`, `gui`, and `prelude`. `prelude` includes the core modules; `gui` is opt-in and is deliberately not included, because its embedded font and widget tree should not be paid for by a program that does not draw. `numpy` may be re-included by `linalg` and `prelude` without duplicating `NdArray` or its impl blocks. The `stdlib/` package and its `.poly` files MUST ship with the wheel.
 - **9.3** Diagnostics MUST map native errors back to original source lines and MUST include a stable error code and, where available, a character span.
 - **9.4** A command-line interface SHOULD provide a run command and a build command.
 - **9.5** The README Quick Start MUST allow a new user to run a first program without reading this specification.
@@ -1927,8 +1984,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4866 passed, 62 skipped, 848 deselected, 4928 of
-  5776 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4872 passed, 62 skipped, 848 deselected, 4934 of
+  5782 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

@@ -1,0 +1,65 @@
+// examples/gui/hello.poly — one screen, drawn by `std:gui` alone.
+//
+// Run with:
+//   .venv/bin/python -m api.cli run examples/gui/hello.poly
+// It writes build/gui_hello.ppm. There is no window-system dependency here:
+// the same pixels would be handed to a platform presenter by a future backend.
+
+include!("std:gui");
+include!("std:fs");
+
+static mut CLICKS: i64 = 0;
+
+fn primary_clicked(id: i64) {
+    CLICKS = CLICKS + 1;
+    println!("primary {}", id);
+}
+
+fn secondary_clicked(id: i64) {
+    println!("secondary {}", id);
+}
+
+fn main() -> i64 {
+    let mut app = App::new("Polyglot GUI".to_string(), 400, 260);
+
+    app.panel(Rect::new(12, 12, 376, 96), Color::hex(0xffffff));
+    let title = app.label("Built from scratch".to_string(), Color::hex(0x20242c), 2);
+    app.place(title, Rect::new(24, 24, 340, 20));
+    let note = app.label(
+        "Raster + font + widgets, all ours.".to_string(),
+        Color::hex(0x6b7486),
+        1,
+    );
+    app.place(note, Rect::new(24, 48, 344, 12));
+
+    let primary = app.button("Primary".to_string(), primary_clicked);
+    app.place(primary, Rect::new(28, 64, 150, 36));
+    let secondary = app.button("Secondary".to_string(), secondary_clicked);
+    app.place(secondary, Rect::new(188, 64, 170, 36));
+
+    let body = app.label(
+        "Focus, hover and pressed state are owned.\nHit testing walks the reversed node list."
+            .to_string(),
+        Color::hex(0x3c4454),
+        1,
+    );
+    app.place(body, Rect::new(24, 122, 360, 26));
+
+    let disabled = app.button("Disabled".to_string(), primary_clicked);
+    app.place(disabled, Rect::new(28, 176, 150, 36));
+    app.set_enabled(disabled, false);
+    let caption = app.label("Tab / Enter".to_string(), Color::hex(0x8b93a3), 1);
+    app.place(caption, Rect::new(188, 182, 190, 12));
+
+    // A frame of state for the capture: hover the primary button, focus the
+    // secondary one through the keyboard path.
+    app.mouse_move(100, 82);
+    app.focus(primary);
+    app.key(9);
+
+    match app.save_ppm("build/gui_hello.ppm".to_string()) {
+        Ok(_) => println!("wrote build/gui_hello.ppm"),
+        Err(error) => println!("{}", error),
+    }
+    CLICKS
+}
