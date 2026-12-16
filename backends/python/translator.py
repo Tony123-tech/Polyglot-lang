@@ -9700,7 +9700,6 @@ class Translator:
                 col,
                 span,
             )
-            return
         if scalar_family_mismatch(source_type, expected_type):
             raise LiteralTypeError(source_type, expected_type, line, col, span)
 

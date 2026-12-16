@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=97ea524db0ea -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=ef0ffe5143ea -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4875%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4883%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -109,6 +109,7 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 - [GUIDE.md](GUIDE.md) —— 从第一个文件到所有权，一步步的教程。
 - [SPECIFICATION.md](SPECIFICATION.md) —— 语言规格。
 - [docs/cli.md](docs/cli.md) —— 每个命令、它的旗标，以及验证命令。
+- [docs/autofix-bot.md](docs/autofix-bot.md) —— 严格 pylint 审计与保守、经 AST 验证的修补器，以及所有它拒绝改动的路径。
 - [docs/backends.md](docs/backends.md) —— 后端层级、对等表、Zig/C99 子集、
   平台边界、已知限制。
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core 在哪
@@ -139,8 +140,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4875 passed, 62 skipped, 848 deselected
-（`pytest -q`，收集 5785 个之中跑 4937 个；在没有 `cargo` 的 8 核 VM 上约八
+**当前测试状态：** 4883 passed, 62 skipped, 848 deselected
+（`pytest -q`，收集 5793 个之中跑 4945 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

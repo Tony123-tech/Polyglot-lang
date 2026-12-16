@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=97ea524db0ea -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=ef0ffe5143ea -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4875%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4883%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -104,6 +104,7 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 - [GUIDE.md](GUIDE.md) —— 由第一個檔到所有權，逐步教學。
 - [SPECIFICATION.md](SPECIFICATION.md) —— 語言規格。
 - [docs/cli.md](docs/cli.md) —— 每個指令、佢嘅旗標，同驗證指令。
+- [docs/autofix-bot.md](docs/autofix-bot.md) —— 嚴格 pylint 稽核與保守、經 AST 驗證嘅修補器，同埋所有佢拒絕改動嘅路徑。
 - [docs/backends.md](docs/backends.md) —— 後端層級、對等表、Zig/C99 子集、
   平台邊界、已知限制。
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core 喺
@@ -133,8 +134,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4875 passed, 62 skipped, 848 deselected
-（`pytest -q`，收集到 5785 個之中跑 4937 個；喺冇 `cargo` 嘅 8 核 VM 上大約十一
+**目前測試狀態：** 4883 passed, 62 skipped, 848 deselected
+（`pytest -q`，收集到 5793 個之中跑 4945 個；喺冇 `cargo` 嘅 8 核 VM 上大約十一
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

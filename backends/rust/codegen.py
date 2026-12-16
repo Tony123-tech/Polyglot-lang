@@ -3742,7 +3742,6 @@ class RustCodegen:
                 self.source_lines.get(node.line),
                 span=getattr(node, "span", None),
             )
-            return
         if scalar_family_mismatch(source_type, expected_type):
             raise LiteralTypeError(
                 source_type,

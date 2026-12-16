@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4875%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4883%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -124,6 +124,8 @@ page claims only what the exporter writes.
 - [GUIDE.md](GUIDE.md) — step-by-step tutorial from the first file to ownership.
 - [SPECIFICATION.md](SPECIFICATION.md) — the language specification.
 - [docs/cli.md](docs/cli.md) — every command, its flags, and the verification commands.
+- [docs/autofix-bot.md](docs/autofix-bot.md) — the strict-pylint audit and the
+  conservative, AST-verified fixer, including every path it refuses to touch.
 - [docs/backends.md](docs/backends.md) — backend tiers, parity table, Zig/C99
   subsets, platform boundaries, known limitations.
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) — where
@@ -156,8 +158,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4875 passed, 62 skipped, 848 deselected
-(`pytest -q`, 4937 of 5785 collected; about eleven minutes on an 8-core VM
+**Current test status:** 4883 passed, 62 skipped, 848 deselected
+(`pytest -q`, 4945 of 5793 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

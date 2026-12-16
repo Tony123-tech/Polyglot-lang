@@ -30,7 +30,8 @@ ARTIFACTS ?= .artifacts
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
-        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export
+        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
+        bugfix-lint
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -262,13 +263,16 @@ matrix:
 # after pylint and the full fast suite. skip-check is last because it re-runs
 # every default-lane test to record the skips; cross-consistency sits before
 # it because it is ten compiles, not four thousand.
-check: antibug bug-index ffi-check boundaries audit-deps corner-cases-check check-lowering md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors skip-check
+check: antibug bug-index ffi-check boundaries audit-deps corner-cases-check check-lowering md-i18n-check format-check lint lint-comments docs-sync cross-consistency lint-errors bugfix-lint skip-check
 
 # The static half of `check`, without the two steps that run the suite
 # (`skip-check` re-runs the default lane to inventory skips). Seconds, not
 # minutes, so it can run on every edit; `check`/`make finish` stay the gate a
 # commit has to pass.
 check-fast: antibug bug-index ffi-check boundaries audit-deps corner-cases-check format-check lint lint-comments docs-sync cross-consistency lint-errors
+
+bugfix-lint:
+	$(PYTHON) tools/bugfix_bot.py lint-audit
 
 # Everything a tranche has to pass, plus a verdict line and the head commit.
 finish:

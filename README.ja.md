@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=97ea524db0ea -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=ef0ffe5143ea -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4875%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4883%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -123,6 +123,7 @@ exporter が実際に書くものだけを主張します。
 - [GUIDE.md](GUIDE.md) —— 最初のファイルから所有権までの段階的なチュートリアル。
 - [SPECIFICATION.md](SPECIFICATION.md) —— 言語仕様。
 - [docs/cli.md](docs/cli.md) —— すべてのコマンド、そのフラグ、検証コマンド。
+- [docs/autofix-bot.md](docs/autofix-bot.md) — 厳格な pylint 監査と、保守的で AST 検証済みの修正ツール。触れないパスの一覧も含む。
 - [docs/backends.md](docs/backends.md) —— バックエンドの階層、等価表、Zig/C99
   のサブセット、プラットフォーム境界、既知の制限。
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core が
@@ -155,8 +156,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4875 passed, 62 skipped, 848 deselected
-（`pytest -q`、収集 5785 件のうち 4937 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4883 passed, 62 skipped, 848 deselected
+（`pytest -q`、収集 5793 件のうち 4945 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
