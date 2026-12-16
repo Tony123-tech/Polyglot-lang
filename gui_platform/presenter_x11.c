@@ -222,6 +222,8 @@ static int translate_event(polygui_presenter *presenter, XEvent *native,
             code = 13;
         } else if (symbol == XK_space) {
             code = 32;
+        } else if (symbol == XK_BackSpace) {
+            code = 8;
         } else if (symbol == XK_Escape) {
             code = 27;
         } else if (symbol > 0 && symbol < 128) {

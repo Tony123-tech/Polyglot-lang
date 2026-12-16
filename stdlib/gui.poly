@@ -149,6 +149,35 @@ impl Rect {
         }
     }
 
+    // Padding with independent horizontal and vertical amounts.
+    pub fn pad(self, horizontal: i64, vertical: i64) -> Rect {
+        Rect {
+            x: self.x + horizontal,
+            y: self.y + vertical,
+            w: self.w - horizontal * 2,
+            h: self.h - vertical * 2,
+        }
+    }
+
+    pub fn intersection(self, other: Rect) -> Rect {
+        let x0 = gui_max_i64(self.x, other.x);
+        let y0 = gui_max_i64(self.y, other.y);
+        let x1 = gui_min_i64(self.right(), other.right());
+        let y1 = gui_min_i64(self.bottom(), other.bottom());
+        Rect { x: x0, y: y0, w: gui_max_i64(0, x1 - x0), h: gui_max_i64(0, y1 - y0) }
+    }
+
+    // Align this rectangle inside `area`. 0 is start, 1 centre, 2 end.
+    pub fn align_in(self, area: Rect, horizontal: i64, vertical: i64) -> Rect {
+        let mut dx = 0;
+        if horizontal == 1 { dx = (area.w - self.w) / 2; }
+        if horizontal == 2 { dx = area.w - self.w; }
+        let mut dy = 0;
+        if vertical == 1 { dy = (area.h - self.h) / 2; }
+        if vertical == 2 { dy = area.h - self.h; }
+        Rect { x: area.x + dx, y: area.y + dy, w: self.w, h: self.h }
+    }
+
     pub fn offset(self, dx: i64, dy: i64) -> Rect {
         Rect { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h }
     }
@@ -163,6 +192,22 @@ impl Rect {
 }
 
 // ---------------------------------------------------------------------------
+// Point
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub x: i64,
+    pub y: i64,
+}
+
+impl Point {
+    pub fn new(x: i64, y: i64) -> Point {
+        Point { x: x, y: y }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Image: the software raster surface
 // ---------------------------------------------------------------------------
 
@@ -171,6 +216,7 @@ pub struct Image {
     pub width: i64,
     pub height: i64,
     pub pixels: Vec<i64>,
+    pub clip: Rect,
 }
 
 impl Image {
@@ -183,11 +229,24 @@ impl Image {
             pixels.push(fill.argb());
             i = i + 1;
         }
-        Image { width: w, height: h, pixels: pixels }
+        Image { width: w, height: h, pixels: pixels, clip: Rect::new(0, 0, w, h) }
     }
 
     pub fn pixel_count(self) -> i64 {
         self.width * self.height
+    }
+
+    // Restrict every later write to `rect`. Reads and `clear` stay whole-surface.
+    pub fn set_clip(&mut self, rect: Rect) {
+        self.clip = rect.clipped(self.width, self.height);
+    }
+
+    pub fn reset_clip(&mut self) {
+        self.clip = Rect::new(0, 0, self.width, self.height);
+    }
+
+    pub fn clip_bounds(self) -> Rect {
+        self.clip
     }
 
     pub fn get(self, x: i64, y: i64) -> Color {
@@ -202,6 +261,9 @@ impl Image {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
         }
+        if !self.clip.contains(x, y) {
+            return;
+        }
         let index = (y * self.width + x) as usize;
         self.pixels[index] = color.argb();
     }
@@ -210,6 +272,9 @@ impl Image {
     // translucent source therefore leaves a fully opaque result.
     pub fn blend(&mut self, x: i64, y: i64, color: Color) {
         if !color.is_visible() { return; }
+        if !self.clip.contains(x, y) {
+            return;
+        }
         if color.is_opaque() {
             self.set(x, y, color);
             return;
@@ -225,6 +290,54 @@ impl Image {
         self.set(x, y, Color::rgba(r, g, b, 255));
     }
 
+    // Blend modes: 0 source-over, 1 multiply, 2 additive, 3 screen.
+    // The result is still composited with the source alpha.
+    pub fn blend_with(&mut self, x: i64, y: i64, color: Color, mode: i64) {
+        if !color.is_visible() { return; }
+        if !self.clip.contains(x, y) {
+            return;
+        }
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let dst = self.get(x, y);
+        let mut r = color.r;
+        let mut g = color.g;
+        let mut b = color.b;
+        if mode == 1 {
+            r = color.r * dst.r / 255;
+            g = color.g * dst.g / 255;
+            b = color.b * dst.b / 255;
+        } else if mode == 2 {
+            r = gui_min_i64(255, color.r + dst.r);
+            g = gui_min_i64(255, color.g + dst.g);
+            b = gui_min_i64(255, color.b + dst.b);
+        } else if mode == 3 {
+            r = 255 - (255 - color.r) * (255 - dst.r) / 255;
+            g = 255 - (255 - color.g) * (255 - dst.g) / 255;
+            b = 255 - (255 - color.b) * (255 - dst.b) / 255;
+        }
+        let inv = 255 - color.a;
+        let out_r = (r * color.a + dst.r * inv) / 255;
+        let out_g = (g * color.a + dst.g * inv) / 255;
+        let out_b = (b * color.a + dst.b * inv) / 255;
+        self.set(x, y, Color::rgba(out_r, out_g, out_b, 255));
+    }
+
+    pub fn fill_rect_mode(&mut self, rect: Rect, color: Color, mode: i64) {
+        let r = rect.clipped(self.width, self.height).intersection(self.clip);
+        if r.is_empty() || !color.is_visible() { return; }
+        let mut y = r.y;
+        while y < r.bottom() {
+            let mut x = r.x;
+            while x < r.right() {
+                self.blend_with(x, y, color, mode);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
     pub fn clear(&mut self, color: Color) {
         let mut i = 0;
         while i < self.pixels.len() {
@@ -234,7 +347,7 @@ impl Image {
     }
 
     pub fn fill_rect(&mut self, rect: Rect, color: Color) {
-        let r = rect.clipped(self.width, self.height);
+        let r = rect.clipped(self.width, self.height).intersection(self.clip);
         if r.is_empty() || !color.is_visible() { return; }
         let mut y = r.y;
         while y < r.bottom() {
@@ -290,6 +403,167 @@ impl Image {
                 if x * x + y * y <= rr {
                     self.blend(cx + x, cy + y, color);
                 }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    pub fn stroke_circle(
+        &mut self,
+        cx: i64,
+        cy: i64,
+        radius: i64,
+        thickness: i64,
+        color: Color,
+    ) {
+        let r = gui_max_i64(0, radius);
+        let t = gui_max_i64(1, thickness);
+        let inner = gui_max_i64(0, r - t);
+        let rr = r * r;
+        let ir = inner * inner;
+        let mut y = -r;
+        while y <= r {
+            let mut x = -r;
+            while x <= r {
+                let d = x * x + y * y;
+                if d <= rr && d >= ir {
+                    self.blend(cx + x, cy + y, color);
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    fn triangle_edge(
+        ax: i64,
+        ay: i64,
+        bx: i64,
+        by: i64,
+        px: i64,
+        py: i64,
+    ) -> i64 {
+        (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    }
+
+    pub fn fill_triangle(&mut self, a: Point, b: Point, c: Point, color: Color) {
+        if !color.is_visible() { return; }
+        let min_x = gui_max_i64(
+            0,
+            gui_min_i64(a.x, gui_min_i64(b.x, c.x)),
+        );
+        let max_x = gui_min_i64(
+            self.width - 1,
+            gui_max_i64(a.x, gui_max_i64(b.x, c.x)),
+        );
+        let min_y = gui_max_i64(
+            0,
+            gui_min_i64(a.y, gui_min_i64(b.y, c.y)),
+        );
+        let max_y = gui_min_i64(
+            self.height - 1,
+            gui_max_i64(a.y, gui_max_i64(b.y, c.y)),
+        );
+        let mut y = min_y;
+        while y <= max_y {
+            let mut x = min_x;
+            while x <= max_x {
+                let e0 = Image::triangle_edge(a.x, a.y, b.x, b.y, x, y);
+                let e1 = Image::triangle_edge(b.x, b.y, c.x, c.y, x, y);
+                let e2 = Image::triangle_edge(c.x, c.y, a.x, a.y, x, y);
+                if (e0 >= 0 && e1 >= 0 && e2 >= 0)
+                    || (e0 <= 0 && e1 <= 0 && e2 <= 0)
+                {
+                    self.blend(x, y, color);
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    // Convex polygon fan. Concave outlines should be split into triangles.
+    pub fn fill_polygon(&mut self, points: Vec<Point>, color: Color) {
+        if points.len() < 3 { return; }
+        let first = points[0].clone();
+        let mut i = 1;
+        while i + 1 < points.len() {
+            self.fill_triangle(first, points[i].clone(), points[i + 1].clone(), color);
+            i = i + 1;
+        }
+    }
+
+    // Vertical or horizontal linear gradient between two colours.
+    pub fn linear_gradient(
+        &mut self,
+        rect: Rect,
+        start: Color,
+        end: Color,
+        vertical: bool,
+    ) {
+        let r = rect.clipped(self.width, self.height).intersection(self.clip);
+        if r.is_empty() { return; }
+        let mut y = r.y;
+        while y < r.bottom() {
+            let mut x = r.x;
+            while x < r.right() {
+                let t = if vertical {
+                    if r.h <= 1 { 100 } else { (y - r.y) * 100 / (r.h - 1) }
+                } else if r.w <= 1 { 100 } else { (x - r.x) * 100 / (r.w - 1) };
+                self.set(x, y, start.mix(end, t));
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    // Four-corner bilinear gradient.
+    pub fn linear_gradient_4(
+        &mut self,
+        rect: Rect,
+        top_left: Color,
+        top_right: Color,
+        bottom_left: Color,
+        bottom_right: Color,
+    ) {
+        let r = rect.clipped(self.width, self.height).intersection(self.clip);
+        if r.is_empty() { return; }
+        let mut y = r.y;
+        while y < r.bottom() {
+            let ty = if r.h <= 1 { 100 } else { (y - r.y) * 100 / (r.h - 1) };
+            let mut x = r.x;
+            while x < r.right() {
+                let tx = if r.w <= 1 { 100 } else { (x - r.x) * 100 / (r.w - 1) };
+                let top = top_left.mix(top_right, tx);
+                let bottom = bottom_left.mix(bottom_right, tx);
+                self.set(x, y, top.mix(bottom, ty));
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    pub fn radial_gradient(
+        &mut self,
+        rect: Rect,
+        inner: Color,
+        outer: Color,
+        cx: i64,
+        cy: i64,
+        radius: i64,
+    ) {
+        let r = rect.clipped(self.width, self.height).intersection(self.clip);
+        if r.is_empty() { return; }
+        let rr = gui_max_i64(1, radius * radius);
+        let mut y = r.y;
+        while y < r.bottom() {
+            let mut x = r.x;
+            while x < r.right() {
+                let dx = x - cx;
+                let dy = y - cy;
+                let t = gui_min_i64(100, (dx * dx + dy * dy) * 100 / rr);
+                self.set(x, y, inner.mix(outer, t));
                 x = x + 1;
             }
             y = y + 1;
@@ -429,6 +703,149 @@ impl Image {
 }
 
 // ---------------------------------------------------------------------------
+// Animation: integer tweens for movement and colour
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Tween {
+    pub start: i64,
+    pub to: i64,
+    pub duration_ms: i64,
+    pub elapsed_ms: i64,
+    pub easing: i64,
+}
+
+// Easing curves take a 0..100 progress and return a 0..100 eased progress.
+pub fn gui_ease(kind: i64, progress: i64) -> i64 {
+    let t = gui_max_i64(0, gui_min_i64(progress, 100));
+    if kind == 1 {
+        return t * t / 100;
+    }
+    if kind == 2 {
+        let inv = 100 - t;
+        return 100 - inv * inv / 100;
+    }
+    if kind == 3 {
+        let inv = 100 - t;
+        return t * t * (300 - 2 * t) / 10000;
+    }
+    if kind == 4 {
+        let inv = 100 - t;
+        return 100 - inv * inv * inv / 10000;
+    }
+    t
+}
+
+pub fn gui_lerp(start: i64, to: i64, progress: i64) -> i64 {
+    let t = gui_max_i64(0, gui_min_i64(progress, 100));
+    start + (to - start) * t / 100
+}
+
+impl Tween {
+    pub fn new(start: i64, to: i64, duration_ms: i64, easing: i64) -> Tween {
+        Tween {
+            start: start,
+            to: to,
+            duration_ms: gui_max_i64(0, duration_ms),
+            elapsed_ms: 0,
+            easing: easing,
+        }
+    }
+
+    pub fn progress(self) -> i64 {
+        if self.duration_ms <= 0 { return 100; }
+        gui_min_i64(100, self.elapsed_ms * 100 / self.duration_ms)
+    }
+
+    pub fn eased(self) -> i64 {
+        gui_ease(self.easing, self.progress())
+    }
+
+    pub fn value(self) -> i64 {
+        gui_lerp(self.start, self.to, self.eased())
+    }
+
+    // Advance by `delta_ms`; returns true while the tween is still active.
+    pub fn step(&mut self, delta_ms: i64) -> bool {
+        let d = gui_max_i64(0, delta_ms);
+        self.elapsed_ms = gui_min_i64(self.duration_ms, self.elapsed_ms + d);
+        self.elapsed_ms < self.duration_ms
+    }
+
+    pub fn is_active(self) -> bool {
+        self.elapsed_ms < self.duration_ms
+    }
+
+    pub fn finished(self) -> bool {
+        !self.is_active()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct RectTween {
+    pub id: i64,
+    pub start: Rect,
+    pub to: Rect,
+    pub progress: Tween,
+    pub active: bool,
+}
+
+impl RectTween {
+    pub fn new(id: i64, start: Rect, to: Rect, duration_ms: i64, easing: i64) -> RectTween {
+        RectTween {
+            id: id,
+            start: start,
+            to: to,
+            progress: Tween::new(0, 100, duration_ms, easing),
+            active: true,
+        }
+    }
+
+    pub fn current(self) -> Rect {
+        let t = self.progress.eased();
+        Rect {
+            x: gui_lerp(self.start.x, self.to.x, t),
+            y: gui_lerp(self.start.y, self.to.y, t),
+            w: gui_lerp(self.start.w, self.to.w, t),
+            h: gui_lerp(self.start.h, self.to.h, t),
+        }
+    }
+
+    pub fn step(&mut self, delta_ms: i64) {
+        self.active = self.progress.step(delta_ms);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ColorTween {
+    pub id: i64,
+    pub start: Color,
+    pub to: Color,
+    pub progress: Tween,
+    pub active: bool,
+}
+
+impl ColorTween {
+    pub fn new(id: i64, start: Color, to: Color, duration_ms: i64, easing: i64) -> ColorTween {
+        ColorTween {
+            id: id,
+            start: start,
+            to: to,
+            progress: Tween::new(0, 100, duration_ms, easing),
+            active: true,
+        }
+    }
+
+    pub fn current(self) -> Color {
+        self.start.mix(self.to, self.progress.eased())
+    }
+
+    pub fn step(&mut self, delta_ms: i64) {
+        self.active = self.progress.step(delta_ms);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Text: a public-domain 8x8 bitmap font
 // ---------------------------------------------------------------------------
 
@@ -444,18 +861,24 @@ pub struct Glyph {
 #[derive(Clone)]
 pub struct Node {
     pub id: i64,
-    pub kind: i64, // 0 panel, 1 label, 2 button
+    pub kind: i64, // 0 panel, 1 label, 2 button, 3 text box
     pub rect: Rect,
     pub text: String,
+    pub placeholder: String,
     pub fg: Color,
     pub bg: Color,
     pub border: Color,
     pub scale: i64,
     pub radius: i64,
+    pub max_len: i64,
+    pub cursor: i64,
     pub on_click: fn(i64) -> (),
+    pub on_change: fn(i64) -> (),
+    pub on_drag: fn(i64) -> (),
     pub flow: bool,
     pub enabled: bool,
     pub visible: bool,
+    pub draggable: bool,
 }
 
 fn gui_noop(_id: i64) {}
@@ -475,6 +898,22 @@ pub struct App {
     pub accent: Color,
     pub text: Color,
     pub muted: Color,
+    pub frame_delay_ms: i64,
+    pub clock_ms: i64,
+    pub delta_ms: i64,
+    pub start_ms: i64,
+    pub last_tick_ms: i64,
+    pub next_frame_ms: i64,
+    pub frames: i64,
+    pub needs_repaint: bool,
+    pub started: bool,
+    pub timer_armed: bool,
+    pub drag_id: i64,
+    pub drag_dx: i64,
+    pub drag_dy: i64,
+    pub drag_moved: bool,
+    pub anim_rects: Vec<RectTween>,
+    pub anim_colors: Vec<ColorTween>,
 }
 
 impl App {
@@ -493,6 +932,22 @@ impl App {
             accent: Color::hex(0x2f7cf6),
             text: Color::hex(0x20242c),
             muted: Color::hex(0x8b93a3),
+            frame_delay_ms: 0,
+            clock_ms: 0,
+            delta_ms: 0,
+            start_ms: 0,
+            last_tick_ms: 0,
+            next_frame_ms: 0,
+            frames: 0,
+            needs_repaint: false,
+            started: false,
+            timer_armed: false,
+            drag_id: -1,
+            drag_dx: 0,
+            drag_dy: 0,
+            drag_moved: false,
+            anim_rects: [].to_vec(),
+            anim_colors: [].to_vec(),
         }
     }
 
@@ -504,6 +959,156 @@ impl App {
         Rect::new(0, 0, self.width, self.height - self.titlebar_height())
     }
 
+    // ---- clock, invalidation and animation --------------------------------
+
+    pub fn set_frame_delay(&mut self, ms: i64) {
+        self.frame_delay_ms = gui_max_i64(0, ms);
+        self.timer_armed = false;
+        self.needs_repaint = true;
+    }
+
+    pub fn frame_delay(&self) -> i64 {
+        self.frame_delay_ms
+    }
+
+    pub fn invalidate(&mut self) {
+        self.needs_repaint = true;
+    }
+
+    pub fn repaint_needed(&self) -> bool {
+        self.needs_repaint
+    }
+
+    pub fn clear_repaint(&mut self) {
+        self.needs_repaint = false;
+    }
+
+    pub fn note_frame(&mut self) {
+        self.frames = self.frames + 1;
+        self.needs_repaint = false;
+    }
+
+    pub fn elapsed_ms(&self) -> i64 {
+        self.clock_ms
+    }
+
+    pub fn uptime_seconds(&self) -> i64 {
+        self.clock_ms / 1000
+    }
+
+    pub fn poll_timeout_ms(&self) -> i64 {
+        if self.frame_delay_ms > 0 { self.frame_delay_ms } else { 20 }
+    }
+
+    // Advance the wall clock supplied by the presenter. Returns true when a
+    // repaint is owed: a timer tick, an explicit invalidate or a live tween.
+    pub fn advance(&mut self, now_ms: i64) -> bool {
+        let now = gui_max_i64(0, now_ms);
+        if !self.started {
+            self.started = true;
+            self.start_ms = now;
+            self.last_tick_ms = now;
+        }
+        if now < self.start_ms {
+            self.start_ms = now;
+            self.last_tick_ms = now;
+        }
+        self.clock_ms = gui_max_i64(0, now - self.start_ms);
+        self.delta_ms = gui_max_i64(0, now - self.last_tick_ms);
+        self.last_tick_ms = now;
+
+        if self.frame_delay_ms > 0 {
+            if !self.timer_armed {
+                self.next_frame_ms = now + self.frame_delay_ms;
+                self.timer_armed = true;
+            } else if now >= self.next_frame_ms {
+                self.needs_repaint = true;
+                self.next_frame_ms = now + self.frame_delay_ms;
+            }
+        }
+
+        self.step_animations();
+        self.needs_repaint
+    }
+
+    fn step_animations(&mut self) {
+        let delta = self.delta_ms;
+        if delta <= 0 { return; }
+        let mut i = 0;
+        while i < self.anim_rects.len() {
+            if self.anim_rects[i].active {
+                self.anim_rects[i].step(delta);
+                let id = self.anim_rects[i].id;
+                let rect = self.anim_rects[i].current();
+                let index = self.find(id);
+                if index >= 0 {
+                    self.nodes[index as usize].rect = rect;
+                }
+                self.needs_repaint = true;
+            }
+            i = i + 1;
+        }
+        let mut j = 0;
+        while j < self.anim_colors.len() {
+            if self.anim_colors[j].active {
+                self.anim_colors[j].step(delta);
+                let id = self.anim_colors[j].id;
+                let color = self.anim_colors[j].current();
+                let index = self.find(id);
+                if index >= 0 {
+                    self.nodes[index as usize].bg = color;
+                }
+                self.needs_repaint = true;
+            }
+            j = j + 1;
+        }
+    }
+
+    pub fn animate_rect(
+        &mut self,
+        id: i64,
+        target: Rect,
+        duration_ms: i64,
+        easing: i64,
+    ) -> bool {
+        let index = self.find(id);
+        if index < 0 { return false; }
+        let start = self.nodes[index as usize].rect;
+        self.anim_rects.push(RectTween::new(id, start, target, duration_ms, easing));
+        self.needs_repaint = true;
+        true
+    }
+
+    pub fn animate_bg(
+        &mut self,
+        id: i64,
+        target: Color,
+        duration_ms: i64,
+        easing: i64,
+    ) -> bool {
+        let index = self.find(id);
+        if index < 0 { return false; }
+        let start = self.nodes[index as usize].bg;
+        self.anim_colors.push(ColorTween::new(id, start, target, duration_ms, easing));
+        self.needs_repaint = true;
+        true
+    }
+
+    pub fn active_animations(&self) -> i64 {
+        let mut count = 0;
+        let mut i = 0;
+        while i < self.anim_rects.len() {
+            if self.anim_rects[i].active { count = count + 1; }
+            i = i + 1;
+        }
+        let mut j = 0;
+        while j < self.anim_colors.len() {
+            if self.anim_colors[j].active { count = count + 1; }
+            j = j + 1;
+        }
+        count
+    }
+
     pub fn panel(&mut self, rect: Rect, color: Color) -> i64 {
         let id = self.next_id;
         self.next_id = self.next_id + 1;
@@ -512,15 +1117,21 @@ impl App {
             kind: 0,
             rect: rect,
             text: "".to_string(),
+            placeholder: "".to_string(),
             fg: color,
             bg: color,
             border: color,
             scale: 1,
             radius: 0,
+            max_len: 0,
+            cursor: 0,
             on_click: gui_noop,
+            on_change: gui_noop,
+            on_drag: gui_noop,
             flow: false,
             enabled: true,
             visible: true,
+            draggable: false,
         });
         id
     }
@@ -533,15 +1144,21 @@ impl App {
             kind: 1,
             rect: Rect::new(0, 0, 120, 10 * scale + 6),
             text: text,
+            placeholder: "".to_string(),
             fg: color,
             bg: color,
             border: color,
             scale: gui_max_i64(1, scale),
             radius: 0,
+            max_len: 0,
+            cursor: 0,
             on_click: gui_noop,
+            on_change: gui_noop,
+            on_drag: gui_noop,
             flow: true,
             enabled: true,
             visible: true,
+            draggable: false,
         });
         id
     }
@@ -554,17 +1171,146 @@ impl App {
             kind: 2,
             rect: Rect::new(0, 0, 140, 36),
             text: text,
+            placeholder: "".to_string(),
             fg: Color::hex(0xffffff),
             bg: self.accent,
             border: Color::hex(0x1f5fc4),
             scale: 2,
             radius: 8,
+            max_len: 0,
+            cursor: 0,
             on_click: on_click,
+            on_change: gui_noop,
+            on_drag: gui_noop,
             flow: true,
             enabled: true,
             visible: true,
+            draggable: false,
         });
         id
+    }
+
+    // A single-line text box. `on_change` receives the node id after each
+    // accepted edit; the click callback becomes the Enter/submit handler.
+    pub fn textbox(
+        &mut self,
+        placeholder: String,
+        on_change: fn(i64) -> (),
+    ) -> i64 {
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        self.nodes.push(Node {
+            id: id,
+            kind: 3,
+            rect: Rect::new(0, 0, 240, 36),
+            text: "".to_string(),
+            placeholder: placeholder,
+            fg: self.text,
+            bg: Color::hex(0xffffff),
+            border: Color::hex(0xb9c2d4),
+            scale: 2,
+            radius: 6,
+            max_len: 64,
+            cursor: 0,
+            on_click: gui_noop,
+            on_change: on_change,
+            on_drag: gui_noop,
+            flow: true,
+            enabled: true,
+            visible: true,
+            draggable: false,
+        });
+        id
+    }
+
+    pub fn text_of(&self, id: i64) -> String {
+        let index = self.find(id);
+        if index < 0 { return "".to_string(); }
+        self.nodes[index as usize].text.clone()
+    }
+
+    pub fn set_text_value(&mut self, id: i64, text: String) -> bool {
+        let index = self.find(id);
+        if index < 0 { return false; }
+        if self.nodes[index as usize].kind != 3 { return false; }
+        if text.len() as i64 > self.nodes[index as usize].max_len { return false; }
+        self.nodes[index as usize].text = text;
+        self.nodes[index as usize].cursor = self.nodes[index as usize].text.len() as i64;
+        true
+    }
+
+    pub fn set_on_change(&mut self, id: i64, callback: fn(i64) -> ()) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].on_change = callback;
+            true
+        }
+    }
+
+    pub fn set_on_submit(&mut self, id: i64, callback: fn(i64) -> ()) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].on_click = callback;
+            true
+        }
+    }
+
+    pub fn set_max_len(&mut self, id: i64, max_len: i64) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].max_len = gui_max_i64(1, max_len);
+            true
+        }
+    }
+
+    pub fn set_placeholder(&mut self, id: i64, placeholder: String) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].placeholder = placeholder;
+            true
+        }
+    }
+
+    fn notify_text_change(&mut self, index: i64) {
+        let node = self.nodes[index as usize].clone();
+        if node.visible && node.enabled {
+            (node.on_change)(node.id);
+        }
+    }
+
+    // Append one ASCII key code. Returns false when the box is full or the
+    // code is not a printable character.
+    pub fn insert_char(&mut self, id: i64, code: i64) -> bool {
+        let index = self.find(id);
+        if index < 0 { return false; }
+        let node = self.nodes[index as usize].clone();
+        if node.kind != 3 || !node.enabled || !node.visible { return false; }
+        if code < 32 || code > 126 { return false; }
+        if node.text.len() as i64 >= node.max_len { return false; }
+        let ch = (code as u8) as char;
+        self.nodes[index as usize].text = node.text + &ch.to_string();
+        self.nodes[index as usize].cursor = self.nodes[index as usize].text.len() as i64;
+        self.notify_text_change(index);
+        true
+    }
+
+    pub fn backspace(&mut self, id: i64) -> bool {
+        let index = self.find(id);
+        if index < 0 { return false; }
+        let node = self.nodes[index as usize].clone();
+        if node.kind != 3 || !node.enabled || !node.visible { return false; }
+        if node.text.len() == 0 { return false; }
+        let n = node.text.len() as i64;
+        let mut out = "".to_string();
+        let mut i = 0;
+        for c in node.text.chars() {
+            if i < n - 1 { out = out + &c.to_string(); }
+            i = i + 1;
+        }
+        self.nodes[index as usize].text = out;
+        self.nodes[index as usize].cursor = self.nodes[index as usize].text.len() as i64;
+        self.notify_text_change(index);
+        true
     }
 
     fn find(&self, id: i64) -> i64 {
@@ -646,33 +1392,163 @@ impl App {
         gui_max_i64(0, used)
     }
 
-    fn hit_button(&self, x: i64, y: i64) -> i64 {
+    // Arrange flow nodes in a fixed-column grid. `row_height <= 0` measures
+    // the tallest flow node, so mixed labels and text boxes share a row.
+    pub fn grid(
+        &mut self,
+        area: Rect,
+        columns: i64,
+        gap: i64,
+        row_height: i64,
+    ) -> i64 {
+        let cols = gui_max_i64(1, columns);
+        let cell_w = gui_max_i64(0, (area.w - gap * (cols - 1)) / cols);
+        let mut rh = row_height;
+        if rh <= 0 {
+            let mut i = 0;
+            while i < self.nodes.len() {
+                if self.nodes[i].flow && self.nodes[i].visible {
+                    let h = App::node_height(self.nodes[i].clone());
+                    if h > rh { rh = h; }
+                }
+                i = i + 1;
+            }
+        }
+        rh = gui_max_i64(1, rh);
+        let mut row = 0;
+        let mut col = 0;
+        let mut i = 0;
+        while i < self.nodes.len() {
+            if self.nodes[i].flow && self.nodes[i].visible {
+                let h = if row_height > 0 { rh } else { App::node_height(self.nodes[i].clone()) };
+                let x = area.x + col * (cell_w + gap);
+                let y = area.y + row * (rh + gap);
+                self.nodes[i].rect = Rect::new(x, y, cell_w, h);
+                col = col + 1;
+                if col >= cols {
+                    col = 0;
+                    row = row + 1;
+                }
+            }
+            i = i + 1;
+        }
+        let rows = if col > 0 { row + 1 } else { row };
+        let used = if rows == 0 { 0 } else { rows * rh + (rows - 1) * gap };
+        gui_max_i64(0, used)
+    }
+
+    // Move a node inside `area` without resizing it. 0 start, 1 centre, 2 end.
+    pub fn align(&mut self, id: i64, area: Rect, horizontal: i64, vertical: i64) -> bool {
+        let index = self.find(id);
+        if index < 0 { return false; }
+        let rect = self.nodes[index as usize].rect;
+        self.nodes[index as usize].rect = rect.align_in(area, horizontal, vertical);
+        self.nodes[index as usize].flow = false;
+        true
+    }
+
+    pub fn align_rect(
+        area: Rect,
+        width: i64,
+        height: i64,
+        horizontal: i64,
+        vertical: i64,
+    ) -> Rect {
+        Rect::new(area.x, area.y, width, height).align_in(area, horizontal, vertical)
+    }
+
+    fn hit_target(&self, x: i64, y: i64) -> i64 {
         let mut i = self.nodes.len();
         while i > 0 {
             i = i - 1;
             let n = self.nodes[i].clone();
-            if n.kind == 2 && n.visible && n.enabled && n.rect.contains(x, y) {
+            if (n.kind == 2 || n.kind == 3)
+                && n.visible && n.enabled && n.rect.contains(x, y)
+            {
                 return n.id;
             }
         }
         -1
     }
 
+    fn hit_draggable(&self, x: i64, y: i64) -> i64 {
+        let mut i = self.nodes.len();
+        while i > 0 {
+            i = i - 1;
+            let n = self.nodes[i].clone();
+            if n.draggable && n.visible && n.enabled && n.rect.contains(x, y) {
+                return n.id;
+            }
+        }
+        -1
+    }
+
+    pub fn set_draggable(&mut self, id: i64, draggable: bool) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].draggable = draggable;
+            true
+        }
+    }
+
+    pub fn set_on_drag(&mut self, id: i64, callback: fn(i64) -> ()) -> bool {
+        let index = self.find(id);
+        if index < 0 { false } else {
+            self.nodes[index as usize].on_drag = callback;
+            true
+        }
+    }
+
+    pub fn dragging(&self) -> i64 {
+        self.drag_id
+    }
+
     pub fn mouse_move(&mut self, x: i64, y: i64) {
-        self.hovered = self.hit_button(x, y);
+        self.hovered = self.hit_target(x, y);
+        let index = self.find(self.drag_id);
+        if index < 0 { return; }
+        let node = self.nodes[index as usize].clone();
+        let nx = x - self.drag_dx;
+        let ny = y - self.drag_dy;
+        if gui_abs_i64(nx - node.rect.x) + gui_abs_i64(ny - node.rect.y) > 3 {
+            self.drag_moved = true;
+        }
+        self.nodes[index as usize].rect = Rect::new(nx, ny, node.rect.w, node.rect.h);
+        let moved = self.nodes[index as usize].clone();
+        (moved.on_drag)(moved.id);
+        self.needs_repaint = true;
     }
 
     pub fn mouse_down(&mut self, x: i64, y: i64) {
-        let hit = self.hit_button(x, y);
+        let hit = self.hit_target(x, y);
         self.pressed = hit;
         if hit >= 0 { self.focused = hit; }
+        let drag = self.hit_draggable(x, y);
+        if drag >= 0 {
+            let index = self.find(drag);
+            if index >= 0 {
+                let rect = self.nodes[index as usize].rect;
+                self.drag_id = drag;
+                self.drag_dx = x - rect.x;
+                self.drag_dy = y - rect.y;
+                self.drag_moved = false;
+            }
+        }
     }
 
     pub fn mouse_up(&mut self, x: i64, y: i64) {
         let was = self.pressed;
+        let dragged = self.drag_moved;
         self.pressed = -1;
-        if was >= 0 && self.hit_button(x, y) == was {
-            self.fire(was);
+        self.drag_id = -1;
+        self.drag_moved = false;
+        if was >= 0 && !dragged && self.hit_target(x, y) == was {
+            let index = self.find(was);
+            // Pointer activation belongs to buttons. A text box uses its
+            // click callback only for Enter/submit, never for a mouse click.
+            if index >= 0 && self.nodes[index as usize].kind == 2 {
+                self.fire(was);
+            }
         }
     }
 
@@ -685,29 +1561,50 @@ impl App {
         }
     }
 
-    fn next_button(&self, start: i64) -> i64 {
+    fn next_focusable(&self, start: i64) -> i64 {
         let mut i = start + 1;
         while i < self.nodes.len() as i64 {
             let n = self.nodes[i as usize].clone();
-            if n.kind == 2 && n.visible && n.enabled { return n.id; }
+            if (n.kind == 2 || n.kind == 3) && n.visible && n.enabled {
+                return n.id;
+            }
             i = i + 1;
         }
         let mut j = 0;
         while j <= start && j < self.nodes.len() as i64 {
             let n = self.nodes[j as usize].clone();
-            if n.kind == 2 && n.visible && n.enabled { return n.id; }
+            if (n.kind == 2 || n.kind == 3) && n.visible && n.enabled {
+                return n.id;
+            }
             j = j + 1;
         }
         -1
     }
 
-    // Tab moves focus to the next enabled button; Enter/Space activates the
-    // focused one. Key codes follow the platform-independent X11 values:
-    // 9 Tab, 13 Enter, 32 Space, 27 Escape.
+    // Tab moves focus through enabled buttons and text boxes. A focused text
+    // box consumes printable keys, Space, Backspace and Enter; other keys keep
+    // their old meaning (Enter/Space activate a focused button).
     pub fn key(&mut self, code: i64) -> bool {
+        let focused_index = self.find(self.focused);
+        if focused_index >= 0 && self.nodes[focused_index as usize].kind == 3 {
+            if code == 8 { return self.backspace(self.focused); }
+            if code >= 32 && code <= 126 {
+                return self.insert_char(self.focused, code);
+            }
+            if code == 13 {
+                self.fire(self.focused);
+                return true;
+            }
+            if code == 9 {
+                let next = self.next_focusable(focused_index);
+                if next >= 0 { self.focused = next; return true; }
+                return false;
+            }
+            return false;
+        }
         if code == 9 {
             let start = if self.focused < 0 { -1 } else { self.find(self.focused) };
-            let next = self.next_button(start);
+            let next = self.next_focusable(start);
             if next >= 0 { self.focused = next; return true; }
             return false;
         }
@@ -741,6 +1638,8 @@ impl App {
                     }
                 } else if n.kind == 1 {
                     img.draw_text(n.rect.x + 4, n.rect.y + 3, n.text, n.fg, n.scale);
+                } else if n.kind == 3 {
+                    self.paint_textbox(&mut img, n);
                 } else {
                     self.paint_button(&mut img, n);
                 }
@@ -773,6 +1672,31 @@ impl App {
         let tx = node.rect.x + (node.rect.w - tw) / 2;
         let ty = node.rect.y + (node.rect.h - 8 * node.scale) / 2;
         img.draw_text(tx, ty, node.text, fg, node.scale);
+    }
+
+    fn paint_textbox(&self, img: &mut Image, node: Node) {
+        let focused = node.id == self.focused;
+        let radius = node.radius;
+        let border = if focused { self.accent } else { node.border };
+        img.fill_round_rect(node.rect.offset(0, 2), radius, Color::hex(0x2a3345).with_alpha(28));
+        img.fill_round_rect(node.rect, radius, border);
+        img.fill_round_rect(node.rect.inset(2), radius - 2, node.bg);
+
+        let inner = node.rect.inset(8);
+        img.set_clip(inner);
+        let ty = node.rect.y + (node.rect.h - 8 * node.scale) / 2;
+        let mut tx = inner.x;
+        if node.text.len() == 0 {
+            img.draw_text(tx, ty, node.placeholder.clone(), self.muted, node.scale);
+        } else {
+            img.draw_text(tx, ty, node.text.clone(), node.fg, node.scale);
+            tx = tx + Image::text_width(node.text.clone(), node.scale) + 1;
+        }
+        let blink = (self.clock_ms / 500) % 2 == 0;
+        if focused && blink {
+            img.fill_rect(Rect::new(tx, ty, 2, 8 * node.scale), self.accent);
+        }
+        img.reset_clip();
     }
 
     pub fn render(&self) -> Image {

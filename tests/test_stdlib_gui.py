@@ -236,3 +236,247 @@ def test_round_rect_keeps_corners_and_alpha_composites(tmp_path: Path, capsys) -
     result = namespace["main"]()
     assert capsys.readouterr().out.strip().split("\n") == ["255 0 0", "191"]
     assert result == 956
+
+
+DRAWING = """\
+include!("std:gui");
+
+fn main() -> i64 {
+    let mut image = Image::new(8, 8, Color::rgb(255, 255, 255));
+    // A clip is intersected with every draw; it is not just metadata.
+    image.set_clip(Rect::new(2, 2, 4, 4));
+    image.fill_rect(Rect::new(0, 0, 8, 8), Color::rgb(255, 0, 0));
+    println!("{} {}", image.get(0, 0).g, image.get(3, 3).g);
+    image.reset_clip();
+
+    // All blend modes composite the result through the source alpha.
+    image.fill_rect(Rect::new(0, 0, 8, 8), Color::rgb(100, 100, 100));
+    image.blend_with(0, 0, Color::rgb(50, 20, 10), 1);
+    image.blend_with(1, 1, Color::rgb(50, 20, 10), 2);
+    image.blend_with(2, 2, Color::rgb(50, 20, 10), 3);
+    println!("{} {} {}", image.get(0, 0).r, image.get(1, 1).r, image.get(2, 2).r);
+
+    image.stroke_circle(4, 4, 3, 1, Color::rgb(255, 0, 0));
+    println!("{}", image.get(4, 1).r);
+
+    image.fill_triangle(Point::new(0, 0), Point::new(4, 0), Point::new(0, 4), Color::rgb(0, 255, 0));
+    println!("{} {}", image.get(1, 1).g, image.get(3, 3).g);
+
+    let mut points = [].to_vec();
+    points.push(Point::new(0, 0));
+    points.push(Point::new(4, 0));
+    points.push(Point::new(4, 4));
+    points.push(Point::new(0, 4));
+    image.fill_polygon(points, Color::rgb(0, 0, 255));
+    println!("{}", image.get(1, 1).b);
+
+    image.linear_gradient(Rect::new(0, 0, 8, 8), Color::rgb(255, 0, 0), Color::rgb(0, 0, 255), false);
+    let left = image.get(0, 1);
+    let right = image.get(7, 1);
+    println!("{} {} {} {}", left.r, left.b, right.r, right.b);
+
+    // A radial gradient is quadratic in distance: centre white, corner black.
+    image.radial_gradient(Rect::new(0, 0, 8, 8), Color::rgb(255, 255, 255), Color::rgb(0, 0, 0), 4, 4, 4);
+    println!("{} {}", image.get(4, 4).r, image.get(0, 0).r);
+
+    let mut corners = Image::new(2, 2, Color::rgb(0, 0, 0));
+    corners.linear_gradient_4(
+        Rect::new(0, 0, 2, 2),
+        Color::rgb(255, 0, 0),
+        Color::rgb(0, 255, 0),
+        Color::rgb(0, 0, 255),
+        Color::rgb(255, 255, 255),
+    );
+    println!(
+        "{} {} {} {} {} {} {} {}",
+        corners.get(0, 0).r, corners.get(0, 0).g,
+        corners.get(1, 0).g, corners.get(1, 0).b,
+        corners.get(0, 1).r, corners.get(0, 1).b,
+        corners.get(1, 1).r, corners.get(1, 1).g
+    );
+    0
+}
+"""
+
+
+def test_drawing_clip_blend_primitives_and_gradients(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, DRAWING)
+    assert namespace["main"]() == 0
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "255 0",
+        "19 150 131",
+        "255",
+        "255 100",
+        "255",
+        "255 0 0 255",
+        "255 0",
+        "255 0 255 0 0 255 255 255",
+    ]
+
+
+INTERACTION = """\
+include!("std:gui");
+
+static mut CHANGES: i64 = 0;
+static mut SUBMITS: i64 = 0;
+static mut CLICKS: i64 = 0;
+static mut DRAGS: i64 = 0;
+
+fn changed(_id: i64) { CHANGES = CHANGES + 1; }
+fn submitted(_id: i64) { SUBMITS = SUBMITS + 1; }
+fn clicked(_id: i64) { CLICKS = CLICKS + 1; }
+fn dragged(_id: i64) { DRAGS = DRAGS + 1; }
+
+fn rect_of(app: &App, id: i64) -> Rect {
+    match app.bounds(id) { Some(v) => v, None => Rect::new(0, 0, 0, 0) }
+}
+
+fn main() -> i64 {
+    let mut app = App::new("interaction".to_string(), 400, 300);
+    let name = app.textbox("type".to_string(), changed);
+    let go = app.button("Go".to_string(), clicked);
+    app.column(app.content_rect().inset(10), 8);
+
+    // A press and release on the button fires one click; a real drag moves
+    // the node, reports it once and suppresses the click.
+    let r = rect_of(&app, go);
+    app.mouse_down(r.x + 10, r.y + 10);
+    app.mouse_up(r.x + 10, r.y + 10);
+    app.set_draggable(go, true);
+    app.set_on_drag(go, dragged);
+    app.mouse_down(r.x + 10, r.y + 10);
+    app.mouse_move(r.x + 80, r.y + 40);
+    app.mouse_up(r.x + 80, r.y + 40);
+    let moved = rect_of(&app, go);
+    println!("click={} drag={} {} {}", CLICKS, DRAGS, moved.x, moved.y);
+
+    // Clicking a text box focuses it but must not fire the submit callback;
+    // only Enter does that.
+    let nr = rect_of(&app, name);
+    app.set_on_submit(name, submitted);
+    app.focus(name);
+    app.mouse_down(nr.x + 20, nr.y + 10);
+    app.mouse_up(nr.x + 20, nr.y + 10);
+    println!("box_click={}", SUBMITS);
+    app.set_max_len(name, 4);
+    app.key(65);
+    app.key(66);
+    app.key(8);
+    app.key(32);
+    app.key(67);
+    println!("text={} changes={}", app.text_of(name), CHANGES);
+    let d = app.insert_char(name, 68);
+    let e = app.insert_char(name, 69);
+    println!("full={} {} {} changes={}", d, e, app.text_of(name), CHANGES);
+    app.key(13);
+    println!("submit={}", SUBMITS);
+
+    // Tab cycles focus from the box to the next focusable widget.
+    app.focus(name);
+    app.key(9);
+    println!("focus_button={}", app.focused == go);
+    app.key(13);
+    println!("clicks={}", CLICKS);
+    CLICKS + SUBMITS + DRAGS + CHANGES
+}
+"""
+
+
+def test_textbox_drag_and_keyboard_dispatch(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, INTERACTION)
+    assert namespace["main"]() == 10
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "click=1 drag=1 80 84",
+        "box_click=0",
+        "text=A C changes=5",
+        "full=true false A CD changes=6",
+        "submit=1",
+        "focus_button=true",
+        "clicks=2",
+    ]
+
+
+ANIMATION = """\
+include!("std:gui");
+
+fn main() -> i64 {
+    let mut tween = Tween::new(0, 100, 10, 0);
+    let alive = tween.step(5);
+    println!("{} {} {}", alive, tween.progress(), tween.value());
+    let mut rect_tween = RectTween::new(1, Rect::new(0, 0, 10, 10), Rect::new(100, 100, 10, 10), 10, 0);
+    rect_tween.step(5);
+    let mid = rect_tween.current();
+    println!("{} {} {} {} {}", mid.x, mid.y, mid.w, mid.h, rect_tween.active);
+
+    let mut app = App::new("anim".to_string(), 400, 300);
+    let button = app.button("Go".to_string(), gui_probe_noop);
+    app.column(app.content_rect().inset(10), 8);
+    app.set_frame_delay(16);
+    app.animate_rect(button, Rect::new(200, 100, 100, 36), 100, 3);
+    app.advance(1000);
+    let tick = app.advance(1060);
+    let before = app.frames;
+    app.note_frame();
+    let active = app.active_animations();
+    let moved = match app.bounds(button) { Some(v) => v, None => Rect::new(0, 0, 0, 0) };
+    println!("{} {} {} {} {}", tick, before, app.frames, active, moved.x);
+    app.advance(1200);
+    println!("{}", app.active_animations());
+    0
+}
+
+fn gui_probe_noop(_id: i64) {}
+"""
+
+
+def test_tween_and_timer_drive_animation(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, ANIMATION)
+    assert namespace["main"]() == 0
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "true 50 50",
+        "50 50 10 10 true",
+        "true 0 1 1 131",
+        "0",
+    ]
+
+
+GRID_LAYOUT = """\
+include!("std:gui");
+
+fn changed(_id: i64) {}
+
+fn rect_of(app: &App, id: i64) -> Rect {
+    match app.bounds(id) { Some(v) => v, None => Rect::new(0, 0, 0, 0) }
+}
+
+fn main() -> i64 {
+    let mut app = App::new("layout".to_string(), 400, 300);
+    let one = app.label("1".to_string(), Color::rgb(0, 0, 0), 1);
+    let two = app.textbox("2".to_string(), changed);
+    let three = app.label("3".to_string(), Color::rgb(0, 0, 0), 1);
+    let four = app.textbox("4".to_string(), changed);
+    let used = app.grid(app.content_rect().inset(10), 2, 8, 0);
+    let a = rect_of(&app, one);
+    let b = rect_of(&app, two);
+    let c = rect_of(&app, three);
+    let d = rect_of(&app, four);
+    println!("{} {} {} {} {} {} {} {} {}", used, a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y);
+
+    let aligned = app.align(four, Rect::new(0, 0, 400, 300), 1, 1);
+    let e = rect_of(&app, four);
+    let pure = App::align_rect(Rect::new(10, 10, 200, 100), 80, 36, 1, 1);
+    println!("{} {} {} {} {}", aligned, e.x, e.y, pure.x, pure.y);
+    println!("{} {} {} {}", Rect::new(0, 0, 10, 10).pad(3, 2).x, Rect::new(0, 0, 10, 10).pad(3, 2).w, Rect::new(2, 2, 8, 8).intersection(Rect::new(4, 0, 8, 8)).x, Rect::new(2, 2, 8, 8).intersection(Rect::new(4, 0, 8, 8)).w);
+    0
+}
+"""
+
+
+def test_grid_alignment_and_padding(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, GRID_LAYOUT)
+    assert namespace["main"]() == 0
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "80 10 10 204 10 10 54 204 54",
+        "true 107 132 70 42",
+        "3 4 4 6",
+    ]

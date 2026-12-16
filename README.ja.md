@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=ef0ffe5143ea -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=c2a93b38e163 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4883%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4888%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -79,8 +79,9 @@ exporter が実際に書くものだけを主張します。
   [docs/language-edges.md](docs/language-edges.md) にあります。
 - **下に toolkit を持たない GUI スタック。** `std:gui` は opt-in です。
   packed-ARGB のソフトウェアラスタ、埋め込み 8x8 ビットマップフォント、
-  panel/label/button のツリー、ヒットテスト、フォーカス、キー配送、PPM キャプ
-  チャ。`polyglot window` は C presenter 経由で実際の X11 ウィンドウを開きま
+  panel/label/button/text-box のツリー、column/grid レイアウト、ドラッグ、
+  tween アニメーション、グラデーション、ヒットテスト、フォーカス、キー配送、
+  PPM キャプチャ。`polyglot window` は C presenter 経由で実際の X11 ウィンドウを開きま
   す。Win32 と Cocoa の presenter は各 OS 用のソースです。詳細は
   [docs/std-gui.md](docs/std-gui.md)。
 - **意味のあるレイアウト属性と本物の C ABI。** `#[repr(C)]` と `#[repr(packed)]`
@@ -156,8 +157,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4883 passed, 62 skipped, 848 deselected
-（`pytest -q`、収集 5793 件のうち 4945 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4888 passed, 62 skipped, 848 deselected
+（`pytest -q`、収集 5798 件のうち 4950 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

@@ -1,0 +1,103 @@
+// A form demonstrating the A-E additions to std:gui:
+//   A  text box + frame timer / repaint hook
+//   B  whole-node drag gesture
+//   C  raster primitives and gradients (used by the headless capture below)
+//   D  tween / easing animation
+//   E  grid, alignment and padding helpers
+//
+// Run with:
+//   polyglot window examples/gui/form.poly
+// or capture one frame without a display:
+//   .venv/bin/python -m api.cli run examples/gui/form.poly
+
+include!("std:gui");
+
+static mut CHANGES: i64 = 0;
+static mut SUBMITS: i64 = 0;
+static mut DRAGS: i64 = 0;
+
+fn changed(id: i64) {
+    CHANGES = CHANGES + 1;
+    println!("changed {}", id);
+}
+
+fn submitted(id: i64) {
+    SUBMITS = SUBMITS + 1;
+    println!("submitted {}", id);
+}
+
+fn dragged(id: i64) {
+    DRAGS = DRAGS + 1;
+}
+
+fn clicked(id: i64) {
+    println!("clicked {}", id);
+}
+
+fn app() -> App {
+    let mut screen = App::new("GUI form".to_string(), 460, 360);
+    screen.set_frame_delay(16);
+
+    let heading = screen.label(
+        "Everything here is ours".to_string(),
+        Color::hex(0x20242c),
+        2,
+    );
+    screen.place(heading, Rect::new(24, 18, 412, 26));
+
+    let note = screen.label(
+        "Text, drag, tween, grid, clip and gradients.".to_string(),
+        Color::hex(0x6b7486),
+        1,
+    );
+    screen.place(note, Rect::new(24, 50, 412, 14));
+
+    // B: the white card is a panel, made draggable by the gesture helper.
+    let card = screen.panel(Rect::new(24, 78, 412, 84), Color::hex(0xffffff));
+    screen.set_draggable(card, true);
+    screen.set_on_drag(card, dragged);
+
+    let caption = screen.label(
+        "Drag this card".to_string(),
+        Color::hex(0x8b93a3),
+        1,
+    );
+    screen.place(caption, Rect::new(40, 92, 180, 14));
+
+    // A: a text box with change and submit callbacks.
+    let name = screen.textbox("Type a name".to_string(), changed);
+    screen.place(name, Rect::new(40, 112, 260, 36));
+    screen.set_on_submit(name, submitted);
+    screen.set_max_len(name, 24);
+
+    let submit = screen.button("Submit".to_string(), clicked);
+    screen.place(submit, Rect::new(312, 112, 108, 36));
+
+    // E: a two-column grid for the remaining flow widgets.
+    let one = screen.button("Grid 1".to_string(), clicked);
+    let two = screen.button("Grid 2".to_string(), clicked);
+    let three = screen.button("Grid 3".to_string(), clicked);
+    let four = screen.button("Grid 4".to_string(), clicked);
+    screen.grid(Rect::new(24, 178, 412, 90), 2, 10, 38);
+
+    // D: a colour tween runs on the frame timer; the first tick starts it.
+    screen.animate_bg(one, Color::hex(0x2f7cf6), 400, 3);
+    screen.animate_bg(three, Color::hex(0x3fbf7f), 400, 3);
+
+    screen.focus(name);
+    screen
+}
+
+fn main() -> i64 {
+    let mut screen = app();
+    screen.set_text_value(screen.focused, "Ada".to_string());
+    screen.advance(1000);
+    screen.advance(1200);
+    screen.note_frame();
+    println!("frames={} anim={}", screen.frames, screen.active_animations());
+    match screen.save_ppm("build/gui_form.ppm".to_string()) {
+        Ok(_) => println!("wrote build/gui_form.ppm"),
+        Err(error) => println!("{}", error),
+    }
+    0
+}

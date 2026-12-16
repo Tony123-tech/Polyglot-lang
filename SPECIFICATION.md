@@ -754,7 +754,12 @@ every claim here.
   toolkit, a window system or a graphics library. `Image` stores one packed
   ARGB `i64` per pixel; `fill_rect`, `stroke_rect`, `line`, `circle`,
   `fill_round_rect` and `blit` MUST clip to the surface rather than refuse an
-  out-of-bounds coordinate.
+  out-of-bounds coordinate. `set_clip`/`reset_clip` MUST intersect subsequent
+  raster writes with one explicit rectangle; blend modes `0`–`3` and linear,
+  bilinear and radial gradients MUST be raster loops, not host calls.
+  `stroke_circle`, `fill_triangle` and `fill_polygon` MUST be direct pixel
+  operations; `fill_polygon` is a convex fan and MAY refuse to split a concave
+  polygon.
 - **8.25.2** Alpha compositing MUST be source-over with integer arithmetic:
   a 50% black source over opaque white produces channel value `127`. A
   translucent source leaves an opaque destination; a transparent source leaves
@@ -764,25 +769,40 @@ every claim here.
   glyph and MUST render as `?` rather than guessing a character. `text_width`
   and `text_height` MUST advance by `9 * scale` per byte and `10 * scale` per
   line respectively, so a caller can lay out without asking the host.
-- **8.25.4** `App` MUST hold an ordered `Vec<Node>` of panels, labels and
-  buttons. `column(area, gap)` MUST stack every node whose `flow` flag is true
-  in insertion order and return the used height; `place(id, rect)` MUST set an
-  explicit rectangle and clear the flow flag. Hit testing MUST walk the node
-  list in reverse so the last added clickable node wins. A button callback has
-  type `fn(i64) -> ()` and receives the node id; a disabled or invisible node
-  MUST NOT fire.
+- **8.25.4** `App` MUST hold an ordered `Vec<Node>` of panels, labels, buttons
+  and single-line text boxes. `column(area, gap)` MUST stack every node whose
+  `flow` flag is true in insertion order and return the used height;
+  `place(id, rect)` MUST set an explicit rectangle and clear the flow flag.
+  `grid(area, columns, gap, row_height)` MUST arrange flow nodes in fixed
+  columns, measure the tallest flow node when `row_height <= 0`, and return the
+  used height. `align(id, area, horizontal, vertical)` MUST move a node without
+  resizing it and clear its flow flag; `align_rect` and `Rect::pad` MUST be
+  pure geometry helpers with codes `0` start, `1` centre and `2` end. Hit
+  testing MUST walk the node list in reverse so the last added clickable node
+  wins. A callback has type `fn(i64) -> ()` and receives the node id; a
+  disabled or invisible node MUST NOT fire.
 - **8.25.5** Pointer entry points are `mouse_move`, `mouse_down` and
   `mouse_up` in content coordinates. A click MUST fire only when press and
   release land on the same enabled button; a press that ends outside MUST
   cancel. `key(9)` MUST move focus to the next enabled button and wrap;
-  `key(13)` and `key(32)` MUST activate the focused button. `pressed` MUST
-  return to `-1` after every release.
+  `key(13)` and `key(32)` MUST activate the focused button. A focused text box
+  MUST consume printable ASCII `32..=126` and `key(8)` as Backspace, MUST fire
+  its submit callback on `key(13)`, and MUST hand `key(9)` to the next enabled
+  focusable widget. `pressed` MUST return to `-1` after every release.
+  `set_draggable(id, true)` MUST make any node movable by `mouse_move`; a move
+  beyond 3 px MUST set `drag_moved`, fire `on_drag(id)`, and suppress the click
+  on release.
 - **8.25.6** `render()` MUST return the outer window, including a 34-pixel
   titlebar, and `render_content()` MUST return the body only. `save_ppm()`
   MUST write a Netpbm P3 capture through `std:fs`; no PNG, JPEG or binary
-  framebuffer encoder is claimed.
-- **8.25.7** The Python lane MUST execute the raster, font, layout, event
-  routing and PPM capture. A lane that cannot represent `Vec<Node>` or an
+  framebuffer encoder is claimed. `App::advance(now_ms)` MUST accept a
+  monotonic millisecond timestamp, update elapsed/delta time, the frame timer
+  and active tweens, and return whether a repaint is needed. `note_frame()`
+  MUST increment the presented-frame count and clear the repaint flag;
+  `poll_timeout_ms()` MUST suggest a presenter wait. `polyglot window` MUST
+  drive all three.
+- **8.25.7** The Python lane MUST execute the raster, font, text editing,
+  drag, grid/alignment, animation, timer, event routing and PPM capture. A lane that cannot represent `Vec<Node>` or an
   `fn(i64) -> ()` field MUST refuse the module instead of approximating the
   widget tree; C99 refuses for that reason. No clause in 8.25 creates a
   platform window, a foreign callback or a new FFI export shape; 8.26 specifies
@@ -794,12 +814,16 @@ every claim here.
 
 **Acceptance criteria**
 
-- `tests/test_stdlib_gui.py` executes clipping, alpha compositing, exact font
-  pixels and metrics, column layout, pointer/keyboard dispatch and a PPM
-  capture on the Python lane.
+- `tests/test_stdlib_gui.py` executes clipping, blend modes, primitives,
+  gradients, alpha compositing, exact font pixels and metrics, column/grid
+  layout, alignment, text editing, drag suppression, tweens, the frame timer,
+  pointer/keyboard dispatch and a PPM capture on the Python lane.
+  `tests/test_gui_presenter.py` MUST prove that `run_window` ticks the timer and
+  repaints without a display.
 - `examples/gui/hello.poly` renders the documented window and writes
   `build/gui_hello.ppm`; `examples/gui/hello.png` is that capture converted
-  for display only.
+  for display only. `examples/gui/form.poly` MUST exercise the text box, drag,
+  grid, timer and tween and write `build/gui_form.ppm`.
 - `docs/std-gui.md` states the same lane support and limits as 8.25.7–8.25.8
   and the presenter status in 8.26; a change to the GUI surface MUST update
   both.
@@ -2031,8 +2055,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4883 passed, 62 skipped, 848 deselected, 4945 of
-  5793 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4888 passed, 62 skipped, 848 deselected, 4950 of
+  5798 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

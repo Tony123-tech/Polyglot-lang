@@ -8,6 +8,7 @@ entry points. No widget, layout or font code lives here.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,16 @@ def load_app(source: str | Path) -> object:
     if not callable(entry):
         raise WindowError(f"{source} has no top-level app() -> App")
     app = entry()
-    for attribute in ("render_content", "mouse_move", "mouse_down", "mouse_up", "key"):
+    for attribute in (
+        "render_content",
+        "mouse_move",
+        "mouse_down",
+        "mouse_up",
+        "key",
+        "advance",
+        "note_frame",
+        "poll_timeout_ms",
+    ):
         if not hasattr(app, attribute):
             raise WindowError(f"app() returned a value without {attribute}()")
     return app
@@ -90,24 +100,34 @@ def run_window(
     app: Any = load_app(source)
     width, height = _content_size(app)
     result = WindowRunResult()
-    with presenter_factory(str(app.title), width, height) as presenter:
+
+    def present(presenter: Presenter) -> None:
         presenter.present(app.render_content())
-        result.frames = 1
+        app.note_frame()
+        result.frames += 1
+
+    with presenter_factory(str(app.title), width, height) as presenter:
+        app.advance(int(time.monotonic() * 1000))
+        present(presenter)
         while frames is None or result.frames < frames:
-            event = presenter.poll(timeout_ms)
+            wait = max(1, min(timeout_ms, int(app.poll_timeout_ms())))
+            event = presenter.poll(wait)
+            now = int(time.monotonic() * 1000)
             if event is None:
+                if app.advance(now):
+                    present(presenter)
                 continue
             result.events.append(event)
+            app.advance(now)
             if event.kind == EVENT_EXPOSE:
-                presenter.present(app.render_content())
+                present(presenter)
                 continue
             if event.kind == EVENT_RESIZE:
                 continue
             if not _dispatch(app, event):
                 result.closed_by_user = True
                 break
-            presenter.present(app.render_content())
-            result.frames += 1
+            present(presenter)
     if capture is not None:
         path = Path(capture)
         path.parent.mkdir(parents=True, exist_ok=True)

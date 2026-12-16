@@ -149,6 +149,8 @@ static void push_event(polygui_presenter *presenter, int kind, int x, int y,
         code = 13;
     } else if (character == 32) {
         code = 32;
+    } else if (character == 127) {
+        code = 8;
     } else if (character == 27) {
         code = 27;
     } else if (character > 0 && character < 128) {

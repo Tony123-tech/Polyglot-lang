@@ -9,10 +9,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Self
 
 import pytest
 
-from api.gui_window import WindowError, load_app
+from api.gui_window import WindowError, load_app, run_window
 from runtime.gui_presenter import (
     EVENT_DOWN,
     EVENT_EXPOSE,
@@ -127,7 +128,7 @@ def _fake_button(pressed: bool) -> None:
     _xlib().XCloseDisplay(display)
 
 
-def _fake_tab() -> None:
+def _fake_key(keysym: int) -> None:
     x11 = _xlib()
     xtst = ctypes.CDLL("libXtst.so.6")
     xtst.XTestFakeKeyEvent.argtypes = [
@@ -139,7 +140,7 @@ def _fake_tab() -> None:
     x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     x11.XKeysymToKeycode.restype = ctypes.c_ubyte
     display = _display()
-    keycode = x11.XKeysymToKeycode(display, 0xFF09)
+    keycode = x11.XKeysymToKeycode(display, keysym)
     xtst.XTestFakeKeyEvent(display, keycode, 1, 0)
     xtst.XTestFakeKeyEvent(display, keycode, 0, 0)
     x11.XFlush(display)
@@ -241,10 +242,16 @@ def test_x11_presents_pixels_and_routes_events(display) -> None:
         x11.XSetInputFocus(x11_display, presenter.native_handle, 2, 0)
         x11.XFlush(x11_display)
         x11.XCloseDisplay(x11_display)
-        _fake_tab()
+        _fake_key(0xFF09)
         event = presenter.poll(200)
         assert event is not None and event.kind == EVENT_KEY
         assert event.code == 9
+
+        # Backspace is a keysym above ASCII; the presenter maps it to code 8.
+        _fake_key(0xFF08)
+        event = presenter.poll(200)
+        assert event is not None and event.kind == EVENT_KEY
+        assert event.code == 8
 
 
 def test_window_requires_an_app(tmp_path: Path) -> None:
@@ -283,3 +290,49 @@ def test_window_cli_captures_a_frame(tmp_path: Path) -> None:
     )
     assert completed.returncode == 0, completed.stderr
     assert capture.read_text(encoding="utf-8").splitlines()[:2] == ["P3", "400 260"]
+
+
+class RecordingPresenter:
+    """A presenter that never opens a window and records every frame."""
+
+    last: RecordingPresenter | None = None
+
+    def __init__(self, title: str, width: int, height: int) -> None:
+        RecordingPresenter.last = self
+        self.title = title
+        self.width = width
+        self.height = height
+        self.frames: list[object] = []
+        self.polls: list[int] = []
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def present(self, frame: object) -> None:
+        self.frames.append(frame)
+
+    def poll(self, timeout_ms: int) -> None:
+        self.polls.append(timeout_ms)
+
+
+def test_window_loop_ticks_the_timer_and_repaints(tmp_path: Path) -> None:
+    source = tmp_path / "ticking.poly"
+    source.write_text(
+        'include!("std:gui");\n'
+        "fn app() -> App {\n"
+        '    let mut app = App::new("tick".to_string(), 64, 48);\n'
+        "    app.set_frame_delay(16);\n"
+        '    app.label("tick".to_string(), Color::rgb(0, 0, 0), 1);\n'
+        "    app\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    result = run_window(source, frames=2, presenter_factory=RecordingPresenter)
+    assert result.frames == 2
+    assert result.events == []
+    presenter = RecordingPresenter.last
+    assert presenter is not None
+    assert all(poll <= 16 for poll in presenter.polls)

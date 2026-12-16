@@ -1,25 +1,36 @@
 # `std:gui` — a GUI stack written from scratch
 
 `std:gui` is opt-in: `include!("std:gui");`. It does not wrap Qt, GTK, SDL,
-Cocoa, Tk or a browser. The library owns three layers:
+Cocoa, Tk or a browser. The library owns these layers:
 
 1. **Raster** — `Color`, `Rect` and `Image`. Every pixel is an `i64` in an
-   ARGB layout; `fill_rect`, `stroke_rect`, `line`, `circle`, `fill_round_rect`,
-   `blit` and alpha compositing are implemented here.
+   ARGB layout; rectangles, lines, circles, triangles, convex polygons,
+   `blit`, a single-rectangle clip, alpha compositing and four blend modes are
+   implemented here. Linear, bilinear and radial gradients are raster
+   operations, not shaders.
 2. **Text** — an embedded public-domain 8x8 bitmap font
    ([`font8x8_basic`](https://github.com/dhepper/font8x8), Daniel Hepper,
    public domain, based on Marcel Sondaar / IBM public-domain VGA fonts).
    `draw_text` draws glyph pixels itself; there is no system font lookup.
-3. **Widget tree** — `Node` and `App`: flat panels, labels and buttons, a
-   `column` layout, reversed-order hit testing, hover/pressed/focus state,
-   Tab/Enter routing and painting.
+3. **Widget tree** — `Node` and `App`: flat panels, labels, buttons and
+   single-line text boxes, column/grid layout, alignment, reversed-order hit
+   testing, hover/pressed/focus state, Tab/Enter routing, text editing and
+   whole-node dragging.
+4. **Time and animation** — `Tween`, `RectTween`, `ColorTween`, easing curves
+   and an `App` frame clock. The presenter or caller supplies monotonic
+   milliseconds; the library does not create a thread.
+5. **Layout helpers** — `Rect::pad`, `Rect::intersection`,
+   `Rect::align_in`, `App::grid` and `App::align`.
 
 ![The example window, rendered by std:gui](../examples/gui/hello.png)
 
 ![The X11 presenter showing the windowed example](../examples/gui/window.png)
 
-The capture above comes from `examples/gui/hello.poly`; the only external tool
-used to turn the library's PPM into a PNG for this page was ImageMagick.
+![The form example: text box, drag card, grid and tweened buttons](../examples/gui/form.png)
+
+The raster capture comes from `examples/gui/hello.poly`; the form capture comes
+from `examples/gui/form.poly`. The only external tool used to turn the library's
+PPM into a PNG for this page was ImageMagick.
 
 ## One screen
 
@@ -60,15 +71,31 @@ the body. `save_ppm` writes a Netpbm P3 file through `std:fs`.
 - `Rect::contains` is half-open: `x <= px < x + w`, `y <= py < y + h`.
 - `mouse_move`, `mouse_down` and `mouse_up` take content coordinates. A click
   fires only when press and release land on the same enabled button.
-- `key` takes platform-independent codes: `9` Tab, `13` Enter, `32` Space.
-  Tab walks enabled buttons and wraps; Enter/Space fires the focused button.
+- `key` takes platform-independent codes: `9` Tab, `13` Enter, `32` Space,
+  `8` Backspace, and printable ASCII `32..=126`.
+- Tab walks enabled buttons and text boxes, wrapping at the end. Enter/Space
+  fire a focused button. A focused text box consumes Backspace and printable
+  keys, fires its submit callback on Enter, and passes Tab to the next widget.
 - `focus` is public so a presenter can restore focus after a window regains it.
 - A callback has the type `fn(i64) -> ()` and receives the node id. Pass a
   top-level function; closures are not stored in a node in this version.
+- `set_draggable(id, true)` makes any node draggable. A pointer move beyond
+  3 px sets `drag_moved`; `on_drag(id)` fires on every move, and release does
+  not also fire the click. `dragging()` returns the active node id or `-1`.
 
 Hit testing walks the node list in reverse, so the last added node wins. Panels
-are background nodes and are never clickable. A disabled button remains visible
-but is skipped by pointer and keyboard activation.
+are background nodes and are never clickable unless made draggable. A disabled
+button remains visible but is skipped by pointer and keyboard activation.
+
+## Text boxes
+
+`App::textbox(placeholder, on_change)` creates a 240x36 single-line box with a
+64-character default limit. The callback receives only the node id, so read the
+current value with `text_of(id)`. `set_on_submit(id, callback)` installs the
+Enter callback; `set_max_len`, `set_placeholder`, `set_text_value`,
+`insert_char` and `backspace` are public. The cursor is always at the end of the
+string and blinks every 500 ms using the app clock. There is no selection,
+caret motion, clipboard or IME.
 
 ## Layout
 
@@ -78,9 +105,48 @@ return value is the height actually used, so a caller can grow a panel around
 the stack. `place(id, rect)` positions a node manually and removes it from the
 flow. `bounds(id)` returns the current rectangle.
 
+`grid(area, columns, gap, row_height)` arranges flow nodes in fixed columns.
+A non-positive `row_height` measures the tallest flow node in the grid, so a
+label and a text box share a row cleanly. `align(id, area, horizontal,
+vertical)` moves a node without resizing it and removes it from the flow;
+`align_rect(area, width, height, horizontal, vertical)` is the pure geometry
+form. The alignment codes are `0` start, `1` centre and `2` end.
+`Rect::pad(horizontal, vertical)` shrinks a rectangle on both sides.
+
 There is no constraint solver, wrapping, scrolling or baseline alignment in
 this version. A label draws one line per `\n`; text wider than its rectangle
 overflows rather than wrapping.
+
+## Drawing beyond rectangles
+
+`Image::set_clip(rect)` intersects every subsequent `set`, `blend`,
+`fill_rect`, `blend_with` and gradient; `reset_clip()` restores the surface.
+`blend_with(x, y, color, mode)` supports source-over (`0`), multiply (`1`),
+additive (`2`) and screen (`3`), always compositing through the source alpha.
+`stroke_circle(cx, cy, radius, thickness, color)`, `fill_triangle(a, b, c,
+color)` and `fill_polygon(points, color)` are direct raster loops.
+`fill_polygon` is a convex fan from the first point; a concave polygon has to
+be split into triangles by the caller.
+`linear_gradient(rect, start, end, vertical)`,
+`linear_gradient_4(rect, tl, tr, bl, br)` and
+`radial_gradient(rect, inner, outer, cx, cy, radius)` fill a rectangle.
+
+## Animation and the frame clock
+
+`Tween::new(start, to, duration_ms, easing)` exposes `step(delta_ms)`,
+`progress()`, `eased()` and `value()` using integer `0..100` progress.
+`gui_ease(kind, progress)` has linear, in-quad, out-quad, in-out-cubic and
+out-cubic curves; `gui_lerp(start, to, progress)` is the integer blend.
+`RectTween` and `ColorTween` are keyed by node id and are applied by
+`App::animate_rect` and `App::animate_bg`.
+
+The caller drives time with `App::advance(now_ms)`, where `now_ms` must be
+monotonic milliseconds. It updates `elapsed_ms`, `delta_ms`, the frame timer and
+active tweens, and returns whether a repaint is needed. `set_frame_delay(ms)`
+arms a periodic repaint; `note_frame()` increments the presented-frame count and
+clears the flag; `poll_timeout_ms()` is the suggested presenter wait.
+`polyglot window` calls all three, so animations run in the native loop. A
+headless test can call `advance(1000)`, `advance(1060)` directly.
 
 ## Lane support
 
@@ -135,12 +201,18 @@ not a silent fallback to a screenshot.
 - **PPM P3 only.** `save_ppm` is a text encoder through `std:fs`. PNG/JPEG and
   binary framebuffers are not implemented; a real presenter should take the
   `Image` directly.
-- **No clipping stack.** Clipping is against the surface bounds only. A child
-  does not clip to its parent.
-- **No widgets beyond panel/label/button.** No text input, checkbox, slider,
-  menu, scroll view or dialog.
-- **No animation loop or clock.** The caller decides when to render.
-- **No accessibility tree, IME, HiDPI scaling or clipboard.**
+- **No clipping stack.** There is one explicit clip rectangle, not a
+  save/restore stack; a child does not automatically clip to its parent.
+- **No widgets beyond panel/label/button/text box.** No checkbox, slider, menu,
+  scroll view, table or dialog.
+- **Single-line ASCII text only.** No selection, caret motion, clipboard, IME,
+  proportional font, shaping or wrapping.
+- **No background clock thread.** `advance` must be driven; `polyglot window`
+  does it, a custom presenter must do the same.
+- **Whole-node drag only.** No resize handles, constraints, drop targets or
+  inertia.
+- **Convex polygon fill only.** Concave polygons need caller-side triangles.
+- **No accessibility tree, HiDPI scaling or system clipboard.**
 - **No native window on macOS or Windows here.** The X11 presenter is tested;
   the Win32 and Cocoa sources are shipped but this Linux VM cannot run them.
 

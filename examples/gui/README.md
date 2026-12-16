@@ -10,7 +10,16 @@ not an encoder bundled with the library.
 convert build/gui_hello.ppm examples/gui/hello.png   # optional preview
 ```
 
-`window.poly` is the interactive path. It defines `app() -> App`; the X11
+`form.poly` exercises the newer widgets and helpers: a single-line text box
+with change/submit callbacks, a draggable panel, a two-column grid, a frame
+timer and two colour tweens. It also writes a headless capture:
+
+```sh
+.venv/bin/python -m api.cli run examples/gui/form.poly
+convert build/gui_form.ppm examples/gui/form.png   # optional preview
+```
+
+`form.png` is that capture. `window.poly` is the interactive path. It defines `app() -> App`; the X11
 presenter opens a client-area window, copies `render_content()`, and forwards
 pointer/key events. `Escape` closes it.
 
