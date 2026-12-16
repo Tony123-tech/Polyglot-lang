@@ -785,13 +785,12 @@ every claim here.
   routing and PPM capture. A lane that cannot represent `Vec<Node>` or an
   `fn(i64) -> ()` field MUST refuse the module instead of approximating the
   widget tree; C99 refuses for that reason. No clause in 8.25 creates a
-  platform window, a foreign callback or a new FFI export shape; the presenter
-  in 8.25.8 remains outside the language contract.
-- **8.25.8** A platform presenter is a separate concern: it creates a window,
-  uploads `render()` pixels, translates native events into 8.25.5 calls and
-  requests a frame. The current toolchain ships the model and the headless
-  PPM capture only; opening a window on Cocoa, XCB or Win32 is open work in
-  [remaining-work.md](docs/remaining-work.md), not a claim of 8.25.
+  platform window, a foreign callback or a new FFI export shape; 8.26 specifies
+  the presenter as a separate host library.
+- **8.25.8** A platform presenter is a separate concern, specified in 8.26:
+  it creates a window, uploads `render_content()` pixels, translates native
+  events into 8.25.5 calls and requests a frame. Part 8.25 itself guarantees
+  only the model and the headless PPM capture.
 
 **Acceptance criteria**
 
@@ -801,8 +800,56 @@ every claim here.
 - `examples/gui/hello.poly` renders the documented window and writes
   `build/gui_hello.ppm`; `examples/gui/hello.png` is that capture converted
   for display only.
-- `docs/std-gui.md` states the same lane support and limits as 8.25.7–8.25.8;
-  a change to the GUI surface MUST update both.
+- `docs/std-gui.md` states the same lane support and limits as 8.25.7–8.25.8
+  and the presenter status in 8.26; a change to the GUI surface MUST update
+  both.
+
+### 8.26 Platform presenters
+
+- **8.26.1** A platform presenter MUST be a C shared library implementing the
+  ABI in `gui_platform/presenter.h`: `polygui_open`, `polygui_present`,
+  `polygui_poll`, `polygui_native_handle`, `polygui_close` and
+  `polygui_last_error`. It owns a window and a frame buffer; it MUST NOT
+  implement widgets, layout, fonts, hit testing or focus. Pixels are packed
+  `0xAARRGGBB` in row-major order.
+- **8.26.2** The presenter MUST expose `CLOSE`, `EXPOSE`, `RESIZE`, `MOVE`,
+  `DOWN`, `UP` and `KEY` events. Pointer coordinates MUST be client-area
+  pixels with the origin at the top-left. `KEY` MUST report the
+  platform-independent codes 9 (Tab), 13 (Enter), 32 (Space) and 27 (Escape)
+  where the host keyboard produces them.
+- **8.26.3** The X11 presenter (`presenter_x11.c`) MUST use Xlib, require a
+  display of at least 24 bits, create a normal window, upload an XImage and
+  pump `Expose`, `ConfigureNotify`, pointer and keyboard events. It MUST be
+  built and tested under Xvfb; `tests/test_gui_presenter.py` verifies a
+  presented pixel, pointer events and Tab.
+- **8.26.4** The Win32 presenter (`presenter_win32.c`) MUST use `user32` and
+  `gdi32` and upload a top-down 32-bit DIB. The Cocoa presenter
+  (`presenter_cocoa.m`) MUST use AppKit and CoreGraphics and open on the
+  process main thread. Both sources MUST ship with the repository, but neither
+  may be claimed as executed without a build and run on its own operating
+  system; this Linux checkout does not provide that.
+- **8.26.5** `polyglot window FILE` MUST compile FILE on the Python lane, call
+  its top-level `app() -> App`, open a presenter, present `render_content()`
+  and forward events through App's `mouse_move` / `mouse_down` / `mouse_up` /
+  `key`. `--frames N` MUST exit after N frames and `--capture PATH` MUST write
+  the final `render()` as a PPM. A file without `app() -> App`, a missing
+  display, a missing compiler or a failed build MUST be an error, not a silent
+  success.
+- **8.26.6** A windowed presenter MUST NOT use `render()` as its client area,
+  because that image includes the 34-pixel titlebar the OS already draws.
+  `render()` remains the headless capture path. A presenter MUST NOT claim
+  PNG/JPEG encoding, accessibility, IME, HiDPI scaling or clipboard support.
+
+**Acceptance criteria**
+
+- `tests/test_gui_presenter.py` builds the X11 presenter, presents a known
+  pixel, reads it back from the X server, routes pointer down/up/move and Tab,
+  and drives `polyglot window --frames 1 --capture` under Xvfb.
+- `examples/gui/window.poly` defines `app() -> App`; `examples/gui/window.png`
+  is a screenshot of the X11 window, not a library encoder.
+- Win32 and Cocoa presenters are present in `gui_platform/`; their status is
+  “source shipped, not executed here” in `docs/std-gui.md` and
+  `docs/backends.md`.
 
 ## 9. Toolchain and Delivery
 
@@ -1984,8 +2031,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4872 passed, 62 skipped, 848 deselected, 4934 of
-  5782 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4875 passed, 62 skipped, 848 deselected, 4937 of
+  5785 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

@@ -60,6 +60,7 @@ include = [
     "distributed*",
     "docs*",
     "framework_functions*",
+    "gui_platform*",
     "proofs*",
     "regression*",
     "runtime*",
@@ -76,6 +77,7 @@ include = [
 
 [tool.setuptools.package-data]
 stdlib = ["*.poly"]
+gui_platform = ["*.c", "*.h", "*.m", "README.md"]
 api = ["static/*.html"]
 
 [tool.pytest.ini_options]

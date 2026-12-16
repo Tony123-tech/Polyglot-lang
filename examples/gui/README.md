@@ -10,7 +10,23 @@ not an encoder bundled with the library.
 convert build/gui_hello.ppm examples/gui/hello.png   # optional preview
 ```
 
+`window.poly` is the interactive path. It defines `app() -> App`; the X11
+presenter opens a client-area window, copies `render_content()`, and forwards
+pointer/key events. `Escape` closes it.
+
+```sh
+polyglot window examples/gui/window.poly
+# One frame for a smoke test, plus a full render() capture:
+polyglot window examples/gui/window.poly --frames 1 --capture build/window.ppm
+```
+
+`window.png` is a screenshot of the X11 window under Xvfb, not a library
+encoder. The OS supplies the frame; the custom titlebar in `render()` is only
+used by headless captures.
+
 The module is opt-in (`include!("std:gui");`) and is not part of
 `std:prelude`. It runs on the Python lane; the C99 lane refuses the widget tree
-because it cannot store `Vec<Node>` with `fn` fields. See
+because it cannot store `Vec<Node>` with `fn` fields. The window is a C
+presenter (`gui_platform/`), not a toolkit: X11 is tested; Win32 and Cocoa are
+shipped source for their own operating systems. See
 [docs/std-gui.md](../../docs/std-gui.md).

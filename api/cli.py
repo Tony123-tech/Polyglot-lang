@@ -5,6 +5,7 @@ Subcommands:
     new   Create a starter project directory.
     explain  Explain an error code with a wrong/right example.
     run   Compile and execute a source file.
+    window Open a std:gui App in a native platform window.
     build Compile only and produce an artifact when applicable.
     check Parse, translate, and run termination checks without executing.
     compile  (compatibility) Compile and print exported names.
@@ -1158,6 +1159,32 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
         for line in profile_hotspots():
             print(line)
+    return 0
+
+
+def cmd_window(args: argparse.Namespace) -> int:
+    from api.gui_window import WindowError, run_window
+    from runtime.gui_presenter import PresenterError
+
+    try:
+        result = run_window(
+            args.file,
+            frames=getattr(args, "frames", None),
+            capture=getattr(args, "capture", None),
+            timeout_ms=getattr(args, "timeout_ms", 50),
+        )
+    except (WindowError, PresenterError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:  # a source diagnostic, not a crash
+        _print_error(error, verbose=getattr(args, "verbose", False))
+        return 1
+    print(
+        f"window: {result.frames} frame(s), {len(result.events)} event(s)"
+        + (", closed by the user" if result.closed_by_user else "")
+    )
+    if getattr(args, "capture", None):
+        print(args.capture)
     return 0
 
 
@@ -2778,6 +2805,50 @@ def build_parser() -> argparse.ArgumentParser:
     symbols_p.add_argument("path", help="Entry .poly file")
     symbols_p.add_argument("--json", action="store_true", help="Emit JSON")
     symbols_p.set_defaults(func=cmd_symbols)
+
+    window_p = sub.add_parser(
+        "window",
+        help="Open a std:gui App in a native window",
+        description=(
+            "Compile a .poly file on the Python lane, call its top-level "
+            "`app() -> App`, and drive the result in a platform window. "
+            "The presenter uses render_content() so the OS owns the frame; "
+            "Escape closes the window."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  polyglot window examples/gui/window.poly\n"
+            "  polyglot window examples/gui/window.poly --frames 1 --capture build/window.ppm"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    window_p.add_argument("file", help="Path to the .poly file")
+    window_p.add_argument(
+        "--frames",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Present N frames, then close (for smoke tests)",
+    )
+    window_p.add_argument(
+        "--capture",
+        default=None,
+        metavar="PATH",
+        help="Write the final render() to a PPM file",
+    )
+    window_p.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print a traceback when the source itself fails",
+    )
+    window_p.add_argument(
+        "--timeout-ms",
+        type=int,
+        default=50,
+        dest="timeout_ms",
+        help="Milliseconds to wait for one event (default: 50)",
+    )
+    window_p.set_defaults(func=cmd_window)
 
     build_p = sub.add_parser(
         "build",

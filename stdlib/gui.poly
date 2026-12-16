@@ -9,11 +9,12 @@
 //   * `Node` and `App` are a flat widget tree: layout, hit testing, focus,
 //     mouse/key routing and painting.
 //
-// A platform presenter is deliberately not part of this module yet. `Image`
-// is the boundary: a future Cocoa/XCB/Win32 backend only has to put those
-// pixels on screen and feed events back through `App`. The same module runs on
-// the Python and native lanes; C99 is refused because this module stores
-// `Vec<Node>` and uses `fn` values, which the C99 lane does not lower.
+// A platform presenter is a separate host library under `gui_platform/`.
+// `Image` is the boundary: a Cocoa, X11 or Win32 presenter only has to put
+// those pixels on screen and feed events back through `App`; `polyglot window`
+// drives that contract. The module itself runs on the Python and native lanes;
+// C99 is refused because this module stores `Vec<Node>` and uses `fn` values,
+// which the C99 lane does not lower.
 
 include!("std:fs");
 

@@ -162,14 +162,18 @@ Open in this tranche, and deliberately not written as "done":
 `std:gui` landed as a from-scratch, opt-in module: a packed-ARGB `Image` raster,
 a public-domain 8x8 font, a flat panel/label/button tree, pointer and keyboard
 routing, and a PPM capture. The Python lane is covered by
-`tests/test_stdlib_gui.py`; `examples/gui/hello.poly` is the visual proof.
+`tests/test_stdlib_gui.py`; `examples/gui/hello.poly` is the visual proof. The
+window boundary landed as 8.26: `polyglot window` drives a C presenter, with
+X11 executed under Xvfb and Win32/Cocoa source shipped for those hosts.
 
 Open, and deliberately not written as "done":
 
-- **A platform presenter.** No Cocoa, XCB or Win32 window is opened. The
-  contract is small: create a window, upload `render()`, forward pointer/key
-  calls, request a frame. The model does not need to change for it, but it is
-  still absent.
+- **Windows and macOS were not run here.** `gui_platform/presenter_win32.c` and
+  `presenter_cocoa.m` implement the same ABI as the tested X11 presenter, but
+  this Linux VM cannot compile or execute either. A platform claim needs a
+  build and a window on that OS; until then the docs say "source shipped, not
+  executed here". The X11 presenter is built and tested under Xvfb by
+  `tests/test_gui_presenter.py`.
 - **A native measurement.** `std:gui` uses `Vec<Node>` and `fn(i64) -> ()`
   fields, which are native surfaces, but this VM has no `cargo`; the docs say
   "not measured", not "passed". A host with the toolchain should run the GUI

@@ -20,6 +20,7 @@ polyglot run examples/hello.poly
 | `ffi/math.poly` + `ffi/vectors.poly` | Export a library to Python, C99 and Zig; see `ffi/README.md` |
 | `language_edges.poly` | Nested struct patterns, a scalar `&mut` write-back, `Option` helpers, `&dyn`, a function-pointer value and `std::cmp` in one program (Python lane) |
 | `gui/hello.poly` | A window drawn from scratch: software raster, embedded 8x8 font, widget tree, focus/hover state; writes `build/gui_hello.ppm` |
+| `gui/window.poly` | The same stack in a real platform window via `polyglot window` (X11 presenter tested; Win32/Cocoa source shipped) |
 
 ## Things people actually build
 

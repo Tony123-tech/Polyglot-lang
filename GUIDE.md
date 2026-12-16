@@ -389,8 +389,11 @@ fn main() -> i64 {
 ```
 
 `mouse_move` / `mouse_down` / `mouse_up` and `key` are the event entry points;
-`render()` returns an `Image` for a future platform presenter. The module runs
-on the Python lane today; C99 refuses `Vec<Node>` and `fn` fields. See
+`render()` returns an `Image` for a headless capture. For a real window, define
+`fn app() -> App` and run `polyglot window window.poly`; the presenter hands the
+OS client area `render_content()` and forwards native events. X11 is tested here;
+Win32 and Cocoa are shipped sources that need their own OS to run. The module
+runs on the Python lane today; C99 refuses `Vec<Node>` and `fn` fields. See
 [docs/std-gui.md](docs/std-gui.md).
 
 ## 8. When to use the native backend

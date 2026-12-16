@@ -16,6 +16,8 @@ Cocoa, Tk or a browser. The library owns three layers:
 
 ![The example window, rendered by std:gui](../examples/gui/hello.png)
 
+![The X11 presenter showing the windowed example](../examples/gui/window.png)
+
 The capture above comes from `examples/gui/hello.poly`; the only external tool
 used to turn the library's PPM into a PNG for this page was ImageMagick.
 
@@ -89,24 +91,42 @@ overflows rather than wrapping.
 | C99 | ⛔ refused: the lane does not store a `Vec` of structs with `fn` fields |
 | WASM, Zig, JIT | ⛔ not claimed |
 
-C99 refusal is deliberate. A future C99 presenter can take the `Image` as a
-flat `Vec<i64>` and paint it, but the widget tree itself stays on the Python or
-native lane until the C99 lane has a representable `Node`.
+C99 refusal is deliberate. The presenter boundary is C, not the C99 language
+lane: it accepts a flat pixel buffer, so it does not need a representable
+`Node`. A GUI written *inside* the C99 lane is still blocked on `Vec<Node>` and
+`fn` fields.
 
 ## The platform boundary
 
-This module is the **model**, not the window. A platform presenter has one job:
+This module is the **model**. A platform presenter is a small C shared library
+under [`gui_platform/`](../gui_platform/). It owns one window and copies one
+`Image` per frame; it knows nothing about panels, layouts, fonts or focus.
 
-1. create a window of `App.width` by `App.height`;
-2. upload the pixels of `render()` (or `render_content()` plus its own chrome);
-3. translate native mouse/key events into `mouse_move` / `mouse_down` /
-   `mouse_up` / `key` calls;
-4. request a new frame after any event that changes state.
+The ABI is in [`presenter.h`](../gui_platform/presenter.h): `polygui_open`,
+`polygui_present` (packed `0x00RRGGBB` pixels), `polygui_poll` (one event),
+`polygui_close`.
+An event is `CLOSE`, `EXPOSE`, `RESIZE`, `MOVE`, `DOWN`, `UP` or `KEY`, with
+client-area coordinates.
 
-That contract is intentionally smaller than a toolkit. A future backend can
-use Cocoa + CoreGraphics, XCB or Win32 GDI without changing a widget, a layout
-rule or a test in this library. The current checkout ships the model and the
-headless PPM capture only; opening a real window is open work.
+| Platform | Source | Window API | Status in this checkout |
+| --- | --- | --- | --- |
+| Linux/BSD | `presenter_x11.c` | Xlib | ✅ built and tested under Xvfb |
+| Windows | `presenter_win32.c` | Win32 + GDI | ⬜ source shipped; not executed on Linux |
+| macOS | `presenter_cocoa.m` | Cocoa + CoreGraphics | ⬜ source shipped; not executed on Linux |
+
+The windowed path presents `render_content()` and lets the OS supply the frame.
+`render()` keeps the drawn 34-pixel titlebar for headless captures. This is
+why `examples/gui/window.png` shows only the client area.
+
+```sh
+polyglot window examples/gui/window.poly
+polyglot window examples/gui/window.poly --frames 1 --capture build/window.ppm
+```
+
+`polyglot window` compiles the file on the Python lane and calls a top-level
+`app() -> App`; Escape closes the window. The presenter is built on first use
+with `cc` and the platform libraries. A missing compiler or display is an error,
+not a silent fallback to a screenshot.
 
 ## Limits, stated plainly
 
@@ -121,7 +141,8 @@ headless PPM capture only; opening a real window is open work.
   menu, scroll view or dialog.
 - **No animation loop or clock.** The caller decides when to render.
 - **No accessibility tree, IME, HiDPI scaling or clipboard.**
-- **No native window.** See “The platform boundary”.
+- **No native window on macOS or Windows here.** The X11 presenter is tested;
+  the Win32 and Cocoa sources are shipped but this Linux VM cannot run them.
 
 Those limits are why the module stays opt-in and is not in `std:prelude`. A
 program that does not draw a GUI should not pay for the font table.

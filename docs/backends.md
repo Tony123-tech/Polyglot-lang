@@ -114,6 +114,13 @@ because it cannot store a `Vec<Node>` with `fn` fields. The native lane is not
 measured in this checkout (no `cargo`), so the table says so instead of claiming
 it. See [std-gui.md](std-gui.md) and SPEC 8.25.
 
+The window itself is not a language lane. `gui_platform/presenter_x11.c`,
+`presenter_win32.c` and `presenter_cocoa.m` implement one C ABI (`polygui_open`,
+`polygui_present`, `polygui_poll`, `polygui_close`); the Python host bridge is
+`runtime/gui_presenter.py` and `polyglot window` drives it. X11 is built and
+tested under Xvfb here; Win32 and Cocoa are shipped source but this Linux VM has
+no toolchain to execute them. See [std-gui.md](std-gui.md) and SPEC 8.26.
+
 `BTreeMap` iteration is sorted by key in both backends; `HashSet` iteration order
 is unspecified — sort before comparing. `get_mut` on `BTreeMap`/`HashSet`
 returns an owned copy at the native Python boundary (SPEC 8.10.2, 10.20).

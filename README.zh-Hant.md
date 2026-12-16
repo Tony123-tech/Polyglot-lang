@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=e4ad63df36cc -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=97ea524db0ea -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4872%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4875%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -69,8 +69,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
   [docs/language-edges.md](docs/language-edges.md)。
 - **冇 toolkit 喺底層嘅 GUI stack。** `std:gui` 係 opt-in：packed-ARGB 軟件
   raster、內嵌 8x8 bitmap 字型、panel/label/button 樹，連 hit testing、focus、
-  鍵盤路由同 PPM 截圖。佢暫時未開真窗口；platform presenter 係文件寫明嘅下一
-  步，唔係口頭聲稱。見 [docs/std-gui.md](docs/std-gui.md)。
+  鍵盤路由同 PPM 截圖。`polyglot window` 經 C presenter 開真 X11 窗口；Win32
+  同 Cocoa presenter 係為各自平台準備嘅源碼。見 [docs/std-gui.md](docs/std-gui.md)。
 - **有真意義嘅 layout 屬性同真 C ABI。** `#[repr(C)]` 同 `#[repr(packed)]` 喺
   Rust、C99 同 Zig 上揀宣告次序；`union` 一份儲存幾種標量檢視；`#[no_mangle]`
   同 `extern "C"` 匯出同匯入真正嘅 C 符號，測試用 `nm -D` 加第二個翻譯單元把住
@@ -133,8 +133,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4872 passed, 62 skipped, 848 deselected
-（`pytest -q`，收集到 5782 個之中跑 4934 個；喺冇 `cargo` 嘅 8 核 VM 上大約十一
+**目前測試狀態：** 4875 passed, 62 skipped, 848 deselected
+（`pytest -q`，收集到 5785 個之中跑 4937 個；喺冇 `cargo` 嘅 8 核 VM 上大約十一
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

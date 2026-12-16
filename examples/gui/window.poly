@@ -1,0 +1,45 @@
+// A windowed std:gui example.
+//
+// Run with:
+//   polyglot window examples/gui/window.poly
+//
+// The presenter draws only the client area, so the window manager supplies the
+// frame and this file supplies the pixels. Escape closes the window.
+
+include!("std:gui");
+
+fn clicked(id: i64) {
+    println!("clicked {}", id);
+}
+
+fn app() -> App {
+    let mut screen = App::new("Polyglot GUI".to_string(), 400, 260);
+    screen.panel(Rect::new(12, 12, 376, 190), Color::hex(0xffffff));
+    let title = screen.label(
+        "Built from scratch".to_string(),
+        Color::hex(0x20242c),
+        2,
+    );
+    screen.place(title, Rect::new(28, 28, 320, 26));
+    let subtitle = screen.label(
+        "Raster, font and widgets are ours.".to_string(),
+        Color::hex(0x5b6474),
+        1,
+    );
+    screen.place(subtitle, Rect::new(28, 58, 330, 16));
+    let primary = screen.button("Primary".to_string(), clicked);
+    screen.place(primary, Rect::new(28, 88, 150, 36));
+    let secondary = screen.button("Secondary".to_string(), clicked);
+    screen.place(secondary, Rect::new(190, 88, 150, 36));
+    let disabled = screen.button("Disabled".to_string(), clicked);
+    screen.place(disabled, Rect::new(28, 136, 150, 36));
+    screen.set_enabled(disabled, false);
+    let caption = screen.label(
+        "The OS frame; our client pixels.".to_string(),
+        Color::hex(0x8b93a3),
+        1,
+    );
+    screen.place(caption, Rect::new(28, 180, 330, 16));
+    screen.focus(secondary);
+    screen
+}

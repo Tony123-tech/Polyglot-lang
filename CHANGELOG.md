@@ -18,8 +18,25 @@ Scratch GUI stack (`std:gui`, SPEC 8.25):
   and pixel count, layout geometry, click cancellation, disabled nodes,
   keyboard activation and the PPM header/pixel count.
 - `std:gui` is not in `std:prelude`; C99 refuses the module because it cannot
-  store `Vec<Node>` with `fn` fields. No platform window is opened yet: the
-  presenter contract is documented, not claimed.
+  store `Vec<Node>` with `fn` fields.
+
+Platform presenters (SPEC 8.26):
+
+- `gui_platform/presenter.h` defines one C ABI for a window, an ARGB frame and
+  `CLOSE`/`EXPOSE`/`RESIZE`/`MOVE`/`DOWN`/`UP`/`KEY` events. Presenters own no
+  widgets; `render_content()` is the client area and `render()` stays the
+  headless capture.
+- `presenter_x11.c` uses Xlib, creates a 24-bit XImage and pumps pointer and
+  keyboard events. It is built and tested under Xvfb by
+  `tests/test_gui_presenter.py`, including a pixel read back with `XGetImage`.
+- `presenter_win32.c` uses user32/gdi32 and a top-down 32-bit DIB;
+  `presenter_cocoa.m` uses AppKit/CoreGraphics and a flipped CoreGraphics
+  draw. Both are shipped source but are not executed on this Linux VM.
+- `polyglot window FILE` calls a top-level `app() -> App`, opens the presenter,
+  forwards events, and supports `--frames N` and `--capture PATH`. Missing
+  `app()`, a display, or a compiler is an error, not a silent PPM fallback.
+
+
 
 Tier 3 language edges:
 
