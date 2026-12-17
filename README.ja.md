@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=e22ba742e633 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=e3ce2975b620 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -158,10 +158,10 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4907 passed, 62 skipped, 848 deselected
-（`pytest -q`、収集 5817 件のうち 4969 件を実行。`cargo` の無い 8 コア
-VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
-ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
+**現在のテスト状況:** 4969 passed, 0 skipped, 848 deselected
+（`pytest -q`、収集 5817 件のうち 4969 件を実行。8 コア VM で約 20 分、
+`cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
+ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
 探ったときに見つかった 6 件の記録は、ルールが実装された今は
 `tests/test_probe_regressions.py` で通常のテストとして走ります。

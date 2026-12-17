@@ -2120,10 +2120,10 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4907 passed, 62 skipped, 848 deselected, 4969 of
-  5817 collected (about eleven minutes on an 8-core VM without `cargo`, so the
-  62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
-  them instead and reports no skips); the 63 cases generated from the bug
+- `pytest -q`: 4969 passed, 0 skipped, 848 deselected, 4969 of
+  5817 collected (about twenty minutes on an 8-core VM with `cargo` found on
+  `PATH` or under `~/.cargo/bin`; a host without `cargo` skips the 62 `native`
+  cases instead); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by
   probing the R1/R2 surfaces, once pinned by `xfail` in

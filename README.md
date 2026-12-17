@@ -160,10 +160,10 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4907 passed, 62 skipped, 848 deselected
-(`pytest -q`, 4969 of 5817 collected; about eleven minutes on an 8-core VM
-without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
-runs them instead). The 63 cases generated from the bug records are
+**Current test status:** 4969 passed, 0 skipped, 848 deselected
+(`pytest -q`, 4969 of 5817 collected; about twenty minutes on an 8-core VM
+with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
+62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.
