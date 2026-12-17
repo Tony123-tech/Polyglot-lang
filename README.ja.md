@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=c2a93b38e163 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=5af8bdad5713 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -78,7 +78,8 @@ exporter が実際に書くものだけを主張します。
   レーンで実際に動きます。レーン別の表と拒否一覧は
   [docs/language-edges.md](docs/language-edges.md) にあります。
 - **下に toolkit を持たない GUI スタック。** `std:gui` は opt-in です。
-  packed-ARGB のソフトウェアラスタ、埋め込み 8x8 ビットマップフォント、
+  packed-ARGB のソフトウェアラスタ、埋め込み 8x8 ビットマップフォントと
+  外部 `.fnt`/XBM/BDF フォントローダ、
   panel/label/button/text-box のツリー、column/grid レイアウト、ドラッグ、
   tween アニメーション、グラデーション、ヒットテスト、フォーカス、キー配送、
   PPM キャプチャ。`polyglot window` は C presenter 経由で実際の X11 ウィンドウを開きま
@@ -157,7 +158,7 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4888 passed, 62 skipped, 848 deselected
+**現在のテスト状況:** 4890 passed, 62 skipped, 848 deselected
 （`pytest -q`、収集 5798 件のうち 4950 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:

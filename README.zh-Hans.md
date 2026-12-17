@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=c2a93b38e163 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=5af8bdad5713 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -72,7 +72,7 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
   比较、UTF-8 字节 `len`，都在声称支持的后端上真正运行。逐后端矩阵和拒绝清单在
   [docs/language-edges.md](docs/language-edges.md)。
 - **底层没有 toolkit 的 GUI stack。** `std:gui` 是 opt-in：packed-ARGB 软件
-  raster、内嵌 8x8 bitmap 字体、panel/label/button/text-box 树，连 column/grid
+  raster、内嵌 8x8 bitmap 字体与外部 `.fnt`/XBM/BDF 字体加载器、panel/label/button/text-box 树，连 column/grid
   布局、拖拽手势、tween 动画、渐变、hit testing、focus、键盘路由和 PPM 截图。`polyglot window` 通过 C presenter 打开真正的 X11
   窗口；Win32 和 Cocoa presenter 是为各自平台准备的源码。见
   [docs/std-gui.md](docs/std-gui.md)。
@@ -140,7 +140,7 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 4888 passed, 62 skipped, 848 deselected
+**当前测试状态：** 4890 passed, 62 skipped, 848 deselected
 （`pytest -q`，收集 5798 个之中跑 4950 个；在没有 `cargo` 的 8 核 VM 上约八
 分钟，所以 62 个 skip 是 `native` 案例，有工具链的宿主会跑它们）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2

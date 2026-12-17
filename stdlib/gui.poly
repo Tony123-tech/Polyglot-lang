@@ -854,6 +854,593 @@ pub struct Glyph {
     pub rows: [i64; 8],
 }
 
+
+#[derive(Clone)]
+pub struct FontGlyph {
+    pub code: i64,
+    pub width: i64,
+    pub height: i64,
+    pub advance: i64,
+    // Number of bit positions in each row. It is width rounded up to a byte
+    // for text formats, and the exact cell width for an XBM atlas.
+    pub stride: i64,
+    pub rows: Vec<i64>,
+}
+
+#[derive(Clone)]
+pub struct Font {
+    pub name: String,
+    pub width: i64,
+    pub height: i64,
+    pub glyphs: Vec<FontGlyph>,
+}
+
+fn gui_pow2(exp: i64) -> i64 {
+    let mut value = 1;
+    let mut i = 0;
+    while i < exp {
+        value = value * 2;
+        i = i + 1;
+    }
+    value
+}
+
+fn gui_ceil8(value: i64) -> i64 {
+    if value <= 0 { return 0; }
+    (value + 7) / 8 * 8
+}
+
+fn gui_parse_i64(text: String) -> i64 {
+    let t = text.trim().to_string();
+    let bytes = t.as_bytes();
+    let mut i = 0;
+    let mut negative = false;
+    if i < bytes.len() && bytes[i] == 45 {
+        negative = true;
+        i = i + 1;
+    }
+    let mut value = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as i64;
+        if c < 48 || c > 57 { break; }
+        value = value * 10 + c - 48;
+        i = i + 1;
+    }
+    if negative { -value } else { value }
+}
+
+fn gui_hex_digit(c: i64) -> i64 {
+    let mut value = -1;
+    if c >= 48 && c <= 57 {
+        value = c - 48;
+    } else if c >= 97 && c <= 102 {
+        value = c - 87;
+    } else if c >= 65 && c <= 70 {
+        value = c - 55;
+    }
+    value
+}
+
+fn gui_parse_hex_row(text: String, width: i64) -> i64 {
+    let row_text = text.trim().to_string();
+    let bytes = row_text.as_bytes();
+    let mut value = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let digit = gui_hex_digit(bytes[i] as i64);
+        if digit < 0 { break; }
+        value = value * 16 + digit;
+        i = i + 1;
+    }
+    value
+}
+
+fn gui_tokens(line: String) -> Vec<String> {
+    let body = line.trim().to_string();
+    let raw = body.split(" ");
+    let mut out = [].to_vec();
+    let mut i = 0;
+    while i < raw.len() {
+        let token = raw[i].trim().to_string();
+        if token.len() > 0 { out.push(token); }
+        i = i + 1;
+    }
+    out
+}
+
+fn gui_char_advance(glyph: FontGlyph) -> i64 {
+    if glyph.advance > 0 { glyph.advance } else { glyph.width + 1 }
+}
+
+impl Font {
+    pub fn embedded() -> Font {
+        let source = font_glyphs();
+        let mut glyphs = [].to_vec();
+        let mut i = 0;
+        while i < source.len() {
+            let glyph = source[i].clone();
+            let mut rows = [].to_vec();
+            let mut row = 0;
+            while row < 8 {
+                rows.push(glyph.rows[row as usize]);
+                row = row + 1;
+            }
+            glyphs.push(FontGlyph {
+                code: 32 + i as i64,
+                width: 8,
+                height: 8,
+                advance: 9,
+                stride: 8,
+                rows: rows,
+            });
+            i = i + 1;
+        }
+        Font {
+            name: "builtin-8x8".to_string(),
+            width: 8,
+            height: 8,
+            glyphs: glyphs,
+        }
+    }
+
+    fn lookup(&self, code: i64) -> i64 {
+        let mut i = 0;
+        while i < self.glyphs.len() {
+            if self.glyphs[i].code == code { return i as i64; }
+            i = i + 1;
+        }
+        let mut fallback = -1;
+        i = 0;
+        while i < self.glyphs.len() {
+            if self.glyphs[i].code == 63 { fallback = i as i64; break; }
+            i = i + 1;
+        }
+        fallback
+    }
+
+    pub fn line_height(&self) -> i64 {
+        self.height + 2
+    }
+
+    pub fn text_width(&self, text: String, scale: i64) -> i64 {
+        let s = gui_max_i64(1, scale);
+        let lines = text.split("\n");
+        let mut widest = 0;
+        let mut i = 0;
+        while i < lines.len() {
+            let bytes = lines[i].as_bytes();
+            let mut width = 0;
+            let mut j = 0;
+            while j < bytes.len() {
+                let index = self.lookup(bytes[j] as i64);
+                if index >= 0 {
+                    let glyph = self.glyphs[index as usize].clone();
+                    width = width + gui_char_advance(glyph) * s;
+                }
+                j = j + 1;
+            }
+            if bytes.len() > 0 { width = width - s; }
+            if width > widest { widest = width; }
+            i = i + 1;
+        }
+        widest
+    }
+
+    pub fn text_height(&self, text: String, scale: i64) -> i64 {
+        let s = gui_max_i64(1, scale);
+        let lines = text.split("\n");
+        let n = if lines.len() == 0 { 1 } else { lines.len() as i64 };
+        n * self.line_height() * s - 2 * s
+    }
+
+    pub fn draw_text(
+        &self,
+        image: &mut Image,
+        x: i64,
+        y: i64,
+        text: String,
+        color: Color,
+        scale: i64,
+    ) {
+        let s = gui_max_i64(1, scale);
+        let lines = text.split("\n");
+        let mut i = 0;
+        let mut line_y = y;
+        while i < lines.len() {
+            self.draw_line(image, x, line_y, lines[i].clone(), color, s);
+            line_y = line_y + self.line_height() * s;
+            i = i + 1;
+        }
+    }
+
+    fn draw_line(
+        &self,
+        image: &mut Image,
+        x: i64,
+        y: i64,
+        line: String,
+        color: Color,
+        scale: i64,
+    ) {
+        let bytes = line.as_bytes();
+        let mut cursor = x;
+        let mut i = 0;
+        while i < bytes.len() {
+            let index = self.lookup(bytes[i] as i64);
+            if index >= 0 {
+                let glyph = self.glyphs[index as usize].clone();
+                let mut divisor = gui_pow2(glyph.stride - 1);
+                let mut row = 0;
+                while row < glyph.height {
+                    if row < glyph.rows.len() {
+                        let mask = glyph.rows[row as usize];
+                        let mut col = 0;
+                        let mut bit = divisor;
+                        while col < glyph.width {
+                            if (mask / bit) % 2 == 1 {
+                                image.fill_rect(
+                                    Rect::new(cursor + col * scale, y + row * scale, scale, scale),
+                                    color,
+                                );
+                            }
+                            bit = bit / 2;
+                            col = col + 1;
+                        }
+                    }
+                    row = row + 1;
+                }
+                cursor = cursor + gui_char_advance(glyph) * scale;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// A text-only fixed-cell font:
+//   gui-fnt WIDTH HEIGHT FIRST COUNT ADVANCE
+//   one hexadecimal row per line, COUNT * HEIGHT lines.
+pub fn load_fnt_font(path: String) -> Result<Font, String> {
+    match read_text(path.clone()) {
+        Ok(text) => gui_fnt_from_text(text),
+        Err(error) => Err(error),
+    }
+}
+
+fn gui_fnt_from_text(text: String) -> Result<Font, String> {
+    let lines = text.split("\n");
+    let mut header = -1;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim().to_string();
+        if line.len() > 0 && !line.starts_with("#") {
+            header = i as i64;
+            break;
+        }
+        i = i + 1;
+    }
+    if header < 0 { return Err("font has no header".to_string()); }
+    let tokens = gui_tokens(lines[header as usize].clone());
+    if tokens.len() < 6 || tokens[0] != "gui-fnt" {
+        return Err("expected: gui-fnt WIDTH HEIGHT FIRST COUNT ADVANCE".to_string());
+    }
+    let width = gui_parse_i64(tokens[1].clone());
+    let height = gui_parse_i64(tokens[2].clone());
+    let first = gui_parse_i64(tokens[3].clone());
+    let count = gui_parse_i64(tokens[4].clone());
+    let advance = gui_parse_i64(tokens[5].clone());
+    if width <= 0 || height <= 0 || count <= 0 {
+        return Err("font dimensions and count must be positive".to_string());
+    }
+    if width > 63 { return Err("glyph width must be at most 63".to_string()); }
+    let stride = gui_ceil8(width);
+    let mut glyphs = [].to_vec();
+    let mut line_index = header + 1;
+    let mut g = 0;
+    while g < count {
+        let mut rows = [].to_vec();
+        let mut y = 0;
+        while y < height {
+            while line_index < lines.len() {
+                let probe = lines[line_index as usize].trim().to_string();
+                if probe.len() > 0 && !probe.starts_with("#") { break; }
+                line_index = line_index + 1;
+            }
+            if line_index >= lines.len() {
+                return Err("font ended before all glyph rows".to_string());
+            }
+            rows.push(gui_parse_hex_row(lines[line_index as usize].clone(), width));
+            line_index = line_index + 1;
+            y = y + 1;
+        }
+        glyphs.push(FontGlyph {
+            code: first + g,
+            width: width,
+            height: height,
+            advance: advance,
+            stride: stride,
+            rows: rows,
+        });
+        g = g + 1;
+    }
+    Ok(Font { name: "fnt".to_string(), width: width, height: height, glyphs: glyphs })
+}
+
+// XBM atlas + map:
+//   cell=W H
+//   first=CODE count=N grid=COLUMNS advance=PIXELS
+pub fn load_xbm_font(map_path: String, atlas_path: String) -> Result<Font, String> {
+    match read_text(map_path.clone()) {
+        Ok(map_text) => match gui_load_xbm(atlas_path.clone()) {
+            Ok(atlas) => gui_xbm_from_map(map_text, atlas),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+fn gui_xbm_from_map(map_text: String, atlas: XbmImage) -> Result<Font, String> {
+    let map_lines = map_text.split("\n");
+    let mut cell_w = 0;
+    let mut cell_h = 0;
+    let mut first = 32;
+    let mut count = 95;
+    let mut grid = 16;
+    let mut advance = 0;
+    let mut i = 0;
+    while i < map_lines.len() {
+        let line = map_lines[i].trim().to_string();
+        if line.len() > 0 && !line.starts_with("#") {
+            let parts = line.split("=");
+            if parts.len() >= 2 {
+                let key = parts[0].trim().to_string();
+                let value = parts[1].trim().to_string();
+                if key == "cell" {
+                    let pick = gui_tokens(value);
+                    if pick.len() >= 2 {
+                        cell_w = gui_parse_i64(pick[0].clone());
+                        cell_h = gui_parse_i64(pick[1].clone());
+                    }
+                } else if key == "first" {
+                    first = gui_parse_i64(value);
+                } else if key == "count" {
+                    count = gui_parse_i64(value);
+                } else if key == "grid" {
+                    grid = gui_parse_i64(value);
+                } else if key == "advance" {
+                    advance = gui_parse_i64(value);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if cell_w <= 0 || cell_h <= 0 || count <= 0 || grid <= 0 {
+        return Err("xbm map needs positive cell, count and grid".to_string());
+    }
+    if cell_w > 63 { return Err("xbm cell width must be at most 63".to_string()); }
+    if advance <= 0 { advance = cell_w + 1; }
+    if atlas.width < cell_w * grid || atlas.height < cell_h * ((count + grid - 1) / grid) {
+        return Err("xbm atlas is too small for the map".to_string());
+    }
+    let mut glyphs = [].to_vec();
+    let mut g = 0;
+    while g < count {
+        let gx = g % grid;
+        let gy = g / grid;
+        let mut rows = [].to_vec();
+        let mut y = 0;
+        while y < cell_h {
+            let mut mask = 0;
+            let mut x = 0;
+            while x < cell_w {
+                mask = mask * 2 + atlas.get(gx * cell_w + x, gy * cell_h + y);
+                x = x + 1;
+            }
+            rows.push(mask);
+            y = y + 1;
+        }
+        glyphs.push(FontGlyph {
+            code: first + g,
+            width: cell_w,
+            height: cell_h,
+            advance: advance,
+            stride: cell_w,
+            rows: rows,
+        });
+        g = g + 1;
+    }
+    Ok(Font { name: "xbm".to_string(), width: cell_w, height: cell_h, glyphs: glyphs })
+}
+
+#[derive(Clone)]
+pub struct XbmImage {
+    pub width: i64,
+    pub height: i64,
+    pub pixels: Vec<i64>,
+}
+
+impl XbmImage {
+    pub fn get(&self, x: i64, y: i64) -> i64 {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height { return 0; }
+        self.pixels[(y * self.width + x) as usize]
+    }
+}
+
+fn gui_xbm_dimension(text: String, tag: String) -> i64 {
+    let lines = text.split("\n");
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim().to_string();
+        if line.starts_with("#define") && line.contains(tag) {
+            let tokens = gui_tokens(line);
+            if tokens.len() > 0 {
+                return gui_parse_i64(tokens[tokens.len() - 1].clone());
+            }
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn gui_xbm_data(text: String) -> Vec<i64> {
+    let bytes = text.as_bytes();
+    let mut out = [].to_vec();
+    let mut inside = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as i64;
+        if c == 123 {
+            inside = true;
+            i = i + 1;
+            continue;
+        }
+        if c == 125 && inside { break; }
+        if inside && c == 48 && i + 1 < bytes.len() {
+            let marker = bytes[i + 1] as i64;
+            if marker == 120 || marker == 88 {
+                let mut value = 0;
+                i = i + 2;
+                while i < bytes.len() {
+                    let digit = gui_hex_digit(bytes[i] as i64);
+                    if digit < 0 { break; }
+                    value = value * 16 + digit;
+                    i = i + 1;
+                }
+                out.push(value);
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn gui_load_xbm(path: String) -> Result<XbmImage, String> {
+    match read_text(path.clone()) {
+        Ok(text) => gui_xbm_from_text(text),
+        Err(error) => Err(error),
+    }
+}
+
+fn gui_xbm_from_text(text: String) -> Result<XbmImage, String> {
+    let width = gui_xbm_dimension(text.clone(), "_width".to_string());
+    let height = gui_xbm_dimension(text.clone(), "_height".to_string());
+    if width <= 0 || height <= 0 {
+        return Err("xbm needs positive _width and _height".to_string());
+    }
+    let data = gui_xbm_data(text);
+    let row_bytes = (width + 7) / 8;
+    if data.len() < row_bytes * height {
+        return Err("xbm data is shorter than its dimensions".to_string());
+    }
+    let mut pixels = [].to_vec();
+    let mut i = 0;
+    while i < width * height {
+        pixels.push(0);
+        i = i + 1;
+    }
+    let mut y = 0;
+    while y < height {
+        let mut x = 0;
+        while x < width {
+            let byte = data[(y * row_bytes + x / 8) as usize];
+            let bit = (byte / gui_pow2(x % 8)) % 2;
+            pixels[(y * width + x) as usize] = bit;
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    Ok(XbmImage { width: width, height: height, pixels: pixels })
+}
+
+// BDF 2.1 bitmap fonts: STARTCHAR / ENCODING / DWIDTH / BBX / BITMAP.
+pub fn load_bdf_font(path: String) -> Result<Font, String> {
+    match read_text(path.clone()) {
+        Ok(text) => gui_bdf_from_text(text),
+        Err(error) => Err(error),
+    }
+}
+
+fn gui_bdf_from_text(text: String) -> Result<Font, String> {
+    let lines = text.split("\n");
+    let mut glyphs = [].to_vec();
+    let mut name = "bdf".to_string();
+    let mut font_height = 0;
+    let mut font_width = 0;
+    let mut code = -1;
+    let mut glyph_w = 0;
+    let mut glyph_h = 0;
+    let mut advance = 0;
+    let mut in_bitmap = false;
+    let mut rows = [].to_vec();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim().to_string();
+        if line.len() == 0 {
+            i = i + 1;
+            continue;
+        }
+        if line.starts_with("FONT ") && !line.starts_with("FONTBOUNDINGBOX") {
+            let tokens = gui_tokens(line.clone());
+            if tokens.len() >= 2 { name = tokens[1].clone(); }
+        } else if line.starts_with("FONTBOUNDINGBOX") {
+            let tokens = gui_tokens(line.clone());
+            if tokens.len() >= 3 {
+                let h = gui_parse_i64(tokens[2].clone());
+                if h > font_height { font_height = h; }
+            }
+        } else if line.starts_with("STARTCHAR") {
+            code = -1;
+            glyph_w = 0;
+            glyph_h = 0;
+            advance = 0;
+            rows = [].to_vec();
+            in_bitmap = false;
+        } else if line.starts_with("ENCODING") {
+            let tokens = gui_tokens(line.clone());
+            if tokens.len() >= 2 { code = gui_parse_i64(tokens[1].clone()); }
+        } else if line.starts_with("DWIDTH") {
+            let tokens = gui_tokens(line.clone());
+            if tokens.len() >= 2 { advance = gui_parse_i64(tokens[1].clone()); }
+        } else if line.starts_with("BBX") {
+            let tokens = gui_tokens(line.clone());
+            if tokens.len() >= 3 {
+                glyph_w = gui_parse_i64(tokens[1].clone());
+                glyph_h = gui_parse_i64(tokens[2].clone());
+            }
+        } else if line.starts_with("BITMAP") {
+            in_bitmap = true;
+        } else if in_bitmap {
+            if line.starts_with("ENDCHAR") {
+                if code >= 0 && glyph_w > 0 && glyph_h > 0 && glyph_w <= 63 {
+                    glyphs.push(FontGlyph {
+                        code: code,
+                        width: glyph_w,
+                        height: glyph_h,
+                        advance: advance,
+                        stride: gui_ceil8(glyph_w),
+                        rows: rows.clone(),
+                    });
+                    if glyph_h > font_height { font_height = glyph_h; }
+                    if glyph_w > font_width { font_width = glyph_w; }
+                }
+                in_bitmap = false;
+            } else {
+                rows.push(gui_parse_hex_row(line.clone(), glyph_w));
+            }
+        }
+        i = i + 1;
+    }
+    if glyphs.len() == 0 { return Err("bdf has no usable glyphs".to_string()); }
+    if font_height <= 0 { font_height = 8; }
+    if font_width <= 0 { font_width = 8; }
+    Ok(Font { name: name, width: font_width, height: font_height, glyphs: glyphs })
+}
+
+pub fn load_font(path: String) -> Result<Font, String> {
+    if path.ends_with(".bdf") { return load_bdf_font(path.clone()); }
+    load_fnt_font(path)
+}
+
 // ---------------------------------------------------------------------------
 // Widget tree
 // ---------------------------------------------------------------------------
@@ -914,6 +1501,7 @@ pub struct App {
     pub drag_moved: bool,
     pub anim_rects: Vec<RectTween>,
     pub anim_colors: Vec<ColorTween>,
+    pub font: Font,
 }
 
 impl App {
@@ -948,7 +1536,17 @@ impl App {
             drag_moved: false,
             anim_rects: [].to_vec(),
             anim_colors: [].to_vec(),
+            font: Font::embedded(),
         }
+    }
+
+    pub fn set_font(&mut self, font: Font) {
+        self.font = font;
+        self.needs_repaint = true;
+    }
+
+    pub fn get_font(&self) -> Font {
+        self.font.clone()
     }
 
     pub fn titlebar_height(&self) -> i64 {
@@ -1637,7 +2235,7 @@ impl App {
                         img.fill_rect(n.rect, n.bg);
                     }
                 } else if n.kind == 1 {
-                    img.draw_text(n.rect.x + 4, n.rect.y + 3, n.text, n.fg, n.scale);
+                    self.font.draw_text(&mut img, n.rect.x + 4, n.rect.y + 3, n.text, n.fg, n.scale);
                 } else if n.kind == 3 {
                     self.paint_textbox(&mut img, n);
                 } else {
@@ -1668,10 +2266,10 @@ impl App {
         img.fill_round_rect(node.rect, radius, node.border);
         img.fill_round_rect(node.rect.inset(2), radius - 2, bg);
         let fg = if node.enabled { node.fg } else { self.muted };
-        let tw = Image::text_width(node.text, node.scale);
+        let tw = self.font.text_width(node.text.clone(), node.scale);
         let tx = node.rect.x + (node.rect.w - tw) / 2;
-        let ty = node.rect.y + (node.rect.h - 8 * node.scale) / 2;
-        img.draw_text(tx, ty, node.text, fg, node.scale);
+        let ty = node.rect.y + (node.rect.h - self.font.height * node.scale) / 2;
+        self.font.draw_text(img, tx, ty, node.text, fg, node.scale);
     }
 
     fn paint_textbox(&self, img: &mut Image, node: Node) {
@@ -1684,17 +2282,17 @@ impl App {
 
         let inner = node.rect.inset(8);
         img.set_clip(inner);
-        let ty = node.rect.y + (node.rect.h - 8 * node.scale) / 2;
+        let ty = node.rect.y + (node.rect.h - self.font.height * node.scale) / 2;
         let mut tx = inner.x;
         if node.text.len() == 0 {
-            img.draw_text(tx, ty, node.placeholder.clone(), self.muted, node.scale);
+            self.font.draw_text(img, tx, ty, node.placeholder.clone(), self.muted, node.scale);
         } else {
-            img.draw_text(tx, ty, node.text.clone(), node.fg, node.scale);
-            tx = tx + Image::text_width(node.text.clone(), node.scale) + 1;
+            self.font.draw_text(img, tx, ty, node.text.clone(), node.fg, node.scale);
+            tx = tx + self.font.text_width(node.text.clone(), node.scale) + 1;
         }
         let blink = (self.clock_ms / 500) % 2 == 0;
         if focused && blink {
-            img.fill_rect(Rect::new(tx, ty, 2, 8 * node.scale), self.accent);
+            img.fill_rect(Rect::new(tx, ty, 2, self.font.height * node.scale), self.accent);
         }
         img.reset_clip();
     }
@@ -1705,7 +2303,7 @@ impl App {
         let tb = self.titlebar_height();
         img.fill_rect(Rect::new(0, 0, self.width, tb), self.titlebar);
         img.fill_rect(Rect::new(0, tb - 5, self.width, 5), Color::hex(0x252a35));
-        img.draw_text(12, (tb - 8 * 2) / 2, self.title, Color::hex(0xffffff), 2);
+        self.font.draw_text(&mut img, 12, (tb - self.font.height * 2) / 2, self.title, Color::hex(0xffffff), 2);
         img.circle(self.width - 20, tb / 2 - 2, 7, Color::hex(0x8c97ab).with_alpha(60));
         img.circle(self.width - 20, tb / 2 - 1, 6, Color::hex(0xe45a5a));
         img.line(self.width - 23, tb / 2 - 4, self.width - 17, tb / 2 + 2, Color::hex(0xffffff));

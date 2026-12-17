@@ -10,8 +10,10 @@ Cocoa, Tk or a browser. The library owns these layers:
    operations, not shaders.
 2. **Text** — an embedded public-domain 8x8 bitmap font
    ([`font8x8_basic`](https://github.com/dhepper/font8x8), Daniel Hepper,
-   public domain, based on Marcel Sondaar / IBM public-domain VGA fonts).
-   `draw_text` draws glyph pixels itself; there is no system font lookup.
+   public domain, based on Marcel Sondaar / IBM public-domain VGA fonts), plus
+   external fixed-cell `.fnt`, XBM-atlas and BDF bitmap loaders. `draw_text`
+   draws glyph pixels itself; there is no system font lookup. The embedded
+   face remains the default and the fallback for a missing external glyph.
 3. **Widget tree** — `Node` and `App`: flat panels, labels, buttons and
    single-line text boxes, column/grid layout, alignment, reversed-order hit
    testing, hover/pressed/focus state, Tab/Enter routing, text editing and
@@ -28,8 +30,11 @@ Cocoa, Tk or a browser. The library owns these layers:
 
 ![The form example: text box, drag card, grid and tweened buttons](../examples/gui/form.png)
 
+![A 5x7 external font loaded from examples/gui/fonts/tiny.fnt](../examples/gui/font.png)
+
 The raster capture comes from `examples/gui/hello.poly`; the form capture comes
-from `examples/gui/form.poly`. The only external tool used to turn the library's
+from `examples/gui/form.poly`; the external-font capture comes from
+`examples/gui/font_demo.poly`. The only external tool used to turn the library's
 PPM into a PNG for this page was ImageMagick.
 
 ## One screen
@@ -97,6 +102,83 @@ Enter callback; `set_max_len`, `set_placeholder`, `set_text_value`,
 string and blinks every 500 ms using the app clock. There is no selection,
 caret motion, clipboard or IME.
 
+## External bitmap fonts
+
+The built-in 8x8 face is always available through `Font::embedded()` and is
+what `App::new` installs. Three loaders read font data through `std:fs` and
+return a `Font`; none of them asks the host for a font:
+
+- `load_fnt_font(path)` — fixed-cell text format, extension `.fnt` (`.raw` is
+  accepted as an alias by `load_font`).
+- `load_xbm_font(map_path, atlas_path)` — an XBM bitmap atlas plus a text map.
+- `load_bdf_font(path)` — a BDF 2.1 bitmap font.
+- `load_font(path)` — dispatches `.bdf` to BDF and everything else to the
+  fixed-cell reader.
+
+A `Font` is public data: `name`, `width`, `height` and `glyphs`. Each
+`FontGlyph` carries `code`, `width`, `height`, `advance`, `stride` and
+row bit masks. `Font::text_width`, `Font::text_height` and
+`Font::draw_text(&mut image, x, y, text, color, scale)` use the glyph advance
+and height, so proportional bitmap fonts keep correct spacing. A code with no
+glyph falls back to `?`; if the font has no `?`, that code draws nothing.
+Bytes, not Unicode scalar values, are looked up.
+
+`App::set_font(font)` switches every label, button, text box and titlebar
+caption; `get_font()` returns a clone of the current font. The titlebar stays
+34 px high even if the external face is taller than 8 px, so keep a custom
+title font small or accept clipping. A font swaps the default face; it does not
+add shaping, kerning or a second fallback chain.
+
+### Fixed-cell `.fnt`
+
+The first non-comment line is the header:
+
+```text
+gui-fnt 5 7 65 3 6
+```
+
+That is width, height, first code, glyph count and advance in pixels. Each
+glyph follows as `height` hexadecimal rows, left-aligned in `ceil(width/8)`
+bytes. Blank lines and `#` comments are skipped. The shipped fixture is
+[`examples/gui/fonts/tiny.fnt`](../examples/gui/fonts/tiny.fnt).
+
+### XBM atlas
+
+The map is a sidecar text file:
+
+```text
+cell=8 8
+first=65
+count=2
+grid=2
+advance=8
+```
+
+`cell` is the glyph cell, `first` is the first code, `count` is the number of
+cells, `grid` is the number of columns, and `advance` defaults to `cell + 1`.
+The atlas is a normal XBM `#define ..._width`, `#define ..._height`,
+`static unsigned char ..._bits[]` file. Cells are read left-to-right,
+top-to-bottom; set bits become pixels. See
+[`tiny.xbm`](../examples/gui/fonts/tiny.xbm) and
+[`tiny.xbm.map`](../examples/gui/fonts/tiny.xbm.map).
+
+### BDF
+
+`load_bdf_font` reads `FONT`, `FONTBOUNDINGBOX`, `STARTCHAR`, `ENCODING`,
+`DWIDTH`, `BBX`, `BITMAP`, `ENDCHAR` and `ENDFONT`. Each `BITMAP` row is
+hexadecimal; `BBX` width and height set the glyph box, and `DWIDTH` sets the
+advance. Bounding-box x/y offsets, composites, encodings above one byte and
+BDF properties are not interpreted. See
+[`tiny.bdf`](../examples/gui/fonts/tiny.bdf).
+
+```polyglot
+let font = match load_bdf_font("fonts/term.bdf".to_string()) {
+    Ok(value) => value,
+    Err(_) => Font::embedded(),
+};
+app.set_font(font);
+```
+
 ## Layout
 
 `column(area, gap)` stacks every node whose `flow` flag is true, in insertion
@@ -152,7 +234,7 @@ headless test can call `advance(1000)`, `advance(1060)` directly.
 
 | Lane | State |
 | --- | --- |
-| Python | ✅ `tests/test_stdlib_gui.py` executes the raster, font metrics, layout, event routing and PPM capture |
+| Python | ✅ `tests/test_stdlib_gui.py` executes the raster, embedded and external font loading, metrics, layout, event routing and PPM capture |
 | Native | ⬜ not measured in this checkout because the VM has no `cargo`; the module uses `Vec<Node>` and `fn` fields, which the native lane lowers |
 | C99 | ⛔ refused: the lane does not store a `Vec` of structs with `fn` fields |
 | WASM, Zig, JIT | ⛔ not claimed |
@@ -196,8 +278,10 @@ not a silent fallback to a screenshot.
 
 ## Limits, stated plainly
 
-- **ASCII only.** A non-ASCII byte has no glyph and renders as `?`. There is no
-  shaping, kerning or fallback font.
+- **ASCII addressing.** `draw_text` looks up bytes, so only single-byte codes
+  (ASCII) are addressable. The built-in face renders a non-ASCII byte as `?`;
+  an external face falls back to its own `?`, or draws nothing if it has none.
+  There is no Unicode shaping, bidi or system-font fallback.
 - **PPM P3 only.** `save_ppm` is a text encoder through `std:fs`. PNG/JPEG and
   binary framebuffers are not implemented; a real presenter should take the
   `Image` directly.
@@ -205,8 +289,13 @@ not a silent fallback to a screenshot.
   save/restore stack; a child does not automatically clip to its parent.
 - **No widgets beyond panel/label/button/text box.** No checkbox, slider, menu,
   scroll view, table or dialog.
+- **Bitmap fonts only.** `.fnt`, XBM and BDF are parsed; no TrueType, OpenType,
+  WOFF, color bitmap, SDF or glyph-composition format is supported.
+- **BDF offsets are ignored.** `BBX` x/y offsets and `ATTRIBUTES` do not move or
+  style a glyph; only the bounding-box size, bitmap rows and `DWIDTH` are used.
 - **Single-line ASCII text only.** No selection, caret motion, clipboard, IME,
-  proportional font, shaping or wrapping.
+  shaping, kerning, subpixel positioning or wrapping. External bitmap fonts may
+  be proportional; their advances are integer pixels.
 - **No background clock thread.** `advance` must be driven; `polyglot window`
   does it, a custom presenter must do the same.
 - **Whole-node drag only.** No resize handles, constraints, drop targets or

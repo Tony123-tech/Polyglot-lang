@@ -480,3 +480,90 @@ def test_grid_alignment_and_padding(tmp_path: Path, capsys) -> None:
         "true 107 132 70 42",
         "3 4 4 6",
     ]
+
+
+FONT_PROBE = """\
+include!("std:gui");
+
+fn lit(font: Font) -> i64 {
+    let mut image = Image::new(20, 12, Color::hex(0x000000));
+    font.draw_text(&mut image, 0, 0, "A".to_string(), Color::hex(0xffffff), 1);
+    let mut count = 0;
+    let mut y = 0;
+    while y < image.height {
+        let mut x = 0;
+        while x < image.width {
+            if image.get(x, y).r > 0 { count = count + 1; }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    count
+}
+
+fn main() -> i64 {
+    let f = match load_fnt_font("__FNT__".to_string()) { Ok(v) => v, Err(_) => Font::embedded() };
+    let x = match load_xbm_font("__XBM_MAP__".to_string(), "__XBM__".to_string()) { Ok(v) => v, Err(_) => Font::embedded() };
+    let b = match load_bdf_font("__BDF__".to_string()) { Ok(v) => v, Err(_) => Font::embedded() };
+    println!("{} {} {} {} {}", f.name, f.width, f.height, lit(f.clone()), f.text_width("A".to_string(), 1));
+    println!("{} {} {} {} {}", x.name, x.width, x.height, lit(x.clone()), x.text_width("A".to_string(), 1));
+    println!("{} {} {} {} {}", b.name, b.width, b.height, lit(b.clone()), b.text_width("A".to_string(), 1));
+    let d = match load_font("__BDF__".to_string()) { Ok(v) => v, Err(_) => Font::embedded() };
+    println!("dispatch {} {}", lit(d.clone()), d.text_width("A".to_string(), 1));
+    0
+}
+"""
+
+
+def test_external_font_loaders_parse_bitmap_formats(tmp_path: Path, capsys) -> None:
+    root = Path("examples/gui/fonts")
+    source = (
+        FONT_PROBE.replace("__FNT__", str(root / "tiny.fnt"))
+        .replace("__XBM_MAP__", str(root / "tiny.xbm.map"))
+        .replace("__XBM__", str(root / "tiny.xbm"))
+        .replace("__BDF__", str(root / "tiny.bdf"))
+    )
+    namespace = _run(tmp_path, source)
+    assert namespace["main"]() == 0
+    lines = capsys.readouterr().out.strip().split("\n")
+    assert lines[0] == "fnt 5 7 13 5"
+    assert lines[1] == "xbm 8 8 14 7"
+    assert lines[2].split(" ")[1:] == ["8", "8", "24", "7"]
+    assert lines[3] == "dispatch 24 7"
+
+
+APP_FONT = """\
+include!("std:gui");
+
+fn dark(image: Image) -> i64 {
+    let mut count = 0;
+    let mut y = 0;
+    while y < image.height {
+        let mut x = 0;
+        while x < image.width {
+            if image.get(x, y).r == 0 { count = count + 1; }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    count
+}
+
+fn main() -> i64 {
+    let mut app = App::new("font".to_string(), 40, 60);
+    app.label("A".to_string(), Color::hex(0x000000), 1);
+    let builtin = dark(app.render_content());
+    let f = match load_fnt_font("__FNT__".to_string()) { Ok(v) => v, Err(_) => Font::embedded() };
+    app.set_font(f);
+    let custom = dark(app.render_content());
+    println!("{} {} {}", builtin, custom, app.get_font().name);
+    custom
+}
+"""
+
+
+def test_app_can_switch_to_an_external_font(tmp_path: Path, capsys) -> None:
+    root = Path("examples/gui/fonts")
+    namespace = _run(tmp_path, APP_FONT.replace("__FNT__", str(root / "tiny.fnt")))
+    assert namespace["main"]() == 13
+    assert capsys.readouterr().out.strip() == "28 13 fnt"

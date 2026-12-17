@@ -1,0 +1,36 @@
+// Demonstrates an external fixed-cell bitmap font loaded at runtime.
+include!("std:gui");
+
+fn on_click(id: i64) {
+    println!("font demo clicked {}", id);
+}
+
+fn main() -> i64 {
+    let mut app = App::new("External font".to_string(), 360, 200);
+
+    // The shipped fixture is ASCII A/B/C, 5x7 pixels, advance 6.
+    let font = match load_fnt_font("examples/gui/fonts/tiny.fnt".to_string()) {
+        Ok(value) => value,
+        Err(error) => {
+            println!("font error: {}", error);
+            Font::embedded()
+        },
+    };
+    app.set_font(font);
+
+    app.panel(Rect::new(12, 12, 336, 120), Color::hex(0xffffff));
+    let title = app.label("ABC in a loaded font".to_string(), Color::hex(0x20242c), 2);
+    app.place(title, Rect::new(28, 28, 300, 20));
+    let button = app.button("ABC".to_string(), on_click);
+    app.place(button, Rect::new(28, 72, 120, 36));
+
+    app.mouse_move(88, 90);
+    app.mouse_down(88, 90);
+    app.mouse_up(88, 90);
+
+    match app.save_ppm("build/gui_font.ppm".to_string()) {
+        Ok(_) => println!("wrote build/gui_font.ppm"),
+        Err(error) => println!("{}", error),
+    }
+    0
+}

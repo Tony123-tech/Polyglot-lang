@@ -764,11 +764,24 @@ every claim here.
   a 50% black source over opaque white produces channel value `127`. A
   translucent source leaves an opaque destination; a transparent source leaves
   the destination unchanged.
-- **8.25.3** Text MUST be drawn from the embedded public-domain 8x8 bitmap
-  font, not from a host font. A glyph is eight rows; a non-ASCII byte has no
-  glyph and MUST render as `?` rather than guessing a character. `text_width`
-  and `text_height` MUST advance by `9 * scale` per byte and `10 * scale` per
-  line respectively, so a caller can lay out without asking the host.
+- **8.25.3** Text MUST default to the embedded public-domain 8x8 bitmap font,
+  not a host font. A glyph is eight rows; in that face a non-ASCII byte has no
+  glyph and MUST render as `?` rather than guessing a character. The default
+  `text_width` and `text_height` MUST advance by `9 * scale` per byte and
+  `10 * scale` per line respectively, so a caller can lay out without asking
+  the host. `std:gui` MUST also load external bitmap fonts through `std:fs`:
+  `load_fnt_font` (fixed-cell hexadecimal text), `load_xbm_font(map, atlas)`
+  (XBM atlas plus text map) and `load_bdf_font` (BDF 2.1 `ENCODING`, `DWIDTH`,
+  `BBX`, `BITMAP`). `load_font(path)` MUST dispatch `.bdf` to BDF and other
+  paths to the fixed-cell reader. A loaded `Font` MUST expose `name`, `width`,
+  `height` and `glyphs`; each `FontGlyph` MUST carry code, width, height,
+  advance, stride and row bit masks. External `text_width`/`text_height` MUST
+  use the glyph advance and `(height + 2) * scale`; a missing code MUST fall
+  back to `?`, and to no glyph when the font has no `?`. `App::set_font` MUST
+  switch labels, buttons, text boxes and the titlebar caption; `get_font` MUST
+  return a clone. Lookup is by byte, so only single-byte ASCII codes are
+  addressable; no shaping, kerning, composite glyph or system-font fallback is
+  claimed.
 - **8.25.4** `App` MUST hold an ordered `Vec<Node>` of panels, labels, buttons
   and single-line text boxes. `column(area, gap)` MUST stack every node whose
   `flow` flag is true in insertion order and return the used height;
@@ -801,8 +814,9 @@ every claim here.
   MUST increment the presented-frame count and clear the repaint flag;
   `poll_timeout_ms()` MUST suggest a presenter wait. `polyglot window` MUST
   drive all three.
-- **8.25.7** The Python lane MUST execute the raster, font, text editing,
-  drag, grid/alignment, animation, timer, event routing and PPM capture. A lane that cannot represent `Vec<Node>` or an
+- **8.25.7** The Python lane MUST execute the raster, embedded and external
+  font loading, text editing, drag, grid/alignment, animation, timer, event
+  routing and PPM capture. A lane that cannot represent `Vec<Node>` or an
   `fn(i64) -> ()` field MUST refuse the module instead of approximating the
   widget tree; C99 refuses for that reason. No clause in 8.25 creates a
   platform window, a foreign callback or a new FFI export shape; 8.26 specifies
@@ -815,7 +829,8 @@ every claim here.
 **Acceptance criteria**
 
 - `tests/test_stdlib_gui.py` executes clipping, blend modes, primitives,
-  gradients, alpha compositing, exact font pixels and metrics, column/grid
+  gradients, alpha compositing, exact embedded font pixels and metrics, `.fnt`,
+  XBM and BDF loading, `App::set_font`, column/grid
   layout, alignment, text editing, drag suppression, tweens, the frame timer,
   pointer/keyboard dispatch and a PPM capture on the Python lane.
   `tests/test_gui_presenter.py` MUST prove that `run_window` ticks the timer and
@@ -2055,8 +2070,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4888 passed, 62 skipped, 848 deselected, 4950 of
-  5798 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4890 passed, 62 skipped, 848 deselected, 4952 of
+  5800 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

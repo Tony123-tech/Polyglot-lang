@@ -77,7 +77,8 @@ page claims only what the exporter writes.
   `len` all run on the lanes that claim them. The per-lane matrix and the
   refusals are in [docs/language-edges.md](docs/language-edges.md).
 - **A GUI stack with no toolkit underneath.** `std:gui` is opt-in: a
-  packed-ARGB software raster, an embedded 8x8 bitmap font, a
+  packed-ARGB software raster, an embedded 8x8 bitmap font plus `.fnt`,
+  XBM and BDF external-font loaders, a
   panel/label/button/text-box tree with column/grid layout, drag gestures,
   tweened animation, gradients, hit testing, focus and key routing, and a PPM
   capture. `polyglot window` opens a real X11 window through a C presenter;
@@ -159,8 +160,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4888 passed, 62 skipped, 848 deselected
-(`pytest -q`, 4950 of 5798 collected; about eleven minutes on an 8-core VM
+**Current test status:** 4890 passed, 62 skipped, 848 deselected
+(`pytest -q`, 4952 of 5800 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
