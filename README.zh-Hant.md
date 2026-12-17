@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=5af8bdad5713 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=c5fb93abdd2b -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -134,7 +134,7 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 4890 passed, 62 skipped, 848 deselected
+**目前測試狀態：** 4892 passed, 62 skipped, 848 deselected
 （`pytest -q`，收集到 5798 個之中跑 4950 個；喺冇 `cargo` 嘅 8 核 VM 上大約十一
 分鐘，所以 62 個 skip 係 `native` 案例，有工具鏈嘅主機會跑佢哋）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測

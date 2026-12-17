@@ -822,3 +822,41 @@ def test_initialize_advertises_hierarchy_and_symbol_providers() -> None:
     assert caps["workspaceSymbolProvider"] is True
     assert caps["callHierarchyProvider"] is True
     assert caps["typeHierarchyProvider"] is True
+
+
+def test_document_color_reports_standard_library_calls() -> None:
+    source = """\
+include!("std:gui");
+
+fn main() -> i64 {
+    let a = Color::hex(0x2f7cf6);
+    let b = Color::rgb(255, 0, 128);
+    let c = Color::rgba(0, 0, 0, 128);
+    0
+}
+"""
+    state = _open(source)
+    colors = handle_request(
+        state,
+        "textDocument/documentColor",
+        {"textDocument": {"uri": "file:///main.poly"}},
+    )
+    assert len(colors) == 3
+    assert [
+        round(colors[0]["color"][key] * 255) for key in ("red", "green", "blue")
+    ] == [
+        47,
+        124,
+        246,
+    ]
+    assert round(colors[1]["color"]["blue"] * 255) == 128
+    assert round(colors[2]["color"]["alpha"] * 255) == 128
+    assert colors[0]["range"] == {
+        "start": {"line": 3, "character": 12},
+        "end": {"line": 3, "character": 32},
+    }
+
+
+def test_initialize_advertises_document_color() -> None:
+    capabilities = handle_request(ServerState(), "initialize", {})["capabilities"]
+    assert capabilities["colorProvider"] is True

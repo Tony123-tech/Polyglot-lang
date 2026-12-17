@@ -1105,6 +1105,74 @@ def _identifier_positions(text: str, name: str) -> list[dict[str, Any]]:
     return out
 
 
+_COLOR_CALL = re.compile(r"Color::(hex|rgb|rgba)\s*\(([^()]*)\)")
+
+
+def _source_position(text: str, offset: int) -> dict[str, int]:
+    line = text.count("\n", 0, offset)
+    line_start = text.rfind("\n", 0, offset)
+    return {"line": line, "character": offset - line_start - 1}
+
+
+def _integer_literal(raw: str) -> int | None:
+    try:
+        return int(raw.strip(), 0)
+    except ValueError:
+        return None
+
+
+def _colour_component(raw: str) -> int | None:
+    value = _integer_literal(raw)
+    if value is None:
+        return None
+    return max(0, min(255, value))
+
+
+def _document_colours(text: str) -> list[dict[str, Any]]:
+    """Colour swatches for the `Color::hex/rgb/rgba` calls a document names.
+
+    The language has no colour literal, so the provider reports the standard
+    library constructor calls rather than inventing a token type.  Only
+    integer arguments are read; a computed channel is skipped rather than
+    guessed.
+    """
+
+    out: list[dict[str, Any]] = []
+    for match in _COLOR_CALL.finditer(text):
+        kind = match.group(1)
+        parts = [part.strip() for part in match.group(2).split(",")]
+        if kind == "hex" and len(parts) == 1:
+            value = _integer_literal(parts[0])
+            if value is None or value < 0 or value > 0xFFFFFF:
+                continue
+            red = (value >> 16) & 0xFF
+            green = (value >> 8) & 0xFF
+            blue = value & 0xFF
+            alpha = 255
+        elif kind in {"rgb", "rgba"} and len(parts) == (3 if kind == "rgb" else 4):
+            channels = [_colour_component(part) for part in parts]
+            if any(channel is None for channel in channels):
+                continue
+            red, green, blue = channels[:3]
+            alpha = channels[3] if kind == "rgba" else 255
+        else:
+            continue
+        start = _source_position(text, match.start())
+        end = _source_position(text, match.end())
+        out.append(
+            {
+                "range": {"start": start, "end": end},
+                "color": {
+                    "red": red / 255,
+                    "green": green / 255,
+                    "blue": blue / 255,
+                    "alpha": alpha / 255,
+                },
+            }
+        )
+    return out
+
+
 def _symbol_name_at(text: str, position: dict[str, Any]) -> str | None:
     resolved = _resolve_at(text, position)
     if resolved:
@@ -1151,6 +1219,7 @@ def handle_request(
                 },
                 "foldingRangeProvider": True,
                 "linkedEditingRangeProvider": True,
+                "colorProvider": True,
                 "monikerProvider": {"scheme": "polyglot"},
                 "documentFormattingProvider": True,
                 "renameProvider": {"prepareProvider": True},
@@ -1334,6 +1403,9 @@ def handle_request(
 
     if method == "textDocument/semanticTokens/full":
         return _semantic_tokens(state.documents.get(_text_document_uri(params), ""))
+
+    if method == "textDocument/documentColor":
+        return _document_colours(state.documents.get(_text_document_uri(params), ""))
 
     if method == "textDocument/codeAction":
         uri = _text_document_uri(params)

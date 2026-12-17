@@ -16,9 +16,8 @@ SPEC clause and a test file per item, and the rows removed from the skip table.
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
-| Verification and colour | 58 | The language has no colour literal or colour type, so `textDocument/documentColor` has nothing to report. |
 
-26 item numbers are covered above, one per skip-table row. Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
+25 item numbers are covered above, one per skip-table row. Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
 The FFI/layout tranche has landed in full: `#[repr(C)]`, `#[repr(packed)]`,
 `#[repr(transparent)]` validation, unions, `#[no_mangle]` and `extern "C"` declarations, the lane
 types with masks (SPEC 8.23.17) and the inline-assembly contract (SPEC 8.23.18). The table keeps the

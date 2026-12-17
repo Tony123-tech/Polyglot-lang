@@ -8,7 +8,6 @@ to work.
 
 | Item | Request | Reason |
 | ---- | ------- | ------ |
-| 58 | LSP colour provider | The language has no colour literal or colour type, so there is nothing for `textDocument/documentColor` to report. |
 | 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but no language surface maps the name, so a native build of a program using `sleep_ms` would call an undefined function; wiring it is unverifiable here without `cargo`. |
 | 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
 | 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
@@ -37,7 +36,7 @@ to work.
 
 ## Audit, 2026-12-06
 
-Every row was re-read against the tree rather than trusted: 27 rows, no duplicate
+Every row was re-read against the tree rather than trusted: 25 rows, no duplicate
 item number, no placeholder reason, and each reason names a missing
 representation rather than a missing effort. Four rows (173, 175, 243, 245) only
 said "same as" or "depends on", so they now name the gap themselves.
