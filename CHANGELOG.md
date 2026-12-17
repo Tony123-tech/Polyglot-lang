@@ -1,5 +1,21 @@
 # Changelog
 
+Type inference now covers reassignment (SPEC 8.23.41, 10.298):
+
+- An unannotated `let` already took its type from the initializer, and `let mut
+  x; x = 42;` already inferred at run time; the missing check was that later
+  assignments could change the type without a diagnostic.
+- `Assign` and `CompoundAssign` now unify the target and the value at the
+  assignment node, so `let mut x = 1; x = "hello";` is `E003` before translation
+  instead of a host `TypeError`.
+- The expected/inferred order at the context check was reversed; a String in an
+  i64 binding now prints `expected i64, found String`, not the reverse.
+- `typecheck_assignment_diagnostics` is the narrow view used by `polyglot check`;
+  it filters the known reference and trait-object false positives out of the
+  whole-program inferrer.
+- Function signatures remain explicit. This batch adds no let-generalization
+  and no top-level inference.
+
 Python-lane `yield` generators (SPEC 8.23.40, 10.297):
 
 - `yield expr;` and `yield;` are now real syntax: the lexer has a `YIELD`

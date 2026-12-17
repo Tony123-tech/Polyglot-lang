@@ -160,8 +160,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 4898 passed, 62 skipped, 848 deselected
-(`pytest -q`, 4960 of 5808 collected; about eleven minutes on an 8-core VM
+**Current test status:** 4904 passed, 62 skipped, 848 deselected
+(`pytest -q`, 4966 of 5814 collected; about eleven minutes on an 8-core VM
 without `cargo`, so the 62 skips are `native` cases and a host with the toolchains
 runs them instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

@@ -1173,6 +1173,22 @@ This section is normative. Each entry MUST reference the requirement or platform
   `ZigUnsupportedError` naming the missing suspended frame. Async generators
   remain outside this clause. See 8.23.40.
 
+- **10.298** The inferrer already gave every unannotated `let` a fresh type
+  variable and solved it from the initializer, and `_int_literal_type` already
+  defaults a bare integer to `i64`; what was missing was the assignment place.
+  `_walk_block` now infers an `Assign` target and value, then unifies them at the
+  assignment node, and does the same for `CompoundAssign`; `let mut x; x = 42;`
+  therefore binds `x` to `i64` at the first write. The expected/inferred
+  argument order at the context check was reversed, so a `String` written into
+  an `i64` binding printed `expected String, found i64`; it now prints
+  `expected i64, found String`. `typecheck_assignment_diagnostics` keeps only
+  diagnostics rooted at an assignment, and `polyglot check` prints the first as
+  `E003` before the translator runs, so the old host `TypeError` no longer
+  reaches the user. The whole-program diagnostics still carry known reference
+  and trait-object false positives, which is why `check` uses the narrow view
+  rather than every inference finding. See 8.23.41.
+
+
 - **10.246** Higher-ranked bounds MUST parse as `for<'a, 'b> Fn(...) -> ...` on a generic parameter, in the angle-bracket or the `where` spelling, and MUST be validated before lowering: every binder MUST occur in the `Fn` parameter or return type, a duplicate binder is `E003`, and a non-call-trait inner type is `E001`. The `Fn`/`FnMut`/`FnOnce` sugar MUST preserve parameter and return types. Monomorphization MUST erase the lifetime binders; there is no runtime higher-ranked value; the callable-trait lowering itself is 10.251.
 - **10.247** An associated type in a trait MAY declare parameters, as in `type Item<'a, T>;`, and an impl MAY bind the same shape in `type Item<'a, T> = &'a T;`. Parameter names and kinds (`lifetime`, `type`) MUST survive parsing, duplicate names are `E003`, and substitution with a missing argument is `E006`. The canonical signature is `type Item<'a, T> = &'a T`; lowering erases the parameters, so a GAT is a checked type-level declaration, not a separate runtime representation.
 - **10.249** An enum MAY carry `#[non_exhaustive]`. The attribute MUST survive parsing on `EnumDecl.attributes`, and the Rust backend MUST emit `#[non_exhaustive]` on the generated enum. Same-crate matches remain exhaustive by rustc's own rule; the attribute becomes a cross-crate construction/match restriction, not a language-level wildcard requirement. The Python and Zig lowerings record the attribute but do not invent a crate boundary, so they claim no extra runtime check.
@@ -1340,6 +1356,8 @@ This section is normative. Each entry MUST reference the requirement or platform
   (`let f: fn(i64) -> i64 = double; f(5)`). `std::cmp::max` and
   `std::cmp::min` MUST lower on c99 as value comparisons over the two arguments. See 10.295.
 - **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker enforces the shape, not yet the element type: `Iterator<i64>` on a body that yields a `String` is accepted, and that unification is not part of this clause. The c99 and wasm backends MUST refuse the surface by name, either the `Iterator<T>` return type or the `Yield` node, and zig MUST refuse the node before its emitter runs; none of them has a suspended frame, and emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297.
+- **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
+
 
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
   a `const fn`, a tuple rest pattern, `VecDeque`, and the derive list must
@@ -2088,8 +2106,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4898 passed, 62 skipped, 848 deselected, 4960 of
-  5808 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4904 passed, 62 skipped, 848 deselected, 4966 of
+  5814 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

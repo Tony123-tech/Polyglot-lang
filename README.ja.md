@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=af5cc134d7a8 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=9a34e6958d9e -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -158,8 +158,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 4898 passed, 62 skipped, 848 deselected
-（`pytest -q`、収集 5808 件のうち 4960 件を実行。`cargo` の無い 8 コア
+**現在のテスト状況:** 4904 passed, 62 skipped, 848 deselected
+（`pytest -q`、収集 5814 件のうち 4966 件を実行。`cargo` の無い 8 コア
 VM で約 8 分なので、62 件の skip は `native` ケースで、ツールチェーンがある
 ホストでは実行される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

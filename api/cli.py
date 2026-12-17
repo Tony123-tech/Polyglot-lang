@@ -1347,6 +1347,28 @@ def cmd_check(args: argparse.Namespace) -> int:
     else:
         program = load_program(args.file)
         _read_source(args.file)
+    # Reassignment is a place the whole-program inferrer can answer without the
+    # known reference/trait false positives, so `check` reports it before the
+    # translator turns it into a host TypeError.
+    from compiler.types.framework import typecheck_assignment_diagnostics
+    from runtime.diagnostics import PillarError
+
+    assignment_diagnostics = typecheck_assignment_diagnostics(program)
+    if assignment_diagnostics:
+        first = assignment_diagnostics[0]
+        error = PillarError(
+            "E003",
+            first.message,
+            reason=first.message,
+            help_text="give the binding one type and keep every assignment to it",
+            line=first.line,
+            col=first.col,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "diagnostics": [_error_payload(error)]}))
+        else:
+            print(_format_five_line(error), file=sys.stderr)
+        return 1
     # Translation/codegen runs termination checks for #[terminates] functions.
     from backends.python.translator import Translator
 

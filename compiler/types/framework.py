@@ -564,7 +564,13 @@ class _ExpressionInferrer:
                 resolved = _resolve_type(binding_ty, self.substitution)
                 self._bind_pattern(stmt.pattern, resolved, inner)
             elif isinstance(stmt, ast.ExprStmt):
-                self._infer(stmt.expr, inner)
+                expr = stmt.expr
+                if isinstance(expr, (ast.Assign, ast.CompoundAssign)):
+                    target_ty = self._infer(expr.target, inner)
+                    value_ty = self._infer(expr.value, inner)
+                    self._unify(target_ty, value_ty, expr)
+                else:
+                    self._infer(stmt.expr, inner)
             elif isinstance(stmt, ast.ItemStmt) and isinstance(stmt.item, ast.FnDecl):
                 self.signatures[stmt.item.name] = (
                     [param.ty for param in stmt.item.params],
@@ -614,7 +620,7 @@ class _ExpressionInferrer:
             inferred = _resolve_type(inferred, self.substitution)
             self.expression_types[id(expr)] = inferred
             if expected is not None:
-                self._unify(inferred, expected, expr)
+                self._unify(expected, inferred, expr)
                 inferred = _resolve_type(inferred, self.substitution)
                 self.expression_types[id(expr)] = inferred
         return inferred
@@ -1093,6 +1099,27 @@ def _trait_satisfied(
         ):
             return True
     return False
+
+
+def typecheck_assignment_diagnostics(
+    program: ast.Program,
+) -> tuple[TypeDiagnostic, ...]:
+    """Return only diagnostics rooted at an assignment statement.
+
+    The expression inferrer is deliberately small; its whole-program
+    diagnostics include known gaps around references and trait objects. The
+    `check` command uses this narrower view so a reassignment mismatch is
+    reported without turning those gaps into false failures.
+    """
+    result = typecheck_infer_expressions(program)
+    positions = {
+        (node.line, node.col)
+        for node in _walk(program)
+        if isinstance(node, (ast.Assign, ast.CompoundAssign))
+    }
+    return tuple(
+        item for item in result.diagnostics if (item.line, item.col) in positions
+    )
 
 
 def typecheck_enforce_trait_bounds(
