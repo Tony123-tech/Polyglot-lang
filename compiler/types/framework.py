@@ -508,6 +508,28 @@ class _ExpressionInferrer:
         )
 
     def _walk_fn(self, fn: ast.FnDecl) -> None:
+        if fn.body is not None and any(
+            isinstance(node, ast.Yield) for node in _walk(fn.body)
+        ):
+            if fn.is_async:
+                self._report(
+                    _API_ERROR,
+                    f"`{fn.name}` is async and yields: async generators are not "
+                    "supported",
+                    fn,
+                )
+            ret = fn.ret
+            if not (
+                isinstance(ret, ast.TypeName)
+                and ret.name in {"Iterator", "Generator"}
+                and ret.args
+            ):
+                self._report(
+                    _API_ERROR,
+                    f"`{fn.name}` yields values, so its return type must be "
+                    "`Iterator<T>`",
+                    fn,
+                )
         env: dict[str, ast.Type] = {}
         for index, param in enumerate(fn.params):
             param_ty = param.ty or self._fresh()

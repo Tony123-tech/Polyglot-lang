@@ -149,6 +149,7 @@ from compiler.core.ast_nodes import (
     UseDecl,
     While,
     WhileLet,
+    Yield,
 )
 from compiler.core.lexer import Token, TokenType
 from compiler.core.lexer import lex as lex_source
@@ -2213,6 +2214,17 @@ class Parser:
                 body,
                 span=(tok.pos, tok.pos + len(name) + 2),
             )
+
+        # yield suspends a generator frame
+        if tok.type == TokenType.YIELD:
+            self.advance()
+            value = None if self._at_expr_end() else self.parse_expr()
+            end = (
+                value.span[1]
+                if value is not None and getattr(value, "span", None)
+                else tok.pos + len(tok.value)
+            )
+            return Yield(tok.line, tok.col, value, span=(tok.pos, end))
 
         # return / break / continue
         if tok.type == TokenType.RETURN:

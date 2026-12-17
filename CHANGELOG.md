@@ -1,5 +1,23 @@
 # Changelog
 
+Python-lane `yield` generators (SPEC 8.23.40, 10.297):
+
+- `yield expr;` and `yield;` are now real syntax: the lexer has a `YIELD`
+  keyword, the AST has a `Yield` node, and `parse_prefix` accepts both a
+  statement and an expression form.
+- The python backend lowers the node to a Python `ast.Yield`, so a function
+  whose body contains one is a Python generator. Callers write
+  `for value in numbers()` against an `Iterator<i64>` return type and never
+  write a state machine or call `next()`.
+- The type checker requires a yielding function to annotate `Iterator<T>` or
+  `Generator<T>` and reports `E003` for any other return type. The check is
+  shape-only today: `T` is not yet unified with the yielded expression.
+- Async generators and native-lane generators are refused by name. C99 and WASM
+  reject the surface, and Zig walks the tree before codegen and raises
+  `ZigUnsupportedError` naming the missing suspended frame.
+- `examples/yield_demo.poly` is the runnable example; `yield` was removed from
+  the "refused at parse time" audit row, while item 244 stays open for native.
+
 Version history derived from SPECIFICATION.md Section 11.
 
 Scratch GUI stack (`std:gui`, SPEC 8.25):

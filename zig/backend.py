@@ -3321,6 +3321,14 @@ class ZigBackend(BackendBase):
     ) -> Path:
         self._check_trust()
         check_dyn_bound_ambiguity(program)
+        from compiler.core.ast_nodes import Yield
+
+        for node in _walk_ast(program):
+            if isinstance(node, Yield):
+                raise ZigUnsupportedError(
+                    "`yield` needs a suspended frame, which the zig lane does not have",
+                    node,
+                )
         codegen = ZigCodegen(module_name=module_name)
         zig_src = codegen.generate(program)
         self.last_codegen = codegen
@@ -3339,6 +3347,14 @@ class ZigBackend(BackendBase):
     ) -> dict[str, Any]:
         self._check_trust()
         check_dyn_bound_ambiguity(program)
+        from compiler.core.ast_nodes import Yield
+
+        for node in _walk_ast(program):
+            if isinstance(node, Yield):
+                raise ZigUnsupportedError(
+                    "`yield` needs a suspended frame, which the zig lane does not have",
+                    node,
+                )
         codegen = ZigCodegen(module_name=module_name)
         zig_src = codegen.generate(program)
         self.last_codegen = codegen

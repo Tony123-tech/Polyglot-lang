@@ -215,6 +215,7 @@ from compiler.core.ast_nodes import (
     UseDecl,
     While,
     WhileLet,
+    Yield,
     is_i64_type,
     is_isize_type,
     is_usize_type,
@@ -6975,6 +6976,18 @@ class Translator:
                 return self._translate_loop_statement(expr)
             if isinstance(expr, MatchExpr):
                 return self.translate_match_stmt(expr)
+            if isinstance(expr, Yield):
+                return [
+                    ast.Expr(
+                        value=ast.Yield(
+                            value=(
+                                self.translate_expr(expr.value)
+                                if expr.value is not None
+                                else None
+                            )
+                        )
+                    )
+                ]
             if isinstance(expr, Return):
                 if expr.value is not None and self._block_valued(expr.value):
                     return self._value_result_stmts(expr.value, None)
@@ -12765,6 +12778,10 @@ class Translator:
         return ast.Constant(value=None)
 
     def translate_expr(self, e: Expr) -> ast.expr:
+        if isinstance(e, Yield):
+            return ast.Yield(
+                value=(self.translate_expr(e.value) if e.value is not None else None)
+            )
         if isinstance(e, LitInt):
             return ast.Constant(value=e.value)
         if isinstance(e, LitFloat):

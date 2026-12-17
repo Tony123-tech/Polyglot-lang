@@ -53,6 +53,7 @@ class TokenType(Enum):
     FOR = auto()
     IN = auto()
     RETURN = auto()
+    YIELD = auto()
     LET = auto()
     MUT = auto()
     FN = auto()
@@ -212,6 +213,7 @@ KEYWORDS: dict[str, TokenType] = {
     "for": TokenType.FOR,
     "in": TokenType.IN,
     "return": TokenType.RETURN,
+    "yield": TokenType.YIELD,
     "let": TokenType.LET,
     "mut": TokenType.MUT,
     "fn": TokenType.FN,

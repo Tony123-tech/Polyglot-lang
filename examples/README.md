@@ -17,6 +17,7 @@ polyglot run examples/hello.poly
 | `fib.poly` | Recursion and a `for` loop |
 | `hashmap.poly` | `HashMap` key/value storage |
 | `terminates.poly` | A `#[terminates]` function proven total by the checker |
+| `yield_demo.poly` | `yield` in a generator returning `Iterator<i64>`, consumed by `for` (Python lane) |
 | `ffi/math.poly` + `ffi/vectors.poly` | Export a library to Python, C99 and Zig; see `ffi/README.md` |
 | `language_edges.poly` | Nested struct patterns, a scalar `&mut` write-back, `Option` helpers, `&dyn`, a function-pointer value and `std::cmp` in one program (Python lane) |
 | `gui/hello.poly` | A window drawn from scratch: software raster, embedded 8x8 font, widget tree, focus/hover state; writes `build/gui_hello.ppm` |

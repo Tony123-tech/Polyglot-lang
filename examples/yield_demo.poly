@@ -1,0 +1,23 @@
+// A generator is an ordinary function that writes `yield`; the lane turns it
+// into a Python generator, so callers only see an `Iterator<T>`.
+fn fibonacci(limit: i64) -> Iterator<i64> {
+    let mut a = 0;
+    let mut b = 1;
+    let mut count = 0;
+    while count < limit {
+        yield a;
+        let next = a + b;
+        a = b;
+        b = next;
+        count = count + 1;
+    }
+}
+
+fn main() -> i64 {
+    let mut total = 0;
+    for value in fibonacci(10) {
+        println!("{}", value);
+        total = total + value;
+    }
+    total
+}

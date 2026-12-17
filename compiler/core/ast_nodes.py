@@ -740,6 +740,13 @@ class Return(Node):
 
 
 @dataclass
+class Yield(Node):
+    value: Expr | None
+    # A `yield` suspends the current Python generator frame. The native lanes
+    # do not have a suspended frame, so they refuse this node by name.
+
+
+@dataclass
 class Break(Node):
     value: Expr | None = None
     label: str | None = None

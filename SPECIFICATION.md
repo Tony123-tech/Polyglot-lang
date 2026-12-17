@@ -1158,6 +1158,21 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.203** A trailing `where` clause on functions, structs and impl blocks MUST be parsed and folded into the same generic bound list the checker reads (`where T: A + B`). There is no separate enforcement path: a `where` clause and an inline `<T: A + B>` are the same bound list, so the two spellings cannot diverge. Lifetimes inside `where` remain skipped, as they are in the angle-bracket list.
 - **10.204** The language server MUST run over stdio by default and, with `--port N`, over a single loopback TCP connection on 127.0.0.1 (port 0 selects a free port and the chosen port is reported on stderr, never stdout). `--log FILE` MUST append one line per received request or emitted notification to FILE. The protocol surface is the same in both transports.
 
+- **10.297** `yield` is a real keyword on the python lane: `compiler/core/lexer.py`
+  maps it to `YIELD`, `compiler/core/ast_nodes.py` holds one `Yield` node with an
+  optional value, and `parse_prefix` accepts it in both statement and expression
+  position. `backends/python/translator.py` lowers the node to a Python
+  `ast.Yield`, so a function whose body contains one becomes a Python generator
+  automatically; the caller writes `for value in numbers()` and never writes a
+  state machine or calls `next()`. `compiler/types/framework.py` scans a
+  function body for `Yield` and reports `E003` unless the annotated return type
+  is `Iterator<T>` or `Generator<T>` with at least one type argument; the check
+  is shape-only and does not yet unify `T` with the yielded expression. The c99
+  and wasm lanes refuse the surface (the `Iterator<T>` annotation or the node),
+  and `zig/backend.py` walks the tree before codegen and raises
+  `ZigUnsupportedError` naming the missing suspended frame. Async generators
+  remain outside this clause. See 8.23.40.
+
 - **10.246** Higher-ranked bounds MUST parse as `for<'a, 'b> Fn(...) -> ...` on a generic parameter, in the angle-bracket or the `where` spelling, and MUST be validated before lowering: every binder MUST occur in the `Fn` parameter or return type, a duplicate binder is `E003`, and a non-call-trait inner type is `E001`. The `Fn`/`FnMut`/`FnOnce` sugar MUST preserve parameter and return types. Monomorphization MUST erase the lifetime binders; there is no runtime higher-ranked value; the callable-trait lowering itself is 10.251.
 - **10.247** An associated type in a trait MAY declare parameters, as in `type Item<'a, T>;`, and an impl MAY bind the same shape in `type Item<'a, T> = &'a T;`. Parameter names and kinds (`lifetime`, `type`) MUST survive parsing, duplicate names are `E003`, and substitution with a missing argument is `E006`. The canonical signature is `type Item<'a, T> = &'a T`; lowering erases the parameters, so a GAT is a checked type-level declaration, not a separate runtime representation.
 - **10.249** An enum MAY carry `#[non_exhaustive]`. The attribute MUST survive parsing on `EnumDecl.attributes`, and the Rust backend MUST emit `#[non_exhaustive]` on the generated enum. Same-crate matches remain exhaustive by rustc's own rule; the attribute becomes a cross-crate construction/match restriction, not a language-level wildcard requirement. The Python and Zig lowerings record the attribute but do not invent a crate boundary, so they claim no extra runtime check.
@@ -1324,6 +1339,8 @@ This section is normative. Each entry MUST reference the requirement or platform
   C function pointer, both as a parameter (`apply(double, 5)`) and as a local
   (`let f: fn(i64) -> i64 = double; f(5)`). `std::cmp::max` and
   `std::cmp::min` MUST lower on c99 as value comparisons over the two arguments. See 10.295.
+- **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker enforces the shape, not yet the element type: `Iterator<i64>` on a body that yields a `String` is accepted, and that unification is not part of this clause. The c99 and wasm backends MUST refuse the surface by name, either the `Iterator<T>` return type or the `Yield` node, and zig MUST refuse the node before its emitter runs; none of them has a suspended frame, and emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297.
+
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
   a `const fn`, a tuple rest pattern, `VecDeque`, and the derive list must
   behave the same way wherever they are lowered or refused. `try { stmt* tail? }`
@@ -2071,8 +2088,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4892 passed, 62 skipped, 848 deselected, 4954 of
-  5802 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4898 passed, 62 skipped, 848 deselected, 4960 of
+  5808 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
