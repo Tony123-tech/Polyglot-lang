@@ -1,5 +1,20 @@
 # Changelog
 
+HM phase 1: rank-1 type schemes (SPEC 8.23.42, 10.299):
+
+- `TypeScheme` stores quantified type variables plus the type; `_generalize`
+  removes variables still free in the environment, and `_instantiate` makes
+  fresh ones at every identifier lookup.
+- A non-`mut`, unannotated closure binding is generalized:
+  `let id = |x| x;` accepts both `id(1)` and `id("s")` in one body.
+- `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic, so a
+  mutable cell cannot change type through a polymorphic alias.
+- `_ExpressionInferrer` now infers `Closure` values and `_infer_call` applies a
+  function-typed value to its arguments; previously only named signatures and
+  enum variants were callable in the inferrer.
+- This is rank-1 let-generalization only. No top-level schemes, no rank-N and no
+  generalization of non-closure values.
+
 Type inference now covers reassignment (SPEC 8.23.41, 10.298):
 
 - An unannotated `let` already took its type from the initializer, and `let mut

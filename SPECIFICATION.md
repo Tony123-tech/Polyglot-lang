@@ -1188,6 +1188,18 @@ This section is normative. Each entry MUST reference the requirement or platform
   and trait-object false positives, which is why `check` uses the narrow view
   rather than every inference finding. See 8.23.41.
 
+- **10.299** `TypeScheme` is a pair of quantified variable names and the type;
+  `_generalize` resolves the type, removes the variables still free in the
+  surrounding `env`, and stores the rest; `_instantiate` substitutes fresh
+  variables at each `Ident` lookup. `_ExpressionInferrer` now infers a `Closure`
+  as a `TypeFn` with fresh parameters, and `_infer_call` applies a `TypeFn` value
+  to its arguments, which is what makes a generalized identity closure usable at
+  two different types. The scheme environment is saved and restored per
+  function. `let mut` and annotated bindings are deliberately not generalized,
+  and only closure values are, so a mutable cell cannot change type through a
+  polymorphic alias. See 8.23.42.
+
+
 
 - **10.246** Higher-ranked bounds MUST parse as `for<'a, 'b> Fn(...) -> ...` on a generic parameter, in the angle-bracket or the `where` spelling, and MUST be validated before lowering: every binder MUST occur in the `Fn` parameter or return type, a duplicate binder is `E003`, and a non-call-trait inner type is `E001`. The `Fn`/`FnMut`/`FnOnce` sugar MUST preserve parameter and return types. Monomorphization MUST erase the lifetime binders; there is no runtime higher-ranked value; the callable-trait lowering itself is 10.251.
 - **10.247** An associated type in a trait MAY declare parameters, as in `type Item<'a, T>;`, and an impl MAY bind the same shape in `type Item<'a, T> = &'a T;`. Parameter names and kinds (`lifetime`, `type`) MUST survive parsing, duplicate names are `E003`, and substitution with a missing argument is `E006`. The canonical signature is `type Item<'a, T> = &'a T`; lowering erases the parameters, so a GAT is a checked type-level declaration, not a separate runtime representation.
@@ -1357,6 +1369,8 @@ This section is normative. Each entry MUST reference the requirement or platform
   `std::cmp::min` MUST lower on c99 as value comparisons over the two arguments. See 10.295.
 - **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker enforces the shape, not yet the element type: `Iterator<i64>` on a body that yields a `String` is accepted, and that unification is not part of this clause. The c99 and wasm backends MUST refuse the surface by name, either the `Iterator<T>` return type or the `Yield` node, and zig MUST refuse the node before its emitter runs; none of them has a suspended frame, and emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297.
 - **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
+- **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
+
 
 
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
@@ -2106,8 +2120,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4904 passed, 62 skipped, 848 deselected, 4966 of
-  5814 collected (about eleven minutes on an 8-core VM without `cargo`, so the
+- `pytest -q`: 4907 passed, 62 skipped, 848 deselected, 4969 of
+  5817 collected (about eleven minutes on an 8-core VM without `cargo`, so the
   62 skips are `native` cases; a host with `cargo`, `zig` and `wasmtime` runs
   them instead and reports no skips); the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while

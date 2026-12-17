@@ -322,6 +322,14 @@ class TypeDiagnostic:
 
 
 @dataclass(frozen=True)
+class TypeScheme:
+    """A rank-1 type scheme: the variables are universally quantified."""
+
+    vars: tuple[str, ...]
+    ty: ast.Type
+
+
+@dataclass(frozen=True)
 class InferenceResult:
     """Types inferred for bindings and expressions in a program."""
 
@@ -356,6 +364,7 @@ class _ExpressionInferrer:
         self.bindings: dict[str, ast.Type] = {}
         self.function_bindings: dict[str, dict[str, ast.Type]] = defaultdict(dict)
         self.expression_types: dict[int, ast.Type] = {}
+        self.schemes: dict[str, TypeScheme] = {}
         self.diagnostics: list[TypeDiagnostic] = []
         self.signatures: dict[
             str, tuple[list[ast.Type | None], ast.Type | None, list[ast.GenericParam]]
@@ -407,6 +416,22 @@ class _ExpressionInferrer:
     def _fresh(self) -> ast.TypeName:
         self.counter += 1
         return _atomic(f"{_VAR_PREFIX}{self.counter}")
+
+    def _free_vars(self, ty: ast.Type | None) -> set[str]:
+        return {name for name in _type_vars(ty) if name.startswith(_VAR_PREFIX)}
+
+    def _generalize(self, ty: ast.Type, env: Mapping[str, ast.Type]) -> TypeScheme:
+        resolved = _resolve_type(ty, self.substitution)
+        free = self._free_vars(resolved)
+        for existing in env.values():
+            free.difference_update(self._free_vars(existing))
+        return TypeScheme(tuple(sorted(free)), resolved)
+
+    def _instantiate(self, scheme: TypeScheme) -> ast.Type:
+        if not scheme.vars:
+            return _resolve_type(scheme.ty, self.substitution)
+        mapping = {name: self._fresh() for name in scheme.vars}
+        return _resolve_type(_substitute_type(scheme.ty, mapping), self.substitution)
 
     def _report(self, code: str, message: str, node: ast.Node | None) -> None:
         self.diagnostics.append(
@@ -508,6 +533,8 @@ class _ExpressionInferrer:
         )
 
     def _walk_fn(self, fn: ast.FnDecl) -> None:
+        saved_schemes = self.schemes
+        self.schemes = {}
         if fn.body is not None and any(
             isinstance(node, ast.Yield) for node in _walk(fn.body)
         ):
@@ -546,6 +573,7 @@ class _ExpressionInferrer:
             self._unify(self._walk_block(fn.body, env), fn.ret, fn.body)
         elif fn.body is not None:
             self._walk_block(fn.body, env)
+        self.schemes = saved_schemes
 
     def _record_binding(self, name: str, ty: ast.Type) -> None:
         resolved = _resolve_type(ty, self.substitution)
@@ -562,6 +590,15 @@ class _ExpressionInferrer:
                 if stmt.value is not None:
                     self._infer(stmt.value, inner, expected=binding_ty)
                 resolved = _resolve_type(binding_ty, self.substitution)
+                if (
+                    stmt.ty is None
+                    and not stmt.mutable
+                    and isinstance(stmt.pattern, ast.PatIdent)
+                    and isinstance(stmt.value, ast.Closure)
+                ):
+                    scheme = self._generalize(resolved, inner)
+                    if scheme.vars:
+                        self.schemes[stmt.pattern.name] = scheme
                 self._bind_pattern(stmt.pattern, resolved, inner)
             elif isinstance(stmt, ast.ExprStmt):
                 expr = stmt.expr
@@ -644,6 +681,9 @@ class _ExpressionInferrer:
         if isinstance(expr, ast.LitBool):
             return _atomic("bool")
         if isinstance(expr, ast.Ident):
+            scheme = self.schemes.get(expr.name)
+            if scheme is not None:
+                return self._instantiate(scheme)
             return env.get(expr.name)
         if isinstance(expr, ast.Path):
             if len(expr.segments) == 1:
@@ -673,6 +713,20 @@ class _ExpressionInferrer:
                 self._unify(left, right, expr)
                 return _resolve_type(left, self.substitution)
             return left or right
+        if isinstance(expr, ast.Closure):
+            inner = dict(env)
+            params: list[ast.Type] = []
+            for pattern, declared in expr.params:
+                param_ty = declared or self._fresh()
+                self._bind_pattern(pattern, param_ty, inner)
+                params.append(param_ty)
+            body_ty = self._infer(expr.body, inner)
+            return ast.TypeFn(
+                expr.line,
+                expr.col,
+                params,
+                expr.ret or body_ty,
+            )
         if isinstance(expr, ast.Cast):
             self._infer(expr.expr, env)
             return expr.ty
@@ -871,6 +925,11 @@ class _ExpressionInferrer:
                 for field_ty, arg in zip(fields, call.args):
                     self._infer(arg, env, field_ty)
             return ast.TypeName(call.line, call.col, base, args)
+        func_ty = _resolve_type(self._infer(func, env), self.substitution)
+        if isinstance(func_ty, ast.TypeFn):
+            for wanted, arg in zip(func_ty.params, call.args):
+                self._infer(arg, env, wanted)
+            return _resolve_type(func_ty.ret, self.substitution)
         return None
 
     def _infer_method(

@@ -112,3 +112,45 @@ fn main() -> i64 {
     )
     assert result.returncode == 1
     assert "expected i64, found String" in result.stderr
+
+
+def test_let_generalisation_instantiates_the_identity_closure() -> None:
+    source = """
+fn main() -> i64 {
+    let id = |x| x;
+    let a = id(1);
+    let b = id("s");
+    a
+}
+"""
+    result = _result(source)
+    assert result.diagnostics == ()
+    assert _run(source) == 1
+
+
+def test_mutable_closures_are_not_generalised() -> None:
+    source = """
+fn main() -> i64 {
+    let mut id = |x| x;
+    let a = id(1);
+    let b = id("s");
+    a
+}
+"""
+    diagnostics = _result(source).diagnostics
+    assert [item.message for item in diagnostics] == [
+        "type mismatch: expected i64, found String"
+    ]
+
+
+def test_annotated_closure_stays_monomorphic() -> None:
+    source = """
+fn main() -> i64 {
+    let id = |x: i64| x;
+    let a = id(1);
+    let b = id("s");
+    a
+}
+"""
+    diagnostics = _result(source).diagnostics
+    assert any("expected i64, found String" in item.message for item in diagnostics)
