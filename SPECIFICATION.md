@@ -1198,6 +1198,18 @@ This section is normative. Each entry MUST reference the requirement or platform
   function. `let mut` and annotated bindings are deliberately not generalized,
   and only closure values are, so a mutable cell cannot change type through a
   polymorphic alias. See 8.23.42.
+- **10.300** `compiler/ir/suspend.py` implements the frame plan required by
+  8.23.43. `yield` is a first-class HIR node and a `yield` MIR instruction, not
+  an opaque `op` placeholder. Liveness is instruction-precise: every suspend
+  point records the values live immediately after it, walking backwards from
+  the block's live-out set, so a temporary defined after the point is not
+  spilled. The block liveness used here counts only upward-exposed uses, which
+  keeps a loop-condition temporary defined before the branch out of the frame.
+  The layout names `pc` as `u32`, fixes the four tags, emits one
+  `PolyglotFrameLocals_<fn>` struct, and exposes `suspend_points`,
+  `suspend_liveness`, `suspend_frame_layout` and `suspend_frame_plan`. This
+  clause plans frames; it does not yet emit a native state machine, so c99,
+  zig and wasm still refuse `yield` by name. See 8.23.43 and 10.297.
 
 
 
@@ -1370,6 +1382,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker enforces the shape, not yet the element type: `Iterator<i64>` on a body that yields a `String` is accepted, and that unification is not part of this clause. The c99 and wasm backends MUST refuse the surface by name, either the `Iterator<T>` return type or the `Yield` node, and zig MUST refuse the node before its emitter runs; none of them has a suspended frame, and emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297.
 - **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
 - **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
+- **8.23.43** A function that can suspend MUST be plannable as a suspend frame before any native lane emits it. The plan uses a `u32` program counter (`0` is the entry state, every `yield`/`await` takes `1..N`), the tags `Ready`, `Suspended`, `Completed` and `Panicked`, a per-function locals struct, and one input/output slot. The ownership surface is `Pin<Box<SuspendFrame<Out, In>>>`; a frame may outlive the caller's stack and may refer to its own locals, so it MUST NOT be a movable stack value. Only values read *after* a suspension are captured: a value read solely to compute the suspended expression stays on the ordinary stack, and a value defined after the suspension is not captured. `yield` and `await` share this contract.
 
 
 
@@ -2120,7 +2133,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4969 passed, 0 skipped, 848 deselected, 4969 of
+- `pytest -q`: 4979 passed, 0 skipped, 849 deselected, 4969 of
   5817 collected (about twenty minutes on an 8-core VM with `cargo` found on
   `PATH` or under `~/.cargo/bin`; a host without `cargo` skips the 62 `native`
   cases instead); the 63 cases generated from the bug

@@ -1,5 +1,21 @@
 # Changelog
 
+Suspend-frame planning foundation (SPEC 8.23.43, 10.300):
+
+- `yield` is now first-class in HIR and MIR (`HirExpr("yield")` and a `yield`
+  instruction), so the frame planner can see every suspension instead of an
+  opaque `op` statement.
+- `compiler/ir/suspend.py` discovers `yield`/`await` points, computes the live
+  set immediately after each point, and emits a per-function frame layout with
+  a `u32` pc, four state tags, one locals struct, input/output slots and a
+  `Pin<Box<SuspendFrame<Out, In>>>` handle.
+- Liveness is instruction-precise and uses upward-exposed block uses, so a
+  temporary defined after a suspension, or defined before a branch and reused
+  later, is not captured.
+- `suspend_frame_plan` skips functions with no suspension and lists one layout
+  per generator/async function. This plans frames only; native emission is the
+  next step, so c99, zig and wasm still refuse `yield` by name.
+
 HM phase 1: rank-1 type schemes (SPEC 8.23.42, 10.299):
 
 - `TypeScheme` stores quantified type variables plus the type; `_generalize`

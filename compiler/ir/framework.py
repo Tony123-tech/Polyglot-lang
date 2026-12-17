@@ -1178,6 +1178,14 @@ class _Lowerer:
                 span=_span(node),
                 meta={"macro": True, "tokens": raw},
             )
+        if isinstance(node, ast.Yield):
+            value = None if node.value is None else self._lower_expr(node.value, env)
+            return HirExpr(
+                "yield",
+                UNIT_TYPE if value is None else value.ty,
+                args=() if value is None else (value,),
+                span=_span(node),
+            )
         if isinstance(node, ast.Await):
             return HirExpr(
                 "await",
@@ -1721,6 +1729,19 @@ class _MirBuilder:
             else:
                 self._terminate("unreachable", meta={"continue_outside_loop": True})
             return _unit()
+        elif expr.kind == "yield":
+            value = self._lower_expr(expr.args[0]) if expr.args else _unit()
+            temp = dest or self._temp("yield")
+            self._emit(
+                MirInstr(
+                    "yield",
+                    dest=temp,
+                    args=(value,),
+                    meta={"element_type": expr.ty},
+                    span=expr.span,
+                )
+            )
+            return _var(temp, expr.ty)
         elif expr.kind == "assign":
             value = self._lower_expr(expr.args[0]) if expr.args else _unit()
             target = str(expr.meta.get("target", ""))
