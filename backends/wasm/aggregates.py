@@ -24,9 +24,11 @@ from compiler.core.ast_nodes import (
     Assign,
     Binary,
     Block,
+    Break,
     Call,
     Cast,
     CompoundAssign,
+    Continue,
     EnumDecl,
     ExprStmt,
     Field,
@@ -214,6 +216,22 @@ class _Lowerer:
                 env[name] = (
                     self._copy(Ident, stmt, name=name) if self._scalar(value) else value
                 )
+            if isinstance(value, _RuntimeOption):
+                handle_local = self._copy(Ident, stmt, name=name)
+                env[name] = _RuntimeOption(
+                    line=stmt.line,
+                    col=stmt.col,
+                    span=getattr(stmt, "span", None),
+                    handle=handle_local,
+                )
+                return self._copy(
+                    LetStmt,
+                    stmt,
+                    pattern=stmt.pattern,
+                    ty=None,
+                    value=value.handle,
+                    mutable=False,
+                )
             if value is None or not self._scalar(value):
                 return None
             declared = (
@@ -356,6 +374,8 @@ class _Lowerer:
             return self._if(expr, env)
         if isinstance(expr, Block):
             return self._block(expr, env)
+        if isinstance(expr, (Break, Continue)):
+            return self._copy(type(expr), expr, label=expr.label)
         if isinstance(expr, While):
             cond = self._require_scalar(
                 self._expr(expr.cond, env), expr, "while condition"
@@ -381,6 +401,32 @@ class _Lowerer:
 
     def _method_call(self, expr: MethodCall, env: dict[str, Value]) -> Value:
         receiver = self._expr(expr.receiver, env)
+        if expr.method in {"resume", "send"} and isinstance(receiver, Node):
+            args = [self._expr(arg, env) for arg in expr.args]
+            if expr.method == "resume":
+                if args:
+                    raise self._unsupported("resume takes no argument", expr)
+                handle = self._copy(
+                    Call,
+                    expr,
+                    func=self._copy(Ident, expr, name="__gen_resume"),
+                    args=[receiver],
+                )
+            else:
+                if len(args) != 1:
+                    raise self._unsupported("send takes one argument", expr)
+                handle = self._copy(
+                    Call,
+                    expr,
+                    func=self._copy(Ident, expr, name="__gen_send"),
+                    args=[receiver, self._require_scalar(args[0], expr, "send value")],
+                )
+            return _RuntimeOption(
+                line=expr.line,
+                col=expr.col,
+                span=getattr(expr, "span", None),
+                handle=handle,
+            )
         if expr.method in {"len", "is_empty"} and isinstance(receiver, _VecConst):
             count = 0 if expr.method == "is_empty" else len(receiver.elements)
             return self._copy(
@@ -421,6 +467,10 @@ class _Lowerer:
             "print",
             "println",
             "len",
+            "__gen_resume",
+            "__gen_send",
+            "__gen_some",
+            "__gen_value",
         }:
             args = [self._expr(arg, env) for arg in expr.args]
             if not all(self._scalar(arg) for arg in args):
@@ -525,6 +575,8 @@ class _Lowerer:
 
     def _match(self, expr: MatchExpr, env: dict[str, Value]) -> Value:
         scrutinee = self._expr(expr.scrutinee, env)
+        if isinstance(scrutinee, _RuntimeOption):
+            return self._runtime_option_match(expr, scrutinee, env)
         if not isinstance(scrutinee, _EnumConst):
             raise self._unsupported("match needs an enum value", expr)
         for arm in expr.arms:
@@ -550,6 +602,63 @@ class _Lowerer:
                 raise self._unsupported("match guards are not supported", arm)
             return self._block_value(self._expr(arm.body, child))
         raise self._unsupported(f"no match arm for variant {scrutinee.variant!r}", expr)
+
+    def _runtime_option_match(
+        self, expr: MatchExpr, option: _RuntimeOption, env: dict[str, Value]
+    ) -> Value:
+        some_arm = None
+        none_arm = None
+        for arm in expr.arms:
+            path = getattr(arm.pattern, "path", "")
+            if path.endswith("Some"):
+                some_arm = arm
+            elif path.endswith("None"):
+                none_arm = arm
+        if some_arm is None or none_arm is None:
+            raise self._unsupported(
+                "a runtime Option match needs both Some and None arms", expr
+            )
+        handle = option.handle
+        some_pattern = some_arm.pattern.args[0]
+        if not isinstance(some_pattern, PatIdent):
+            raise self._unsupported(
+                "only `Some(name)` is supported for a runtime Option", expr
+            )
+        value_call = self._copy(
+            Call,
+            some_arm,
+            func=self._copy(Ident, some_arm, name="__gen_value"),
+            args=[handle],
+        )
+        if isinstance(some_arm.body, Ident) and some_arm.body.name == some_pattern.name:
+            some_block = value_call
+        elif isinstance(some_arm.body, Block) and some_arm.body.tail is not None:
+            raise self._unsupported(
+                "a runtime Option match arm must be the bound value", some_arm
+            )
+        else:
+            raise self._unsupported(
+                "a runtime Option match arm must be the bound value", some_arm
+            )
+        none_block = (
+            none_arm.body
+            if isinstance(none_arm.body, Block)
+            else self._copy(Block, none_arm, stmts=[], tail=none_arm.body)
+        )
+        cond = self._copy(
+            Call,
+            expr,
+            func=self._copy(Ident, expr, name="__gen_some"),
+            args=[handle],
+        )
+        if_node = self._copy(
+            IfExpr,
+            expr,
+            cond=cond,
+            then_block=some_block,
+            else_branch=none_block,
+        )
+        return self._if(if_node, env)
 
     def _bind(self, pattern: Any, value: Value, env: dict[str, Value]) -> None:
         if isinstance(pattern, PatWildcard):
@@ -626,6 +735,13 @@ class _EnumConst:
     name: str
     variant: str
     payload: tuple[Value, ...]
+
+
+@dataclass
+class _RuntimeOption(Node):
+    """A cursor over a suspended wasm generator, not a compile-time enum."""
+
+    handle: Any
 
 
 def lower_wasm_aggregates(program: Program) -> Program:

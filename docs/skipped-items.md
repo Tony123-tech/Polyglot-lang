@@ -45,8 +45,8 @@ The claimed absences were spot-checked at the CLI: `lint` has no `--fix`,
 `--watch-locals`, `--trace-calls`, `--profile` or `--record`, `test` has no
 `--timeout` or `--parallel`, `visualizer` has no `--export`, `--diff` or
 `--explain` (it does have `--theme`). `select!` is still refused at parse/check
-time; `yield` now parses and runs on the python lane, while the native lanes
-refuse it. One row was inaccurate: `async fn -> Result<T, E>` (171) is
+time; `yield` now runs on c99, zig, python and wasm over the suspend-frame
+plan. One row was inaccurate: `async fn -> Result<T, E>` (171) is
 accepted by the parser and the checker, and both backends return an awaitable,
 so the gap is the transfer of a `Result` out of the awaitable, not the
 signature. The row's reason now says so. A misuse that the check cannot catch

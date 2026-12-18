@@ -1,5 +1,18 @@
 # Changelog
 
+Native generator follow-up (SPEC 10.301):
+
+- the wasm lane now lowers a generator to a suspended frame instead of an
+  eager buffer: a pc at offset 0, a step-table index at offset 4, a value/sent
+  slot at offset 8, and one slot per WAT local. `__gen_step` dispatches through
+  `call_indirect`, `for` advances one `yield` at a time, and an infinite
+  generator terminates when the consumer `break`s.
+- `resume` and `send` are available on wasm and answer an `Option` handle;
+  `match` on that handle lowers to a tag test plus a value load. `yield from`
+  forwards the caller's `send` into the delegated frame on c99, zig and wasm.
+- c99 places the `ucontext` stack after an `mmap` guard page where available,
+  falls back to `malloc`, and marks a frame done when `swapcontext` fails.
+
 Native generators on the suspend-frame plan (SPEC 8.23.43, 10.300, 10.301):
 
 - c99 emits a stackful `ucontext` coroutine per generator: `pg_gen_next`,
@@ -12,9 +25,9 @@ Native generators on the suspend-frame plan (SPEC 8.23.43, 10.300, 10.301):
 - the python lane maps `g.resume()` and `g.send(v)` to `_gen_resume`/`_gen_send`
   so all three native spellings answer `Option`; `yield from` lowers to a real
   Python `yield from`.
-- the wasm lane runs a generator eagerly into a 256-value i64 buffer and walks
-  it with `for`; `yield from` copies the buffer. There is no stack switching in
-  the compute subset, so laziness and cursor `resume`/`send` are not claimed.
+- the wasm lane lowers a generator to a suspended frame with a pc dispatch
+  loop and a step table; `for` advances one `yield` at a time, `resume`/`send`
+  answer an `Option` handle, and `yield from` forwards a `send`.
 - the type checker accepts `async fn ... -> AsyncIterator<T>` generators, and
   the python lane runs them; other lanes still refuse `async fn`.
 

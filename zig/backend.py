@@ -1424,7 +1424,7 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit("fn pg_gen_next(g: *PgGen, out: *i64) bool {")
+        self.emit("fn pg_gen_advance(g: *PgGen, out: *i64) bool {")
         self.indent += 1
         self.emit(
             "while (@atomicLoad(bool, &g.ack, .acquire) and "
@@ -1446,11 +1446,18 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}")
         self.emit()
+        self.emit("fn pg_gen_next(g: *PgGen, out: *i64) bool {")
+        self.indent += 1
+        self.emit("g.sent = 0;")
+        self.emit("return pg_gen_advance(g, out);")
+        self.indent -= 1
+        self.emit("}")
+        self.emit()
         self.emit("fn pg_gen_send(g: *PgGen, value: i64) ?i64 {")
         self.indent += 1
         self.emit("g.sent = value;")
         self.emit("var out: i64 = 0;")
-        self.emit("if (pg_gen_next(g, &out)) return out;")
+        self.emit("if (pg_gen_advance(g, &out)) return out;")
         self.emit("return null;")
         self.indent -= 1
         self.emit("}")
@@ -1459,8 +1466,22 @@ fn PolyVec(comptime T: type) type {
         self.indent += 1
         self.emit("g.sent = 0;")
         self.emit("var out: i64 = 0;")
-        self.emit("if (pg_gen_next(g, &out)) return out;")
+        self.emit("if (pg_gen_advance(g, &out)) return out;")
         self.emit("return null;")
+        self.indent -= 1
+        self.emit("}")
+        self.emit()
+        self.emit("fn pg_gen_yield_from(out_gen: *PgGen, in_gen: *PgGen) void {")
+        self.indent += 1
+        self.emit("var slot: i64 = 0;")
+        self.emit("if (!pg_gen_next(in_gen, &slot)) return;")
+        self.emit("while (true) {")
+        self.indent += 1
+        self.emit("const sent = pg_gen_yield(out_gen, slot);")
+        self.emit("const next = pg_gen_send(in_gen, sent) orelse return;")
+        self.emit("slot = next;")
+        self.indent -= 1
+        self.emit("}")
         self.indent -= 1
         self.emit("}")
         self.emit()
@@ -2123,16 +2144,10 @@ fn PolyVec(comptime T: type) type {
             if not self._generator:
                 raise ZigUnsupportedError("`yield from` outside a generator", expr)
             sub = self._next_label("gen_sub")
-            slot = self._next_label("gen_slot")
             self.emit("{")
             self.indent += 1
             self.emit(f"const {sub} = {self._emit_expr(expr.value)};")
-            self.emit(f"var {slot}: i64 = 0;")
-            self.emit(f"while (pg_gen_next({sub}, &{slot})) {{")
-            self.indent += 1
-            self.emit(f"_ = pg_gen_yield({self._generator_name}, {slot});")
-            self.indent -= 1
-            self.emit("}")
+            self.emit(f"pg_gen_yield_from({self._generator_name}, {sub});")
             self.emit(f"pg_gen_dispose({sub});")
             self.indent -= 1
             self.emit("}")
