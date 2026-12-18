@@ -22,7 +22,7 @@
 | EX-002 | `input()` / `read` / `write` / `eprint` / `panic` / `rand` / `now` builtin | C | `E013` | 同上，全部要宿主 | 只保留四個 print import |
 | EX-003 | `f32` / `f64` 及浮點運算 | B | `WasmUnsupportedError` | 浮點降階未做 | P1 tranche 先解，解完撤銷 |
 | EX-004 | 邊界上嘅動態 `Vec` / `struct` / `enum` payload | B | `WasmUnsupportedError` | 只做編譯期特化聚合 | P3/P4 tranche |
-| EX-005 | generator / `async fn` / Promise | B | `WasmUnsupportedError` | 冇事件迴圈、冇 WASI preview 2 | 長期 partial，P7 再議 |
+| EX-005 | `async fn` / Promise（同步 `yield` generator 已落地） | B | `WasmUnsupportedError` | 冇事件迴圈、冇 WASI preview 2；同步 generator 走 suspend frame（SPEC 10.301） | 長期 partial，P7 再議 |
 | EX-006 | 共享狀態（一個 instance 跨任務） | C | 唔支援 | 官方立場係「一任務一 instance」 | 每次新建 instance |
 
 ## 3. C99（表達力邊界）

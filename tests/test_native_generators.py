@@ -225,14 +225,131 @@ def test_wasm_generator_is_lazy() -> None:
     assert _run("wasm", INFINITE) == 6
 
 
-def test_non_i64_generator_element_is_refused_on_c99() -> None:
-    source = """
-fn words() -> Iterator<String> {
-    yield "a";
+STRING_GENERATOR = """
+fn echo() -> Iterator<String> {
+    let a: String = yield "start";
+    yield a;
+}
+
+fn main() -> i64 {
+    let g: Iterator<String> = echo();
+    let first: Option<String> = g.resume();
+    let x: String = match first { Some(v) => v, None => "z" };
+    let second: Option<String> = g.send("hello");
+    let y: String = match second { Some(v) => v, None => "n" };
+    let mut n: i64 = 0;
+    if x == "start" { n = n + 1; }
+    if y == "hello" { n = n + 2; }
+    n
 }
 """
-    with pytest.raises(Exception, match="i64"):
-        get_backend("c99", trusted=True).compile(parse(lex(source)))
+
+SCALAR_GENERATOR = """
+fn flag() -> Iterator<bool> {
+    let a: bool = yield true;
+    yield a;
+}
+
+fn half() -> Iterator<f64> {
+    yield 1.5;
+}
+
+fn main() -> i64 {
+    let g: Iterator<bool> = flag();
+    let first: Option<bool> = g.resume();
+    let x: bool = match first { Some(v) => v, None => false };
+    let second: Option<bool> = g.send(true);
+    let y: bool = match second { Some(v) => v, None => false };
+    let h: Iterator<f64> = half();
+    let value: Option<f64> = h.resume();
+    let z: f64 = match value { Some(v) => v, None => 0.0 };
+    let mut n: i64 = 0;
+    if x { n = n + 1; }
+    if y { n = n + 2; }
+    if z > 1.0 { n = n + 4; }
+    n
+}
+"""
+
+
+def test_c99_string_generator_roundtrip() -> None:
+    assert _run("c99", STRING_GENERATOR) == 3
+
+
+def test_c99_bool_and_f64_generators() -> None:
+    assert _run("c99", SCALAR_GENERATOR) == 7
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
+def test_zig_string_generator_roundtrip() -> None:
+    assert _run("zig", STRING_GENERATOR) == 3
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
+def test_zig_bool_and_f64_generators() -> None:
+    assert _run("zig", SCALAR_GENERATOR) == 7
+
+
+def test_wasm_string_generator_roundtrip() -> None:
+    pytest.importorskip("wasmtime")
+    assert _run("wasm", STRING_GENERATOR) == 3
+
+
+def test_wasm_bool_generator_roundtrip() -> None:
+    pytest.importorskip("wasmtime")
+    source = """
+fn flag() -> Iterator<bool> {
+    let a: bool = yield true;
+    yield a;
+}
+
+fn main() -> i64 {
+    let g: Iterator<bool> = flag();
+    let first: Option<bool> = g.resume();
+    let x: bool = match first { Some(v) => v, None => false };
+    let second: Option<bool> = g.send(true);
+    let y: bool = match second { Some(v) => v, None => false };
+    let mut n: i64 = 0;
+    if x { n = n + 1; }
+    if y { n = n + 2; }
+    n
+}
+"""
+    assert _run("wasm", source) == 3
+
+
+def test_wasm_runtime_option_match_lowers_an_expression() -> None:
+    pytest.importorskip("wasmtime")
+    source = """
+fn ask() -> Iterator<i64> {
+    let a: i64 = yield 10;
+    yield a;
+}
+
+fn main() -> i64 {
+    let g: Iterator<i64> = ask();
+    let first: Option<i64> = g.resume();
+    let a: i64 = match first { Some(v) => { let w = v + 1; w * 2 }, None => 7 };
+    a
+}
+"""
+    assert _run("wasm", source) == 22
+
+
+def test_wasm_option_cell_is_static() -> None:
+    from backends.wasm.codegen import WasmCodegen
+
+    wat = WasmCodegen().generate(parse(lex(SEND_AND_RESUME)))
+    assert "__gen_option (param $cell i32)" in wat
+    assert "__gen_resume (param $p i32) (param $cell i32)" in wat
+    assert "__poly_alloc (i32.const 16)" not in wat
+
+
+def test_wasm_break_frees_the_inner_frame() -> None:
+    from backends.wasm.codegen import WasmCodegen
+
+    wat = WasmCodegen().generate(parse(lex(INFINITE)))
+    assert wat.count("(call $__poly_free") >= 2
 
 
 def test_python_async_generator_runs() -> None:
@@ -253,3 +370,76 @@ async fn count(limit: i64) -> AsyncIterator<i64> {
         return [value async for value in namespace["count"](3)]
 
     assert asyncio.run(collect()) == [0, 1, 2]
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
+def test_zig_graph_build_links_libc_for_generators(tmp_path) -> None:
+    from zig.backend import ZigBackend
+
+    backend = ZigBackend(
+        cache_dir=tmp_path / "cache", use_build_graph=True, trusted=True
+    )
+    namespace = backend.compile(parse(lex(STRING_GENERATOR)))
+    assert namespace["main"]() == 3
+
+
+def test_c99_generator_prelude_has_both_platform_paths() -> None:
+    from backends.c99.codegen import CCodeGen
+
+    c_source = CCodeGen(parse(lex(STRING_GENERATOR))).emit()
+    assert "#if defined(_WIN32)" in c_source
+    assert "CreateFiber" in c_source
+    assert "#elif defined(__APPLE__)" in c_source
+    assert "pthread_create" in c_source
+    assert "_XOPEN_SOURCE 700" in c_source
+
+
+def test_wasm_two_outstanding_options_do_not_alias() -> None:
+    pytest.importorskip("wasmtime")
+    source = """
+fn pair() -> Iterator<String> {
+    yield "a";
+    yield "b";
+}
+
+fn main() -> i64 {
+    let g: Iterator<String> = pair();
+    let first: Option<String> = g.resume();
+    let second: Option<String> = g.resume();
+    let a: String = match first { Some(v) => v, None => "x" };
+    let b: String = match second { Some(v) => v, None => "y" };
+    let mut n: i64 = 0;
+    if a == "a" { n = n + 1; }
+    if b == "b" { n = n + 2; }
+    n
+}
+"""
+    assert _run("wasm", source) == 3
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
+@pytest.mark.parametrize("target", ["x86_64-windows-gnu", "aarch64-macos"])
+def test_c99_generator_cross_compiles(tmp_path, target: str) -> None:
+    import subprocess
+
+    from backends.c99.codegen import CCodeGen
+
+    c_path = tmp_path / "gen.c"
+    c_path.write_text(CCodeGen(parse(lex(STRING_GENERATOR))).emit())
+    result = subprocess.run(
+        [
+            shutil.which("zig"),
+            "cc",
+            "-target",
+            target,
+            "-std=c99",
+            "-c",
+            str(c_path),
+            "-o",
+            str(tmp_path / "gen.o"),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

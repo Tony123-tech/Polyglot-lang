@@ -1384,30 +1384,40 @@ This section is normative. Each entry MUST reference the requirement or platform
   C function pointer, both as a parameter (`apply(double, 5)`) and as a local
   (`let f: fn(i64) -> i64 = double; f(5)`). `std::cmp::max` and
   `std::cmp::min` MUST lower on c99 as value comparisons over the two arguments. See 10.295.
-- **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker enforces the shape, not yet the element type: `Iterator<i64>` on a body that yields a `String` is accepted, and that unification is not part of this clause. The c99 and wasm backends MUST refuse the surface by name, either the `Iterator<T>` return type or the `Yield` node, and zig MUST refuse the node before its emitter runs; none of them has a suspended frame, and emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297.
+- **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker enforces the shape, not yet the element type: `Iterator<i64>` on a body that yields a `String` is accepted, and that unification is not part of this clause. The c99, zig and wasm backends MUST compile a yielding function to a real generator with real suspension points, as specified in 10.301; emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297 and 10.301.
 - **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
 - **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
 - **8.23.43** A function that can suspend MUST be plannable as a suspend frame before any native lane emits it. The plan uses a `u32` program counter (`0` is the entry state, every `yield`/`await` takes `1..N`), the tags `Ready`, `Suspended`, `Completed` and `Panicked`, a per-function locals struct, and one input/output slot. The ownership surface is `Pin<Box<SuspendFrame<Out, In>>>`; a frame may outlive the caller's stack and may refer to its own locals, so it MUST NOT be a movable stack value. Only values read *after* a suspension are captured: a value read solely to compute the suspended expression stays on the ordinary stack, and a value defined after the suspension is not captured. `yield` and `await` share this contract.
 
 - **10.301** Native `yield` emission MUST preserve the generator's own
-  suspension points. c99 emits a stackful coroutine with POSIX `ucontext`, a
-  512 KiB frame stack placed after an `mmap` guard page where the platform
-  offers one, and `pg_gen_next`/`pg_gen_send`/`pg_gen_resume` returning
-  `Option<i64>`; a failed `swapcontext` marks the frame done rather than
-  swapping into a broken context. zig emits one `std.Thread` per generator
-  with a two-phase `pending`/`ack` handoff and links libc for `malloc` and
-  thread creation. The python lane maps `resume`/`send` to
-  `_gen_resume`/`_gen_send`, both answering `Option`. The wasm lane lowers a
-  generator to a suspended frame: offset 0 is the pc, offset 4 the step-table
-  index, offset 8 the value/sent slot, and every WAT local has an eight-byte
-  slot; `__gen_step` dispatches through a `call_indirect` table, so a `for`
-  loop advances exactly one `yield` and an infinite generator is observable
-  through `break`. `resume`/`send` answer an `Option` handle whose `Some` and
-  `None` arms a `match` lowers to a tag test, and `yield from` forwards the
-  caller's `send` into the delegated frame on c99, zig and wasm. Generator
-  element types other than `i64` are refused on the native lanes and on wasm;
-  async generators are accepted by the type checker and run on the python
-  lane.
+  suspension points. c99 emits a stackful coroutine with three explicit
+  platform paths: POSIX `ucontext` with a 512 KiB frame stack after an `mmap`
+  guard page, Win32 fibers created with `CreateFiber`, and on macOS a
+  pthread-backed two-phase coroutine instead of the deprecated `ucontext`.
+  A failed context switch marks the frame done rather than swapping into a
+  broken context. c99, zig and python expose `pg_gen_next`/`pg_gen_send`/
+  `pg_gen_resume` (or `_gen_resume`/`_gen_send`) returning `Option<T>`.
+  The c99 and zig generator wrappers are typed: `i64`, `f64`, `bool` and
+  `String` elements are carried over a 64-bit slot with explicit bit-punning,
+  so `resume` and `send` answer `Option<T>` for that same `T`. zig emits one
+  `std.Thread` per generator with a two-phase `pending`/`ack` handoff and links
+  libc for `malloc` and thread creation; the graph build path forwards
+  `link_libc` into both the build description and its cache key.
+  The wasm lane lowers a generator to a suspended frame: offset 0 is the pc,
+  offset 4 the step-table index, offset 8 the value/sent slot, and every WAT
+  local has an eight-byte slot from offset 16. `__gen_step` dispatches through
+  a `call_indirect` table, so a `for` loop advances exactly one `yield` and an
+  infinite generator is observable through `break`; leaving a `for` early
+  frees the generator frame. `resume`/`send` write an `Option` into a static
+  sixteen-byte cell owned by the call site, so repeated calls do not allocate
+  and two live results from different sites do not alias. A `match` on that
+  handle lowers a tag test plus a value load, and both `Some` and `None` arms
+  accept arbitrary expressions and blocks, not only a bound identifier or
+  `0`. `yield from` forwards the caller's `send` into the delegated frame on
+  c99, zig and wasm. The wasm lane supports `i64`, `bool` and `String`
+  generator elements; it has no `f64` type, so `Iterator<f64>` is refused by
+  the lane rather than silently widened. Async generators are accepted by the
+  type checker and run on the python lane.
 
 
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
@@ -2157,7 +2167,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4995 passed, 0 skipped, 849 deselected, 5844 collected (about
+- `pytest -q`: 5008 passed, 0 skipped, 849 deselected, 5857 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug

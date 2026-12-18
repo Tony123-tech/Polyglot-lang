@@ -78,6 +78,7 @@ class _Lowerer:
         self.methods: dict[tuple[str, str], FnDecl] = {}
         self.functions: dict[str, FnDecl] = {}
         self._depth = 0
+        self._gen_kinds: dict[str, str] = {}
         for item in program.items:
             if isinstance(item, StructDecl):
                 self.structs[item.name] = item
@@ -218,11 +219,24 @@ class _Lowerer:
                 )
             if isinstance(value, _RuntimeOption):
                 handle_local = self._copy(Ident, stmt, name=name)
+                kind = "i64"
+                if (
+                    isinstance(stmt.ty, TypeName)
+                    and stmt.ty.name == "Option"
+                    and len(stmt.ty.args) == 1
+                    and isinstance(stmt.ty.args[0], TypeName)
+                ):
+                    kind = {
+                        "String": "str",
+                        "str": "str",
+                        "bool": "bool",
+                    }.get(stmt.ty.args[0].name, "i64")
                 env[name] = _RuntimeOption(
                     line=stmt.line,
                     col=stmt.col,
                     span=getattr(stmt, "span", None),
                     handle=handle_local,
+                    kind=kind,
                 )
                 return self._copy(
                     LetStmt,
@@ -232,6 +246,23 @@ class _Lowerer:
                     value=value.handle,
                     mutable=False,
                 )
+            if (
+                isinstance(stmt.value, Call)
+                and isinstance(stmt.value.func, Ident)
+                and stmt.value.func.name in self.functions
+            ):
+                fn = self.functions[stmt.value.func.name]
+                if (
+                    isinstance(fn.ret, TypeName)
+                    and fn.ret.name in {"Iterator", "Generator"}
+                    and len(fn.ret.args) == 1
+                    and isinstance(fn.ret.args[0], TypeName)
+                ):
+                    self._gen_kinds[name] = {
+                        "String": "str",
+                        "str": "str",
+                        "bool": "bool",
+                    }.get(fn.ret.args[0].name, "i64")
             if value is None or not self._scalar(value):
                 return None
             declared = (
@@ -293,7 +324,19 @@ class _Lowerer:
         if isinstance(expr, Ident):
             if expr.name not in env:
                 raise self._unsupported(f"unknown local {expr.name!r}", expr)
-            return env[expr.name]
+            bound = env[expr.name]
+            if isinstance(bound, _RuntimeValue):
+                func = {
+                    "str": "__gen_value_str",
+                    "bool": "__gen_value_bool",
+                }.get(bound.kind, "__gen_value")
+                return self._copy(
+                    Call,
+                    expr,
+                    func=self._copy(Ident, expr, name=func),
+                    args=[bound.handle],
+                )
+            return bound
         if isinstance(expr, Paren):
             inner = self._expr(expr.inner, env)
             if not self._scalar(inner):
@@ -402,6 +445,9 @@ class _Lowerer:
     def _method_call(self, expr: MethodCall, env: dict[str, Value]) -> Value:
         receiver = self._expr(expr.receiver, env)
         if expr.method in {"resume", "send"} and isinstance(receiver, Node):
+            kind = "i64"
+            if isinstance(expr.receiver, Ident):
+                kind = self._gen_kinds.get(expr.receiver.name, "i64")
             args = [self._expr(arg, env) for arg in expr.args]
             if expr.method == "resume":
                 if args:
@@ -421,11 +467,25 @@ class _Lowerer:
                     func=self._copy(Ident, expr, name="__gen_send"),
                     args=[receiver, self._require_scalar(args[0], expr, "send value")],
                 )
+                if kind in {"str", "bool"}:
+                    converted = self._copy(
+                        Call,
+                        expr,
+                        func=self._copy(Ident, expr, name="__gen_to_i64"),
+                        args=[handle.args[1]],
+                    )
+                    handle = self._copy(
+                        Call,
+                        expr,
+                        func=self._copy(Ident, expr, name="__gen_send"),
+                        args=[handle.args[0], converted],
+                    )
             return _RuntimeOption(
                 line=expr.line,
                 col=expr.col,
                 span=getattr(expr, "span", None),
                 handle=handle,
+                kind=kind,
             )
         if expr.method in {"len", "is_empty"} and isinstance(receiver, _VecConst):
             count = 0 if expr.method == "is_empty" else len(receiver.elements)
@@ -471,6 +531,9 @@ class _Lowerer:
             "__gen_send",
             "__gen_some",
             "__gen_value",
+            "__gen_value_str",
+            "__gen_value_bool",
+            "__gen_to_i64",
         }:
             args = [self._expr(arg, env) for arg in expr.args]
             if not all(self._scalar(arg) for arg in args):
@@ -624,41 +687,36 @@ class _Lowerer:
             raise self._unsupported(
                 "only `Some(name)` is supported for a runtime Option", expr
             )
-        value_call = self._copy(
-            Call,
-            some_arm,
-            func=self._copy(Ident, some_arm, name="__gen_value"),
-            args=[handle],
+        some_env = dict(env)
+        some_env[some_pattern.name] = _RuntimeValue(
+            line=some_arm.line,
+            col=some_arm.col,
+            span=getattr(some_arm, "span", None),
+            handle=handle,
+            kind=option.kind,
         )
-        if isinstance(some_arm.body, Ident) and some_arm.body.name == some_pattern.name:
-            some_block = value_call
-        elif isinstance(some_arm.body, Block) and some_arm.body.tail is not None:
-            raise self._unsupported(
-                "a runtime Option match arm must be the bound value", some_arm
-            )
-        else:
-            raise self._unsupported(
-                "a runtime Option match arm must be the bound value", some_arm
-            )
-        none_block = (
-            none_arm.body
-            if isinstance(none_arm.body, Block)
-            else self._copy(Block, none_arm, stmts=[], tail=none_arm.body)
-        )
+        some_lowered = self._expr(some_arm.body, some_env)
+        none_lowered = self._expr(none_arm.body, dict(env))
         cond = self._copy(
             Call,
             expr,
             func=self._copy(Ident, expr, name="__gen_some"),
             args=[handle],
         )
+
+        def branch(value: Value, original: Any) -> Block:
+            if isinstance(value, Block):
+                return value
+            return self._copy(Block, original, stmts=[], tail=value)
+
         if_node = self._copy(
             IfExpr,
             expr,
             cond=cond,
-            then_block=some_block,
-            else_branch=none_block,
+            then_block=branch(some_lowered, some_arm.body),
+            else_branch=branch(none_lowered, none_arm.body),
         )
-        return self._if(if_node, env)
+        return self._if(if_node, dict(env))
 
     def _bind(self, pattern: Any, value: Value, env: dict[str, Value]) -> None:
         if isinstance(pattern, PatWildcard):
@@ -704,6 +762,8 @@ class _Lowerer:
                     if isinstance(lowered, Block)
                     else self._copy(Block, original, stmts=[], tail=None)
                 )
+            if isinstance(lowered, Block) and lowered.tail is value:
+                return lowered
             if isinstance(value, Block):
                 return value
             return self._copy(Block, original, stmts=[], tail=value)
@@ -742,6 +802,15 @@ class _RuntimeOption(Node):
     """A cursor over a suspended wasm generator, not a compile-time enum."""
 
     handle: Any
+    kind: str = "i64"
+
+
+@dataclass
+class _RuntimeValue(Node):
+    """The value carried by a runtime Option, read through `__gen_value`."""
+
+    handle: Any
+    kind: str = "i64"
 
 
 def lower_wasm_aggregates(program: Program) -> Program:

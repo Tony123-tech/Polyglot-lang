@@ -165,13 +165,12 @@ def _wasm_type(ty: Type | None, node: Any | None = None) -> str | None:
             if (
                 ty.args
                 and isinstance(ty.args[0], TypeName)
-                and ty.args[0].name == "i64"
+                and ty.args[0].name in {"i64", "bool", "String"}
             ):
-                # A generator value is a pointer to the eager buffer, not an
-                # element, so it travels as an i32 handle.
+                # A generator handle is an i32 frame pointer, not an element.
                 return BOOL
             raise WasmUnsupportedError(
-                "generators on the wasm lane yield i64 only", node
+                "generators on the wasm lane yield i64, bool or String", node
             )
     raise WasmUnsupportedError(
         f"type {ty!r} is not supported (only i64, bool and String)", node
@@ -218,12 +217,16 @@ class WasmCodegen:
         self._strings: dict[str, int] = {}
         self._string_end = 8
         self.source_map: dict[str, dict[str, int]] = {}
+        self._option_cells: dict[int, int] = {}
         self._generator_fns: set[str] = set()
         self._generator = False
+        self._generator_elem_ty = I64
+        self._gen_elem_by_fn: dict[str, str] = {}
         self._generator_local = 0
         self._gen_step_ids: dict[str, int] = {}
         self._break_labels: list[str] = []
         self._continue_labels: list[str] = []
+        self._break_cleanups: list[str] = []
 
     # ---- public ------------------------------------------------------------
 
@@ -247,6 +250,17 @@ class WasmCodegen:
         self._collect_signatures(program)
         self.exported_fns = list(self._signatures)
 
+        self._gen_elem_by_fn = {}
+        for item in program.items:
+            if (
+                isinstance(item, FnDecl)
+                and isinstance(item.ret, TypeName)
+                and item.ret.name in {"Iterator", "Generator"}
+                and len(item.ret.args) == 1
+            ):
+                elem = _wasm_type(item.ret.args[0], item)
+                if elem is not None:
+                    self._gen_elem_by_fn[item.name] = elem
         generator_names = [
             name for name in self._signatures if name in self._generator_fns
         ]
@@ -279,35 +293,46 @@ class WasmCodegen:
 
     # ---- generators --------------------------------------------------------
 
+    def _option_cell(self, node: Any) -> int:
+        """Reserve one static sixteen-byte Option cell per call site."""
+        key = id(node)
+        cell = self._option_cells.get(key)
+        if cell is None:
+            cell = align(self._string_end, 8)
+            self._option_cells[key] = cell
+            self._string_end = cell + 16
+        return cell
+
     def _generator_runtime(self) -> list[str]:
         """Generic step entry for a suspended-frame generator.
 
         Each generator's constructor allocates a frame: pc at 0, step-table
         index at 4, the yielded value at 8, and one eight-byte slot per WAT
-        local from offset 16. `__gen_step` dispatches to the generator's own
-        step function through the table, so a `for` loop can advance any
-        generator handle without knowing which function created it.
+        local from offset 16. Every `resume`/`send` call site owns a static
+        sixteen-byte Option cell in the data segment, so calls never allocate
+        and two live results from different sites do not alias. `__gen_step`
+        dispatches to the generator's own step function through the table, so
+        a `for` loop can advance any generator handle without knowing which
+        function created it.
         """
         return [
-            "  (func $__gen_option (param $tag i32) (param $value i64) (result i32)",
-            "    (local $p i32)",
-            "    (local.set $p (call $__poly_alloc (i32.const 16)))",
-            "    (i32.store (local.get $p) (local.get $tag))",
-            "    (i64.store offset=8 (local.get $p) (local.get $value))",
-            "    (local.get $p)",
+            "  (func $__gen_option (param $cell i32) (param $tag i32) (param $value i64) (result i32)",
+            "    (i32.store (local.get $cell) (local.get $tag))",
+            "    (i64.store offset=8 (local.get $cell) (local.get $value))",
+            "    (local.get $cell)",
             "  )",
-            "  (func $__gen_resume (param $p i32) (result i32)",
+            "  (func $__gen_resume (param $p i32) (param $cell i32) (result i32)",
             "    (if (result i32) (call $__gen_step (local.get $p))",
-            "      (then (call $__gen_option (i32.const 1)",
+            "      (then (call $__gen_option (local.get $cell) (i32.const 1)",
             "        (i64.load offset=8 (local.get $p))))",
-            "      (else (call $__gen_option (i32.const 0) (i64.const 0))))",
+            "      (else (call $__gen_option (local.get $cell) (i32.const 0) (i64.const 0))))",
             "  )",
-            "  (func $__gen_send (param $p i32) (param $value i64) (result i32)",
+            "  (func $__gen_send (param $p i32) (param $value i64) (param $cell i32) (result i32)",
             "    (i64.store offset=8 (local.get $p) (local.get $value))",
             "    (if (result i32) (call $__gen_step (local.get $p))",
-            "      (then (call $__gen_option (i32.const 1)",
+            "      (then (call $__gen_option (local.get $cell) (i32.const 1)",
             "        (i64.load offset=8 (local.get $p))))",
-            "      (else (call $__gen_option (i32.const 0) (i64.const 0))))",
+            "      (else (call $__gen_option (local.get $cell) (i32.const 0) (i64.const 0))))",
             "  )",
             "  (func $__gen_set_sent (param $p i32) (param $value i64)",
             "    (i64.store offset=8 (local.get $p) (local.get $value))",
@@ -317,6 +342,15 @@ class WasmCodegen:
             "  )",
             "  (func $__gen_value (param $p i32) (result i64)",
             "    (i64.load offset=8 (local.get $p))",
+            "  )",
+            "  (func $__gen_value_str (param $p i32) (result i32)",
+            "    (i32.wrap_i64 (i64.load offset=8 (local.get $p)))",
+            "  )",
+            "  (func $__gen_value_bool (param $p i32) (result i32)",
+            "    (i32.wrap_i64 (i64.load offset=8 (local.get $p)))",
+            "  )",
+            "  (func $__gen_to_i64 (param $value i32) (result i64)",
+            "    (i64.extend_i32_u (local.get $value))",
             "  )",
             "  (func $__gen_step (param $p i32) (result i32)",
             "    (call_indirect (type $gen_step_t)",
@@ -527,13 +561,20 @@ class WasmCodegen:
         # the scan and emit walks; the source position is.
         return f"{getattr(expr, 'line', 0)}_{getattr(expr, 'col', 0)}"
 
+    def _gen_elem_of(self, iter_expr: Any) -> str:
+        if isinstance(iter_expr, Call) and isinstance(iter_expr.func, Ident):
+            elem = self._gen_elem_by_fn.get(iter_expr.func.name)
+            if elem is not None:
+                return elem
+        return I64
+
     def _scan_for(self, expr: For) -> None:
         if not isinstance(expr.pattern, PatIdent):
             raise WasmUnsupportedError(
                 "only a plain name is supported as a for-loop pattern", expr
             )
         if expr.pattern.name not in self._locals:
-            self._add_local(expr.pattern.name, I64)
+            self._add_local(expr.pattern.name, self._gen_elem_of(expr.iter))
         self._scan_locals(expr.body)
 
     def _scan_branch(self, branch: Any) -> None:
@@ -597,7 +638,7 @@ class WasmCodegen:
                 f"binary operator {expr.op!r} is not supported", expr
             )
         if isinstance(expr, Yield):
-            return I64
+            return self._generator_elem_ty
         if isinstance(expr, Call):
             if not isinstance(expr.func, Ident):
                 raise WasmUnsupportedError("indirect calls are not supported", expr)
@@ -610,6 +651,9 @@ class WasmCodegen:
                 "__gen_some": BOOL,
                 "__gen_set_sent": None,
                 "__gen_value": I64,
+                "__gen_value_str": STR,
+                "__gen_value_bool": BOOL,
+                "__gen_to_i64": I64,
             }.get(expr.func.name)
             if runtime is not None:
                 return runtime
@@ -694,9 +738,16 @@ class WasmCodegen:
             )
         return lines
 
-    def _gen_yield_state(self, value: str, next_state: int) -> int:
+    def _gen_yield_state(
+        self, value: str, next_state: int, *, already_bits: bool = False
+    ) -> int:
+        stored = (
+            value
+            if self._generator_elem_ty == I64 or already_bits
+            else f"(i64.extend_i32_u {value})"
+        )
         code = [
-            f"(i64.store offset=8 (local.get $p) {value})",
+            f"(i64.store offset=8 (local.get $p) {stored})",
             *self._gen_store_locals(),
             f"(i32.store (local.get $p) (i32.const {next_state}))",
             "(return (i32.const 1))",
@@ -742,7 +793,7 @@ class WasmCodegen:
     def _gen_while(self, node: While, next_state: int) -> int:
         cond_state = self._gen_new_state([])
         break_state = next_state
-        self._gen_loops.append((break_state, cond_state))
+        self._gen_loops.append((break_state, cond_state, ""))
         try:
             body_state = self._gen_block(node.body, cond_state)
         finally:
@@ -770,14 +821,18 @@ class WasmCodegen:
         self._generator_slots.append((it_index, BOOL))
         loop_state = self._gen_new_state([])
         break_state = next_state
-        self._gen_loops.append((break_state, loop_state))
+        cleanup = f"(call $__poly_free (local.get $v{it_index}))"
+        self._gen_loops.append((break_state, loop_state, cleanup))
         try:
             body_state = self._gen_block(node.body, loop_state)
         finally:
             self._gen_loops.pop()
+        elem = self._gen_elem_of(node.iter)
+        load = f"(i64.load offset=8 (local.get $v{it_index}))"
+        if elem != I64:
+            load = f"(i32.wrap_i64 {load})"
         self._gen_states[loop_state] = [
-            f"(local.set $v{self._locals[node.pattern.name][0]} "
-            f"(i64.load offset=8 (local.get $v{it_index})))",
+            f"(local.set $v{self._locals[node.pattern.name][0]} {load})",
             f"(if (i32.eqz (call $__gen_step (local.get $v{it_index})))",
             f"  (then (call $__poly_free (local.get $v{it_index}))",
             f"    {self._gen_inline(self._gen_goto(next_state))})",
@@ -795,7 +850,9 @@ class WasmCodegen:
         self._generator_slots.append((sub_index, BOOL))
         loop_state = self._gen_new_state([])
         yield_state = self._gen_yield_state(
-            f"(i64.load offset=8 (local.get $v{sub_index}))", loop_state
+            f"(i64.load offset=8 (local.get $v{sub_index}))",
+            loop_state,
+            already_bits=True,
         )
         init_state = self._gen_new_state(
             [
@@ -822,14 +879,23 @@ class WasmCodegen:
                         f"`{type(stmt.expr).__name__.lower()}` outside a loop",
                         stmt,
                     )
-                return self._gen_loops[-1][0 if isinstance(stmt.expr, Break) else 1]
+                if isinstance(stmt.expr, Break):
+                    break_state, _continue, cleanup = self._gen_loops[-1]
+                    if cleanup:
+                        return self._gen_new_state(
+                            [cleanup, *self._gen_goto(break_state)]
+                        )
+                    return break_state
+                return self._gen_loops[-1][1]
             if isinstance(stmt.expr, Yield):
                 if not self._generator:
                     raise WasmUnsupportedError("`yield` outside a generator", stmt)
                 value, ty = self._expr(stmt.expr.value, want_value=True)
-                if ty != I64:
+                if ty != self._generator_elem_ty:
                     raise WasmUnsupportedError(
-                        "generators on the wasm lane yield i64 values only", stmt
+                        f"generator yields {self._generator_elem_ty} but the "
+                        f"value is {ty}",
+                        stmt,
                     )
                 return self._gen_yield_state(value, next_state)
             if isinstance(stmt.expr, YieldFrom):
@@ -859,16 +925,27 @@ class WasmCodegen:
                 raise WasmUnsupportedError(
                     f"`{type(stmt).__name__.lower()}` outside a loop", stmt
                 )
-            target = self._gen_loops[-1][0 if isinstance(stmt, Break) else 1]
-            return target
+            if isinstance(stmt, Break):
+                break_state, _continue, cleanup = self._gen_loops[-1]
+                if cleanup:
+                    return self._gen_new_state([cleanup, *self._gen_goto(break_state)])
+                return break_state
+            return self._gen_loops[-1][1]
         if isinstance(stmt, LetStmt) and isinstance(stmt.value, Yield):
             name = self._binding_name(stmt.pattern, stmt)
             index, ty = self._locals[name]
+            if ty != self._generator_elem_ty:
+                raise WasmUnsupportedError(
+                    f"the generator yields {self._generator_elem_ty} but "
+                    f"local {name!r} is {ty}",
+                    stmt,
+                )
+            load = "(i64.load offset=8 (local.get $p))"
             if ty != I64:
-                raise WasmUnsupportedError("a resumed yield value is i64", stmt)
+                load = f"(i32.wrap_i64 {load})"
             assign_state = self._gen_new_state(
                 [
-                    f"(local.set $v{index} (i64.load offset=8 (local.get $p)))",
+                    f"(local.set $v{index} {load})",
                     *self._gen_goto(next_state),
                 ]
             )
@@ -880,9 +957,12 @@ class WasmCodegen:
             and isinstance(stmt.target, Ident)
         ):
             index, ty = self._locals[stmt.target.name]
+            load = "(i64.load offset=8 (local.get $p))"
+            if ty != I64:
+                load = f"(i32.wrap_i64 {load})"
             assign_state = self._gen_new_state(
                 [
-                    f"(local.set $v{index} (i64.load offset=8 (local.get $p)))",
+                    f"(local.set $v{index} {load})",
                     *self._gen_goto(next_state),
                 ]
             )
@@ -906,6 +986,14 @@ class WasmCodegen:
                 param_name = f"__ignored_{index}"
             self._locals[param_name] = (index + 2, signature.params[index])
             self._generator_slots.append((index + 2, signature.params[index]))
+        if (
+            isinstance(decl.ret, TypeName)
+            and decl.ret.name in {"Iterator", "Generator"}
+            and len(decl.ret.args) == 1
+        ):
+            self._generator_elem_ty = _wasm_type(decl.ret.args[0], decl) or I64
+        else:
+            self._generator_elem_ty = I64
         self._scan_locals(decl.body)
         self._generator_slots.extend(self._local_decls)
         self._gen_states = []
@@ -936,6 +1024,7 @@ class WasmCodegen:
             f"    (i32.store offset=4 (local.get $p) (i32.const {step_id}))"
         )
         constructor.append("    (i64.store offset=8 (local.get $p) (i64.const 0))")
+        constructor.append("    (i32.store offset=16 (local.get $p) (i32.const 0))")
         for index, param in enumerate(decl.params):
             param_name = self._binding_name(param.pattern, param)
             if param_name == "_":
@@ -1002,6 +1091,8 @@ class WasmCodegen:
             ty = signature.params[index]
             self._locals[param_name] = (index, ty)
 
+        if name in self._generator_fns:
+            return self._generator_function(name, signature)
         self._scan_locals(signature.decl.body)
         # A single pair of scratch locals serves the `for` loops of this
         # function; nested `for` over generators is refused by the frontend.
@@ -1019,8 +1110,6 @@ class WasmCodegen:
         for index, ty in self._local_decls:
             header.append(f"    (local $v{index} {_wat(ty)})")
 
-        if name in self._generator_fns:
-            return self._generator_function(name, signature)
         want_value = signature.ret is not None
         if want_value and signature.decl.body.tail is None:
             body, _body_ty = self._block(signature.decl.body, want_value=False)
@@ -1110,21 +1199,26 @@ class WasmCodegen:
             raise WasmUnsupportedError(
                 "`for` on the wasm lane needs an `Iterator<i64>`", stmt
             )
+        elem = self._gen_elem_of(stmt.iter)
+        load = f"(i64.load offset=8 (local.get $v{it_index}))"
+        if elem != I64:
+            load = f"(i32.wrap_i64 {load})"
         self._break_labels.append(f"$exit_{id(stmt)}")
         self._continue_labels.append(f"$loop_{id(stmt)}")
+        self._break_cleanups.append(f"(call $__poly_free (local.get $v{it_index}))")
         try:
             body, _ = self._block(stmt.body, want_value=False)
         finally:
             self._break_labels.pop()
             self._continue_labels.pop()
+            self._break_cleanups.pop()
         return (
             f"(block $exit_{id(stmt)} "
             f"(local.set $v{it_index} {iter_code}) "
             f"(loop $loop_{id(stmt)} "
             f"(br_if $exit_{id(stmt)} "
             f"(i32.eqz (call $__gen_step (local.get $v{it_index})))) "
-            f"(local.set $v{var_index} "
-            f"(i64.load offset=8 (local.get $v{it_index}))) "
+            f"(local.set $v{var_index} {load}) "
             f"{body} "
             f"(br $loop_{id(stmt)})) "
             f"(call $__poly_free (local.get $v{it_index})))"
@@ -1196,6 +1290,9 @@ class WasmCodegen:
         if isinstance(expr, Break):
             if not self._break_labels:
                 raise WasmUnsupportedError("`break` outside a loop", expr)
+            cleanup = self._break_cleanups[-1]
+            if cleanup:
+                return f"{cleanup} (br {self._break_labels[-1]})", None
             return f"(br {self._break_labels[-1]})", None
         if isinstance(expr, Continue):
             if not self._continue_labels:
@@ -1333,6 +1430,9 @@ class WasmCodegen:
         runtime_types = {
             "__gen_resume": (BOOL, [BOOL]),
             "__gen_send": (BOOL, [BOOL, I64]),
+            "__gen_value_str": (STR, [BOOL]),
+            "__gen_value_bool": (BOOL, [BOOL]),
+            "__gen_to_i64": (I64, [BOOL]),
             "__gen_some": (BOOL, [BOOL]),
             "__gen_value": (I64, [BOOL]),
         }
@@ -1347,11 +1447,15 @@ class WasmCodegen:
                     code = f"(local.get $v{index})"
                 else:
                     code, ty = self._expr(arg, want_value=True)
-                if ty != expected:
+                if ty != expected and not (
+                    expr.func.name == "__gen_to_i64" and ty in {STR, BOOL}
+                ):
                     raise WasmUnsupportedError(
                         f"argument type {ty} does not match {expr.func.name}", arg
                     )
                 args.append(code)
+            if expr.func.name in {"__gen_resume", "__gen_send"}:
+                args.append(f"(i32.const {self._option_cell(expr)})")
             rendered = " ".join(args)
             return (
                 f"(call $__{expr.func.name.lstrip('_')}"
@@ -1471,6 +1575,7 @@ class WasmCodegen:
             raise WasmUnsupportedError("while condition must be a bool", expr)
         self._break_labels.append(f"$break{cycle}")
         self._continue_labels.append(f"$continue{cycle}")
+        self._break_cleanups.append("")
         try:
             body, _ty = self._block(expr.body, want_value=False)
         finally:

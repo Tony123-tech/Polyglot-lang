@@ -387,6 +387,10 @@ class _Var:
     mutable: bool = False
     #: True when the slot is a C pointer to a scalar borrowed from the caller.
     scalar_ref: bool = False
+    #: Generator element C type when this slot holds `pg_gen *`.
+    gen_elem: str | None = None
+    #: Source function that created this generator, for typed resume/send.
+    gen_fn: str | None = None
     #: Source-level type name, kept for diagnostics (`Option`, `Result`, ...).
     type_name: str = ""
 
@@ -485,6 +489,8 @@ class CCodeGen:
     #: Emitted declarations, in source order.
     declarations: list[str] = field(default_factory=list)
     _sigs: dict[str, _FnSig] = field(default_factory=dict)
+    #: Source generator function -> its element C type.
+    _gen_elem_by_fn: dict[str, str] = field(default_factory=dict)
     #: Key C type -> the ``pg_hashmap_<key>_i64`` struct instantiated for it.
     _maps: dict[str, str] = field(default_factory=dict)
     #: Element C type -> the ``pg_hashset_<elem>`` struct instantiated for it.
@@ -552,6 +558,10 @@ class CCodeGen:
     _current_fn: str = ""
     #: True while the body of a `Iterator<i64>` function is being emitted.
     _generator: bool = False
+    #: C type carried by the generator currently being emitted.
+    _generator_elem_ct: str = "long long"
+    #: Source function whose body is being emitted as a generator.
+    _generator_fn_name: str = ""
     #: C name of the frame pointer inside a generator body.
     _generator_var: str = "g"
     _counter: int = 0
@@ -1205,12 +1215,22 @@ class CCodeGen:
                 mut_ptr_params=tuple(mut_ptr),
                 scalar_ref_params=tuple(scalar_ref),
             )
+            if (
+                isinstance(item.ret, A.TypeName)
+                and item.ret.name
+                in {
+                    "Iterator",
+                    "Generator",
+                }
+                and len(item.ret.args) == 1
+            ):
+                elem = item.ret.args[0]
+                self._gen_elem_by_fn[item.name] = self._type_of(elem, item.line)
             if item.body is not None and any(
                 isinstance(node, (A.Yield, A.YieldFrom))
                 for node in _walk_ast(item.body)
             ):
-                # `send`/`resume` hand back `Option<i64>`, so the payload type
-                # has to exist even when the source never names `Option`.
+                # `send`/`resume` hand back an `Option` of the element type.
                 self._options.setdefault("long long", "pg_option_i64")
 
     def _collect_consts(self) -> None:
@@ -1348,20 +1368,157 @@ class CCodeGen:
         raise KeyError(struct)
 
     def _emit_generator_prelude(self) -> list[str]:
-        """Stackful `Iterator<i64>` runtime built on POSIX `ucontext`.
+        """Stackful `Iterator` runtime built on `ucontext` or Win32 fibers.
 
-        The generator body keeps its ordinary C stack; `yield` swaps back to
-        the caller and `next`/`send` swap in again. This is what lets a
-        generator with loops and branches lower without a per-function state
-        machine. The lane already targets POSIX hosts (it builds a shared
-        object and loads it through ctypes).
+        POSIX keeps the generator body on its own guarded stack; Windows uses
+        a fiber per generator. Both let the body keep ordinary control flow and
+        `yield` swap back to the caller. The element is carried as 64 bits so
+        the runtime stays element-agnostic; the typed layer is emitted by the
+        generator wrapper.
         """
-        return [
-            "#include <ucontext.h>",
+        lines = [
+            "#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)",
+            "#define _XOPEN_SOURCE 700",
+            "#endif",
             "#include <stdint.h>",
+            "#include <stddef.h>",
+            "#include <stdlib.h>",
+            "#define PG_GEN_STACK_BYTES (512u * 1024u)",
+            "static long long pg_gen_f64_bits(double value) {",
+            "    long long bits = 0;",
+            "    memcpy(&bits, &value, sizeof bits);",
+            "    return bits;",
+            "}",
+            "static double pg_gen_bits_f64(long long bits) {",
+            "    double value = 0.0;",
+            "    memcpy(&value, &bits, sizeof value);",
+            "    return value;",
+            "}",
+            "#if defined(_WIN32)",
+            "#include <windows.h>",
+            "typedef struct pg_gen pg_gen;",
+            "struct pg_gen {",
+            "    void *fiber;",
+            "    void *caller;",
+            "    void *args;",
+            "    int done;",
+            "    long long value;",
+            "    long long sent;",
+            "    void (*start)(pg_gen *g);",
+            "};",
+            "static void pg_gen_trampoline(void *param) {",
+            "    pg_gen *g = (pg_gen *)param;",
+            "    g->start(g);",
+            "    free(g->args);",
+            "    g->args = NULL;",
+            "    g->done = 1;",
+            "}",
+            "static pg_gen *pg_gen_new(void) {",
+            "    return (pg_gen *)calloc(1, sizeof(pg_gen));",
+            "}",
+            "static void pg_gen_dispose(pg_gen *g) {",
+            "    if (g == NULL) return;",
+            "    if (g->fiber != NULL) DeleteFiber(g->fiber);",
+            "    free(g->args);",
+            "    free(g);",
+            "}",
+            "static long long pg_gen_yield(pg_gen *g, long long value) {",
+            "    g->value = value;",
+            "    SwitchToFiber(g->caller);",
+            "    return g->sent;",
+            "}",
+            "static int pg_gen_advance(pg_gen *g, long long *out) {",
+            "    if (g == NULL || g->done) return 0;",
+            "    g->caller = GetCurrentFiber();",
+            "    SwitchToFiber(g->fiber);",
+            "    if (g->done) return 0;",
+            "    if (out != NULL) *out = g->value;",
+            "    return 1;",
+            "}",
+            "#elif defined(__APPLE__)",
+            "#include <pthread.h>",
+            "typedef struct pg_gen pg_gen;",
+            "struct pg_gen {",
+            "    pthread_t thread;",
+            "    pthread_mutex_t mutex;",
+            "    pthread_cond_t cond;",
+            "    void *args;",
+            "    void (*start)(pg_gen *g);",
+            "    int done;",
+            "    int pending;",
+            "    int ack;",
+            "    long long value;",
+            "    long long sent;",
+            "};",
+            "",
+            "static void *pg_gen_thread_entry(void *param) {",
+            "    pg_gen *g = (pg_gen *)param;",
+            "    g->start(g);",
+            "    pthread_mutex_lock(&g->mutex);",
+            "    g->done = 1;",
+            "    g->pending = 0;",
+            "    pthread_cond_broadcast(&g->cond);",
+            "    pthread_mutex_unlock(&g->mutex);",
+            "    free(g->args);",
+            "    g->args = NULL;",
+            "    return NULL;",
+            "}",
+            "",
+            "static pg_gen *pg_gen_new(void) {",
+            "    pg_gen *g = (pg_gen *)calloc(1, sizeof(pg_gen));",
+            "    if (g == NULL) return NULL;",
+            "    if (pthread_mutex_init(&g->mutex, NULL) != 0) { free(g); return NULL; }",
+            "    if (pthread_cond_init(&g->cond, NULL) != 0) {",
+            "        pthread_mutex_destroy(&g->mutex);",
+            "        free(g);",
+            "        return NULL;",
+            "    }",
+            "    return g;",
+            "}",
+            "",
+            "static void pg_gen_dispose(pg_gen *g) {",
+            "    if (g == NULL) return;",
+            "    pthread_mutex_lock(&g->mutex);",
+            "    g->done = 1;",
+            "    pthread_cond_broadcast(&g->cond);",
+            "    pthread_mutex_unlock(&g->mutex);",
+            "    pthread_join(g->thread, NULL);",
+            "    pthread_cond_destroy(&g->cond);",
+            "    pthread_mutex_destroy(&g->mutex);",
+            "    free(g->args);",
+            "    free(g);",
+            "}",
+            "",
+            "static long long pg_gen_yield(pg_gen *g, long long value) {",
+            "    long long sent;",
+            "    pthread_mutex_lock(&g->mutex);",
+            "    g->value = value;",
+            "    g->pending = 1;",
+            "    g->ack = 0;",
+            "    pthread_cond_broadcast(&g->cond);",
+            "    while (!g->ack && !g->done) pthread_cond_wait(&g->cond, &g->mutex);",
+            "    sent = g->sent;",
+            "    g->pending = 0;",
+            "    pthread_mutex_unlock(&g->mutex);",
+            "    return sent;",
+            "}",
+            "",
+            "static int pg_gen_advance(pg_gen *g, long long *out) {",
+            "    if (g == NULL) return 0;",
+            "    pthread_mutex_lock(&g->mutex);",
+            "    if (g->done) { pthread_mutex_unlock(&g->mutex); return 0; }",
+            "    g->ack = 1;",
+            "    pthread_cond_broadcast(&g->cond);",
+            "    while (!g->pending && !g->done) pthread_cond_wait(&g->cond, &g->mutex);",
+            "    if (g->done) { pthread_mutex_unlock(&g->mutex); return 0; }",
+            "    if (out != NULL) *out = g->value;",
+            "    pthread_mutex_unlock(&g->mutex);",
+            "    return 1;",
+            "}",
+            "#else",
+            "#include <ucontext.h>",
             "#include <unistd.h>",
             "#include <sys/mman.h>",
-            "#define PG_GEN_STACK_BYTES (512u * 1024u)",
             "#if defined(MAP_ANONYMOUS)",
             "#define PG_GEN_MAP_FLAGS MAP_ANONYMOUS",
             "#elif defined(MAP_ANON)",
@@ -1440,6 +1597,7 @@ class CCodeGen:
             "    if (out != NULL) *out = g->value;",
             "    return 1;",
             "}",
+            "#endif",
             "",
             "static int pg_gen_next(pg_gen *g, long long *out) {",
             "    if (g != NULL) g->sent = 0;",
@@ -1476,6 +1634,7 @@ class CCodeGen:
             "}",
             "",
         ]
+        return lines
 
     def _emit_options(self) -> list[str]:
         lines: list[str] = []
@@ -2571,17 +2730,26 @@ class CCodeGen:
             if ty.name in self._enums:
                 return f"pg_{ty.name}"
             if ty.name in {"Iterator", "Generator"}:
-                if len(ty.args) != 1 or not (
-                    isinstance(ty.args[0], A.TypeName) and ty.args[0].name == "i64"
-                ):
+                if len(ty.args) != 1 or not isinstance(ty.args[0], A.TypeName):
                     rendered = (
                         f"{ty.name}<{', '.join(_type_label(a) for a in ty.args)}>"
                     )
                     raise C99UnsupportedError(
-                        f"generator element type `{rendered}` (the c99 suspended "
-                        "frame yields i64 only)",
+                        f"generator element type `{rendered}`",
                         ty.line or line,
                     )
+                elem_name = ty.args[0].name
+                if elem_name not in {"i64", "f64", "bool", "String"}:
+                    rendered = (
+                        f"{ty.name}<{', '.join(_type_label(a) for a in ty.args)}>"
+                    )
+                    raise C99UnsupportedError(
+                        f"generator element type `{rendered}` "
+                        "(only i64, f64, bool and String scalars travel through "
+                        "the suspended frame)",
+                        ty.line or line,
+                    )
+                self._register_option(ty.args[0], ty.line or line)
                 return "pg_gen *"
             if ty.name == "Option":
                 if len(ty.args) != 1:
@@ -2668,6 +2836,40 @@ class CCodeGen:
         lines.append("}")
         return lines
 
+    @staticmethod
+    def _gen_bits_expr(value: str, elem_ct: str) -> str:
+        """Pack a generator element into the 64-bit frame slot."""
+        if elem_ct in {"char *", "const char *"}:
+            return f"(long long)(intptr_t)({value})"
+        if elem_ct == "double":
+            return f"pg_gen_f64_bits({value})"
+        if elem_ct == "int":
+            return f"(long long)({value})"
+        return value
+
+    @staticmethod
+    def _gen_value_expr(bits: str, elem_ct: str) -> str:
+        """Unpack a 64-bit frame slot into the element C type."""
+        if elem_ct in {"char *", "const char *"}:
+            return f"(char *)(intptr_t)({bits})"
+        if elem_ct == "double":
+            return f"pg_gen_bits_f64({bits})"
+        if elem_ct == "int":
+            return f"((int)({bits}))"
+        return bits
+
+    def _gen_elem_for(self, iter_expr: A.Expr) -> str:
+        """Resolve the element C type of a `for ... in` generator expression."""
+        if isinstance(iter_expr, A.Call) and isinstance(iter_expr.func, A.Ident):
+            elem = self._gen_elem_by_fn.get(iter_expr.func.name)
+            if elem is not None:
+                return elem
+        if isinstance(iter_expr, A.Ident):
+            var = self._lookup_local(iter_expr.name)
+            if var is not None and var.gen_elem is not None:
+                return var.gen_elem
+        return "long long"
+
     def _emit_generator_fn(self, fn: A.FnDecl) -> list[str]:
         """Emit an `Iterator<i64>` function as a stackful coroutine.
 
@@ -2677,7 +2879,25 @@ class CCodeGen:
         caller; `next`/`send` swap in again.
         """
         sig = self._sigs[fn.name]
+        elem_ast = (
+            fn.ret.args[0]
+            if isinstance(fn.ret, A.TypeName)
+            and fn.ret.name in {"Iterator", "Generator"}
+            and len(fn.ret.args) == 1
+            else None
+        )
+        elem_ct = (
+            self._type_of(elem_ast, fn.line) if elem_ast is not None else "long long"
+        )
+        elem_option = self._register_option(
+            elem_ast
+            if elem_ast is not None
+            else A.TypeName(line=fn.line, col=fn.col, name="i64", args=[]),
+            fn.line,
+        )
         self._current_fn = fn.name
+        self._generator_fn_name = fn.name
+        self._generator_elem_ct = elem_ct
         self._ret_type = "void"
         self._generator = True
         self._generator_var = "g"
@@ -2747,6 +2967,15 @@ class CCodeGen:
         lines.append("    g->done = 1;")
         lines.append("}")
         lines.append("")
+        lines.append("#if defined(_WIN32) || defined(__APPLE__)")
+        lines.append(f"static void {start_name}_fiber(pg_gen *g) {{")
+        lines.append(f"    {args_type} *args = ({args_type} *)g->args;")
+        lines.append(
+            f"    {body_name}(g, {call_args});" if call_args else f"    {body_name}(g);"
+        )
+        lines.append("}")
+        lines.append("#endif")
+        lines.append("")
         lines.append(f"pg_gen *{sig.c_name}({self._param_list(sig)}) {{")
         lines.append("    pg_gen *g = pg_gen_new();")
         lines.append(f"    {args_type} *args;")
@@ -2756,6 +2985,22 @@ class CCodeGen:
         for index in range(len(fn.params)):
             lines.append(f"    args->a{index} = a{index};")
         lines.append("    g->args = args;")
+        lines.append("#if defined(_WIN32)")
+        lines.append(f"    g->start = {start_name}_fiber;")
+        lines.append(
+            "    g->fiber = CreateFiber(PG_GEN_STACK_BYTES, "
+            "(LPFIBER_START_ROUTINE)pg_gen_trampoline, g);"
+        )
+        lines.append("    if (g->fiber == NULL) { pg_gen_dispose(g); return NULL; }")
+        lines.append("#elif defined(__APPLE__)")
+        lines.append(f"    g->start = {start_name}_fiber;")
+        lines.append(
+            "    if (pthread_create(&g->thread, NULL, pg_gen_thread_entry, g) != 0) {"
+        )
+        lines.append("        pg_gen_dispose(g);")
+        lines.append("        return NULL;")
+        lines.append("    }")
+        lines.append("#else")
         lines.append("    getcontext(&g->ctx);")
         lines.append("    g->ctx.uc_stack.ss_sp = g->stack;")
         lines.append("    g->ctx.uc_stack.ss_size = PG_GEN_STACK_BYTES;")
@@ -2765,8 +3010,35 @@ class CCodeGen:
             f"    makecontext(&g->ctx, (void (*)(void)){start_name}, 2, "
             "(int)(uint32_t)(uintptr_t)g, (int)(uint32_t)((uint64_t)(uintptr_t)g >> 32));"
         )
+        lines.append("#endif")
         lines.append("    return g;")
         lines.append("}")
+        resume_name = f"{sig.c_name}_resume"
+        send_name = f"{sig.c_name}_send"
+        bits_to_value = self._gen_value_expr("bits", elem_ct)
+        value_to_bits = self._gen_bits_expr("value", elem_ct)
+        lines.extend(
+            [
+                "",
+                f"static {elem_option} {resume_name}(pg_gen *g) {{",
+                "    long long bits = 0;",
+                "    if (pg_gen_next(g, &bits))",
+                f"        return ({elem_option}){{ {elem_option}_some, "
+                f"{{ .some = {bits_to_value} }} }};",
+                f"    return ({elem_option}){{ {elem_option}_none, {{ 0 }} }};",
+                "}",
+                "",
+                f"static {elem_option} {send_name}(pg_gen *g, {elem_ct} value) {{",
+                "    long long bits = 0;",
+                "    long long out = 0;",
+                f"    bits = {value_to_bits};",
+                "    if (pg_gen_send(g, bits, &out))",
+                f"        return ({elem_option}){{ {elem_option}_some, "
+                f"{{ .some = {self._gen_value_expr('out', elem_ct)} }} }};",
+                f"    return ({elem_option}){{ {elem_option}_none, {{ 0 }} }};",
+                "}",
+            ]
+        )
         self._generator = False
         self._ret_type = "void"
         return lines
@@ -3050,11 +3322,30 @@ class CCodeGen:
         owned_string = concat_string or owned_ret_call
         owned_vec = owned_vec_call
         decl_type = "char *" if owned_string else c_type
+        gen_elem = None
+        gen_fn = None
+        if c_type == "pg_gen *":
+            if (
+                isinstance(stmt.ty, A.TypeName)
+                and stmt.ty.name
+                in {
+                    "Iterator",
+                    "Generator",
+                }
+                and len(stmt.ty.args) == 1
+            ):
+                gen_elem = self._type_of(stmt.ty.args[0], stmt.line)
+            if isinstance(stmt.value, A.Call) and isinstance(stmt.value.func, A.Ident):
+                gen_fn = stmt.value.func.name
+                if gen_elem is None:
+                    gen_elem = self._gen_elem_by_fn.get(gen_fn)
         new_var = _Var(
             c_name=c_name,
             c_type=c_type,
             owned_string=owned_string,
             owned_vec=owned_vec,
+            gen_elem=gen_elem,
+            gen_fn=gen_fn,
         )
         self._scopes[-1][stmt.pattern.name] = new_var
         if (
@@ -3459,15 +3750,17 @@ class CCodeGen:
         slot = f"v{self._counter}_slot"
         self._counter += 1
         value = f"v{self._counter}_{node.pattern.name}"
+        elem_ct = self._gen_elem_for(node.iter)
+        elem_value = self._gen_value_expr(slot, elem_ct)
         self._push_scope("loop_var")
-        self._scopes[-1][node.pattern.name] = _Var(value, C_TYPES["i64"])
+        self._scopes[-1][node.pattern.name] = _Var(value, elem_ct)
         self._in_loop += 1
         lines = [
             f"{indent}{{",
             f"{indent}    pg_gen *{gen} = {expression};",
             f"{indent}    long long {slot};",
             f"{indent}    while (pg_gen_next({gen}, &{slot})) {{",
-            f"{indent}        long long {value} = {slot};",
+            f"{indent}        {elem_ct} {value} = {elem_value};",
             f"{indent}        {{",
         ]
         try:
@@ -3932,7 +4225,9 @@ class CCodeGen:
             if not self._generator:
                 raise C99UnsupportedError("`yield` outside a generator", node.line)
             value = self._expr(node.value) if node.value is not None else "0"
-            return f"pg_gen_yield({self._generator_var}, {value})"
+            bits = self._gen_bits_expr(value, self._generator_elem_ct)
+            call = f"pg_gen_yield({self._generator_var}, {bits})"
+            return self._gen_value_expr(call, self._generator_elem_ct)
         if isinstance(node, A.LitInt):
             return self._int_literal(node)[0]
         if isinstance(node, A.LitFloat):
@@ -4087,12 +4382,20 @@ class CCodeGen:
         if isinstance(node.receiver, A.Ident):
             slot = self._lookup_local(node.receiver.name)
             if slot is not None and slot.c_type == "pg_gen *":
+                helper = (
+                    f"{self._sigs[slot.gen_fn].c_name}_resume"
+                    if slot.gen_fn in self._sigs
+                    else "pg_gen_resume"
+                )
+                send_helper = (
+                    f"{self._sigs[slot.gen_fn].c_name}_send"
+                    if slot.gen_fn in self._sigs
+                    else "pg_gen_send_step"
+                )
                 if node.method in ("resume", "next") and not node.args:
-                    return f"pg_gen_resume({slot.c_name})"
+                    return f"{helper}({slot.c_name})"
                 if node.method == "send" and len(node.args) == 1:
-                    return (
-                        f"pg_gen_send_step({slot.c_name}, {self._expr(node.args[0])})"
-                    )
+                    return f"{send_helper}({slot.c_name}, {self._expr(node.args[0])})"
                 raise C99UnsupportedError(
                     f"`{node.method}()` on a generator", node.line
                 )

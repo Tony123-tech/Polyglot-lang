@@ -1,5 +1,28 @@
 # Changelog
 
+Native generator hardening (SPEC 10.301):
+
+- c99 adds a macOS pthread coroutine path beside POSIX `ucontext` and Win32
+  fibers, so the deprecated `ucontext` is no longer used on Apple platforms.
+- c99 and zig generator wrappers are typed: `i64`, `f64`, `bool` and
+  `String` elements round-trip through `resume` and `send`, with explicit
+  bit-punning instead of implicit pointer/integer conversion.
+- wasm `resume`/`send` write into a static Option cell owned by the call
+  site; repeated calls no longer `__poly_alloc(16)`, and two live results
+  from different call sites do not alias.
+- wasm `for` cleanup now frees the generator frame on `break`, matching the
+  normal exit path; the previous branch-only exit leaked the frame.
+- wasm `match` over a runtime Option accepts arbitrary expressions and
+  blocks in both arms, not only `Some(v) => v` and `None => 0`.
+- wasm generator frames place locals from offset 16 (the Option cell moved
+  out of the frame), and the typed value helpers cover String and bool.
+- the zig graph build path forwards `link_libc` into the build description
+  and the cache key, so a libc build cannot reuse a non-libc artifact.
+- cross-compilation guards pin the c99 generator unit for
+  `x86_64-windows-gnu` and `aarch64-macos`, and the wasm tests cover
+  `Option<String>`, `Option<bool>`, two outstanding Options, and break
+  cleanup.
+
 Native generator follow-up (SPEC 10.301):
 
 - the wasm lane now lowers a generator to a suspended frame instead of an

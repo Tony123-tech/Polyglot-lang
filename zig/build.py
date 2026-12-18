@@ -156,7 +156,7 @@ def render_build_zig(
     for include in include_dirs:
         c_block += f"    lib.addIncludePath(b.path({_zig_string(include)}));\n"
     if link_libc or c_sources:
-        c_block += "    lib.linkLibC();\n"
+        c_block += "    lib.root_module.link_libc = true;\n"
     for library in link_libs:
         c_block += f"    lib.linkSystemLibrary({_zig_string(library)});\n"
     return f"""const std = @import("std");
@@ -307,7 +307,8 @@ def build_dynamic_library(
         + _content_digests(c_sources)
         + tuple(include_dirs)
         + tuple(link_libs)
-        + (("incremental",) if incremental else ()),
+        + (("incremental",) if incremental else ())
+        + (("libc",) if link_libc else ()),
     )
     local_cache, global_cache = scoped_cache_dirs(cache_root, scope)
     build_dir = Path(cache_root) / "builds" / key
