@@ -106,6 +106,8 @@ __all__ = [
     "UseDecl",
     "While",
     "WhileLet",
+    "Yield",
+    "YieldFrom",
     "is_i64_type",
     "is_isize_type",
     "is_usize_type",
@@ -744,6 +746,13 @@ class Yield(Node):
     value: Expr | None
     # A `yield` suspends the current Python generator frame. The native lanes
     # do not have a suspended frame, so they refuse this node by name.
+
+
+@dataclass
+class YieldFrom(Node):
+    value: Expr
+    # `yield from inner` forwards every value of `inner` and, when it finishes,
+    # its return value becomes the value of the `yield from` expression.
 
 
 @dataclass

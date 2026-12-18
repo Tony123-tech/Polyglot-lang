@@ -31,6 +31,7 @@ from compiler.core.ast_nodes import (
     ExprStmt,
     Field,
     FnDecl,
+    For,
     Ident,
     IfExpr,
     ImplBlock,
@@ -59,6 +60,8 @@ from compiler.core.ast_nodes import (
     TypeName,
     Unary,
     While,
+    Yield,
+    YieldFrom,
 )
 
 Value = Any  # scalar AST node or one of the compile-time aggregate constants
@@ -151,7 +154,7 @@ class _Lowerer:
             name = (
                 fn.ret.name if isinstance(fn.ret, TypeName) else type(fn.ret).__name__
             )
-            if name not in {"i64", "bool", "String", "str"}:
+            if name not in {"i64", "bool", "String", "str", "Iterator", "Generator"}:
                 raise self._unsupported(
                     f"function {fn.name!r} has an unsupported return type {name!r}",
                     fn,
@@ -162,11 +165,18 @@ class _Lowerer:
             if name:
                 env[name] = self._copy(Ident, param, name=name)
         body = self._block(fn.body, env)
-        result = (
-            self._require_scalar(body.tail, fn, f"function {fn.name!r} result")
-            if fn.ret is not None
-            else None
-        )
+        is_generator = isinstance(fn.ret, TypeName) and fn.ret.name in {
+            "Iterator",
+            "Generator",
+        }
+        if is_generator:
+            result = body.tail
+        else:
+            result = (
+                self._require_scalar(body.tail, fn, f"function {fn.name!r} result")
+                if fn.ret is not None
+                else None
+            )
         return self._copy(
             FnDecl,
             fn,
@@ -219,8 +229,26 @@ class _Lowerer:
                 value=value,
                 mutable=stmt.mutable,
             )
+        if isinstance(stmt, ExprStmt) and isinstance(stmt.expr, For):
+            return self._statement(stmt.expr, env)
+        if isinstance(stmt, For):
+            inner_env = dict(env)
+            if isinstance(stmt.pattern, PatIdent):
+                inner_env[stmt.pattern.name] = self._copy(
+                    Ident, stmt.pattern, name=stmt.pattern.name
+                )
+            return self._copy(
+                For,
+                stmt,
+                pattern=stmt.pattern,
+                iter=self._expr(stmt.iter, env),
+                body=self._block(stmt.body, inner_env),
+                label=stmt.label,
+            )
         if isinstance(stmt, ExprStmt):
             value = self._expr(stmt.expr, env)
+            if isinstance(stmt.expr, (Yield, YieldFrom)):
+                return self._copy(ExprStmt, stmt, expr=value)
             if not self._scalar(value):
                 return None
             return self._copy(ExprStmt, stmt, expr=value)
@@ -240,6 +268,10 @@ class _Lowerer:
             raise self._unsupported("missing expression")
         if isinstance(expr, (LitInt, LitBool, LitStr)):
             return expr
+        if isinstance(expr, Yield):
+            return self._copy(Yield, expr, value=self._expr(expr.value, env))
+        if isinstance(expr, YieldFrom):
+            return self._copy(YieldFrom, expr, value=self._expr(expr.value, env))
         if isinstance(expr, Ident):
             if expr.name not in env:
                 raise self._unsupported(f"unknown local {expr.name!r}", expr)
@@ -443,6 +475,11 @@ class _Lowerer:
                         ],
                     )
                 if fn.body is not None:
+                    if isinstance(fn.ret, TypeName) and fn.ret.name in {
+                        "Iterator",
+                        "Generator",
+                    }:
+                        return self._copy(Call, expr, func=expr.func, args=args)
                     return self._inline(fn, args, env=env)
         raise self._unsupported(
             f"call {self._describe(expr.func)!r} is not supported", expr

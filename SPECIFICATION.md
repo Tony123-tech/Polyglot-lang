@@ -1208,8 +1208,12 @@ This section is normative. Each entry MUST reference the requirement or platform
   The layout names `pc` as `u32`, fixes the four tags, emits one
   `PolyglotFrameLocals_<fn>` struct, and exposes `suspend_points`,
   `suspend_liveness`, `suspend_frame_layout` and `suspend_frame_plan`. This
-  clause plans frames; it does not yet emit a native state machine, so c99,
-  zig and wasm still refuse `yield` by name. See 8.23.43 and 10.297.
+  clause plans frames. Emission now sits on that plan: c99 runs a stackful
+  `ucontext` coroutine, zig runs a `std.Thread` handshake, the python lane uses
+  native generators, and wasm stores yielded `i64` values in an eager buffer
+  with a `for..in` walk, because the compute subset has no stack switching.
+  `resume`/`send` are wired on c99, zig and python; wasm has no cursor method
+  yet. See 8.23.43, 10.297 and 10.301.
 
 
 
@@ -1384,6 +1388,22 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
 - **8.23.43** A function that can suspend MUST be plannable as a suspend frame before any native lane emits it. The plan uses a `u32` program counter (`0` is the entry state, every `yield`/`await` takes `1..N`), the tags `Ready`, `Suspended`, `Completed` and `Panicked`, a per-function locals struct, and one input/output slot. The ownership surface is `Pin<Box<SuspendFrame<Out, In>>>`; a frame may outlive the caller's stack and may refer to its own locals, so it MUST NOT be a movable stack value. Only values read *after* a suspension are captured: a value read solely to compute the suspended expression stays on the ordinary stack, and a value defined after the suspension is not captured. `yield` and `await` share this contract.
 
+- **10.301** Native `yield` emission MUST keep the generator's own control flow
+  (`while`, `if`, `break`, `continue`) rather than lower it to a state machine
+  the frontend cannot express. c99 therefore emits a stackful coroutine with
+  POSIX `ucontext`, a 512 KiB frame stack, and `pg_gen_next`/`pg_gen_send`/
+  `pg_gen_resume` returning `Option<i64>`; zig emits one `std.Thread` per
+  generator with a two-phase `pending`/`ack` handoff and links libc for
+  `malloc` and thread creation. Both forward values through `yield from` but do
+  not forward a `send` into the delegated generator. The python lane maps
+  `resume`/`send` to `_gen_resume`/`_gen_send`, both answering `Option`. The
+  wasm lane has no stack switching, so it runs the generator eagerly when
+  called, appends each `yield` to a 256-value i64 buffer, and `for` walks that
+  buffer; `yield from` copies the whole buffer. Eager emission preserves a
+  finite sequence, not laziness or an infinite generator, and cursor
+  `resume`/`send` are not available there. Generator element types other than
+  `i64` are refused on the native lanes; async generators are accepted by the
+  type checker and run on the python lane.
 
 
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
@@ -2133,10 +2153,10 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 4979 passed, 0 skipped, 849 deselected, 4969 of
-  5817 collected (about twenty minutes on an 8-core VM with `cargo` found on
-  `PATH` or under `~/.cargo/bin`; a host without `cargo` skips the 62 `native`
-  cases instead); the 63 cases generated from the bug
+- `pytest -q`: 4988 passed, 0 skipped, 849 deselected, 5837 collected (about
+  nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
+  `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
+  the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by
   probing the R1/R2 surfaces, once pinned by `xfail` in

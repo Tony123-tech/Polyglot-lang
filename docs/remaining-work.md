@@ -11,13 +11,13 @@ SPEC clause and a test file per item, and the rows removed from the skip table.
 
 | Tranche | Items | Why it is one unit of work |
 | ------- | ----- | -------------------------- |
-| Async | 23, 171, 172, 173, 174, 175, 242, 243, 244, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures, `impl Trait` returns and native-lane `yield` generators all sit on the same missing suspended frame. `yield` itself is now real on the python lane (SPEC 8.23.40), and the shared suspend-frame planner now computes points, liveness and layouts (SPEC 8.23.43, 10.300); item 244 stays for native emission and the async runtime. |
+| Async | 23, 171, 172, 173, 174, 175, 242, 243, 245 | Async functions run to completion on a thread; there is no future value to await, select, join, time out or spawn a handle from, so `async fn -> Result`, `await` in closures and `impl Trait` returns all sit on the same missing future value. `yield` is no longer here: item 244 landed on c99, zig, python and wasm over the suspend-frame plan (SPEC 8.23.43, 10.300, 10.301), with `yield from` and `resume`/`send` on all but wasm. |
 | Derive codegen | 195 | `Clone`/`Debug`/`PartialEq` derive on both backends since 10.233, and `Hash`/`Ord` plus written-impl precedence since 10.261; what remains is `Deref`, which has no `*T` value to coerce from and would need the deref operator to carry a type. |
 | Debugger | 147, 148, 227, 228, 229, 230, 237, 238 | The debugger runs in-process against Python frames: there is no pid to attach to, no generated source lines to break on, no instrumentation points to trace, and no killable worker for a timeout or a parallel run. |
 | Visualizer | 177-180 | The frontend is one hand-written page with one program per request; raster and SVG export, diff and per-node explanation are frontend work on top of a page that does not carry the data. `--theme` has landed. |
 | Project and CLI | 129, 130 | Lint and refactor findings are whole-program shapes that need scope-aware rewriting, not token fixes. |
 
-25 item numbers are covered above, one per skip-table row. Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
+24 item numbers are covered above, one per skip-table row. Iterator::map is lazy on Python and Rust and eager-only where the receiver is a direct vector (SPEC 10.250).
 The FFI/layout tranche has landed in full: `#[repr(C)]`, `#[repr(packed)]`,
 `#[repr(transparent)]` validation, unions, `#[no_mangle]` and `extern "C"` declarations, the lane
 types with masks (SPEC 8.23.17) and the inline-assembly contract (SPEC 8.23.18). The table keeps the

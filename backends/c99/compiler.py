@@ -51,6 +51,7 @@ _CTYPES = {
     "int": ctypes.c_int,
     "const char *": ctypes.c_char_p,
     "void": None,
+    "pg_gen *": ctypes.c_void_p,
 }
 
 

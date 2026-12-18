@@ -1,5 +1,23 @@
 # Changelog
 
+Native generators on the suspend-frame plan (SPEC 8.23.43, 10.300, 10.301):
+
+- c99 emits a stackful `ucontext` coroutine per generator: `pg_gen_next`,
+  `pg_gen_send` and `pg_gen_resume` answer `Option<i64>`, `yield` keeps the
+  source `while`/`if`/`break`/`continue` shape, `for..in` disposes the frame,
+  and `yield from` forwards values.
+- zig emits one `std.Thread` per generator with a two-phase `pending`/`ack`
+  handoff; `malloc`/thread creation make `zig build-lib` link libc. `resume`,
+  `send` and `yield from` match the c99 answers.
+- the python lane maps `g.resume()` and `g.send(v)` to `_gen_resume`/`_gen_send`
+  so all three native spellings answer `Option`; `yield from` lowers to a real
+  Python `yield from`.
+- the wasm lane runs a generator eagerly into a 256-value i64 buffer and walks
+  it with `for`; `yield from` copies the buffer. There is no stack switching in
+  the compute subset, so laziness and cursor `resume`/`send` are not claimed.
+- the type checker accepts `async fn ... -> AsyncIterator<T>` generators, and
+  the python lane runs them; other lanes still refuse `async fn`.
+
 Suspend-frame planning foundation (SPEC 8.23.43, 10.300):
 
 - `yield` is now first-class in HIR and MIR (`HirExpr("yield")` and a `yield`

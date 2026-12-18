@@ -66,6 +66,8 @@ from backends.errors import (
 )
 from backends.python.runtime import (
     HOST_TARGET_WIDTH,
+    _gen_resume,
+    _gen_send,
     _iflet_match,
     _iter_next,
     _UnionBase,
@@ -216,6 +218,7 @@ from compiler.core.ast_nodes import (
     While,
     WhileLet,
     Yield,
+    YieldFrom,
     is_i64_type,
     is_isize_type,
     is_usize_type,
@@ -4661,6 +4664,8 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_rust_slice"] = _runtime_rust_slice
     ns["_Option"] = _Option
     ns["_iter_next"] = _iter_next
+    ns["_gen_resume"] = _gen_resume
+    ns["_gen_send"] = _gen_send
     ns["_OptionTypes"] = (_Option, _RuntimeOption)
     ns["_iflet_match"] = _iflet_match
     ns["_VecDeque"] = _VecDeque
@@ -12782,6 +12787,8 @@ class Translator:
             return ast.Yield(
                 value=(self.translate_expr(e.value) if e.value is not None else None)
             )
+        if isinstance(e, YieldFrom):
+            return ast.YieldFrom(value=self.translate_expr(e.value))
         if isinstance(e, LitInt):
             return ast.Constant(value=e.value)
         if isinstance(e, LitFloat):
@@ -13791,6 +13798,26 @@ class Translator:
             recv = self.translate_expr(e.receiver)
             if e.method == "into_iter" and not e.args:
                 return recv
+            if (
+                e.method == "resume"
+                and not e.args
+                and self._is_iterator_expr(e.receiver)
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_gen_resume", ctx=ast.Load()),
+                    args=[recv],
+                    keywords=[],
+                )
+            if (
+                e.method == "send"
+                and len(e.args) == 1
+                and self._is_iterator_expr(e.receiver)
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_gen_send", ctx=ast.Load()),
+                    args=[recv, self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
             if e.method == "next" and not e.args and self._is_iterator_expr(e.receiver):
                 return ast.Call(
                     func=ast.Name(id="_iter_next", ctx=ast.Load()),
@@ -14429,7 +14456,9 @@ class Translator:
                 return self._is_iterator_expr(expr.receiver)
             return False
         if isinstance(expr, Call) and isinstance(expr.func, Ident):
-            return expr.func.name == "iter"
+            if expr.func.name == "iter":
+                return True
+            return self._function_return_types.get(expr.func.name) == "Iterator"
         return False
 
     def _option_result_type(self, expr: Expr) -> str | None:

@@ -423,13 +423,14 @@ def build_dynamic_library_direct(
     cache_root: str | os.PathLike[str],
     scope: str | os.PathLike[str] | None = None,
     optimize: str = "ReleaseFast",
+    link_libc: bool = False,
 ) -> ZigBuildResult:
     """Fallback path using ``zig build-lib`` instead of ``zig build``."""
     if not zig_available():
         raise ZigBuildError("zig is not installed or not on PATH")
     mode = normalize_optimize(optimize)
     version = zig_version()
-    key = _cache_key(source, module_name, mode, version, ("direct",))
+    key = _cache_key(source, module_name, mode, version, ("direct", str(link_libc)))
     local_cache, global_cache = scoped_cache_dirs(cache_root, scope)
     build_dir = Path(cache_root) / "direct" / key
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -458,6 +459,7 @@ def build_dynamic_library_direct(
         "-dynamic",
         "-O",
         mode,
+        *(["-lc"] if link_libc else []),
         f"-femit-bin={artifact}",
         "--cache-dir",
         str(local_cache),

@@ -536,25 +536,23 @@ class _ExpressionInferrer:
         saved_schemes = self.schemes
         self.schemes = {}
         if fn.body is not None and any(
-            isinstance(node, ast.Yield) for node in _walk(fn.body)
+            isinstance(node, (ast.Yield, ast.YieldFrom)) for node in _walk(fn.body)
         ):
-            if fn.is_async:
-                self._report(
-                    _API_ERROR,
-                    f"`{fn.name}` is async and yields: async generators are not "
-                    "supported",
-                    fn,
-                )
             ret = fn.ret
+            generator_names = (
+                {"AsyncIterator", "AsyncGenerator"}
+                if fn.is_async
+                else {"Iterator", "Generator"}
+            )
             if not (
                 isinstance(ret, ast.TypeName)
-                and ret.name in {"Iterator", "Generator"}
+                and ret.name in generator_names
                 and ret.args
             ):
+                wanted = "`AsyncIterator<T>`" if fn.is_async else "`Iterator<T>`"
                 self._report(
                     _API_ERROR,
-                    f"`{fn.name}` yields values, so its return type must be "
-                    "`Iterator<T>`",
+                    f"`{fn.name}` yields values, so its return type must be {wanted}",
                     fn,
                 )
         env: dict[str, ast.Type] = {}

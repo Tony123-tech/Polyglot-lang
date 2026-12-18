@@ -34,6 +34,7 @@ from compiler.core.ast_nodes import (
     Expr,
     ExprStmt,
     FnDecl,
+    For,
     Ident,
     IfExpr,
     ItemStmt,
@@ -55,6 +56,8 @@ from compiler.core.ast_nodes import (
     Unary,
     UnionDecl,
     While,
+    Yield,
+    YieldFrom,
 )
 
 I64 = "i64"
@@ -156,6 +159,18 @@ def _wasm_type(ty: Type | None, node: Any | None = None) -> str | None:
             return BOOL
         if ty.name in {"String", "str"}:
             return STR
+        if ty.name in {"Iterator", "Generator"}:
+            if (
+                ty.args
+                and isinstance(ty.args[0], TypeName)
+                and ty.args[0].name == "i64"
+            ):
+                # A generator value is a pointer to the eager buffer, not an
+                # element, so it travels as an i32 handle.
+                return BOOL
+            raise WasmUnsupportedError(
+                "generators on the wasm lane yield i64 only", node
+            )
     raise WasmUnsupportedError(
         f"type {ty!r} is not supported (only i64, bool and String)", node
     )
@@ -201,6 +216,9 @@ class WasmCodegen:
         self._strings: dict[str, int] = {}
         self._string_end = 8
         self.source_map: dict[str, dict[str, int]] = {}
+        self._generator_fns: set[str] = set()
+        self._generator = False
+        self._generator_local = 0
 
     # ---- public ------------------------------------------------------------
 
@@ -235,10 +253,55 @@ class WasmCodegen:
         lines = ["(module"]
         lines.extend(host_imports())
         lines.extend(render_runtime(heap_base, heap_pages(heap_base)))
+        if self._generator_fns:
+            lines.extend(self._generator_runtime())
         lines.extend(function_lines)
         lines.append(render_data_segment(self._strings, self._string_end))
         lines.append(")")
         return "\n".join(lines) + "\n"
+
+    # ---- generators --------------------------------------------------------
+
+    def _generator_runtime(self) -> list[str]:
+        """Eager `Iterator<i64>` storage for the compute-only lane.
+
+        The wasm subset has no stack switching and no host coroutine hook, so a
+        generator function runs to completion when it is called, appending each
+        `yield` value to a fixed-capacity buffer. A `for` loop then walks that
+        buffer. This preserves the observable sequence for finite generators;
+        it does not preserve laziness or an infinite generator, which the lane
+        cannot represent without a suspended frame.
+        """
+        return [
+            "  (func $__gen_new (result i32)",
+            "    (local $p i32)",
+            "    (local.set $p (call $__poly_alloc (i32.const 2064)))",
+            "    (i32.store (local.get $p) (i32.const 0))",
+            "    (local.get $p)",
+            "  )",
+            "  (func $__gen_push (param $p i32) (param $v i64)",
+            "    (local $len i32)",
+            "    (local.set $len (i32.load (local.get $p)))",
+            "    (if (i32.ge_u (local.get $len) (i32.const 256)) (then (unreachable)))",
+            "    (i64.store",
+            "      (i32.add (i32.add (local.get $p) (i32.const 8))",
+            "        (i32.mul (local.get $len) (i32.const 8)))",
+            "      (local.get $v))",
+            "    (i32.store (local.get $p) (i32.add (local.get $len) (i32.const 1)))",
+            "  )",
+            "  (func $__gen_extend (param $dst i32) (param $src i32)",
+            "    (local $len i32) (local $i i32)",
+            "    (local.set $len (i32.load (local.get $src)))",
+            "    (local.set $i (i32.const 0))",
+            "    (block $done (loop $copy",
+            "      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))",
+            "      (call $__gen_push (local.get $dst)",
+            "        (i64.load (i32.add (i32.add (local.get $src) (i32.const 8))",
+            "          (i32.mul (local.get $i) (i32.const 8)))))",
+            "      (local.set $i (i32.add (local.get $i) (i32.const 1)))",
+            "      (br $copy)))",
+            "  )",
+        ]
 
     # ---- memory ------------------------------------------------------------
 
@@ -328,6 +391,11 @@ class WasmCodegen:
                         f"duplicate function {item.name!r}", item
                     )
                 params = tuple(self._param_type(param, item) for param in item.params)
+                if item.body is not None and any(
+                    isinstance(node, (Yield, YieldFrom))
+                    for node in _nodes_of(item.body)
+                ):
+                    self._generator_fns.add(item.name)
                 ret = _wasm_type(item.ret, item)
                 self._signatures[item.name] = _Signature(
                     params=params,
@@ -396,6 +464,8 @@ class WasmCodegen:
                 self._next_local_index += 1
                 self._locals[name] = (index, ty)
                 self._local_decls.append((index, ty))
+            elif isinstance(stmt, For):
+                self._scan_for(stmt)
             elif isinstance(stmt, ExprStmt):
                 self._scan_nested(stmt.expr)
             elif isinstance(stmt, ItemStmt):
@@ -411,12 +481,36 @@ class WasmCodegen:
             self._scan_branch(expr.else_branch)
         elif isinstance(expr, While):
             self._scan_locals(expr.body)
+        elif isinstance(expr, For):
+            self._scan_for(expr)
         elif isinstance(expr, Block):
             self._scan_locals(expr)
         elif isinstance(expr, Paren):
             self._scan_nested(expr.inner)
         elif isinstance(expr, Return) and isinstance(expr.value, Block):
             self._scan_locals(expr.value)
+
+    def _add_local(self, name: str, ty: str) -> int:
+        index = self._next_local_index
+        self._next_local_index += 1
+        self._locals[name] = (index, ty)
+        self._local_decls.append((index, ty))
+        return index
+
+    @staticmethod
+    def _for_key(expr: For) -> str:
+        # The aggregate pass rebuilds nodes, so identity is not stable across
+        # the scan and emit walks; the source position is.
+        return f"{getattr(expr, 'line', 0)}_{getattr(expr, 'col', 0)}"
+
+    def _scan_for(self, expr: For) -> None:
+        if not isinstance(expr.pattern, PatIdent):
+            raise WasmUnsupportedError(
+                "only a plain name is supported as a for-loop pattern", expr
+            )
+        if expr.pattern.name not in self._locals:
+            self._add_local(expr.pattern.name, I64)
+        self._scan_locals(expr.body)
 
     def _scan_branch(self, branch: Any) -> None:
         if isinstance(branch, Block):
@@ -553,6 +647,10 @@ class WasmCodegen:
             self._locals[param_name] = (index, ty)
 
         self._scan_locals(signature.decl.body)
+        # A single pair of scratch locals serves the `for` loops of this
+        # function; nested `for` over generators is refused by the frontend.
+        self._add_local("__gen_it", BOOL)
+        self._add_local("__gen_idx", BOOL)
         header = [f'  (func $fn{signature.function_id} (export "{name}")']
         for index, param in enumerate(signature.decl.params):
             param_name = self._binding_name(param.pattern, param)
@@ -566,6 +664,21 @@ class WasmCodegen:
             header.append(f"    (local $v{index} {_wat(ty)})")
 
         want_value = signature.ret is not None
+        if name in self._generator_fns:
+            self._generator_local = self._next_local_index
+            self._next_local_index += 1
+            header.append(f"    (local $v{self._generator_local} i32)")
+            self._generator = True
+            try:
+                body, _body_ty = self._block(signature.decl.body, want_value=False)
+            finally:
+                self._generator = False
+            body = (
+                f"(block (result i32) "
+                f"(local.set $v{self._generator_local} (call $__gen_new)) "
+                f"{body} (local.get $v{self._generator_local}))"
+            )
+            return header + [f"    {body}", "  )"]
         if want_value and signature.decl.body.tail is None:
             body, _body_ty = self._block(signature.decl.body, want_value=False)
             body = f"{body} (unreachable)"
@@ -625,7 +738,11 @@ class WasmCodegen:
                     f"local {name!r} is {ty} but its value is {value_ty}", stmt
                 )
             return f"(local.set $v{index} {value})"
+        if isinstance(stmt, For):
+            return self._for_statement(stmt)
         if isinstance(stmt, ExprStmt):
+            if isinstance(stmt.expr, For):
+                return self._for_statement(stmt.expr)
             value, ty = self._expr(stmt.expr, want_value=False)
             return f"(drop {value})" if _is_value(ty) else value
         if isinstance(stmt, ItemStmt):
@@ -634,6 +751,40 @@ class WasmCodegen:
             )
         raise WasmUnsupportedError(
             f"statement {type(stmt).__name__} is not supported", stmt
+        )
+
+    def _for_statement(self, stmt: For) -> str:
+        """`for x in generator()` over the eager i64 buffer."""
+        if not isinstance(stmt.pattern, PatIdent):
+            raise WasmUnsupportedError(
+                "only a plain name is supported as a for-loop pattern", stmt
+            )
+        name = stmt.pattern.name
+        it_index, _ = self._locals["__gen_it"]
+        idx_index, _ = self._locals["__gen_idx"]
+        var_index, _ = self._locals[name]
+        iter_code, iter_ty = self._expr(stmt.iter, want_value=True)
+        if iter_ty != BOOL:
+            raise WasmUnsupportedError(
+                "`for` on the wasm lane needs an `Iterator<i64>`", stmt
+            )
+        body, _ = self._block(stmt.body, want_value=False)
+        return (
+            f"(block $exit_{id(stmt)} "
+            f"(local.set $v{it_index} {iter_code}) "
+            f"(local.set $v{idx_index} (i32.const 0)) "
+            f"(loop $loop_{id(stmt)} "
+            f"(br_if $exit_{id(stmt)} "
+            f"(i32.ge_u (local.get $v{idx_index}) "
+            f"(i32.load (local.get $v{it_index})))) "
+            f"(local.set $v{var_index} "
+            f"(i64.load (i32.add "
+            f"(i32.add (local.get $v{it_index}) (i32.const 8)) "
+            f"(i32.mul (local.get $v{idx_index}) (i32.const 8))))) "
+            f"{body} "
+            f"(local.set $v{idx_index} "
+            f"(i32.add (local.get $v{idx_index}) (i32.const 1))) "
+            f"(br $loop_{id(stmt)})))"
         )
 
     # ---- expressions -------------------------------------------------------
@@ -668,7 +819,33 @@ class WasmCodegen:
             return self._assign(expr)
         if isinstance(expr, CompoundAssign):
             return self._compound_assign(expr)
+        if isinstance(expr, Yield):
+            if not self._generator:
+                raise WasmUnsupportedError("`yield` outside a generator", expr)
+            value, value_ty = self._expr(expr.value, want_value=True)
+            if value_ty != I64:
+                raise WasmUnsupportedError(
+                    "generators on the wasm lane yield i64 values only", expr
+                )
+            return (
+                f"(call $__gen_push (local.get $v{self._generator_local}) {value})",
+                None,
+            )
+        if isinstance(expr, YieldFrom):
+            if not self._generator:
+                raise WasmUnsupportedError("`yield from` outside a generator", expr)
+            inner, inner_ty = self._expr(expr.value, want_value=True)
+            if inner_ty != BOOL:
+                raise WasmUnsupportedError(
+                    "`yield from` on the wasm lane needs an `Iterator<i64>`", expr
+                )
+            return (
+                f"(call $__gen_extend (local.get $v{self._generator_local}) {inner})",
+                None,
+            )
         if isinstance(expr, Return):
+            if self._generator:
+                return f"(return (local.get $v{self._generator_local}))", None
             if expr.value is None:
                 return "(return)", None
             value, _ty = self._expr(expr.value, want_value=True)

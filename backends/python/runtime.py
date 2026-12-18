@@ -390,6 +390,22 @@ def _iter_next(it):
         return _Option.none()
 
 
+def _gen_resume(g):
+    """`g.resume()` on the python lane: one step, exhaustion as ``Option``."""
+    try:
+        return _Option.some(next(g))
+    except StopIteration:
+        return _Option.none()
+
+
+def _gen_send(g, value):
+    """`g.send(v)` on the python lane: resume with a value."""
+    try:
+        return _Option.some(g.send(value))
+    except StopIteration:
+        return _Option.none()
+
+
 def btreemap_entry(m, k):
     return _BTreeEntry(m, k)
 

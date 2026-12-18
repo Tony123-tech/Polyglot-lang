@@ -31,12 +31,11 @@ to work.
 | 238 | `test --parallel` | Landed: the cases are sharded across child processes and the merged output matches a serial run, including failure order (SPEC 8.23.26). |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. |
-| 244 | `yield` generators | Python lane landed: `yield` parses in statement and expression position, lowers to a real Python generator, and requires an `Iterator<T>` return type (SPEC 8.23.40, 10.297). The shared suspend-frame planner now exists (SPEC 8.23.43, 10.300), but native emission is not wired yet, so c99/wasm still refuse the surface by name and zig refuses before its emitter. |
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. |
 
 ## Audit, 2026-12-06
 
-Every row was re-read against the tree rather than trusted: 25 rows, no duplicate
+Every row was re-read against the tree rather than trusted: 24 rows, no duplicate
 item number, no placeholder reason, and each reason names a missing
 representation rather than a missing effort. Four rows (173, 175, 243, 245) only
 said "same as" or "depends on", so they now name the gap themselves.

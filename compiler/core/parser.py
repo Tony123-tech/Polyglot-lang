@@ -150,6 +150,7 @@ from compiler.core.ast_nodes import (
     While,
     WhileLet,
     Yield,
+    YieldFrom,
 )
 from compiler.core.lexer import Token, TokenType
 from compiler.core.lexer import lex as lex_source
@@ -2218,6 +2219,19 @@ class Parser:
         # yield suspends a generator frame
         if tok.type == TokenType.YIELD:
             self.advance()
+            if self.peek().type == TokenType.IDENT and self.peek().value == "from":
+                self.advance()
+                inner = self.parse_expr()
+                inner_span = getattr(inner, "span", None)
+                return YieldFrom(
+                    tok.line,
+                    tok.col,
+                    inner,
+                    span=(
+                        tok.pos,
+                        inner_span[1] if inner_span else tok.pos + len(tok.value),
+                    ),
+                )
             value = None if self._at_expr_end() else self.parse_expr()
             end = (
                 value.span[1]
