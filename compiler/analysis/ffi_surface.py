@@ -123,15 +123,44 @@ def _check_type(
     if name == "Option":
         if len(args) != 1:
             return [("FFI003", "`Option` needs exactly one type argument")]
-        if args[0].get("kind") == "TypeName" and args[0].get("name") == "Option":
+        payload = args[0]
+        payload_name = payload.get("name") if payload.get("kind") == "TypeName" else ""
+        if payload_name == "Option":
             return [("FFI003", "`Option<Option<T>>` has no single null mapping")]
-        return _check_type(args[0], structs, enums, seen=seen)
+        if payload_name in CONTAINERS:
+            return [
+                (
+                    "FFI003",
+                    f"`Option<{payload_name}<...>>` nests a container outside the "
+                    "v1 table",
+                )
+            ]
+        if payload_name == "String":
+            return [
+                (
+                    "FFI003",
+                    "`Option<String>` is wider than the v1 table, which maps "
+                    "`Option<i64>` and `Option<usize>` only",
+                )
+            ]
+        return _check_type(payload, structs, enums, seen=seen)
 
     if name == "Result":
         if len(args) != 2:
             return [("FFI003", "`Result` needs exactly two type arguments")]
         findings: list[tuple[str, str]] = []
         for part in args:
+            if (
+                part.get("kind") == "TypeName"
+                and (part.get("name") or "") in CONTAINERS
+            ):
+                return [
+                    (
+                        "FFI003",
+                        "a nested `Result`/`Option`/`Vec` is outside the v1 "
+                        "tagged table",
+                    )
+                ]
             findings.extend(_check_type(part, structs, enums, seen=seen))
         return findings
 
@@ -207,6 +236,18 @@ def check_items(items: list[dict]) -> list[Finding]:
             continue
         name = item.get("name") or "<anonymous>"
         if name == "main":
+            continue
+
+        if item.get("is_async") or item.get("is_unsafe"):
+            kind = "async" if item.get("is_async") else "unsafe"
+            findings.append(
+                Finding(
+                    "FFI003",
+                    f"pub {kind} fn {name}",
+                    f"{kind} exports are not in v1; the foreign caller has no "
+                    "mapping for the suspension or unchecked contract",
+                )
+            )
             continue
 
         if item.get("generics"):

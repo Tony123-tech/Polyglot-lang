@@ -159,4 +159,40 @@ _DEFAULT_HELP: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
-__all__ = ["ERROR_CODES", "Diagnostic", "PillarError"]
+class CellBorrowError(RuntimeError):
+    """A `RefCell` borrow conflict with the shared E009 five-line shape.
+
+    The cell guards raise this instead of a bare `RuntimeError` so a direct
+    `PythonBackend.compile(...)` caller sees the same diagnostic the CLI does;
+    it still subclasses `RuntimeError`, which is what the runtime guards used
+    before and what existing callers may catch.
+    """
+
+    code = "E009"
+    line = 0
+    col = 0
+    span = None
+
+    def __init__(self, message: str, *, mutable: bool) -> None:
+        reason = message
+        if mutable:
+            help_text = "end the earlier guard first (let it drop), then borrow_mut"
+        else:
+            help_text = "end the earlier guard first (let it drop), then borrow"
+        self.diagnostic = Diagnostic(
+            code="E009",
+            message=message,
+            reason=reason,
+            help_text=help_text,
+            note="interior mutability is checked when the guard is taken",
+        )
+        super().__init__(self.diagnostic.format())
+
+    def format(self) -> str:
+        return self.diagnostic.format()
+
+    def __str__(self) -> str:
+        return self.diagnostic.format()
+
+
+__all__ = ["ERROR_CODES", "CellBorrowError", "Diagnostic", "PillarError"]

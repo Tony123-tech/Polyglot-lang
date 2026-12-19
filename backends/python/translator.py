@@ -3865,13 +3865,25 @@ class _RefCell:
 
     def borrow(self) -> _CellGuard:
         if self._mut:
-            raise RuntimeError("already mutably borrowed")
+            from runtime.diagnostics import CellBorrowError
+
+            raise CellBorrowError(
+                "cannot borrow the cell: already mutably borrowed", mutable=False
+            )
         self._borrowed += 1
         return _CellGuard(lambda: self._value, self._set_value, self._release_shared)
 
     def borrow_mut(self) -> _CellGuard:
-        if self._mut or self._borrowed:
-            raise RuntimeError("already borrowed")
+        from runtime.diagnostics import CellBorrowError
+
+        if self._mut:
+            raise CellBorrowError(
+                "cannot borrow the cell: already mutably borrowed", mutable=True
+            )
+        if self._borrowed:
+            raise CellBorrowError(
+                "cannot borrow the cell: already borrowed", mutable=True
+            )
         self._mut = True
         return _CellGuard(lambda: self._value, self._set_value, self._release_mut)
 

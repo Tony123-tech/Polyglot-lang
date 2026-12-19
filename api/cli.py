@@ -458,8 +458,32 @@ def cmd_exec(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _precheck_types(program) -> None:
+    """Report the inference findings `check` trusts before any translation.
+
+    `run` and `check` share this so a bad operand never reaches a host
+    `TypeError` on one path while the other exits cleanly.
+    """
+    from compiler.types.framework import typecheck_assignment_diagnostics
+    from runtime.diagnostics import PillarError
+
+    diagnostics = typecheck_assignment_diagnostics(program)
+    if not diagnostics:
+        return
+    first = diagnostics[0]
+    raise PillarError(
+        "E003",
+        first.message,
+        reason=first.message,
+        help_text="make the value match the declared type at this operand",
+        line=first.line,
+        col=first.col,
+    )
+
+
 def _run_file(args: argparse.Namespace) -> None:
     program = _load_program(args.file)
+    _precheck_types(program)
     backend = get_backend(args.backend, trusted=True, target_width=args.target_width)
     namespace = backend.compile(program)
     result = _run_main(namespace)
@@ -1206,6 +1230,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         return 0 if result.ok else 1
 
     program = _load_program(str(source_path))
+    _precheck_types(program)
     backend_name = args.backend
 
     if backend_name == "python":
@@ -1360,7 +1385,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             "E003",
             first.message,
             reason=first.message,
-            help_text="give the binding one type and keep every assignment to it",
+            help_text="make the value match the declared type at this operand",
             line=first.line,
             col=first.col,
         )

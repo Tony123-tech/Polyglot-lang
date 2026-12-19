@@ -106,6 +106,8 @@ def _join(states: list[dict[str, bool]]) -> dict[str, bool]:
 class _Checker:
     def __init__(self) -> None:
         self.errors: list[UninitializedReadError] = []
+        #: States captured at each `break`, one list per enclosing loop.
+        self._break_stack: list[list[dict[str, bool]]] = []
 
     def fail(
         self, name: str, line: int, col: int, span: tuple[int, int] | None
@@ -118,6 +120,21 @@ class _Checker:
         """Walk one expression; return True when it never returns normally."""
         if node is None:
             return False
+        # The parser wraps `return`/`break`/`continue` in an `ExprStmt`, so the
+        # expression walker must recognise the same terminators as `stmt`.
+        if isinstance(node, Return):
+            self.expr(node.value, state)
+            return True
+        if isinstance(node, Break):
+            self.expr(node.value, state)
+            if self._break_stack:
+                self._break_stack[-1].append(dict(state))
+            return True
+        if isinstance(node, Continue):
+            return True
+        if isinstance(node, Raise):
+            self.expr(node.value, state)
+            return True
         if isinstance(node, Ident):
             if state.get(node.name) is False:
                 self.fail(node.name, node.line, node.col, getattr(node, "span", None))
@@ -159,7 +176,9 @@ class _Checker:
                 body_done = guard_done or self.expr(arm.body, arm_state)
                 if not body_done:
                     all_done = False
-                arms.append(arm_state)
+                    arms.append(arm_state)
+                # A diverging arm never reaches the join; keeping it would
+                # report every binding it did not assign as possibly unset.
             joined = _join(arms) if arms else dict(state)
             state.clear()
             state.update(joined)
@@ -169,23 +188,30 @@ class _Checker:
         if isinstance(node, While):
             self.expr(node.cond, state)
             body = dict(state)
+            self._break_stack.append([])
             self.block(node.body, body)
-            joined = _join([state, body])
+            breaks = self._break_stack.pop()
+            joined = _join([state, body, *breaks])
             state.clear()
             state.update(joined)
             return False
         if isinstance(node, Loop):
             body = dict(state)
+            self._break_stack.append([])
             self.block(node.body, body)
+            breaks = self._break_stack.pop()
+            continuing = breaks if breaks else [state]
             state.clear()
-            state.update(body)
+            state.update(_join(continuing))
             return False
         if isinstance(node, WhileLet):
             self.expr(node.value, state)
             body = dict(state)
             self.pattern(node.pattern, body)
+            self._break_stack.append([])
             self.block(node.body, body)
-            joined = _join([state, body])
+            breaks = self._break_stack.pop()
+            joined = _join([state, body, *breaks])
             state.clear()
             state.update(joined)
             return False
@@ -193,8 +219,10 @@ class _Checker:
             self.expr(node.iter, state)
             body = dict(state)
             self.pattern(node.pattern, body)
+            self._break_stack.append([])
             self.block(node.body, body)
-            joined = _join([state, body])
+            breaks = self._break_stack.pop()
+            joined = _join([state, body, *breaks])
             state.clear()
             state.update(joined)
             return False
@@ -357,6 +385,8 @@ class _Checker:
             return True
         if isinstance(stmt, Break):
             self.expr(stmt.value, state)
+            if self._break_stack:
+                self._break_stack[-1].append(dict(state))
             return True
         if isinstance(stmt, Continue):
             return True
@@ -366,23 +396,30 @@ class _Checker:
         if isinstance(stmt, While):
             self.expr(stmt.cond, state)
             body = dict(state)
+            self._break_stack.append([])
             self.block(stmt.body, body)
-            joined = _join([state, body])
+            breaks = self._break_stack.pop()
+            joined = _join([state, body, *breaks])
             state.clear()
             state.update(joined)
             return False
         if isinstance(stmt, Loop):
             body = dict(state)
+            self._break_stack.append([])
             self.block(stmt.body, body)
+            breaks = self._break_stack.pop()
+            continuing = breaks if breaks else [state]
             state.clear()
-            state.update(body)
+            state.update(_join(continuing))
             return False
         if isinstance(stmt, WhileLet):
             self.expr(stmt.value, state)
             body = dict(state)
             self.pattern(stmt.pattern, body)
+            self._break_stack.append([])
             self.block(stmt.body, body)
-            joined = _join([state, body])
+            breaks = self._break_stack.pop()
+            joined = _join([state, body, *breaks])
             state.clear()
             state.update(joined)
             return False
@@ -390,8 +427,10 @@ class _Checker:
             self.expr(stmt.iter, state)
             body = dict(state)
             self.pattern(stmt.pattern, body)
+            self._break_stack.append([])
             self.block(stmt.body, body)
-            joined = _join([state, body])
+            breaks = self._break_stack.pop()
+            joined = _join([state, body, *breaks])
             state.clear()
             state.update(joined)
             return False

@@ -174,5 +174,6 @@ fn main() {
     namespace = backend.compile(parse(lex(source)))
     with pytest.raises(RuntimeError) as caught:
         namespace["main"]()
-    assert "already borrowed" in str(caught.value)
+    assert "already mutably borrowed" in str(caught.value)
     assert _format_five_line_english(caught.value).startswith("error[E009]: ")
+    assert getattr(caught.value, "code", None) == "E009"

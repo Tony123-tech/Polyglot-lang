@@ -28,7 +28,7 @@ from __future__ import annotations
 import copy
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, TypeVar
 
 KeyT = TypeVar("KeyT")
@@ -36,6 +36,7 @@ ValueT = TypeVar("ValueT")
 
 import compiler.core.ast_nodes as ast
 from compiler.analysis import monomorph
+from compiler.core.suggest import suggestion_text
 from runtime.diagnostics import PillarError
 
 _DEFAULT_TYPE = "i64"
@@ -53,6 +54,63 @@ _INFLATION_LIMIT = "E002"
 def _display(ty: ast.Type | None) -> str:
     """Return the canonical source-like spelling of ``ty``."""
     return ast.type_display_name(ty)
+
+
+_NUMERIC_NAMES = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "isize",
+        "usize",
+        "f32",
+        "f64",
+    }
+)
+
+
+def _is_unit(ty: ast.Type | None) -> bool:
+    """Whether *ty* is the unit type in either AST spelling."""
+    return isinstance(ty, ast.TypeUnit) or (
+        isinstance(ty, ast.TypeName) and ty.name == "()" and not ty.args
+    )
+
+
+_CONTAINER_ARITY = {"Option": 1, "Result": 2, "Vec": 1}
+
+
+def _sequence_compatible(lhs: ast.Type, rhs: ast.Type) -> bool:
+    """Array/slice literals and `Vec` share a sequence shape at this stage."""
+    left_array = isinstance(lhs, (ast.TypeArray, ast.TypeSlice))
+    right_array = isinstance(rhs, (ast.TypeArray, ast.TypeSlice))
+    left_vec = isinstance(lhs, ast.TypeName) and lhs.name == "Vec"
+    right_vec = isinstance(rhs, ast.TypeName) and rhs.name == "Vec"
+    return (left_array and right_vec) or (right_array and left_vec)
+
+
+def _has_type_var(ty: ast.Type | None) -> bool:
+    """Whether *ty* still contains an unresolved `$T` variable."""
+    if isinstance(ty, ast.TypeName):
+        return ty.name.startswith(_VAR_PREFIX) or any(
+            _has_type_var(arg) for arg in ty.args
+        )
+    if isinstance(ty, (ast.TypeRef, ast.TypeSlice, ast.TypeArray)):
+        return _has_type_var(ty.inner)
+    if isinstance(ty, ast.TypeTuple):
+        return any(_has_type_var(item) for item in ty.elems)
+    return False
+
+
+def _is_numeric(ty: ast.Type | None) -> bool:
+    """Whether *ty* is a scalar numeric type with no container arguments."""
+    return isinstance(ty, ast.TypeName) and ty.name in _NUMERIC_NAMES and not ty.args
 
 
 def _atomic(name: str, line: int = 0, col: int = 0) -> ast.TypeName:
@@ -319,6 +377,7 @@ class TypeDiagnostic:
     message: str
     line: int = 0
     col: int = 0
+    origin: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -377,6 +436,7 @@ class _ExpressionInferrer:
             tuple[str, str], tuple[list[ast.Type | None], ast.Type | None]
         ] = {}
         self._generator_elem_ty: ast.Type | None = None
+        self._current_ret: ast.Type | None = None
         self._collect()
 
     def _collect(self) -> None:
@@ -409,10 +469,37 @@ class _ExpressionInferrer:
             elif isinstance(item, ast.ImplBlock) and isinstance(item.ty, ast.TypeName):
                 for method in item.items:
                     if isinstance(method, ast.FnDecl):
+                        # The first parameter is the implicit receiver (`self`,
+                        # `&self`, `&mut self`); call sites pass only the
+                        # explicit arguments, so the signature drops it here.
+                        params = list(method.params)
+                        if params and (
+                            isinstance(params[0].pattern, ast.PatRef)
+                            or (
+                                isinstance(params[0].pattern, ast.PatIdent)
+                                and params[0].pattern.name == "self"
+                            )
+                        ):
+                            params = params[1:]
                         self.method_signatures[(item.ty.name, method.name)] = (
-                            [param.ty for param in method.params],
+                            [param.ty for param in params],
                             method.ret,
                         )
+        # The prelude's `Option`/`Result` constructors are ordinary variants
+        # for pattern binding even though no source `enum` declares them.
+        self.enum_variants.setdefault(
+            "Option",
+            {"Some": [_atomic("T")], "None": []},
+        )
+        self.enum_generics.setdefault("Option", [ast.GenericParam(0, 0, name="T")])
+        self.enum_variants.setdefault(
+            "Result",
+            {"Ok": [_atomic("T")], "Err": [_atomic("E")]},
+        )
+        self.enum_generics.setdefault(
+            "Result",
+            [ast.GenericParam(0, 0, name="T"), ast.GenericParam(0, 0, name="E")],
+        )
 
     def _fresh(self) -> ast.TypeName:
         self.counter += 1
@@ -437,9 +524,26 @@ class _ExpressionInferrer:
     def _report(self, code: str, message: str, node: ast.Node | None) -> None:
         self.diagnostics.append(
             TypeDiagnostic(
-                code, message, getattr(node, "line", 0), getattr(node, "col", 0)
+                code,
+                message,
+                getattr(node, "line", 0),
+                getattr(node, "col", 0),
+                type(node).__name__ if node is not None else "",
             )
         )
+
+    def _mark_context(self, start: int) -> None:
+        """Tag diagnostics created by a contextual `expected` unification.
+
+        A mismatch decided by an annotation or a signature is reported at the
+        child expression. Marking it lets the CLI surface it without also
+        surfacing the inferrer's known reference-only gaps.
+        """
+        for index in range(start, len(self.diagnostics)):
+            item = self.diagnostics[index]
+            self.diagnostics[index] = TypeDiagnostic(
+                item.code, item.message, item.line, item.col, "context"
+            )
 
     def _bind(self, name: str, ty: ast.Type, node: ast.Node | None) -> None:
         resolved = _resolve_type(ty, self.substitution)
@@ -470,7 +574,31 @@ class _ExpressionInferrer:
         if _is_var(rhs):
             self._bind(rhs.name, lhs, node)
             return
+        if _is_unit(lhs) and _is_unit(rhs):
+            return
+        if _is_numeric(lhs) and _is_numeric(rhs):
+            # Numeric widths and signedness are coerced at lowering; only a
+            # numeric/non-numeric pair is a type error.
+            return
+        if isinstance(lhs, (ast.TypeImplTrait, ast.TypeDynTrait)) or isinstance(
+            rhs, (ast.TypeImplTrait, ast.TypeDynTrait)
+        ):
+            # An opaque return type has no lattice element to compare against.
+            return
+        if _has_type_var(lhs) or _has_type_var(rhs):
+            return
         if isinstance(lhs, ast.TypeName) and isinstance(rhs, ast.TypeName):
+            if (
+                lhs.name == rhs.name
+                and lhs.name in _CONTAINER_ARITY
+                and (
+                    len(lhs.args) != _CONTAINER_ARITY[lhs.name]
+                    or len(rhs.args) != _CONTAINER_ARITY[rhs.name]
+                )
+            ):
+                # A bare/partial container is an unresolved shape, not a
+                # mismatch: the annotation supplies the missing arguments.
+                return
             if lhs.name == rhs.name and len(lhs.args) == len(rhs.args):
                 for l_arg, r_arg in zip(lhs.args, rhs.args):
                     self._unify(l_arg, r_arg, node)
@@ -480,6 +608,8 @@ class _ExpressionInferrer:
                     f"type mismatch: expected {_display(lhs)}, found {_display(rhs)}",
                     node,
                 )
+            return
+        if _sequence_compatible(lhs, rhs):
             return
         if type(lhs) is type(rhs):
             if isinstance(
@@ -637,6 +767,7 @@ class _ExpressionInferrer:
                 )
             else:
                 self._generator_elem_ty = ret.args[0]
+        self._current_ret = fn.ret
         self._diagnose_send_timing(fn)
         env: dict[str, ast.Type] = {}
         for index, param in enumerate(fn.params):
@@ -651,11 +782,15 @@ class _ExpressionInferrer:
                 env[param.pattern.name] = param_ty
                 self._record_binding(param.pattern.name, param_ty)
         if fn.ret is not None and fn.body is not None:
-            self._unify(self._walk_block(fn.body, env), fn.ret, fn.body)
+            body_ty = self._walk_block(fn.body, env)
+            start = len(self.diagnostics)
+            self._unify(fn.ret, body_ty, fn.body)
+            self._mark_context(start)
         elif fn.body is not None:
             self._walk_block(fn.body, env)
         self.schemes = saved_schemes
         self._generator_elem_ty = saved_generator_elem
+        self._current_ret = None
 
     def _record_binding(self, name: str, ty: ast.Type) -> None:
         resolved = _resolve_type(ty, self.substitution)
@@ -663,7 +798,10 @@ class _ExpressionInferrer:
         self.function_bindings[self.current_fn][name] = resolved
 
     def _walk_block(
-        self, block: ast.Block, env: Mapping[str, ast.Type]
+        self,
+        block: ast.Block,
+        env: Mapping[str, ast.Type],
+        expected: ast.Type | None = None,
     ) -> ast.Type | None:
         inner = dict(env)
         for stmt in block.stmts:
@@ -676,15 +814,19 @@ class _ExpressionInferrer:
                     stmt.ty is None
                     and not stmt.mutable
                     and isinstance(stmt.pattern, ast.PatIdent)
-                    and isinstance(stmt.value, ast.Closure)
+                    and isinstance(_strip_parens(stmt.value), ast.Closure)
                 ):
                     scheme = self._generalize(resolved, inner)
                     if scheme.vars:
                         self.schemes[stmt.pattern.name] = scheme
                 self._bind_pattern(stmt.pattern, resolved, inner)
+            elif isinstance(stmt, ast.Return):
+                self._infer(stmt.value, inner, self._current_ret)
             elif isinstance(stmt, ast.ExprStmt):
                 expr = stmt.expr
-                if isinstance(expr, (ast.Assign, ast.CompoundAssign)):
+                if isinstance(expr, ast.Return):
+                    self._infer(expr.value, inner, self._current_ret)
+                elif isinstance(expr, (ast.Assign, ast.CompoundAssign)):
                     target_ty = self._infer(expr.target, inner)
                     value_ty = self._infer(expr.value, inner)
                     self._unify(target_ty, value_ty, expr)
@@ -697,7 +839,7 @@ class _ExpressionInferrer:
                     stmt.item.generics,
                 )
         if block.tail is not None:
-            return self._infer(block.tail, inner)
+            return self._infer(block.tail, inner, expected)
         return None
 
     def _bind_pattern(
@@ -722,9 +864,44 @@ class _ExpressionInferrer:
             if isinstance(ty, ast.TypeTuple) and len(ty.elems) == len(pattern.elems):
                 for sub, elem in zip(pattern.elems, ty.elems):
                     self._bind_pattern(sub, elem, env)
+        elif isinstance(pattern, (ast.PatEnum, ast.PatStruct)):
+            self._bind_variant_pattern(pattern, ty, env)
         elif isinstance(pattern, ast.PatOr):
             for sub in pattern.alts:
                 self._bind_pattern(sub, ty, env)
+
+    def _bind_variant_pattern(
+        self,
+        pattern: ast.PatEnum | ast.PatStruct,
+        ty: ast.Type,
+        env: MutableMapping[str, ast.Type] | None,
+    ) -> None:
+        """Bind payload variables of an enum variant or struct pattern."""
+        if not isinstance(ty, ast.TypeName):
+            return
+        if isinstance(pattern, ast.PatStruct):
+            named = self.struct_fields.get(pattern.path.split("::")[-1], {})
+            mapping = {
+                param.name: arg
+                for param, arg in zip(self.struct_generics.get(ty.name, []), ty.args)
+            }
+            for name, sub in pattern.fields:
+                field_ty = named.get(name)
+                if field_ty is not None:
+                    bound = _substitute_type(field_ty, mapping) if mapping else field_ty
+                    self._bind_pattern(sub, bound or self._fresh(), env)
+            return
+        variant = pattern.path.split("::")[-1]
+        fields = self.enum_variants.get(ty.name, {}).get(variant)
+        if not fields:
+            return
+        mapping = {
+            param.name: arg
+            for param, arg in zip(self.enum_generics.get(ty.name, []), ty.args)
+        }
+        for sub, field_ty in zip(pattern.args, fields):
+            bound = _substitute_type(field_ty, mapping) if mapping else field_ty
+            self._bind_pattern(sub, bound or self._fresh(), env)
 
     def _infer(
         self,
@@ -739,7 +916,9 @@ class _ExpressionInferrer:
             inferred = _resolve_type(inferred, self.substitution)
             self.expression_types[id(expr)] = inferred
             if expected is not None:
+                start = len(self.diagnostics)
                 self._unify(expected, inferred, expr)
+                self._mark_context(start)
                 inferred = _resolve_type(inferred, self.substitution)
                 self.expression_types[id(expr)] = inferred
         return inferred
@@ -754,13 +933,45 @@ class _ExpressionInferrer:
             return self._infer(expr.inner, env, expected)
         if isinstance(expr, ast.Yield):
             if self._generator_elem_ty is not None:
-                self._infer(expr.value, env, self._generator_elem_ty)
+                if expr.value is None:
+                    start = len(self.diagnostics)
+                    self._unify(self._generator_elem_ty, _atomic("()"), expr)
+                    self._mark_context(start)
+                else:
+                    value_ty = self._infer(expr.value, env)
+                    if (
+                        _is_numeric(value_ty)
+                        and _is_numeric(self._generator_elem_ty)
+                        and _display(value_ty) != _display(self._generator_elem_ty)
+                    ):
+                        self._report(
+                            _INFERENCE_MISMATCH,
+                            f"type mismatch: expected "
+                            f"{_display(self._generator_elem_ty)}, found "
+                            f"{_display(value_ty)}",
+                            expr.value,
+                        )
+                    else:
+                        self._unify(self._generator_elem_ty, value_ty, expr)
                 return self._generator_elem_ty
             return None
         if isinstance(expr, ast.YieldFrom):
             inner = self._infer(expr.value, env)
-            if self._generator_elem_ty is not None and inner is not None:
-                self._unify(self._generator_elem_ty, inner, expr)
+            if inner is None:
+                return self._generator_elem_ty
+            if not (
+                isinstance(inner, ast.TypeName)
+                and inner.name in {"Iterator", "Generator", "AsyncIterator"}
+                and inner.args
+            ):
+                self._report(
+                    _INFERENCE_MISMATCH,
+                    f"`yield from` expects an iterator, found {_display(inner)}",
+                    expr,
+                )
+                return self._generator_elem_ty
+            if self._generator_elem_ty is not None:
+                self._unify(self._generator_elem_ty, inner.args[0], expr)
             return self._generator_elem_ty
         if isinstance(expr, ast.LitInt):
             return _int_literal_type(expr)
@@ -789,20 +1000,49 @@ class _ExpressionInferrer:
             return None
         if isinstance(expr, ast.Unary):
             if expr.op == "!":
+                self._infer(expr.operand, env, _atomic("bool"))
                 return _atomic("bool")
             inner = self._infer(expr.operand, env)
+            if expr.op == "*":
+                if isinstance(inner, ast.TypeRef):
+                    return inner.inner
+                if (
+                    isinstance(inner, ast.TypeName)
+                    and inner.name in {"Rc", "Arc", "Box"}
+                    and inner.args
+                ):
+                    return inner.args[0]
+                return inner
             if expr.op in {"&", "&mut"} and inner is not None:
                 return ast.TypeRef(expr.line, expr.col, inner, expr.mutable)
+            if expr.op in {"-", "+"} and inner is not None and not _is_numeric(inner):
+                self._report(
+                    _INFERENCE_MISMATCH,
+                    f"type mismatch: expected a numeric operand, found "
+                    f"{_display(inner)}",
+                    expr,
+                )
             return inner
         if isinstance(expr, ast.Binary):
-            if expr.op in {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}:
-                self._infer(expr.left, env)
-                self._infer(expr.right, env)
+            if expr.op in {"&&", "||"}:
+                self._infer(expr.left, env, _atomic("bool"))
+                self._infer(expr.right, env, _atomic("bool"))
+                return _atomic("bool")
+            if expr.op in {"==", "!=", "<", ">", "<=", ">="}:
+                left = self._infer(expr.left, env)
+                right = self._infer(expr.right, env)
+                if (
+                    left is not None
+                    and right is not None
+                    and not (_is_numeric(left) and _is_numeric(right))
+                ):
+                    self._unify(left, right, expr)
                 return _atomic("bool")
             left = self._infer(expr.left, env)
             right = self._infer(expr.right, env)
             if left is not None and right is not None:
-                self._unify(left, right, expr)
+                if not (_is_numeric(left) and _is_numeric(right)):
+                    self._unify(left, right, expr)
                 return _resolve_type(left, self.substitution)
             return left or right
         if isinstance(expr, ast.Closure):
@@ -812,7 +1052,7 @@ class _ExpressionInferrer:
                 param_ty = declared or self._fresh()
                 self._bind_pattern(pattern, param_ty, inner)
                 params.append(param_ty)
-            body_ty = self._infer(expr.body, inner)
+            body_ty = self._infer(expr.body, inner, expr.ret)
             return ast.TypeFn(
                 expr.line,
                 expr.col,
@@ -820,7 +1060,24 @@ class _ExpressionInferrer:
                 expr.ret or body_ty,
             )
         if isinstance(expr, ast.Cast):
-            self._infer(expr.expr, env)
+            source_ty = self._infer(expr.expr, env)
+            target_unit = getattr(expr.ty, "unit", None)
+            if (
+                source_ty is not None
+                and not _has_type_var(source_ty)
+                and not target_unit
+            ):
+                from compiler.frontend.errors import PolyglotError
+                from compiler.types.inference import infer_cast_type
+
+                try:
+                    infer_cast_type(source_ty, expr.ty)
+                except PolyglotError as error:
+                    self._report(
+                        _INFERENCE_MISMATCH,
+                        error.diagnostic.message,
+                        expr,
+                    )
             return expr.ty
         if isinstance(expr, ast.Call):
             return self._infer_call(expr, env, expected)
@@ -831,21 +1088,33 @@ class _ExpressionInferrer:
             return self._infer_field(receiver, expr)
         if isinstance(expr, ast.Index):
             receiver = self._infer(expr.receiver, env)
-            self._infer(expr.index, env)
+            index_ty = self._infer(expr.index, env)
+            if index_ty is not None and not _is_numeric(index_ty):
+                self._report(
+                    _INFERENCE_MISMATCH,
+                    f"type mismatch: expected a numeric index, found "
+                    f"{_display(index_ty)}",
+                    expr.index,
+                )
             if isinstance(receiver, ast.TypeName) and receiver.args:
                 return receiver.args[0]
             if isinstance(receiver, (ast.TypeSlice, ast.TypeArray)):
                 return receiver.inner
+            if receiver is not None and not _has_type_var(receiver):
+                self._report(
+                    _INFERENCE_MISMATCH,
+                    f"type mismatch: expected an indexable container, found "
+                    f"{_display(receiver)}",
+                    expr,
+                )
             return None
         if isinstance(expr, ast.StructLiteral):
             return self._infer_struct_literal(expr, env, expected)
         if isinstance(expr, (ast.ArrayExpr, ast.RepeatArray)):
             return monomorph_propagate_vec_elem_type(expr, expected, env=env).vec_type
         if isinstance(expr, ast.TupleExpr):
-            elems = [self._infer(elem, env) for elem in expr.elems]
-            return ast.TypeTuple(
-                expr.line, expr.col, [elem for elem in elems if elem is not None]
-            )
+            elems = [self._infer(elem, env) or self._fresh() for elem in expr.elems]
+            return ast.TypeTuple(expr.line, expr.col, elems)
         if isinstance(expr, ast.IfExpr):
             self._infer(expr.cond, env, _atomic("bool"))
             then_ty = self._walk_block(expr.then_block, env)
@@ -887,34 +1156,91 @@ class _ExpressionInferrer:
                     self._unify(joined, branch, expr)
             return joined
         if isinstance(expr, ast.Block):
-            return self._walk_block(expr, env)
+            tail_ty = self._walk_block(expr, env, expected)
+            # The tail already unified against `expected`; repeating it here
+            # would report the same mismatch twice.
+            return expected if expected is not None else tail_ty
         if isinstance(expr, ast.Range):
             return self._infer(expr.start, env) or self._infer(expr.end, env)
         if isinstance(expr, ast.OptionSome):
+            if (
+                isinstance(expected, ast.TypeName)
+                and expected.name == "Option"
+                and len(expected.args) == 1
+            ):
+                self._infer(expr.value, env, expected.args[0])
+                return _resolve_type(expected, self.substitution)
             inner = self._infer(expr.value, env)
             return ast.TypeName(expr.line, expr.col, "Option", [inner] if inner else [])
         if isinstance(expr, ast.OptionNone):
+            if (
+                isinstance(expected, ast.TypeName)
+                and expected.name == "Option"
+                and expected.args
+            ):
+                return _resolve_type(expected, self.substitution)
             return _atomic("Option")
         if isinstance(expr, ast.ResultOk):
+            if (
+                isinstance(expected, ast.TypeName)
+                and expected.name == "Result"
+                and len(expected.args) == 2
+            ):
+                self._infer(expr.value, env, expected.args[0])
+                return _resolve_type(expected, self.substitution)
             inner = self._infer(expr.value, env)
             return ast.TypeName(expr.line, expr.col, "Result", [inner] if inner else [])
         if isinstance(expr, ast.ResultErr):
+            if (
+                isinstance(expected, ast.TypeName)
+                and expected.name == "Result"
+                and len(expected.args) == 2
+            ):
+                self._infer(expr.value, env, expected.args[1])
+                return _resolve_type(expected, self.substitution)
             inner = self._infer(expr.value, env)
             return ast.TypeName(expr.line, expr.col, "Result", [inner] if inner else [])
         if isinstance(expr, (ast.Try, ast.Await)):
-            return self._infer(expr.expr, env)
+            inner = self._infer(expr.expr, env)
+            # `?` unwraps the carrier: `Option<T>`/`Result<T, E>` both yield T.
+            if (
+                isinstance(inner, ast.TypeName)
+                and inner.name in {"Option", "Result"}
+                and inner.args
+            ):
+                return inner.args[0]
+            return inner
         if isinstance(expr, ast.MacroCall):
+            for arg in expr.args:
+                self._infer(arg, env)
             if expr.path in {"println", "print", "eprintln", "eprint", "assert"}:
                 return _atomic("()")
             return None
-        if isinstance(expr, (ast.Loop, ast.While, ast.WhileLet, ast.For)):
-            if isinstance(expr, ast.WhileLet):
-                self._infer(expr.value, env)
-                if expr.guard is not None:
-                    self._infer(expr.guard, env)
-                self._walk_block(expr.body, env)
-            elif isinstance(expr, ast.For):
-                self._infer(expr.iter, env)
+        if isinstance(expr, ast.While):
+            cond_ty = self._infer(expr.cond, env, _atomic("bool"))
+            if cond_ty is None:
+                start = len(self.diagnostics)
+                self._report(
+                    _INFERENCE_MISMATCH,
+                    "cannot infer the `while` condition type; expected bool",
+                    expr.cond,
+                )
+                self._mark_context(start)
+            self._walk_block(expr.body, env)
+            return _atomic("()")
+        if isinstance(expr, ast.Loop):
+            self._walk_block(expr.body, env)
+            return _atomic("()")
+        if isinstance(expr, ast.WhileLet):
+            self._infer(expr.value, env)
+            if expr.guard is not None:
+                self._infer(expr.guard, env, _atomic("bool"))
+            let_env = dict(env)
+            self._bind_pattern(expr.pattern, self._fresh(), let_env)
+            self._walk_block(expr.body, let_env)
+            return _atomic("()")
+        if isinstance(expr, ast.For):
+            self._infer(expr.iter, env)
             return _atomic("()")
         return None
 
@@ -950,8 +1276,6 @@ class _ExpressionInferrer:
         if not fields:
             return
         args: list[ast.Type] = list(scrutinee.args)
-        if not args:
-            return
         mapping = {
             param.name: arg
             for param, arg in zip(self.enum_generics.get(scrutinee.name, []), args)
@@ -987,7 +1311,8 @@ class _ExpressionInferrer:
         if isinstance(func, ast.Ident):
             name = func.name
         elif isinstance(func, ast.Path):
-            name = func.segments[-1] if len(func.segments) == 1 else func.segments[0]
+            # The callee is the last segment: `std::cmp::max` calls `max`.
+            name = func.segments[-1]
             explicit_args = list(func.generic_args)
         if name is not None and name in self.signatures:
             params, ret, generics = self.signatures[name]
@@ -1000,8 +1325,6 @@ class _ExpressionInferrer:
             for index, (param_ty, arg) in enumerate(zip(params, call.args)):
                 wanted = _substitute_type(param_ty, mapping) if param_ty else None
                 actual = self._infer(arg, env, wanted)
-                if wanted is not None and actual is not None:
-                    self._unify(wanted, actual, arg)
                 if actual is None and index < len(explicit_args):
                     continue
             result = _substitute_type(ret, mapping) if ret is not None else None
@@ -1014,9 +1337,21 @@ class _ExpressionInferrer:
             if not args and isinstance(expected, ast.TypeName) and expected.args:
                 args = list(expected.args)
             if fields is not None:
+                mapping = {
+                    param.name: (args[index] if index < len(args) else self._fresh())
+                    for index, param in enumerate(self.enum_generics.get(base, []))
+                }
                 for field_ty, arg in zip(fields, call.args):
-                    self._infer(arg, env, field_ty)
-            return ast.TypeName(call.line, call.col, base, args)
+                    wanted = (
+                        _substitute_type(field_ty, mapping) if mapping else field_ty
+                    )
+                    self._infer(arg, env, wanted)
+                if not args and mapping:
+                    args = [
+                        _resolve_type(mapping[param.name], self.substitution)
+                        for param in self.enum_generics.get(base, [])
+                    ]
+                return ast.TypeName(call.line, call.col, base, args)
         func_ty = _resolve_type(self._infer(func, env), self.substitution)
         if isinstance(func_ty, ast.TypeFn):
             for wanted, arg in zip(func_ty.params, call.args):
@@ -1028,6 +1363,16 @@ class _ExpressionInferrer:
         self, call: ast.MethodCall, env: Mapping[str, ast.Type]
     ) -> ast.Type | None:
         receiver = self._infer(call.receiver, env)
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "Vec"
+            and receiver.args
+            and call.method in {"push", "insert"}
+        ):
+            value_arg = call.args[-1] if call.args else None
+            if value_arg is not None:
+                self._infer(value_arg, env, receiver.args[0])
+            return _atomic("()")
         for arg in call.args:
             self._infer(arg, env)
         if (
@@ -1060,9 +1405,7 @@ class _ExpressionInferrer:
                 }
                 for param_ty, arg in zip(params, call.args):
                     wanted = _substitute_type(param_ty, mapping) if param_ty else None
-                    actual = self._infer(arg, env, wanted)
-                    if wanted is not None and actual is not None:
-                        self._unify(wanted, actual, arg)
+                    self._infer(arg, env, wanted)
                 return _substitute_type(ret, mapping)
         if call.method in {"len", "chars_count", "byte_len"}:
             return _atomic("usize")
@@ -1094,8 +1437,17 @@ class _ExpressionInferrer:
             param.name: arg
             for param, arg in zip(self.struct_generics.get(base, []), args)
         }
+        known = self.struct_fields.get(base)
         for name, value in literal.fields:
-            field_ty = self.struct_fields.get(base, {}).get(name)
+            field_ty = known.get(name) if known is not None else None
+            if known is not None and name not in known:
+                suggestion = suggestion_text(name, set(known))
+                message = f"unknown field `{name}` on `{base}`"
+                if suggestion:
+                    message += f"; {suggestion}"
+                self._report(_API_ERROR, message, literal)
+                self._infer(value, env)
+                continue
             wanted = _substitute_type(field_ty, mapping) if field_ty else None
             self._infer(value, env, wanted)
         return ast.TypeName(literal.line, literal.col, base, args)
@@ -1109,6 +1461,13 @@ def _iter_stmts(block: ast.Block | None) -> Iterator[ast.Stmt]:
         nested = getattr(stmt, "body", None)
         if isinstance(nested, ast.Block):
             yield from _iter_stmts(nested)
+
+
+def _strip_parens(expr: ast.Expr) -> ast.Expr:
+    """Return the expression behind any number of `(...)` wrappers."""
+    while isinstance(expr, ast.Paren):
+        expr = expr.inner
+    return expr
 
 
 def _int_literal_type(expr: ast.LitInt) -> ast.TypeName:
@@ -1273,22 +1632,32 @@ def _trait_satisfied(
 def typecheck_assignment_diagnostics(
     program: ast.Program,
 ) -> tuple[TypeDiagnostic, ...]:
-    """Return only diagnostics rooted at an assignment statement.
+    """Return diagnostics a `check` run can trust before translation.
 
     The expression inferrer is deliberately small; its whole-program
-    diagnostics include known gaps around references and trait objects. The
-    `check` command uses this narrower view so a reassignment mismatch is
-    reported without turning those gaps into false failures.
+    diagnostics include known gaps around references and trait objects. This
+    view keeps mismatches rooted at an assignment or an operand/annotation
+    site, which is where a real language error lives, and drops the remaining
+    unresolved-shape noise.
     """
     result = typecheck_infer_expressions(program)
-    positions = {
-        (node.line, node.col)
-        for node in _walk(program)
-        if isinstance(node, (ast.Assign, ast.CompoundAssign))
+    origins = {
+        "Assign",
+        "CompoundAssign",
+        "Binary",
+        "Unary",
+        "Cast",
+        "Index",
+        "MacroCall",
+        "Return",
+        "While",
+        "StructLiteral",
+        "Closure",
+        "Call",
+        "MethodCall",
+        "context",
     }
-    return tuple(
-        item for item in result.diagnostics if (item.line, item.col) in positions
-    )
+    return tuple(item for item in result.diagnostics if item.origin in origins)
 
 
 def typecheck_enforce_trait_bounds(
