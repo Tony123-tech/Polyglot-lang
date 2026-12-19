@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4888%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -74,8 +74,9 @@ page claims only what the exporter writes.
 - **Language edges that are tested, not implied.** Scalar `&mut` writes through
   to the caller, nested struct patterns and or-pattern guards, a `fn(A) -> R`
   value as a parameter or local, `std::cmp` over two values, and UTF-8 byte
-  `len` all run on the lanes that claim them. The per-lane matrix and the
-  refusals are in [docs/language-edges.md](docs/language-edges.md).
+  `len` all run on the lanes that claim them, and list/dictionary comprehensions
+  lower to tested iterator chains on Python and native. The per-lane matrix and
+  the refusals are in [docs/language-edges.md](docs/language-edges.md).
 - **A GUI stack with no toolkit underneath.** `std:gui` is opt-in: a
   packed-ARGB software raster, an embedded 8x8 bitmap font plus `.fnt`,
   XBM and BDF external-font loaders, a
@@ -162,8 +163,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 5080 passed, 0 skipped, 849 deselected
-(`pytest -q`, 5080 of 5929 collected; about twenty minutes on an 8-core VM
+**Current test status:** 5085 passed, 0 skipped, 849 deselected
+(`pytest -q`, 5085 of 5934 collected; about twenty minutes on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

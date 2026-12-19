@@ -3636,6 +3636,10 @@ _FS_HELPERS = frozenset(
         "__fs_append_text",
         "__fs_exists",
         "__fs_remove",
+        "__fs_create_dir",
+        "__fs_metadata_size",
+        "__fs_is_file",
+        "__fs_is_dir",
     }
 )
 
@@ -3684,12 +3688,64 @@ def _host_fs_remove(path: str) -> _Result:
     return _fs_result("remove", path, lambda: Path(path).unlink())
 
 
+def _host_fs_create_dir(path: str) -> _Result:
+    from pathlib import Path
+
+    return _fs_result(
+        "create_dir", path, lambda: Path(path).mkdir(parents=True, exist_ok=True)
+    )
+
+
+def _host_fs_metadata_size(path: str) -> _Result:
+    from pathlib import Path
+
+    return _fs_result("metadata", path, lambda: Path(path).stat().st_size)
+
+
+def _host_fs_is_file(path: str) -> bool:
+    from pathlib import Path
+
+    return Path(path).is_file()
+
+
+def _host_fs_is_dir(path: str) -> bool:
+    from pathlib import Path
+
+    return Path(path).is_dir()
+
+
+def _host_time_now_ms() -> int:
+    import time
+
+    return time.time_ns() // 1_000_000
+
+
+def _host_time_now_ns() -> int:
+    import time
+
+    return time.time_ns()
+
+
+def _host_time_sleep_ms(millis: int) -> None:
+    import time
+
+    if millis > 0:
+        time.sleep(millis / 1000.0)
+
+
 _FS_HOST_FUNCTIONS = {
     "__fs_read_text": _host_fs_read_text,
     "__fs_write_text": _host_fs_write_text,
     "__fs_append_text": _host_fs_append_text,
     "__fs_exists": _host_fs_exists,
     "__fs_remove": _host_fs_remove,
+    "__fs_create_dir": _host_fs_create_dir,
+    "__fs_metadata_size": _host_fs_metadata_size,
+    "__fs_is_file": _host_fs_is_file,
+    "__fs_is_dir": _host_fs_is_dir,
+    "__time_now_ms": _host_time_now_ms,
+    "__time_now_ns": _host_time_now_ns,
+    "__time_sleep_ms": _host_time_sleep_ms,
 }
 
 

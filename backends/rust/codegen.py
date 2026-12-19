@@ -324,7 +324,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration as StdDuration, Instant, SystemTime, UNIX_EPOCH};
 
 // The text queries answer -1 when the needle is absent, which is what the
 // python lane does; Rust's `find` answers Option<usize>.
@@ -401,6 +401,31 @@ fn __fs_error(operation: &str, path: &str, error: &std::io::Error) -> String {
     format!("{} {}: {}", operation, __fs_py_repr(path), error)
 }
 
+// Compiler-reserved host seam for std:time. Wall time in
+// milliseconds/nanoseconds, and a blocking sleep. A negative sleep is a no-op.
+#[allow(dead_code)]
+fn __time_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(StdDuration::ZERO)
+        .as_millis() as i64
+}
+
+#[allow(dead_code)]
+fn __time_now_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(StdDuration::ZERO)
+        .as_nanos() as i64
+}
+
+#[allow(dead_code)]
+fn __time_sleep_ms(millis: i64) {
+    if millis > 0 {
+        std::thread::sleep(StdDuration::from_millis(millis as u64));
+    }
+}
+
 #[allow(dead_code)]
 fn __fs_read_text(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| __fs_error("read", &path, &e))
@@ -430,6 +455,28 @@ fn __fs_exists(path: String) -> bool {
 #[allow(dead_code)]
 fn __fs_remove(path: String) -> Result<(), String> {
     fs::remove_file(&path).map_err(|e| __fs_error("remove", &path, &e))
+}
+
+#[allow(dead_code)]
+fn __fs_create_dir(path: String) -> Result<(), String> {
+    fs::create_dir_all(&path).map_err(|e| __fs_error("create_dir", &path, &e))
+}
+
+#[allow(dead_code)]
+fn __fs_metadata_size(path: String) -> Result<i64, String> {
+    fs::metadata(&path)
+        .map(|meta| meta.len() as i64)
+        .map_err(|e| __fs_error("metadata", &path, &e))
+}
+
+#[allow(dead_code)]
+fn __fs_is_file(path: String) -> bool {
+    std::path::Path::new(&path).is_file()
+}
+
+#[allow(dead_code)]
+fn __fs_is_dir(path: String) -> bool {
+    std::path::Path::new(&path).is_dir()
 }
 
 #[allow(dead_code)]
@@ -1294,7 +1341,7 @@ impl PolyglotReactor {
             let timeout = {
                 let state = self.state.lock().unwrap();
                 if !state.queue.is_empty() {
-                    Some(Duration::ZERO)
+                    Some(StdDuration::ZERO)
                 } else {
                     state.timers.peek().map(|timer| {
                         timer
@@ -1304,7 +1351,7 @@ impl PolyglotReactor {
                 }
             };
 
-            if timeout == Some(Duration::ZERO) {
+            if timeout == Some(StdDuration::ZERO) {
                 continue;
             }
 
@@ -1333,7 +1380,7 @@ impl PolyglotReactor {
 }
 
 struct PolyglotSleep {
-    delay: Duration,
+    delay: StdDuration,
     deadline: Option<Instant>,
 }
 
@@ -1360,7 +1407,7 @@ impl Future for PolyglotSleep {
 fn polyglot_sleep_ms(ms: i64) -> impl Future<Output = ()> + Send {
     let millis = ms.max(0) as u64;
     PolyglotSleep {
-        delay: Duration::from_millis(millis),
+        delay: StdDuration::from_millis(millis),
         deadline: None,
     }
 }
@@ -1702,7 +1749,7 @@ fn await_with_timeout(
     } else {
         0.0
     };
-    let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+    let deadline = Instant::now() + StdDuration::from_secs_f64(seconds);
     let wake = Arc::new(PolyglotSyncWake {
         flag: Mutex::new(false),
         condvar: Condvar::new(),
@@ -5605,6 +5652,19 @@ class RustCodegen:
             return expr.path == "vec"
         if isinstance(expr, Paren):
             return self._is_vec_expr(expr.inner)
+        if isinstance(expr, MethodCall) and expr.method in {
+            "map",
+            "filter",
+            "take_while",
+            "skip_while",
+            "chain",
+            "zip",
+            "enumerate",
+            "collect",
+            "flatten",
+            "clone",
+        }:
+            return self._is_vec_expr(expr.receiver)
         return False
 
     def _slice_receiver(self, expr: Expr, emitted: str) -> str:

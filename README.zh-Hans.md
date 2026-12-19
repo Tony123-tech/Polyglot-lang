@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=d7b037983c95 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=c1fab28a7911 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4888%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -69,8 +69,9 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
   被一句「支持」带过去。
 - **语言边界有测试，不是口头声明。** 标量 `&mut` 写回调用方、嵌套 struct
   pattern 和 or-pattern guard、`fn(A) -> R` 作为参数和局部值、`std::cmp` 两值
-  比较、UTF-8 字节 `len`，都在声称支持的后端上真正运行。逐后端矩阵和拒绝清单在
-  [docs/language-edges.md](docs/language-edges.md)。
+  比较、UTF-8 字节 `len`，都在声称支持的后端上真正运行；list/dictionary
+  comprehension 也会在 Python 和 native 上 lower 成经过测试的 iterator chain。
+  逐后端矩阵和拒绝清单在 [docs/language-edges.md](docs/language-edges.md)。
 - **底层没有 toolkit 的 GUI stack。** `std:gui` 是 opt-in：packed-ARGB 软件
   raster、内嵌 8x8 bitmap 字体与外部 `.fnt`/XBM/BDF 字体加载器、panel/label/button/text-box 树，连 column/grid
   布局、拖拽手势、tween 动画、渐变、hit testing、focus、键盘路由和 PPM 截图。`polyglot window` 通过 C presenter 打开真正的 X11
@@ -141,8 +142,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 5080 passed, 0 skipped, 849 deselected
-（`pytest -q`，收集 5929 个之中跑 5080 个；在 8 核 VM 上约二十分钟，`cargo`
+**当前测试状态：** 5085 passed, 0 skipped, 849 deselected
+（`pytest -q`，收集 5934 个之中跑 5085 个；在 8 核 VM 上约二十分钟，`cargo`
 能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

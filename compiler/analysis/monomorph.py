@@ -1741,6 +1741,17 @@ class Monomorphizer:
         if isinstance(expr, ast.Call):
             return self._infer_call_type(expr, env)
         if isinstance(expr, ast.MethodCall):
+            if expr.method in {
+                "map",
+                "filter",
+                "take_while",
+                "skip_while",
+                "collect",
+                "flatten",
+            }:
+                element = self._vec_element_type(expr, env)
+                if element is not None:
+                    return ast.TypeName(expr.line, expr.col, "Vec", [element])
             return self._infer_method_type(expr, env)
         if isinstance(expr, ast.Field):
             receiver = self._infer_expr_type(expr.receiver, env)
@@ -1777,6 +1788,11 @@ class Monomorphizer:
             return self._infer_expr_type(expr.start, env) or self._infer_expr_type(
                 expr.end, env
             )
+        if isinstance(expr, ast.TupleExpr):
+            elements = [self._infer_expr_type(item, env) for item in expr.elems]
+            if any(element is None for element in elements):
+                return None
+            return ast.TypeTuple(expr.line, expr.col, elements)
         if isinstance(expr, (ast.ArrayExpr, ast.RepeatArray)):
             if isinstance(expr, ast.ArrayExpr) and expr.elems:
                 element = self._infer_expr_type(expr.elems[0], env)
@@ -1803,6 +1819,56 @@ class Monomorphizer:
             return ast.TypeName(expr.line, expr.col, "Result", [])
         if isinstance(expr, ast.Try):
             return self._infer_expr_type(expr.expr, env)
+        return None
+
+    def _vec_element_type(
+        self, expr: ast.Expr, env: dict[str, ast.Type]
+    ) -> ast.Type | None:
+        """Best-effort element type of a Vec-valued expression.
+
+        Used only to seed generic calls such as `dict_from_pairs`; returning
+        None is always safe because the caller then falls back to the default
+        type instead of guessing wrong.
+        """
+        if isinstance(expr, ast.Ident):
+            ty = env.get(expr.name)
+            if isinstance(ty, ast.TypeName) and ty.name == "Vec" and ty.args:
+                return ty.args[0]
+            return None
+        if isinstance(expr, ast.MacroCall) and expr.path == "vec" and expr.args:
+            return self._infer_expr_type(expr.args[0], env)
+        if isinstance(expr, ast.ArrayExpr) and expr.elems:
+            return self._infer_expr_type(expr.elems[0], env)
+        if isinstance(expr, ast.Index):
+            return self._infer_expr_type(expr.receiver, env)
+        if isinstance(expr, ast.MethodCall):
+            receiver = expr.receiver
+            if expr.method == "clone":
+                return self._vec_element_type(receiver, env)
+            if expr.method in {"filter", "take_while", "skip_while"}:
+                return self._vec_element_type(receiver, env)
+            if (
+                expr.method == "map"
+                and expr.args
+                and isinstance(expr.args[0], ast.Closure)
+            ):
+                closure = expr.args[0]
+                inner = dict(env)
+                element = self._vec_element_type(receiver, env)
+                if closure.params and isinstance(closure.params[0][0], ast.PatIdent):
+                    inner[closure.params[0][0].name] = element
+                return self._infer_expr_type(closure.body, inner)
+            if expr.method in {"collect", "flatten"}:
+                outer = self._vec_element_type(receiver, env)
+                if expr.method == "flatten":
+                    if (
+                        isinstance(outer, ast.TypeName)
+                        and outer.name == "Vec"
+                        and outer.args
+                    ):
+                        return outer.args[0]
+                    return None
+                return outer
         return None
 
     def _infer_call_type(
@@ -1885,9 +1951,9 @@ class Monomorphizer:
     ) -> ast.Type | None:
         inner = dict(env)
         for stmt in block.stmts:
-            if isinstance(stmt, ast.LetStmt) and stmt.ty is not None:
-                inner[stmt.pattern.name] = (
-                    stmt.ty if isinstance(stmt.pattern, ast.PatIdent) else None
+            if isinstance(stmt, ast.LetStmt) and isinstance(stmt.pattern, ast.PatIdent):
+                inner[stmt.pattern.name] = stmt.ty or self._infer_expr_type(
+                    stmt.value, inner
                 )
         return self._infer_expr_type(block.tail, inner)
 

@@ -177,3 +177,11 @@ impl Counter {
         Some(self.names[best].clone())
     }
 }
+
+pub fn dict_from_pairs<K, V>(pairs: Vec<(K, V)>) -> HashMap<K, V> {
+    let mut out: HashMap<K, V> = HashMap::new();
+    for pair in pairs {
+        out.insert(pair.0, pair.1);
+    }
+    out
+}

@@ -27,6 +27,10 @@ HOST_CALLS = (
     "__fs_append_text(path, contents)",
     "__fs_exists(path)",
     "__fs_remove(path)",
+    "__fs_create_dir(path)",
+    "__fs_metadata_size(path)",
+    "__fs_is_file(path)",
+    "__fs_is_dir(path)",
 )
 
 FS_FUNCTIONS = (
@@ -38,6 +42,10 @@ FS_FUNCTIONS = (
     "read_text_or",
     "write_text_if_missing",
     "read_text_nonempty",
+    "create_dir",
+    "metadata_size",
+    "is_file",
+    "is_dir",
 )
 
 
@@ -60,7 +68,7 @@ def _python_ns(tmp_path: Path, module: str = "fs") -> dict:
 
 
 def test_source_declares_exact_host_seam_calls():
-    """MARKED source check: asserts the five seam calls exist; performs no I/O."""
+    """MARKED source check: asserts every seam call exists; performs no I/O."""
     text = FS_SOURCE.read_text(encoding="utf-8")
     assert text.startswith("// std:fs — practical file helpers returning Result")
     for call in HOST_CALLS:

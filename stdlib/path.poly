@@ -1,0 +1,163 @@
+// std:path — lexical path helpers that do not touch the filesystem.
+//
+// Paths are normalized to `/` for inspection, so the same helpers work for
+// POSIX and Windows spellings. `normalize` is lexical: it never resolves `..`
+// against the filesystem, and it preserves a leading `/` (or a drive prefix
+// such as `C:` written as its first component).
+
+pub fn to_slash(path: String) -> String {
+    path.replace("\\", "/")
+}
+
+fn has_drive(path: String) -> bool {
+    let text = to_slash(path);
+    let pieces = text.split(":");
+    pieces.len() > 1 && pieces[0].len() == 1 && text.contains(":/")
+}
+
+pub fn is_absolute(path: String) -> bool {
+    let text = to_slash(path);
+    text.starts_with("/") || has_drive(text)
+}
+
+pub fn join_path(parts: Vec<String>) -> String {
+    let mut out = String::new();
+    for part in parts {
+        if part.is_empty() { continue; }
+        let piece = to_slash(part);
+        if out.is_empty() {
+            out = piece;
+        } else if piece.starts_with("/") {
+            out = piece;
+        } else if out.ends_with("/") {
+            out = out + piece;
+        } else {
+            out = out + "/" + piece;
+        }
+    }
+    out
+}
+
+pub fn join_pair(first: String, second: String) -> String {
+    join_path(vec![first, second])
+}
+
+pub fn basename(path: String) -> String {
+    let text = to_slash(path);
+    let mut name = String::new();
+    for part in text.split("/") {
+        if !part.is_empty() { name = part; }
+    }
+    name
+}
+
+pub fn parent(path: String) -> Option<String> {
+    let text = normalize(path);
+    if !text.contains("/") { return None; }
+    let pieces = text.split("/");
+    let count = pieces.len();
+    if count <= 1 { return None; }
+    let mut folder = String::new();
+    let mut index = 0;
+    while index + 1 < count {
+        let part = pieces[index].clone();
+        if part.is_empty() {
+            if index == 0 { folder = "/".to_string(); }
+        } else {
+            if !folder.is_empty() && !folder.ends_with("/") {
+                folder = folder + "/";
+            }
+            folder = folder + &part;
+        }
+        index = index + 1;
+    }
+    if folder.is_empty() { None } else { Some(folder) }
+}
+
+pub fn dirname(path: String) -> String {
+    match parent(path) {
+        Some(value) => value,
+        None => ".".to_string(),
+    }
+}
+
+pub fn extension(path: String) -> String {
+    let name = basename(path);
+    if !name.contains(".") { return "".to_string(); }
+    if name.starts_with(".") {
+        let hidden_parts = name.split(".");
+        if hidden_parts.len() <= 2 { return "".to_string(); }
+    }
+    let mut last = String::new();
+    for part in name.split(".") {
+        last = part;
+    }
+    last
+}
+
+pub fn stem(path: String) -> String {
+    let name = basename(path);
+    let ext = extension(name.clone());
+    if ext.is_empty() { return name; }
+    let mut out = String::new();
+    let mut count = 0;
+    let total = name.split(".").len();
+    for part in name.split(".") {
+        count = count + 1;
+        if count < total {
+            if count > 1 { out = out + "."; }
+            out = out + &part;
+        }
+    }
+    out
+}
+
+pub fn with_extension(path: String, ext: String) -> String {
+    let root = stem(path.clone());
+    let folder = dirname(path);
+    let name = if ext.is_empty() { root } else { root + "." + ext };
+    if folder == "." { name } else { join_pair(folder, name) }
+}
+
+pub fn normalize(path: String) -> String {
+    let text = to_slash(path);
+    let absolute = text.starts_with("/");
+    let drive = !absolute && has_drive(text.clone());
+    let mut pieces: Vec<String> = Vec::new();
+    let mut index = 0;
+    for piece in text.split("/") {
+        if drive && index == 0 {
+            index = 1;
+            continue;
+        }
+        index = index + 1;
+        if piece.is_empty() || piece == "." { continue; }
+        if piece == ".." {
+            if !pieces.is_empty() && pieces[pieces.len() - 1] != ".." {
+                pieces.pop();
+            } else if !absolute {
+                pieces.push(piece);
+            }
+        } else {
+            pieces.push(piece);
+        }
+    }
+    let mut joined = String::new();
+    let mut first = true;
+    for piece in pieces {
+        if !first { joined = joined + "/"; }
+        joined = joined + &piece;
+        first = false;
+    }
+    if absolute {
+        if joined.is_empty() { "/".to_string() } else { "/" + joined }
+    } else if drive {
+        let mut prefix = to_slash(text).split(":");
+        let root = prefix[0].clone();
+        if joined.is_empty() { root + ":" } else { join_pair(root + ":", joined) }
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}

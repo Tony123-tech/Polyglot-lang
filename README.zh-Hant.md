@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=d7b037983c95 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=c1fab28a7911 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4888%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -65,7 +65,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
   Zig 同 C99 係要自己開嘅研究模式，佢哋嘅限制係寫落文件，唔係用一句「支援」帶過。
 - **語言邊界有測試，唔係口講。** 標量 `&mut` 寫回 caller、嵌套 struct pattern
   同 or-pattern guard、`fn(A) -> R` 做參數同 local、`std::cmp` 兩值比較、UTF-8
-  byte `len`，喺有聲稱嘅 lane 上面真係跑。逐 lane 矩陣同拒絕清單喺
+  byte `len`，喺有聲稱嘅 lane 上面真係跑；list/dictionary comprehension 亦喺
+  Python 同 native 上面 lower 成有測試嘅 iterator chain。逐 lane 矩陣同拒絕清單喺
   [docs/language-edges.md](docs/language-edges.md)。
 - **冇 toolkit 喺底層嘅 GUI stack。** `std:gui` 係 opt-in：packed-ARGB 軟件
   raster、內嵌 8x8 bitmap 字型與外部 `.fnt`/XBM/BDF 字型載入器、panel/label/button/text-box 樹，連 column/grid
@@ -135,8 +136,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 5080 passed, 0 skipped, 849 deselected
-（`pytest -q`，收集到 5929 個之中跑 5080 個；喺 8 核 VM 上大約二十分鐘，`cargo`
+**目前測試狀態：** 5085 passed, 0 skipped, 849 deselected
+（`pytest -q`，收集到 5934 個之中跑 5085 個；喺 8 核 VM 上大約二十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

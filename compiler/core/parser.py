@@ -2156,6 +2156,10 @@ class Parser:
             self.advance()
             return ArrayExpr(tok.line, tok.col, [])
         first = self.parse_expr()
+        if self.check(TokenType.FOR):
+            clauses = self._parse_comprehension_clauses()
+            self.expect(TokenType.RBRACKET)
+            return self._desugar_comprehension(tok, first, clauses)
         if self.eat(TokenType.SEMI):
             count = self.parse_expr()
             self.expect(TokenType.RBRACKET)
@@ -2167,6 +2171,113 @@ class Parser:
             elems.append(self.parse_expr())
         self.expect(TokenType.RBRACKET)
         return ArrayExpr(tok.line, tok.col, elems)
+
+    def _parse_comprehension_clauses(self) -> list[tuple[str, Pattern | None, Expr]]:
+        """Read `for PAT in EXPR` and trailing `if EXPR` clauses."""
+        clauses: list[tuple[str, Pattern | None, Expr]] = []
+        while self.eat(TokenType.FOR):
+            pattern = self.parse_pattern()
+            self.expect(TokenType.IN)
+            iterable = self.parse_expr()
+            clauses.append(("for", pattern, iterable))
+            while self.eat(TokenType.IF):
+                clauses.append(("if", None, self.parse_expr()))
+        return clauses
+
+    def _dict_comprehension_ahead(self) -> bool:
+        """True when the `{` at the cursor is `{key => value for ...}`.
+
+        A `=>` at depth one (directly inside this brace) cannot occur in an
+        ordinary block: match arms sit one level deeper in their own braces.
+        """
+        depth = 0
+        j = self.i
+        while j < len(self.tokens):
+            token = self.tokens[j]
+            if token.type in (TokenType.LBRACE, TokenType.LPAREN, TokenType.LBRACKET):
+                depth += 1
+            elif token.type in (
+                TokenType.RBRACE,
+                TokenType.RPAREN,
+                TokenType.RBRACKET,
+            ):
+                depth -= 1
+                if depth == 0:
+                    return False
+            elif token.type == TokenType.FATARROW and depth == 1:
+                return True
+            j += 1
+        return False
+
+    def _parse_dict_comprehension(self, tok: Token) -> Expr:
+        """Parse `{key => value for ...}` and lower it onto `dict_from_pairs`."""
+        self.advance()  # '{'
+        key = self.parse_expr()
+        self.expect(TokenType.FATARROW)
+        value = self.parse_expr()
+        if not self.check(TokenType.FOR):
+            self.error("expected `for` in a dictionary comprehension")
+        clauses = self._parse_comprehension_clauses()
+        self.expect(TokenType.RBRACE)
+        # A bare variable used as the key would be moved into the tuple before
+        # the value expression can read it, so keep the key by cloning it.
+        if isinstance(key, Ident):
+            key = MethodCall(key.line, key.col, key, "clone", [])
+        pair = TupleExpr(tok.line, tok.col, [key, value])
+        items = self._desugar_comprehension(tok, pair, clauses)
+        return Call(
+            tok.line, tok.col, Ident(tok.line, tok.col, "dict_from_pairs"), [items]
+        )
+
+    def _desugar_comprehension(
+        self,
+        tok: Token,
+        head: Expr,
+        clauses: list[tuple[str, Pattern | None, Expr]],
+    ) -> Expr:
+        """Lower `[head for pat in source if cond ...]` onto iterator adapters.
+
+        The expression becomes `source.filter(..).map(..)`; a nested `for`
+        becomes `map(..).flatten()`, which the Vec adapters already lower. This
+        keeps one AST shape and lets every backend that supports those adapters
+        run it.
+        """
+        line, col = tok.line, tok.col
+
+        def pipeline(index: int, pattern: Pattern, source: Expr) -> Expr:
+            while index < len(clauses) and clauses[index][0] == "if":
+                cond = clauses[index][2]
+                source = MethodCall(
+                    line,
+                    col,
+                    source,
+                    "filter",
+                    [Closure(line, col, [(pattern, None)], cond)],
+                )
+                index += 1
+            if index == len(clauses):
+                return MethodCall(
+                    line,
+                    col,
+                    source,
+                    "map",
+                    [Closure(line, col, [(pattern, None)], head)],
+                )
+            inner_pattern = clauses[index][1]
+            assert inner_pattern is not None
+            inner = pipeline(index + 1, inner_pattern, clauses[index][2])
+            nested = MethodCall(
+                line,
+                col,
+                source,
+                "map",
+                [Closure(line, col, [(pattern, None)], inner)],
+            )
+            return MethodCall(line, col, nested, "flatten", [])
+
+        first_pattern = clauses[0][1]
+        assert first_pattern is not None
+        return pipeline(1, first_pattern, clauses[0][2])
 
     def parse_prefix(self) -> Expr:
         tok = self.peek()
@@ -2353,6 +2464,10 @@ class Parser:
                 self._no_struct_literal -= 1
             body = self.parse_block()
             return For(tok.line, tok.col, pattern, iter_expr, body, loop_label)
+
+        # dictionary comprehension, before the ordinary block reading
+        if tok.type == TokenType.LBRACE and self._dict_comprehension_ahead():
+            return self._parse_dict_comprehension(tok)
 
         # block expression
         if tok.type == TokenType.LBRACE:

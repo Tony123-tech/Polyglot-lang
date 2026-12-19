@@ -1,0 +1,74 @@
+// std:time — wall-clock helpers with a small Duration value.
+//
+// `now_ms`/`now_ns` read the host clock; `sleep_blocking_ms` stalls the
+// current thread (the language-level `sleep_ms` is the async future).
+// The python and native lanes carry the compiler-reserved host seam; the
+// c99/zig/wasm lanes do not implement it, so this module is opt-in rather than
+// part of `std:prelude`.
+
+#[derive(Clone)]
+pub struct Duration {
+    millis: i64,
+}
+
+impl Duration {
+    fn from_millis(value: i64) -> Duration {
+        Duration { millis: value }
+    }
+
+    fn from_secs(value: i64) -> Duration {
+        Duration { millis: value * 1000 }
+    }
+
+    fn as_millis(&self) -> i64 {
+        self.millis
+    }
+
+    fn as_secs(&self) -> i64 {
+        self.millis / 1000
+    }
+
+    fn is_zero(&self) -> bool {
+        self.millis == 0
+    }
+
+    fn add(&self, other: Duration) -> Duration {
+        Duration { millis: self.millis + other.millis }
+    }
+
+    fn sub(&self, other: Duration) -> Duration {
+        Duration { millis: self.millis - other.millis }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    __time_now_ms()
+}
+
+pub fn now_ns() -> i64 {
+    __time_now_ns()
+}
+
+pub fn sleep_blocking_ms(millis: i64) {
+    __time_sleep_ms(millis)
+}
+
+pub fn elapsed_ms(start: i64) -> i64 {
+    now_ms() - start
+}
+
+pub fn duration_ms(value: i64) -> Duration {
+    Duration::from_millis(value)
+}
+
+pub fn duration_secs(value: i64) -> Duration {
+    Duration::from_secs(value)
+}
+
+pub fn format_duration(value: Duration) -> String {
+    let hours = value.as_millis() / 3600000;
+    let minutes = (value.as_millis() % 3600000) / 60000;
+    let seconds = (value.as_millis() % 60000) / 1000;
+    let millis = value.as_millis() % 1000;
+    format!("{}h {}m {}s {}ms", hours, minutes, seconds, millis)
+}

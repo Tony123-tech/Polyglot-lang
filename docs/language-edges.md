@@ -26,6 +26,10 @@ syntax parses.** A lane that has no representation says so by name.
 | Labelled `break` / `continue` | ✅ | ✅ | ✅ | — | — |
 | User `IntoIterator` drives `for` | ✅ | ✅ | — | — | — |
 | Fixed array of scalars | ✅ | ✅ | ✅ | — | — |
+| List comprehension `[f(x) for x in xs if p(x)]` | ✅ | ✅ | — | — | — |
+| Dictionary comprehension `{k => v for ...}` | ✅ | ✅ | — | — | — |
+| `std:path` lexical helpers | ✅ | ✅ | — | — | — |
+| `std:time` clock and `Duration` | ✅ | ✅ | — | — | — |
 | Unit-only `#[repr(C)]` enum across a call | ✅ | ✅ | ✅ | — | — |
 
 `—` means "not lowered or not claimed here", not "forbidden by the language". A
@@ -40,6 +44,35 @@ The tests behind these rows:
 .venv/bin/python -m pytest -q tests/test_tier3_language_edges.py
 .venv/bin/python -m pytest -q tests/test_c99_backend.py tests/test_tier2_language_basics.py
 ```
+
+## Comprehensions and the opt-in stdlib
+
+Both comprehension forms lower to the same iterator chain a hand-written
+program would build, so there is no separate evaluator to drift:
+
+```polyglot
+let xs = vec![1, 2, 3, 4];
+let ys = [x * 2 for x in xs.clone() if x > 2];
+let zs = [(x + y) for x in xs.clone() for y in vec![10, 20] if y == 20];
+
+include!("std:prelude");
+let names = {x.to_string() => x * 2 for x in xs};
+```
+
+A `for` clause consumes its source like an ordinary loop, so a second use needs
+`.clone()`; a second `for` clause flattens one level; `if` clauses run in source
+order. A dictionary comprehension inserts into a `HashMap`, and a later
+duplicate key wins. A bare variable key is cloned before the value expression,
+which is what keeps `{w => w.len() for w in words}` from moving `w` too early.
+The tests are `tests/test_comprehensions.py`.
+
+`std:path` is lexical only — it never touches the filesystem — and accepts both
+`/` and `\` spellings, including a `C:` drive prefix in `normalize` and
+`is_absolute`. `std:time` exposes `now_ms`, `now_ns`, `sleep_blocking_ms`, and a
+small `Duration`; its `__time_*` host seam exists on Python and native only.
+Neither module is in `std:prelude`, because C99, Zig and WASM have no seam for
+them and would otherwise fail on the include rather than at the call. The tests
+are `tests/test_stdlib_path_time.py`, and both lanes print the same values.
 
 ## Nested data and patterns
 

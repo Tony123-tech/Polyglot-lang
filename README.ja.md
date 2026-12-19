@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=d7b037983c95 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=c1fab28a7911 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-4888%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -75,7 +75,8 @@ exporter が実際に書くものだけを主張します。
 - **言語の境界も主張ではなくテストで示す。** スカラー `&mut` の呼び出し元への
   書き戻し、ネストした struct pattern と or-pattern guard、`fn(A) -> R` の引数と
   ローカル値、`std::cmp` の 2 値比較、UTF-8 バイト長の `len` は、対応を主張する
-  レーンで実際に動きます。レーン別の表と拒否一覧は
+  レーンで実際に動きます。list/dictionary comprehension も Python と native で
+  テスト済みの iterator chain に lower されます。レーン別の表と拒否一覧は
   [docs/language-edges.md](docs/language-edges.md) にあります。
 - **下に toolkit を持たない GUI スタック。** `std:gui` は opt-in です。
   packed-ARGB のソフトウェアラスタ、埋め込み 8x8 ビットマップフォントと
@@ -159,8 +160,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5080 passed, 0 skipped, 849 deselected
-（`pytest -q`、収集 5929 件のうち 5080 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5085 passed, 0 skipped, 849 deselected
+（`pytest -q`、収集 5934 件のうち 5085 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

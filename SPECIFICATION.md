@@ -1216,6 +1216,18 @@ This section is normative. Each entry MUST reference the requirement or platform
   subset has no stack switching. `resume`/`send` are wired on all four lanes;
   `yield from` forwards a `send` into the delegated generator there too. See
   8.23.43, 10.297 and 10.301.
+- **10.302** The shared front end lowers a list comprehension to the same
+  `filter`/`map`/`flatten` Vec adapters a hand-written chain would use, and a
+  dictionary comprehension to that chain plus `dict_from_pairs` from
+  `std:collections`; no backend sees a new expression node. The native lane
+  therefore inherits Rust iterator ownership, and the python lane evaluates the
+  same chain over its list runtime. `dict_from_pairs<K, V>` relies on the
+  monomorphizer's tuple and adapter inference rather than on an explicit
+  turbofish at the call site. `std:path` and `std:time` are opt-in modules, not
+  part of `std:prelude`: both are lexical/host-seam code limited to the python
+  and native lanes, while c99 and wasm have no `__time_*` seam and refuse
+  the calls with `E003`; Zig is outside the claimed subset and fails at build
+  time without a language-level diagnostic. See 8.23.44, 7.2.
 
 
 
@@ -1388,6 +1400,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker also unifies every `yield` value with `T`, and every `send` argument with `T`; a mismatch is reported as `E001`, and a `send` with the wrong arity as `E003`. A `send` lexically earlier than every `resume` on the same handle is reported as `E003`, because no executed path can have reached a suspension point. The c99, zig and wasm backends MUST compile a yielding function to a real generator with real suspension points, as specified in 10.301; emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297 and 10.301.
 - **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
 - **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
+- **8.23.44** A list comprehension `[head for pattern in source if condition ...]` MUST evaluate as `source.filter(|pattern| condition).map(|pattern| head)` for one `for` clause, with each `if` clause applied in source order. A second `for` clause MUST map the outer pipeline to an inner pipeline and flatten one level, so `[f(x, y) for x in xs for y in ys]` visits every pair. The source is consumed like a `for` loop; reusing the same binding afterwards is the ordinary use-after-move `E009`, and `.clone()` is the documented escape. A dictionary comprehension `{key => value for ...}` MUST use the same clause rules and insert each pair into a `HashMap`, with a later duplicate key replacing the earlier value. A bare variable used as a dictionary key MUST be cloned before the value expression runs, so `{w => w.len() for w in words}` does not move `w` out from under the value. The python and native lanes MUST lower both forms. C99 and WASM MUST refuse them with `E003` rather than silently dropping the iteration; Zig is outside the claimed subset and fails at `build-lib`, so it makes no `E003` promise here. See 10.302.
 - **8.23.43** A function that can suspend MUST be plannable as a suspend frame before any native lane emits it. The plan uses a `u32` program counter (`0` is the entry state, every `yield`/`await` takes `1..N`), the tags `Ready`, `Suspended`, `Completed` and `Panicked`, a per-function locals struct, and one input/output slot. The ownership surface is `Pin<Box<SuspendFrame<Out, In>>>`; a frame may outlive the caller's stack and may refer to its own locals, so it MUST NOT be a movable stack value. Only values read *after* a suspension are captured: a value read solely to compute the suspended expression stays on the ordinary stack, and a value defined after the suspension is not captured. `yield` and `await` share this contract.
 
 - **10.301** Native `yield` emission MUST preserve the generator's own
@@ -2169,7 +2182,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5080 passed, 0 skipped, 849 deselected, 5929 collected (about
+- `pytest -q`: 5085 passed, 0 skipped, 849 deselected, 5934 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug

@@ -150,6 +150,13 @@ HOST_CALL_ARITIES = {
     "__fs_append_text": 2,
     "__fs_exists": 1,
     "__fs_remove": 1,
+    "__fs_create_dir": 1,
+    "__fs_metadata_size": 1,
+    "__fs_is_file": 1,
+    "__fs_is_dir": 1,
+    "__time_now_ms": 0,
+    "__time_now_ns": 0,
+    "__time_sleep_ms": 1,
 }
 
 
