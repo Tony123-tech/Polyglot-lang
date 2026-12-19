@@ -53,6 +53,7 @@ from compiler.core.ast_nodes import (
     Path,
     PatIdent,
     PatRef,
+    PatTuple,
     PatWildcard,
     Program,
     ResultErr,
@@ -60,6 +61,7 @@ from compiler.core.ast_nodes import (
     Return,
     StructDecl,
     StructLiteral,
+    TupleExpr,
     TypeName,
     Unary,
     While,
@@ -297,6 +299,10 @@ class _Lowerer:
                 inner_env[stmt.pattern.name] = self._copy(
                     Ident, stmt.pattern, name=stmt.pattern.name
                 )
+            elif isinstance(stmt.pattern, PatTuple):
+                for sub in stmt.pattern.elems:
+                    if isinstance(sub, PatIdent):
+                        inner_env[sub.name] = self._copy(Ident, sub, name=sub.name)
             return self._copy(
                 For,
                 stmt,
@@ -328,6 +334,10 @@ class _Lowerer:
             raise self._unsupported("missing expression")
         if isinstance(expr, (LitInt, LitBool, LitFloat, LitStr)):
             return expr
+        if isinstance(expr, TupleExpr):
+            return self._copy(
+                TupleExpr, expr, elems=tuple(self._expr(e, env) for e in expr.elems)
+            )
         if isinstance(expr, Yield):
             return self._copy(Yield, expr, value=self._expr(expr.value, env))
         if isinstance(expr, YieldFrom):

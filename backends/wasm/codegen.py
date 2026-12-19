@@ -48,13 +48,16 @@ from compiler.core.ast_nodes import (
     MacroCall,
     Paren,
     PatIdent,
+    PatTuple,
     PatWildcard,
     Program,
     Return,
     TryBlock,
+    TupleExpr,
     Type,
     TypeMask,
     TypeName,
+    TypeTuple,
     TypeVector,
     Unary,
     UnionDecl,
@@ -166,18 +169,33 @@ def _wasm_type(ty: Type | None, node: Any | None = None) -> str | None:
         if ty.name in {"String", "str"}:
             return STR
         if ty.name in {"Iterator", "Generator"}:
-            if (
-                ty.args
-                and isinstance(ty.args[0], TypeName)
-                and ty.args[0].name in {"i64", "f64", "bool", "String"}
+            if ty.args and (
+                isinstance(ty.args[0], TypeTuple)
+                or (
+                    isinstance(ty.args[0], TypeName)
+                    and ty.args[0].name in {"i64", "f64", "bool", "String"}
+                )
             ):
                 # A generator handle is an i32 frame pointer, not an element.
                 return BOOL
             raise WasmUnsupportedError(
-                "generators on the wasm lane yield i64, f64, bool or String", node
+                "generators on the wasm lane yield i64, f64, bool, String or "
+                "a tuple of i64",
+                node,
             )
+    if isinstance(ty, TypeTuple):
+        if ty.elems and all(
+            isinstance(elem, TypeName) and elem.name == "i64" for elem in ty.elems
+        ):
+            # A tuple is a pointer to consecutive eight-byte i64 fields.
+            return BOOL
+        raise WasmUnsupportedError(
+            "wasm tuples hold i64 fields only; other tuple elements are not supported",
+            node,
+        )
     raise WasmUnsupportedError(
-        f"type {ty!r} is not supported (only i64, f64, bool and String)", node
+        f"type {ty!r} is not supported (only i64, f64, bool, String and i64 tuples)",
+        node,
     )
 
 
@@ -226,6 +244,8 @@ class WasmCodegen:
         self._generator = False
         self._generator_elem_ty = I64
         self._gen_elem_by_fn: dict[str, str] = {}
+        self._gen_tuple_by_fn: dict[str, tuple[str, ...]] = {}
+        self._tuple_cells: dict[int, int] = {}
         self._generator_local = 0
         self._gen_step_ids: dict[str, int] = {}
         self._break_labels: list[str] = []
@@ -255,6 +275,8 @@ class WasmCodegen:
         self.exported_fns = list(self._signatures)
 
         self._gen_elem_by_fn = {}
+        self._gen_tuple_by_fn = {}
+        self._tuple_cells = {}
         for item in program.items:
             if (
                 isinstance(item, FnDecl)
@@ -265,6 +287,11 @@ class WasmCodegen:
                 elem = _wasm_type(item.ret.args[0], item)
                 if elem is not None:
                     self._gen_elem_by_fn[item.name] = elem
+                inner = item.ret.args[0]
+                if isinstance(inner, TypeTuple):
+                    self._gen_tuple_by_fn[item.name] = tuple(
+                        _wasm_type(elem_ty, item) or I64 for elem_ty in inner.elems
+                    )
         generator_names = [
             name for name in self._signatures if name in self._generator_fns
         ]
@@ -305,6 +332,16 @@ class WasmCodegen:
             cell = align(self._string_end, 8)
             self._option_cells[key] = cell
             self._string_end = cell + 16
+        return cell
+
+    def _tuple_cell(self, node: Any, arity: int) -> int:
+        """Reserve one static buffer for a tuple literal."""
+        key = id(node)
+        cell = self._tuple_cells.get(key)
+        if cell is None:
+            cell = align(self._string_end, 8)
+            self._tuple_cells[key] = cell
+            self._string_end = cell + 8 * arity
         return cell
 
     def _generator_runtime(self) -> list[str]:
@@ -578,13 +615,34 @@ class WasmCodegen:
                 return elem
         return I64
 
+    def _tuple_elems_of(self, iter_expr: Any) -> tuple[str, ...] | None:
+        if isinstance(iter_expr, Call) and isinstance(iter_expr.func, Ident):
+            return self._gen_tuple_by_fn.get(iter_expr.func.name)
+        return None
+
     def _scan_for(self, expr: For) -> None:
-        if not isinstance(expr.pattern, PatIdent):
+        tuple_elems = self._tuple_elems_of(expr.iter)
+        if isinstance(expr.pattern, PatTuple):
+            if tuple_elems is None or len(tuple_elems) != len(expr.pattern.elems):
+                raise WasmUnsupportedError(
+                    "a tuple for-pattern needs a tuple generator of the same arity",
+                    expr,
+                )
+            for sub, elem_ty in zip(expr.pattern.elems, tuple_elems):
+                if not isinstance(sub, PatIdent):
+                    raise WasmUnsupportedError(
+                        "tuple for-patterns bind plain names only", expr
+                    )
+                if sub.name not in self._locals:
+                    self._add_local(sub.name, elem_ty)
+        elif isinstance(expr.pattern, PatIdent):
+            if expr.pattern.name not in self._locals:
+                self._add_local(expr.pattern.name, self._gen_elem_of(expr.iter))
+        else:
             raise WasmUnsupportedError(
-                "only a plain name is supported as a for-loop pattern", expr
+                "only a plain name or tuple is supported as a for-loop pattern",
+                expr,
             )
-        if expr.pattern.name not in self._locals:
-            self._add_local(expr.pattern.name, self._gen_elem_of(expr.iter))
         self._scan_locals(expr.body)
 
     def _scan_branch(self, branch: Any) -> None:
@@ -649,6 +707,11 @@ class WasmCodegen:
             raise WasmUnsupportedError(
                 f"binary operator {expr.op!r} is not supported", expr
             )
+        if isinstance(expr, TupleExpr):
+            for elem in expr.elems:
+                if self._infer(elem, expr) != I64:
+                    raise WasmUnsupportedError("wasm tuples hold i64 fields only", expr)
+            return BOOL
         if isinstance(expr, Yield):
             return self._generator_elem_ty
         if isinstance(expr, Call):
@@ -846,9 +909,22 @@ class WasmCodegen:
         return cond_state
 
     def _gen_for(self, node: For, next_state: int) -> int:
-        if not isinstance(node.pattern, PatIdent):
+        tuple_elems = self._tuple_elems_of(node.iter)
+        if isinstance(node.pattern, PatTuple):
+            if tuple_elems is None or len(tuple_elems) != len(node.pattern.elems):
+                raise WasmUnsupportedError(
+                    "a tuple for-pattern needs a tuple generator of the same arity",
+                    node,
+                )
+            for sub in node.pattern.elems:
+                if not isinstance(sub, PatIdent):
+                    raise WasmUnsupportedError(
+                        "tuple for-patterns bind plain names only", node
+                    )
+        elif not isinstance(node.pattern, PatIdent):
             raise WasmUnsupportedError(
-                "only a plain name is supported as a for-loop pattern", node
+                "only a plain name or tuple is supported as a for-loop pattern",
+                node,
             )
         iter_code, iter_ty = self._expr(node.iter, want_value=True)
         if iter_ty != BOOL:
@@ -866,10 +942,21 @@ class WasmCodegen:
             body_state = self._gen_block(node.body, loop_state)
         finally:
             self._gen_loops.pop()
-        elem = self._gen_elem_of(node.iter)
-        load = self._gen_from_bits(
-            f"(i64.load offset=8 (local.get $v{it_index}))", elem
-        )
+        bind: list[str] = []
+        if isinstance(node.pattern, PatTuple):
+            pointer = f"(i32.wrap_i64 (i64.load offset=8 (local.get $v{it_index})))"
+            for index, sub in enumerate(node.pattern.elems):
+                assert isinstance(sub, PatIdent)
+                bind.append(
+                    f"(local.set $v{self._locals[sub.name][0]} "
+                    f"(i64.load offset={8 * index} {pointer}))"
+                )
+        else:
+            elem = self._gen_elem_of(node.iter)
+            load = self._gen_from_bits(
+                f"(i64.load offset=8 (local.get $v{it_index}))", elem
+            )
+            bind.append(f"(local.set $v{self._locals[node.pattern.name][0]} {load})")
         # Advance the inner iterator before reading its cell. Reading first
         # yields the previous element (or zero on the first resume) because
         # `__gen_step` is what writes offset 8.
@@ -878,7 +965,7 @@ class WasmCodegen:
             f"  (then (call $__poly_free (local.get $v{it_index}))",
             f"    {self._gen_inline(self._gen_goto(next_state))})",
             "  (else",
-            f"    (local.set $v{self._locals[node.pattern.name][0]} {load})",
+            *["    " + line for line in bind],
             f"    {self._gen_inline(self._gen_goto(body_state))}))",
         ]
         return self._gen_new_state(
@@ -1225,22 +1312,44 @@ class WasmCodegen:
 
     def _for_statement(self, stmt: For) -> str:
         """`for x in generator()` advances a suspended frame one step at a time."""
-        if not isinstance(stmt.pattern, PatIdent):
+        tuple_elems = self._tuple_elems_of(stmt.iter)
+        if isinstance(stmt.pattern, PatTuple):
+            if tuple_elems is None or len(tuple_elems) != len(stmt.pattern.elems):
+                raise WasmUnsupportedError(
+                    "a tuple for-pattern needs a tuple generator of the same arity",
+                    stmt,
+                )
+            for sub in stmt.pattern.elems:
+                if not isinstance(sub, PatIdent):
+                    raise WasmUnsupportedError(
+                        "tuple for-patterns bind plain names only", stmt
+                    )
+        elif not isinstance(stmt.pattern, PatIdent):
             raise WasmUnsupportedError(
-                "only a plain name is supported as a for-loop pattern", stmt
+                "only a plain name or tuple is supported as a for-loop pattern",
+                stmt,
             )
-        name = stmt.pattern.name
         it_index, _ = self._locals["__gen_it"]
-        var_index, _ = self._locals[name]
         iter_code, iter_ty = self._expr(stmt.iter, want_value=True)
         if iter_ty != BOOL:
             raise WasmUnsupportedError(
                 "`for` on the wasm lane needs an `Iterator<i64>`", stmt
             )
-        elem = self._gen_elem_of(stmt.iter)
-        load = self._gen_from_bits(
-            f"(i64.load offset=8 (local.get $v{it_index}))", elem
-        )
+        bind: list[str] = []
+        if isinstance(stmt.pattern, PatTuple):
+            pointer = f"(i32.wrap_i64 (i64.load offset=8 (local.get $v{it_index})))"
+            for index, sub in enumerate(stmt.pattern.elems):
+                assert isinstance(sub, PatIdent)
+                bind.append(
+                    f"(local.set $v{self._locals[sub.name][0]} "
+                    f"(i64.load offset={8 * index} {pointer}))"
+                )
+        else:
+            elem = self._gen_elem_of(stmt.iter)
+            load = self._gen_from_bits(
+                f"(i64.load offset=8 (local.get $v{it_index}))", elem
+            )
+            bind.append(f"(local.set $v{self._locals[stmt.pattern.name][0]} {load})")
         self._break_labels.append(f"$exit_{id(stmt)}")
         self._continue_labels.append(f"$loop_{id(stmt)}")
         self._break_cleanups.append(f"(call $__poly_free (local.get $v{it_index}))")
@@ -1256,7 +1365,7 @@ class WasmCodegen:
             f"(loop $loop_{id(stmt)} "
             f"(br_if $exit_{id(stmt)} "
             f"(i32.eqz (call $__gen_step (local.get $v{it_index})))) "
-            f"(local.set $v{var_index} {load}) "
+            f"{' '.join(bind)} "
             f"{body} "
             f"(br $loop_{id(stmt)})) "
             f"(call $__poly_free (local.get $v{it_index})))"
@@ -1282,6 +1391,20 @@ class WasmCodegen:
             return f"(local.get $v{index})", ty
         if isinstance(expr, Paren):
             return self._expr(expr.inner, want_value=want_value)
+        if isinstance(expr, TupleExpr):
+            cell = self._tuple_cell(expr, len(expr.elems))
+            stores: list[str] = []
+            for index, elem in enumerate(expr.elems):
+                value, ty = self._expr(elem, want_value=True)
+                if ty != I64:
+                    raise WasmUnsupportedError("wasm tuples hold i64 fields only", expr)
+                stores.append(
+                    f"(i64.store offset={8 * index} (i32.const {cell}) {value})"
+                )
+            return (
+                f"(block (result i32) {' '.join(stores)} (i32.const {cell}))",
+                BOOL,
+            )
         if isinstance(expr, Unary):
             return self._unary(expr)
         if isinstance(expr, Binary):

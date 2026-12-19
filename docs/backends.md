@@ -378,12 +378,13 @@ developer tool, not a sandbox.
 - WASM covers `i64`/`bool`/`String`, static aggregates and host printing; it has
   no WASI, no async, and no dynamic aggregate ABI at a function boundary
   (`E013` for host I/O, `WasmUnsupportedError` otherwise).
-- WASM generators keep one scalar element type (`i64` today) and a single
-  suspend frame. A `for` loop advances the inner iterator before reading its
-  output cell; reading first returned the previous element (and zero on the
-  first resume), which broke `skip_while` and `enumerate_sum`. Both helpers now
-  run on all four lanes, as do `chain` and `take_while`. `zip` needs tuple
-  elements, which this frame layout does not carry.
+- WASM generators keep one element type and a single suspend frame. Scalar
+  elements are `i64`; a tuple of `i64` fields is a pointer to consecutive
+  eight-byte fields reserved in the data segment. `for (a, b) in pairs()` binds
+  both fields, and a `zip` generator over two iterators runs on the Python and
+  WASM lanes. C99 and Zig still refuse tuple generator elements, so `zip` is not
+  in `std:iter`; `skip_while`, `enumerate_sum`, `chain` and `take_while` do run
+  on all four lanes.
 - Zig is experimental and opt-in; its narrow AST subset and C-ABI boundary are
   not covered by the Python/native parity contract. `#[parallel]` splits only a
   direct range `for` into up to 16 worker threads with no ordering/reduction
