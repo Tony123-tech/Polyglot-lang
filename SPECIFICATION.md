@@ -1167,11 +1167,12 @@ This section is normative. Each entry MUST reference the requirement or platform
   state machine or calls `next()`. `compiler/types/framework.py` scans a
   function body for `Yield` and reports `E003` unless the annotated return type
   is `Iterator<T>` or `Generator<T>` with at least one type argument; the check
-  is shape-only and does not yet unify `T` with the yielded expression. The c99
-  and wasm lanes refuse the surface (the `Iterator<T>` annotation or the node),
-  and `zig/backend.py` walks the tree before codegen and raises
-  `ZigUnsupportedError` naming the missing suspended frame. Async generators
-  remain outside this clause. See 8.23.40.
+  is shape-only and does not yet unify `T` with the yielded expression. The
+  surface now runs on all four lanes (10.300): Python uses native generators,
+  C99 a stackful `ucontext`/fiber/pthread carrier, Zig a libc-free x86_64
+  stackful coroutine, and WASM a suspended frame with a pc dispatch loop.
+  C99 and Zig still refuse tuple generator elements by name. Async generators
+  remain outside this clause. See 8.23.40 and [docs/generators.md](docs/generators.md).
 
 - **10.298** The inferrer already gave every unannotated `let` a fresh type
   variable and solved it from the initializer, and `_int_literal_type` already
@@ -2168,7 +2169,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5077 passed, 0 skipped, 849 deselected, 5926 collected (about
+- `pytest -q`: 5080 passed, 0 skipped, 849 deselected, 5929 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug

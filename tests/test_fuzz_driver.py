@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import itertools
 
-from tools import fuzz_driver, fuzz_state
+from tools import fuzz_driver, fuzz_state, fuzz_targets
 
 
 def test_fast_mode_never_asks_for_a_deep_check():
@@ -132,3 +132,21 @@ def test_the_allow_list_can_pin_a_known_fingerprint():
     }
     assert fuzz_driver._expected(allow, "c99_mismatch", "control_flow", "8d570a492468")
     assert fuzz_driver._expected(allow, "c99_mismatch", "control_flow", "other") is None
+
+
+def test_the_exception_seed_covers_the_python_only_labels():
+    """The exception surface is a documented drift, but its branches exist."""
+    from compiler.lowering import driver
+
+    seed = next(item for item in fuzz_targets.SEEDS if item.name == "exception_defer")
+    module = driver.lower_text(seed.source)
+    assert driver.gaps(module) == {}
+    assert driver.emit(module, "python", source_name="exception_defer.poly")
+    for key in (
+        "ir:ERaise",
+        "ir:IError",
+        "ir:SCatch",
+        "ir:SDefer",
+        "python:stmt_catch",
+    ):
+        assert any(part in key for part in seed.expects), key

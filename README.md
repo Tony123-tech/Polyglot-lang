@@ -130,6 +130,8 @@ page claims only what the exporter writes.
   conservative, AST-verified fixer, including every path it refuses to touch.
 - [docs/backends.md](docs/backends.md) — backend tiers, parity table, Zig/C99
   subsets, platform boundaries, known limitations.
+- [docs/generators.md](docs/generators.md) — `yield`/`resume`/`send`,
+  `yield from`, the four lane runtimes, and the tuple element boundary.
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) — where
   core ends and the experimental frameworks begin, the order a real split
   would take, and the import rule `make boundaries` enforces.
@@ -160,8 +162,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 5077 passed, 0 skipped, 849 deselected
-(`pytest -q`, 5077 of 5926 collected; about twenty minutes on an 8-core VM
+**Current test status:** 5080 passed, 0 skipped, 849 deselected
+(`pytest -q`, 5080 of 5929 collected; about twenty minutes on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

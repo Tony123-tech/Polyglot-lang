@@ -651,3 +651,138 @@ def test_bitmap_font_app_integration_across_layout_drag_and_tween(
         "320 240 true",
         "98",
     ]
+
+
+FONT_ERRORS = """\
+include!("std:gui");
+
+fn main() -> i64 {
+    let mut errors = 0;
+    match load_fnt_font("__MISSING__".to_string()) { Ok(_) => { errors = errors + 0; }, Err(_) => { errors = errors + 1; } }
+    match load_fnt_font("__BAD_HEADER__".to_string()) { Ok(_) => { errors = errors + 0; }, Err(_) => { errors = errors + 1; } }
+    match load_bdf_font("__BAD_BDF__".to_string()) { Ok(_) => { errors = errors + 0; }, Err(_) => { errors = errors + 1; } }
+    match load_font("__BAD_RAW__".to_string()) { Ok(_) => { errors = errors + 0; }, Err(_) => { errors = errors + 1; } }
+    match load_xbm_font("__MISSING_XBM__".to_string(), "__MISSING_XBM__".to_string()) {
+        Ok(_) => { errors = errors + 0; }, Err(_) => { errors = errors + 1; }
+    }
+    errors
+}
+"""
+
+
+def test_bad_font_files_return_errors_instead_of_crashing(
+    tmp_path: Path, capsys
+) -> None:
+    bad_header = tmp_path / "bad.fnt"
+    bad_header.write_text("not-a-font\n", encoding="utf-8")
+    bad_raw = tmp_path / "bad.raw"
+    bad_raw.write_text("random bytes\n", encoding="utf-8")
+    bad_bdf = tmp_path / "bad.bdf"
+    bad_bdf.write_text("FONT bad\n", encoding="utf-8")
+    source = (
+        FONT_ERRORS.replace("__MISSING__", str(tmp_path / "missing.fnt"))
+        .replace("__BAD_HEADER__", str(bad_header))
+        .replace("__BAD_BDF__", str(bad_bdf))
+        .replace("__BAD_RAW__", str(bad_raw))
+        .replace("__MISSING_XBM__", str(tmp_path / "missing.xbm"))
+    )
+    namespace = _run(tmp_path, source)
+    assert namespace["main"]() == 5
+    assert capsys.readouterr().out == ""
+
+
+TEXT_AND_DRAG_EDGES = """\
+include!("std:gui");
+
+static mut SUBMITS: i64 = 0;
+
+fn submitted(_id: i64) { SUBMITS = SUBMITS + 1; }
+fn changed(_id: i64) {}
+
+fn rect_of(app: &App, id: i64) -> Rect {
+    match app.bounds(id) { Some(v) => v, None => Rect::new(0, 0, 0, 0) }
+}
+
+fn main() -> i64 {
+    let mut app = App::new("edges".to_string(), 360, 260);
+    let one = app.textbox("one".to_string(), changed);
+    let two = app.textbox("two".to_string(), changed);
+    let button = app.button("Go".to_string(), submitted);
+    let bottom = app.label("A".to_string(), Color::hex(0xffffff), 1);
+    let top = app.label("B".to_string(), Color::hex(0xffffff), 1);
+    app.place(bottom, Rect::new(20, 120, 80, 30));
+    app.place(top, Rect::new(20, 120, 80, 30));
+    app.set_draggable(bottom, true);
+    app.set_draggable(top, true);
+
+    app.focus(one);
+    app.set_max_len(one, 4);
+    let i1 = app.insert_char(one, 65);
+    let i2 = app.insert_char(one, 66);
+    let i3 = app.insert_char(one, 67);
+    let i4 = app.insert_char(one, 68);
+    let i5 = app.insert_char(one, 69);
+    let i6 = app.insert_char(one, 10);
+    println!("{} {} {} {} {} {} {}", i1, i2, i3, i4, i5, i6, app.text_of(one));
+    let b1 = app.backspace(one);
+    let b2 = app.backspace(one);
+    let b3 = app.backspace(one);
+    let b4 = app.backspace(one);
+    let b5 = app.backspace(one);
+    println!("{} {} {} {} {} [{}]", b1, b2, b3, b4, b5, app.text_of(one));
+    println!("{} {} {}", app.set_text_value(one, "toolong".to_string()), app.set_text_value(one, "ok".to_string()), app.text_of(one));
+    app.set_on_submit(one, submitted);
+    app.key(13);
+    app.key(9);
+    println!("{} {} {}", SUBMITS, app.focused == two, app.text_of(one));
+
+    // The later, topmost overlapping label owns the drag; the one below stays.
+    app.mouse_down(40, 130);
+    app.mouse_move(100, 170);
+    app.mouse_up(100, 170);
+    let lower = rect_of(&app, bottom);
+    let upper = rect_of(&app, top);
+    println!("{} {} {} {}", lower.x, lower.y, upper.x, upper.y);
+
+    // A second tween retargets a live one and wins when both finish.
+    app.animate_rect(top, Rect::new(240, 180, 80, 30), 100, 3);
+    app.advance(2000);
+    app.advance(2040);
+    println!("{} {} {}", app.active_animations(), rect_of(&app, top).x, rect_of(&app, top).y);
+    app.animate_rect(top, Rect::new(160, 100, 80, 30), 100, 0);
+    app.advance(2060);
+    app.advance(2200);
+    let end = rect_of(&app, top);
+    println!("{} {} {} {}", app.active_animations(), end.x, end.y, end.w);
+
+    // A drag during the next animation is overwritten by the tween.
+    let mid = rect_of(&app, top);
+    app.mouse_down(mid.x + 5, mid.y + 5);
+    app.mouse_move(mid.x + 35, mid.y + 15);
+    app.mouse_up(mid.x + 35, mid.y + 15);
+    app.animate_rect(top, Rect::new(60, 60, 80, 30), 100, 0);
+    app.advance(2300);
+    app.advance(2500);
+    let last = rect_of(&app, top);
+    println!("{} {} {}", last.x, last.y, app.active_animations());
+    button
+}
+
+"""
+
+
+def test_textbox_limits_overlapping_drag_and_tween_retarget(
+    tmp_path: Path, capsys
+) -> None:
+    namespace = _run(tmp_path, TEXT_AND_DRAG_EDGES)
+    assert namespace["main"]() == 2
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "true true true true false false ABCD",
+        "true true true true false []",
+        "false true ok",
+        "1 true ok",
+        "20 120 80 160",
+        "1 136 167",
+        "0 160 100 80",
+        "60 60 0",
+    ]

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=48af4ec5399d -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=d7b037983c95 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -107,6 +107,7 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 - [docs/autofix-bot.md](docs/autofix-bot.md) —— 嚴格 pylint 稽核與保守、經 AST 驗證嘅修補器，同埋所有佢拒絕改動嘅路徑。
 - [docs/backends.md](docs/backends.md) —— 後端層級、對等表、Zig/C99 子集、
   平台邊界、已知限制。
+- [docs/generators.md](docs/generators.md) —— `yield`/`resume`/`send`、`yield from`、四條 lane 嘅 runtime，同 tuple 元素邊界。
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core 喺
   邊度結束、實驗框架喺邊度開始、真拆分會按乜次序做，同 `make boundaries` 把住
   嘅 import 規則。
@@ -134,8 +135,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 5077 passed, 0 skipped, 849 deselected
-（`pytest -q`，收集到 5921 個之中跑 5072 個；喺 8 核 VM 上大約二十分鐘，`cargo`
+**目前測試狀態：** 5080 passed, 0 skipped, 849 deselected
+（`pytest -q`，收集到 5929 個之中跑 5080 個；喺 8 核 VM 上大約二十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

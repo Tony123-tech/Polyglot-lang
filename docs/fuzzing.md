@@ -55,6 +55,11 @@ uncovered → covered → pending_revalidate → known_bug → fixed
   lifts it above a never-touched label: base 0.85 plus 0.1.
 * `fixed` — the label's defect was closed by hand; still worth a revisit.
 
+A documented drift (`expected`, from `tools/fuzz_allow.json`) still revalidates
+the labels it hits: a known refusal is a coverage fact, not a clean output
+match, so the Python-only exception surface does not leave a permanent
+`pending_revalidate` debt.
+
 Priority is four forces in order: the state's base, the fingerprint bonus, a
 hot density, and idle time. Density is measured in **bugs per thousand cases**
 and gated at `MIN_SAMPLES = 100` and `0.25 bugs per thousand cases` (one root

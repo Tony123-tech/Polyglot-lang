@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=48af4ec5399d -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=d7b037983c95 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -112,6 +112,7 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 - [docs/autofix-bot.md](docs/autofix-bot.md) —— 严格 pylint 审计与保守、经 AST 验证的修补器，以及所有它拒绝改动的路径。
 - [docs/backends.md](docs/backends.md) —— 后端层级、对等表、Zig/C99 子集、
   平台边界、已知限制。
+- [docs/generators.md](docs/generators.md) —— `yield`/`resume`/`send`、`yield from`、四条 lane 的运行时，以及 tuple 元素边界。
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core 在哪
   结束、实验框架从哪开始、真正的拆分该按什么顺序做，以及 `make boundaries` 守住
   的 import 规则。
@@ -140,8 +141,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 5077 passed, 0 skipped, 849 deselected
-（`pytest -q`，收集 5921 个之中跑 5072 个；在 8 核 VM 上约二十分钟，`cargo`
+**当前测试状态：** 5080 passed, 0 skipped, 849 deselected
+（`pytest -q`，收集 5929 个之中跑 5080 个；在 8 核 VM 上约二十分钟，`cargo`
 能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

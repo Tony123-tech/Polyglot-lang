@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=48af4ec5399d -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=d7b037983c95 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -128,6 +128,7 @@ exporter が実際に書くものだけを主張します。
 - [docs/autofix-bot.md](docs/autofix-bot.md) — 厳格な pylint 監査と、保守的で AST 検証済みの修正ツール。触れないパスの一覧も含む。
 - [docs/backends.md](docs/backends.md) —— バックエンドの階層、等価表、Zig/C99
   のサブセット、プラットフォーム境界、既知の制限。
+- [docs/generators.md](docs/generators.md) —— `yield`/`resume`/`send`、`yield from`、4 つのレーンのランタイム、tuple 要素の境界。
 - [docs/architecture-boundaries.md](docs/architecture-boundaries.md) —— core が
   どこで終わり実験フレームワークがどこから始まるか、本当の分割が取る順序、
   そして `make boundaries` が守る import 規則。
@@ -158,8 +159,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5077 passed, 0 skipped, 849 deselected
-（`pytest -q`、収集 5921 件のうち 5072 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5080 passed, 0 skipped, 849 deselected
+（`pytest -q`、収集 5929 件のうち 5080 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

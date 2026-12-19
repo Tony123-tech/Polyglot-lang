@@ -564,6 +564,41 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "exception_defer",
+        "exception",
+        (
+            "exception",
+            "raise",
+            "catch",
+            "defer",
+            "error",
+            "ERaise",
+            "SCatch",
+            "SDefer",
+            "IError",
+            "stmt_catch",
+        ),
+        """exception Bad { code: i64 }
+
+fn risky(n: i64) -> i64 {
+    if n < 0 { raise Bad { code: 0 - n }; }
+    n
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    defer { total = total + 1; }
+    catch {
+        total = total + risky(3);
+        total = total + risky(-2);
+    } handle e: Bad {
+        total = total + e.code;
+    }
+    total
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

@@ -423,6 +423,12 @@ def run(
                 expected_map, kind, payload["feature"], payload["fingerprint"]
             )
             if excuse is not None:
+                # A documented drift still executed the lowering branches: the
+                # exception surface is Python-lane only and the reference
+                # refuses it by design. Revalidate those labels so coverage
+                # does not stay pending forever on an expected refusal.
+                for label in hits:
+                    cache.verify(label, cache.compiler_hash)
                 stats.statuses["expected"] = stats.statuses.get("expected", 0) + 1
                 continue
             fingerprint = payload["fingerprint"]
