@@ -8,11 +8,27 @@ narrow rule set. A binding the walk cannot reconstruct gets no hint: a guessed
 
 from __future__ import annotations
 
+from dataclasses import fields, is_dataclass
 from typing import Any
 
 from api.inference import trace
 from compiler.core.lexer import lex
 from compiler.core.parser import parse_recovering
+
+
+def _yield_points(node: Any) -> list[Any]:
+    from compiler.core import ast_nodes as ast
+
+    points: list[Any] = []
+    if isinstance(node, (ast.Yield, ast.YieldFrom)):
+        points.append(node)
+    for field in fields(node):
+        value = getattr(node, field.name)
+        children = value if isinstance(value, (list, tuple)) else [value]
+        for child in children:
+            if is_dataclass(child):
+                points.extend(_yield_points(child))
+    return points
 
 
 def hints(text: str) -> list[dict[str, Any]]:
@@ -35,6 +51,18 @@ def hints(text: str) -> list[dict[str, Any]]:
                 "kind": 1,
                 "paddingLeft": True,
                 "tooltip": tooltip,
+            }
+        )
+    for index, point in enumerate(_yield_points(program), start=1):
+        line = max(0, int(getattr(point, "line", 1)) - 1)
+        column = max(0, int(getattr(point, "col", 1)) - 1)
+        out.append(
+            {
+                "position": {"line": line, "character": column},
+                "label": f"suspend #{index}",
+                "kind": 2,
+                "paddingLeft": False,
+                "tooltip": "resume() continues here; send(v) delivers v to this yield",
             }
         )
     return out

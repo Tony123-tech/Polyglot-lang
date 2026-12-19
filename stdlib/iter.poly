@@ -37,3 +37,21 @@ pub fn contains(values: Iterator<i64>, needle: i64) -> bool {
     }
     false
 }
+
+// Streaming helpers. `zip` and `enumerate` cannot yield a tuple because a
+// generator element is a scalar on the wasm lane, so the scalar reductions
+// below expose the same traversal with an explicit combining step.
+
+pub fn chain(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    yield from first;
+    yield from second;
+}
+
+pub fn take_while(values: Iterator<i64>, limit: i64) -> Iterator<i64> {
+    for value in values {
+        if value >= limit {
+            break;
+        }
+        yield value;
+    }
+}

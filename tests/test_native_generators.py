@@ -572,3 +572,84 @@ def test_c99_generator_cross_compiles(tmp_path, target: str) -> None:
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+ASAN_FORWARD_SOURCE = """
+fn inner() -> Iterator<i64> {
+    yield 10;
+    yield 20;
+}
+
+fn forward() -> Iterator<i64> {
+    yield from inner();
+}
+
+fn spin() -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while true {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for value in forward() { total = total + value; }
+    for value in spin() {
+        if value > 4 { break; }
+        total = total + value;
+    }
+    total
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
+def test_c99_yield_from_and_break_are_asan_clean(tmp_path) -> None:
+    import subprocess
+
+    from backends.c99.codegen import CCodeGen
+
+    source = CCodeGen(parse(lex(ASAN_FORWARD_SOURCE))).emit()
+    source += "\nint main(void) { return (int)pg_main(); }\n"
+    c_path = tmp_path / "gen_forward.c"
+    exe = tmp_path / "gen_forward"
+    c_path.write_text(source)
+    flags = [
+        "-std=c99",
+        "-O1",
+        "-g",
+        "-fsanitize=address",
+        "-fno-omit-frame-pointer",
+    ]
+    build = subprocess.run(
+        ["cc", *flags, str(c_path), "-o", str(exe), "-lm"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if build.returncode != 0 and "unrecognized" in build.stderr:
+        pytest.skip("compiler has no AddressSanitizer runtime")
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run(
+        [str(exe)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
+            "PATH": "/usr/bin:/bin",
+        },
+    )
+    assert run.returncode == 40, run.stderr
+    assert "ERROR: AddressSanitizer" not in run.stderr
+    assert "ERROR: LeakSanitizer" not in run.stderr
+
+
+def test_zig_generator_source_guards_architecture_and_stack() -> None:
+    from zig.backend import ZigCodegen
+
+    generated = ZigCodegen(module_name="guard").generate(parse(lex(INFINITE)))
+    assert "this target is unsupported" in generated
+    assert "PgStackGuard" in generated
+    assert "generator guard page" in generated

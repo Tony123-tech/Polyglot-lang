@@ -1401,12 +1401,43 @@ fn PolyVec(comptime T: type) type {
         self.emit("};")
         self.emit()
         self.emit("const PgStackBytes: usize = 1 << 19;")
+        self.emit("const PgStackGuard: usize = std.heap.page_size_min;")
+        self.emit()
+        self.emit("comptime {")
+        self.indent += 1
+        self.emit('const builtin = @import("builtin");')
+        self.emit("if (builtin.cpu.arch != .x86_64 or builtin.os.tag != .linux) {")
+        self.indent += 1
+        self.emit(
+            '@compileError("polyglot zig generators use an x86_64 Linux context switch; '
+            'this target is unsupported");'
+        )
+        self.indent -= 1
+        self.emit("}")
+        self.indent -= 1
+        self.emit("}")
+        self.emit()
+        self.emit("fn pg_gen_stack_new() []align(std.heap.page_size_min) u8 {")
+        self.indent += 1
+        self.emit("const bytes = PgStackBytes + PgStackGuard;")
+        self.emit(
+            "const stack = _poly_alloc.alignedAlloc(u8, "
+            ".fromByteUnits(std.heap.page_size_min), bytes) "
+            'catch @panic("generator stack out of memory");'
+        )
+        self.emit(
+            "if (std.os.linux.mprotect(stack.ptr, PgStackGuard, .{}) != 0) "
+            '@panic("generator guard page");'
+        )
+        self.emit("return stack;")
+        self.indent -= 1
+        self.emit("}")
         self.emit()
         self.emit("pub const PgGen = struct {")
         self.indent += 1
         self.emit("caller: PgCtx = .{},")
         self.emit("callee: PgCtx = .{},")
-        self.emit("stack: ?[]u8 = null,")
+        self.emit("stack: ?[]align(std.heap.page_size_min) u8 = null,")
         self.emit("value: i64 = 0,")
         self.emit("sent: i64 = 0,")
         self.emit('value_str: []const u8 = "",')
@@ -1730,10 +1761,7 @@ fn PolyVec(comptime T: type) type {
             f".a{index} = {pname if pname in used else '_' + pname}"
             for index, (pname, _) in enumerate(params)
         )
-        self.emit(
-            "g.stack = _poly_alloc.alloc(u8, PgStackBytes) "
-            'catch @panic("generator out of memory");'
-        )
+        self.emit("g.stack = pg_gen_stack_new();")
         self.emit(
             f"const ctx = _poly_alloc.create({ctx_type}) "
             'catch @panic("generator out of memory");'

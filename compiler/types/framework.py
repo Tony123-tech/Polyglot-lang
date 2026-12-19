@@ -552,6 +552,7 @@ class _ExpressionInferrer:
             ):
                 handles.add(param.pattern.name)
         resumed: set[str] = set()
+        consumed: set[str] = set()
         reported: set[str] = set()
         for node in _walk(fn.body):
             if isinstance(node, ast.LetStmt):
@@ -574,11 +575,25 @@ class _ExpressionInferrer:
                     }:
                         handles.add(node.pattern.name)
                 continue
+            if isinstance(node, ast.For) and isinstance(node.iter, ast.Ident):
+                if node.iter.name in handles:
+                    consumed.add(node.iter.name)
+                continue
             if not isinstance(node, ast.MethodCall):
                 continue
             if not isinstance(node.receiver, ast.Ident):
                 continue
             name = node.receiver.name
+            if node.method in {"resume", "send"} and name in consumed:
+                if name not in reported:
+                    reported.add(name)
+                    self._report(
+                        _API_ERROR,
+                        f"`{node.method}` on {name!r} after `for` consumed the "
+                        "generator; the frame has already been released",
+                        node,
+                    )
+                continue
             if node.method == "resume":
                 resumed.add(name)
             elif (

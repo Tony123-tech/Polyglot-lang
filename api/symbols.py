@@ -71,6 +71,19 @@ def _contains_yield(node: Any) -> bool:
     return False
 
 
+def _yield_points(node: Any) -> list[Any]:
+    points: list[Any] = []
+    if isinstance(node, (Yield, YieldFrom)):
+        points.append(node)
+    for field in fields(node):
+        value = getattr(node, field.name)
+        children = value if isinstance(value, (list, tuple)) else [value]
+        for child in children:
+            if is_dataclass(child):
+                points.extend(_yield_points(child))
+    return points
+
+
 def _signature(fn: FnDecl) -> str:
     params = ", ".join(
         _pattern_name(param.pattern)
@@ -83,7 +96,12 @@ def _signature(fn: FnDecl) -> str:
     signature = f"{prefix} {fn.name}({params}) -> {ret}"
     if _contains_yield(fn.body):
         kind = "async generator" if getattr(fn, "is_async", False) else "generator"
-        signature += f"\n({kind}: drive with resume()/send(); yield suspends the frame)"
+        points = _yield_points(fn.body)
+        lines = ", ".join(str(getattr(point, "line", "?")) for point in points)
+        signature += (
+            f"\n({kind}: drive with resume()/send(); {len(points)} suspension "
+            f"point(s) at line(s) {lines}; yield suspends the frame)"
+        )
     return signature
 
 

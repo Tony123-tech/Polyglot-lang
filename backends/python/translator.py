@@ -6993,6 +6993,12 @@ class Translator:
                         )
                     )
                 ]
+            if isinstance(expr, YieldFrom):
+                if self._async_fn_depth:
+                    return self._translate_async_yield_from(expr)
+                return [
+                    ast.Expr(value=ast.YieldFrom(value=self.translate_expr(expr.value)))
+                ]
             if isinstance(expr, Return):
                 if expr.value is not None and self._block_valued(expr.value):
                     return self._value_result_stmts(expr.value, None)
@@ -12782,12 +12788,90 @@ class Translator:
             )
         return ast.Constant(value=None)
 
+    def _translate_async_yield_from(self, e: Expr) -> list[ast.stmt]:
+        """Lower `yield from inner` inside an async fn to an explicit driver.
+
+        CPython forbids `yield from` in an `async def`, and `async for` would
+        drop `asend` values. The generated loop calls `__anext__` for a plain
+        resume and `asend` for a sent value, then yields that value outward,
+        so an outer `asend` reaches the inner async generator unchanged.
+        """
+        suffix = f"{e.line}_{getattr(e, 'col', 0)}"
+        inner = ast.Name(id=f"_pg_yf_inner_{suffix}", ctx=ast.Store())
+        iterator = ast.Name(id=f"_pg_yf_iter_{suffix}", ctx=ast.Store())
+        sent = ast.Name(id=f"_pg_yf_sent_{suffix}", ctx=ast.Store())
+        value = ast.Name(id=f"_pg_yf_value_{suffix}", ctx=ast.Store())
+        inner_load = ast.Name(id=inner.id, ctx=ast.Load())
+        iterator_load = ast.Name(id=iterator.id, ctx=ast.Load())
+        sent_load = ast.Name(id=sent.id, ctx=ast.Load())
+        value_load = ast.Name(id=value.id, ctx=ast.Load())
+        call_anext = ast.Call(
+            func=ast.Attribute(value=iterator_load, attr="__anext__", ctx=ast.Load()),
+            args=[],
+            keywords=[],
+        )
+        call_asend = ast.Call(
+            func=ast.Attribute(value=iterator_load, attr="asend", ctx=ast.Load()),
+            args=[sent_load],
+            keywords=[],
+        )
+        step = ast.If(
+            test=ast.Compare(
+                left=sent_load,
+                ops=[ast.Is()],
+                comparators=[ast.Constant(value=None)],
+            ),
+            body=[ast.Assign(targets=[value], value=ast.Await(value=call_anext))],
+            orelse=[ast.Assign(targets=[value], value=ast.Await(value=call_asend))],
+        )
+        loop = ast.While(
+            test=ast.Constant(value=True),
+            body=[
+                ast.Try(
+                    body=[step],
+                    handlers=[
+                        ast.ExceptHandler(
+                            type=ast.Name(id="StopAsyncIteration", ctx=ast.Load()),
+                            name=None,
+                            body=[ast.Break()],
+                        )
+                    ],
+                    orelse=[],
+                    finalbody=[],
+                ),
+                ast.Assign(targets=[sent], value=ast.Yield(value=value_load)),
+            ],
+            orelse=[],
+        )
+        return [
+            ast.Assign(targets=[inner], value=self.translate_expr(e.value)),
+            ast.Assign(
+                targets=[iterator],
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=inner_load, attr="__aiter__", ctx=ast.Load()
+                    ),
+                    args=[],
+                    keywords=[],
+                ),
+            ),
+            ast.Assign(targets=[sent], value=ast.Constant(value=None)),
+            loop,
+        ]
+
     def translate_expr(self, e: Expr) -> ast.expr:
         if isinstance(e, Yield):
             return ast.Yield(
                 value=(self.translate_expr(e.value) if e.value is not None else None)
             )
         if isinstance(e, YieldFrom):
+            if self._async_fn_depth:
+                raise TranslateError(
+                    "`yield from` inside an `async fn` is only supported as a "
+                    "statement; bind each forwarded value explicitly",
+                    e.line,
+                    getattr(e, "col", 0),
+                )
             return ast.YieldFrom(value=self.translate_expr(e.value))
         if isinstance(e, LitInt):
             return ast.Constant(value=e.value)
