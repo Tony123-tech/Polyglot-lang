@@ -66,3 +66,33 @@ def test_std_iter_chain_and_take_every_lane(tmp_path, lane: str) -> None:
     path.write_text(CHAIN_SOURCE, encoding="utf-8")
     namespace = get_backend(lane, trusted=True).compile(load_program(path))
     assert namespace["main"]() == 63
+
+
+SKIP_ENUM_SOURCE = """\
+include!("std:iter");
+
+fn nums(n: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < n { yield i; i = i + 1; }
+}
+
+fn main() -> i64 {
+    let mut skipped: i64 = 0;
+    for value in skip_while(nums(5), 3) { skipped = skipped + value; }
+    let mut indexed: i64 = 0;
+    for value in enumerate_sum(nums(3)) { indexed = indexed + value; }
+    skipped * 10 + indexed
+}
+"""
+
+
+@pytest.mark.parametrize("lane", ["python", "c99", "wasm", "zig"])
+def test_std_iter_skip_and_enumerate_every_lane(tmp_path, lane: str) -> None:
+    if lane == "wasm":
+        pytest.importorskip("wasmtime")
+    if lane == "zig" and shutil.which("zig") is None:
+        pytest.skip("zig toolchain not installed")
+    path = tmp_path / "iter_skip_probe.poly"
+    path.write_text(SKIP_ENUM_SOURCE, encoding="utf-8")
+    namespace = get_backend(lane, trusted=True).compile(load_program(path))
+    assert namespace["main"]() == 76

@@ -870,12 +870,16 @@ class WasmCodegen:
         load = self._gen_from_bits(
             f"(i64.load offset=8 (local.get $v{it_index}))", elem
         )
+        # Advance the inner iterator before reading its cell. Reading first
+        # yields the previous element (or zero on the first resume) because
+        # `__gen_step` is what writes offset 8.
         self._gen_states[loop_state] = [
-            f"(local.set $v{self._locals[node.pattern.name][0]} {load})",
             f"(if (i32.eqz (call $__gen_step (local.get $v{it_index})))",
             f"  (then (call $__poly_free (local.get $v{it_index}))",
             f"    {self._gen_inline(self._gen_goto(next_state))})",
-            f"  (else {self._gen_inline(self._gen_goto(body_state))}))",
+            "  (else",
+            f"    (local.set $v{self._locals[node.pattern.name][0]} {load})",
+            f"    {self._gen_inline(self._gen_goto(body_state))}))",
         ]
         return self._gen_new_state(
             [

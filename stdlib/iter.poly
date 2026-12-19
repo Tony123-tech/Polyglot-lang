@@ -55,3 +55,25 @@ pub fn take_while(values: Iterator<i64>, limit: i64) -> Iterator<i64> {
         yield value;
     }
 }
+
+pub fn skip_while(values: Iterator<i64>, limit: i64) -> Iterator<i64> {
+    // `skipping` only flips once, from 1 to 0; an integer flag avoids the
+    // bool-local case while keeping the predicate shape explicit.
+    let mut skipping: i64 = 1;
+    for value in values {
+        if value >= limit {
+            skipping = 0;
+        }
+        if skipping == 0 {
+            yield value;
+        }
+    }
+}
+
+pub fn enumerate_sum(values: Iterator<i64>) -> Iterator<i64> {
+    let mut index: i64 = 0;
+    for value in values {
+        yield index + value;
+        index = index + 1;
+    }
+}
