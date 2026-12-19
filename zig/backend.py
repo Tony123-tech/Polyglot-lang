@@ -1384,80 +1384,93 @@ fn PolyVec(comptime T: type) type {
     # ------------------------------------------------------------------
 
     def _emit_generator_runtime(self) -> None:
-        """Thread-backed stackful generators for `Iterator<i64>`.
+        """Libc-free stackful generators for `Iterator<T>`.
 
-        Each generator body runs on its own `std.Thread`. `yield` publishes the
-        value, waits for the consumer to acknowledge it, then sleeps until the
-        next request. This keeps arbitrary control flow in the body (loops,
-        branches, `break`) without a per-function state machine. The `pending`
-        and `ack` flags make a value hand-off two-phase, so a fast producer
-        cannot overwrite the next value before the caller has read the current
-        one. The thread is joined by `pg_gen_dispose`; the library links libc
-        because Zig's thread implementation needs it in a shared object.
+        A generator owns a small stack and a saved register context. `yield`
+        swaps to the caller and the next `resume` swaps back, so arbitrary
+        control flow (loops, `break`, nested calls) needs no state machine.
+        This is the same-thread coroutine model that the c99 lane gets from
+        `ucontext`, implemented here as an x86_64 context switch so a shared
+        object needs neither `std.Thread` nor libc.
         """
+        self.emit("const PgCtx = struct {")
+        self.indent += 1
+        for field in ("rsp", "rbx", "rbp", "r12", "r13", "r14", "r15", "rdi"):
+            self.emit(f"{field}: usize = 0,")
+        self.indent -= 1
+        self.emit("};")
+        self.emit()
+        self.emit("const PgStackBytes: usize = 1 << 19;")
+        self.emit()
         self.emit("pub const PgGen = struct {")
         self.indent += 1
-        self.emit("thread: ?std.Thread = null,")
+        self.emit("caller: PgCtx = .{},")
+        self.emit("callee: PgCtx = .{},")
+        self.emit("stack: ?[]u8 = null,")
         self.emit("value: i64 = 0,")
         self.emit("sent: i64 = 0,")
         self.emit('value_str: []const u8 = "",')
         self.emit('sent_str: []const u8 = "",')
         self.emit("done: bool = false,")
-        self.emit("pending: bool = false,")
-        self.emit("ack: bool = false,")
         self.emit("disposed: bool = false,")
         self.indent -= 1
         self.emit("};")
-        self.emit("extern fn malloc(size: usize) ?*anyopaque;")
-        self.emit("extern fn free(ptr: ?*anyopaque) void;")
+        self.emit()
+        self.emit("fn pg_swap(_: *PgCtx, _: *const PgCtx) callconv(.naked) void {")
+        self.indent += 1
+        self.emit("asm volatile (")
+        self.indent += 1
+        self.emit("\\\\ movq %%rsp, 0(%%rdi)")
+        self.emit("\\\\ movq %%rbx, 8(%%rdi)")
+        self.emit("\\\\ movq %%rbp, 16(%%rdi)")
+        self.emit("\\\\ movq %%r12, 24(%%rdi)")
+        self.emit("\\\\ movq %%r13, 32(%%rdi)")
+        self.emit("\\\\ movq %%r14, 40(%%rdi)")
+        self.emit("\\\\ movq %%r15, 48(%%rdi)")
+        self.emit("\\\\ movq %%rdi, 56(%%rdi)")
+        self.emit("\\\\ movq 0(%%rsi), %%rsp")
+        self.emit("\\\\ movq 8(%%rsi), %%rbx")
+        self.emit("\\\\ movq 16(%%rsi), %%rbp")
+        self.emit("\\\\ movq 24(%%rsi), %%r12")
+        self.emit("\\\\ movq 32(%%rsi), %%r13")
+        self.emit("\\\\ movq 40(%%rsi), %%r14")
+        self.emit("\\\\ movq 48(%%rsi), %%r15")
+        self.emit("\\\\ movq 56(%%rsi), %%rdi")
+        self.emit("\\\\ ret")
+        self.indent -= 1
+        self.emit(");")
+        self.indent -= 1
+        self.emit("}")
+        self.emit()
+        self.emit('comptime { @export(&pg_swap, .{ .name = "pg_swap_abi" }); }')
+        self.emit(
+            "extern fn pg_swap_abi(from: *PgCtx, to: *const PgCtx) callconv(.c) void;"
+        )
         self.emit()
         self.emit("fn pg_gen_new() *PgGen {")
         self.indent += 1
         self.emit(
-            'const raw = malloc(@sizeOf(PgGen)) orelse @panic("generator out of memory");'
+            'const g = _poly_alloc.create(PgGen) catch @panic("generator out of memory");'
         )
-        self.emit("const g: *PgGen = @ptrCast(@alignCast(raw));")
         self.emit("g.* = .{};")
         self.emit("return g;")
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit("fn pg_gen_spin() void { std.Thread.yield() catch {}; }")
-        self.emit()
         self.emit("fn pg_gen_yield(g: *PgGen, value: i64) i64 {")
         self.indent += 1
-        self.emit("if (@atomicLoad(bool, &g.disposed, .acquire)) return 0;")
         self.emit("g.value = value;")
-        self.emit("@atomicStore(bool, &g.pending, true, .release);")
-        self.emit(
-            "while (!@atomicLoad(bool, &g.ack, .acquire) and "
-            "!@atomicLoad(bool, &g.disposed, .acquire)) pg_gen_spin();"
-        )
-        self.emit("if (@atomicLoad(bool, &g.disposed, .acquire)) return 0;")
-        self.emit("@atomicStore(bool, &g.ack, false, .release);")
-        self.emit("@atomicStore(bool, &g.pending, false, .release);")
+        self.emit("pg_swap_abi(&g.callee, &g.caller);")
         self.emit("return g.sent;")
         self.indent -= 1
         self.emit("}")
         self.emit()
         self.emit("fn pg_gen_advance(g: *PgGen, out: *i64) bool {")
         self.indent += 1
-        self.emit(
-            "while (@atomicLoad(bool, &g.ack, .acquire) and "
-            "!@atomicLoad(bool, &g.done, .acquire) and "
-            "!@atomicLoad(bool, &g.disposed, .acquire)) pg_gen_spin();"
-        )
-        self.emit(
-            "while (!@atomicLoad(bool, &g.pending, .acquire) and "
-            "!@atomicLoad(bool, &g.done, .acquire) and "
-            "!@atomicLoad(bool, &g.disposed, .acquire)) pg_gen_spin();"
-        )
-        self.emit(
-            "if (@atomicLoad(bool, &g.done, .acquire) or "
-            "@atomicLoad(bool, &g.disposed, .acquire)) return false;"
-        )
+        self.emit("if (g.done or g.disposed) return false;")
+        self.emit("pg_swap_abi(&g.caller, &g.callee);")
+        self.emit("if (g.done or g.disposed) return false;")
         self.emit("out.* = g.value;")
-        self.emit("@atomicStore(bool, &g.ack, true, .release);")
         self.emit("return true;")
         self.indent -= 1
         self.emit("}")
@@ -1489,38 +1502,18 @@ fn PolyVec(comptime T: type) type {
         self.emit()
         self.emit("fn pg_gen_yield_str(g: *PgGen, value: []const u8) []const u8 {")
         self.indent += 1
-        self.emit('if (@atomicLoad(bool, &g.disposed, .acquire)) return "";')
         self.emit("g.value_str = value;")
-        self.emit("@atomicStore(bool, &g.pending, true, .release);")
-        self.emit(
-            "while (!@atomicLoad(bool, &g.ack, .acquire) and "
-            "!@atomicLoad(bool, &g.disposed, .acquire)) pg_gen_spin();"
-        )
-        self.emit('if (@atomicLoad(bool, &g.disposed, .acquire)) return "";')
-        self.emit("@atomicStore(bool, &g.ack, false, .release);")
-        self.emit("@atomicStore(bool, &g.pending, false, .release);")
+        self.emit("pg_swap_abi(&g.callee, &g.caller);")
         self.emit("return g.sent_str;")
         self.indent -= 1
         self.emit("}")
         self.emit()
         self.emit("fn pg_gen_advance_str(g: *PgGen, out: *[]const u8) bool {")
         self.indent += 1
-        self.emit(
-            "while (@atomicLoad(bool, &g.ack, .acquire) and "
-            "!@atomicLoad(bool, &g.done, .acquire) and "
-            "!@atomicLoad(bool, &g.disposed, .acquire)) pg_gen_spin();"
-        )
-        self.emit(
-            "while (!@atomicLoad(bool, &g.pending, .acquire) and "
-            "!@atomicLoad(bool, &g.done, .acquire) and "
-            "!@atomicLoad(bool, &g.disposed, .acquire)) pg_gen_spin();"
-        )
-        self.emit(
-            "if (@atomicLoad(bool, &g.done, .acquire) or "
-            "@atomicLoad(bool, &g.disposed, .acquire)) return false;"
-        )
+        self.emit("if (g.done or g.disposed) return false;")
+        self.emit("pg_swap_abi(&g.caller, &g.callee);")
+        self.emit("if (g.done or g.disposed) return false;")
         self.emit("out.* = g.value_str;")
-        self.emit("@atomicStore(bool, &g.ack, true, .release);")
         self.emit("return true;")
         self.indent -= 1
         self.emit("}")
@@ -1580,9 +1573,11 @@ fn PolyVec(comptime T: type) type {
         self.emit()
         self.emit("fn pg_gen_dispose(g: *PgGen) void {")
         self.indent += 1
-        self.emit("@atomicStore(bool, &g.disposed, true, .release);")
-        self.emit("if (g.thread) |t| t.join();")
-        self.emit("free(g);")
+        self.emit("if (g.disposed) return;")
+        self.emit("g.disposed = true;")
+        self.emit("if (g.stack) |stack| _poly_alloc.free(stack);")
+        self.emit("g.stack = null;")
+        self.emit("_poly_alloc.destroy(g);")
         self.indent -= 1
         self.emit("}")
 
@@ -1675,7 +1670,7 @@ fn PolyVec(comptime T: type) type {
         self.exported_fns.append((fn.name, params, ret, owner is not None))
 
     def _emit_generator_fn(self, fn: FnDecl) -> None:
-        """Emit a `Iterator<i64>` function as a thread-backed `*PgGen`."""
+        """Emit an `Iterator<T>` function as a coroutine-backed `*PgGen`."""
         name = fn.name
         self._generator_elem = self._gen_elem_by_fn.get(name, "i64")
         ctx_type = f"PgGenCtx_{name}"
@@ -1712,12 +1707,15 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit(f"fn pg_{name}_start(ctx: *{ctx_type}) void {{")
+        self.emit(f"fn pg_{name}_start(ctx: *{ctx_type}) callconv(.c) noreturn {{")
         self.indent += 1
+        self.emit("const g = ctx.g;")
         call_args = ", ".join(f"ctx.a{index}" for index in range(len(params)))
-        self.emit(f"pg_{name}_body(ctx.g{', ' if call_args else ''}{call_args});")
-        self.emit("@atomicStore(bool, &ctx.g.done, true, .release);")
-        self.emit("free(ctx);")
+        self.emit(f"pg_{name}_body(g{', ' if call_args else ''}{call_args});")
+        self.emit("g.done = true;")
+        self.emit("_poly_alloc.destroy(ctx);")
+        self.emit("pg_swap_abi(&g.callee, &g.caller);")
+        self.emit("unreachable;")
         self.indent -= 1
         self.emit("}")
         self.emit()
@@ -1733,17 +1731,24 @@ fn PolyVec(comptime T: type) type {
             for index, (pname, _) in enumerate(params)
         )
         self.emit(
-            f"const ctx_raw = malloc(@sizeOf({ctx_type})) "
-            'orelse @panic("generator out of memory");'
+            "g.stack = _poly_alloc.alloc(u8, PgStackBytes) "
+            'catch @panic("generator out of memory");'
         )
-        self.emit(f"const ctx: *{ctx_type} = @ptrCast(@alignCast(ctx_raw));")
+        self.emit(
+            f"const ctx = _poly_alloc.create({ctx_type}) "
+            'catch @panic("generator out of memory");'
+        )
         self.emit(
             "ctx.* = .{ .g = g" + (f", {assignments}" if assignments else "") + " };"
         )
         self.emit(
-            f"g.thread = std.Thread.spawn(.{{}}, pg_{name}_start, .{{ctx}}) "
-            'catch @panic("generator thread");'
+            "const top = ((@intFromPtr(g.stack.?.ptr) + g.stack.?.len) "
+            "& ~@as(usize, 15)) - 16;"
         )
+        self.emit("const slot: *usize = @ptrFromInt(top);")
+        self.emit(f"slot.* = @intFromPtr(&pg_{name}_start);")
+        self.emit("g.callee.rsp = top;")
+        self.emit("g.callee.rdi = @intFromPtr(ctx);")
         self.emit("return g;")
         self.indent -= 1
         self.emit("}")
@@ -3831,7 +3836,7 @@ class ZigBackend(BackendBase):
             scope=cache_scope,
             use_build_graph=use_build_graph,
             link_libs=codegen._link_libs,
-            link_libc=bool(codegen._generator_fns),
+            link_libc=False,
         )
 
     def compile(
@@ -3846,7 +3851,7 @@ class ZigBackend(BackendBase):
             zig_src,
             module_name,
             link_libs=codegen._link_libs,
-            link_libc=bool(codegen._generator_fns),
+            link_libc=False,
         )
         lib = ctypes.CDLL(str(dylib))
         namespace: dict[str, Any] = {"_zig_lib": lib}

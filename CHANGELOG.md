@@ -67,8 +67,9 @@ Native generators on the suspend-frame plan (SPEC 8.23.43, 10.300, 10.301):
   `pg_gen_send` and `pg_gen_resume` answer `Option<i64>`, `yield` keeps the
   source `while`/`if`/`break`/`continue` shape, `for..in` disposes the frame,
   and `yield from` forwards values.
-- zig emits one `std.Thread` per generator with a two-phase `pending`/`ack`
-  handoff; `malloc`/thread creation make `zig build-lib` link libc. `resume`,
+- zig drives generators with an x86_64 libc-free coroutine: a page-allocated
+  stack plus a saved-register context, swapped by `yield` and `resume`. The
+  shared object links neither `std.Thread` nor libc. `resume`,
   `send` and `yield from` match the c99 answers.
 - the python lane maps `g.resume()` and `g.send(v)` to `_gen_resume`/`_gen_send`
   so all three native spellings answer `Option`; `yield from` lowers to a real

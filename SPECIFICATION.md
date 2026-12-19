@@ -1209,7 +1209,7 @@ This section is normative. Each entry MUST reference the requirement or platform
   `PolyglotFrameLocals_<fn>` struct, and exposes `suspend_points`,
   `suspend_liveness`, `suspend_frame_layout` and `suspend_frame_plan`. This
   clause plans frames. Emission now sits on that plan: c99 runs a stackful
-  `ucontext` coroutine, zig runs a `std.Thread` handshake, the python lane uses
+  `ucontext` coroutine, zig swaps to an x86_64 libc-free coroutine stack, the python lane uses
   native generators, and wasm lowers each generator to a suspended frame with
   a pc dispatch loop, a step table and spilled locals, because the compute
   subset has no stack switching. `resume`/`send` are wired on all four lanes;
@@ -1400,9 +1400,10 @@ This section is normative. Each entry MUST reference the requirement or platform
   The c99 and zig generator wrappers are typed: `i64`, `f64`, `bool` and
   `String` elements are carried over a 64-bit slot with explicit bit-punning,
   so `resume` and `send` answer `Option<T>` for that same `T`. zig emits one
-  `std.Thread` per generator with a two-phase `pending`/`ack` handoff and links
-  libc for `malloc` and thread creation; the graph build path forwards
-  `link_libc` into both the build description and its cache key.
+  a saved-register context per generator over a page-allocated stack: `yield`
+  swaps to the caller and `resume` swaps back, so arbitrary control flow
+  needs no state machine and the shared object links neither `std.Thread` nor
+  libc. The graph build path still forwards `link_libc` for explicitness.
   The wasm lane lowers a generator to a suspended frame: offset 0 is the pc,
   offset 4 the step-table index, offset 8 the value/sent slot, and every WAT
   local has an eight-byte slot from offset 16. `__gen_step` dispatches through
