@@ -113,3 +113,28 @@ def test_wasm_tuple_element_generator(tmp_path, lane: str) -> None:
 @pytest.mark.parametrize("lane", ["python", "wasm"])
 def test_wasm_zip_generator(tmp_path, lane: str) -> None:
     assert _compile(tmp_path, lane, f"zip_{lane}", ZIP_SOURCE) == 11
+
+
+RELAY_SOURCE = """\
+fn echo() -> Iterator<i64> {
+    let got: i64 = yield 1;
+    yield got + 1;
+}
+fn relay() -> Iterator<i64> { yield from echo(); }
+fn main() -> i64 {
+    let it: Iterator<i64> = relay();
+    let a: Option<i64> = it.resume();
+    let b: Option<i64> = it.send(7);
+    let c: Option<i64> = it.resume();
+    let x: i64 = match a { Some(v) => v, None => -1 };
+    let y: i64 = match b { Some(v) => v, None => -1 };
+    let z: i64 = match c { Some(v) => v, None => -1 };
+    x * 100 + y * 10 + z
+}
+"""
+
+
+@pytest.mark.parametrize("lane", ["python", "c99", "wasm", "zig"])
+def test_yield_from_forwards_sent_values(tmp_path, lane: str) -> None:
+    """A delegated generator receives values sent through the outer one."""
+    assert _compile(tmp_path, lane, f"relay_{lane}", RELAY_SOURCE) == 179

@@ -134,7 +134,7 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 5072 passed, 0 skipped, 849 deselected
+**目前測試狀態：** 5077 passed, 0 skipped, 849 deselected
 （`pytest -q`，收集到 5921 個之中跑 5072 個；喺 8 核 VM 上大約二十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測

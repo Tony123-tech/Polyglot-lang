@@ -567,3 +567,87 @@ def test_app_can_switch_to_an_external_font(tmp_path: Path, capsys) -> None:
     namespace = _run(tmp_path, APP_FONT.replace("__FNT__", str(root / "tiny.fnt")))
     assert namespace["main"]() == 13
     assert capsys.readouterr().out.strip() == "28 13 fnt"
+
+
+GUI_FLOW = """\
+include!("std:gui");
+
+static mut CHANGES: i64 = 0;
+static mut CLICKS: i64 = 0;
+static mut DRAGS: i64 = 0;
+
+fn changed(_id: i64) { CHANGES = CHANGES + 1; }
+fn clicked(_id: i64) { CLICKS = CLICKS + 1; }
+fn dragged(_id: i64) { DRAGS = DRAGS + 1; }
+
+fn rect_of(app: &App, id: i64) -> Rect {
+    match app.bounds(id) { Some(v) => v, None => Rect::new(0, 0, 0, 0) }
+}
+
+fn main() -> i64 {
+    let mut app = App::new("flow".to_string(), 320, 240);
+    let f = match load_fnt_font("__FNT__".to_string()) { Ok(v) => v, Err(_) => Font::embedded() };
+    app.set_font(f);
+    let entry = app.textbox("name".to_string(), changed);
+    let go = app.button("Go".to_string(), clicked);
+    let note = app.label("AB".to_string(), Color::hex(0xffffff), 2);
+    app.column(app.content_rect().inset(10), 8);
+    println!("{} {} {}", app.get_font().name, app.get_font().height, app.get_font().text_width("AB".to_string(), 1));
+
+    let r = rect_of(&app, entry);
+    app.set_draggable(entry, true);
+    app.set_on_drag(entry, dragged);
+    app.mouse_down(r.x + 8, r.y + 8);
+    app.mouse_move(r.x + 48, r.y + 28);
+    app.mouse_up(r.x + 48, r.y + 28);
+    println!("{} {} {} {}", DRAGS, rect_of(&app, entry).x, rect_of(&app, entry).y, CLICKS);
+
+    app.animate_rect(go, Rect::new(180, 120, 110, 36), 100, 2);
+    app.advance(1000);
+    let tick = app.advance(1060);
+    println!("{} {} {}", tick, app.active_animations(), rect_of(&app, go).y);
+    app.advance(1200);
+    let done = rect_of(&app, go);
+    println!("{} {} {} {}", done.x, done.y, done.w, done.h);
+
+    app.focus(entry);
+    app.key(65);
+    app.key(66);
+    let b = rect_of(&app, go);
+    app.mouse_down(b.x + 12, b.y + 12);
+    app.mouse_up(b.x + 12, b.y + 12);
+    println!("{} {} {}", app.text_of(entry), CLICKS, CHANGES);
+
+    let image = app.render();
+    let mut light = 0;
+    let mut y = 0;
+    while y < image.height {
+        let mut x = 0;
+        while x < image.width {
+            if image.get(x, y).r > 200 { light = light + 1; }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    println!("{} {} {}", image.width, image.height, light > 50000);
+    println!("{}", rect_of(&app, note).y);
+    CHANGES + CLICKS + DRAGS
+}
+"""
+
+
+def test_bitmap_font_app_integration_across_layout_drag_and_tween(
+    tmp_path: Path, capsys
+) -> None:
+    root = Path("examples/gui/fonts")
+    namespace = _run(tmp_path, GUI_FLOW.replace("__FNT__", str(root / "tiny.fnt")))
+    assert namespace["main"]() == 4
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "fnt 7 11",
+        "1 50 30 0",
+        "true 1 109",
+        "180 120 110 36",
+        "AB 1 2",
+        "320 240 true",
+        "98",
+    ]
