@@ -372,6 +372,26 @@ async fn count(limit: i64) -> AsyncIterator<i64> {
     assert asyncio.run(collect()) == [0, 1, 2]
 
 
+def test_python_async_generator_accepts_asend() -> None:
+    import asyncio
+
+    source = """
+async fn echo() -> AsyncIterator<i64> {
+    let x: i64 = yield 1;
+    yield x + 1;
+}
+"""
+    namespace = get_backend("python", trusted=True).compile(parse(lex(source)))
+
+    async def drive() -> tuple[int, int]:
+        agen = namespace["echo"]()
+        first = await agen.__anext__()
+        second = await agen.asend(5)
+        return first, second
+
+    assert asyncio.run(drive()) == (1, 6)
+
+
 @pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
 def test_zig_graph_build_links_libc_for_generators(tmp_path) -> None:
     from zig.backend import ZigBackend
@@ -415,6 +435,115 @@ fn main() -> i64 {
 }
 """
     assert _run("wasm", source) == 3
+
+
+def test_wasm_f64_generator_roundtrip() -> None:
+    pytest.importorskip("wasmtime")
+    source = """
+fn half() -> Iterator<f64> {
+    yield 1.5;
+    let a: f64 = yield 2.5;
+    yield a + 1.0;
+}
+
+fn main() -> i64 {
+    let g: Iterator<f64> = half();
+    let first: Option<f64> = g.resume();
+    let a: f64 = match first { Some(v) => v, None => 0.0 };
+    let second: Option<f64> = g.send(3.5);
+    let b: f64 = match second { Some(v) => v, None => 0.0 };
+    let mut n: i64 = 0;
+    if a == 1.5 { n = n + 1; }
+    if b == 2.5 { n = n + 2; }
+    n
+}
+"""
+    assert _run("wasm", source) == 3
+
+
+def test_wasm_f64_iterator_for_and_arithmetic() -> None:
+    pytest.importorskip("wasmtime")
+    source = """
+fn halves() -> Iterator<f64> {
+    yield 1.5;
+    yield 2.5;
+}
+
+fn main() -> i64 {
+    let mut n: i64 = 0;
+    for value in halves() {
+        if value > 2.0 { n = n + 3; } else { n = n + 1; }
+    }
+    let x: f64 = 3.0 * 2.0 - 0.5;
+    if x == 5.5 { n = n + 10; }
+    n
+}
+"""
+    assert _run("wasm", source) == 14
+
+
+ASAN_SOURCE = """
+fn numbers(n: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < n {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for value in numbers(5) { total = total + value; }
+    let g: Iterator<i64> = numbers(2);
+    let first: Option<i64> = g.resume();
+    let a: i64 = match first { Some(v) => v, None => 0 };
+    let mut extra: i64 = 0;
+    for value in g { extra = extra + value; }
+    total + a + extra
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
+def test_c99_generator_is_asan_clean(tmp_path) -> None:
+    import subprocess
+
+    from backends.c99.codegen import CCodeGen
+
+    source = CCodeGen(parse(lex(ASAN_SOURCE))).emit()
+    source += "\nint main(void) { return (int)pg_main(); }\n"
+    c_path = tmp_path / "gen.c"
+    exe = tmp_path / "gen"
+    c_path.write_text(source)
+    flags = [
+        "-std=c99",
+        "-O1",
+        "-g",
+        "-fsanitize=address",
+        "-fno-omit-frame-pointer",
+    ]
+    build = subprocess.run(
+        ["cc", *flags, str(c_path), "-o", str(exe), "-lm"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if build.returncode != 0 and "unrecognized" in build.stderr:
+        pytest.skip("compiler has no AddressSanitizer runtime")
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run(
+        [str(exe)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
+            "PATH": "/usr/bin:/bin",
+        },
+    )
+    assert run.returncode == 11, run.stderr
+    assert "ERROR: AddressSanitizer" not in run.stderr
+    assert "ERROR: LeakSanitizer" not in run.stderr
 
 
 @pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")

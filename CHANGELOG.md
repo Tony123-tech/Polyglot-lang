@@ -1,5 +1,30 @@
 # Changelog
 
+Generator parity and safety follow-up (SPEC 10.301):
+
+- wasm gains `f64`: literal, unary negation, `+ - * /`, comparison, the
+  `f64` frame local slot via `reinterpret`, `__gen_value_f64`,
+  `__gen_f64_to_i64`, and `Iterator<f64>` through `for`, `resume` and `send`.
+- c99 now releases an owned generator handle at scope exit and marks the
+  binding moved when `for value in g` consumes it, removing both the direct
+  handle leak and the double-dispose path; an AddressSanitizer regression
+  test compiles and runs the generator unit with leak detection.
+- the expression type checker now checks every `yield` value against the
+  declared `Iterator<T>` element and every `send` argument against the same
+  element; `send` arity is diagnosed as `E003`.
+- LSP hover appends the driving protocol for `fn` and `async fn` that
+  contain `yield`/`yield from`, naming `resume()`/`send()`.
+- two generator seeds join the fuzz corpus: a loop/break generator and a
+  `resume`/`send` round trip.
+- a `send` lexically before every `resume` on the same handle is diagnosed
+  as `E003` instead of reaching Python's `TypeError` while the native lanes
+  silently start the generator.
+- `std:iter` adds `sum`, `product`, `count` and `contains` over
+  `Iterator<i64>`; the wasm lane accepts `Iterator<T>` parameters so the
+  same helper source runs on python, c99, wasm and zig.
+- async generators are driven through `asend` on the python lane, pinned by
+  a round-trip test.
+
 Native generator hardening (SPEC 10.301):
 
 - c99 adds a macOS pthread coroutine path beside POSIX `ucontext` and Win32

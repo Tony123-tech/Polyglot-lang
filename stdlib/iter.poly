@@ -1,0 +1,39 @@
+// std:iter — consumer helpers for synchronous `Iterator<i64>` values.
+//
+// The generator handle is consumed: the helper drives it to completion and
+// the backend releases the frame. These are free functions rather than
+// methods so the same source runs before trait dispatch on the native lanes.
+// Option-returning helpers wait for first-class Option returns on the wasm
+// lane; the i64/bool surface below is the part every backend can run.
+
+pub fn sum(values: Iterator<i64>) -> i64 {
+    let mut total: i64 = 0;
+    for value in values {
+        total = total + value;
+    }
+    total
+}
+
+pub fn product(values: Iterator<i64>) -> i64 {
+    let mut total: i64 = 1;
+    for value in values {
+        total = total * value;
+    }
+    total
+}
+
+pub fn count(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        // Keep the element named so the Zig lane does not flag it unused.
+        n = n + value - value + 1;
+    }
+    n
+}
+
+pub fn contains(values: Iterator<i64>, needle: i64) -> bool {
+    for value in values {
+        if value == needle { return true; }
+    }
+    false
+}

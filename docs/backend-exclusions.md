@@ -20,7 +20,7 @@
 |---|---|---|---|---|---|
 | EX-001 | `fs::` / `io::` / `net::` / `env::` / `process::` / `thread::` / `time::` 路徑 | C | `E013` 指名拒絕 | 冇 WASI import，模組係純計算島 | 需要 IO 時改用 `python` 或 `native`；或另開 host-import 契約 |
 | EX-002 | `input()` / `read` / `write` / `eprint` / `panic` / `rand` / `now` builtin | C | `E013` | 同上，全部要宿主 | 只保留四個 print import |
-| EX-003 | `f32` / `f64` 及浮點運算 | B | `WasmUnsupportedError` | 浮點降階未做 | P1 tranche 先解，解完撤銷 |
+| EX-003 | `f32` 及 `f32` 運算 | B | `WasmUnsupportedError` | `f64` 已於 generator hardening tranche 落地，`f32` 未有需求 | 有實際 `f32` 用例再開 |
 | EX-004 | 邊界上嘅動態 `Vec` / `struct` / `enum` payload | B | `WasmUnsupportedError` | 只做編譯期特化聚合 | P3/P4 tranche |
 | EX-005 | `async fn` / Promise（同步 `yield` generator 已落地） | B | `WasmUnsupportedError` | 冇事件迴圈、冇 WASI preview 2；同步 generator 走 suspend frame（SPEC 10.301） | 長期 partial，P7 再議 |
 | EX-006 | 共享狀態（一個 instance 跨任務） | C | 唔支援 | 官方立場係「一任務一 instance」 | 每次新建 instance |

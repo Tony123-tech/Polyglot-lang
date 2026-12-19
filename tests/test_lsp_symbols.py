@@ -76,6 +76,30 @@ def test_hover_on_a_call_shows_the_signature_and_declaration():
     }
 
 
+def test_hover_marks_a_generator_and_its_driving_protocol():
+    text = """
+fn counter(n: i64) -> Iterator<i64> {
+    let mut i = 0;
+    while i < n { yield i; i = i + 1; }
+}
+
+async fn ticks() -> AsyncIterator<i64> {
+    yield 1;
+}
+
+fn main() -> i64 { counter(2) }
+"""
+    state = _open(text)
+    hover = _request(state, "textDocument/hover", 1, 6)  # `counter` in `fn counter`
+    assert hover is not None
+    value = hover["contents"]["value"]
+    assert "fn counter(n: i64) -> Iterator<i64>" in value
+    assert "generator: drive with resume()/send()" in value
+    async_hover = _request(state, "textDocument/hover", 6, 10)
+    assert async_hover is not None
+    assert "async generator" in async_hover["contents"]["value"]
+
+
 def test_hover_on_a_parameter_and_a_binding():
     state = _open()
     parameter = _request(state, "textDocument/hover", 8, 13)

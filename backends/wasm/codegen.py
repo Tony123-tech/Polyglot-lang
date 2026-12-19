@@ -42,6 +42,7 @@ from compiler.core.ast_nodes import (
     ItemStmt,
     LetStmt,
     LitBool,
+    LitFloat,
     LitInt,
     LitStr,
     MacroCall,
@@ -65,8 +66,9 @@ from compiler.core.ast_nodes import (
 I64 = "i64"
 BOOL = "bool"
 STR = "str"
+F64 = "f64"
 
-_WAT_TYPE = {I64: "i64", BOOL: "i32", STR: "i32"}
+_WAT_TYPE = {I64: "i64", BOOL: "i32", STR: "i32", F64: "f64"}
 
 _UNAVAILABLE_BUILTINS = {
     "input",
@@ -157,6 +159,8 @@ def _wasm_type(ty: Type | None, node: Any | None = None) -> str | None:
     if isinstance(ty, TypeName):
         if ty.name == "i64":
             return I64
+        if ty.name == "f64":
+            return F64
         if ty.name == "bool":
             return BOOL
         if ty.name in {"String", "str"}:
@@ -165,15 +169,15 @@ def _wasm_type(ty: Type | None, node: Any | None = None) -> str | None:
             if (
                 ty.args
                 and isinstance(ty.args[0], TypeName)
-                and ty.args[0].name in {"i64", "bool", "String"}
+                and ty.args[0].name in {"i64", "f64", "bool", "String"}
             ):
                 # A generator handle is an i32 frame pointer, not an element.
                 return BOOL
             raise WasmUnsupportedError(
-                "generators on the wasm lane yield i64, bool or String", node
+                "generators on the wasm lane yield i64, f64, bool or String", node
             )
     raise WasmUnsupportedError(
-        f"type {ty!r} is not supported (only i64, bool and String)", node
+        f"type {ty!r} is not supported (only i64, f64, bool and String)", node
     )
 
 
@@ -349,8 +353,14 @@ class WasmCodegen:
             "  (func $__gen_value_bool (param $p i32) (result i32)",
             "    (i32.wrap_i64 (i64.load offset=8 (local.get $p)))",
             "  )",
+            "  (func $__gen_value_f64 (param $p i32) (result f64)",
+            "    (f64.reinterpret_i64 (i64.load offset=8 (local.get $p)))",
+            "  )",
             "  (func $__gen_to_i64 (param $value i32) (result i64)",
             "    (i64.extend_i32_u (local.get $value))",
+            "  )",
+            "  (func $__gen_f64_to_i64 (param $value f64) (result i64)",
+            "    (i64.reinterpret_f64 (local.get $value))",
             "  )",
             "  (func $__gen_step (param $p i32) (result i32)",
             "    (call_indirect (type $gen_step_t)",
@@ -592,6 +602,8 @@ class WasmCodegen:
             return I64
         if isinstance(expr, LitBool):
             return BOOL
+        if isinstance(expr, LitFloat):
+            return F64
         if isinstance(expr, LitStr):
             return STR
         if isinstance(expr, Ident):
@@ -653,7 +665,9 @@ class WasmCodegen:
                 "__gen_value": I64,
                 "__gen_value_str": STR,
                 "__gen_value_bool": BOOL,
+                "__gen_value_f64": F64,
                 "__gen_to_i64": I64,
+                "__gen_f64_to_i64": I64,
             }.get(expr.func.name)
             if runtime is not None:
                 return runtime
@@ -728,23 +742,48 @@ class WasmCodegen:
             "(br $dispatch)",
         ]
 
-    def _gen_store_locals(self) -> list[str]:
-        lines: list[str] = []
-        for index, ty in self._generator_slots:
-            op = "i64.store" if ty == I64 else "i32.store"
-            lines.append(
-                f"({op} offset={self._slot(index)} (local.get $p) "
-                f"(local.get $v{index}))"
+    def _gen_store_local(self, index: int, ty: str) -> str:
+        value = f"(local.get $v{index})"
+        if ty == F64:
+            return (
+                f"(i64.store offset={self._slot(index)} (local.get $p) "
+                f"(i64.reinterpret_f64 {value}))"
             )
-        return lines
+        op = "i64.store" if ty == I64 else "i32.store"
+        return f"({op} offset={self._slot(index)} (local.get $p) {value})"
+
+    @staticmethod
+    def _gen_load_local_into(index: int, ty: str) -> str:
+        load = f"(i64.load offset={WasmCodegen._slot(index)} (local.get $p))"
+        if ty == F64:
+            load = f"(f64.reinterpret_i64 {load})"
+        elif ty != I64:
+            load = f"(i32.wrap_i64 {load})"
+        return f"(local.set $v{index} {load})"
+
+    def _gen_store_locals(self) -> list[str]:
+        return [self._gen_store_local(index, ty) for index, ty in self._generator_slots]
+
+    def _gen_bits(self, value: str, ty: str, *, already_bits: bool = False) -> str:
+        if already_bits or ty == I64:
+            return value
+        if ty == F64:
+            return f"(i64.reinterpret_f64 {value})"
+        return f"(i64.extend_i32_u {value})"
+
+    @staticmethod
+    def _gen_from_bits(load: str, ty: str) -> str:
+        if ty == F64:
+            return f"(f64.reinterpret_i64 {load})"
+        if ty == I64:
+            return load
+        return f"(i32.wrap_i64 {load})"
 
     def _gen_yield_state(
         self, value: str, next_state: int, *, already_bits: bool = False
     ) -> int:
-        stored = (
-            value
-            if self._generator_elem_ty == I64 or already_bits
-            else f"(i64.extend_i32_u {value})"
+        stored = self._gen_bits(
+            value, self._generator_elem_ty, already_bits=already_bits
         )
         code = [
             f"(i64.store offset=8 (local.get $p) {stored})",
@@ -828,9 +867,9 @@ class WasmCodegen:
         finally:
             self._gen_loops.pop()
         elem = self._gen_elem_of(node.iter)
-        load = f"(i64.load offset=8 (local.get $v{it_index}))"
-        if elem != I64:
-            load = f"(i32.wrap_i64 {load})"
+        load = self._gen_from_bits(
+            f"(i64.load offset=8 (local.get $v{it_index}))", elem
+        )
         self._gen_states[loop_state] = [
             f"(local.set $v{self._locals[node.pattern.name][0]} {load})",
             f"(if (i32.eqz (call $__gen_step (local.get $v{it_index})))",
@@ -940,9 +979,7 @@ class WasmCodegen:
                     f"local {name!r} is {ty}",
                     stmt,
                 )
-            load = "(i64.load offset=8 (local.get $p))"
-            if ty != I64:
-                load = f"(i32.wrap_i64 {load})"
+            load = self._gen_from_bits("(i64.load offset=8 (local.get $p))", ty)
             assign_state = self._gen_new_state(
                 [
                     f"(local.set $v{index} {load})",
@@ -957,9 +994,7 @@ class WasmCodegen:
             and isinstance(stmt.target, Ident)
         ):
             index, ty = self._locals[stmt.target.name]
-            load = "(i64.load offset=8 (local.get $p))"
-            if ty != I64:
-                load = f"(i32.wrap_i64 {load})"
+            load = self._gen_from_bits("(i64.load offset=8 (local.get $p))", ty)
             assign_state = self._gen_new_state(
                 [
                     f"(local.set $v{index} {load})",
@@ -1029,11 +1064,18 @@ class WasmCodegen:
             param_name = self._binding_name(param.pattern, param)
             if param_name == "_":
                 continue
-            op = "i64.store" if signature.params[index] == I64 else "i32.store"
-            constructor.append(
-                f"    ({op} offset={self._slot(index + 2)} (local.get $p) "
-                f"(local.get $v{index}))"
-            )
+            ty = signature.params[index]
+            value = f"(local.get $v{index})"
+            if ty == F64:
+                constructor.append(
+                    f"    (i64.store offset={self._slot(index + 2)} "
+                    f"(local.get $p) (i64.reinterpret_f64 {value}))"
+                )
+            else:
+                op = "i64.store" if ty == I64 else "i32.store"
+                constructor.append(
+                    f"    ({op} offset={self._slot(index + 2)} (local.get $p) {value})"
+                )
         constructor.extend(["    (local.get $p)", "  )"])
 
         step = [
@@ -1050,19 +1092,11 @@ class WasmCodegen:
         step.append("      (then")
         for index, ty in self._generator_slots:
             if index < 2 + len(decl.params):
-                op = "i64.load" if ty == I64 else "i32.load"
-                step.append(
-                    f"        (local.set $v{index} "
-                    f"({op} offset={self._slot(index)} (local.get $p)))"
-                )
+                step.append(f"        {self._gen_load_local_into(index, ty)}")
         step.append("      )")
         step.append("      (else")
         for index, ty in self._generator_slots:
-            op = "i64.load" if ty == I64 else "i32.load"
-            step.append(
-                f"        (local.set $v{index} "
-                f"({op} offset={self._slot(index)} (local.get $p)))"
-            )
+            step.append(f"        {self._gen_load_local_into(index, ty)}")
         step.append("      ))")
         step.append("    (block $done")
         step.append("      (loop $dispatch")
@@ -1200,9 +1234,9 @@ class WasmCodegen:
                 "`for` on the wasm lane needs an `Iterator<i64>`", stmt
             )
         elem = self._gen_elem_of(stmt.iter)
-        load = f"(i64.load offset=8 (local.get $v{it_index}))"
-        if elem != I64:
-            load = f"(i32.wrap_i64 {load})"
+        load = self._gen_from_bits(
+            f"(i64.load offset=8 (local.get $v{it_index}))", elem
+        )
         self._break_labels.append(f"$exit_{id(stmt)}")
         self._continue_labels.append(f"$loop_{id(stmt)}")
         self._break_cleanups.append(f"(call $__poly_free (local.get $v{it_index}))")
@@ -1233,6 +1267,8 @@ class WasmCodegen:
             return f"(i64.const {expr.value})", I64
         if isinstance(expr, LitBool):
             return f"(i32.const {1 if expr.value else 0})", BOOL
+        if isinstance(expr, LitFloat):
+            return f"(f64.const {expr.value})", F64
         if isinstance(expr, LitStr):
             return f"(i32.const {self._string_ptr(expr.value)})", STR
         if isinstance(expr, Ident):
@@ -1317,6 +1353,8 @@ class WasmCodegen:
                 raise WasmUnsupportedError("'!' expects a bool operand", expr)
             return f"(i32.eqz {operand})", BOOL
         if expr.op == "-":
+            if ty == F64:
+                return f"(f64.neg {operand})", F64
             if ty != I64:
                 raise WasmUnsupportedError("unary '-' expects an i64 operand", expr)
             return f"(i64.sub (i64.const 0) {operand})", I64
@@ -1352,13 +1390,39 @@ class WasmCodegen:
                 raise WasmUnsupportedError(
                     f"mismatched operand types {left_ty} and {right_ty}", expr
                 )
+            if left_ty == F64:
+                op = {
+                    "==": "eq",
+                    "!=": "ne",
+                    "<": "lt",
+                    "<=": "le",
+                    ">": "gt",
+                    ">=": "ge",
+                }[expr.op]
+                return f"(f64.{op} {left} {right})", BOOL
             prefix = "i64" if left_ty == I64 else "i32"
             return f"({prefix}.{_COMPARISON[expr.op]} {left} {right})", BOOL
 
         if expr.op in _ARITHMETIC:
-            if left_ty != right_ty or left_ty not in {I64, BOOL}:
+            if left_ty != right_ty:
                 raise WasmUnsupportedError(
                     f"mismatched operand types {left_ty} and {right_ty}", expr
+                )
+            if left_ty == F64:
+                if expr.op == "%":
+                    raise WasmUnsupportedError(
+                        "remainder is not supported for f64", expr
+                    )
+                op = {
+                    "+": "add",
+                    "-": "sub",
+                    "*": "mul",
+                    "/": "div",
+                }[expr.op]
+                return f"(f64.{op} {left} {right})", F64
+            if left_ty not in {I64, BOOL}:
+                raise WasmUnsupportedError(
+                    "arithmetic needs i64, f64 or bool operands", expr
                 )
             prefix = "i64" if left_ty == I64 else "i32"
             return f"({prefix}.{_ARITHMETIC[expr.op]} {left} {right})", left_ty
@@ -1432,7 +1496,9 @@ class WasmCodegen:
             "__gen_send": (BOOL, [BOOL, I64]),
             "__gen_value_str": (STR, [BOOL]),
             "__gen_value_bool": (BOOL, [BOOL]),
+            "__gen_value_f64": (F64, [BOOL]),
             "__gen_to_i64": (I64, [BOOL]),
+            "__gen_f64_to_i64": (I64, [F64]),
             "__gen_some": (BOOL, [BOOL]),
             "__gen_value": (I64, [BOOL]),
         }

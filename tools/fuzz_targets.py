@@ -514,6 +514,56 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "generator_loop",
+        "generator",
+        ("yield", "loop", "break", "for"),
+        """fn numbers(n: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < n {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn naturals() -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while true {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for value in numbers(4) { total = total + value; }
+    for value in naturals() {
+        if value > 2 { break; }
+        total = total + value;
+    }
+    total
+}
+""",
+    ),
+    Seed(
+        "generator_send",
+        "generator",
+        ("yield", "resume", "send", "match", "option"),
+        """fn ask() -> Iterator<i64> {
+    let a: i64 = yield 10;
+    yield a + 15;
+}
+
+fn main() -> i64 {
+    let g: Iterator<i64> = ask();
+    let first: Option<i64> = g.resume();
+    let a: i64 = match first { Some(v) => v, None => 0 };
+    let second: Option<i64> = g.send(5);
+    let b: i64 = match second { Some(v) => v, None => 0 };
+    a + b
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

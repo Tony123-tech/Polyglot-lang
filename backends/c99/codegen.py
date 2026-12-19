@@ -1791,6 +1791,8 @@ class CCodeGen:
         if ct.startswith(("pg_hashmap_", "pg_hashset_")):
             return f"__poly_drop_{ct[3:]}"
         """Name of the generated drop primitive for ``ct``, or ``None``."""
+        if ct.startswith("pg_gen") and ct.rstrip().endswith("*"):
+            return "pg_gen_dispose"
         if ct.startswith("pg_dyn_"):
             return f"__poly_drop_{ct}"
         if self._is_vec_type(ct):
@@ -1812,6 +1814,8 @@ class CCodeGen:
         """One drop statement for ``var`` at scope exit, or ``None`` to skip."""
         if var.moved:
             return None
+        if var.c_type.startswith("pg_gen") and var.c_type.rstrip().endswith("*"):
+            return f"pg_gen_dispose({var.c_name}); {var.c_name} = NULL;"
         if var.owned_string:
             return f"__poly_drop_owned_String(&{var.c_name});"
         if var.owned_vec:
@@ -3744,6 +3748,12 @@ class CCodeGen:
         frame = self._begin_loop_frame(node)
         if frame is not None:
             frame["body_index"] = len(self._scopes) + 1
+        if isinstance(node.iter, A.Ident):
+            bound = self._lookup_local(node.iter.name)
+            if bound is not None and bound.c_type.startswith("pg_gen"):
+                # `for value in g` consumes and disposes the handle, so the
+                # binding must not also release it at scope exit.
+                bound.moved = True
         self._counter += 1
         gen = f"v{self._counter}_gen"
         self._counter += 1

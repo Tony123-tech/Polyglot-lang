@@ -1,13 +1,13 @@
 """The corpus: hand-written seeds, plus the programs a run decides are worth
 keeping.
 
-``tools/fuzz_targets.py`` is the hand-written half — 27 programs plus the
+``tools/fuzz_targets.py`` is the hand-written half — 29 programs plus the
 mutation operators. That file is the *taste* of the campaign: it says which
 shapes are interesting. It is deliberately not edited by the fuzzer.
 
 The other half lives under ``build/fuzz/corpus``: a case that reached a label
 nobody had reached before is saved as a seed of its own, so the next run can
-mutate *it* rather than starting again from the same 27 programs. Harvested
+mutate *it* rather than starting again from the same 29 programs. Harvested
 seeds are capped and ordered by arrival; deleting the directory is the reset
 button.
 

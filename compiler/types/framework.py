@@ -376,6 +376,7 @@ class _ExpressionInferrer:
         self.method_signatures: dict[
             tuple[str, str], tuple[list[ast.Type | None], ast.Type | None]
         ] = {}
+        self._generator_elem_ty: ast.Type | None = None
         self._collect()
 
     def _collect(self) -> None:
@@ -532,8 +533,72 @@ class _ExpressionInferrer:
             diagnostics=tuple(self.diagnostics),
         )
 
+    def _diagnose_send_timing(self, fn: ast.FnDecl) -> None:
+        """Report `send` on a generator handle before any textual `resume`.
+
+        The walk is lexical, not a CFG: a `resume` that appears earlier in
+        source order suppresses the report, because some executed path can
+        have reached it. If no `resume` appears before the first `send`, every
+        execution reaches `send` while the generator is still fresh.
+        """
+        if fn.body is None:
+            return
+        handles: set[str] = set()
+        for param in fn.params:
+            if (
+                isinstance(param.ty, ast.TypeName)
+                and param.ty.name in {"Iterator", "Generator"}
+                and isinstance(param.pattern, ast.PatIdent)
+            ):
+                handles.add(param.pattern.name)
+        resumed: set[str] = set()
+        reported: set[str] = set()
+        for node in _walk(fn.body):
+            if isinstance(node, ast.LetStmt):
+                if (
+                    isinstance(node.pattern, ast.PatIdent)
+                    and isinstance(node.ty, ast.TypeName)
+                    and node.ty.name in {"Iterator", "Generator"}
+                ):
+                    handles.add(node.pattern.name)
+                if (
+                    isinstance(node.pattern, ast.PatIdent)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Ident)
+                ):
+                    signature = self.signatures.get(node.value.func.name)
+                    ret = signature[1] if signature is not None else None
+                    if isinstance(ret, ast.TypeName) and ret.name in {
+                        "Iterator",
+                        "Generator",
+                    }:
+                        handles.add(node.pattern.name)
+                continue
+            if not isinstance(node, ast.MethodCall):
+                continue
+            if not isinstance(node.receiver, ast.Ident):
+                continue
+            name = node.receiver.name
+            if node.method == "resume":
+                resumed.add(name)
+            elif (
+                node.method == "send"
+                and name in handles
+                and name not in resumed
+                and name not in reported
+            ):
+                reported.add(name)
+                self._report(
+                    _API_ERROR,
+                    f"`send` on {name!r} before the first `resume`; "
+                    "a fresh generator has no suspension point to receive a value",
+                    node,
+                )
+
     def _walk_fn(self, fn: ast.FnDecl) -> None:
         saved_schemes = self.schemes
+        saved_generator_elem = self._generator_elem_ty
+        self._generator_elem_ty = None
         self.schemes = {}
         if fn.body is not None and any(
             isinstance(node, (ast.Yield, ast.YieldFrom)) for node in _walk(fn.body)
@@ -555,6 +620,9 @@ class _ExpressionInferrer:
                     f"`{fn.name}` yields values, so its return type must be {wanted}",
                     fn,
                 )
+            else:
+                self._generator_elem_ty = ret.args[0]
+        self._diagnose_send_timing(fn)
         env: dict[str, ast.Type] = {}
         for index, param in enumerate(fn.params):
             param_ty = param.ty or self._fresh()
@@ -572,6 +640,7 @@ class _ExpressionInferrer:
         elif fn.body is not None:
             self._walk_block(fn.body, env)
         self.schemes = saved_schemes
+        self._generator_elem_ty = saved_generator_elem
 
     def _record_binding(self, name: str, ty: ast.Type) -> None:
         resolved = _resolve_type(ty, self.substitution)
@@ -668,6 +737,16 @@ class _ExpressionInferrer:
     ) -> ast.Type | None:
         if isinstance(expr, ast.Paren):
             return self._infer(expr.inner, env, expected)
+        if isinstance(expr, ast.Yield):
+            if self._generator_elem_ty is not None:
+                self._infer(expr.value, env, self._generator_elem_ty)
+                return self._generator_elem_ty
+            return None
+        if isinstance(expr, ast.YieldFrom):
+            inner = self._infer(expr.value, env)
+            if self._generator_elem_ty is not None and inner is not None:
+                self._unify(self._generator_elem_ty, inner, expr)
+            return self._generator_elem_ty
         if isinstance(expr, ast.LitInt):
             return _int_literal_type(expr)
         if isinstance(expr, ast.LitFloat):
@@ -936,6 +1015,24 @@ class _ExpressionInferrer:
         receiver = self._infer(call.receiver, env)
         for arg in call.args:
             self._infer(arg, env)
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name in {"Iterator", "Generator"}
+            and receiver.args
+        ):
+            elem = receiver.args[0]
+            if call.method == "send":
+                if len(call.args) != 1:
+                    self._report(_API_ERROR, "`send` takes exactly one argument", call)
+                else:
+                    self._infer(call.args[0], env, elem)
+                return ast.TypeName(call.line, call.col, "Option", (elem,))
+            if call.method == "resume":
+                if call.args:
+                    self._report(_API_ERROR, "`resume` takes no argument", call)
+                return ast.TypeName(call.line, call.col, "Option", (elem,))
+            if call.method in {"next", "advance"}:
+                return ast.TypeName(call.line, call.col, "Option", (elem,))
         if isinstance(receiver, ast.TypeName):
             signature = self.method_signatures.get((receiver.name, call.method))
             if signature is not None:

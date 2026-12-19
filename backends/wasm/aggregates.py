@@ -40,6 +40,7 @@ from compiler.core.ast_nodes import (
     Index,
     LetStmt,
     LitBool,
+    LitFloat,
     LitInt,
     LitStr,
     MatchExpr,
@@ -148,7 +149,15 @@ class _Lowerer:
                 if isinstance(param.ty, TypeName)
                 else type(param.ty).__name__
             )
-            if name not in {"i64", "bool", "String", "str"}:
+            if name not in {
+                "i64",
+                "f64",
+                "bool",
+                "String",
+                "str",
+                "Iterator",
+                "Generator",
+            }:
                 raise self._unsupported(
                     f"function {fn.name!r} has an unsupported parameter type {name!r}",
                     fn,
@@ -230,6 +239,7 @@ class _Lowerer:
                         "String": "str",
                         "str": "str",
                         "bool": "bool",
+                        "f64": "f64",
                     }.get(stmt.ty.args[0].name, "i64")
                 env[name] = _RuntimeOption(
                     line=stmt.line,
@@ -262,6 +272,7 @@ class _Lowerer:
                         "String": "str",
                         "str": "str",
                         "bool": "bool",
+                        "f64": "f64",
                     }.get(fn.ret.args[0].name, "i64")
             if value is None or not self._scalar(value):
                 return None
@@ -315,7 +326,7 @@ class _Lowerer:
     def _expr(self, expr: Any, env: dict[str, Value]) -> Value:
         if expr is None:
             raise self._unsupported("missing expression")
-        if isinstance(expr, (LitInt, LitBool, LitStr)):
+        if isinstance(expr, (LitInt, LitBool, LitFloat, LitStr)):
             return expr
         if isinstance(expr, Yield):
             return self._copy(Yield, expr, value=self._expr(expr.value, env))
@@ -329,6 +340,7 @@ class _Lowerer:
                 func = {
                     "str": "__gen_value_str",
                     "bool": "__gen_value_bool",
+                    "f64": "__gen_value_f64",
                 }.get(bound.kind, "__gen_value")
                 return self._copy(
                     Call,
@@ -467,11 +479,17 @@ class _Lowerer:
                     func=self._copy(Ident, expr, name="__gen_send"),
                     args=[receiver, self._require_scalar(args[0], expr, "send value")],
                 )
-                if kind in {"str", "bool"}:
+                if kind in {"str", "bool", "f64"}:
                     converted = self._copy(
                         Call,
                         expr,
-                        func=self._copy(Ident, expr, name="__gen_to_i64"),
+                        func=self._copy(
+                            Ident,
+                            expr,
+                            name=(
+                                "__gen_f64_to_i64" if kind == "f64" else "__gen_to_i64"
+                            ),
+                        ),
                         args=[handle.args[1]],
                     )
                     handle = self._copy(
@@ -533,7 +551,9 @@ class _Lowerer:
             "__gen_value",
             "__gen_value_str",
             "__gen_value_bool",
+            "__gen_value_f64",
             "__gen_to_i64",
+            "__gen_f64_to_i64",
         }:
             args = [self._expr(arg, env) for arg in expr.args]
             if not all(self._scalar(arg) for arg in args):

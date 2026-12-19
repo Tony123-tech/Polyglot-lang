@@ -31,6 +31,8 @@ from compiler.core.ast_nodes import (
     Program,
     StructDecl,
     TypeAlias,
+    Yield,
+    YieldFrom,
 )
 
 FUNCTION = "function"
@@ -57,6 +59,18 @@ class Symbol:
     owner: str | None = None
 
 
+def _contains_yield(node: Any) -> bool:
+    if isinstance(node, (Yield, YieldFrom)):
+        return True
+    for field in fields(node):
+        value = getattr(node, field.name)
+        children = value if isinstance(value, (list, tuple)) else [value]
+        for child in children:
+            if is_dataclass(child) and _contains_yield(child):
+                return True
+    return False
+
+
 def _signature(fn: FnDecl) -> str:
     params = ", ".join(
         _pattern_name(param.pattern)
@@ -65,7 +79,12 @@ def _signature(fn: FnDecl) -> str:
         for param in fn.params
     )
     ret = render_type(fn.ret) or "()"
-    return f"fn {fn.name}({params}) -> {ret}"
+    prefix = "async fn" if getattr(fn, "is_async", False) else "fn"
+    signature = f"{prefix} {fn.name}({params}) -> {ret}"
+    if _contains_yield(fn.body):
+        kind = "async generator" if getattr(fn, "is_async", False) else "generator"
+        signature += f"\n({kind}: drive with resume()/send(); yield suspends the frame)"
+    return signature
 
 
 def _pattern_name(pattern: Any) -> str:
