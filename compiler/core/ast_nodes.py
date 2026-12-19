@@ -648,6 +648,11 @@ class MatchArm(Node):
 class Block(Node):
     stmts: list[Stmt]
     tail: Expr | None = None
+    # A labelled block `'name: { ... }` carries the source label and a unique
+    # internal id. `return 'name value` stores the id, so two blocks may reuse
+    # the same spelling without capturing each other's exits.
+    label: str | None = None
+    label_id: str | None = None
 
 
 @dataclass
@@ -739,6 +744,11 @@ class Return(Node):
     # result instead of returning from the function (R2-1). The parser rejects
     # this flag outside a scope, and inside one only as the last statement.
     bang: bool = False
+    # `return 'label value` leaves the named labelled block, not the function.
+    # `label` is the spelling the programmer wrote; `label_id` is the unique
+    # block instance resolved by the parser.
+    label: str | None = None
+    label_id: str | None = None
 
 
 @dataclass

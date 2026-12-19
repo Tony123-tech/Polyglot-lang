@@ -24,6 +24,7 @@ syntax parses.** A lane that has no representation says so by name.
 | `std::cmp::max` / `std::cmp::min` | ✅ | ✅ | ✅ | — | — |
 | `static` / `static mut` storage | ✅ | ✅ | ✅ | — | — |
 | Labelled `break` / `continue` | ✅ | ✅ | ✅ | — | — |
+| Labelled block value `'name: { ... }` + `return 'name v` | ✅ | ✅ | — | — | — |
 | User `IntoIterator` drives `for` | ✅ | ✅ | — | — | — |
 | Fixed array of scalars | ✅ | ✅ | ✅ | — | — |
 | List comprehension `[f(x) for x in xs if p(x)]` | ✅ | ✅ | — | — | — |
@@ -44,6 +45,32 @@ The tests behind these rows:
 .venv/bin/python -m pytest -q tests/test_tier3_language_edges.py
 .venv/bin/python -m pytest -q tests/test_c99_backend.py tests/test_tier2_language_basics.py
 ```
+
+## Labelled blocks and nonlocal return
+
+`'name: { ... }` is a value-carrying block, and `return 'name value` leaves
+that block rather than the enclosing function:
+
+```polyglot
+let found = 'scan: {
+    for i in 0..8 {
+        if i * i > 20 {
+            return 'scan i;
+        }
+    }
+    0
+};
+```
+
+The normal tail and every labelled return unify to one type; mixing `i64` with
+`return 'name;` is `E003`. The exit runs the drops of every scope it crosses, so
+a RAII value declared inside the block is released before the surrounding code
+continues. A label must name an enclosing block in the same closure: an unknown
+name, a loop label, or `return 'outer` from inside a closure is a parse error.
+The python lane lowers this to a one-shot loop with a result slot and explicit
+scope drops; the native lane uses Rust's own `'name:` block and `break 'name`.
+C99, Zig and WASM do not claim this shape. The tests are
+`tests/test_nonlocal_return.py`.
 
 ## Comprehensions and the opt-in stdlib
 

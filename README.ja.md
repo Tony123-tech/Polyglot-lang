@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=c1fab28a7911 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=905d92bd80e4 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5095%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -160,14 +160,14 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5085 passed, 0 skipped, 849 deselected
-（`pytest -q`、収集 5934 件のうち 5085 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5095 passed, 0 skipped, 850 deselected
+（`pytest -q`、収集 5945 件のうち 5095 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
 探ったときに見つかった 6 件の記録は、ルールが実装された今は
 `tests/test_probe_regressions.py` で通常のテストとして走ります。
-slow lane は 745 件を選び、`PATH` に cargo がある VM は 720 passed,
+slow lane は 746 件を選び、`PATH` に cargo がある VM は 721 passed,
 4526 deselected と報告しましたが、うち 3 件はコードではなく環境による失敗です
 ——rustc 1.97 がメッセージの文言を変え、2 件は VM に入れていない wasm
 ランタイムを必要とします。プラットフォーム限定の JIT（`-m jit`）とホスト依存

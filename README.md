@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5095%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -163,15 +163,15 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 5085 passed, 0 skipped, 849 deselected
-(`pytest -q`, 5085 of 5934 collected; about twenty minutes on an 8-core VM
+**Current test status:** 5095 passed, 0 skipped, 850 deselected
+(`pytest -q`, 5095 of 5945 collected; about twenty minutes on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.
-The slow lane selects 745 cases; the
-VM run with cargo on `PATH` reported 720 passed, 4526 deselected, with three
+The slow lane selects 746 cases; the
+VM run with cargo on `PATH` reported 721 passed, 4526 deselected, with three
 cases failing on environment rather than code — rustc 1.97 rewords one message,
 and two cases need a wasm runtime that VM does not install.
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are

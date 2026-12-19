@@ -1229,6 +1229,16 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.303** The python lane lowers a labelled block to a one-shot
+  `while True` whose result slot and exit flag live in fresh names; a
+  `return 'name value` assigns the slot and breaks through the existing
+  `_break_statements` path, so every loop and nested block scope on the way out
+  emits its own `_scope_drop` before the break. The native lane emits Rust's
+  own `'name: { ... }` block and `break 'name value`, which gives the same
+  scope-exit drops from rustc rather than a parallel cleanup list. Neither lane
+  creates a closure, so the exit cannot cross a function boundary and the parser
+  rejects that shape before either backend runs. See 8.23.45.
+
 
 
 - **10.246** Higher-ranked bounds MUST parse as `for<'a, 'b> Fn(...) -> ...` on a generic parameter, in the angle-bracket or the `where` spelling, and MUST be validated before lowering: every binder MUST occur in the `Fn` parameter or return type, a duplicate binder is `E003`, and a non-call-trait inner type is `E001`. The `Fn`/`FnMut`/`FnOnce` sugar MUST preserve parameter and return types. Monomorphization MUST erase the lifetime binders; there is no runtime higher-ranked value; the callable-trait lowering itself is 10.251.
@@ -1401,6 +1411,8 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
 - **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
 - **8.23.44** A list comprehension `[head for pattern in source if condition ...]` MUST evaluate as `source.filter(|pattern| condition).map(|pattern| head)` for one `for` clause, with each `if` clause applied in source order. A second `for` clause MUST map the outer pipeline to an inner pipeline and flatten one level, so `[f(x, y) for x in xs for y in ys]` visits every pair. The source is consumed like a `for` loop; reusing the same binding afterwards is the ordinary use-after-move `E009`, and `.clone()` is the documented escape. A dictionary comprehension `{key => value for ...}` MUST use the same clause rules and insert each pair into a `HashMap`, with a later duplicate key replacing the earlier value. A bare variable used as a dictionary key MUST be cloned before the value expression runs, so `{w => w.len() for w in words}` does not move `w` out from under the value. The python and native lanes MUST lower both forms. C99 and WASM MUST refuse them with `E003` rather than silently dropping the iteration; Zig is outside the claimed subset and fails at `build-lib`, so it makes no `E003` promise here. See 10.302.
+
+- **8.23.45** A block MAY be named with a label, `'name: { ... }`, and the label becomes a value-carrying exit: `return 'name value` leaves that block and yields `value`, without returning from the enclosing function. The normal tail of the block and every `return 'name` exit MUST unify to one type; a disagreement is `E003`. `return 'name;` carries unit and therefore MUST NOT mix with a value-carrying exit. Every scope crossed by the exit MUST run its drops before the block result is produced. A label MUST name an enclosing labelled block in the same closure: an unknown name is `E003`, `return` across a closure boundary is `E003`, and a loop label is not a valid target. Labels nest and shadow by the ordinary lexical rule. Labelled blocks are expressions, so they may appear as a `let` initializer, an assignment value, a function tail, a match/if branch tail, or a statement; both the python and native lanes lower all of these positions. See 10.303.
 - **8.23.43** A function that can suspend MUST be plannable as a suspend frame before any native lane emits it. The plan uses a `u32` program counter (`0` is the entry state, every `yield`/`await` takes `1..N`), the tags `Ready`, `Suspended`, `Completed` and `Panicked`, a per-function locals struct, and one input/output slot. The ownership surface is `Pin<Box<SuspendFrame<Out, In>>>`; a frame may outlive the caller's stack and may refer to its own locals, so it MUST NOT be a movable stack value. Only values read *after* a suspension are captured: a value read solely to compute the suspended expression stays on the ordinary stack, and a value defined after the suspension is not captured. `yield` and `await` share this contract.
 
 - **10.301** Native `yield` emission MUST preserve the generator's own
@@ -2182,7 +2194,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5085 passed, 0 skipped, 849 deselected, 5934 collected (about
+- `pytest -q`: 5095 passed, 0 skipped, 850 deselected, 5945 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug
@@ -2193,8 +2205,8 @@ As recorded in this session, under Python 3.14.8:
   landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
-- `pytest -q -m "slow and not jit and not integration"`: 745 selected on this
-  tree; the VM run with cargo on `PATH` reported 720 passed, 4526 deselected,
+- `pytest -q -m "slow and not jit and not integration"`: 746 selected on this
+  tree; the VM run with cargo on `PATH` reported 721 passed, 4526 deselected,
   and three cases failing on environment rather than code — rustc 1.97 rewords
   one message, and two cases need a wasm runtime that VM does not install.
 

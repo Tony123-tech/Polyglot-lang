@@ -37,6 +37,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import builtins
+import dataclasses
 import heapq
 import inspect
 import itertools
@@ -5112,6 +5113,8 @@ class Translator:
         self._vec_dyn_bindings: dict[str, str] = {}
         self._lane_hint: tuple[str, int, str | None] | None = None
         self._loop_contexts: list[tuple[str | None, str | None, str | None]] = []
+        # Labelled block exits carry a value: id -> (result slot, break flag).
+        self._block_label_values: dict[str, tuple[str, str]] = {}
         # How many `async fn` bodies enclose the expression being translated.
         # `await` is only legal at a depth above zero, and the Python lane needs
         # the depth to decide between `await` and a refusal.
@@ -5221,6 +5224,7 @@ class Translator:
         self.type_alias_params.clear()
         self._vec_dyn_bindings.clear()
         self._loop_contexts.clear()
+        self._block_label_values.clear()
         self._async_fn_depth = 0
         self._drop_scopes = []
         self._loop_scope_depths = []
@@ -5873,6 +5877,30 @@ class Translator:
         return ast.arg(arg=name, annotation=self._type_or_object(p.ty))
 
     def translate_block_as_fn_body(self, block: Block) -> list[ast.stmt]:
+        if block.label_id is not None:
+            setup, result_name = self._emit_labeled_block(block)
+            setup.append(
+                ast.Return(
+                    value=self._coerce_return_value(
+                        ast.Name(id=result_name, ctx=ast.Load())
+                    )
+                )
+            )
+            return setup
+        if (
+            block.tail is not None
+            and isinstance(block.tail, Block)
+            and block.tail.label_id is not None
+        ):
+            setup, result_name = self._emit_labeled_block(block.tail)
+            setup.append(
+                ast.Return(
+                    value=self._coerce_return_value(
+                        ast.Name(id=result_name, ctx=ast.Load())
+                    )
+                )
+            )
+            return setup
         body: list[ast.stmt] = []
         statements = list(block.stmts)
         last_value: Expr | None = None
@@ -6997,12 +7025,123 @@ class Translator:
             )
         ]
 
+    def _translate_label_return(self, expr: Return) -> list[ast.stmt]:
+        """Assign the exit value, then break out through the labelled block."""
+        target = self._block_label_values.get(expr.label_id or "")
+        if target is None:
+            raise TranslateError(
+                f"unknown labelled block `{expr.label or ''}`", expr.line, expr.col
+            )
+        result_name, _flag = target
+        value: ast.expr = (
+            self.translate_expr(expr.value)
+            if expr.value is not None
+            else ast.Constant(value=None)
+        )
+        assign = ast.Assign(
+            targets=[ast.Name(id=result_name, ctx=ast.Store())], value=value
+        )
+        return [
+            assign,
+            *self._break_statements("break", expr.label_id, expr.line, expr.col),
+        ]
+
+    def _emit_labeled_block(self, block: Block) -> tuple[list[ast.stmt], str]:
+        """Lower a labelled block to setup statements plus a result variable."""
+        assert block.label_id is not None
+        result_name = f"_polyglot_label_value_{self._temp_counter}"
+        self._temp_counter += 1
+        flag_name = f"_polyglot_label_break_{self._temp_counter}"
+        self._temp_counter += 1
+        setup: list[ast.stmt] = [
+            ast.Assign(
+                targets=[ast.Name(id=result_name, ctx=ast.Store())],
+                value=ast.Constant(value=None),
+            ),
+            ast.Assign(
+                targets=[ast.Name(id=flag_name, ctx=ast.Store())],
+                value=ast.Constant(value=False),
+            ),
+        ]
+        self._block_label_values[block.label_id] = (result_name, flag_name)
+        self._loop_contexts.append((block.label_id, flag_name, None))
+        self._loop_scope_depths.append(len(self._drop_scopes))
+        self._drop_scopes.append([])
+        try:
+            body: list[ast.stmt] = []
+            for stmt in block.stmts:
+                body.extend(self.translate_stmt(stmt))
+            if isinstance(block.tail, Block):
+                self._emit_block_value_into(block.tail, body, result_name)
+            elif isinstance(block.tail, (IfExpr, MatchExpr)):
+                body.extend(self._value_result_stmts(block.tail, result_name))
+            elif block.tail is not None:
+                body.append(
+                    ast.Assign(
+                        targets=[ast.Name(id=result_name, ctx=ast.Store())],
+                        value=self.translate_expr(block.tail),
+                    )
+                )
+            body.append(ast.Break())
+        finally:
+            self._drop_scopes.pop()
+            self._loop_scope_depths.pop()
+            self._loop_contexts.pop()
+            self._block_label_values.pop(block.label_id, None)
+        setup.append(ast.While(test=ast.Constant(value=True), body=body, orelse=[]))
+        return setup, result_name
+
+    def _emit_block_value_into(
+        self, block: Block, body: list[ast.stmt], result_name: str
+    ) -> None:
+        """Inline a nested block at the tail of a labelled block.
+
+        The nested block may itself contain `return 'outer`, which expands to
+        several cleanup statements, so it cannot be lowered as a Python
+        expression. Its statements are emitted here directly and the tail, if
+        any, is assigned to the labelled block's result slot.
+        """
+        previous_slots = set(self._slot_bindings)
+        previous_immutable = set(self._immutable_bindings)
+        previous_numeric = dict(self._numeric_types)
+        self._drop_scopes.append([])
+        try:
+            for stmt in block.stmts:
+                body.extend(self.translate_stmt(stmt))
+            if isinstance(block.tail, Block):
+                self._emit_block_value_into(block.tail, body, result_name)
+            elif block.tail is not None:
+                body.append(
+                    ast.Assign(
+                        targets=[ast.Name(id=result_name, ctx=ast.Store())],
+                        value=self.translate_expr(block.tail),
+                    )
+                )
+            for name, _line in reversed(self._drop_scopes[-1]):
+                body.append(self._scope_drop(name))
+        finally:
+            self._drop_scopes.pop()
+            self._slot_bindings = previous_slots
+            self._immutable_bindings = previous_immutable
+            self._numeric_types = previous_numeric
+
+    def _translate_let_labeled_block(self, s: LetStmt) -> list[ast.stmt]:
+        """Lower `let x = 'name: { ... };` to a one-shot loop with a slot."""
+        block = s.value
+        assert isinstance(block, Block)
+        setup, result_name = self._emit_labeled_block(block)
+        rebound = dataclasses.replace(s, value=Ident(s.line, s.col, result_name))
+        setup.extend(self.translate_stmt(rebound))
+        return setup
+
     def translate_stmt(self, s: Stmt) -> list[ast.stmt]:
         if isinstance(s, GuardLet):
             return self._translate_guard_let(s)
         if isinstance(s, GuardCond):
             return self._translate_guard_cond(s)
         if isinstance(s, LetStmt):
+            if isinstance(s.value, Block) and s.value.label_id is not None:
+                return self._translate_let_labeled_block(s)
             pattern = s.pattern
             if isinstance(pattern, PatIdent):
                 self._note_droppable_binding(pattern.name, s.ty, s.value)
@@ -7036,6 +7175,17 @@ class Translator:
         if isinstance(s, ExprStmt):
             expr = s.expr
             if isinstance(expr, Assign):
+                if isinstance(expr.value, Block) and expr.value.label_id is not None:
+                    setup, result_name = self._emit_labeled_block(expr.value)
+                    setup.append(
+                        self._translate_assign_stmt(
+                            dataclasses.replace(
+                                expr,
+                                value=Ident(expr.line, expr.col, result_name),
+                            )
+                        )
+                    )
+                    return setup
                 return [self._translate_assign_stmt(expr)]
             if isinstance(expr, CompoundAssign):
                 return self._translate_compound_assign_stmt(expr)
@@ -7068,6 +7218,8 @@ class Translator:
                     ast.Expr(value=ast.YieldFrom(value=self.translate_expr(expr.value)))
                 ]
             if isinstance(expr, Return):
+                if expr.label_id is not None:
+                    return self._translate_label_return(expr)
                 if expr.value is not None and self._block_valued(expr.value):
                     return self._value_result_stmts(expr.value, None)
                 if expr.value is not None:
@@ -7095,6 +7247,9 @@ class Translator:
                     "continue", expr.label, expr.line, expr.col
                 )
             if isinstance(expr, Block):
+                if expr.label_id is not None:
+                    setup, _result = self._emit_labeled_block(expr)
+                    return setup
                 return self.translate_block_as_body(expr)
             if isinstance(expr, MethodCall):
                 lowered = self._lower_string_mutation(expr)
@@ -7430,16 +7585,23 @@ class Translator:
             for stmt in block.stmts:
                 body.extend(self.translate_stmt(stmt))
             if block.tail is not None:
-                if isinstance(block.tail, MethodCall):
-                    lowered = self._lower_string_mutation(block.tail)
+                tail = block.tail
+                if isinstance(tail, MatchExpr):
+                    body.extend(self.translate_match_stmt(tail))
+                elif isinstance(tail, IfExpr):
+                    body.append(self.translate_if_stmt(tail))
+                elif isinstance(tail, Block):
+                    body.extend(self.translate_block_as_body(tail))
+                elif isinstance(tail, MethodCall):
+                    lowered = self._lower_string_mutation(tail)
                     if lowered is not None:
                         statements, result = lowered
                         body.extend(statements)
                         body.append(ast.Expr(value=result))
                     else:
-                        body.append(ast.Expr(value=self.translate_expr(block.tail)))
+                        body.append(ast.Expr(value=self.translate_expr(tail)))
                 else:
-                    body.append(ast.Expr(value=self.translate_expr(block.tail)))
+                    body.append(ast.Expr(value=self.translate_expr(tail)))
             # A block's own bindings drop at its exit, innermost last, in
             # reverse declaration order. `_runtime_drop` is idempotent, so a
             # value already moved or dropped elsewhere is skipped there.
@@ -14194,7 +14356,25 @@ class Translator:
                 ],
                 keywords=[],
             )
+        if isinstance(e, Return) and e.label_id is not None:
+            raise TranslateError(
+                "the python backend cannot lower a labelled `return` in this "
+                "expression position; bind the labelled block with `let`, "
+                "assign it, or make it the function or branch tail",
+                e.line,
+                e.col,
+                getattr(e, "span", None),
+            )
         if isinstance(e, Block):
+            if e.label_id is not None:
+                raise TranslateError(
+                    f"the python backend can lower `{e.label or ''}: {{ ... }}` "
+                    "as a `let` initialiser, an assignment value, a statement, "
+                    "or a function/branch tail",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
             return self._translate_block_expr(e)
         raise TranslateError(
             f"unsupported expression {type(e).__name__}",

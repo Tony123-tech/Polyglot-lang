@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=c1fab28a7911 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=905d92bd80e4 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5085%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5095%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -136,13 +136,13 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 5085 passed, 0 skipped, 849 deselected
-（`pytest -q`，收集到 5934 個之中跑 5085 個；喺 8 核 VM 上大約二十分鐘，`cargo`
+**目前測試狀態：** 5095 passed, 0 skipped, 850 deselected
+（`pytest -q`，收集到 5945 個之中跑 5095 個；喺 8 核 VM 上大約二十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`
-跑成普通測試。Slow lane 揀 745 個案例；VM 上 `PATH` 有 cargo
-嗰次報 720 passed, 4526 deselected，其中三個案例係環境而唔係程式出錯——rustc
+跑成普通測試。Slow lane 揀 746 個案例；VM 上 `PATH` 有 cargo
+嗰次報 721 passed, 4526 deselected，其中三個案例係環境而唔係程式出錯——rustc
 1.97 改咗一則訊息嘅措辭，另外兩個要一個 VM 冇裝嘅 wasm runtime。
 只限平台嘅 JIT（`-m jit`）同靠宿主嘅（`-m integration`）套件預設 deselected，
 喺各自嘅 job 跑。

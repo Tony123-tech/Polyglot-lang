@@ -293,6 +293,12 @@ class Parser:
         # would exit the enclosing function rather than the scope, so it is
         # refused there instead of quietly meaning something else (R2-1).
         self._scope_depth = 0
+        # Labelled blocks currently being parsed: (source name, unique id,
+        # closure depth). A `return 'label` may only target a block in the same
+        # closure; the depth check keeps an exit from escaping a closure body.
+        self._block_labels: list[tuple[str, str, int]] = []
+        self._label_counter = 0
+        self._closure_depth = 0
 
     # ---- token helpers -----------------------------------------------------
 
@@ -2365,13 +2371,48 @@ class Parser:
                     tok.line,
                     tok.col,
                 )
+            label_name = None
+            label_id = None
+            if not bang and self.check(TokenType.LIFETIME):
+                label_tok = self.advance()
+                label_name = label_tok.value.lstrip("'")
+                binding = next(
+                    (
+                        entry
+                        for entry in reversed(self._block_labels)
+                        if entry[0] == label_name
+                    ),
+                    None,
+                )
+                if binding is None:
+                    raise ParseError(
+                        f"`return '{label_name}` does not name an enclosing "
+                        "labelled block",
+                        label_tok.line,
+                        label_tok.col,
+                    )
+                if binding[2] != self._closure_depth:
+                    raise ParseError(
+                        f"`return '{label_name}` cannot cross a closure boundary",
+                        label_tok.line,
+                        label_tok.col,
+                    )
+                label_id = binding[1]
             value = None if self._at_expr_end() else self.parse_expr()
             end = (
                 value.span[1]
                 if value is not None and getattr(value, "span", None)
                 else tok.pos + len(tok.value)
             )
-            return Return(tok.line, tok.col, value, bang, span=(tok.pos, end))
+            return Return(
+                tok.line,
+                tok.col,
+                value,
+                bang,
+                label_name,
+                label_id,
+                span=(tok.pos, end),
+            )
 
         if tok.type == TokenType.BREAK:
             self.advance()
@@ -2404,10 +2445,27 @@ class Parser:
 
         # labelled loops: 'outer: loop { ... } / while / for
         loop_label = None
+        label_tok = None
         if tok.type == TokenType.LIFETIME:
+            label_tok = tok
             loop_label = self._take_control_label()
             self.expect(TokenType.COLON)
             tok = self.peek()
+            if tok.type == TokenType.LBRACE:
+                self._label_counter += 1
+                label_id = f"poly_label_{self._label_counter}"
+                self._block_labels.append(
+                    (loop_label or "", label_id, self._closure_depth)
+                )
+                try:
+                    block = self.parse_block()
+                finally:
+                    self._block_labels.pop()
+                block.label = loop_label
+                block.label_id = label_id
+                block.line = label_tok.line
+                block.col = label_tok.col
+                return block
 
         # loop
         if tok.type == TokenType.LOOP:
@@ -3135,6 +3193,14 @@ class Parser:
         return call
 
     def _parse_trailing_closure(self) -> Closure:
+        """Read a trailing closure while tracking the closure boundary."""
+        self._closure_depth += 1
+        try:
+            return self._parse_trailing_closure_body()
+        finally:
+            self._closure_depth -= 1
+
+    def _parse_trailing_closure_body(self) -> Closure:
         """Read `{ |x| ... }` as a closure: optional params, then a block."""
         tok = self.expect(TokenType.LBRACE)
         params: list[tuple[Pattern, Type | None]] = []
@@ -3180,6 +3246,13 @@ class Parser:
         return Closure(tok.line, tok.col, params, body, span=(tok.pos, end.pos))
 
     def parse_closure(self, *, is_move: bool = False) -> Closure:
+        self._closure_depth += 1
+        try:
+            return self._parse_closure_body(is_move=is_move)
+        finally:
+            self._closure_depth -= 1
+
+    def _parse_closure_body(self, *, is_move: bool = False) -> Closure:
         tok = self.peek()
         params: list[tuple[Pattern, Type | None]] = []
         if self.check(TokenType.OROR):

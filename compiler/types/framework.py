@@ -437,7 +437,18 @@ class _ExpressionInferrer:
         ] = {}
         self._generator_elem_ty: ast.Type | None = None
         self._current_ret: ast.Type | None = None
+        # Value types carried by `return 'label value`, keyed by the unique
+        # block id. They are unified with the block's normal result when the
+        # labelled block finishes, so both exits agree.
+        self._label_returns: dict[str, list[ast.Type | None]] = {}
         self._collect()
+
+    def _record_label_return(
+        self, label_id: str, value_ty: ast.Type | None, node: ast.Node
+    ) -> None:
+        if value_ty is None:
+            value_ty = _atomic("()")
+        self._label_returns.setdefault(label_id, []).append(value_ty)
 
     def _collect(self) -> None:
         for item in _iter_items(self.program.items):
@@ -804,6 +815,9 @@ class _ExpressionInferrer:
         expected: ast.Type | None = None,
     ) -> ast.Type | None:
         inner = dict(env)
+        label_id = block.label_id
+        if label_id is not None:
+            self._label_returns.setdefault(label_id, [])
         for stmt in block.stmts:
             if isinstance(stmt, ast.LetStmt):
                 binding_ty = stmt.ty or self._fresh()
@@ -821,11 +835,19 @@ class _ExpressionInferrer:
                         self.schemes[stmt.pattern.name] = scheme
                 self._bind_pattern(stmt.pattern, resolved, inner)
             elif isinstance(stmt, ast.Return):
-                self._infer(stmt.value, inner, self._current_ret)
+                if stmt.label_id is not None:
+                    value_ty = self._infer(stmt.value, inner)
+                    self._record_label_return(stmt.label_id, value_ty, stmt)
+                else:
+                    self._infer(stmt.value, inner, self._current_ret)
             elif isinstance(stmt, ast.ExprStmt):
                 expr = stmt.expr
                 if isinstance(expr, ast.Return):
-                    self._infer(expr.value, inner, self._current_ret)
+                    if expr.label_id is not None:
+                        value_ty = self._infer(expr.value, inner)
+                        self._record_label_return(expr.label_id, value_ty, expr)
+                    else:
+                        self._infer(expr.value, inner, self._current_ret)
                 elif isinstance(expr, (ast.Assign, ast.CompoundAssign)):
                     target_ty = self._infer(expr.target, inner)
                     value_ty = self._infer(expr.value, inner)
@@ -838,9 +860,18 @@ class _ExpressionInferrer:
                     stmt.item.ret,
                     stmt.item.generics,
                 )
+        result = None
         if block.tail is not None:
-            return self._infer(block.tail, inner, expected)
-        return None
+            result = self._infer(block.tail, inner, expected)
+        if label_id is not None:
+            returns = self._label_returns.pop(label_id, [])
+            if result is None and returns:
+                result = returns[0]
+            for returned in returns:
+                start = len(self.diagnostics)
+                self._unify(result, returned, block)
+                self._mark_context(start)
+        return result
 
     def _bind_pattern(
         self,
@@ -931,6 +962,12 @@ class _ExpressionInferrer:
     ) -> ast.Type | None:
         if isinstance(expr, ast.Paren):
             return self._infer(expr.inner, env, expected)
+        if isinstance(expr, ast.Return):
+            if expr.label_id is not None:
+                value_ty = self._infer(expr.value, env)
+                self._record_label_return(expr.label_id, value_ty, expr)
+                return None
+            return self._infer(expr.value, env, self._current_ret)
         if isinstance(expr, ast.Yield):
             if self._generator_elem_ty is not None:
                 if expr.value is None:
@@ -1157,6 +1194,8 @@ class _ExpressionInferrer:
             return joined
         if isinstance(expr, ast.Block):
             tail_ty = self._walk_block(expr, env, expected)
+            if expr.label_id is not None and tail_ty is not None:
+                return tail_ty
             # The tail already unified against `expected`; repeating it here
             # would report the same mismatch twice.
             return expected if expected is not None else tail_ty

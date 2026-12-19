@@ -3360,7 +3360,14 @@ class RustCodegen:
                         f"{self.expr_to_rust(expr.value)};"
                     )
             elif isinstance(expr, Return):
-                if expr.value is None:
+                if expr.label_id is not None:
+                    value = (
+                        f" {self.expr_to_rust(expr.value)}"
+                        if expr.value is not None
+                        else ""
+                    )
+                    self.emit(f"break '{expr.label_id}{value};")
+                elif expr.value is None:
                     self.emit("return;")
                 else:
                     self._check_type_boundary(
@@ -3396,6 +3403,8 @@ class RustCodegen:
     def infer_type(self, expr: Expr) -> str | None:
         if isinstance(expr, LitStr):
             return "String"
+        if isinstance(expr, Block) and expr.label_id is not None:
+            return self._labeled_block_type(expr, expr.label_id)
         if isinstance(expr, MethodCall):
             if expr.method == "to_string":
                 return "String"
@@ -3548,6 +3557,43 @@ class RustCodegen:
             bindings.append(f"let {pattern.name} = {source};")
         body = self.expr_to_rust(closure.body)
         return "{" + " ".join(bindings) + " " + self._ordering_from_int(body) + "}"
+
+    def _labeled_block_type(self, block: Block, label_id: str) -> str | None:
+        """Best-effort value type of a labelled block for Rust bindings."""
+        if block.tail is not None:
+            return self._expr_type(block.tail)
+        return self._label_return_type(block, label_id)
+
+    def _label_return_type(self, node: object, label_id: str) -> str | None:
+        if isinstance(node, Return) and node.label_id == label_id:
+            return self._expr_type(node.value) if node.value is not None else None
+        if isinstance(node, Block):
+            for stmt in node.stmts:
+                found = self._label_return_type(stmt, label_id)
+                if found is not None:
+                    return found
+            if node.tail is not None:
+                return self._label_return_type(node.tail, label_id)
+            return None
+        if isinstance(node, ExprStmt):
+            return self._label_return_type(node.expr, label_id)
+        if isinstance(node, IfExpr):
+            found = self._label_return_type(node.then_block, label_id)
+            if found is not None:
+                return found
+            return (
+                self._label_return_type(node.else_branch, label_id)
+                if node.else_branch is not None
+                else None
+            )
+        if isinstance(node, (For, While)):
+            return self._label_return_type(node.body, label_id)
+        if isinstance(node, MatchExpr):
+            for arm in node.arms:
+                found = self._label_return_type(arm.body, label_id)
+                if found is not None:
+                    return found
+        return None
 
     def _expr_type(self, expr: Expr) -> str | None:
         inferred = self.infer_type(expr)
@@ -5488,6 +5534,10 @@ class RustCodegen:
                 return f"{recv}.parse::<{target}>()?"
             return f"{self.expr_to_rust(e.expr)}?"
         if isinstance(e, Return):
+            if e.label_id is not None:
+                if e.value is None:
+                    return f"break '{e.label_id}"
+                return f"break '{e.label_id} {self.expr_to_rust(e.value)}"
             if e.value is None:
                 return "return"
             value = self.expr_to_rust(e.value)
@@ -5541,7 +5591,10 @@ class RustCodegen:
                 e.col,
             )
         if isinstance(e, Block):
-            return f"{{ {self._block_as_expr(e)} }}"
+            body = self._block_as_expr(e)
+            if e.label_id:
+                return f"'{e.label_id}: {{ {body} }}"
+            return f"{{ {body} }}"
         return f"/* expr {type(e).__name__} */"
 
     def _sequence_element_type(self, expr: Expr) -> str | None:
@@ -6024,29 +6077,34 @@ class RustCodegen:
         return previous
 
     def _block_as_expr(self, block: Block) -> str:
-        parts: list[str] = []
-        for stmt in block.stmts:
-            if isinstance(stmt, LetStmt):
-                mut = "mut "
-                pat = self.pattern_to_rust(stmt.pattern)
-                ty = f": {self.type_to_rust(stmt.ty)}" if stmt.ty else ""
-                if stmt.value is not None:
-                    parts.append(
-                        f"let {mut}{pat}{ty} = {self.expr_to_rust(stmt.value)};"
-                    )
-                else:
-                    parts.append(f"let {mut}{pat}{ty};")
-            elif isinstance(stmt, ExprStmt):
-                parts.append(f"{self.expr_to_rust(stmt.expr)};")
-        if block.tail is not None:
-            previous = self._push_result_types(self._infer_result_ok_type(block.tail))
-            try:
-                parts.append(self.expr_to_rust(block.tail))
-            finally:
-                self._result_types = previous
-        else:
-            parts.append("()")
-        return " ".join(parts)
+        """Render a block as a Rust block body, including control flow.
+
+        The expression emitter works on strings, while statements are emitted
+        line by line. A nested block therefore borrows the line buffer for the
+        duration of one block and restores it afterwards; source maps stay
+        attached to the outer statement rather than drifting to temporary
+        lines.
+        """
+        saved_lines = self.lines
+        saved_line_map = self.line_map
+        saved_line_nodes = self.line_map_nodes
+        saved_source_lines = self.source_line_text_map
+        self.lines = []
+        self.line_map = {}
+        self.line_map_nodes = {}
+        self.source_line_text_map = {}
+        try:
+            self.generate_block_body(block)
+            # Keep expression-position blocks on one line: the emitter already
+            # inserts every separator, and a compact body reads the same as a
+            # hand-written Rust expression.
+            body = " ".join(line.strip() for line in self.lines if line.strip())
+        finally:
+            self.lines = saved_lines
+            self.line_map = saved_line_map
+            self.line_map_nodes = saved_line_nodes
+            self.source_line_text_map = saved_source_lines
+        return body
 
     # ---- types & patterns -------------------------------------------------
 
