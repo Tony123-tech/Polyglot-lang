@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=481b0dc2d853 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=4fdfa9be2d1d -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5099%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5107%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -79,12 +79,15 @@ exporter が実際に書くものだけを主張します。
   テスト済みの iterator chain に lower されます。レーン別の表と拒否一覧は
   [docs/language-edges.md](docs/language-edges.md) にあります。
   [docs/language-edges.md](docs/language-edges.md) にあります。
-- **print は言語の一部です。** `print(1, "hello", true)`、
-  `print(1, 2, 3, sep = " | ", end = "!")`、`print("x = {x}")`、stderr への
-  `eprint`、構造を表示する `print_debug` はすべて組み込み呼び出しであり、各
-  バックエンドが推測する helper ではありません。引数は借用で渡るため、同じ値を
-  二度印刷しても合法です。Python、native、c99、wasm は真偽値、浮動小数、共通の
-  スカラー部分集合で同じ出力になります。詳細は [SPECIFICATION.md](SPECIFICATION.md) 8.27。
+- **print は言語の一部。** `print(1, "hello", true)`、
+  `print(1, 2, 3, sep = " | ", end = "!")`、`print("x = {x}")`、
+  `print("sum = {a + b}")`、stderr 向けの `eprint`、構造表示の
+  `print_debug` はすべて組み込み呼び出し形式で、バックエンドが推測する helper
+  ではありません。`std:fmt` の `Display` / `Debug` で独自表示を提供でき、
+  `try_print` / `try_eprint` は `Result<(), IOError>` を返して書き込み失敗を
+  扱えます。引数は借用されるため同じ値を二度印刷でき、末尾に改行がない出力は
+  終了前に flush されます。Python、native、c99、wasm は bool、浮動小数、共通の
+  スカラー部分集合で一致します。詳細は [SPECIFICATION.md](SPECIFICATION.md) 8.27。
 - **下に toolkit を持たない GUI スタック。** `std:gui` は opt-in です。
   packed-ARGB のソフトウェアラスタ、埋め込み 8x8 ビットマップフォントと
   外部 `.fnt`/XBM/BDF フォントローダ、
@@ -167,8 +170,8 @@ exporter が実際に書くものだけを主張します。
 初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5099 passed, 0 skipped, 850 deselected
-（`pytest -q`、収集 5949 件のうち 5099 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5107 passed, 0 skipped, 850 deselected
+（`pytest -q`、収集 5957 件のうち 5107 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

@@ -903,10 +903,11 @@ every claim here.
   time; an unknown keyword or a positional value after a keyword is `E003`.
   Passing `sep` or `end` positionally is not special: those strings are ordinary
   values.
-- **8.27.3** A single string argument MAY contain `{name}` holes; each hole is
-  filled with `name` in the enclosing scope. Formatting specs (`{name:spec}`)
-  are passed through where the lane supports them. Holes holding expressions
-  are Deferred; `{a + b}` is not a hole today.
+- **8.27.3** A string argument MAY contain `{expression}` holes; each hole is
+  parsed as an expression in the enclosing scope and filled with its value.
+  Formatting specs (`{expression:spec}`) are passed through where the lane
+  supports them. `{{` and `}}` remain literal braces, and a brace body that is
+  not a valid expression is left in the string rather than guessed at.
 - **8.27.4** Python and native lanes print every scalar, `String` and aggregate
   the language enables, and agree on `true`/`false`, integral floats and
   structural container output. The c99 lane prints scalars and strings and
@@ -914,16 +915,30 @@ every claim here.
   and the structural aggregates it already materialises, and reports `eprint`
   as unavailable because its host has no stderr import.
 - **8.27.5** `print` borrows its arguments; `print(v); print_debug(v);` MUST be
-  accepted. The builtin returns unit, so it may be used as a statement or in a
-  block position. A fallible `Result<(), IOError>` form and user-defined
-  `Display`/`Debug` traits remain Deferred; a type without a printable shape is
-  rejected by the lane rather than printed as a Python `repr`.
+  accepted. The infallible forms return unit, so they may be used as a statement
+  or in a block position. A write that does not end in a newline MUST be
+  flushed before the program exits.
+- **8.27.6** `try_print` and `try_eprint` accept the same values, `sep` and
+  `end`, and return `Result<(), IOError>`; `IOError` is `String`. The Python
+  and native lanes report a failed write as `Err(message)`, so `try_print(...)?`
+  propagates it through a `Result`-returning function. The c99 and wasm lanes
+  reject these builtins with an explicit diagnostic instead of pretending the
+  error is recoverable.
+- **8.27.7** `std:fmt` defines the `Display` and `Debug` traits. Both declare
+  `fn fmt(&self) -> String`; `print` consults `Display`, and `print_debug`
+  consults `Debug`. The native lane forwards a written `Display`/`Debug`
+  implementation to Rust's `core::fmt` traits, so user types keep one rendering
+  across lanes. A type without either shape is rejected by the lane rather than
+  printed as a host `repr`.
 
 **Acceptance criteria**
 
 - `tests/test_print_builtins.py` covers multiple values, `sep`, `end`,
   interpolation, booleans, floats, `print_debug` borrowing a `Vec`, `eprint` on
   stderr, and the scalar subset shared with c99/wasm.
+- `tests/test_print_ultimate.py` covers expression holes on all four lanes,
+  `Display`/`Debug`, `try_print` with `?`, the c99/wasm unavailability contract,
+  wasm debug quoting, and the keyword/literal diagnostics.
 
 ## 9. Toolchain and Delivery
 
@@ -931,7 +946,7 @@ every claim here.
 - **9.2** The module mechanism MUST provide a one-way inclusion directive. `include!("path/to/file.poly");` at item position parses the included file and splices its items at the include site. Relative paths resolve relative to the including file's directory; absolute paths are allowed. Included files MAY contain includes recursively. Cyclic includes MUST be detected and rejected with a five-line error that prints the include chain. A simple `use path::To::Item;` declaration and an inline `mod name { ... }` item block MUST be supported in both backends; a semicolon-only `mod name;` is parsed but loads no external file. Aliases, globs, external module files, and a full module resolver remain Deferred. See 8.23.1 and 10.23.
 - **9.2.1** A bundled standard-library namespace MUST be available as `std:`. `include!("std:<name>");` resolves the name inside the packaged `stdlib/` directory and appends `.poly` when the name has no suffix. The equivalent bare `include("std:<name>");` form MUST be accepted at item position. Names that are absolute, escape `stdlib/`, or do not name a module MUST be rejected with `E006`; cyclic standard-library includes MUST still report `E005`.
 - **9.2.2** Standard-library includes MUST be deduplicated by resolved path across the whole program expansion. Ordinary (non-`std:`) includes remain textual and MAY splice duplicate items, preserving the pre-v0.3.8 contract.
-- **9.2.3** The bundled standard library MUST consist of pure `.poly` modules: `math`, `algo`, `str_utils`, `fs`, `collections`, `numpy`, `linalg`, `random`, `gui`, and `prelude`. `prelude` includes the core modules; `gui` is opt-in and is deliberately not included, because its embedded font and widget tree should not be paid for by a program that does not draw. `numpy` may be re-included by `linalg` and `prelude` without duplicating `NdArray` or its impl blocks. The `stdlib/` package and its `.poly` files MUST ship with the wheel.
+- **9.2.3** The bundled standard library MUST consist of pure `.poly` modules: `fmt`, `math`, `algo`, `str_utils`, `fs`, `collections`, `numpy`, `linalg`, `random`, `gui`, and `prelude`. `prelude` includes the core modules; `gui` is opt-in and is deliberately not included, because its embedded font and widget tree should not be paid for by a program that does not draw. `numpy` may be re-included by `linalg` and `prelude` without duplicating `NdArray` or its impl blocks. The `stdlib/` package and its `.poly` files MUST ship with the wheel.
 - **9.3** Diagnostics MUST map native errors back to original source lines and MUST include a stable error code and, where available, a character span.
 - **9.4** A command-line interface SHOULD provide a run command and a build command.
 - **9.5** The README Quick Start MUST allow a new user to run a first program without reading this specification.
@@ -2229,7 +2244,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5099 passed, 0 skipped, 850 deselected, 5949 collected (about
+- `pytest -q`: 5107 passed, 0 skipped, 850 deselected, 5957 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug

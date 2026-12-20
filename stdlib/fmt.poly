@@ -1,0 +1,20 @@
+// std:fmt — the formatting surface `print` and `print_debug` consult.
+//
+// A type that wants a human-facing rendering implements `Display`; a type
+// that wants a structural rendering implements `Debug`.  Both use the method
+// name `fmt` because the two backends dispatch on that name, and a type
+// normally implements one of them rather than both.
+//
+// `IOError` is the error half of a fallible write.  It is a string type so a
+// caller can match the message without a second error enum, and so every
+// backend can carry it without a new runtime representation.
+
+trait Display {
+    fn fmt(&self) -> String;
+}
+
+trait Debug {
+    fn fmt(&self) -> String;
+}
+
+type IOError = String;

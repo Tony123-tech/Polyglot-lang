@@ -1574,6 +1574,12 @@ class WasmCodegen:
                     "len on the wasm backend is only supported for String", expr
                 )
             return ("len", I64)
+        if name in {"try_print", "try_eprint"}:
+            raise WasmUnsupportedError(
+                "fallible printing is not wired on the wasm backend; use the "
+                "python or native lane for `try_print`/`try_eprint`",
+                expr,
+            )
         if name in {"print", "println", "print_debug"}:
             names = list(expr.arg_names) + [None] * (
                 len(expr.args) - len(expr.arg_names)
@@ -1637,17 +1643,21 @@ class WasmCodegen:
                 elif arg_ty == F64:
                     pieces.append(f"(call $__poly_print_f64 {arg_code})")
                 else:
+                    if kind == "print_debug":
+                        write_text('"')
                     pieces.append(
                         f"(call $__poly_print_str {arg_code} "
                         f"(call $__str_len {arg_code}))"
                     )
+                    if kind == "print_debug":
+                        write_text('"')
 
             if getattr(expr, "inline_format", False) and isinstance(
                 expr.args[0], LitStr
             ):
                 chunks = expr.args[0].value.split("{}")
                 write_text(chunks[0])
-                for value, literal in zip(expr.args[1:], chunks[1:]):
+                for value, literal in zip(values[1:], chunks[1:]):
                     write_value(value)
                     write_text(literal)
             else:

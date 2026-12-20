@@ -2830,12 +2830,28 @@ def _builtin_format(fmt, values):
     return "".join(parts)
 
 
-def _builtin_print(values, sep=" ", end="\n", debug=False, stderr=False):
-    """Backend for `print`, `eprint` and `print_debug`."""
+def _builtin_print(
+    values, sep=" ", end="\n", debug=False, stderr=False, fallible=False
+):
+    """Backend for `print`, `eprint` and friends.
+
+    The infallible forms keep the historical unit result: a closed stdout is a
+    host failure, not a value the program is expected to match on.  The
+    ``try_`` forms return ``Result<(), IOError>`` so a caller can handle the
+    write error with ``?`` or ``match``.
+    """
     text = sep.join(_runtime_print_text(value, debug) for value in values)
     stream = sys.stderr if stderr else sys.stdout
-    stream.write(text + end)
-    stream.flush()
+    if not fallible:
+        stream.write(text + end)
+        stream.flush()
+        return None
+    try:
+        stream.write(text + end)
+        stream.flush()
+    except OSError as error:
+        return _Result.from_err(str(error))
+    return _Result.from_ok(None)
 
 
 def _fmt(value):
@@ -13149,18 +13165,20 @@ class Translator:
             loop,
         ]
 
-    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool, bool]]] = {
-        "print": (False, False, False),
-        "println": (False, False, False),
-        "eprint": (False, True, False),
-        "eprintln": (False, True, False),
-        "print_debug": (False, False, True),
+    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool, bool, bool]]] = {
+        "print": (False, False, False, False),
+        "println": (False, False, False, False),
+        "eprint": (False, True, False, False),
+        "eprintln": (False, True, False, False),
+        "print_debug": (False, False, True, False),
+        "try_print": (False, False, False, True),
+        "try_eprint": (False, True, False, True),
     }
 
     def _translate_print_builtin(self, call: Call) -> ast.expr:
         """Lower `print(...)` and friends, including `sep`/`end` keywords."""
         assert isinstance(call.func, Ident)
-        _newline, stderr, debug = self._PRINT_BUILTINS[call.func.name]
+        _newline, stderr, debug, fallible = self._PRINT_BUILTINS[call.func.name]
         values: list[ast.expr] = []
         sep = " "
         end = "\n"
@@ -13217,6 +13235,7 @@ class Translator:
                 ast.Constant(value=end),
                 ast.Constant(value=debug),
                 ast.Constant(value=stderr),
+                ast.Constant(value=fallible),
             ],
             keywords=[],
         )

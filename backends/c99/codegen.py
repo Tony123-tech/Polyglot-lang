@@ -5154,6 +5154,12 @@ class CCodeGen:
             "||",
         }:
             return "%s", f'(({self._expr(arg)}) ? "true" : "false")'
+        if isinstance(arg, A.Binary):
+            ct = self._infer(arg)
+            if ct in {"long long", "int", "short", "char"}:
+                return "%lld", f"((long long){self._expr(arg)})"
+            if ct in {"double", "float"}:
+                return "%g", f"((double){self._expr(arg)})"
         if isinstance(arg, A.Ident):
             local = self._lookup_local(arg.name)
             if local is not None:
@@ -5177,6 +5183,12 @@ class CCodeGen:
 
     def _print_builtin(self, node: A.Call) -> str | None:
         assert isinstance(node.func, A.Ident)
+        if node.func.name in {"try_print", "try_eprint"}:
+            raise C99UnsupportedError(
+                "`try_print`/`try_eprint` on the c99 lane; the WASI-style "
+                "stdout stream has no recoverable write error here",
+                node.line,
+            )
         kind = self._PRINT_BUILTINS.get(node.func.name)
         if kind is None:
             return None
@@ -5203,7 +5215,8 @@ class CCodeGen:
             template = node.args[0].value
             pieces = template.split("{}")
             body = [pieces[0].replace("%", "%%")]
-            for arg, literal in zip(node.args[1:], pieces[1:]):
+            hole_args = [arg for name, arg in zip(names, node.args) if name is None][1:]
+            for arg, literal in zip(hole_args, pieces[1:]):
                 spec, text = self._print_arg(arg, debug)
                 body.append(spec)
                 body.append(literal.replace("%", "%%"))
@@ -5213,7 +5226,10 @@ class CCodeGen:
             call = f"fprintf({target}, {fmt}"
             if rendered:
                 call += ", " + ", ".join(rendered)
-            return call + ")"
+            call += ")"
+            if end != "\n":
+                return f"(fflush({target}), {call})"
+            return call
         for arg in values:
             spec, text = self._print_arg(arg, debug)
             specs.append(spec)
@@ -5230,6 +5246,8 @@ class CCodeGen:
         if rendered:
             call += ", " + ", ".join(rendered)
         call += ")"
+        if end != "\n":
+            return f"(fflush({target}), {call})"
         return call
 
     def _call(self, node: A.Call) -> str:

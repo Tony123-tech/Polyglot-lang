@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5099%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5107%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -78,11 +78,15 @@ page claims only what the exporter writes.
   lower to tested iterator chains on Python and native. The per-lane matrix and
   the refusals are in [docs/language-edges.md](docs/language-edges.md).
 - **Printing that is part of the language.** `print(1, "hello", true)`,
-  `print(1, 2, 3, sep = " | ", end = "!")`, `print("x = {x}")`, `eprint` for
-  stderr and `print_debug` for structural output are builtin call forms, not
-  helpers a backend guesses at. Arguments are borrowed, so printing a value
-  twice is legal; Python, native, c99 and wasm agree on booleans, floats and the
-  scalar subset they share. See [SPECIFICATION.md](SPECIFICATION.md) 8.27.
+  `print(1, 2, 3, sep = " | ", end = "!")`, `print("x = {x}")` and
+  `print("sum = {a + b}")`, `eprint` for stderr and `print_debug` for
+  structural output are builtin call forms, not helpers a backend guesses at.
+  `Display` and `Debug` from `std:fmt` supply user renderings; `try_print` and
+  `try_eprint` return `Result<(), IOError>` for a recoverable write failure.
+  Arguments are borrowed, so printing a value twice is legal, and a write with
+  no trailing newline is flushed before exit. Python, native, c99 and wasm agree
+  on booleans, floats and the scalar subset they share. See
+  [SPECIFICATION.md](SPECIFICATION.md) 8.27.
 - **A GUI stack with no toolkit underneath.** `std:gui` is opt-in: a
   packed-ARGB software raster, an embedded 8x8 bitmap font plus `.fnt`,
   XBM and BDF external-font loaders, a
@@ -169,8 +173,8 @@ page claims only what the exporter writes.
 
 New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
 
-**Current test status:** 5099 passed, 0 skipped, 850 deselected
-(`pytest -q`, 5099 of 5949 collected; about twenty minutes on an 8-core VM
+**Current test status:** 5107 passed, 0 skipped, 850 deselected
+(`pytest -q`, 5107 of 5957 collected; about twenty minutes on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

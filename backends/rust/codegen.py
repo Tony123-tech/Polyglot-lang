@@ -3151,8 +3151,11 @@ class RustCodegen:
         trait_name = (
             impls[0].trait.name if isinstance(impls[0].trait, TypeName) else None
         )
-        if trait_name == "Debug":
-            self.emit(f"impl core::fmt::Debug for {target} {{")
+        if trait_name in {"Debug", "Display"}:
+            rust_trait = (
+                "core::fmt::Debug" if trait_name == "Debug" else "core::fmt::Display"
+            )
+            self.emit(f"impl {rust_trait} for {target} {{")
             self.indent()
             self.emit(
                 "fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {"
@@ -4201,29 +4204,69 @@ class RustCodegen:
             "Option::None => Option::None }"
         )
 
-    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool]]] = {
-        "print": (False, False),
-        "println": (False, False),
-        "eprint": (True, False),
-        "eprintln": (True, False),
-        "print_debug": (False, True),
+    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool, bool]]] = {
+        "print": (False, False, False),
+        "println": (False, False, False),
+        "eprint": (True, False, False),
+        "eprintln": (True, False, False),
+        "print_debug": (False, True, False),
+        "try_print": (False, False, True),
+        "try_eprint": (True, False, True),
     }
 
     def _print_builtin_to_rust(self, e: Call) -> str | None:
-        """Lower `print`/`eprint`/`print_debug` to one Rust format macro."""
+        """Lower `print`/`eprint` and their fallible forms to Rust."""
         if not isinstance(e.func, Ident):
             return None
         kind = self._PRINT_BUILTINS.get(e.func.name)
         if kind is None:
             return None
-        stderr, debug = kind
+        stderr, debug, fallible = kind
         if getattr(e, "inline_format", False) and isinstance(e.args[0], LitStr):
             fmt = e.args[0].value.replace("\\", "\\\\").replace('"', '\\"')
-            rendered = ", ".join(self.expr_to_rust(arg) for arg in e.args[1:])
-            macro = "eprintln" if stderr else "println"
-            if rendered:
-                return f'{macro}!("{fmt}", {rendered})'
-            return f'{macro}!("{fmt}")'
+            end = "\n"
+            holes: list[Expr] = []
+            names = list(e.arg_names) + [None] * (len(e.args) - len(e.arg_names))
+            for name, arg in zip(names[1:], e.args[1:]):
+                if name is None:
+                    holes.append(arg)
+                elif name == "end" and isinstance(arg, LitStr):
+                    end = arg.value
+                elif name == "sep" and isinstance(arg, LitStr):
+                    continue
+                else:
+                    raise UnsupportedNativePatternError(
+                        "`sep` and `end` must be string literals",
+                        e.line,
+                        e.col,
+                        getattr(e, "span", None),
+                    )
+            if end != "\n":
+                escaped_end = (
+                    end.replace("\\", "\\\\")
+                    .replace('"', '\\"')
+                    .replace("{", "{{")
+                    .replace("}", "}}")
+                )
+                fmt += escaped_end
+            rendered = ", ".join(self.expr_to_rust(arg) for arg in holes)
+            if fallible:
+                if end == "\n":
+                    fmt += "\\n"
+                return self._fallible_print(rendered, fmt, stderr)
+            macro = "eprint" if stderr else "print"
+            if end == "\n":
+                macro += "ln"
+            call = (
+                f'{macro}!("{fmt}", {rendered})' if rendered else f'{macro}!("{fmt}")'
+            )
+            if end != "\n":
+                stream = "stderr" if stderr else "stdout"
+                call = (
+                    f"{{ {call}; let _ = std::io::Write::flush("
+                    f"&mut std::io::{stream}()); }}"
+                )
+            return call
         values: list[Expr] = []
         sep = " "
         end = "\n"
@@ -4287,7 +4330,33 @@ class RustCodegen:
         else:
             fmt = body + literal(end)
         args = ", ".join(rendered)
-        return f'{macro}!("{fmt}", {args})' if args else f'{macro}!("{fmt}")'
+        if fallible:
+            if end == "\n":
+                fmt = body + "\\n"
+            return self._fallible_print(args, fmt, stderr)
+        call = f'{macro}!("{fmt}", {args})' if args else f'{macro}!("{fmt}")'
+        if end != "\n":
+            stream = "stderr" if stderr else "stdout"
+            call = (
+                f"{{ {call}; let _ = std::io::Write::flush("
+                f"&mut std::io::{stream}()); }}"
+            )
+        return call
+
+    @staticmethod
+    def _fallible_print(args: str, fmt: str, stderr: bool) -> str:
+        """A write that reports the I/O error as `Result<(), PyErr>`."""
+        stream = "stderr" if stderr else "stdout"
+        rendered = f'format!("{fmt}", {args})' if args else f'format!("{fmt}")'
+        return (
+            "{ let __poly_text = "
+            + rendered
+            + f"; match std::io::Write::write_all(&mut std::io::{stream}(), __poly_text.as_bytes())"
+            + f".and_then(|()| std::io::Write::flush(&mut std::io::{stream}())) {{"
+            + " Ok(()) => Ok::<(), PyErr>(()),"
+            + " Err(__poly_error) => Err(pyo3::exceptions::PyRuntimeError::new_err("
+            + "__poly_error.to_string())), } }"
+        )
 
     def expr_to_rust(self, e: Expr) -> str:
         if isinstance(e, OptChain):

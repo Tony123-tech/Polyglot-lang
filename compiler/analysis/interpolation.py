@@ -21,21 +21,43 @@ import dataclasses
 import compiler.core.ast_nodes as ast
 
 _FORMAT_MACROS = {"println", "print", "eprintln", "eprint", "format"}
-_PRINT_CALLS = {"println", "print", "eprintln", "eprint"}
+_PRINT_CALLS = {
+    "println",
+    "print",
+    "eprintln",
+    "eprint",
+    "try_print",
+    "try_eprint",
+}
 
 
-def _is_identifier(text: str) -> bool:
-    if not text:
-        return False
-    if not (text[0].isalpha() or text[0] == "_"):
-        return False
-    return all(ch.isalnum() or ch == "_" for ch in text[1:])
+def _parse_hole(text: str) -> ast.Expr | None:
+    """Parse one `{...}` hole body as an expression, or return None.
+
+    A hole that is not an expression is left in the string verbatim, so an
+    unrelated brace pair in prose never turns into a parse error.  The hole
+    text has no position of its own; nodes are anchored at the format string
+    and diagnostics point at the enclosing call.
+    """
+    from compiler.core.lexer import lex
+    from compiler.core.parser import Parser
+
+    try:
+        parser = Parser(lex(text))
+        node = parser.parse_expr()
+    except Exception:
+        return None
+    if not parser.at_end():
+        return None
+    if not isinstance(node, ast.Expr):
+        return None
+    return node
 
 
-def rewrite_format(value: str) -> tuple[str, list[str]]:
-    """Return the positional format string and the names it now takes."""
+def rewrite_format(value: str) -> tuple[str, list[ast.Expr]]:
+    """Return the positional format string and the expressions it takes."""
     parts: list[str] = []
-    names: list[str] = []
+    holes: list[ast.Expr] = []
     index = 0
     length = len(value)
     while index < length:
@@ -51,8 +73,9 @@ def rewrite_format(value: str) -> tuple[str, list[str]]:
                 break
             body = value[index + 1 : close]
             name, sep, spec = body.partition(":")
-            if _is_identifier(name):
-                names.append(name)
+            expression = _parse_hole(name)
+            if expression is not None:
+                holes.append(expression)
                 parts.append("{" + (sep + spec if sep else "") + "}")
             else:
                 parts.append(value[index : close + 1])
@@ -64,7 +87,7 @@ def rewrite_format(value: str) -> tuple[str, list[str]]:
             continue
         parts.append(char)
         index += 1
-    return "".join(parts), names
+    return "".join(parts), holes
 
 
 def expand_inline_args(program: ast.Program) -> ast.Program:
@@ -82,25 +105,31 @@ def _walk(value: object) -> None:
         and isinstance(value.args[0], ast.LitStr)
     ):
         fmt = value.args[0]
-        text, names = rewrite_format(fmt.value)
-        if names:
+        text, holes = rewrite_format(fmt.value)
+        if holes:
             fmt.value = text
-            for name in names:
-                value.args.append(ast.Ident(fmt.line, fmt.col, name))
+            value.args.extend(holes)
     if (
         isinstance(value, ast.Call)
         and isinstance(value.func, ast.Ident)
         and value.func.name in _PRINT_CALLS
-        and len(value.args) == 1
+        and value.args
         and isinstance(value.args[0], ast.LitStr)
     ):
         fmt = value.args[0]
-        text, names = rewrite_format(fmt.value)
-        if names:
+        text, holes = rewrite_format(fmt.value)
+        if holes:
             fmt.value = text
-            for name in names:
-                value.args.append(ast.Ident(fmt.line, fmt.col, name))
-            value.arg_names = list(value.arg_names) + [None] * len(names)
+            names = list(value.arg_names) + [None] * (
+                len(value.args) - len(value.arg_names)
+            )
+            split = next(
+                (index for index, name in enumerate(names) if name is not None),
+                len(value.args),
+            )
+            value.args[split:split] = holes
+            names[split:split] = [None] * len(holes)
+            value.arg_names = names
             value.inline_format = True
     if isinstance(value, ast.Node):
         for field in dataclasses.fields(value):
