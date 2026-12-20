@@ -984,6 +984,122 @@ def repair(source: str, message: str) -> str:
     return ""
 
 
+#: One assigning statement. Group 2 is the target, group 3 the value; both are
+#: kept so the rewrite can decide whether shadowing is a fair trade.
+_ASSIGN_LINE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<name>[A-Za-z_]\w*) = (?P<value>[^;{}]+);$", re.MULTILINE
+)
+
+
+def _rewrite_assign_as_let(source: str, rng: random.Random) -> str:
+    """Turn one plain assignment into a shadowing ``let``.
+
+    ``x = x + 1;`` and ``let x = x + 1;`` mean the same thing here, but the
+    second is a binding and the first is an assignment node. Lanes that have the
+    binding and not the assignment accept the rewrite, which is the whole point:
+    a case that used to die at the emitter now runs to its assertion.
+    """
+    matches = list(_ASSIGN_LINE.finditer(source))
+    if not matches:
+        return ""
+    pick = matches[rng.randrange(len(matches))]
+    name = pick.group("name")
+    if name in _RESERVED_NAMES:
+        return ""
+    line = f"{pick.group('indent')}let {name} = {pick.group('value')};"
+    return f"{source[: pick.start()]}{line}{source[pick.end() :]}"
+
+
+#: Keywords that look like identifiers to :data:`_ASSIGN_LINE`.
+_RESERVED_NAMES = frozenset(
+    {"if", "while", "for", "match", "return", "let", "else", "in", "loop", "break"}
+)
+
+#: `v.iter().count()` counts a borrowed view to say what `v.len()` says, so the
+#: lane's missing `iter` lowering can be routed around by deleting the view.
+_ITER_COUNT = re.compile(r"(?P<base>[A-Za-z_]\w*)\.iter\(\)\.count\(\)")
+#: `for x in v.iter()` and `for x in v` iterate the same elements here.
+_ITER_FOR = re.compile(r"\bin (?P<base>[A-Za-z_]\w*)\.iter\(\)")
+
+
+def _drop_iter_count(source: str, rng: random.Random) -> str:
+    """Rewrite one ``v.iter().count()`` as ``v.len()``."""
+    matches = list(_ITER_COUNT.finditer(source))
+    if not matches:
+        return ""
+    match = matches[rng.randrange(len(matches))]
+    head = source[: match.start()]
+    return f"{head}{match.group('base')}.len(){source[match.end() :]}"
+
+
+def _drop_iter_for(source: str, rng: random.Random) -> str:
+    """Rewrite one ``for x in v.iter()`` as ``for x in v``."""
+    matches = list(_ITER_FOR.finditer(source))
+    if not matches:
+        return ""
+    match = matches[rng.randrange(len(matches))]
+    return f"{source[: match.start()]}in {match.group('base')}{source[match.end() :]}"
+
+
+#: What each refusal node can be routed around, in the source, without touching
+#: a backend. Only the nodes with a proven equivalent appear here: a rewrite that
+#: still refuses the same node is worse than no rewrite, because it costs a case
+#: and reports nothing. Every candidate is re-lowered and re-emitted before it is
+#: accepted, so a rewrite that a future lane stops needing simply stops firing.
+_LOWERING_REWRITES: dict[str, tuple[object, ...]] = {
+    "EAssign": (_rewrite_assign_as_let,),
+    "EMethod": (_drop_iter_count, _drop_iter_for),
+}
+
+_REFUSAL = re.compile(r"no lowering for (?P<node>\w+)")
+
+
+def refused_node(message: str) -> str:
+    """The IR node a lane refused to lower, or ``""`` for any other message."""
+    match = _REFUSAL.search(message or "")
+    return match.group("node") if match else ""
+
+
+def _still_refuses(source: str, node: str) -> bool:
+    """True when the Python lane still refuses *node* on this source."""
+    from compiler.lowering import driver
+    from compiler.lowering.codegen.python_lane import PythonLane
+
+    try:
+        module = driver.lower_text(source)
+        PythonLane().emit(module)
+    except Exception as exc:  # a refusal names its node; anything else does not
+        return node in refused_node(str(exc))
+    return False
+
+
+def lowering_repair(
+    source: str, message: str, rng: random.Random | None = None
+) -> str:
+    """Rewrite *source* so the lane stops refusing the node *message* names.
+
+    The generator cannot implement a missing emitter branch, but it can usually
+    say the same thing in syntax the lane already has. Each candidate is checked
+    by lowering and emitting it again: a candidate that still refuses the same
+    node is discarded, so this never returns a case that trades one refusal for
+    another. ``""`` means no rewrite is known — the caller marks the case
+    ``diff_exempt`` and leaves the node on the backend backlog instead.
+    """
+    node = refused_node(message)
+    if not node:
+        return ""
+    chooser = rng or random.Random(0)
+    for rewrite in _LOWERING_REWRITES.get(node, ()):
+        candidate = rewrite(source, chooser)  # type: ignore[operator]
+        if not candidate or candidate == source:
+            continue
+        if parse_error(candidate):
+            continue
+        if not _still_refuses(candidate, node):
+            return candidate
+    return ""
+
+
 def _parses(source: str) -> bool:
     """Reject mutations that produce an ungrammatical program.
 

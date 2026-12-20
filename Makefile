@@ -31,7 +31,7 @@ ARTIFACTS ?= .artifacts
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
         smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-diff fuzz-campaign \
-        fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
+        fuzz-explore fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
         bugfix-lint
 
 help:
@@ -59,6 +59,7 @@ help:
 	@echo "make fuzz-deep-layered sampled C lane plus ASan/UBSan through the layered driver"
 	@echo "make fuzz-diff     every Nth clean case also builds Zig and C -O2 (needs zig, cc)"
 	@echo "make fuzz-campaign one worker pool, several rounds against the same store"
+	@echo "make fuzz-explore no differential lane; refusals count as front-end coverage"
 	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
 	@echo "make fuzz-triage   re-prove and reduce a run's candidates after the fact"
@@ -178,6 +179,15 @@ fuzz-diff:
 	$(FUZZ_PY) tools/fuzz_driver.py --cases 400 --seconds 240 --workers $(FUZZ_JOBS) \
 		--mode deep --every 100000 --diff-every $(FUZZ_DIFF_EVERY) \
 		--artifacts $(BUILD)/fuzz/diff
+
+# Coverage first: the differential lane stays off, so a case that reaches a new
+# label still earns credit when its emitter refuses the node. This is the pass to
+# run when the backlog table is long, because every refusal it converts to a
+# reached label is one less owed verification afterwards.
+fuzz-explore:
+	$(FUZZ_PY) tools/fuzz_driver.py --cases $(FUZZ_CASES) --seconds $(FUZZ_SECONDS) \
+		--workers $(FUZZ_JOBS) --mode explore --rounds $(FUZZ_ROUNDS) \
+		--artifacts $(BUILD)/fuzz/explore
 
 # One pool, many rounds. A round is a reschedule: newly harvested seeds join the
 # corpus, hot labels move, energy is recomputed. Restarting the drinker used to

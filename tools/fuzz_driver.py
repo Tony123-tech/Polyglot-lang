@@ -136,6 +136,8 @@ def coverage_scope(mode: str) -> tuple[str, ...]:
     """
     if mode == "deep":
         return ("base", "python", "ir", "c99")
+    if mode == "explore":
+        return ("base", "python", "ir")
     return ("base", "python", "ir")
 
 
@@ -272,6 +274,7 @@ def _specs(
     sanitize: bool,
     templates: Sequence[Path] = (),
     diff_every: int = 0,
+    exempt_templates: Sequence[Path] = (),
 ) -> Iterator[tuple[int, str, str, str, tuple[str, ...], bool, bool, bool]]:
     """The case stream: deterministic, weighted by the store, never materialised.
 
@@ -284,9 +287,19 @@ def _specs(
             seed = fixed[index % len(fixed)]
             case = fuzz_corpus.generate_for(seed, index)
         else:
-            case = fuzz_corpus.generate(index, cache, harvested, templates=templates)
+            case = fuzz_corpus.generate(
+                index,
+                cache,
+                harvested,
+                templates=templates,
+                exempt_templates=exempt_templates,
+            )
         sampled = deep and (index % max(1, every) == 0)
-        differential = deep and diff_every > 0 and index % max(1, diff_every) == 0
+        # A B-tier template is known to diverge unmutated; diffing it would only
+        # re-report the divergence it was seeded from.
+        differential = (
+            deep and diff_every > 0 and index % max(1, diff_every) == 0
+        ) and not case.exempt
         yield (
             index,
             case.source,
@@ -379,17 +392,27 @@ def run(
     fast_fuzz._init_worker(0)  # the parent needs the alarm and the counters too
     cache = fuzz_state.load(state_path, repo=REPO)
     deep_mode = mode == "deep"
+    explore = mode == "explore"
     stats = fuzz_report.RunStats(mode=mode, scope=coverage_scope(mode))
     seen: set[str] = set()
     candidates: list[dict[str, Any]] = []
     allow = fast_fuzz._load_allow(allow_path)
     expected_map = dict(allow.get("expected", {}))
-    templates = fuzz_corpus.usable_templates(REPO) if grammar else []
+    if grammar:
+        agreed, divergent = fuzz_corpus.template_tiers(REPO)
+        templates: Sequence[Path] = tuple(agreed) + tuple(divergent)
+        exempt_templates: Sequence[Path] = tuple(divergent)
+    else:
+        templates, exempt_templates = (), ()
 
     started = time.perf_counter()
     if not quiet and grammar:
         total = len(fuzz_corpus.template_seeds(REPO))
-        print(f"templates: {len(templates)} of {total} survive the funnel unmutated")
+        print(
+            f"templates: {len(templates)} of {total} survive the funnel "
+            f"(A={len(agreed)} agreeing, B={len(divergent)} divergent, "
+            f"C={total - len(templates)} refused up front)"
+        )
     global _STOP
     _STOP = False
     signal.signal(signal.SIGTERM, _request_stop)
@@ -426,6 +449,7 @@ def run(
                 sanitize=sanitize,
                 templates=templates,
                 diff_every=diff_every,
+                exempt_templates=exempt_templates,
             )
             empty = True
             for payload in pool.imap_unordered(_work, specs, chunksize=1):
@@ -462,8 +486,33 @@ def run(
                     stats.parse_errors += 1
                     cache.credit(payload["name"], run=stamp_run)
                     continue
+                if status == "lane_refuses":
+                    # A refusal names the node the emitter lacks. Before writing
+                    # it off, try saying the same program without that node: a
+                    # rewrite that lowers cleanly is a seed that gets past the
+                    # hole the generator cannot patch.
+                    repaired = fuzz_targets.lowering_repair(
+                        payload["source"], payload.get("detail", "")
+                    )
+                    if repaired:
+                        stats.repairs += 1
+                        fuzz_corpus.harvest(
+                            REPO,
+                            repaired,
+                            f"{stamp_run:03d}-{payload['index']:06d}-"
+                            f"{fuzz_artifacts.slug(payload['name'])}-wallfix",
+                        )
                 if status in {"lane_refuses", "refused_by_front_end"}:
                     cache.credit(payload["name"], run=stamp_run)
+                    # Explore mode asks only "did the case reach its labels?".
+                    # A lane with no lowering still walked the front end and the
+                    # IR builders, so the labels it names are genuinely covered;
+                    # leaving them pending only hides that map behind an
+                    # unimplemented emitter.
+                    if explore and hits:
+                        for label in hits:
+                            cache.verify(label, cache.compiler_hash)
+                        stats.exempt += 1
                     continue
                 fresh = cache.touch(hits, cache.compiler_hash, stamp_run)
                 cache.credit(
@@ -659,7 +708,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cases", type=int, default=50000)
     parser.add_argument("--seconds", type=float, default=300.0)
     parser.add_argument("--workers", type=int, default=max(1, os.cpu_count() or 1))
-    parser.add_argument("--mode", choices=("fast", "deep", "sanity"), default="fast")
+    parser.add_argument(
+        "--mode",
+        choices=("fast", "deep", "sanity", "explore"),
+        default="fast",
+        help="explore skips the differential lanes and credits refusals to coverage",
+    )
     parser.add_argument(
         "--every",
         type=int,

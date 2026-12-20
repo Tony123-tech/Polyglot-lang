@@ -42,18 +42,90 @@ class RunStats:
     lanes: dict[str, int] = field(default_factory=dict)
     #: Persistent rounds this run actually completed.
     rounds: int = 1
+    #: Cases whose lane refusal was credited as front-end coverage (explore mode).
+    exempt: int = 0
 
     def rates(self) -> float:
         return self.cases / self.seconds if self.seconds else 0.0
 
 
-def _walls_section(stats: RunStats) -> list[str]:
-    lines = ["", "## Comparison walls", ""]
-    if not stats.walls:
-        return lines + ["- none hit"]
-    rows = sorted(stats.walls.items(), key=lambda item: -item[1])[:12]
-    lines += ["| wall | hits |", "| --- | --- |"]
-    lines += [f"| `{key}` | {count} |" for key, count in rows]
+LOWERING_PREFIX = "python: no lowering for "
+
+
+def _split_walls(stats: RunStats) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+    """The wall histogram, split into missing lowerings and everything else.
+
+    The two are different work. A ``no lowering for X`` wall is a backend item:
+    the node exists in the IR and the emitter has no branch for it. Any other
+    wall is a front-end disagreement — the two sides of a comparison in the
+    generator, not a hole in an emitter.
+    """
+    lowering: list[tuple[str, int]] = []
+    other: list[tuple[str, int]] = []
+    for key, count in sorted(stats.walls.items(), key=lambda item: -item[1]):
+        if key.startswith(LOWERING_PREFIX):
+            lowering.append((key[len(LOWERING_PREFIX) :], count))
+        else:
+            other.append((key, count))
+    return lowering, other
+
+
+def _coverage_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
+    front = cache.coverage(stats.scope)
+    verified = cache.verified_coverage(stats.scope)
+    reached = len(cache.select(stats.scope)) - len(
+        [t for t in cache.select(stats.scope) if t.state == fuzz_state.UNCOVERED]
+    )
+    lines = [
+        "",
+        "## Coverage",
+        "",
+        "| measure | share | what it means |",
+        "| --- | --- | --- |",
+        f"| front-end | {front:.0%} ({reached} labels) | a case walked the builder that owns the label |",
+        f"| differential | {verified:.0%} | two emitters then agreed on it, against this compiler |",
+        f"| gap | {front - verified:.0%} | reached, but no lane has confirmed it yet |",
+    ]
+    if stats.exempt:
+        lines.append(
+            f"\n- {stats.exempt} cases were credited as front-end coverage after a "
+            "lane refusal (explore mode); they are not differential evidence."
+        )
+    return lines
+
+
+def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
+    """The work list: every node the Python lane was asked to lower and could not."""
+    lowering, other = _split_walls(stats)
+    lines = ["", "## Backend backlog", ""]
+    if not lowering:
+        lines.append("- no missing lowerings were hit this run")
+    else:
+        total = sum(count for _node, count in lowering)
+        lines += [
+            "Nodes the Python lane was asked to lower and has no branch for, "
+            f"most expensive first ({total} refusals this run):",
+            "",
+            "| # | node | refusals | suggested step |",
+            "| --- | --- | --- | --- |",
+        ]
+        for rank, (node, count) in enumerate(lowering, start=1):
+            lines.append(
+                f"| {rank} | `{node}` | {count} | "
+                f"add a `{node}` branch to `backends/python/translator.py` |"
+            )
+        lines += [
+            "",
+            "Each row is one emitter branch away from turning its refusals into "
+            "differential evidence, which is why the rows are ordered by count "
+            "and not by node name.",
+        ]
+    lines += ["", "## Comparison walls", ""]
+    if other:
+        lines += ["| wall | hits |", "| --- | --- |"]
+        lines += [f"| `{key}` | {count} |" for key, count in other[:12]]
+    else:
+        lines.append("- none outside the lowering gap")
     return lines
 
 
@@ -87,7 +159,8 @@ def render(cache: fuzz_state.Cache, stats: RunStats, artifacts: Path) -> str:
         + (f" ({stats.rounds} persistent rounds)" if stats.rounds > 1 else ""),
         f"- cases: {stats.cases} in {stats.seconds:.1f}s ({stats.rates():.0f}/s)",
         f"- labels: {total} discovered, {in_scope} in scope for `{stats.mode}`, "
-        f"{cache.coverage(stats.scope):.0%} of them reached",
+        f"{cache.coverage(stats.scope):.0%} reached, "
+        f"{cache.verified_coverage(stats.scope):.0%} differentially confirmed",
         "- states: "
         + ", ".join(f"{name}={counts.get(name, 0)}" for name in fuzz_state.STATES),
         f"- runs: {cache.runs}, harvested seeds: {cache.harvested}",
@@ -102,7 +175,8 @@ def render(cache: fuzz_state.Cache, stats: RunStats, artifacts: Path) -> str:
             lines.append(f"- `{name}`: {count}")
     else:
         lines.append("- none")
-    lines += _walls_section(stats)
+    lines += _coverage_section(cache, stats)
+    lines += _backlog_section(cache, stats)
     lines += _lanes_section(stats)
     lines += ["", "## Bugs found", ""]
     if stats.bugs:

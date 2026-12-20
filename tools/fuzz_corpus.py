@@ -50,6 +50,9 @@ class Case:
     harvested: bool = False
     #: How many of the mutations only survived because a parse wall was solved.
     repairs: int = 0
+    #: True for a B-tier template: the front end accepts it, the lanes do not
+    #: agree on it, so it is worth mutating but not worth a differential run.
+    exempt: bool = False
 
 
 def corpus_dir(repo: Path) -> Path:
@@ -64,20 +67,26 @@ def template_seeds(repo: Path) -> list[Path]:
     return sorted(root.rglob("*.poly"))[:TEMPLATE_CAP]
 
 
-def usable_templates(repo: Path) -> list[Path]:
-    """The templates worth mutating: accepted *and* agreeing before mutation.
+def template_tiers(repo: Path) -> tuple[list[Path], list[Path]]:
+    """Split the templates into the two that are worth mutating.
 
-    Half the bug records are intentional diagnostics, and a few carry behaviour
-    the lanes have never agreed on (``{:?}`` in a ``println!``). Seeding a
-    grammar corpus from either wastes mutations: the first is refused before any
-    lane runs, the second reports the same divergence on every mutation it
-    touches. A template has to pass the funnel unmutated to qualify, which costs
-    one evaluate per file — cheap next to the run it protects.
+    An earlier rule demanded agreement and kept 0 of 53 files: every bug record
+    is either an intentional diagnostic or carries a divergence the lanes never
+    settled, so "must agree" removed the whole corpus. Three tiers say what each
+    file is actually good for:
+
+    * **A** — lowers and agrees unmutated. Triple the budget, safe to diff.
+    * **B** — the front end accepts it, the lanes disagree. Still a rich syntax
+      skeleton, so it is mutated, but a differential run on it would only
+      re-report the known divergence: those cases are marked exempt.
+    * **C** — the front end refuses it (a diagnostic record). Dropped: it can
+      only produce refusals.
     """
     from compiler.lowering import driver as lowering
     from tools import fuzz_oracles
 
-    kept: list[Path] = []
+    agreed: list[Path] = []
+    divergent: list[Path] = []
     for index, path in enumerate(template_seeds(repo)):
         text = path.read_text(encoding="utf-8")
         try:
@@ -87,10 +96,21 @@ def usable_templates(repo: Path) -> list[Path]:
         verdict = fuzz_oracles.evaluate(
             index, text, name=path.parent.name, feature="template"
         )
-        if verdict.status != "agree":
-            continue
-        kept.append(path)
-    return kept
+        if verdict.status == "agree":
+            agreed.append(path)
+        else:
+            divergent.append(path)
+    return agreed, divergent
+
+
+def usable_templates(repo: Path) -> list[Path]:
+    """The templates worth mutating: the A tier, and only the A tier.
+
+    Kept for callers that want a clean corpus; the driver uses
+    :func:`template_tiers` so the B tier can be mutated without being diffed.
+    """
+    agreed, _divergent = template_tiers(repo)
+    return agreed
 
 
 def load(repo: Path) -> list[Path]:
@@ -168,6 +188,7 @@ def generate(
     window: int = 8,
     templates: Iterable[Path] = (),
     template_window: int = TEMPLATE_WINDOW,
+    exempt_templates: Iterable[Path] = (),
 ) -> Case:
     """Build case *index*: mostly mutations of the hand-written seeds.
 
@@ -194,6 +215,7 @@ def generate(
             repairs=repairs,
         )
     pool = list(templates)
+    exempt_set = set(exempt_templates)
     if pool and index % template_window == 0:
         path = pool[(index // template_window) % len(pool)]
         base = path.read_text(encoding="utf-8")
@@ -208,6 +230,7 @@ def generate(
             expects=(),
             mutations=applied,
             repairs=repairs,
+            exempt=path in exempt_set,
         )
     case = fuzz_targets.generate_case(fuzz_targets.DEFAULT_SEED, index, weights(cache))
     seed = next(item for item in fuzz_targets.SEEDS if item.name == case.name)

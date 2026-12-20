@@ -90,11 +90,15 @@ FLOOR_WEIGHT = 0.25
 # bug, and cools once it has gone DECAY_RUNS without either. The floor is well
 # above zero on purpose: a cold seed must stay in the lottery, or a fixed bug
 # could hide the second bug behind it forever.
-ENERGY_FLOOR = 0.2
+ENERGY_FLOOR = 0.15
 ENERGY_FRESH_GAIN = 1.6
 ENERGY_BUG_GAIN = 0.4
 ENERGY_COOL = 0.6
 ENERGY_CAP = 3.0
+# A seed aimed at labels that are still waiting for their first verified run
+# is worth more than one aimed at labels nobody has touched in ten runs: the
+# first closes an open question, the second repeats a settled answer.
+ENERGY_OWED_GAIN = 0.8
 BUG_GAIN_CAP = 3
 # Rarity: a label reached by few cases is worth more than one reached by many.
 # The share is additive, so an ordinary seed is not crushed to nothing.
@@ -238,6 +242,24 @@ class Cache:
         reached = sum(1 for t in selected if t.state != UNCOVERED)
         return reached / len(selected)
 
+    def verified_coverage(self, prefixes: Iterable[str] | None = None) -> float:
+        """Share of the labels whose coverage a second lane has confirmed.
+
+        Front-end coverage says a case walked the builder that owns the label;
+        this says two emitters then agreed on it against the current compiler.
+        The gap between the two numbers is the size of the unverified surface,
+        which is the backlog a backend has to close.
+        """
+        selected = self.select(prefixes)
+        if not selected:
+            return 0.0
+        confirmed = sum(
+            1
+            for t in selected
+            if t.state == COVERED and t.last_verified_compiler == self.compiler_hash
+        )
+        return confirmed / len(selected)
+
     def select(self, prefixes: Iterable[str] | None = None) -> list[Target]:
         """The targets whose key starts with one of *prefixes* (all when None)."""
         if prefixes is None:
@@ -316,9 +338,23 @@ class Cache:
             )
         if matched:
             base *= 1.0 + RARITY_SHARE * self.rarity(matched)
+            base *= 1.0 + ENERGY_OWED_GAIN * self.owed_share(matched)
         if seed:
             base *= self.energy(seed, run)
         return base
+
+    def owed_share(self, matched: Iterable[Target]) -> float:
+        """The fraction of these labels still waiting for a verified run.
+
+        ``pending_revalidate`` means "reached, but the claim expired when the
+        compiler moved". Those are the cheapest labels left to close, so a seed
+        that aims at them earns a multiplier until one of them verifies.
+        """
+        items = list(matched)
+        if not items:
+            return 0.0
+        owed = sum(1 for target in items if target.state == PENDING)
+        return owed / len(items)
 
     def rarity(self, matched: Iterable[Target]) -> float:
         """Mean 1/log2(cases) over the labels a seed claims to reach."""

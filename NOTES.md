@@ -6410,3 +6410,42 @@ body assigns — needs a statement-list hook the translator does not have. Until
 then the honest answer is a refusal, and the fuzzer records it as
 `lane_refuses` rather than as a value mismatch, so the campaign reports the gap
 once instead of inventing a divergence for every shape that hits it.
+
+## The campaign after 50 000 cases: five fixes, no new driver
+
+A 50 000-case run at 294 cases/s reported 0 bugs, 0 harvested seeds and 71%
+coverage, and the reason was visible in its own counters: `oracle_hole: 43665`,
+`lane_refuses: 6335`, `templates: 0 of 53 survive`, every seed at the energy
+floor `0.20`, and `pending_revalidate=85` with `covered=0`. Each of those is a
+scheduling decision, not a missing capability, so the fixes went into the
+existing modules:
+
+- **The template funnel is three tiers.** Demanding agreement before mutation
+  kept 0 of 53 files, because a bug record is either an intentional diagnostic
+  or a divergence nobody settled. `template_tiers` now returns A (lowers and
+  agrees) and B (front end accepts, lanes disagree); C is dropped. On this tree
+  that is A=9, B=42, C=2 — 51 templates instead of 0. A B case is mutated but
+  never di**ed, so its known divergence is not re-reported.
+- **Energy leans on owed labels.** `Cache.owed_share` measures how much of a
+  seed's tag list is `pending_revalidate`, and `weight_for` multiplies by
+  `1 + 0.8 * owed`. The floor dropped to `0.15` so a stale seed keeps sampling
+  without holding a slot.
+- **Refusals are rewritable.** `fuzz_targets.lowering_repair` reads the node out
+  of `python: no lowering for X`, tries a source rewrite for that node and
+  re-lowers and re-emits the result before accepting it: a candidate that still
+  refuses the same node is thrown away. `v.iter().count()` → `v.len()` and
+  `for x in v.iter()` → `for x in v` are the proven pair; a successful repair is
+  harvested as a `-wallfix` seed.
+- **`--mode explore`** (`make fuzz-explore`) keeps the differential lane off and
+  credits a lane refusal to front-end coverage, because the case did walk the
+  builders that own its labels. That is what closes `pending_revalidate`: the
+  same 1 500-case run left `pending_revalidate=0` and `covered=72`.
+- **The report has two coverage numbers and a backlog.** Front-end coverage,
+  differential coverage and the gap between them, plus a table of the nodes the
+  Python lane refused, ordered by count, with the emitter file to edit. The
+  last run's order was `EUnsupported` 38, `EMethod` 35, `EField` 20,
+  `EAssign` 20, `IImpl` 16, `EClosure` 14.
+
+What this does not do is make the missing lowerings exist. It makes them
+visible, cheap to cross where an equivalent spelling exists, and impossible to
+mistake for a bug in the language.

@@ -257,3 +257,133 @@ def test_the_front_end_refusal_is_not_a_crash():
     verdict = fuzz_oracles.evaluate(0, source, name="unit", feature="unit")
     assert verdict.status == "refused_by_front_end"
     assert verdict.kind == ""
+
+
+# --- the exploration tranche ---------------------------------------------
+# Five changes, one per complaint in the last campaign report: the template
+# funnel kept nothing, refusals ate the oracle quota, every seed sat at the
+# energy floor, a lowering gap ended the run for that case, and the report gave
+# one coverage number where two are needed.
+
+
+def test_the_template_funnel_keeps_the_divergent_tier():
+    agreed, divergent = fuzz_corpus.template_tiers(Path("."))
+    assert agreed or divergent, "the corpus exists and must classify something"
+    assert not set(agreed) & set(divergent)
+    total = len(fuzz_corpus.template_seeds(Path(".")))
+    assert len(agreed) + len(divergent) <= total
+
+
+def test_a_divergent_template_is_mutated_but_not_diffed():
+    _agreed, divergent = fuzz_corpus.template_tiers(Path("."))
+    if not divergent:
+        pytest.skip("no B-tier template in this tree")
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    case = fuzz_corpus.generate(
+        0,
+        cache,
+        [],
+        templates=[divergent[0]],
+        exempt_templates=[divergent[0]],
+    )
+    assert case.exempt is True
+
+
+def test_an_exempt_template_never_pays_for_a_differential_run():
+    _agreed, divergent = fuzz_corpus.template_tiers(Path("."))
+    if not divergent:
+        pytest.skip("no B-tier template in this tree")
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    specs = list(
+        fuzz_driver._specs(
+            fuzz_corpus.TEMPLATE_WINDOW,
+            cache,
+            [],
+            fixed=None,
+            deep=True,
+            every=1,
+            sanitize=False,
+            diff_every=1,
+            templates=[divergent[0]],
+            exempt_templates=[divergent[0]],
+        )
+    )
+    templated = [spec for spec in specs if spec[2].startswith("template:")]
+    assert templated, "the window must reach the template"
+    assert not any(spec[7] for spec in templated)
+    assert any(spec[7] for spec in specs if not spec[2].startswith("template:"))
+
+
+def test_owed_labels_lift_a_seed_above_a_settled_one():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    cache.touch(["ir:Arm", "ir:Block"], "c", 0)
+    before = cache.weight_for(["ir:Arm", "ir:Block"], run=0)
+    cache.verify("ir:Arm", "c")
+    cache.verify("ir:Block", "c")
+    after = cache.weight_for(["ir:Arm", "ir:Block"], run=0)
+    assert cache.owed_share(cache.matched(["ir:Arm"])) == 0.0
+    assert after <= before
+
+
+def test_a_verified_label_counts_less_than_a_reached_one():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    cache.touch(["ir:Call"], "c", 0)
+    assert cache.coverage(("ir",)) == 1.0
+    assert cache.verified_coverage(("ir",)) == 0.0
+    cache.verify("ir:Call", "c")
+    assert cache.verified_coverage(("ir",)) == 1.0
+
+
+def test_explore_mode_skips_the_differential_lane():
+    assert fuzz_driver.coverage_scope("explore") == ("base", "python", "ir")
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    specs = list(
+        fuzz_driver._specs(
+            4, cache, [], fixed=None, deep=True, every=1, sanitize=False, diff_every=1
+        )
+    )
+    assert any(spec[7] for spec in specs), "deep mode still diffs"
+
+
+def test_a_lowering_refusal_is_rewritten_into_syntax_the_lane_has():
+    source = 'fn main() { let v: Vec<i64> = vec![1, 2]; println!("{}", v.iter().count()); }'
+    message = "the python lane has no lowering for EMethod at 1:60: `iter`"
+    repaired = fuzz_targets.lowering_repair(source, message, random.Random(0))
+    assert repaired and "iter()" not in repaired
+    assert ".len()" in repaired
+
+
+def test_an_iterating_for_loop_keeps_its_body_when_the_view_is_dropped():
+    source = (
+        "fn main() { let v: Vec<i64> = vec![1]; let mut s: i64 = 0; "
+        "for x in v.iter() { s = s + x; } println!(\"{}\", s); }"
+    )
+    message = "the python lane has no lowering for EMethod at 1:70: `iter`"
+    repaired = fuzz_targets.lowering_repair(source, message, random.Random(0))
+    assert "for x in v {" in repaired
+
+
+def test_a_node_with_no_known_rewrite_is_left_alone():
+    source = "fn main() { println!(\"hi\"); }"
+    assert fuzz_targets.lowering_repair(
+        source, "the python lane has no lowering for EField", random.Random(0)
+    ) == ""
+    assert fuzz_targets.refused_node("expected expression, got SEMI") == ""
+
+
+def test_the_report_separates_front_end_from_differential_coverage(tmp_path: Path):
+    from tools import fuzz_report
+
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    cache.touch(["ir:Arm", "ir:Block"], "c", 0)
+    cache.verify("ir:Arm", "c")
+    stats = fuzz_report.RunStats(mode="explore", scope=("ir",))
+    stats.cases = 10
+    stats.seconds = 1.0
+    stats.walls["python: no lowering for EMethod"] = 9
+    stats.walls["python: no lowering for EAssign"] = 4
+    report = fuzz_report.write(cache, stats, tmp_path).read_text(encoding="utf-8")
+    assert "front-end" in report and "differential" in report
+    assert "## Backend backlog" in report
+    assert report.index("`EMethod`") < report.index("`EAssign`"), "busiest first"
+    assert "backends/python/translator.py" in report
