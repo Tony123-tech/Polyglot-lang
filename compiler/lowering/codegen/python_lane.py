@@ -1404,6 +1404,12 @@ class PythonLane(Lane):
             if isinstance(first, irl.EStr) and len(args) >= 1:
                 # `split_format` knows `{}`; `{:?}` is one slot as well.
                 count = split_format(first.value)[1] + first.value.count("{:?}")
+                # Arguments past the last slot are still evaluated, in order,
+                # before the macro prints: a call there may print too.
+                for extra in args[1 + count:]:
+                    code = self.expr(extra)
+                    if not self.is_temp(code):
+                        self.out.line(f"_pl_unused = {code}")
                 rest = ", ".join(self.expr(arg) for arg in args[1:])
                 if count == 0:
                     text = py_string(first.value)

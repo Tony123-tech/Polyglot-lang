@@ -271,3 +271,17 @@ fn main() {
 }
 """
     assert _run(source) == "[1, 2]\nP { x: -3, flag: true }\nOk(7)\n"
+
+
+def test_an_argument_past_the_last_slot_still_runs() -> None:
+    """`println!("ell", f())` prints `ell`, but `f()` must still be evaluated."""
+    source = """fn loud(n: i64) -> i64 {
+    println!("HELLO");
+    n * 3
+}
+
+fn main() {
+    println!("ell", loud(2));
+}
+"""
+    assert _run(source) == "HELLO\nell\n"

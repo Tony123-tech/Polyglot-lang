@@ -6545,3 +6545,9 @@ Still open, recorded: `f64` unit conversions (`255.0 f64<km> / -1.0 f64<h>`)
 disagree with the reference, the `c99` lane prints `5` where Python prints
 `5.0` for the same program, and three zig builds fail on negative literals —
 all of them backend-side and out of scope for this round.
+
+One more, found while chasing the third mismatch: `println!("ell", s.twice())`
+printed only `ell`, because the lane ignored arguments past the last `{}` slot —
+so the call, and anything it printed, never ran. The reference evaluates every
+argument before it prints. `expr_macro` now walks the surplus arguments through
+`self.expr` first (`_pl_unused = ...` when the expression is not already a temp).
