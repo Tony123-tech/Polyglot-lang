@@ -4991,6 +4991,13 @@ class RustCodegen:
                 inner = self.expr_to_rust(e.receiver.receiver)
                 return f"{inner}.chars().rev().collect::<Vec<char>>()"
             if e.method == "rev" and not e.args:
+                already_iterator = (
+                    isinstance(e.receiver, MethodCall)
+                    and e.receiver.method == "iter"
+                    and not e.receiver.args
+                )
+                if already_iterator:
+                    return f"{recv}.rev().cloned().collect::<Vec<_>>()"
                 return f"{recv}.iter().rev().cloned().collect::<Vec<_>>()"
             if (
                 e.method == "skip"

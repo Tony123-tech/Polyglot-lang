@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=4fdfa9be2d1d -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=198c72b48cf0 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5107%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5114%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -151,8 +151,8 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
 
-**当前测试状态：** 5107 passed, 0 skipped, 850 deselected
-（`pytest -q`，收集 5957 个之中跑 5107 个；在 8 核 VM 上约二十分钟，`cargo`
+**当前测试状态：** 5114 passed, 0 skipped, 850 deselected
+（`pytest -q`，收集 5964 个之中跑 5114 个；在 8 核 VM 上约二十分钟，`cargo`
 能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

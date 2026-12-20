@@ -133,8 +133,10 @@ A requirement is marked Normative when it applies to both backends without platf
 
 - **5.1** `Option<T>` and `Result<T, E>` MUST be available in both backends.
 - **5.2** The `?` operator MUST have consistent propagation semantics across backends for synchronous functions. See Section 8.5.1. The concrete `Err` representation follows Section 8.5.2.
+  - **5.2.1** `?` applied to a value whose type is neither `Option<T>` nor `Result<T, E>` MUST be rejected before translation with a diagnostic that names the offending type and says to match the value instead. Unknown or opaque operand types MUST NOT trigger this diagnostic.
 - **5.3** The behaviour of `?` inside an async function is Platform-defined. See Section 8.5.3.
 - **5.4** `if let` MUST be supported for the builtin `Some`, `None`, `Ok`, and `Err` patterns in both statement and expression positions (including `let` initialisers and call arguments). Other if-let pattern forms MUST raise a translation error until they are implemented.
+  - **5.4.1** When a builtin carrier pattern is matched against a scrutinee whose known type is not that carrier, the compiler MUST name both the pattern’s carrier and the scrutinee type (`Some` needs `Option`, `Ok`/`Err` need `Result`). A user-defined enum that declares the same variant name MUST be exempt.
 - **5.5** The concrete representation of `Err` is Platform-defined. See Section 8.5.2.
 - **5.6** Native `Result::and_then` and `Result::or_else` MUST be supported. Their continuations operate on the native `PyErr` error representation described in 8.5.4.
 - **5.7** Method dispatch MUST be type-aware. `Option` and `Result` receivers—including `Some`/`None`/`Ok`/`Err` expressions, annotated bindings, `pop`/`next` results, and free calls whose declared return type is `Option` or `Result`—MUST lower `map` to the matching combinator. `Vec` receivers MUST retain collection semantics. See 7.2.1, 7.2.3, and 7.2.4.
@@ -146,6 +148,7 @@ A requirement is marked Normative when it applies to both backends without platf
 **Acceptance criteria**
 
 - A parity test exists for synchronous `?`.
+- `tests/test_language_diagnostics.py` pins the `?`, `if let`, and `while let` carrier diagnostics and the container index message.
 - The async behaviour of `?` is documented in Section 8.5.3.
 - A parity test exists for type-aware `Option::map`, `Result::map`, and `Vec::map` dispatch.
 - Each combinator marked Platform-defined or Unsupported has an entry in Section 10.
@@ -160,6 +163,7 @@ A requirement is marked Normative when it applies to both backends without platf
 - **6.4** Async free functions MUST be supported in both backends. The native backend MUST use the language's own future type. Async `impl` methods with `&self` or `&mut self` receivers MUST be supported; by-value receivers are Deferred. For `&mut self`, the native backend MUST use an atomic borrow guard, copy mutable fields before the future runs, and commit field writes only when the future completes successfully; overlapping calls MUST be rejected.
   - **6.4.1** Async free functions in the Python backend MUST execute synchronously until the async execution model is moved out of Experimental.
 - **6.5** `while let PATTERN = EXPR { ... }` MUST be supported in both backends for refutable patterns over an `Option`-returning expression such as `pop` or `next`. The scrutinee MUST be re-evaluated on every iteration and the body MUST run only when the pattern matches. See 8.23.1.
+  - **6.5.1** A builtin carrier pattern in `while let` MUST obey the same carrier diagnostic as 5.4.1.
 
 **Acceptance criteria**
 
@@ -2244,7 +2248,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5107 passed, 0 skipped, 850 deselected, 5957 collected (about
+- `pytest -q`: 5114 passed, 0 skipped, 850 deselected, 5964 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug

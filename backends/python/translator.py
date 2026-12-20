@@ -1307,13 +1307,14 @@ def _runtime_vec_product(values: list):
 
 
 def _runtime_vec_rev(values: list) -> list:
-    return list(reversed(values))
+    return list(reversed(list(values)))
 
 
 def _runtime_vec_skip(values: list, count: int) -> list:
+    materialised = list(values)
     if count <= 0:
-        return list(values)
-    return list(values[count:])
+        return materialised
+    return materialised[count:]
 
 
 def _runtime_vec_enumerate(values: list) -> list:

@@ -115,3 +115,25 @@ def test_a_chain_of_adapters_composes(tmp_path: Path) -> None:
         tmp_path,
         ["3"],
     )
+
+
+def test_iter_skip_drops_from_an_iterator(tmp_path: Path) -> None:
+    _expect(
+        "let v = vec![1, 2, 3, 4, 5];\n"
+        "for x in v.iter().skip(3) {\n"
+        '    println!("{}", x);\n'
+        "}\n0",
+        tmp_path,
+        ["4", "5"],
+    )
+
+
+def test_iter_rev_walks_backwards(tmp_path: Path) -> None:
+    _expect(
+        "let v = vec![1, 2, 3];\n"
+        "for x in v.iter().rev() {\n"
+        '    println!("{}", x);\n'
+        "}\n0",
+        tmp_path,
+        ["3", "2", "1"],
+    )

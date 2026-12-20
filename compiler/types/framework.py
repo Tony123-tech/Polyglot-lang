@@ -29,7 +29,7 @@ import copy
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 KeyT = TypeVar("KeyT")
 ValueT = TypeVar("ValueT")
@@ -873,6 +873,41 @@ class _ExpressionInferrer:
                 self._mark_context(start)
         return result
 
+    _CARRIER_VARIANTS: ClassVar[dict[str, str]] = {
+        "Some": "Option",
+        "None": "Option",
+        "Ok": "Result",
+        "Err": "Result",
+    }
+
+    def _check_let_carrier(
+        self,
+        pattern: ast.Pattern,
+        value_ty: ast.Type | None,
+        expr: ast.Expr,
+    ) -> None:
+        """Report a carrier pattern applied to a type that cannot carry it."""
+        if not isinstance(pattern, ast.PatEnum) or not isinstance(
+            value_ty, ast.TypeName
+        ):
+            return
+        variant = pattern.path.split("::")[-1]
+        expected = self._CARRIER_VARIANTS.get(variant)
+        if expected is None:
+            return
+        if value_ty.name == expected:
+            return
+        # A user enum may legitimately declare a variant with one of these
+        # names; only the builtin carriers make the mismatch a hard error.
+        if value_ty.name in self.enum_variants:
+            return
+        self._report(
+            "E001",
+            f"`{variant}` belongs to `{expected}`, but the scrutinee is "
+            f"`{_display(value_ty)}`",
+            expr,
+        )
+
     def _bind_pattern(
         self,
         pattern: ast.Pattern,
@@ -1161,6 +1196,7 @@ class _ExpressionInferrer:
             return then_ty or else_ty
         if isinstance(expr, ast.IfLet):
             value_ty = self._infer(expr.value, env)
+            self._check_let_carrier(expr.pattern, value_ty, expr)
             let_env = dict(env)
             self._bind_pattern(expr.pattern, value_ty or self._fresh(), let_env)
             then_ty = self._walk_block(expr.then_block, let_env)
@@ -1248,6 +1284,13 @@ class _ExpressionInferrer:
                 and inner.args
             ):
                 return inner.args[0]
+            if isinstance(expr, ast.Try) and inner is not None:
+                self._report(
+                    "E014",
+                    "`?` needs `Option<T>` or `Result<T, E>`, found "
+                    f"`{_display(inner)}`; match the value instead",
+                    expr,
+                )
             return inner
         if isinstance(expr, ast.MacroCall):
             for arg in expr.args:
@@ -1271,7 +1314,8 @@ class _ExpressionInferrer:
             self._walk_block(expr.body, env)
             return _atomic("()")
         if isinstance(expr, ast.WhileLet):
-            self._infer(expr.value, env)
+            value_ty = self._infer(expr.value, env)
+            self._check_let_carrier(expr.pattern, value_ty, expr)
             if expr.guard is not None:
                 self._infer(expr.guard, env, _atomic("bool"))
             let_env = dict(env)
@@ -1737,6 +1781,9 @@ def typecheck_assignment_diagnostics(
         "Index",
         "MacroCall",
         "Return",
+        "Try",
+        "IfLet",
+        "WhileLet",
         "While",
         "StructLiteral",
         "Closure",
