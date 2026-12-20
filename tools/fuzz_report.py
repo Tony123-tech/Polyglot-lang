@@ -108,10 +108,17 @@ EMITTER_FILE = "compiler/lowering/codegen/python_lane.py"
 
 
 def _gap_kind(node: str, detail: str) -> tuple[str, str]:
-    """(category, file to edit) for one refused node."""
+    """(category, file to edit) for one refused node.
+
+    Three kinds of refusal wear the same message. `lowering` means the AST node
+    never became IR. `by-design` means the front end already rejects the program
+    with its own diagnostic, so the lane agreeing is not a gap. Everything else
+    is a real emitter hole, and that is the only category worth a work item.
+    """
     if "reached the lane unsupported" in detail:
-        # The AST node never became IR, so the fix is in the lowering pass.
         return "lowering", LOWERING_FILE
+    if "by design" in detail or "cannot assign to immutable" in detail:
+        return "by-design", "—"
     return "emitter", EMITTER_FILE
 
 
@@ -124,15 +131,16 @@ def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
     else:
         total = sum(count for _node, count in lowering)
         lines += [
-            "Nodes the Python lane was asked to lower and has no branch for, "
-            f"most expensive first ({total} refusals this run). The category "
-            "says which pass owns the hole: `lowering` never produced the node, "
-            "`emitter` has the node and no branch for it.",
+            "Nodes the Python lane was asked to lower, most expensive first "
+            f"({total} refusals this run). The category says which pass owns "
+            "the hole: `emitter` has the node and no branch for it, `lowering` "
+            "never produced the node, `by-design` is a program the front end "
+            "already rejects — only the first two are work items.",
             "",
             "| # | node | refusals | category | edit | why |",
             "| --- | --- | --- | --- | --- | --- |",
         ]
-        for rank, (node, count) in enumerate(lowering, start=1):
+        for rank, (node, count) in enumerate(lowering[:12], start=1):
             detail = stats.wall_detail.get(f"{LOWERING_PREFIX}{node}", "")
             reason = detail.split(" at ", 1)[-1]
             reason = reason.split(": ", 1)[-1] if ": " in reason else reason

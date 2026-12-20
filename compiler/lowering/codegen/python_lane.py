@@ -202,8 +202,38 @@ def _pl_with(obj, **changes):
     return new
 
 
+def _pl_show(value):
+    """`{}` formatting: the language spells bools `true`/`false`, Python does not."""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return str(value)
+
+
+def _pl_debug(value):
+    """`{:?}` formatting: quotes on strings, `true`/`false`, lists in brackets."""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return '"' + value.replace(chr(92), chr(92) * 2).replace('"', chr(92) + '"') + '"'
+    if isinstance(value, list):
+        return "[" + ", ".join(_pl_debug(item) for item in value) + "]"
+    if isinstance(value, _pl_Opt):
+        return "Some(" + _pl_debug(value.value) + ")" if value.some else "None"
+    if isinstance(value, _pl_Res):
+        return ("Ok(" if value._ok else "Err(") + _pl_debug(value.value) + ")"
+    slots = getattr(type(value), "__slots__", None)
+    if slots:
+        inner = ", ".join(name + ": " + _pl_debug(getattr(value, name)) for name in slots)
+        return type(value).__name__ + " { " + inner + " }"
+    return repr(value)
+
+
 def _pl_fmt(template, *args):
-    """`println!` formatting: `{}` is the next argument, `{{`/`}}` literals."""
+    """`println!` formatting: `{}`/`{:?}` take the next argument, `{{`/`}}` are literals."""
     out = []
     index = 0
     arg = 0
@@ -215,15 +245,22 @@ def _pl_fmt(template, *args):
         elif char == "}" and template[index:index + 2] == "}}":
             out.append("}")
             index += 2
-        elif char == "{" and template[index:index + 2] == "{}":
-            if arg < len(args):
-                out.append(str(args[arg]))
+        elif char == "{":
+            close = template.find("}", index)
+            if close < 0:
+                out.append(char)
+                index += 1
+                continue
+            spec = template[index + 1:close]
+            value = args[arg] if arg < len(args) else ""
             arg += 1
-            index += 2
+            out.append(_pl_debug(value) if spec == ":?" else _pl_show(value))
+            index = close + 1
         else:
             out.append(char)
             index += 1
     return "".join(out)
+
 
 
 class _pl_Propagate(Exception):
@@ -524,8 +561,14 @@ class PythonLane(Lane):
             self.out.line("try:")
             with self.out.indent():
                 self.block_stmts(fn.body)
-                if fn.body.tail is not None and self.returns_a_value(fn):
-                    self.out.line(f"return {self.expr(fn.body.tail)}")
+                if fn.body.tail is not None:
+                    if self.returns_a_value(fn):
+                        self.out.line(f"return {self.expr(fn.body.tail)}")
+                    else:
+                        # A block's last expression without a `;` is its tail.
+                        # In a unit function that tail still runs — a trailing
+                        # `match` prints its arm — so emit it as a statement.
+                        self.stmt_expr(fn.body.tail)
             self.out.line("except _pl_Propagate as _pl_p:")
             with self.out.indent():
                 self.err_defers()
@@ -846,7 +889,9 @@ class PythonLane(Lane):
             receiver_ty = expr.receiver.ty if expr.receiver is not None else None
             if receiver_ty is not None and receiver_ty.kind == "opt":
                 raise self.refuse(
-                    expr, "`Option` member access needs `?` or `unwrap()`"
+                    expr,
+                    "`Option` member access needs `?` or `unwrap()` "
+                    "(by design: the front end reports E003 for it)",
                 )
             return f"{self.wrap(expr.receiver)}.{expr.name}"
         if kind is irl.EIndex:
@@ -1072,11 +1117,31 @@ class PythonLane(Lane):
                     f"{tmp} = {recv}[{idx}] if 0 <= {idx} < len({recv}) else None"
                 )
                 return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
-            if name in {"clone", "into_iter"}:
+            if name in {"iter", "into_iter"}:
+                # A borrowed view and the container itself iterate the same
+                # elements, and Python has no separate view to build.
                 return recv
+            if name in {"clone", "to_vec", "to_owned"}:
+                # `to_vec` on a slice and `clone` on a Vec both mean "a copy":
+                # `recv` alone would alias a mutable list.
+                return f"list({recv})"
+            if name == "is_empty":
+                return f"(not {recv})"
+            if name == "sort":
+                return f"{recv}.sort()"
+            if name == "reverse":
+                return f"{recv}.reverse()"
+            if name == "contains":
+                return f"({args[0]} in {recv})"
         if kind == "struct":
             return f"{recv}.{name}({', '.join(args)})"
         owner = ty.text if isinstance(ty, Ty) else ""
+        if kind in {"opt", "result"}:
+            raise self.refuse(
+                expr,
+                f"`{name}` on {owner or '?'} "
+                "(by design: the front end reports E003 for it)",
+            )
         raise self.refuse(
             expr, f"`{name}` on {owner or '?'} has no lowering here"
         )
@@ -1337,7 +1402,8 @@ class PythonLane(Lane):
                 return "print()" if name == "println" else "print(end='')"
             first = args[0] if args else None
             if isinstance(first, irl.EStr) and len(args) >= 1:
-                count = split_format(first.value)[1]
+                # `split_format` knows `{}`; `{:?}` is one slot as well.
+                count = split_format(first.value)[1] + first.value.count("{:?}")
                 rest = ", ".join(self.expr(arg) for arg in args[1:])
                 if count == 0:
                     text = py_string(first.value)

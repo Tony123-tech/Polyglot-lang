@@ -180,3 +180,94 @@ fn main() {
 """
     verdict = fuzz_oracles.evaluate(0, source, name="yield", feature="test")
     assert verdict.status == "unlowered", verdict.detail
+
+
+def test_to_vec_on_a_slice_copies() -> None:
+    """`to_vec` on `[T]` produced a value the reference prints as a Vec."""
+    source = """fn copy_of(xs: [i64]) -> Vec<i64> {
+    xs.to_vec()
+}
+
+fn main() {
+    let v: Vec<i64> = vec![1, 2, 3];
+    println!("{}", copy_of(v)[1]);
+}
+"""
+    assert _run(source) == "2\n"
+
+
+def test_iter_on_a_vec_yields_the_elements() -> None:
+    """`v.iter()` is a borrowed view; Python iterates the list itself."""
+    source = """fn main() {
+    let v: Vec<i64> = vec![1, 2, 3];
+    let mut total: i64 = 0;
+    for x in v.iter() {
+        total = total + x;
+    }
+    println!("{}", total);
+}
+"""
+    assert _run(source) == "6\n"
+
+
+def test_clone_of_a_vec_does_not_alias() -> None:
+    """A cloned Vec must survive a later `push` on the original."""
+    source = """fn main() {
+    let mut v: Vec<i64> = vec![1];
+    let w = v.clone();
+    v.push(2);
+    println!("{}", w.len());
+}
+"""
+    assert _run(source) == "1\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "fn main() {\n    let o: Option<i64> = Some(3);\n    println!(\"{}\", o.len());\n}\n",
+        "struct P { x: i64 }\nfn main() {\n    let p: Option<P> = Some(P { x: 1 });\n    println!(\"{}\", p.x);\n}\n",
+    ],
+)
+def test_option_members_stay_refused_and_say_why(source: str) -> None:
+    """The front end calls these E003; the lane must not silently invent them."""
+    module = driver.lower_text(source)
+    with pytest.raises(NotLowered) as caught:
+        PythonLane().emit(module)
+    assert "by design" in str(caught.value)
+
+
+def test_a_trailing_match_still_runs() -> None:
+    """A `match` left as the block's tail must print, not vanish."""
+    source = """fn main() {
+    let v: Result<i64, String> = Ok(1);
+    match v {
+        Ok(n) => println!("{}", n),
+        Err(e) => println!("{}", e),
+    }
+}
+"""
+    assert _run(source) == "1\n"
+
+
+def test_display_spells_bools_the_language_way() -> None:
+    source = """fn main() {
+    println!("{} {}", true, false);
+}
+"""
+    assert _run(source) == "true false\n"
+
+
+def test_debug_matches_the_reference_for_lists_structs_and_results() -> None:
+    source = """struct P { x: i64, flag: bool }
+
+fn main() {
+    let v: Vec<i64> = vec![1, 2];
+    println!("{:?}", v);
+    let p = P { x: -3, flag: true };
+    println!("{:?}", p);
+    let r: Result<i64, String> = Ok(7);
+    println!("{:?}", r);
+}
+"""
+    assert _run(source) == "[1, 2]\nP { x: -3, flag: true }\nOk(7)\n"

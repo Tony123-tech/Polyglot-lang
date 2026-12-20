@@ -6506,3 +6506,42 @@ outer `x` in both the lane and the reference, because both keep one flat
 namespace per function. Renaming the inner binding in the lane alone would make
 the two disagree; renaming it in both is the real fix and needs the reference
 translator to carry the same scope stack.
+
+## Campaign round 3: the gaps a differential run named
+
+The report's backlog was ordered by refusal count, so the first rows were not
+all holes. Probing each one against the reference split them three ways:
+
+- `to_vec` on a slice and `iter` on a Vec are real holes: the reference prints
+  `[1, 2, 3]` and `6` for programs the lane refused. Both now lower — `to_vec`
+  and `clone` build `list(recv)` (a copy, not an alias), `iter` returns the
+  sequence itself, and `is_empty`, `sort`, `reverse`, `contains` joined them.
+- `opt.len()` and `opt.field` are *not* holes: the front end already rejects
+  them with E003. The lane's refusal stayed, but its message now ends
+  `(by design: the front end reports E003 for it)`, and the report puts those
+  rows in a `by-design` category instead of ordering them as work. Only
+  `emitter` and `lowering` rows are work items now.
+- `str.len()` and friends were already fine; the probe case that looked like a
+  hole was a front-end type mismatch.
+
+Two divergences that the 600-second differential run surfaced turned out to be
+lane bugs rather than report noise, and both were cheaper to fix than to
+document:
+
+- **A block tail never ran in a unit function.** `match v { … }` written as the
+  last statement of `main` is the block's tail, and the lane emitted a tail only
+  when the function returned a value, so the whole match disappeared and stdout
+  was empty. `function` now emits a unit tail through `stmt_expr`. The same shape
+  exists in `c99_lane.py` and `zig_lane.py`; those were left alone because this
+  round was about the Python lane.
+- **Formatting.** `{}` printed Python's `True` where the language says `true`,
+  `{:?}` was printed literally, and `{:?}` of a struct came out as the
+  `__repr__` dataclass string. `_pl_show`/`_pl_debug` now spell bools, quote
+  strings, render lists, `Some`/`Ok`/`Err`, and structs as `<Name> { f: v }`.
+  `split_format` still counts only `{}`, so the emitter adds
+  `value.count("{:?}")`.
+
+Still open, recorded: `f64` unit conversions (`255.0 f64<km> / -1.0 f64<h>`)
+disagree with the reference, the `c99` lane prints `5` where Python prints
+`5.0` for the same program, and three zig builds fail on negative literals —
+all of them backend-side and out of scope for this round.
