@@ -6569,3 +6569,32 @@ the honest answer while neither lane owns a coroutine frame.
 The oracle's `unlowered` bucket therefore stops claiming generators: that
 status now only covers nodes that truly never became IR. `tests/test_lane_yield.py`
 pins the two Python shapes and the two refusals, and `make fuzz-check` runs it.
+
+## Campaign round 4: five lane bugs the generators exposed
+
+Running the two campaigns after the yield round turned up failures that were not
+refusals — the lane emitted code, and it was wrong. Each one is now a test in
+`tests/test_lane_yield.py`:
+
+- **`Option::None` as a value became `Option.None`**, a Python syntax error, so a
+  whole program failed to compile. Every other constructor was already a call;
+  the bare path was the one shape that fell through to `a.b` joining. `EPath`
+  now maps the four constructors to `_pl_NONE`/`_pl_some`/`_pl_ok`/`_pl_err`.
+- **`String::new()` reached Python as `String`**, a NameError. `String`,
+  `Vec::new`, `Vec::with_capacity`, `String::from` and `Box::new` now emit the
+  literal each one means. `String` also behaves as `str` for method dispatch:
+  the two are the same Python `str` here, and `s.len()` was calling `.len()`.
+- **`g.resume()` / `g.send(v)` had no lowering.** They are the generator
+  protocol: both return `Option`, and both now go through `_pl_resume` /
+  `_pl_send`, which turn `StopIteration` into `None`.
+- **`for x in opt?.into_iter()`** iterated the Option wrapper. A `for` now walks
+  `_pl_iter(expr)`, which unwraps Option/Result into a zero-or-one list, so an
+  absent Option runs the body zero times instead of raising `TypeError`.
+- **`guard p else …` on an `Option` never took its else branch.** `_pl_Opt` had
+  no `__bool__`, so the wrapper was always truthy and the guard tested nothing.
+  Both wrappers now answer `bool` with presence, which is also what a plain
+  `if opt` should mean.
+
+The 300-second differential run went from 21 to 17 distinct bugs with those
+five in, and the remaining Python-lane failures are now the unit-scale mismatch
+and the reference's own `int(None)` crash — neither is a lane defect.

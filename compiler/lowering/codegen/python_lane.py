@@ -58,6 +58,11 @@ class _pl_Opt:
     def is_none(self):
         return not self.some
 
+    def __bool__(self):
+        # `guard opt` and `if opt` ask "is it there", not "is the wrapper
+        # truthy": an object with no __bool__ is always true.
+        return self.some
+
     def unwrap(self):
         if not self.some:
             raise RuntimeError("unwrap on a None Option")
@@ -105,6 +110,9 @@ class _pl_Res:
 
     def is_err(self):
         return not self._ok
+
+    def __bool__(self):
+        return self._ok
 
     def unwrap(self):
         if not self._ok:
@@ -303,6 +311,33 @@ def _pl_try_result(container):
 def _pl_assert(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def _pl_iter(value):
+    """The thing a `for` walks: a container, or the zero-or-one of an Option."""
+    if isinstance(value, _pl_Opt):
+        return [] if not value.some else _pl_iter(value.value)
+    if isinstance(value, _pl_Res):
+        return [] if not value._ok else _pl_iter(value.value)
+    if value is None:
+        return []
+    return value
+
+
+def _pl_resume(gen):
+    """`g.resume()`: the next yielded value, or None once the frame is done."""
+    try:
+        return _pl_some(next(gen))
+    except StopIteration:
+        return _pl_NONE
+
+
+def _pl_send(gen, value):
+    """`g.send(v)`: resume with *v* as the value of the suspended `yield`."""
+    try:
+        return _pl_some(gen.send(value))
+    except StopIteration:
+        return _pl_NONE
 
 
 '''
@@ -1014,8 +1049,18 @@ class PythonLane(Lane):
             return self.expr_closure(expr)
         if kind is irl.EPath:
             name = "::".join(expr.segments)
+            leaf = expr.segments[-1] if expr.segments else ""
+            if leaf in {"None", "Some", "Ok", "Err"}:
+                # A constructor used as a value: `Option::None` is not a Python
+                # attribute, it is the absent Option.
+                return {
+                    "None": "_pl_NONE",
+                    "Some": "_pl_some",
+                    "Ok": "_pl_ok",
+                    "Err": "_pl_err",
+                }[leaf]
             if "::" in name:
-                owner, leaf = name.split("::", 1)[0], name.rsplit("::", 1)[-1]
+                owner = name.split("::", 1)[0]
                 if leaf in self.enum_unit_variants.get(owner, set()):
                     return f"{owner}.{leaf}()"
             return name.replace("::", ".")
@@ -1050,6 +1095,20 @@ class PythonLane(Lane):
             return f"_pl_some({args[0]})" if args else "_pl_NONE"
         if name == "None":
             return "_pl_NONE"
+        if name in {"Option::None"}:
+            return "_pl_NONE"
+        if name in {"Option::Some"}:
+            return f"_pl_some({args[0]})" if args else "_pl_NONE"
+        if name in {"Result::Ok"}:
+            return f"_pl_ok({args[0]})"
+        if name in {"Result::Err"}:
+            return f"_pl_err({args[0]})"
+        if name in {"String::new", "Vec::new", "Vec::with_capacity"}:
+            return '""' if name == "String::new" else "[]"
+        if name == "String::from":
+            return f"str({args[0]})"
+        if name == "Box::new":
+            return args[0]
         callee = self.expr(expr.callee)
         return f"{callee}({', '.join(args)})"
 
@@ -1058,8 +1117,21 @@ class PythonLane(Lane):
         args = [self.expr(arg) for arg in expr.args]
         ty = expr.receiver.ty
         kind = ty.kind if isinstance(ty, Ty) else "unknown"
+        if kind == "struct" and getattr(ty, "name", "") == "String":
+            # `String` and `str` are the same Python str in this lane.
+            kind = "str"
         name = expr.method
+        iterator = kind == "unknown" or "Iterator" in str(getattr(ty, "name", ""))
+        if iterator and name in {"resume", "send"}:
+            if name == "resume":
+                return f"_pl_resume({recv})"
+            return f"_pl_send({recv}, {args[0]})"
         if kind in {"opt", "result"} or kind == "unknown":
+            if name in {"into_iter", "iter"} and kind in {"opt", "result"}:
+                # An Option iterates zero or one value.
+                if kind == "opt":
+                    return f"([{recv}.value] if {recv}.some else [])"
+                return f"([{recv}.value] if {recv}._ok else [])"
             if name == "unwrap_or_else":
                 return f"{recv}.unwrap_or_else(lambda: {args[0]})"
             if name in {
@@ -1362,7 +1434,7 @@ class PythonLane(Lane):
         flags = self.loop_flags(expr.label)
         if flags is not None:
             self.out.line(f"{flags['brk']} = False")
-        iterable = self.expr(expr.iter)
+        iterable = f"_pl_iter({self.expr(expr.iter)})"
         target: str
         if isinstance(expr.pattern, irl.PIdent):
             target = expr.pattern.name

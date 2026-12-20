@@ -91,3 +91,79 @@ def test_the_native_lanes_refuse_a_generator_by_name() -> None:
             assert "suspended frame" in str(exc)
         else:  # pragma: no cover - a lane that stops refusing needs a test
             raise AssertionError(f"{lane.name} emitted a generator")
+
+
+def test_a_generator_resumes_and_takes_a_sent_value() -> None:
+    """`resume`/`send` return `Option`: None once the frame is finished."""
+    source = """fn ask() -> Iterator<i64> {
+    let a: i64 = yield 10;
+    yield a + 15;
+}
+
+fn main() -> i64 {
+    let g: Iterator<i64> = ask();
+    let first: Option<i64> = g.resume();
+    let a: i64 = match first { Some(v) => v, None => 0 };
+    let second: Option<i64> = g.send(5);
+    let b: i64 = match second { Some(v) => v, None => 0 };
+    a + b
+}
+"""
+    assert _run(source) == "30\n"
+
+
+def test_option_none_as_a_value_is_not_an_attribute() -> None:
+    source = """struct Box2 { b: i64 }
+
+fn main() {
+    let none: Option<Box2> = Option::None;
+    println!("{}", none.is_some());
+}
+"""
+    assert _run(source) == "false\n"
+
+
+def test_a_for_over_an_absent_option_runs_zero_times() -> None:
+    source = """struct Point { x: i32 }
+
+fn main() {
+    let o: Option<Point> = None;
+    for v in o?.into_iter() {
+        println!("{}", v?.x);
+    }
+    println!("done");
+}
+"""
+    assert _run(source) == "done\n"
+
+
+def test_standard_constructors_have_literals() -> None:
+    source = """fn main() {
+    let s: String = String::new();
+    println!("{}", s.len());
+    let v: Vec<i64> = Vec::new();
+    println!("{}", v.len());
+    let b: Box2 = Box2 { b: 4 };
+    let boxed = Box::new(b);
+    println!("{}", boxed.b);
+}
+
+struct Box2 { b: i64 }
+"""
+    assert _run(source) == "0\n0\n4\n"
+
+
+def test_a_guard_on_an_option_asks_whether_it_is_there() -> None:
+    """`guard p else …` must test presence, not Python truthiness."""
+    source = """struct Point { x: i64 }
+
+fn pick(p: Option<Point>) -> i64 {
+    guard p else { return -1 };
+    p.unwrap().x
+}
+
+fn main() {
+    println!("a={} b={}", pick(None), pick(Some(Point { x: 5 })));
+}
+"""
+    assert _run(source) == "a=-1 b=5\n"
