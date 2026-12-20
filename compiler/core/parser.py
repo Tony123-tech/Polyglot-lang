@@ -385,8 +385,7 @@ class Parser:
                 previous = seen.get(item.name)
                 if previous is not None:
                     raise ParseError(
-                        f"function `{item.name}` is declared twice: overloading "
-                        "by parameter type is not supported",
+                        _duplicate_function_message(previous, item),
                         item.line,
                         item.col,
                     )
@@ -3368,3 +3367,38 @@ def _is_literal_default(node: Expr) -> bool:
     if isinstance(node, (LitInt, LitFloat, LitStr, LitBytes, LitChar, LitBool)):
         return True
     return isinstance(node, Unary) and isinstance(node.operand, (LitInt, LitFloat))
+
+
+def _type_key(node: Type | None) -> str:
+    """A comparable shape for one type, tolerant of which node carries it."""
+    if node is None:
+        return ""
+    name = getattr(node, "name", None) or type(node).__name__
+    args = getattr(node, "args", None) or getattr(node, "generic_args", None) or ()
+    if not args:
+        return str(name)
+    return f"{name}<{', '.join(_type_key(arg) for arg in args)}>"
+
+
+def _signature_key(fn: FnDecl) -> tuple[int, tuple[str, ...]]:
+    return (len(fn.params), tuple(_type_key(param.ty) for param in fn.params))
+
+
+def _duplicate_function_message(previous: FnDecl, item: FnDecl) -> str:
+    """Say which of the two mistakes this is; both have different fixes.
+
+    The same signature twice is a copy-paste, and the fix is to delete one. Two
+    different signatures are an attempt at overloading, which the calling model
+    does not have, and the fix is to rename. One message for both left the
+    reader guessing which rule they had hit.
+    """
+    if _signature_key(previous) == _signature_key(item):
+        return (
+            f"function `{item.name}` is defined twice with the same signature; "
+            f"the first definition is at line {previous.line}"
+        )
+    return (
+        f"function `{item.name}` is already defined at line {previous.line}; "
+        "overloading by parameter type is not supported, so two signatures "
+        "cannot share one name"
+    )

@@ -171,3 +171,85 @@ fn main() { }
             )
         )
     assert "overloading" in str(raised.value)
+
+
+def test_a_repeated_signature_says_which_line_defined_it_first() -> None:
+    with pytest.raises(ParseError) as raised:
+        parse(
+            lex(
+                """
+fn twice(a: i64) -> i64 { a }
+fn twice(a: i64) -> i64 { a + 1 }
+"""
+            )
+        )
+    message = raised.value.msg
+    assert "same signature" in message
+    assert "line 2" in message
+
+
+def test_two_different_signatures_are_reported_as_overloading() -> None:
+    with pytest.raises(ParseError) as raised:
+        parse(
+            lex(
+                """
+fn twice(a: i64) -> i64 { a }
+fn twice(a: f64) -> f64 { a }
+"""
+            )
+        )
+    message = raised.value.msg
+    assert "overloading" in message
+    assert "line 2" in message
+
+
+def test_a_closure_that_assigns_is_refused_rather_than_silently_dropped() -> None:
+    # It used to become `lambda: None`, so the write vanished and the variable
+    # kept its old value. A refusal is wrong-code-free.
+    with pytest.raises(TranslateError) as raised:
+        compile_only(
+            """
+fn main() {
+    let mut total = 0;
+    let bump = || { total = total + 1; };
+    bump();
+}
+"""
+        )
+    assert "name the body as a function" in str(raised.value)
+
+
+def test_a_closure_that_calls_is_refused_for_the_same_reason() -> None:
+    with pytest.raises(TranslateError):
+        compile_only(
+            """
+fn main() {
+    let note = || { println!("hi"); };
+    note();
+}
+"""
+        )
+
+
+def test_a_dead_expression_body_is_still_carried() -> None:
+    assert run(
+        """
+fn main() {
+    let f = || { 1 + 1; };
+    f();
+    println!("ok");
+}
+"""
+    ) == ["ok"]
+
+
+def test_an_expression_body_still_closes_over_a_local() -> None:
+    assert run(
+        """
+fn main() {
+    let n = 4;
+    let f = |x: i64| x + n;
+    println!("{}", f(1));
+}
+"""
+    ) == ["5"]

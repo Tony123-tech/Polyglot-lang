@@ -285,6 +285,60 @@ _SAFE_BUILTINS = frozenset(
 _FIXED_POINT = re.compile(r":\.(\d+)\}")
 
 
+#: AST node names whose presence in a statement means running it has a
+#: visible effect. A closure body that only names a dead expression can be
+#: dropped; anything here cannot, and the lambda that would carry it cannot
+#: hold statements either.
+_EFFECT_NODES = frozenset(
+    {
+        "Assign",
+        "CompoundAssign",
+        "Call",
+        "MethodCall",
+        "MacroCall",
+        "LetStmt",
+        "ItemStmt",
+        "Raise",
+        "DeferStmt",
+        "ErrDeferStmt",
+        "Return",
+        "Break",
+        "Continue",
+        "For",
+        "While",
+        "WhileLet",
+        "Loop",
+        "MatchExpr",
+        "IfExpr",
+        "IfLet",
+        "Yield",
+        "YieldFrom",
+        "Await",
+        "Try",
+        "TryBlock",
+        "GuardLet",
+        "GuardCond",
+    }
+)
+_SKIP_FIELDS = frozenset({"line", "col", "span", "source_lines", "symbols", "modules"})
+
+
+def _has_effect(node: object) -> bool:
+    """True when dropping this statement would change what the program does."""
+    if node is None or isinstance(node, (str, bytes, int, float, bool)):
+        return False
+    if type(node).__name__ in _EFFECT_NODES:
+        return True
+    if isinstance(node, (list, tuple)):
+        return any(_has_effect(item) for item in node)
+    fields = getattr(node, "__dataclass_fields__", None)
+    if not fields:
+        return False
+    return any(
+        _has_effect(getattr(node, name)) for name in fields if name not in _SKIP_FIELDS
+    )
+
+
 def _fixed_point_specs(text: str) -> str:
     """Read ``:.N`` as N fractional digits, as the Rust lowering does.
 
@@ -15292,10 +15346,30 @@ class Translator:
                         if isinstance(stmt, ExprStmt)
                         else None
                     )
+                    if mutation is None and _has_effect(stmt):
+                        # `|| { total = total + 1; }` used to become
+                        # `lambda: None`: the write vanished and the variable
+                        # kept its old value, with no diagnostic anywhere.
+                        raise TranslateError(
+                            "a closure body that runs a statement cannot be "
+                            "carried by the Python lane; name the body as a "
+                            "function and call it, or keep the body to one "
+                            "expression",
+                            c.line,
+                            c.col,
+                        )
                     body_expr = (
                         mutation if mutation is not None else ast.Constant(value=None)
                     )
                 else:
+                    if any(_has_effect(stmt) for stmt in c.body.stmts):
+                        raise TranslateError(
+                            "a closure body that runs several statements cannot "
+                            "be carried by the Python lane; name the body as a "
+                            "function and call it",
+                            c.line,
+                            c.col,
+                        )
                     body_expr = ast.Constant(value=None)
             else:
                 mutation = self._slot_mutation_expr(c.body)

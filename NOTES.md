@@ -6367,3 +6367,46 @@ in programs the front end accepts:
 None of the six is fixed here: they are lowering defects in the Zig lane, not
 fuzzer defects, and each needs its own review. They are recorded so the next
 tranche starts from the list rather than from a cold run.
+
+## One function, one name — and the closure that quietly did nothing
+
+Two rules about the function model were implemented earlier (trailing literal
+defaults, named calls) and held up; two were wrong in ways a reader could not
+see from the outside.
+
+The first was the duplicate-function diagnostic. It said "function `add` is
+declared twice: overloading by parameter type is not supported" for both
+mistakes, and never named the first declaration. The two cases need different
+fixes — delete a copy, or rename — so they now say different things and both
+carry the line of the first definition. Overloading by parameter type stays out
+of the model: the FFI surface owns "one symbol, one signature" (`FFI005`), and a
+name that means two functions cannot be exported or called across the C ABI
+honestly.
+
+The second was worse. A closure whose body ran a statement was translated to
+`lambda: None` whenever the statement was not one of the map-slot mutators:
+
+```polyglot
+let mut total = 0;
+let bump = || { total = total + 1; };
+bump();
+println!("{}", total);   // printed 0
+```
+
+The write went into a lambda that discarded it. No diagnostic, no `None`, no
+hint: a program that reads as "increment" printed the old value. Multi-statement
+bodies and `println!`-only bodies did the same. The lane now refuses both with
+`a closure body that runs a statement cannot be carried by the Python lane;
+name the body as a function and call it, or keep the body to one expression`,
+which is the same advice the existing multi-statement refusal already gave. A
+dead expression (`|| { 1 + 1; }`) still carries, because dropping it changes
+nothing; the rule is "would running this have an effect", and it is decided by
+walking the statement for calls, assignments, `let`, control flow, `raise`,
+`defer`, `yield` and `await`.
+
+What this is not is support. A lambda cannot hold statements, and the fix that
+would carry them — hoisting a nested `def` plus `nonlocal` for the names the
+body assigns — needs a statement-list hook the translator does not have. Until
+then the honest answer is a refusal, and the fuzzer records it as
+`lane_refuses` rather than as a value mismatch, so the campaign reports the gap
+once instead of inventing a divergence for every shape that hits it.
