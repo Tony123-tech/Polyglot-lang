@@ -32,6 +32,9 @@ to work.
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. |
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. |
+| fuzz-1 | Unit scales in the shared IR | `unit h = 3600 s` is parsed and checked, but `Ty` carries only the unit's name, not its factor, so `36.0 f64<km> / 2.0 f64<h>` lowers to `36.0 / 2.0` and prints `18.0` where the reference prints `5.0`. Fixing it means carrying a unit table from lowering into every lane and applying it at `as` casts and literal annotations: a representation change, not a missing branch. |
+| fuzz-2 | `c99` printing a float as `5` | The C99 lane formats `f64` through `%g`, which drops the fraction, so the same program prints `5` there and `5.0` in Python. Making the two agree needs a shared float formatter; the lane has no `dtoa`-equivalent and `%g` is the C runtime's answer. |
+| fuzz-3 | `zig` build failure on negative literals | `usize` cannot represent `-3` and `-0` is ambiguous, so a mutated program fails to build rather than to run. The mutations are legal in the language (the value flows through `i64`), so the fix is a cast at the literal site; it needs the zig lane's integer-typing pass, which is the same pass that would have to pick the width. |
 
 ## Audit, 2026-12-06
 
