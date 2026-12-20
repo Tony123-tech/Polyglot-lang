@@ -5,6 +5,22 @@ mutation that fails to parse is a wasted sample and nothing else.  The seeds
 are tagged with the lowering features they exercise, which lets the coverage
 cache weight the seeds whose lane methods have not been hit yet.
 
+Two mutation families live here, and they are not the same tool:
+
+* the *lexical* ones (``numbers``, ``strings``, ``optional``, ``try``,
+  ``compare``, ``method``, ``conditions``) rewrite tokens in place. They are
+  the havoc pass, and on a structured input most of their output still parses,
+  which is why they are cheap.
+* the *structural* ones (``insert_stmt``, ``wrap_block``, ``add_helper``,
+  ``add_struct``) splice a whole construct the grammar already knows how to
+  build. A blind bit flip usually dies in the lexer; a spliced ``for`` loop
+  reaches the type checker, the lowering and three emitters. That is where the
+  interesting bugs are, so half the cases are asked for one structural change.
+
+``repair`` is the other half of the same idea: when a mutation *does* break the
+grammar, the diagnostic says which token the parser wanted and where. Splicing
+that token in is cheap, and it turns a wasted case into a near-miss case.
+
 `generate_case(seed, index)` is deterministic: the same pair yields the same
 bytes, so a candidate can always be reproduced from the index alone.
 """
@@ -625,6 +641,19 @@ _MUTATIONS: tuple[str, ...] = (
     "conditions",
 )
 
+#: Grammar-aware operators. Each splices a construct the grammar already
+#: accepts, so the case survives the lexer and reaches the parts that matter.
+_STRUCTURAL: tuple[str, ...] = (
+    "insert_stmt",
+    "wrap_block",
+    "add_helper",
+    "add_struct",
+)
+#: Half the cases get one structural change before the lexical havoc pass.
+STRUCTURAL_SHARE = 0.5
+
+_FN_HEAD = re.compile(r"\bfn\s+[A-Za-z_]\w*\s*\([^)]*\)[^{;]*\{")
+
 
 def _apply_outside_strings(text: str, transform: object, rng: random.Random) -> str:
     """Rewrite only the segments between string literals, leaving literals alone."""
@@ -702,12 +731,164 @@ def _mutate_conditions(text: str, rng: random.Random) -> str:
     return _CONDITION.sub(swap, text)
 
 
+# -- structural operators -------------------------------------------------
+
+
+def _brace_pairs(text: str) -> list[tuple[int, int]]:
+    """Every ``{ ... }`` in *text*, as (open, close), ignoring strings.
+
+    A seed is full of ``println!("{} {}", ...)``, so counting braces without
+    skipping literals would pair the wrong ones and splice a statement into the
+    middle of a string.
+    """
+    pairs: list[tuple[int, int]] = []
+    stack: list[int] = []
+    index = 0
+    in_string = False
+    in_comment = False
+    while index < len(text):
+        char = text[index]
+        if in_comment:
+            if char == "\n":
+                in_comment = False
+        elif in_string:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                in_string = False
+        elif char == "/" and text[index : index + 2] == "//":
+            in_comment = True
+            index += 1
+        elif char == '"':
+            in_string = True
+        elif char == "{":
+            stack.append(index)
+        elif char == "}" and stack:
+            pairs.append((stack.pop(), index))
+        index += 1
+    return pairs
+
+
+def _function_bodies(text: str) -> list[tuple[int, int]]:
+    """(open, close) of every function body, in source order."""
+    closes = dict(_brace_pairs(text))
+    bodies: list[tuple[int, int]] = []
+    for match in _FN_HEAD.finditer(text):
+        open_at = match.end() - 1
+        close_at = closes.get(open_at)
+        if close_at is not None:
+            bodies.append((open_at, close_at))
+    return bodies
+
+
+def _statement(rng: random.Random) -> str:
+    """One grammatically complete statement, with fresh names."""
+    tag = rng.randint(100, 99999)
+    value = rng.choice(_NUMBER_CHOICES)
+    shape = rng.choice(("let", "loop", "option", "match", "print"))
+    if shape == "let":
+        return f"let probe_{tag}: i64 = {value};"
+    if shape == "loop":
+        return (
+            f"let mut acc_{tag}: i64 = 0;\n"
+            f"    for step_{tag} in 0..=3 {{ acc_{tag} = acc_{tag} + step_{tag}; }}"
+        )
+    if shape == "option":
+        return (
+            f"let opt_{tag}: Option<i64> = Some({value});\n"
+            f"    let got_{tag} = opt_{tag}.unwrap_or(-1);"
+        )
+    if shape == "match":
+        return f"let picked_{tag}: i64 = match {value} {{ 0 => 1, _ => {value} }};"
+    return f'println!("probe {tag} = {{}}", {value});'
+
+
+def _mutate_insert_stmt(text: str, rng: random.Random) -> str:
+    """Splice one whole statement into the *top* of a random function body.
+
+    The top, not the tail: a function whose last line is its return value would
+    otherwise start returning the spliced statement, and both lanes would then
+    fail in agreement — a case that costs a run and teaches nothing.
+    """
+    bodies = _function_bodies(text)
+    if not bodies:
+        return text
+    open_at, _ = rng.choice(bodies)
+    return f"{text[: open_at + 1]}\n    {_statement(rng)}{text[open_at + 1 :]}"
+
+
+def _mutate_wrap_block(text: str, rng: random.Random) -> str:
+    """Evaluate a function's trailing expression inside a nested block.
+
+    Only the trailing expression can be wrapped: a block expression accepts
+    ``let``, assignment and expressions, so wrapping a body that holds a
+    ``for`` or a ``guard`` would be refused by the checker and the case would
+    be a generator artifact rather than a finding.
+    """
+    bodies = _function_bodies(text)
+    if not bodies:
+        return text
+    open_at, close_at = rng.choice(bodies)
+    body = text[open_at + 1 : close_at]
+    tail = body.rstrip().splitlines()[-1].strip() if body.strip() else ""
+    if not tail or tail.endswith((";", "{", "}")):
+        return text
+    at = text.rfind(tail, open_at, close_at)
+    if at < 0:
+        return text
+    return f"{text[:at]}{{ {tail} }}{text[at + len(tail) :]}"
+
+
+def _mutate_add_helper(text: str, rng: random.Random) -> str:
+    """Append a small function: new signature, new body, new monomorphisation."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"fn helper_{tag}(a: i64, b: i64) -> i64 {{\n"
+        f"    let c = a + b;\n"
+        f"    if c > 0 {{ c }} else {{ 0 - c }}\n"
+        f"}}\n"
+    )
+
+
+def _mutate_add_struct(text: str, rng: random.Random) -> str:
+    """Append a struct plus the function that builds and reads it."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"struct Probe{tag} {{ a: i64, b: i64 }}\n"
+        f"\n"
+        f"fn probe_{tag}(seed: i64) -> i64 {{\n"
+        f"    let made = Probe{tag} {{ a: seed, b: 2 }};\n"
+        f"    made.a + made.b\n"
+        f"}}\n"
+    )
+
+
+_STRUCTURAL_FUNCS: dict[str, object] = {
+    "insert_stmt": _mutate_insert_stmt,
+    "wrap_block": _mutate_wrap_block,
+    "add_helper": _mutate_add_helper,
+    "add_struct": _mutate_add_struct,
+}
+
+
 def _choose_mutations(rng: random.Random, limit: int = 3) -> tuple[str, ...]:
+    """Pick one change, sometimes structural, never the same one twice."""
     count = rng.randint(1, limit)
-    return tuple(rng.sample(_MUTATIONS, count))
+    chosen: list[str] = []
+    if rng.random() < STRUCTURAL_SHARE:
+        chosen.append(rng.choice(_STRUCTURAL))
+    while len(chosen) < count:
+        name = rng.choice(_MUTATIONS)
+        if name not in chosen:
+            chosen.append(name)
+    return tuple(chosen)
 
 
 def _apply_mutation(name: str, text: str, rng: random.Random) -> str:
+    if name in _STRUCTURAL_FUNCS:
+        return _STRUCTURAL_FUNCS[name](text, rng)  # type: ignore[operator]
     if name == "numbers":
         return _apply_outside_strings(text, _mutate_numbers, rng)
     if name == "strings":
@@ -738,20 +919,78 @@ def seed_for(name: str) -> Seed:
     raise KeyError(f"unknown seed {name!r}")
 
 
+def parse_error(source: str) -> str:
+    """The front end's complaint, or ``""`` when the program is accepted.
+
+    Returning the message rather than a bool is what makes ``repair`` possible:
+    the message carries the token the grammar wanted and where it wanted it.
+
+    Any exception counts, not only ``ParseError``: the front end rejects some
+    programs from the parser itself (``E017`` for a unit suffix on a hex
+    literal, for instance), and a caller that only caught the two parse errors
+    crashed on the first such program it met.
+    """
+    from compiler.core.lexer import Lexer
+    from compiler.core.parser import Parser
+
+    try:
+        Parser(Lexer(source).lex()).parse_program()
+    except Exception as error:
+        return str(error)
+    return ""
+
+
+def _offset(text: str, line: int, col: int) -> int:
+    """Turn a 1-based (line, column) diagnostic into a 0-based offset."""
+    if line <= 0 or col <= 0:
+        return -1
+    lines = text.splitlines(keepends=True)
+    if line > len(lines):
+        return -1
+    return sum(len(item) for item in lines[: line - 1]) + col - 1
+
+
+#: The token that satisfies each "expected ..." the parser can explain.
+_REPAIRS: dict[str, str] = {
+    "expression": "0",
+    "block": "{ }",
+    "statement": "0;",
+    "a block after `try`": "{ }",
+}
+
+
+def repair(source: str, message: str) -> str:
+    """Solve the wall *message* describes, or return ``""`` if it cannot.
+
+    This is the cmplog half of the generator: a comparison the input failed is
+    also a comparison that says what would have passed. Only the walls that are
+    solvable by inserting one token are attempted — a wrong guess would trade
+    one parse error for another.
+    """
+    from tools import fuzz_oracles
+
+    for wall in fuzz_oracles.walls(message):
+        if wall.kind != "parse":
+            continue
+        token = _REPAIRS.get(wall.want)
+        if token is None:
+            continue
+        offset = _offset(source, wall.line, wall.col)
+        if offset < 0:
+            continue
+        patched = f"{source[:offset]}{token} {source[offset:]}"
+        if not parse_error(patched):
+            return patched
+    return ""
+
+
 def _parses(source: str) -> bool:
     """Reject mutations that produce an ungrammatical program.
 
     They would only trip the lexer and waste a whole case; the driver also
     counts them, so keeping them out of the sample is a straight speed win.
     """
-    from compiler.core.lexer import Lexer, LexError
-    from compiler.core.parser import ParseError, Parser
-
-    try:
-        Parser(Lexer(source).lex()).parse_program()
-    except (LexError, ParseError):
-        return False
-    return True
+    return not parse_error(source)
 
 
 def generate_case(
@@ -802,10 +1041,13 @@ def iter_cases(
 __all__ = [
     "DEFAULT_SEED",
     "SEEDS",
+    "STRUCTURAL_SHARE",
     "Case",
     "Seed",
     "generate_case",
     "iter_cases",
+    "parse_error",
+    "repair",
     "seed_for",
     "seed_names",
 ]

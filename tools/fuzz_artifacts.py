@@ -14,6 +14,7 @@ it avoids the git-history archaeology that a smarter reducer would need.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import stat
@@ -186,4 +187,61 @@ def slug(value: str, limit: int = 48) -> str:
     return text[:limit] or "case"
 
 
-__all__ = ["Case", "minimize", "slug", "write_case"]
+def source_digest(text: str) -> str:
+    """A content hash that ignores trailing space and the final newline.
+
+    Two harvests that differ only in whitespace are the same program: keeping
+    both wastes a file read on every later run and gives the mutator the same
+    starting point twice.
+    """
+    normalized = "\n".join(line.rstrip() for line in text.strip().splitlines())
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def prune_duplicates(directory: Path) -> int:
+    """Delete byte-identical seeds, keeping the oldest. Returns how many went."""
+    if not directory.is_dir():
+        return 0
+    seen: dict[str, Path] = {}
+    removed = 0
+    for path in sorted(directory.glob("*.poly")):
+        try:
+            digest = source_digest(path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if digest in seen:
+            path.unlink(missing_ok=True)
+            removed += 1
+        else:
+            seen[digest] = path
+    return removed
+
+
+def corpus_report(directory: Path) -> dict[str, int]:
+    """How healthy the harvested corpus is, as counts a report can print."""
+    if not directory.is_dir():
+        return {"seeds": 0, "distinct": 0, "duplicates": 0}
+    digests: set[str] = set()
+    total = 0
+    for path in sorted(directory.glob("*.poly")):
+        try:
+            digests.add(source_digest(path.read_text(encoding="utf-8")))
+        except OSError:
+            continue
+        total += 1
+    return {
+        "seeds": total,
+        "distinct": len(digests),
+        "duplicates": total - len(digests),
+    }
+
+
+__all__ = [
+    "Case",
+    "corpus_report",
+    "minimize",
+    "prune_duplicates",
+    "slug",
+    "source_digest",
+    "write_case",
+]

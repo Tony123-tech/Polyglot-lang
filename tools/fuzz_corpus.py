@@ -1,15 +1,20 @@
-"""The corpus: hand-written seeds, plus the programs a run decides are worth
-keeping.
+"""The corpus: hand-written seeds, bug templates, and what a run decides to keep.
 
 ``tools/fuzz_targets.py`` is the hand-written half — 29 programs plus the
 mutation operators. That file is the *taste* of the campaign: it says which
 shapes are interesting. It is deliberately not edited by the fuzzer.
 
-The other half lives under ``build/fuzz/corpus``: a case that reached a label
-nobody had reached before is saved as a seed of its own, so the next run can
-mutate *it* rather than starting again from the same 29 programs. Harvested
-seeds are capped and ordered by arrival; deleting the directory is the reset
-button.
+``tools/corner_cases.py`` expands the records in ``NOTES.md`` into programs
+under ``tests/cases/bug``. Those are the third half, and they are the best
+grammar skeletons the project has: every one of them is a program that was
+known to reach a specific compiler decision, already syntactically valid. The
+generator mutates them by path, so the campaign starts from fifty shapes it
+never had to invent.
+
+The rest lives under ``build/fuzz/corpus``: a case that reached a label nobody
+had reached before is saved as a seed of its own, so the next run can mutate
+*it* rather than starting again from the same 29 programs. Harvested seeds are
+capped and ordered by arrival; deleting the directory is the reset button.
 
 Every case is generated deterministically from ``(index)`` plus the seed
 weights the store hands over, so a reduced case can always be reproduced by
@@ -23,9 +28,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools import fuzz_state, fuzz_targets
+from tools import fuzz_artifacts, fuzz_state, fuzz_targets
 
 CORPUS_CAP = 256
+#: One case in this many mutates a bug template instead of a hand-written seed.
+TEMPLATE_WINDOW = 5
+#: Reading every bug case on every case would be worse than the fuzzing.
+TEMPLATE_CAP = 96
 
 
 @dataclass(frozen=True)
@@ -39,10 +48,49 @@ class Case:
     expects: tuple[str, ...]
     mutations: tuple[str, ...]
     harvested: bool = False
+    #: How many of the mutations only survived because a parse wall was solved.
+    repairs: int = 0
 
 
 def corpus_dir(repo: Path) -> Path:
     return repo / "build" / "fuzz" / "corpus"
+
+
+def template_seeds(repo: Path) -> list[Path]:
+    """The programs `corner_cases.py` generated: valid, and each one a record."""
+    root = repo / "tests" / "cases" / "bug"
+    if not root.is_dir():
+        return []
+    return sorted(root.rglob("*.poly"))[:TEMPLATE_CAP]
+
+
+def usable_templates(repo: Path) -> list[Path]:
+    """The templates worth mutating: accepted *and* agreeing before mutation.
+
+    Half the bug records are intentional diagnostics, and a few carry behaviour
+    the lanes have never agreed on (``{:?}`` in a ``println!``). Seeding a
+    grammar corpus from either wastes mutations: the first is refused before any
+    lane runs, the second reports the same divergence on every mutation it
+    touches. A template has to pass the funnel unmutated to qualify, which costs
+    one evaluate per file — cheap next to the run it protects.
+    """
+    from compiler.lowering import driver as lowering
+    from tools import fuzz_oracles
+
+    kept: list[Path] = []
+    for index, path in enumerate(template_seeds(repo)):
+        text = path.read_text(encoding="utf-8")
+        try:
+            lowering.lower_text(text)
+        except Exception:  # noqa: S112 - a diagnostic template is just out
+            continue
+        verdict = fuzz_oracles.evaluate(
+            index, text, name=path.parent.name, feature="template"
+        )
+        if verdict.status != "agree":
+            continue
+        kept.append(path)
+    return kept
 
 
 def load(repo: Path) -> list[Path]:
@@ -54,12 +102,18 @@ def load(repo: Path) -> list[Path]:
 
 
 def harvest(repo: Path, source: str, stamp: str) -> Path:
-    """Keep a program that reached new ground, then prune the oldest over the cap."""
+    """Keep a program that reached new ground, then prune the oldest over the cap.
+
+    The store only harvests a case whose hits were new, so two different cases
+    can still write the same bytes. A duplicate is dropped rather than saved:
+    copies cost a read on every later run and teach the mutator nothing.
+    """
     directory = corpus_dir(repo)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{stamp}.poly"
     if not path.exists():
         path.write_text(source, encoding="utf-8")
+    fuzz_artifacts.prune_duplicates(directory)
     existing = sorted(directory.glob("*.poly"))
     for old in existing[: max(0, len(existing) - CORPUS_CAP)]:
         old.unlink(missing_ok=True)
@@ -67,8 +121,43 @@ def harvest(repo: Path, source: str, stamp: str) -> Path:
 
 
 def weights(cache: fuzz_state.Cache) -> list[float]:
-    """One weight per hand-written seed, from the labels it says it reaches."""
-    return [cache.weight_for(seed.expects) for seed in fuzz_targets.SEEDS]
+    """One weight per hand-written seed: its labels times its own energy.
+
+    The energy term is what stops a mature corpus from spending the whole
+    budget on the seeds that were interesting in run one.
+    """
+    return [
+        cache.weight_for(seed.expects, seed=seed.name) for seed in fuzz_targets.SEEDS
+    ]
+
+
+def _apply_chain(
+    base: str, chosen: Iterable[str], rng: random.Random
+) -> tuple[str, tuple[str, ...], int]:
+    """Apply mutations in order, repairing a parse wall instead of dropping it.
+
+    A mutation that breaks the grammar used to be thrown away. The diagnostic
+    names the token the parser wanted and where, so one insertion often saves
+    the case; those are counted, because a campaign that solves many walls is
+    reaching constructs its plain mutations cannot.
+    """
+    source = base
+    applied: list[str] = []
+    repairs = 0
+    for name in chosen:
+        mutated = fuzz_targets._apply_mutation(name, source, rng)
+        problem = fuzz_targets.parse_error(mutated)
+        if problem:
+            fixed = fuzz_targets.repair(mutated, problem)
+            if not fixed or fuzz_targets.parse_error(fixed):
+                continue
+            mutated = fixed
+            repairs += 1
+            applied.append(f"{name}+fix")
+        else:
+            applied.append(name)
+        source = mutated
+    return source, tuple(applied), repairs
 
 
 def generate(
@@ -77,23 +166,23 @@ def generate(
     harvested: list[Path],
     *,
     window: int = 8,
+    templates: Iterable[Path] = (),
+    template_window: int = TEMPLATE_WINDOW,
 ) -> Case:
     """Build case *index*: mostly mutations of the hand-written seeds.
 
     Every *window*-th case mutates a harvested seed instead, which is how a
-    program that once reached new ground keeps paying off.
+    program that once reached new ground keeps paying off; every
+    *template_window*-th case mutates a corner-case program, which is how the
+    campaign gets syntactically deep input without inventing it.
     """
     rng = random.Random(f"ultimate:{index}")
     if harvested and index % window == 0:
         path = harvested[(index // window) % len(harvested)]
         base = path.read_text(encoding="utf-8")
-        chosen = fuzz_targets._choose_mutations(rng, limit=2)
-        source = base
-        applied: tuple[str, ...] = ()
-        for name in chosen:
-            mutated = fuzz_targets._apply_mutation(name, source, rng)
-            if fuzz_targets._parses(mutated):
-                source, applied = mutated, (*applied, name)
+        source, applied, repairs = _apply_chain(
+            base, fuzz_targets._choose_mutations(rng, limit=2), rng
+        )
         return Case(
             index=index,
             source=source,
@@ -102,6 +191,23 @@ def generate(
             expects=(),
             mutations=applied,
             harvested=True,
+            repairs=repairs,
+        )
+    pool = list(templates)
+    if pool and index % template_window == 0:
+        path = pool[(index // template_window) % len(pool)]
+        base = path.read_text(encoding="utf-8")
+        source, applied, repairs = _apply_chain(
+            base, fuzz_targets._choose_mutations(rng, limit=2), rng
+        )
+        return Case(
+            index=index,
+            source=source,
+            name=f"template:{path.stem}",
+            feature="template",
+            expects=(),
+            mutations=applied,
+            repairs=repairs,
         )
     case = fuzz_targets.generate_case(fuzz_targets.DEFAULT_SEED, index, weights(cache))
     seed = next(item for item in fuzz_targets.SEEDS if item.name == case.name)
@@ -118,13 +224,9 @@ def generate(
 def generate_for(seed_case: Case, index: int) -> Case:
     """Mutate one chosen seed deterministically (the ``--target`` schedule)."""
     rng = random.Random(f"target:{seed_case.name}:{index}")
-    chosen = fuzz_targets._choose_mutations(rng, limit=2)
-    source = seed_case.source
-    applied: tuple[str, ...] = ()
-    for name in chosen:
-        mutated = fuzz_targets._apply_mutation(name, source, rng)
-        if fuzz_targets._parses(mutated):
-            source, applied = mutated, (*applied, name)
+    source, applied, repairs = _apply_chain(
+        seed_case.source, fuzz_targets._choose_mutations(rng, limit=2), rng
+    )
     return Case(
         index=index,
         source=source,
@@ -132,6 +234,7 @@ def generate_for(seed_case: Case, index: int) -> Case:
         feature=seed_case.feature,
         expects=seed_case.expects,
         mutations=applied,
+        repairs=repairs,
     )
 
 
@@ -183,12 +286,16 @@ def by_labels(repo: Path, keys: Iterable[str]) -> list[Case]:
 
 __all__ = [
     "CORPUS_CAP",
+    "TEMPLATE_CAP",
+    "TEMPLATE_WINDOW",
     "Case",
+    "by_labels",
     "by_target",
     "corpus_dir",
     "generate",
     "generate_for",
     "harvest",
     "load",
+    "template_seeds",
     "weights",
 ]

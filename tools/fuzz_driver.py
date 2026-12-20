@@ -140,26 +140,44 @@ def coverage_scope(mode: str) -> tuple[str, ...]:
 
 
 def _expected(
-    reason_map: dict[str, Any], kind: str, feature: str, fingerprint: str
+    reason_map: dict[str, Any],
+    kind: str,
+    feature: str,
+    fingerprint: str,
+    detail: str = "",
 ) -> str | None:
-    """The allow-file's excuse for this drift, if it has one."""
+    """The allow-file's excuse for this drift, if it has one.
+
+    A kind may carry one entry or a list of them. A list is what keeps an
+    excuse narrow: ``false_diag`` for the exception surface and ``false_diag``
+    for a single unenforced diagnostic code are different claims, and merging
+    them into one entry would excuse every future drift of that kind.
+    """
     entry = reason_map.get(kind)
-    if not isinstance(entry, dict):
+    if entry is None:
         return None
-    known = entry.get("fingerprints")
-    if isinstance(known, list) and known and fingerprint not in known:
-        return None
-    features = entry.get("features", [])
-    if features and feature not in features:
-        return None
-    return str(entry.get("reason", "expected"))
+    entries = entry if isinstance(entry, list) else [entry]
+    for candidate in entries:
+        if not isinstance(candidate, dict):
+            continue
+        known = candidate.get("fingerprints")
+        if isinstance(known, list) and known and fingerprint not in known:
+            continue
+        features = candidate.get("features", [])
+        if features and feature not in features:
+            continue
+        codes = candidate.get("codes", [])
+        if codes and not any(code in detail for code in codes):
+            continue
+        return str(candidate.get("reason", "expected"))
+    return None
 
 
 def _work(
-    spec: tuple[int, str, str, str, tuple[str, ...], bool, bool],
+    spec: tuple[int, str, str, str, tuple[str, ...], bool, bool, bool],
 ) -> dict[str, Any]:
     """Execute one case in a worker: this is the only function that compiles."""
-    index, source, name, feature, mutations, deep, sanitize = spec
+    index, source, name, feature, mutations, deep, sanitize, differential = spec
     verdict = fuzz_oracles.evaluate(
         index,
         source,
@@ -168,6 +186,7 @@ def _work(
         mutations=mutations,
         deep=deep,
         sanitize=sanitize,
+        differential=differential,
     )
     payload = verdict.as_dict()
     payload["source"] = verdict.source
@@ -175,6 +194,8 @@ def _work(
     payload["origin"] = list(verdict.origin)
     payload["deep"] = deep
     payload["sanitize"] = sanitize
+    payload["differential"] = differential
+    payload["wall_keys"] = [wall.key for wall in verdict.walls]
     return payload
 
 
@@ -249,15 +270,23 @@ def _specs(
     deep: bool,
     every: int,
     sanitize: bool,
-) -> Iterator[tuple[int, str, str, str, tuple[str, ...], bool, bool]]:
-    """The case stream: deterministic, weighted by the store, never materialised."""
+    templates: Sequence[Path] = (),
+    diff_every: int = 0,
+) -> Iterator[tuple[int, str, str, str, tuple[str, ...], bool, bool, bool]]:
+    """The case stream: deterministic, weighted by the store, never materialised.
+
+    Three samplings ride on the index, because the stream has no other clock:
+    ``every`` decides which cases pay for a C build, ``diff_every`` which pay
+    for a second emitter, and the corpus itself decides which cases style.
+    """
     for index in range(cases):
         if fixed:
             seed = fixed[index % len(fixed)]
             case = fuzz_corpus.generate_for(seed, index)
         else:
-            case = fuzz_corpus.generate(index, cache, harvested)
+            case = fuzz_corpus.generate(index, cache, harvested, templates=templates)
         sampled = deep and (index % max(1, every) == 0)
+        differential = deep and diff_every > 0 and index % max(1, diff_every) == 0
         yield (
             index,
             case.source,
@@ -266,6 +295,7 @@ def _specs(
             case.mutations,
             sampled,
             sampled and sanitize,
+            differential,
         )
 
 
@@ -333,21 +363,33 @@ def run(
     hot_every: int = 0,
     quiet: bool = False,
     progress_path: Path | None = None,
+    rounds: int = 1,
+    diff_every: int = 0,
+    grammar: bool = True,
 ) -> tuple[fuzz_state.Cache, fuzz_report.RunStats]:
-    """Run the budget and fold every outcome into the store."""
+    """Run the budget and fold every outcome into the store.
+
+    ``rounds > 1`` is the persistent campaign: one worker pool for the whole
+    run, and between rounds the state is written, the corpus is re-read and the
+    schedule is recomputed. That matters because the expensive part of a round
+    is not the cases, it is importing the backend and warming the pools — a
+    watcher that restarted the driver every few hundred cases spent most of its
+    time in startup.
+    """
     fast_fuzz._init_worker(0)  # the parent needs the alarm and the counters too
     cache = fuzz_state.load(state_path, repo=REPO)
     deep_mode = mode == "deep"
-    harvested = fuzz_corpus.load(REPO)
-    stamp_run = cache.runs + 1
     stats = fuzz_report.RunStats(mode=mode, scope=coverage_scope(mode))
     seen: set[str] = set()
     candidates: list[dict[str, Any]] = []
     allow = fast_fuzz._load_allow(allow_path)
     expected_map = dict(allow.get("expected", {}))
+    templates = fuzz_corpus.usable_templates(REPO) if grammar else []
 
     started = time.perf_counter()
-    deadline = started + seconds
+    if not quiet and grammar:
+        total = len(fuzz_corpus.template_seeds(REPO))
+        print(f"templates: {len(templates)} of {total} survive the funnel unmutated")
     global _STOP
     _STOP = False
     signal.signal(signal.SIGTERM, _request_stop)
@@ -361,127 +403,172 @@ def run(
         initializer=_init_pool_worker,
         initargs=(0,),
     )
-    fixed = resolve_target(cache, target, stamp_run)
-    if fixed is None:
-        fixed = scheduled_hot(cache, stamp_run, hot_every)
-        stats.hot_round = fixed is not None
-    specs = _specs(
-        cases,
-        cache,
-        harvested,
-        fixed=fixed,
-        deep=deep_mode,
-        every=every,
-        sanitize=sanitize,
-    )
+    plan = max(1, rounds)
+    per_round_cases = max(1, cases // plan)
+    per_round_seconds = seconds / plan
+    completed = 0
     try:
-        for payload in pool.imap_unordered(_work, specs, chunksize=1):
-            stats.cases += 1
-            stats.seconds = time.perf_counter() - started
-            status = payload["status"]
-            stats.statuses[status] = stats.statuses.get(status, 0) + 1
-            now = time.perf_counter()
-            # Checkpoint before any ``continue`` below: the agreeing majority
-            # used to skip this block entirely, so a healthy run reported
-            # ``0 cases`` and looked hung for minutes.
-            if (
-                stats.cases - last_progress_cases >= PROGRESS_EVERY
-                or now - last_progress_at >= PROGRESS_SECONDS
-            ):
-                _write_progress(progress_path, stats, cases, candidates, finished=False)
-                last_progress_cases = stats.cases
-                last_progress_at = now
-            if _STOP or now >= deadline:
-                break
-            hits = tuple(payload.get("hits", ()))
-            if status == "parse_error":
-                stats.parse_errors += 1
-                continue
-            if status == "lane_refuses":
-                continue
-            fresh = cache.touch(hits, cache.compiler_hash, stamp_run)
-            if fresh and status == "agree" and mode != "sanity":
-                fuzz_corpus.harvest(
-                    REPO,
-                    payload["source"],
-                    f"{stamp_run:03d}-{payload['index']:06d}-{fuzz_artifacts.slug(payload['name'])}",
+        for _ in range(plan):
+            stamp_run = cache.runs + 1
+            harvested = fuzz_corpus.load(REPO)
+            deadline = time.perf_counter() + per_round_seconds
+            fixed = resolve_target(cache, target, stamp_run)
+            if fixed is None:
+                fixed = scheduled_hot(cache, stamp_run, hot_every)
+                stats.hot_round = fixed is not None
+            specs = _specs(
+                per_round_cases,
+                cache,
+                harvested,
+                fixed=fixed,
+                deep=deep_mode,
+                every=every,
+                sanitize=sanitize,
+                templates=templates,
+                diff_every=diff_every,
+            )
+            empty = True
+            for payload in pool.imap_unordered(_work, specs, chunksize=1):
+                empty = False
+                stats.cases += 1
+                stats.seconds = time.perf_counter() - started
+                status = payload["status"]
+                stats.statuses[status] = stats.statuses.get(status, 0) + 1
+                for key in payload.get("wall_keys", ()):
+                    stats.walls[key] = stats.walls.get(key, 0) + 1
+                for lane, outcome in sorted(_lanes(payload).items()):
+                    stats.lanes[f"{lane}:{outcome}"] = (
+                        stats.lanes.get(f"{lane}:{outcome}", 0) + 1
+                    )
+                if any("+fix" in name for name in payload["mutations"]):
+                    stats.repairs += 1
+                now = time.perf_counter()
+                # Checkpoint before any ``continue`` below: the agreeing majority
+                # used to skip this block entirely, so a healthy run reported
+                # ``0 cases`` and looked hung for minutes.
+                if (
+                    stats.cases - last_progress_cases >= PROGRESS_EVERY
+                    or now - last_progress_at >= PROGRESS_SECONDS
+                ):
+                    _write_progress(
+                        progress_path, stats, cases, candidates, finished=False
+                    )
+                    last_progress_cases = stats.cases
+                    last_progress_at = now
+                if _STOP or now >= deadline:
+                    break
+                hits = tuple(payload.get("hits", ()))
+                if status == "parse_error":
+                    stats.parse_errors += 1
+                    cache.credit(payload["name"], run=stamp_run)
+                    continue
+                if status in {"lane_refuses", "refused_by_front_end"}:
+                    cache.credit(payload["name"], run=stamp_run)
+                    continue
+                fresh = cache.touch(hits, cache.compiler_hash, stamp_run)
+                cache.credit(
+                    payload["name"],
+                    fresh=bool(fresh),
+                    bug=status == "candidate",
+                    run=stamp_run,
                 )
-                cache.harvest(1)
-                stats.harvested += 1
-            if status == "agree":
-                for label in hits:
-                    cache.verify(label, cache.compiler_hash)
-                continue
-            if status != "candidate":
-                continue
-            kind = payload["kind"]
-            if kind in {"lane_hang", "reference_hang"} and _confirmed_flake(payload):
-                stats.statuses["flake"] = stats.statuses.get("flake", 0) + 1
-                continue
-            stats.kinds[kind] = stats.kinds.get(kind, 0) + 1
-            excuse = _expected(
-                expected_map, kind, payload["feature"], payload["fingerprint"]
-            )
-            if excuse is not None:
-                # A documented drift still executed the lowering branches: the
-                # exception surface is Python-lane only and the reference
-                # refuses it by design. Revalidate those labels so coverage
-                # does not stay pending forever on an expected refusal.
-                for label in hits:
-                    cache.verify(label, cache.compiler_hash)
-                stats.statuses["expected"] = stats.statuses.get("expected", 0) + 1
-                continue
-            fingerprint = payload["fingerprint"]
-            if fingerprint in seen:
-                stats.known += 1
-                continue
-            seen.add(fingerprint)
-            origin = tuple(payload.get("origin", ()))
-            cache.attribute(origin or hits, fingerprint, cache.compiler_hash)
-            record = fuzz_artifacts.Case(
-                fingerprint=fingerprint,
-                kind=kind,
-                name=payload["name"],
-                feature=payload["feature"],
-                index=payload["index"],
-                mutations=tuple(payload["mutations"]),
-                compiler_hash=cache.compiler_hash,
-                targets_hash=cache.targets_hash,
-                run=stamp_run,
-            )
-            directory = artifacts / "cases" / f"{kind}_{fingerprint}"
-            reduced = None
-            if minimize and len(candidates) < minimize_cap:
-                reduced = _minimize(
-                    payload["source"],
-                    fingerprint,
-                    deep=deep_mode,
-                    attempts=160,
+                if fresh:
+                    stats.fresh += 1
+                if fresh and status == "agree" and mode != "sanity":
+                    fuzz_corpus.harvest(
+                        REPO,
+                        payload["source"],
+                        f"{stamp_run:03d}-{payload['index']:06d}-{fuzz_artifacts.slug(payload['name'])}",
+                    )
+                    cache.harvest(1)
+                    stats.harvested += 1
+                if status == "agree":
+                    for label in hits:
+                        cache.verify(label, cache.compiler_hash)
+                    continue
+                if status != "candidate":
+                    continue
+                kind = payload["kind"]
+                if kind in {"lane_hang", "reference_hang"} and _confirmed_flake(
+                    payload
+                ):
+                    stats.statuses["flake"] = stats.statuses.get("flake", 0) + 1
+                    continue
+                stats.kinds[kind] = stats.kinds.get(kind, 0) + 1
+                excuse = _expected(
+                    expected_map,
+                    kind,
+                    payload["feature"],
+                    payload["fingerprint"],
+                    payload.get("detail", ""),
+                )
+                if excuse is not None:
+                    # A documented drift still executed the lowering branches: the
+                    # exception surface is Python-lane only and the reference
+                    # refuses it by design. Revalidate those labels so coverage
+                    # does not stay pending forever on an expected refusal.
+                    for label in hits:
+                        cache.verify(label, cache.compiler_hash)
+                    stats.statuses["expected"] = stats.statuses.get("expected", 0) + 1
+                    continue
+                fingerprint = payload["fingerprint"]
+                if fingerprint in seen:
+                    stats.known += 1
+                    continue
+                seen.add(fingerprint)
+                origin = tuple(payload.get("origin", ()))
+                cache.attribute(origin or hits, fingerprint, cache.compiler_hash)
+                record = fuzz_artifacts.Case(
+                    fingerprint=fingerprint,
+                    kind=kind,
+                    name=payload["name"],
                     feature=payload["feature"],
-                    sanitize=payload["sanitize"],
+                    index=payload["index"],
+                    mutations=tuple(payload["mutations"]),
+                    compiler_hash=cache.compiler_hash,
+                    targets_hash=cache.targets_hash,
+                    run=stamp_run,
                 )
-            fuzz_artifacts.write_case(
-                directory, payload["source"], payload, record, minimized=reduced
-            )
-            candidates.append(
-                {
-                    "kind": kind,
-                    "fingerprint": fingerprint,
-                    "layer": payload["layer"],
-                    "detail": payload["detail"],
-                    "feature": payload["feature"],
-                    "name": payload["name"],
-                    "index": payload["index"],
-                    "mutations": list(payload["mutations"]),
-                    "path": str(directory),
-                    "reduced": reduced is not None
-                    and reduced.strip() != payload["source"].strip(),
-                }
-            )
-            if not quiet:
-                print(f"[{kind}] {fingerprint} {payload['detail'][:110]}")
-            now = time.perf_counter()
-            if _STOP or now >= deadline:
+                directory = artifacts / "cases" / f"{kind}_{fingerprint}"
+                reduced = None
+                if minimize and len(candidates) < minimize_cap:
+                    reduced = _minimize(
+                        payload["source"],
+                        fingerprint,
+                        deep=deep_mode,
+                        attempts=160,
+                        feature=payload["feature"],
+                        sanitize=payload["sanitize"],
+                    )
+                fuzz_artifacts.write_case(
+                    directory, payload["source"], payload, record, minimized=reduced
+                )
+                candidates.append(
+                    {
+                        "kind": kind,
+                        "fingerprint": fingerprint,
+                        "layer": payload["layer"],
+                        "detail": payload["detail"],
+                        "feature": payload["feature"],
+                        "name": payload["name"],
+                        "index": payload["index"],
+                        "mutations": list(payload["mutations"]),
+                        "path": str(directory),
+                        "reduced": reduced is not None
+                        and reduced.strip() != payload["source"].strip(),
+                    }
+                )
+                if not quiet:
+                    print(f"[{kind}] {fingerprint} {payload['detail'][:110]}")
+                now = time.perf_counter()
+                if _STOP or now >= deadline:
+                    break
+            cache.runs = stamp_run
+            completed += 1
+            stats.rounds = completed
+            fuzz_state.save(cache, state_path)
+            _write_progress(progress_path, stats, cases, candidates, finished=False)
+            if empty or _STOP or time.perf_counter() >= started + seconds:
                 break
     finally:
         pool.terminate()
@@ -489,11 +576,32 @@ def run(
 
     stats.seconds = time.perf_counter() - started
     stats.bugs = candidates
-    cache.runs = stamp_run
     cache.cases += stats.cases
     fuzz_state.save(cache, state_path)
     _write_progress(progress_path, stats, cases, candidates, finished=True)
     return cache, stats
+
+
+def _lanes(payload: dict[str, Any]) -> dict[str, str]:
+    """What each non-Python emitter did on this case, for the report.
+
+    Only the outcomes worth counting are kept: "ok" is the silent majority, and
+    a missing key means the case never reached that lane.
+    """
+    outcomes: dict[str, str] = {}
+    for lane, text in dict(payload.get("extra", {})).items():
+        if lane not in {"c99", "zig"}:
+            continue
+        text = str(text)
+        if text.startswith("refused"):
+            outcomes[lane] = "refused"
+        elif text.startswith("exit"):
+            outcomes[lane] = "exit"
+        elif text in {"no C compiler", "no zig toolchain", "did not finish"}:
+            outcomes[lane] = text
+        else:
+            outcomes[lane] = "ran"
+    return outcomes
 
 
 def baseline(*, deep: bool, artifacts: Path, quiet: bool) -> int:
@@ -572,6 +680,26 @@ def _main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--state", type=Path, default=BUILD / "state.json")
     parser.add_argument("--artifacts", type=Path, default=BUILD)
     parser.add_argument(
+        "--rounds",
+        type=int,
+        default=1,
+        metavar="N",
+        help="persistent campaign: keep the pool and re-schedule N times",
+    )
+    parser.add_argument(
+        "--diff-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help="in deep mode, on every Nth clean case also build zig and C -O2 (0 = off)",
+    )
+    parser.add_argument(
+        "--no-grammar",
+        dest="grammar",
+        action="store_false",
+        help="do not mutate the corner-case templates",
+    )
+    parser.add_argument(
         "--minimize", action="store_true", help="delta-debug new candidates"
     )
     parser.add_argument("--minimize-cap", type=int, default=4)
@@ -616,6 +744,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
         hot_every=args.hot_every,
         quiet=args.quiet,
         progress_path=args.progress or (args.artifacts / "progress.json"),
+        rounds=max(1, args.rounds),
+        diff_every=max(0, args.diff_every),
+        grammar=args.grammar,
     )
     report = fuzz_report.write(cache, stats, args.artifacts)
     print(

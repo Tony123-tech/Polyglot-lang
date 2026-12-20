@@ -19,12 +19,20 @@
       ],
       "reason": "exception syntax still lowers to IR nodes the generic report calls gaps"
     },
-    "false_diag": {
-      "features": [
-        "exception"
-      ],
-      "reason": "the reference backend rejects DeferStmt (E003) while the Python lane lowers defer/errdefer; documented in NOTES"
-    },
+    "false_diag": [
+      {
+        "features": [
+          "exception"
+        ],
+        "reason": "the reference backend rejects DeferStmt (E003) while the Python lane lowers defer/errdefer; documented in NOTES"
+      },
+      {
+        "codes": [
+          "E014"
+        ],
+        "reason": "E014 is `?.` on a non-Option subject: the checker enforces it, the Python lane does not typecheck, so the lane executes a program the reference refuses; a lane limitation, not a lowering defect"
+      }
+    ],
     "c99_mismatch": {
       "features": [
         "control_flow"

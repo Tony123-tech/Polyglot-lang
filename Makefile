@@ -30,7 +30,8 @@ ARTIFACTS ?= .artifacts
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
-        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
+        smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-diff fuzz-campaign \
+        fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
         bugfix-lint
 
 help:
@@ -56,6 +57,8 @@ help:
 	@echo "make fuzz-fast     the 50 000-case sweep through the older single-funnel driver"
 	@echo "make fuzz-deep     the C lane on every sampled case (needs cc)"
 	@echo "make fuzz-deep-layered sampled C lane plus ASan/UBSan through the layered driver"
+	@echo "make fuzz-diff     every Nth clean case also builds Zig and C -O2 (needs zig, cc)"
+	@echo "make fuzz-campaign one worker pool, several rounds against the same store"
 	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
 	@echo "make fuzz-triage   re-prove and reduce a run's candidates after the fact"
@@ -131,6 +134,10 @@ FUZZ_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 # Every Nth run spends its budget on the labels that cleared the hot gate.
 FUZZ_HOT_EVERY ?= 5
 FUZZ_TRIAGE_PATH ?= $(BUILD)/fuzz/c99_1m/artifacts
+# How many clean cases pay for the second and third emitter.
+FUZZ_DIFF_EVERY ?= 4
+# How many times the persistent campaign reschedules inside one pool.
+FUZZ_ROUNDS ?= 4
 
 # The five-minute pass: the shared Python lane against the reference, thousands
 # of cases per second, coverage merged back into build/fuzz/coverage.json.
@@ -164,6 +171,22 @@ fuzz-deep-layered:
 	$(FUZZ_PY) tools/fuzz_driver.py --cases 3000 --seconds 240 --workers $(FUZZ_JOBS) \
 		--mode deep --every 8 --sanitize --artifacts $(BUILD)/fuzz/deep-layered
 
+# The differential lane: the same source through Zig and through C at -O2.
+# The C build in deep mode is switched off with a sample rate nothing reaches,
+# because the point of this target is the other two emitters, not layer three.
+fuzz-diff:
+	$(FUZZ_PY) tools/fuzz_driver.py --cases 400 --seconds 240 --workers $(FUZZ_JOBS) \
+		--mode deep --every 100000 --diff-every $(FUZZ_DIFF_EVERY) \
+		--artifacts $(BUILD)/fuzz/diff
+
+# One pool, many rounds. A round is a reschedule: newly harvested seeds join the
+# corpus, hot labels move, energy is recomputed. Restarting the drinker used to
+# pay the import cost again every few hundred cases.
+fuzz-campaign:
+	$(FUZZ_PY) tools/fuzz_driver.py --cases $(FUZZ_CASES) --seconds $(FUZZ_SECONDS) \
+		--workers $(FUZZ_JOBS) --mode fast --rounds $(FUZZ_ROUNDS) \
+		--hot-every $(FUZZ_HOT_EVERY) --artifacts $(BUILD)/fuzz/campaign
+
 fuzz-state:
 	$(FUZZ_PY) -c "from pathlib import Path; from tools import fuzz_state as s; \
 	c = s.load(Path('$(BUILD)/fuzz/state.json'), repo=Path('.')); \
@@ -175,7 +198,7 @@ fuzz-triage:
 fuzz-check:
 	$(PYTEST) -q tests/test_fast_fuzz.py tests/test_fuzz_state.py \
 		tests/test_fuzz_oracles.py tests/test_fuzz_artifacts.py tests/test_fuzz_driver.py \
-		tests/test_fuzz_triage.py tests/test_function_arguments.py \
+		tests/test_fuzz_grammar.py tests/test_fuzz_triage.py tests/test_function_arguments.py \
 	tests/test_ffi_export_run.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still

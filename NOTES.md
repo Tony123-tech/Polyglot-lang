@@ -6303,3 +6303,67 @@ index-loop lowering for `for x in v`, and give the exporter header aliases
 borrowed: the caller keeps the buffer, the callee never frees it. A returned
 `Vec` still transfers ownership through `poly_vec_i64`. Structs and wider
 payloads stay refused by name.
+
+## The campaign got a grammar, a wall reader, and two more emitters
+
+The six capabilities a modern fuzzer needs were already half-present in
+`tools/fuzz_*.py`: a schedule, a store, an oracle, a corpus. What was missing
+was the part that makes a campaign compound instead of repeat, and none of it
+belonged in a seventh file. Each capability went into the module that already
+owned the question.
+
+**Grammar** (`fuzz_targets.py`, `fuzz_corpus.py`). Four structural mutations
+join the lexical seven — insert a statement, wrap the tail expression in a
+block, append a helper function, append a struct — and half the picks are now
+structural. The corpus also reads `tests/cases/bug/**/*.poly` every fifth case:
+those 53 programs were curated for odd shapes and are already syntactically
+interesting, which is input the campaign never had to invent. A template only
+qualifies if it agrees *unmutated*; 9 of 53 survive that. The other 44 are
+intentional diagnostics or carry a divergence the lanes never agreed on, and
+seeding from them would report the same known drift forever.
+
+**Walls** (`fuzz_oracles.py`). A diagnostic is a comparison: `expected X, got Y`
+carries the pair a mutator needs, and `the python lane has no lowering for Z`
+carries it for the lowerer. `walls()` reads both out of a message, the driver
+counts them into `stats.walls`, and `fuzz_targets.repair()` splices the missing
+token back in and re-parses. A mutation that used to be thrown away for breaking
+the grammar is now often saved, and the corpus records `name+fix`.
+
+**Energy** (`fuzz_state.py`). Priority answers "which label", energy answers
+"which seed". A seed that keeps finding new labels earns up to 3x budget; one
+that has not for `DECAY_RUNS` cools to 0.6x, floored at 0.2. Rare labels get a
+rarity multiplier, so a shape only one case reaches is not crowded out by a
+popular one. All of it persists with the store; a generator-hash rebuild keeps
+the seed table.
+
+**Persistent rounds** (`fuzz_driver.py`). `--rounds N` keeps one pool alive for
+the whole campaign and reschedules between rounds: harvest re-read, hot labels
+recomputed, energy re-derived, state checkpointed. The import cost that used to
+be paid per restart is now paid once.
+
+**Differential lane** (`fuzz_oracles.py`, layer 4). On `--diff-every N` clean
+cases the source goes through the Zig emitter (`zig build-exe … -lc`) and
+through `cc -std=gnu11 -O2`, and both stdouts are compared against the Python
+lane's. The Zig lane needs `-lc`: without it `fwrite`/`stdout` do not link.
+
+**Triage** (`fuzz_artifacts.py`, `fuzz_report.py`). Harvested seeds are pruned by
+content digest before they can cost a read, `walls.json` is written for the next
+round to consume, and an allow-file entry may now be a *list*, so one narrow
+claim ("the lane does not typecheck `?.`, so E014 refusals are expected") no
+longer has to excuse every future drift of the same kind.
+
+The differential lane found six Zig emitter defects in its first 400 cases, all
+in programs the front end accepts:
+
+- `let x` in a nested block is emitted as another `const x`: Zig refuses both
+  shadowing and redeclaration, so the emitter has to uniquify by scope;
+- a `let` that is never read is still emitted: Zig errors on unused locals;
+- a statement after a `return` or `break` survives into the emitted block and
+  Zig calls it unreachable code;
+- `%` on `i64` is emitted as `%`: Zig requires `@rem` for signed integers;
+- an integer operator applied to an `f64` operand is emitted unchanged, and the
+  build stops at "expected integer or vector, found 'f64'".
+
+None of the six is fixed here: they are lowering defects in the Zig lane, not
+fuzzer defects, and each needs its own review. They are recorded so the next
+tranche starts from the list rather than from a cold run.

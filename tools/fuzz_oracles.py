@@ -19,17 +19,29 @@ Layer 2 — do the diagnostics agree?
       Those are not runtime guards; they are code the compiler should never
       have emitted.
 
-Layer 3 — does another backend disagree, and is the memory sound?
+Layer 3 — does the C lane agree, and is the memory sound?
     Only in ``deep`` mode, on sampled agreeing cases: the C99 lane is emitted,
     built (with ASan/UBSan when asked) and run, and its stdout is compared
     against the Python lane's. A sanitizer report is ``sanitizer_fail``.
 
+Layer 4 — the differential pass:
+    Only when asked, on a coarser sample than layer 3. The same module is
+    emitted for zig (built with ``-lc`` and run) and for C at ``-O2``; a lane
+    whose stdout disagrees with the Python lane is a ``zig_mismatch``, and a C
+    program that answers differently at ``-O2`` than at ``-O0`` is an
+    ``opt_mismatch`` — the signature of undefined behaviour or a lowering that
+    depends on one evaluation order. This is the only layer that can see a bug
+    neither lane reports as a crash.
+
 Why a funnel rather than "run everything": the deep checks cost a ``cc`` build
-per case, so paying them on the 80% of cases where layer 1 already agrees
-would take the fast pass from ~200 cases/s to single digits.
+per case and the differential pass costs a ``zig`` build, so paying them on the
+80% of cases where layer 1 already agrees would take the fast pass from ~200
+cases/s to single digits.
 
 ``classify`` is pure so the rules can be tested without a compiler; ``evaluate``
-wires it to the actual lanes.
+wires it to the actual lanes; ``walls`` turns a diagnostic into the pair of
+tokens a comparison was made of, which is what the generator needs to repair a
+case instead of throwing it away.
 """
 
 from __future__ import annotations
@@ -44,6 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from backends.errors import TranslateError
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
 from compiler.lowering import driver
@@ -72,6 +85,83 @@ MEMORY_ERRORS = (
 LEAK_MARKERS = ("LeakSanitizer", "detected memory leaks")
 
 _DIGITS = re.compile(r"\d+")
+
+# "expected expression, got SEMI ';' at 1:28" — the parser's own comparison.
+_EXPECTED_GOT = re.compile(
+    r"expected (?P<want>.+?), got (?P<found>[A-Za-z_]+)"
+    r"(?: '(?P<value>[^']*)')?"
+    r"(?: at (?P<line>\d+):(?P<col>\d+))?"
+)
+# "the c99 lane has no lowering for SLet at <loc>" — a lane's own comparison.
+_LANE_NODE = re.compile(
+    r"the (?P<lane>[a-z0-9]+) lane has no lowering for (?P<node>\w+)"
+)
+
+
+@dataclass(frozen=True)
+class Wall:
+    """One comparison a diagnostic implies: what was wanted against what came.
+
+    This is the compiler's version of cmplog. A fuzzer that only sees "this
+    input did not parse" learns nothing; the pair ``(want, found)`` says which
+    token to splice in, and where, which is how a syntax wall gets solved
+    instead of bounced off.
+    """
+
+    kind: str  # "parse" | "lowering"
+    want: str
+    found: str = ""
+    value: str = ""
+    line: int = 0
+    col: int = 0
+    detail: str = ""
+
+    @property
+    def key(self) -> str:
+        """The row this wall is counted under in the histogram."""
+        if self.kind == "lowering":
+            return f"{self.found}: no lowering for {self.want}"
+        return f"expected {self.want}, got {self.found}"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "want": self.want,
+            "found": self.found,
+            "value": self.value,
+            "line": self.line,
+            "col": self.col,
+        }
+
+
+def walls(detail: str) -> tuple[Wall, ...]:
+    """Read a diagnostic as the comparison(s) that produced it.
+
+    Pure: the driver only stores the rows, and the report only counts them.
+    """
+    found: list[Wall] = []
+    for match in _EXPECTED_GOT.finditer(detail or ""):
+        found.append(
+            Wall(
+                kind="parse",
+                want=match.group("want"),
+                found=match.group("found"),
+                value=match.group("value") or "",
+                line=int(match.group("line") or 0),
+                col=int(match.group("col") or 0),
+                detail=detail.strip()[:200],
+            )
+        )
+    for match in _LANE_NODE.finditer(detail or ""):
+        found.append(
+            Wall(
+                kind="lowering",
+                want=match.group("node"),
+                found=match.group("lane"),
+                detail=detail.strip()[:200],
+            )
+        )
+    return tuple(found)
 
 
 @dataclass
@@ -115,6 +205,7 @@ class Verdict:
     lane: Observation = field(default_factory=Observation)
     reference: Observation = field(default_factory=Observation)
     extra: dict[str, Any] = field(default_factory=dict)
+    walls: tuple[Wall, ...] = ()
 
     @property
     def is_bug(self) -> bool:
@@ -134,6 +225,7 @@ class Verdict:
             "origin": list(self.origin),
             "lane": self.lane.as_dict(),
             "reference": self.reference.as_dict(),
+            "walls": [wall.as_dict() for wall in self.walls],
             **({"extra": self.extra} if self.extra else {}),
         }
 
@@ -360,6 +452,7 @@ def evaluate(
     mutations: tuple[str, ...] = (),
     deep: bool = False,
     sanitize: bool = False,
+    differential: bool = False,
 ) -> Verdict:
     """Run one program through the funnel and return its verdict."""
     verdict = Verdict(
@@ -376,6 +469,15 @@ def evaluate(
     except (ParseError, LexError) as error:
         verdict.status = "parse_error"
         verdict.detail = str(error)
+        verdict.walls = walls(str(error))
+        return verdict
+    except TranslateError as refusal:
+        # A coded front-end rejection is a diagnostic, not a crash: the parser
+        # itself raises E017 for a unit suffix on a hex literal. Counting that
+        # as a candidate would make every intentional-error case a bug.
+        verdict.status = "refused_by_front_end"
+        verdict.detail = str(refusal)
+        verdict.walls = walls(str(refusal))
         return verdict
     except BaseException as error:
         verdict.status = "candidate"
@@ -395,6 +497,13 @@ def evaluate(
         verdict.status = "lane_refuses"
         verdict.detail = str(refusal)
         verdict.hits = tuple(ff._HITS)
+        verdict.walls = walls(str(refusal))
+        return verdict
+    except TranslateError as refusal:
+        verdict.status = "refused_by_front_end"
+        verdict.detail = str(refusal)
+        verdict.hits = tuple(ff._HITS)
+        verdict.walls = walls(str(refusal))
         return verdict
     except BaseException as error:
         verdict.status = "candidate"
@@ -422,23 +531,46 @@ def evaluate(
         verdict.origin = _origin(verdict.hits, kind)
         return verdict
 
-    if status != "agree" or not deep:
+    if status != "agree":
         return verdict
+    if deep:
+        verdict = _deep(verdict, module, index, feature, sanitize)
+    if differential and verdict.status == "agree":
+        verdict = _differential(verdict, module, index, feature)
+    return verdict
 
-    # Layer 3: the C lane and, when asked, the sanitizers.
+
+def _expected_stdout(verdict: Verdict) -> str:
+    """What a second lane has to print to agree with the Python lane."""
+    expected = verdict.lane.stdout
+    if verdict.lane.value is not None:
+        expected += f"{verdict.lane.value}\n"
+    return expected
+
+
+def _bug(verdict: Verdict, kind: str, layer: int, detail: str) -> Verdict:
+    """Turn this verdict into a candidate without losing its provenance."""
+    verdict.status = "candidate"
+    verdict.kind = kind
+    verdict.layer = layer
+    verdict.detail = detail
+    verdict.fingerprint = _fingerprint(kind, verdict.feature, detail)
+    verdict.origin = _origin(verdict.hits, kind)
+    return verdict
+
+
+def _deep(
+    verdict: Verdict, module: Any, index: int, feature: str, sanitize: bool
+) -> Verdict:
+    """Layer 3: the C lane and, when asked, the sanitizers."""
     try:
         c_text = driver.emit(module, "c99", source_name=f"fuzz_{index}.c")
     except NotLowered as refusal:
         verdict.extra["c99"] = f"refused: {refusal}"
+        verdict.walls = walls(str(refusal))
         return verdict
     except BaseException as error:
-        verdict.status = "candidate"
-        verdict.kind = "c99_emit_crash"
-        verdict.layer = 3
-        verdict.detail = f"{type(error).__name__}: {error}"
-        verdict.fingerprint = _fingerprint(verdict.kind, feature, verdict.detail)
-        verdict.origin = _origin(verdict.hits, verdict.kind)
-        return verdict
+        return _bug(verdict, "c99_emit_crash", 3, f"{type(error).__name__}: {error}")
 
     cc = _find_cc()
     if cc is None:
@@ -460,14 +592,7 @@ def evaluate(
         if build.returncode != 0:
             verdict.extra["c99"] = _cc_error(build.stderr)
             if sanitize:
-                verdict.status = "candidate"
-                verdict.kind = "c99_build"
-                verdict.layer = 3
-                verdict.detail = _cc_error(build.stderr)
-                verdict.fingerprint = _fingerprint(
-                    verdict.kind, feature, verdict.detail
-                )
-                verdict.origin = _origin(verdict.hits, verdict.kind)
+                return _bug(verdict, "c99_build", 3, _cc_error(build.stderr))
             return verdict
         try:
             finished = subprocess.run(
@@ -478,12 +603,7 @@ def evaluate(
             return verdict
         report = finished.stderr
         if any(marker in report for marker in MEMORY_ERRORS):
-            verdict.status = "candidate"
-            verdict.kind = "sanitizer_fail"
-            verdict.layer = 3
-            verdict.detail = _sanitizer_line(report)
-            verdict.fingerprint = _fingerprint(verdict.kind, feature, verdict.detail)
-            verdict.origin = _origin(verdict.hits, verdict.kind)
+            verdict = _bug(verdict, "sanitizer_fail", 3, _sanitizer_line(report))
             verdict.extra["c99"] = report[:2000]
             return verdict
         if any(marker in report for marker in LEAK_MARKERS):
@@ -494,27 +614,158 @@ def evaluate(
             verdict.status = "leak_expected"
             verdict.extra["c99"] = report[:600]
             return verdict
-        expected = verdict.lane.stdout
-        if verdict.lane.value is not None:
-            expected += f"{verdict.lane.value}\n"
+        expected = _expected_stdout(verdict)
         if finished.returncode != 0:
             verdict.extra["c99"] = f"exit {finished.returncode}"
             return verdict
         if finished.stdout != expected:
-            verdict.status = "candidate"
-            verdict.kind = "c99_mismatch"
-            verdict.layer = 3
-            verdict.detail = f"c={finished.stdout!r} python={expected!r}"
-            verdict.fingerprint = _fingerprint(verdict.kind, feature, verdict.detail)
-            verdict.origin = _origin(verdict.hits, verdict.kind)
+            verdict = _bug(
+                verdict,
+                "c99_mismatch",
+                3,
+                f"c={finished.stdout!r} python={expected!r}",
+            )
             verdict.extra["c99"] = finished.stdout
     return verdict
+
+
+def _differential(verdict: Verdict, module: Any, index: int, feature: str) -> Verdict:
+    """Layer 4: the same module through a second emitter, and at ``-O2``.
+
+    Two independent questions, both cheap enough to sample:
+
+    * zig emits the same IR. If the binary's stdout differs from the Python
+      lane's, the two emitters disagree about the language — the failure the
+      single-lane funnel structurally cannot see.
+    * C at ``-O2`` must answer what C at ``-O0`` answered. A difference is
+      undefined behaviour or an evaluation order the lowering assumed, and it
+      is worth reporting even when ``-O0`` agrees with Python.
+    """
+    expected = _expected_stdout(verdict)
+    zig = _find_zig()
+    if zig is None:
+        verdict.extra["zig"] = "no zig toolchain"
+    else:
+        try:
+            zig_text = driver.emit(module, "zig", source_name=f"fuzz_{index}.zig")
+        except NotLowered as refusal:
+            verdict.extra["zig"] = f"refused: {refusal}"
+            verdict.walls = verdict.walls + walls(str(refusal))
+        except BaseException as error:
+            return _bug(
+                verdict, "zig_emit_crash", 4, f"{type(error).__name__}: {error}"
+            )
+        else:
+            verdict = _zig_run(verdict, zig, zig_text, index, feature, expected)
+            if verdict.status != "agree":
+                return verdict
+    return _opt_run(verdict, module, index, feature, expected)
+
+
+def _zig_run(
+    verdict: Verdict,
+    zig: str,
+    text: str,
+    index: int,
+    feature: str,
+    expected: str,
+) -> Verdict:
+    """Build the emitted zig with libc linked and compare its stdout."""
+    with tempfile.TemporaryDirectory(prefix="fuzz-zig-") as scratch:
+        source = Path(scratch) / "case.zig"
+        binary = Path(scratch) / "case"
+        source.write_text(text, encoding="utf-8")
+        build = subprocess.run(
+            [zig, "build-exe", str(source), "-lc", f"-femit-bin={binary}"],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=scratch,
+            timeout=180,
+        )
+        if build.returncode != 0:
+            verdict.extra["zig"] = _lanes_error(build.stderr)
+            if "error:" in build.stderr:
+                return _bug(verdict, "zig_build", 4, _lanes_error(build.stderr))
+            return verdict
+        try:
+            finished = subprocess.run(
+                [str(binary)], check=False, capture_output=True, text=True, timeout=3
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            verdict.extra["zig"] = "did not finish"
+            return verdict
+        verdict.extra["zig"] = finished.stdout[:600]
+        if finished.returncode != 0:
+            verdict.extra["zig"] = f"exit {finished.returncode}"
+            return verdict
+        if finished.stdout != expected:
+            return _bug(
+                verdict,
+                "zig_mismatch",
+                4,
+                f"zig={finished.stdout!r} python={expected!r}",
+            )
+    return verdict
+
+
+def _opt_run(
+    verdict: Verdict, module: Any, index: int, feature: str, expected: str
+) -> Verdict:
+    """Rebuild the C lane at ``-O2`` and compare it with the ``-O0`` answer."""
+    cc = _find_cc()
+    if cc is None:
+        return verdict
+    try:
+        c_text = driver.emit(module, "c99", source_name=f"fuzz_{index}_opt.c")
+    except (NotLowered, BaseException):
+        return verdict
+    with tempfile.TemporaryDirectory(prefix="fuzz-opt-") as scratch:
+        source = Path(scratch) / "case.c"
+        binary = Path(scratch) / "case"
+        source.write_text(c_text, encoding="utf-8")
+        build = subprocess.run(
+            [cc, "-std=gnu11", "-w", "-O2", str(source), "-o", str(binary)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if build.returncode != 0:
+            return verdict
+        try:
+            finished = subprocess.run(
+                [str(binary)], check=False, capture_output=True, text=True, timeout=3
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return verdict
+        if finished.returncode != 0 or finished.stdout == expected:
+            return verdict
+        return _bug(
+            verdict,
+            "opt_mismatch",
+            4,
+            f"c -O2={finished.stdout!r} python={expected!r}",
+        )
 
 
 def _find_cc() -> str | None:
     import shutil
 
     return shutil.which("cc") or shutil.which("gcc")
+
+
+def _find_zig() -> str | None:
+    import shutil
+
+    return shutil.which("zig")
+
+
+def _lanes_error(stderr: str) -> str:
+    """The first real compiler error, not the bundle of notes around it."""
+    for line in stderr.splitlines():
+        if "error:" in line:
+            return line.strip()[:200]
+    return (stderr.strip().splitlines() or ["build failed"])[-1][:200]
 
 
 def _cc_error(stderr: str) -> str:
@@ -535,6 +786,8 @@ __all__ = [
     "HOLE_TYPES",
     "Observation",
     "Verdict",
+    "Wall",
     "classify",
     "evaluate",
+    "walls",
 ]

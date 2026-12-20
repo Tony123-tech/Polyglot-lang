@@ -18,6 +18,16 @@ fingerprint was attributed to the label, and ``fixed`` when the record was
 closed. Time decay lifts anything that has not been touched for a few runs, so
 a label cannot fall out of the schedule for good.
 
+Two weights are computed from this store and they are not the same question:
+
+* ``priority``/**``weight_for``** answer "which *labels* still owe work". They
+  are what the seed table uses.
+* ``energy`` answers "which *seeds* actually pay". It is the AFLFast-style
+  power schedule: a seed that keeps discovering labels keeps its budget, a seed
+  whose cases stopped producing anything cools down, and rarity (a label few
+  cases ever reach) is worth more than a label every second case hits. Without
+  it, a mature corpus spends most of its budget re-covering the common paths.
+
 The file lives under ``build/fuzz/state.json``: a run artifact, not a
 repository file.
 """
@@ -26,12 +36,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "3"
+SCHEMA = "4"
 UNCOVERED = "uncovered"
 COVERED = "covered"
 PENDING = "pending_revalidate"
@@ -73,6 +84,26 @@ PRIORITY_CEILING = 1.6
 MEAN_SHARE = 0.55
 PEAK_SHARE = 0.2
 FLOOR_WEIGHT = 0.25
+
+# Energy: the power schedule over *seeds*. A seed starts neutral, gains for
+# every case that found a label nobody had reached, gains a little for every
+# bug, and cools once it has gone DECAY_RUNS without either. The floor is well
+# above zero on purpose: a cold seed must stay in the lottery, or a fixed bug
+# could hide the second bug behind it forever.
+ENERGY_FLOOR = 0.2
+ENERGY_FRESH_GAIN = 1.6
+ENERGY_BUG_GAIN = 0.4
+ENERGY_COOL = 0.6
+ENERGY_CAP = 3.0
+BUG_GAIN_CAP = 3
+# Rarity: a label reached by few cases is worth more than one reached by many.
+# The share is additive, so an ordinary seed is not crushed to nothing.
+RARITY_SHARE = 0.35
+
+
+def _rarity_of(cases: int) -> float:
+    """1.0 for an untouched label, falling off like 1/log2(cases)."""
+    return 1.0 / math.log2(2 + max(cases, 0))
 
 
 def compiler_hash(repo: Path) -> str:
@@ -141,13 +172,44 @@ class Target:
 
 
 @dataclass
+class SeedStat:
+    """What one generator seed (or harvested program) has paid for so far.
+
+    ``fresh`` counts cases whose hits included a label nobody had reached: that
+    is the only outcome that means "this seed still teaches the campaign
+    something". ``picks`` is the denominator, so a seed that got lucky once on
+    its first case does not outrank one that keeps paying.
+    """
+
+    key: str
+    picks: int = 0
+    fresh: int = 0
+    bugs: int = 0
+    last_fresh_run: int = 0
+
+    @property
+    def fresh_rate(self) -> float:
+        return self.fresh / self.picks if self.picks else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "picks": self.picks,
+            "fresh": self.fresh,
+            "bugs": self.bugs,
+            "last_fresh_run": self.last_fresh_run,
+        }
+
+
+@dataclass
 class Cache:
-    """The whole store: hashes, per-label state, and the run counters."""
+    """The whole store: hashes, per-label state, per-seed energy, counters."""
 
     schema: str = SCHEMA
     compiler_hash: str = ""
     targets_hash: str = ""
     targets: dict[str, Target] = field(default_factory=dict)
+    seeds: dict[str, SeedStat] = field(default_factory=dict)
     runs: int = 0
     cases: int = 0
     rebuilds: int = 0
@@ -227,24 +289,83 @@ class Cache:
             if any(part in key for part in expects)
         ]
 
-    def weight_for(self, expects: Iterable[str], run: int | None = None) -> float:
+    def weight_for(
+        self, expects: Iterable[str], run: int | None = None, seed: str = ""
+    ) -> float:
         """How much a seed deserves: the mean and peak of what it can reach.
 
         A plain ``max`` was the earlier rule and it was a trap: one untouched
         label made every seed equal, so density and decay never changed the
         schedule. Averaging keeps a single fresh label from doing that, while
         the peak still lets one hot path pull its seed forward.
+
+        Three multipliers sit on top: rarity (a label few cases reach is worth
+        more), and — when a seed name is given — that seed's own energy. Callers
+        that only have tag lists keep the old two-term answer.
         """
         matched = self.matched(expects)
         if not matched:
-            return FLOOR_WEIGHT
-        now = self.runs if run is None else run
-        scores = [self.priority(target.key, now) for target in matched]
-        return (
-            FLOOR_WEIGHT
-            + MEAN_SHARE * (sum(scores) / len(scores))
-            + PEAK_SHARE * max(scores)
+            base = FLOOR_WEIGHT
+        else:
+            now = self.runs if run is None else run
+            scores = [self.priority(target.key, now) for target in matched]
+            base = (
+                FLOOR_WEIGHT
+                + MEAN_SHARE * (sum(scores) / len(scores))
+                + PEAK_SHARE * max(scores)
+            )
+        if matched:
+            base *= 1.0 + RARITY_SHARE * self.rarity(matched)
+        if seed:
+            base *= self.energy(seed, run)
+        return base
+
+    def rarity(self, matched: Iterable[Target]) -> float:
+        """Mean 1/log2(cases) over the labels a seed claims to reach."""
+        items = list(matched)
+        if not items:
+            return 0.0
+        return sum(_rarity_of(target.cases) for target in items) / len(items)
+
+    # -- energy -------------------------------------------------------
+
+    def credit(
+        self, seed: str, *, fresh: bool = False, bug: bool = False, run: int = 0
+    ) -> None:
+        """Record one case's contribution to a seed's power schedule."""
+        if not seed:
+            return
+        stat = self.seeds.setdefault(seed, SeedStat(seed))
+        stat.picks += 1
+        if fresh:
+            stat.fresh += 1
+            stat.last_fresh_run = run
+        if bug:
+            stat.bugs += 1
+
+    def energy(self, seed: str, run: int | None = None) -> float:
+        """The seed's mutation budget multiplier, in ``[ENERGY_FLOOR, CAP]``.
+
+        Unseen seeds start at 1.0 so the first pass over the table is even.
+        """
+        stat = self.seeds.get(seed)
+        if stat is None or not stat.picks:
+            return 1.0
+        value = (
+            ENERGY_FLOOR
+            + ENERGY_FRESH_GAIN * stat.fresh_rate
+            + ENERGY_BUG_GAIN * min(stat.bugs, BUG_GAIN_CAP)
         )
+        now = self.runs if run is None else run
+        if now - stat.last_fresh_run >= DECAY_RUNS:
+            value *= ENERGY_COOL
+        return min(value, ENERGY_CAP)
+
+    def seed_table(self, limit: int = 10) -> list[tuple[str, float]]:
+        """The seeds with the most energy, for the report."""
+        rows = [(key, self.energy(key)) for key in self.seeds]
+        rows.sort(key=lambda row: -row[1])
+        return rows[:limit]
 
     def hot(self) -> list[str]:
         """Labels that clear both the sample gate and the rate gate."""
@@ -306,6 +427,7 @@ class Cache:
             "rebuilds": self.rebuilds,
             "harvested": self.harvested,
             "targets": {key: target.as_dict() for key, target in self.targets.items()},
+            "seeds": {key: stat.as_dict() for key, stat in self.seeds.items()},
         }
 
 
@@ -345,12 +467,22 @@ def load(path: Path, *, repo: Path) -> Cache:
             last_touch_run=int(raw.get("last_touch_run", 0)),
             fingerprints=list(raw.get("fingerprints", [])),
         )
+    for key, raw in dict(body.get("seeds", {})).items():
+        cache.seeds[key] = SeedStat(
+            key=key,
+            picks=int(raw.get("picks", 0)),
+            fresh=int(raw.get("fresh", 0)),
+            bugs=int(raw.get("bugs", 0)),
+            last_fresh_run=int(raw.get("last_fresh_run", 0)),
+        )
 
     current_compiler = compiler_hash(repo)
     current_targets = targets_hash(repo)
     labels = discover(repo)
 
-    # The generator moved: every hit answered a different question.
+    # The generator moved: every hit answered a different question. The seed
+    # table survives, because it measures the seeds themselves — which are
+    # still named the same — rather than the labels they once reached.
     if cache.targets_hash and cache.targets_hash != current_targets:
         cache = Cache(
             compiler_hash=current_compiler,
@@ -359,6 +491,7 @@ def load(path: Path, *, repo: Path) -> Cache:
             cases=cache.cases,
             rebuilds=cache.rebuilds + 1,
             harvested=cache.harvested,
+            seeds=cache.seeds,
         )
     elif not cache.targets_hash:
         cache.targets_hash = current_targets
@@ -403,6 +536,7 @@ __all__ = [
     "STATES",
     "UNCOVERED",
     "Cache",
+    "SeedStat",
     "Target",
     "compiler_hash",
     "discover",
