@@ -44,12 +44,20 @@ class RunStats:
     rounds: int = 1
     #: Cases whose lane refusal was credited as front-end coverage (explore mode).
     exempt: int = 0
+    #: The first diagnostic behind each wall key, so the backlog can say why.
+    wall_detail: dict[str, str] = field(default_factory=dict)
 
     def rates(self) -> float:
         return self.cases / self.seconds if self.seconds else 0.0
 
 
 LOWERING_PREFIX = "python: no lowering for "
+
+
+def _cell(text: str, limit: int = 70) -> str:
+    """One table cell: no pipes, no newlines, bounded length."""
+    flat = " ".join(text.split()).replace("|", "\\|")
+    return flat[:limit] + ("…" if len(flat) > limit else "")
 
 
 def _split_walls(stats: RunStats) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
@@ -94,6 +102,19 @@ def _coverage_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
     return lines
 
 
+#: Where a node with no lowering has to be fixed, by the kind of hole it is.
+LOWERING_FILE = "compiler/lowering/lower.py"
+EMITTER_FILE = "compiler/lowering/codegen/python_lane.py"
+
+
+def _gap_kind(node: str, detail: str) -> tuple[str, str]:
+    """(category, file to edit) for one refused node."""
+    if "reached the lane unsupported" in detail:
+        # The AST node never became IR, so the fix is in the lowering pass.
+        return "lowering", LOWERING_FILE
+    return "emitter", EMITTER_FILE
+
+
 def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
     """The work list: every node the Python lane was asked to lower and could not."""
     lowering, other = _split_walls(stats)
@@ -104,15 +125,21 @@ def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
         total = sum(count for _node, count in lowering)
         lines += [
             "Nodes the Python lane was asked to lower and has no branch for, "
-            f"most expensive first ({total} refusals this run):",
+            f"most expensive first ({total} refusals this run). The category "
+            "says which pass owns the hole: `lowering` never produced the node, "
+            "`emitter` has the node and no branch for it.",
             "",
-            "| # | node | refusals | suggested step |",
-            "| --- | --- | --- | --- |",
+            "| # | node | refusals | category | edit | why |",
+            "| --- | --- | --- | --- | --- | --- |",
         ]
         for rank, (node, count) in enumerate(lowering, start=1):
+            detail = stats.wall_detail.get(f"{LOWERING_PREFIX}{node}", "")
+            reason = detail.split(" at ", 1)[-1]
+            reason = reason.split(": ", 1)[-1] if ": " in reason else reason
+            category, path = _gap_kind(node, detail)
             lines.append(
-                f"| {rank} | `{node}` | {count} | "
-                f"add a `{node}` branch to `backends/python/translator.py` |"
+                f"| {rank} | `{node}` | {count} | {category} | `{path}` | "
+                f"{_cell(reason)} |"
             )
         lines += [
             "",

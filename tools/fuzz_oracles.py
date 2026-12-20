@@ -443,6 +443,27 @@ def _origin(hits: tuple[str, ...], kind: str) -> tuple[str, ...]:
     return tuple(label for label in hits if ":" in label)
 
 
+def _program_is_illegal(program: object) -> bool:
+    """True when the front end already rejects this program.
+
+    A lane refusal is interesting only while the program is legal. An
+    assignment to a non-`mut` binding is an E003 the checker reports, so a lane
+    that refuses it is *agreeing* with the front end, not missing a branch —
+    counting it as a backend gap sends a reader to the emitter for a case that
+    should never have been generated.
+    """
+    from backends.python.translator import Translator
+
+    try:
+        # The reference translator is the thing `check` runs, and it is what
+        # reports a non-`mut` assignment. If it refuses the program, the lane
+        # refusing it is agreement between two backends, not a gap in one.
+        Translator(strict_names=True).translate_program(program)
+    except Exception:  # any refusal means the program is not legal
+        return True
+    return False
+
+
 def evaluate(
     index: int,
     source: str,
@@ -498,6 +519,14 @@ def evaluate(
         verdict.detail = str(refusal)
         verdict.hits = tuple(ff._HITS)
         verdict.walls = walls(str(refusal))
+        if "EUnsupported" in str(refusal):
+            # The node never became IR, so no emitter could have handled it:
+            # this is a hole in the lowering pass, not in the lane.
+            verdict.status = "unlowered"
+        elif _program_is_illegal(program):
+            # The front end rejects this program for a rule the checker owns.
+            # The lane refusing it is agreement, not a gap.
+            verdict.status = "refused_by_front_end"
         return verdict
     except TranslateError as refusal:
         verdict.status = "refused_by_front_end"

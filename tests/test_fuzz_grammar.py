@@ -386,4 +386,4 @@ def test_the_report_separates_front_end_from_differential_coverage(tmp_path: Pat
     assert "front-end" in report and "differential" in report
     assert "## Backend backlog" in report
     assert report.index("`EMethod`") < report.index("`EAssign`"), "busiest first"
-    assert "backends/python/translator.py" in report
+    assert "compiler/lowering/codegen/python_lane.py" in report

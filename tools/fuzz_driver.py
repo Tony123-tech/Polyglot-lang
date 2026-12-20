@@ -460,6 +460,7 @@ def run(
                 stats.statuses[status] = stats.statuses.get(status, 0) + 1
                 for key in payload.get("wall_keys", ()):
                     stats.walls[key] = stats.walls.get(key, 0) + 1
+                    stats.wall_detail.setdefault(key, payload.get("detail", ""))
                 for lane, outcome in sorted(_lanes(payload).items()):
                     stats.lanes[f"{lane}:{outcome}"] = (
                         stats.lanes.get(f"{lane}:{outcome}", 0) + 1

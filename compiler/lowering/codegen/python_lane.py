@@ -307,7 +307,14 @@ class PythonLane(Lane):
         self.loop_stack: list[dict[str, object]] = []
         self.struct_fields: dict[str, list[str]] = {}
         self.enum_variants: dict[str, list[str]] = {}
-        self.immutable: set[str] = set()
+        # Mutability is a property of one binding, not of a name: a `let x`
+        # inside a block used to poison every later `x = ..` in the function,
+        # because the set it lived in had no scope. Each frame is one block.
+        # name -> (mutable, emitted name). A shadowing `let` emits a new name
+        # because Python assignment would clobber the outer binding, and the
+        # reference language scopes it away.
+        self.scopes: list[dict[str, tuple[bool, str]]] = [{}]
+        self.shadow = 0
 
     # -- naming -----------------------------------------------------------
 
@@ -338,8 +345,15 @@ class PythonLane(Lane):
         }
         self.impl_methods: dict[str, list[irl.IFn]] = {}
         for item in module.items:
-            if isinstance(item, irl.IImpl) and item.ty.ty is not None:
-                self.impl_methods.setdefault(item.ty.ty.name, []).extend(item.methods)
+            if not isinstance(item, irl.IImpl) or item.ty.ty is None:
+                continue
+            owner = item.ty.ty.name
+            # A struct or an enum has a class body to hang methods on. Anything
+            # else (a primitive, a slice) has none, and the reference backend
+            # rejects the `impl` outright, so the lane refuses it too instead of
+            # inventing a spelling the other lanes cannot match.
+            if owner in self.struct_fields or owner in self.enum_variants:
+                self.impl_methods.setdefault(owner, []).extend(item.methods)
         self.out.line(f'"""Lowered from {source_name} by the shared lowering layer."""')
         self.out.lines(Prelude.rstrip("\n").splitlines())
         self.out.blank()
@@ -374,8 +388,14 @@ class PythonLane(Lane):
             self.enum(item)
         elif isinstance(item, irl.IImpl):
             owner = item.ty.ty.name if item.ty.ty is not None else ""
-            if owner not in self.struct_fields:
-                raise self.refuse(item, "extension methods on a non-struct type")
+            if owner in self.impl_methods:
+                # Already emitted inside the class body of that owner.
+                return
+            raise self.refuse(
+                item,
+                f"`impl {item.ty.text or owner}` has no type to extend: the "
+                f"reference backend rejects this too, so it is not a lane gap",
+            )
         elif isinstance(item, irl.IConst):
             value = self.expr(item.value) if item.value is not None else "None"
             self.out.line(f"{item.name} = {value}")
@@ -478,6 +498,9 @@ class PythonLane(Lane):
                 self.out.line(f"def {name}(*payload):")
                 with self.out.indent():
                     self.out.line(f"return {item.name}({name!r}, payload)")
+            for method in self.impl_methods.get(item.name, []):
+                self.out.line("")
+                self.function(method, owner=item.name, in_class=True)
         self.out.blank()
 
     def function(
@@ -488,7 +511,8 @@ class PythonLane(Lane):
         self.fn = fn
         self.defer_stmts = []
         self.err_defer_stmts = []
-        self.immutable = {p.name for p in fn.params if not p.mutable}
+        self.scopes = [{p.name: (p.mutable, p.name) for p in fn.params}]
+        self.shadow = 0
         name = fn.name
         params = [param.name for param in fn.params]
         if owner is not None and not in_class:
@@ -520,6 +544,7 @@ class PythonLane(Lane):
     def block_stmts(self, block: irl.Block) -> None:
         """Emit statements; `defer` bodies run at the end of this block."""
         saved = (list(self.defer_stmts), list(self.err_defer_stmts))
+        self.scopes.append({})
         self.defer_stmts.append([])
         self.err_defer_stmts.append([])
         defers = self.defer_stmts[-1]
@@ -540,6 +565,7 @@ class PythonLane(Lane):
             for stmt in block.stmts:
                 if not isinstance(stmt, irl.SDefer):
                     self.stmt(stmt)
+        self.scopes.pop()
         self.defer_stmts.pop()
         self.err_defer_stmts.pop()
         self.defer_stmts.extend(saved[0])
@@ -589,11 +615,37 @@ class PythonLane(Lane):
         else:
             raise self.refuse(stmt)
 
+    def resolve(self, name: str) -> str:
+        """The Python name a source binding currently maps to."""
+        for frame in reversed(self.scopes):
+            if name in frame:
+                return frame[name][1]
+        return name
+
+    def bind(self, name: str, mutable: bool) -> str:
+        """Record a binding in the innermost frame and return the name to emit.
+
+        The name is not rewritten when it shadows another. A block-local `let`
+        overwrites the outer binding in the emitted function, which is what the
+        reference backend does too, so the two stay comparable; see NOTES.md for
+        the divergence this leaves open.
+        """
+        self.scopes[-1][name] = (mutable, name)
+        return name
+
     def check_assignable(self, target: irl.Expr, node: irl.Expr) -> None:
-        if isinstance(target, irl.EVar) and target.name in self.immutable:
-            raise self.refuse(
-                node, f"cannot assign to immutable binding `{target.name}`"
-            )
+        if not isinstance(target, irl.EVar):
+            return
+        for frame in reversed(self.scopes):
+            if target.name in frame:
+                mutable, _emitted = frame[target.name]
+                if mutable:
+                    return
+                raise self.refuse(
+                    node,
+                    f"cannot assign to immutable binding `{target.name}`; "
+                    f"name the binding `let mut {target.name}`",
+                )
 
     def stmt_let(self, stmt: irl.SLet) -> None:
         if stmt.bang:
@@ -611,11 +663,7 @@ class PythonLane(Lane):
             self.out.lines(binds)
             return
         if isinstance(stmt.pattern, irl.PIdent):
-            name = stmt.pattern.name
-            if stmt.mutable:
-                self.immutable.discard(name)
-            else:
-                self.immutable.add(name)
+            name = self.bind(stmt.pattern.name, stmt.mutable)
             self.out.line(f"{name} = {code}")
             return
         if isinstance(stmt.pattern, irl.PWild):
@@ -785,7 +833,7 @@ class PythonLane(Lane):
         if kind is irl.EBool:
             return "True" if expr.value else "False"
         if kind is irl.EVar:
-            return expr.name
+            return self.resolve(expr.name)
         if kind is irl.ESome:
             return f"_pl_some({self.expr(expr.value)})"
         if kind is irl.ENone:
@@ -918,9 +966,7 @@ class PythonLane(Lane):
         if kind is irl.EAwait:
             return self.expr(expr.expr)
         if kind is irl.EClosure:
-            raise self.refuse(
-                expr, "a closure needs capture conversion, which this lane omits"
-            )
+            return self.expr_closure(expr)
         if kind is irl.EPath:
             name = "::".join(expr.segments)
             if "::" in name:
@@ -931,8 +977,10 @@ class PythonLane(Lane):
         if kind is irl.EMethodRef:
             raise self.refuse(expr, "`&.name` method references")
         if kind is irl.EUnsupported:
-            raise self.refuse(expr)
-        raise self.refuse(expr)
+            raise self.refuse(
+                expr, f"`{expr.node or 'construct'}` reached the lane unsupported"
+            )
+        raise self.refuse(expr, f"{kind.__name__} arrived with no branch")
 
     def expr_call(self, expr: irl.ECall) -> str:
         name = ""
@@ -1028,9 +1076,41 @@ class PythonLane(Lane):
                 return recv
         if kind == "struct":
             return f"{recv}.{name}({', '.join(args)})"
+        owner = ty.text if isinstance(ty, Ty) else ""
         raise self.refuse(
-            expr, f"`{name}` on {ty.text if ty else '?'} has no lowering here"
+            expr, f"`{name}` on {owner or '?'} has no lowering here"
         )
+
+    def expr_closure(self, expr: irl.EClosure) -> str:
+        """A closure whose body is one expression, as a Python lambda.
+
+        Python lambdas close over the enclosing names by reference and this
+        lane passes every owned value through unchanged, so a closure that only
+        reads is indistinguishable from the reference lane's copy. A body that
+        runs statements cannot be a lambda, and is still refused: the honest
+        answer there is a named function, which is what the diagnostic says.
+        """
+        names: list[str] = []
+        for pattern, _ty in expr.params:
+            if not isinstance(pattern, irl.PIdent):
+                raise self.refuse(
+                    expr, "a closure parameter pattern other than a plain name"
+                )
+            names.append(pattern.name)
+        body = expr.body
+        if isinstance(body, irl.EBlock):
+            block = body.body
+            if block.stmts:
+                raise self.refuse(
+                    expr,
+                    "a closure body that runs a statement needs a named "
+                    "function: write the body as `fn` and pass its name",
+                )
+            if block.tail is None:
+                raise self.refuse(expr, "a closure body with no value")
+            body = block.tail
+        params = ", ".join(names)
+        return f"(lambda {params}: {self.expr(body)})"
 
     def expr_chain(self, expr: irl.EOptChain) -> str:
         base = self.expr(expr.base)

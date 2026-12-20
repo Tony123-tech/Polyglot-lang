@@ -198,8 +198,14 @@ def source_digest(text: str) -> str:
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
 
-def prune_duplicates(directory: Path) -> int:
-    """Delete byte-identical seeds, keeping the oldest. Returns how many went."""
+def prune_duplicates(directory: Path, *, keep: Path | None = None) -> int:
+    """Delete byte-identical seeds, keeping the oldest. Returns how many went.
+
+    *keep* survives even when it duplicates an older file, and the older copy is
+    removed instead. Without it, a caller that just wrote a seed could have the
+    seed deleted under it by the prune, and then read a path that no longer
+    exists.
+    """
     if not directory.is_dir():
         return 0
     seen: dict[str, Path] = {}
@@ -210,8 +216,12 @@ def prune_duplicates(directory: Path) -> int:
         except OSError:
             continue
         if digest in seen:
-            path.unlink(missing_ok=True)
-            removed += 1
+            if keep is not None and path == keep:
+                seen[digest].unlink(missing_ok=True)
+                seen[digest] = path
+            else:
+                path.unlink(missing_ok=True)
+                removed += 1
         else:
             seen[digest] = path
     return removed

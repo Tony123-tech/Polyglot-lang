@@ -6449,3 +6449,60 @@ existing modules:
 What this does not do is make the missing lowerings exist. It makes them
 visible, cheap to cross where an equivalent spelling exists, and impossible to
 mistake for a bug in the language.
+
+## The Python lane's three holes, and the two the report was lying about
+
+The backlog table said `EAssign` 934, `EField` 1176, `EMethod` 1372,
+`EClosure` 588, `IImpl` 588 — every row pointing at "add a branch". Reading the
+diagnostics behind them showed three different problems wearing one label:
+
+- **`EAssign` was a scoping bug in the mutability set.** One flat
+  `self.immutable` set per function meant a `let total` inside a block marked
+  `total` immutable for the rest of the function, so a later `total = ..` on a
+  *mutable* outer binding was refused. The set is now a stack of frames, pushed
+  in `block_stmts` and popped at the end, and `check_assignable` looks the name
+  up in the innermost frame that has it.
+- **`EClosure` was a missing emission, not a missing capability.** A closure
+  whose body is one expression is a Python lambda; reads close over the same
+  values the reference lane copies. `expr_closure` emits it, refuses a body that
+  runs a statement with the advice to name the function, and refuses a
+  non-`name` parameter pattern. A `yield` inside still refuses.
+- **`IImpl` on an enum was simply not wired.** `emit` registered impl methods
+  only for owners in `struct_fields`; enums were dropped with a diagnostic. The
+  registry now accepts enums and `enum()` emits their methods inside the class.
+  An `impl` on a primitive stays refused, with a message that says the
+  reference backend rejects it too — lowering it as a free function would make
+  the lane *more* capable than the oracle and turn a design decision into a
+  differential bug.
+
+The other two rows were never emitter gaps at all, and the fuzzer now says so:
+
+- **`refused_by_front_end`**: the lane refusing an assignment to a non-`mut`
+  binding is *agreement* with the checker, not a hole. `evaluate` now asks the
+  reference translator whether the program is legal before blaming the emitter,
+  so those cases stop inflating the backlog.
+- **`unlowered`**: `EUnsupported` carries a `node` naming what never became IR.
+  `Yield` is the whole of that bucket today, and it belongs to `lower.py`, not
+  to the lane. The report's backlog table grew `category`, `edit` and `why`
+  columns so each row names the pass that owns it.
+
+Two smaller fixes fell out of the same run:
+
+- `harvest` could delete the seed it had just written: `prune_duplicates` keeps
+  the oldest copy, so a duplicate new seed vanished and the next round read a
+  path that no longer existed (`FileNotFoundError` inside the worker).
+  `prune_duplicates(..., keep=path)` keeps the caller's file, and `generate`
+  skips harvested paths that the cap has since removed.
+- The report's "suggested step" pointed at `backends/python/translator.py`,
+  which is the reference backend. It now names `python_lane.py` or `lower.py`
+  depending on the category.
+
+Measured on the same 5 000-case explore run, before and after: `agree` 3328 →
+3382, `candidate` 713 → 668, `lane_refuses` 463 → 162, with 175 cases
+reclassified as front-end refusals and 135 as lowering gaps.
+
+**Open, recorded rather than fixed:** a block-local `let x` still overwrites the
+outer `x` in both the lane and the reference, because both keep one flat
+namespace per function. Renaming the inner binding in the lane alone would make
+the two disagree; renaming it in both is the real fix and needs the reference
+translator to carry the same scope stack.

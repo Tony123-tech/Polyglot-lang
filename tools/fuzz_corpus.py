@@ -133,7 +133,7 @@ def harvest(repo: Path, source: str, stamp: str) -> Path:
     path = directory / f"{stamp}.poly"
     if not path.exists():
         path.write_text(source, encoding="utf-8")
-    fuzz_artifacts.prune_duplicates(directory)
+    fuzz_artifacts.prune_duplicates(directory, keep=path)
     existing = sorted(directory.glob("*.poly"))
     for old in existing[: max(0, len(existing) - CORPUS_CAP)]:
         old.unlink(missing_ok=True)
@@ -198,6 +198,9 @@ def generate(
     campaign gets syntactically deep input without inventing it.
     """
     rng = random.Random(f"ultimate:{index}")
+    # The cap prunes the oldest seeds, so a harvested path can disappear between
+    # rounds; a missing one is skipped rather than crashing the worker.
+    harvested = [path for path in harvested if path.exists()]
     if harvested and index % window == 0:
         path = harvested[(index // window) % len(harvested)]
         base = path.read_text(encoding="utf-8")
