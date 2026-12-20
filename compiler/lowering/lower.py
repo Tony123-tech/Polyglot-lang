@@ -383,6 +383,12 @@ def _expr(node: ast.Expr | None) -> irl.Expr:
         return irl.ETuple(elems=[_expr(elem) for elem in node.elems], loc=_loc(node))
     if isinstance(node, ast.Call):
         return _call(node)
+    if isinstance(node, ast.Yield):
+        return irl.EYield(
+            value=None if node.value is None else _expr(node.value), loc=_loc(node)
+        )
+    if isinstance(node, ast.YieldFrom):
+        return irl.EYieldFrom(value=_expr(node.value), loc=_loc(node))
     return irl.EUnsupported(node=type(node).__name__, loc=_loc(node))
 
 

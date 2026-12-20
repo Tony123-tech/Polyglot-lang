@@ -454,6 +454,20 @@ class ERaise(Expr):
 
 
 @dataclass
+class EYield(Expr):
+    """`yield value`: hand one value to the consumer and resume here."""
+
+    value: Expr | None = None
+
+
+@dataclass
+class EYieldFrom(Expr):
+    """`yield from inner`: forward every value of *inner*."""
+
+    value: Expr = None  # type: ignore[assignment]
+
+
+@dataclass
 class EUnsupported(Expr):
     node: str = ""
 

@@ -900,6 +900,11 @@ class C99Lane(Lane):
             return f"_pl_res_{name}_err({self.expr(expr.value)})"
         if kind is irl.ETryOp:
             return self.expr_try(expr)
+        if kind in (irl.EYield, irl.EYieldFrom):
+            raise self.fail(
+                "a generator needs a suspended frame, which this lane does not model",
+                expr,
+            )
         raise self.fail("this expression has no C form in this lane", expr)
 
     def array_value(self, expr: irl.EArray) -> str:

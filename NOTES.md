@@ -6551,3 +6551,21 @@ printed only `ell`, because the lane ignored arguments past the last `{}` slot â
 so the call, and anything it printed, never ran. The reference evaluates every
 argument before it prints. `expr_macro` now walks the surplus arguments through
 `self.expr` first (`_pl_unused = ...` when the expression is not already a temp).
+
+## `yield` joins the shared IR
+
+`Yield` was the only node the shared layer still turned into
+`EUnsupported`, and it owned every `lowering` row in the report â€” 679 of the
+5 000 explore cases. It is not a translator hole: the AST node existed, the
+reference backend ran it, and only the pass from AST to IR was missing.
+
+`EYield`/`EYieldFrom` now exist in `ir.py`, `lower.py` maps both, and the Python
+lane emits `(yield v)` / `(yield from v)`. A Python `yield` suspends the same
+frame the reference suspends, so this lane needs no state machine:
+`for x in count_up(3)` sums 3 in both. `c99` and `zig` refuse by name with
+`a generator needs a suspended frame, which this lane does not model`, which is
+the honest answer while neither lane owns a coroutine frame.
+
+The oracle's `unlowered` bucket therefore stops claiming generators: that
+status now only covers nodes that truly never became IR. `tests/test_lane_yield.py`
+pins the two Python shapes and the two refusals, and `make fuzz-check` runs it.

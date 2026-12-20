@@ -668,6 +668,11 @@ class ZigLane(Lane):
             return f"_pl_err({self.c_type(ty.args[0], 'Result value')}, {self.expr(expr.value)})"
         if kind is irl.ERaise:
             raise self.fail("`raise` needs the catch path this lane omits", expr)
+        if kind in (irl.EYield, irl.EYieldFrom):
+            raise self.fail(
+                "a generator needs a suspended frame, which this lane does not model",
+                expr,
+            )
         raise self.fail("this expression has no Zig form in this lane", expr)
 
     def string_literal(self, text: str) -> str:

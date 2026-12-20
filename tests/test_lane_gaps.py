@@ -167,7 +167,13 @@ def test_an_illegal_assignment_is_a_front_end_refusal_not_a_lane_gap():
     assert verdict.status == "refused_by_front_end", verdict.detail
 
 
-def test_a_yield_is_reported_as_a_lowering_gap_not_an_emitter_gap():
+def test_a_yield_is_no_longer_a_lowering_gap():
+    """`EYield` reaches the Python lane now, so the oracle stops calling it unlowered.
+
+    The program still cannot be compared: printing a generator prints its
+    address. What matters here is only that the case is live rather than parked
+    in the lowering bucket.
+    """
     source = """fn gen() -> i64 {
     let x: i64 = 1;
     yield x;
@@ -179,7 +185,7 @@ fn main() {
 }
 """
     verdict = fuzz_oracles.evaluate(0, source, name="yield", feature="test")
-    assert verdict.status == "unlowered", verdict.detail
+    assert verdict.status != "unlowered", verdict.detail
 
 
 def test_to_vec_on_a_slice_copies() -> None:

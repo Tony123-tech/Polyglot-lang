@@ -430,8 +430,8 @@ class PythonLane(Lane):
                 return
             raise self.refuse(
                 item,
-                f"`impl {item.ty.text or owner}` has no type to extend: the "
-                f"reference backend rejects this too, so it is not a lane gap",
+                f"`impl {item.ty.text or owner}` has no type to extend "
+                f"(by design: the reference backend rejects this too)",
             )
         elif isinstance(item, irl.IConst):
             value = self.expr(item.value) if item.value is not None else "None"
@@ -1021,6 +1021,14 @@ class PythonLane(Lane):
             return name.replace("::", ".")
         if kind is irl.EMethodRef:
             raise self.refuse(expr, "`&.name` method references")
+        if kind is irl.EYield:
+            # A Python `yield` suspends this very frame, which is what the
+            # reference means by it, so the statement form needs no helper.
+            if expr.value is None:
+                return "(yield)"
+            return f"(yield {self.expr(expr.value)})"
+        if kind is irl.EYieldFrom:
+            return f"(yield from {self.expr(expr.value)})"
         if kind is irl.EUnsupported:
             raise self.refuse(
                 expr, f"`{expr.node or 'construct'}` reached the lane unsupported"

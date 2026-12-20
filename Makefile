@@ -209,6 +209,7 @@ fuzz-check:
 	$(PYTEST) -q tests/test_fast_fuzz.py tests/test_fuzz_state.py \
 		tests/test_fuzz_oracles.py tests/test_fuzz_artifacts.py tests/test_fuzz_driver.py \
 		tests/test_fuzz_grammar.py tests/test_fuzz_triage.py tests/test_lane_gaps.py \
+		tests/test_lane_yield.py \
 		tests/test_function_arguments.py tests/test_ffi_export_run.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still
