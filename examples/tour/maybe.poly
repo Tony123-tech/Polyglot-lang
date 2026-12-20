@@ -1,0 +1,17 @@
+fn lookup(found: bool) -> Option<i64> {
+    if found {
+        Some(42)
+    } else {
+        None
+    }
+}
+
+fn main() {
+    let maybe = lookup(true);
+
+    if let Some(value) = maybe {
+        print("found {value}");
+    } else {
+        print("nothing there");
+    }
+}

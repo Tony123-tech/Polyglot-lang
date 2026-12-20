@@ -1,0 +1,8 @@
+fn main() {
+    let count: i64 = 3;
+    let mut total: i64 = 0;
+    total = total + count;
+
+    let name = "polyglot";
+    print("{name} counted to {total}");
+}

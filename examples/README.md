@@ -11,6 +11,7 @@ polyglot run examples/hello.poly
 | File | What it shows |
 | --- | --- |
 | `hello.poly` | Smallest possible program: one function and `main()` |
+| `tour/*.poly` | The six files from the [five-minute tour](../docs/tour.md) |
 | `vec_ops.poly` | Creating, mutating, sorting and indexing a `Vec` |
 | `option_result.poly` | `Option`, `Result`, `?` and `if let` |
 | `string_ops.poly` | String creation, splitting, joining and searching |

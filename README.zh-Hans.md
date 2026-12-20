@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=198c72b48cf0 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=6a6d0003bba6 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5114%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5120%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -21,6 +21,8 @@ pip install polyglot-lang
 polyglot new myapp
 cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 ```
+
+第一次用？从[五分钟导览](docs/tour.md)开始——print、if let、迭代器和 GUI，每步一个文件。
 
 `polyglot run` 只需要 Python 3.10 或更新，别的什么都不需要。`polyglot build`
 另外需要 `cargo` 和 `rustc`；两个都没有就跳过它。
@@ -149,10 +151,10 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 - [NOTES.md](NOTES.md) —— 设计决定、逐批历史和 bug 教训（包括隔离级别和
   `X-Trusted-Token` 的 Security 一节）。
 
-第一次来？从 `polyglot new` 开始，然后读 [GUIDE.md](GUIDE.md)。
+第一次来？先看[五分钟导览](docs/tour.md)，再读 [GUIDE.md](GUIDE.md) 走更长的路。
 
-**当前测试状态：** 5114 passed, 0 skipped, 850 deselected
-（`pytest -q`，收集 5964 个之中跑 5114 个；在 8 核 VM 上约二十分钟，`cargo`
+**当前测试状态：** 5120 passed, 0 skipped, 850 deselected
+（`pytest -q`，收集 5970 个之中跑 5120 个；在 8 核 VM 上约二十分钟，`cargo`
 能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通

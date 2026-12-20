@@ -1,0 +1,4 @@
+fn main() {
+    print("hello from polyglot");
+    print(1, "hello", true, sep = " | ");
+}

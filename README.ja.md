@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=198c72b48cf0 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=6a6d0003bba6 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5114%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5120%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -21,6 +21,8 @@ pip install polyglot-lang
 polyglot new myapp
 cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 ```
+
+初めての方は[5分ツアー](docs/tour.md)へ——print、if let、イテレータ、GUI を 1 ステップ 1 ファイルで。
 
 `polyglot run` に必要なのは Python 3.10 以降だけで、他は何もいりません。
 `polyglot build` は追加で `cargo` と `rustc` を必要とします。どちらも無ければ
@@ -167,11 +169,11 @@ exporter が実際に書くものだけを主張します。
 - [NOTES.md](NOTES.md) —— 設計判断、バッチごとの履歴、バグの教訓（隔離レベル
   と `X-Trusted-Token` の Security 節を含む）。
 
-初めての方へ: `polyglot new` から始め、それから [GUIDE.md](GUIDE.md) を読んで
+初めての方は[5分ツアー](docs/tour.md)から始め、その後 [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5114 passed, 0 skipped, 850 deselected
-（`pytest -q`、収集 5964 件のうち 5114 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5120 passed, 0 skipped, 850 deselected
+（`pytest -q`、収集 5970 件のうち 5120 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

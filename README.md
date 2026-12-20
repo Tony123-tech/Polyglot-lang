@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5114%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5120%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -25,6 +25,8 @@ pip install polyglot-lang
 polyglot new myapp
 cd myapp && polyglot run main.poly     # hello / 2 words / fib(20) = 6765
 ```
+
+New here? Take the [five-minute tour](docs/tour.md) — print, `if let`, an iterator and a GUI, one file per step.
 
 `polyglot run` needs Python 3.10 or later and nothing else. `polyglot build`
 additionally needs `cargo` and `rustc`; skip it if you have neither.
@@ -171,10 +173,10 @@ page claims only what the exporter writes.
 - [NOTES.md](NOTES.md) — design decisions, per-batch history, and bug lessons
   (including the Security section for isolation levels and `X-Trusted-Token`).
 
-New here? Start with `polyglot new`, then read [GUIDE.md](GUIDE.md).
+New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 5114 passed, 0 skipped, 850 deselected
-(`pytest -q`, 5114 of 5964 collected; about twenty minutes on an 8-core VM
+**Current test status:** 5120 passed, 0 skipped, 850 deselected
+(`pytest -q`, 5120 of 5970 collected; about twenty minutes on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

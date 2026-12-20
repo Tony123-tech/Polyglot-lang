@@ -1,0 +1,21 @@
+include!("std:gui");
+
+fn clicked(id: i64) {
+    println!("clicked {}", id);
+}
+
+fn main() {
+    let mut app = App::new("Hello".to_string(), 320, 160);
+    app.panel(Rect::new(10, 10, 300, 140), Color::hex(0xffffff));
+
+    let title = app.label("Hello, polyglot!".to_string(), Color::hex(0x20242c), 2);
+    app.place(title, Rect::new(24, 30, 260, 20));
+
+    let button = app.button("Click me".to_string(), clicked);
+    app.place(button, Rect::new(24, 70, 140, 36));
+
+    match app.save_ppm("hello.ppm".to_string()) {
+        Ok(_) => (),
+        Err(message) => print("could not write image: {message}"),
+    };
+}

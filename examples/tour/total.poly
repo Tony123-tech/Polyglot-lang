@@ -1,0 +1,10 @@
+fn main() {
+    let values = vec![1, 2, 3, 4, 5];
+    let mut total: i64 = 0;
+
+    for value in values.iter().skip(1) {
+        total = total + value;
+    }
+
+    print("total = {total}");
+}

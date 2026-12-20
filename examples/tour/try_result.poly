@@ -1,0 +1,20 @@
+fn double(x: i64) -> Result<i64, String> {
+    if x < 0 {
+        Err("negative".to_string())
+    } else {
+        Ok(x * 2)
+    }
+}
+
+fn show() -> Result<(), String> {
+    let value = double(21)?;
+    print("{value}");
+    Ok(())
+}
+
+fn main() {
+    match show() {
+        Ok(_) => (),
+        Err(message) => print("error: {message}"),
+    };
+}
