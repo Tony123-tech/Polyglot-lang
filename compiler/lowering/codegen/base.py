@@ -156,7 +156,107 @@ class Lane:
     def emit(self, module: object, *, source_name: str = "main.poly") -> str:
         raise NotImplementedError
 
+    def unit_of(self, expr: object) -> str | None:
+        """The unit a value expression is written in, when the IR still knows it."""
+        unit = getattr(expr, "unit", None)
+        if unit:
+            return unit
+        ty = getattr(expr, "ty", None)
+        return getattr(ty, "unit", None) if ty is not None else None
+
     def refuse(self, node: object, detail: str = "") -> NotLowered:
         return NotLowered(
             self.name, type(node).__name__, detail, getattr(node, "loc", None)
         )
+
+
+# ---------------------------------------------------------------------------
+# Units of measure: the one thing a cast still needs after erasure
+# ---------------------------------------------------------------------------
+
+
+def _literal_number(node: object) -> float | None:
+    """The numeric value of a literal node, or None when it is not one."""
+    value = getattr(node, "value", None)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if type(node).__name__ == "EUnary" and getattr(node, "op", "") == "-":
+        inner = _literal_number(getattr(node, "expr", None))
+        return None if inner is None else -inner
+    return None
+
+
+def unit_scales(items: object) -> dict[str, float]:
+    """Every declared unit's scale against its dimension's base unit.
+
+    `unit km = 1000 m;` gives ``km -> 1000.0`` and ``m -> 1.0``.  A unit whose
+    scale the front end already rejected is simply absent, and a cast that
+    needs it then stays unscaled instead of guessing.
+    """
+    decls = {}
+    for item in items or ():
+        if type(item).__name__ != "IUnit":
+            continue
+        name = getattr(item, "name", "")
+        if name:
+            decls[name] = item
+    scales: dict[str, float] = {}
+
+    def resolve(name: str, seen: frozenset[str]) -> float | None:
+        if name in scales:
+            return scales[name]
+        if name in seen:
+            return None
+        decl = decls.get(name)
+        if decl is None:
+            return None
+        base = getattr(decl, "base", None)
+        factor = _literal_number(getattr(decl, "scale", None))
+        if base is None:
+            scales[name] = 1.0
+            return 1.0
+        parent = resolve(base, seen | {name})
+        if parent is None or factor is None:
+            return None
+        scales[name] = parent * factor
+        return scales[name]
+
+    for name in decls:
+        resolve(name, frozenset())
+    return scales
+
+
+def unit_scale(table: dict[str, float], text: str | None) -> float | None:
+    """The scale of a unit expression such as ``km`` or ``m/s``."""
+    if not text:
+        return None
+    scale = 1.0
+    sign = 1
+    for piece in text.replace("/", " / ").replace("*", " * ").split():
+        if piece in {"*", "/"}:
+            sign = 1 if piece == "*" else -1
+            continue
+        factor = table.get(piece)
+        if factor is None:
+            return None
+        scale *= factor**sign
+    return scale
+
+
+def cast_factor(
+    table: dict[str, float], source: str | None, target: str | None
+) -> float:
+    """The multiplier that rewrites a *source*-unit value in *target* units.
+
+    Returns ``1.0`` whenever either side is unitless or unknown, which keeps a
+    plain `as` cast a plain cast.
+    """
+    if not source or not target or source == target:
+        return 1.0
+    left = unit_scale(table, source)
+    right = unit_scale(table, target)
+    if left is None or right is None or right == 0.0:
+        return 1.0
+    return left / right

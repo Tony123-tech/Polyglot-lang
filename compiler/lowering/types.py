@@ -33,6 +33,10 @@ class Ty:
     args: tuple[Ty, ...] = ()
     name: str = ""
     mutable: bool = False
+    #: The unit annotation the source wrote (`f64<km>` -> ``"km"``).  The
+    #: lanes erase it, but a cast between two units needs it to recover the
+    #: scale factor, so it survives parsing here.
+    unit: str | None = None
 
     @property
     def text(self) -> str:
@@ -119,6 +123,25 @@ def parse_type(text: str) -> Ty:
     report instead of a crash.
     """
     text = (text or "").strip()
+    unit = None
+    if "<" in text and text.endswith(">"):
+        head, _, tail = text.partition("<")
+        if head.strip() in UNIT_BEARING:
+            unit = tail[:-1].strip() or None
+            text = head.strip()
+    ty = _parse_base_type(text)
+    if unit is None:
+        return ty
+    return Ty(ty.kind, ty.args, ty.name, ty.mutable, unit=unit)
+
+
+#: Scalar types that may carry a `<unit>` suffix.
+UNIT_BEARING = frozenset({"i8", "i16", "i32", "i64", "isize", "u8", "u16",
+                          "u32", "u64", "usize", "f32", "f64"})
+
+
+def _parse_base_type(text: str) -> Ty:
+    """The unit-free half of :func:`parse_type`."""
     if not text:
         return UNIT
     if text.startswith("&"):

@@ -6598,3 +6598,54 @@ refusals — the lane emitted code, and it was wrong. Each one is now a test in
 The 300-second differential run went from 21 to 17 distinct bugs with those
 five in, and the remaining Python-lane failures are now the unit-scale mismatch
 and the reference's own `int(None)` crash — neither is a lane defect.
+
+## Campaign round 5: the three cross-lane gaps, closed
+
+The round-4 tail named three leftovers as "representation, not effort". This
+round paid for the representation instead of writing them off, and the
+differential run went from 17 to **2** distinct bugs.
+
+- **A unit keeps its factor through lowering.** `Ty` now carries the `<unit>`
+  text it was parsed from, and `lower_program` builds a scale table from the
+  `IUnit` items (`unit_scales`, `unit_scale`, `cast_factor` in
+  `codegen/base.py`). A cast across units multiplies by
+  `scale(source) / scale(target)`, so `255.0 f64<km> as f64<m>` is
+  `255 * 255` on all three lanes. Units are still erased everywhere else: a
+  lane never sees a unit except at the cast that has to scale.
+- **One float printer, three backends.** The reference prints the shortest
+  decimal that round-trips, with a `.0` on whole numbers, `1e+20`, `1.5e-05`,
+  `-0.0`, `inf`, `nan`. The C99 lane now carries `_pl_f64` (precision loop 1..17
+  with `strtod` round-trip, `.0` suffix, two-digit exponent) and the Zig lane
+  carries `_pl_f64`/`_pl_f64_exp` doing the same with `bufPrint` and
+  `parseFloat`. The C version deliberately avoids `<math.h>`: the lane must link
+  without `-lm`, and `#include <math.h>` broke the native gate in a test that
+  builds with plain `cc`.
+- **Zig stops folding literals at `f128`.** A float literal is now emitted as
+  `@as(f64, …)`, which is what made `0.1 + 0.2` print `0.3` there.
+- **Zig `%` is `@rem`.** Zig's `%` keeps the divisor's sign; the language (and
+  the other lanes) keep the dividend's. `-7 % 3` was `2` and is now `-1`.
+- **Zig casts name their result type.** `@floatFromInt`/`@intCast` have no
+  result type of their own, so `int as f64` in an argument position failed to
+  build; both are now wrapped in `@as(…)`, and a float-to-float cast is a plain
+  `@as(f64, …)` instead of a wrong `@floatFromInt`.
+- **Unused locals stopped failing the build.** Zig rejects a `const` nobody
+  reads; every `let` now takes `_ = &name;`, which is a use without a call.
+- **`/` on floats is IEEE.** `_pl_fdiv` returns `inf`/`nan` (signed by the
+  divisor's sign) instead of raising `ZeroDivisionError`, matching the
+  reference: `90.0 / 0.0` is `inf`, `0.0 / 0.0` is `nan`, `-1.0 / 0.0` is `-inf`.
+- **Front-end rules moved above the lanes.** `check_units` now runs inside
+  `lower_program`, so an unknown unit (`mss`), a zero scale or a dimension
+  mismatch is an E017 refusal before any emitter runs — the three `false_diag`
+  rows in the report were the lane happily executing programs the reference
+  rejects. `_check_extend_methods` does the same for E016: two `#[extend]`
+  blocks declaring one method on one type. `IImpl` gained an `extend` flag so a
+  plain inherent `impl` stays legal.
+- **`println!("{}")` with no argument keeps its braces.** The reference only
+  runs `format` when it has arguments, so the text is passed through verbatim:
+  the Python lane returns the template, C99 escapes `%` and prints it, Zig
+  passes it as a `{s}` argument because `bufPrint` would reject a bare `{}`.
+
+Remaining, and recorded in `docs/skipped-items.md` as `fuzz-1..4`: width-aware
+integer overflow (the IR carries the spelling but no width), the reference's
+own `usize` range check at a cast, the reference's `int(None)` crash, and
+`#[extend]` on a non-struct target.

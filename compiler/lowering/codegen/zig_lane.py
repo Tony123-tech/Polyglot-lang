@@ -13,7 +13,13 @@ the shared contract is that a program's stdout looks the same on every lane, and
 from __future__ import annotations
 
 from compiler.lowering import ir as irl
-from compiler.lowering.codegen.base import Emitter, Lane, split_format
+from compiler.lowering.codegen.base import (
+    Emitter,
+    Lane,
+    cast_factor,
+    split_format,
+    unit_scales,
+)
 from compiler.lowering.types import Ty
 
 CAPABILITIES = {
@@ -46,6 +52,78 @@ fn _pl_write(comptime format: []const u8, args: anytype) void {
     var buffer: [4096]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
     _ = fwrite(text.ptr, 1, text.len, stdout);
+}
+
+/// `{}` on an f64 prints like the reference: `{d}` already gives the shortest
+/// round-trip decimal, but it drops the fraction on whole numbers, so `5`
+/// becomes `5.0` here.  A ring of buffers keeps several floats alive in one call.
+var _pl_f64_slots: [8][64]u8 = undefined;
+var _pl_f64_next: usize = 0;
+
+/// Python spells very large and very small floats with an exponent, and pads it
+/// to two digits: `1e+20`, `1.5e-05`.  Zig writes `1e20` and `1.5e-5`.
+fn _pl_f64_exp(value: f64, buf: *[64]u8) []const u8 {
+    var tmp: [48]u8 = undefined;
+    const text = std.fmt.bufPrint(&tmp, "{e}", .{value}) catch return "?";
+    var at: usize = 0;
+    var index: usize = 0;
+    while (index < text.len and text[index] != 'e') : (index += 1) {
+        buf[at] = text[index];
+        at += 1;
+    }
+    if (index >= text.len) return buf[0..at];
+    buf[at] = 'e';
+    at += 1;
+    var rest = text[index + 1 ..];
+    var negative = false;
+    if (rest.len > 0 and (rest[0] == '-' or rest[0] == '+')) {
+        negative = rest[0] == '-';
+        rest = rest[1..];
+    }
+    buf[at] = if (negative) '-' else '+';
+    at += 1;
+    if (rest.len < 2) {
+        buf[at] = '0';
+        at += 1;
+    }
+    for (rest) |ch| {
+        buf[at] = ch;
+        at += 1;
+    }
+    return buf[0..at];
+}
+
+fn _pl_f64(value: f64) []const u8 {
+    const buf = &_pl_f64_slots[_pl_f64_next];
+    _pl_f64_next = (_pl_f64_next + 1) % _pl_f64_slots.len;
+    if (std.math.isNan(value)) return "nan";
+    if (std.math.isInf(value)) return if (value > 0) "inf" else "-inf";
+    const magnitude = @abs(value);
+    if (value != 0 and (magnitude >= 1e16 or magnitude < 1e-4)) {
+        return _pl_f64_exp(value, buf);
+    }
+    // Shortest decimal that still reads back as this f64, which is what the
+    // reference prints: `{d}` alone truncates to a shorter, unequal decimal.
+    var decimals: usize = 1;
+    while (decimals <= 17) : (decimals += 1) {
+        const text = std.fmt.bufPrint(buf, "{d:.[1]}", .{ value, decimals }) catch return "?";
+        const parsed = std.fmt.parseFloat(f64, text) catch continue;
+        if (parsed == value) return text;
+    }
+    const text = std.fmt.bufPrint(buf, "{d}", .{value}) catch return "?";
+    var integral = true;
+    for (text) |ch| {
+        if (ch == '.' or ch == 'e' or ch == 'E' or ch == 'n' or ch == 'i') {
+            integral = false;
+            break;
+        }
+    }
+    if (integral and text.len + 2 <= buf.len) {
+        buf[text.len] = '.';
+        buf[text.len + 1] = '0';
+        return buf[0 .. text.len + 2];
+    }
+    return text;
 }
 
 fn _Vec(comptime T: type) type {
@@ -227,6 +305,7 @@ class ZigLane(Lane):
         self.module = module
         self.body = Emitter()
         self.out = self.body
+        self.units = unit_scales(module.items)
         self.struct_fields = {}
         self.enums = {}
         self.impls = {}
@@ -537,6 +616,9 @@ class ZigLane(Lane):
         self.out.line(
             f"{keyword} {stmt.pattern.name}: {self.c_type(ty, f'local {stmt.pattern.name}')} = {code};"
         )
+        # Zig rejects a local nobody reads; taking its address counts as a use
+        # and keeps the declaration (and its drop) in place.
+        self.out.line(f"_ = &{stmt.pattern.name};")
 
     # -- coercion at a known type ---------------------------------------
 
@@ -571,7 +653,9 @@ class ZigLane(Lane):
         if kind is irl.EInt:
             return str(expr.value)
         if kind is irl.EFloat:
-            return repr(float(expr.value))
+            # Typed, or Zig folds the literal as comptime_float (f128) and
+            # `0.1 + 0.2` rounds differently from every other lane.
+            return f"@as(f64, {expr.value!r})"
         if kind is irl.EBool:
             return "true" if expr.value else "false"
         if kind is irl.EChar:
@@ -719,6 +803,10 @@ class ZigLane(Lane):
         if op == "||":
             return f"({left} or {right})"
         left_ty = expr.left.ty or Ty("unknown")
+        if op == "%" and left_ty.kind != "f64":
+            # Zig's `%` keeps the divisor's sign; the language (and every other
+            # lane) takes the dividend's, which is `@rem`.
+            return f"@rem({left}, {right})"
         if op in {"==", "!="} and left_ty.kind == "str":
             comparison = f"std.mem.eql(u8, {left}, {right})"
             return f"({comparison})" if op == "==" else f"(!{comparison})"
@@ -1203,7 +1291,7 @@ class ZigLane(Lane):
         if ty.kind == "i64":
             return "{d}"
         if ty.kind == "f64":
-            return "{d}"
+            return "{s}"
         if ty.kind == "bool":
             return "{}"
         if ty.kind == "char":
@@ -1214,6 +1302,12 @@ class ZigLane(Lane):
 
     def printf(self, args: list[irl.Expr]) -> str:
         values: list[str] = []
+        if args and isinstance(args[0], irl.EStr) and len(args) == 1:
+            # Nothing to substitute: the text goes through verbatim.
+            # A bare `{}` in the template would make `bufPrint` reject the call,
+            # so the text travels as an argument instead of as the format.
+            literal = self.string_literal(args[0].value)
+            return f'_pl_write("{{s}}\\n", .{{ {literal} }})' 
         if args and isinstance(args[0], irl.EStr):
             pieces, count = split_format(args[0].value)
             conversions = [self.format_for(arg.ty) for arg in args[1:]]
@@ -1225,11 +1319,25 @@ class ZigLane(Lane):
             for index, conv in enumerate(conversions):
                 body += conv + pieces[index + 1]
             body += "\n"
-            values = [self.expr(arg) for arg in args[1:]]
+            values = [
+                self.printf_value(arg, conv)
+                for arg, conv in zip(args[1:], conversions)
+            ]
         else:
-            body = " ".join(self.format_for(arg.ty) for arg in args) + "\n"
-            values = [self.expr(arg) for arg in args]
+            conversions = [self.format_for(arg.ty) for arg in args]
+            body = " ".join(conversions) + "\n"
+            values = [
+                self.printf_value(arg, conv)
+                for arg, conv in zip(args, conversions)
+            ]
         return f"_pl_write({self.string_literal(body)}, .{{ {', '.join(values)} }})"
+
+    def printf_value(self, arg: irl.Expr, conversion: str) -> str:
+        """The argument for one conversion; floats go through `_pl_f64`."""
+        inner = self.expr(arg)
+        if conversion == "{s}" and arg.ty is not None and arg.ty.kind == "f64":
+            return f"_pl_f64({inner})"
+        return inner
 
     def expr_macro(self, expr: irl.EMacro) -> str:
         name = expr.path.rstrip("!")
@@ -1242,10 +1350,19 @@ class ZigLane(Lane):
         if target is None:
             raise self.fail("a cast with no settled target type", expr)
         inner = self.expr(expr.expr)
+        factor = cast_factor(
+            self.units, self.unit_of(expr.expr), target.unit if target else None
+        )
         if target.kind == "i64":
-            return f"@intCast({inner})"
+            return f"@as(i64, @intCast({inner}))"
         if target.kind == "f64":
-            return f"@floatFromInt({inner})"
+            source = expr.expr.ty
+            if source is not None and source.kind == "f64":
+                scaled = f"@as(f64, {inner})"
+            else:
+                # `@floatFromInt` carries no result type of its own.
+                scaled = f"@as(f64, @floatFromInt({inner}))"
+            return scaled if factor == 1.0 else f"({scaled} * {factor!r})"
         if target.kind == "bool":
             return f"({inner} != 0)"
         raise self.fail(f"a cast to {target.text} has no Zig form", expr)

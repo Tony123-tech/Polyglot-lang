@@ -614,6 +614,9 @@ class IImpl(Item):
     ty: TypeText = None  # type: ignore[assignment]
     trait: TypeText | None = None
     methods: list[IFn] = field(default_factory=list)
+    #: `#[extend]`: methods added to a type another block owns.  Two extend
+    #: blocks may not claim one name, which the lowering checks up front.
+    extend: bool = False
 
 
 @dataclass

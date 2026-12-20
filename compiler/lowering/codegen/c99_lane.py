@@ -13,7 +13,14 @@ position without this lane inventing a second lowering for statements.
 from __future__ import annotations
 
 from compiler.lowering import ir as irl
-from compiler.lowering.codegen.base import Emitter, Lane, c_string, split_format
+from compiler.lowering.codegen.base import (
+    Emitter,
+    Lane,
+    c_string,
+    cast_factor,
+    split_format,
+    unit_scales,
+)
 from compiler.lowering.types import Ty, opt
 
 CAPABILITIES = {
@@ -51,6 +58,50 @@ static char *_pl_upper(const char *text) {
     }
     out[length] = '\\0';
     return out;
+}
+
+"""
+
+
+_F64_HELPER = """/* `{}` on an f64 prints the way the reference does: the shortest decimal that
+   still round-trips, and always with a fraction or an exponent, so `5.0` never
+   comes out as `5`.  A rotating buffer keeps several floats alive at once. */
+/* `{}` on an f64 prints the way the reference does: the shortest decimal that
+   still round-trips, and always with a fraction or an exponent, so `5.0` never
+   comes out as `5`.  A rotating buffer keeps several floats alive at once. */
+static char _pl_f64_slots[8][40];
+static int _pl_f64_next = 0;
+
+static const char *_pl_f64(double value) {
+    char *buf = _pl_f64_slots[_pl_f64_next++ & 7];
+    if (value != value) {
+        snprintf(buf, 40, "nan");
+        return buf;
+    }
+    if (value == 0.0) {
+        /* No <math.h> here: the lane must link without -lm. */
+        snprintf(buf, 40, (1.0 / value) < 0.0 ? "-0.0" : "0.0");
+        return buf;
+    }
+    if (value > 1.7976931348623157e308) {
+        snprintf(buf, 40, "inf");
+        return buf;
+    }
+    if (value < -1.7976931348623157e308) {
+        snprintf(buf, 40, "-inf");
+        return buf;
+    }
+    int digits;
+    for (digits = 1; digits <= 17; digits += 1) {
+        snprintf(buf, 40, "%.*g", digits, value);
+        if (strtod(buf, NULL) == value) {
+            break;
+        }
+    }
+    if (strpbrk(buf, ".eE") == NULL) {
+        strcat(buf, ".0");
+    }
+    return buf;
 }
 """
 
@@ -189,6 +240,7 @@ class C99Lane(Lane):
         self.module = module
         self.body = Emitter()
         self.out = self.body
+        self.units = unit_scales(module.items)
         self.protos = []
         self.options = {}
         self.impls = {}
@@ -290,6 +342,7 @@ class C99Lane(Lane):
         if results:
             parts.append(results)
             parts.append("")
+        parts.append(_F64_HELPER)
         parts.append(_HELPERS if self.uses_upper else "")
         if self.protos:
             parts.append("")
@@ -883,7 +936,14 @@ class C99Lane(Lane):
             return self.expr_macro(expr)
         if kind is irl.ECast:
             target = expr.target.ty
-            return f"(({self.c_type(target, 'cast')}){self.expr(expr.expr)})"
+            inner = self.expr(expr.expr)
+            cast = f"(({self.c_type(target, 'cast')}){inner})"
+            factor = cast_factor(
+                self.units, self.unit_of(expr.expr), target.unit if target else None
+            )
+            if factor == 1.0:
+                return cast
+            return f"((double)({cast} * {factor!r}))"
         if kind is irl.ERaise:
             raise self.fail("`raise` needs the catch path this lane omits", expr)
         if kind is irl.EOk:
@@ -1748,7 +1808,7 @@ class C99Lane(Lane):
         if ty.kind == "i64":
             return "%lld"
         if ty.kind == "f64":
-            return "%g"
+            return "%s"
         if ty.kind == "bool":
             return "%d"
         if ty.kind == "char":
@@ -1762,6 +1822,9 @@ class C99Lane(Lane):
     def printf(self, args: list[irl.Expr], newline: bool) -> str:
         tail = "\n" if newline else ""
         values: list[str] = []
+        if args and isinstance(args[0], irl.EStr) and len(args) == 1:
+            # Nothing to substitute, so the text is printed as written.
+            return f"printf({c_string(args[0].value.replace('%', '%%') + tail)})"
         if args and isinstance(args[0], irl.EStr):
             pieces, count = split_format(args[0].value)
             escaped = [piece.replace("%", "%%") for piece in pieces]
@@ -1774,15 +1837,28 @@ class C99Lane(Lane):
             for index, conv in enumerate(conversions):
                 body += conv + escaped[index + 1]
             body += tail
-            values = [self.expr(arg) for arg in args[1:]]
+            values = [
+                self.printf_value(arg, conv)
+                for arg, conv in zip(args[1:], conversions)
+            ]
             template = c_string(body)
         else:
             conversions = [self.conversion(arg.ty) for arg in args]
             body = " ".join(conversions) + tail
-            values = [self.expr(arg) for arg in args]
+            values = [
+                self.printf_value(arg, conv)
+                for arg, conv in zip(args, conversions)
+            ]
             template = c_string(body)
         call = f"printf({template}" + (f", {', '.join(values)}" if values else "") + ")"
         return call
+
+    def printf_value(self, arg: irl.Expr, conversion: str) -> str:
+        """The argument for one conversion; floats go through `_pl_f64`."""
+        inner = self.expr(arg)
+        if conversion == "%s" and arg.ty is not None and arg.ty.kind == "f64":
+            return f"_pl_f64((double)({inner}))"
+        return inner
 
     def expr_macro(self, expr: irl.EMacro) -> str:
         name = expr.path.rstrip("!")

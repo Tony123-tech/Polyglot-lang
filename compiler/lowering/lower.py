@@ -45,8 +45,12 @@ def print_type(node: ast.Type | None) -> str:
     if isinstance(node, ast.TypeName):
         if node.args:
             args = ", ".join(print_type(arg) for arg in node.args)
-            return f"{node.name}<{args}>"
-        return node.name
+            text = f"{node.name}<{args}>"
+        else:
+            text = node.name
+        if node.unit:
+            text = f"{text}<{node.unit}>"
+        return text
     if isinstance(node, ast.TypeRef):
         return f"&{'mut ' if node.mutable else ''}{print_type(node.inner)}"
     if isinstance(node, ast.TypeSlice):
@@ -585,6 +589,10 @@ def _item(node: ast.Item) -> irl.Item:
             ty=_type_text(node.ty),
             trait=None if node.trait is None else _type_text(node.trait),
             methods=methods,
+            extend=any(
+                getattr(attr, "name", "") == "extend"
+                for attr in getattr(node, "attributes", ())
+            ),
             loc=_loc(node),
         )
     if isinstance(node, ast.ConstDecl):
@@ -630,8 +638,43 @@ def _item(node: ast.Item) -> irl.Item:
 
 
 def lower_program(program: ast.Program) -> irl.Module:
-    """Lower a parsed program into the shared IR."""
-    return irl.Module(
+    """Lower a parsed program into the shared IR.
+
+    Units are validated first: they are a front-end rule that every backend
+    erases, so a lane must never be handed a program the reference would reject
+    for an unknown unit, a missing scale or a dimension mismatch.
+    """
+    from compiler.units import check_units
+
+    check_units(program)
+    module = irl.Module(
         items=[_item(item) for item in program.items],
         source=getattr(program, "source_lines", None) and "" or "",
     )
+    _check_extend_methods(module)
+    return module
+
+
+def _check_extend_methods(module: object) -> None:
+    """Two `#[extend]` blocks may not declare the same method on one type.
+
+    The reference reports E016 for it and only the first block would ever be
+    reachable, so the check belongs above the lanes: a program the reference
+    rejects must not reach an emitter.
+    """
+    from backends.errors import UpdateExtensionError
+
+    seen: dict[tuple[str, str], object] = {}
+    for item in module.items:  # type: ignore[attr-defined]
+        if not isinstance(item, irl.IImpl) or not item.extend:
+            continue
+        target = item.ty.text
+        for method in item.methods:
+            key = (target, method.name)
+            if key in seen:
+                raise UpdateExtensionError(
+                    f"two `#\x5bextend\x5d` blocks declare `{method.name}` on {target}",
+                    getattr(method, "loc", None) and method.loc.line or 0,
+                    getattr(method, "loc", None) and method.loc.col or 0,
+                )
+            seen[key] = method

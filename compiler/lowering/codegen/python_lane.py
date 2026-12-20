@@ -10,7 +10,14 @@ invented inside this file.
 from __future__ import annotations
 
 from compiler.lowering import ir as irl
-from compiler.lowering.codegen.base import Emitter, Lane, py_string, split_format
+from compiler.lowering.codegen.base import (
+    Emitter,
+    Lane,
+    cast_factor,
+    py_string,
+    split_format,
+    unit_scales,
+)
 from compiler.lowering.types import Ty
 
 INTEGER_KINDS = frozenset(
@@ -152,6 +159,17 @@ def _pl_div(left, right):
     return quotient if (left < 0) == (right < 0) else -quotient
 
 
+def _pl_fdiv(left, right):
+    """IEEE float `/`: never raises, and 90 / 0.0 is `inf`, as in every ABI."""
+    try:
+        return left / right
+    except ZeroDivisionError:
+        if left != left or left == 0.0:
+            return float("nan")
+        negative = (left < 0) != (str(right).startswith("-"))
+        return float("-inf") if negative else float("inf")
+
+
 def _pl_mod(left, right):
     """Rust integer `%`: the remainder keeps the dividend's sign."""
     return left - _pl_div(left, right) * right
@@ -242,6 +260,10 @@ def _pl_debug(value):
 
 def _pl_fmt(template, *args):
     """`println!` formatting: `{}`/`{:?}` take the next argument, `{{`/`}}` are literals."""
+    if not args:
+        # `println!("{}")` with nothing to substitute keeps the braces verbatim,
+        # `{{` included: the reference only runs `format` when it has arguments.
+        return template
     out = []
     index = 0
     arg = 0
@@ -400,6 +422,7 @@ class PythonLane(Lane):
         self.module = module
         self.out = Emitter()
         self.temps = 0
+        self.units = unit_scales(module.items)
         self.struct_fields = {
             item.name: [name for name, _, _ in item.fields]
             for item in module.items
@@ -1030,10 +1053,17 @@ class PythonLane(Lane):
         if kind is irl.EErr:
             return f"_pl_err({self.expr(expr.value)})"
         if kind is irl.ECast:
-            target = expr.target.ty.kind if expr.target.ty else "unknown"
+            target_ty = expr.target.ty
+            target = target_ty.kind if target_ty else "unknown"
             inner = self.expr(expr.expr)
+            factor = cast_factor(
+                self.units,
+                self.unit_of(expr.expr),
+                target_ty.unit if target_ty else None,
+            )
             if target == "f64":
-                return f"float({inner})"
+                scaled = f"float({inner})"
+                return scaled if factor == 1.0 else f"({scaled} * {factor!r})"
             if target in {"i64", "bool"}:
                 return f"int({inner})"
             if target == "str":
@@ -1288,6 +1318,8 @@ class PythonLane(Lane):
             if operand is not None and operand.kind in INTEGER_KINDS:
                 helper = "_pl_div" if op == "/" else "_pl_mod"
                 return f"{helper}({left}, {right})"
+            if op == "/" and operand is not None and operand.kind == "f64":
+                return f"_pl_fdiv({left}, {right})"
         return f"({left} {op} {right})"
 
     def expr_if(self, expr: irl.EIf) -> str:
