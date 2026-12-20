@@ -4201,6 +4201,94 @@ class RustCodegen:
             "Option::None => Option::None }"
         )
 
+    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool]]] = {
+        "print": (False, False),
+        "println": (False, False),
+        "eprint": (True, False),
+        "eprintln": (True, False),
+        "print_debug": (False, True),
+    }
+
+    def _print_builtin_to_rust(self, e: Call) -> str | None:
+        """Lower `print`/`eprint`/`print_debug` to one Rust format macro."""
+        if not isinstance(e.func, Ident):
+            return None
+        kind = self._PRINT_BUILTINS.get(e.func.name)
+        if kind is None:
+            return None
+        stderr, debug = kind
+        if getattr(e, "inline_format", False) and isinstance(e.args[0], LitStr):
+            fmt = e.args[0].value.replace("\\", "\\\\").replace('"', '\\"')
+            rendered = ", ".join(self.expr_to_rust(arg) for arg in e.args[1:])
+            macro = "eprintln" if stderr else "println"
+            if rendered:
+                return f'{macro}!("{fmt}", {rendered})'
+            return f'{macro}!("{fmt}")'
+        values: list[Expr] = []
+        sep = " "
+        end = "\n"
+        names = list(e.arg_names) + [None] * (len(e.args) - len(e.arg_names))
+        for name, arg in zip(names, e.args):
+            if name is None:
+                values.append(arg)
+            elif name == "sep" and isinstance(arg, LitStr):
+                sep = arg.value
+            elif name == "end" and isinstance(arg, LitStr):
+                end = arg.value
+            else:
+                raise UnsupportedNativePatternError(
+                    "`sep` and `end` must be string literals",
+                    e.line,
+                    e.col,
+                    getattr(e, "span", None),
+                )
+        specs: list[str] = []
+        rendered: list[str] = []
+        for arg in values:
+            ty = self._expr_type(arg) or ""
+            named = isinstance(arg, Ident) and (
+                arg.name in self.container_bindings
+                or arg.name in self.vec_bindings
+                or arg.name in self.slice_bindings
+            )
+            container = named or ty.startswith(
+                (
+                    "Vec<",
+                    "VecDeque<",
+                    "LinkedList<",
+                    "BTreeMap<",
+                    "HashMap<",
+                    "HashSet<",
+                    "BTreeSet<",
+                    "BinaryHeap<",
+                    "Option<",
+                    "Result<",
+                    "(",
+                    "[",
+                )
+            )
+            specs.append("{}" if not debug and not container else "{:?}")
+            rendered.append(self.expr_to_rust(arg))
+
+        def literal(text: str) -> str:
+            escaped = (
+                text.replace("\\", "\\\\")
+                .replace('"', '\\"')
+                .replace("{", "{{")
+                .replace("}", "}}")
+            )
+            return escaped
+
+        body = literal(sep).join(specs)
+        macro = "eprint" if stderr else "print"
+        if end == "\n":
+            macro += "ln"
+            fmt = body
+        else:
+            fmt = body + literal(end)
+        args = ", ".join(rendered)
+        return f'{macro}!("{fmt}", {args})' if args else f'{macro}!("{fmt}")'
+
     def expr_to_rust(self, e: Expr) -> str:
         if isinstance(e, OptChain):
             return self._opt_chain_to_rust(e)
@@ -4391,41 +4479,9 @@ class RustCodegen:
                     e.col,
                     getattr(e, "span", None),
                 )
-            if (
-                isinstance(e.func, Ident)
-                and e.func.name in ("print", "println")
-                and e.args
-            ):
-                # `print(value)` is a plain call, and Rust has only the `print!`
-                # macro, so a bare `print(..)` was `E004: expected function,
-                # found macro`. Render one value per argument with the spec its
-                # type needs: `{:?}` for containers, `{}` otherwise.
-                specs: list[str] = []
-                values: list[str] = []
-                for arg in e.args:
-                    ty = self._expr_type(arg) or ""
-                    named = (
-                        isinstance(arg, Ident) and arg.name in self.container_bindings
-                    )
-                    container = named or ty.startswith(
-                        (
-                            "Vec<",
-                            "VecDeque<",
-                            "LinkedList<",
-                            "BTreeMap<",
-                            "HashMap<",
-                            "HashSet<",
-                            "BTreeSet<",
-                            "BinaryHeap<",
-                            "(",
-                            "[",
-                        )
-                    )
-                    specs.append("{:?}" if container else "{}")
-                    values.append(self.expr_to_rust(arg))
-                fmt = " ".join(specs)
-                joined = ", ".join(values)
-                return f'println!("{fmt}", {joined})'
+            printed = self._print_builtin_to_rust(e)
+            if printed is not None:
+                return printed
             if isinstance(e.func, Ident) and e.func.name == "_fmt" and len(e.args) == 1:
                 # A format-string hole is a value that must render as text; the
                 # python lane expressed it as `_fmt(x)`, and `format!("{}", x)`

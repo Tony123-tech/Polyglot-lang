@@ -69,6 +69,7 @@ def host_imports() -> list[str]:
         '  (import "env" "__poly_print_i64" (func $__poly_print_i64 (param i64)))',
         '  (import "env" "__poly_print_bool" (func $__poly_print_bool (param i32)))',
         '  (import "env" "__poly_print_str" (func $__poly_print_str (param i32 i32)))',
+        '  (import "env" "__poly_print_f64" (func $__poly_print_f64 (param f64)))',
         '  (import "env" "__poly_print_newline" (func $__poly_print_newline))',
     ]
 

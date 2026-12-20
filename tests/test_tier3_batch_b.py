@@ -81,22 +81,22 @@ fn main() {
 
 def test_float_predicates_name_the_special_values(capsys) -> None:
     assert _run(FLOAT_CONSTANTS, capsys) == [
-        "True",
-        "True",
-        "True",
-        "False",
-        "True",
-        "True",
+        "true",
+        "true",
+        "true",
+        "false",
+        "true",
+        "true",
     ]
 
 
 def test_float_predicates_on_ordinary_values(capsys) -> None:
-    assert _run(FLOAT_ORDINARY, capsys) == ["False", "False", "True"]
+    assert _run(FLOAT_ORDINARY, capsys) == ["false", "false", "true"]
 
 
 def test_float_predicates_read_values_math_produced(capsys) -> None:
     out = _run(DIVIDED_BY_ZERO, capsys)
-    assert out == ["True", "True", "False"]
+    assert out == ["true", "true", "false"]
 
 
 def test_float_predicates_are_helpers_not_comparisons() -> None:
@@ -199,16 +199,16 @@ def test_linked_list_keeps_both_ends(capsys) -> None:
         "3",
         "Some(1)",
         "Some(3)",
-        "True",
+        "true",
         "Some(1)",
         "Some(3)",
         "Some(2)",
-        "True",
+        "true",
     ]
 
 
 def test_frozen_set_is_hashable_and_set_like(capsys) -> None:
-    assert _run(FROZEN_SET, capsys) == ["2", "True", "3", "1", "False"]
+    assert _run(FROZEN_SET, capsys) == ["2", "true", "3", "1", "false"]
 
 
 def test_frozen_set_compares_by_contents(capsys) -> None:
@@ -220,11 +220,11 @@ fn main() {
     print(a != b);
 }
 """
-    assert _run(source, capsys) == ["True", "False"]
+    assert _run(source, capsys) == ["true", "false"]
 
 
 def test_bitset_counts_bits_not_slots(capsys) -> None:
-    assert _run(BIT_SET, capsys) == ["2", "True", "False", "1", "7"]
+    assert _run(BIT_SET, capsys) == ["2", "true", "false", "1", "7"]
 
 
 def test_containers_are_named_in_the_generated_python() -> None:
@@ -323,7 +323,7 @@ def test_raw_string_keeps_its_backslashes(capsys) -> None:
 
 
 def test_method_call_on_a_literal_lexes_as_an_integer(capsys) -> None:
-    assert _run(LITERAL_METHOD, capsys) == ["42", "1.0", "True"]
+    assert _run(LITERAL_METHOD, capsys) == ["42", "1", "true"]
 
 
 def test_format_string_lowers_to_plain_concatenation() -> None:

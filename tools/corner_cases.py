@@ -1237,8 +1237,8 @@ def _free_callee_not_declared(record: bug_index.Record) -> list[Case]:
     """A call whose lowered callee is a bare name nothing binds is E003.
 
     The control pair keeps the two honest shapes next to the two typos: the
-    macro form that `println` was meant to be, and a local binding that holds
-    a closure, which is a bare name a binder really does answer.
+    macro form of the same name, and a local binding that holds a closure,
+    which is a bare name a binder really does answer.
     """
     return [
         Case(
@@ -1249,7 +1249,7 @@ def _free_callee_not_declared(record: bug_index.Record) -> list[Case]:
             {"error": "E003"},
             body="""
 fn main() {
-    println("hi");
+    write("hi");
 }
 """,
         ),

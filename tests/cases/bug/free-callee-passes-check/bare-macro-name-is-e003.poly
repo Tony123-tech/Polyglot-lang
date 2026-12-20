@@ -2,5 +2,5 @@
 // template: free_callee_not_declared
 // expect: stdout None
 fn main() {
-    println("hi");
+    write("hi");
 }

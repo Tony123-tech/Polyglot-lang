@@ -120,7 +120,7 @@ def test_flat_map_flattens_one_level(capsys: pytest.CaptureFixture) -> None:
 
 def test_btree_set_behaves_like_the_hash_set(capsys: pytest.CaptureFixture) -> None:
     _run(BTREE_SET)
-    assert capsys.readouterr().out.split() == ["2", "True", "1"]
+    assert capsys.readouterr().out.split() == ["2", "true", "1"]
 
 
 def test_a_named_rest_binds_the_tail(capsys: pytest.CaptureFixture) -> None:

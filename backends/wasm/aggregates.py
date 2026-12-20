@@ -554,6 +554,7 @@ class _Lowerer:
         if isinstance(expr.func, Ident) and expr.func.name in {
             "print",
             "println",
+            "print_debug",
             "len",
             "__gen_resume",
             "__gen_send",
@@ -570,7 +571,11 @@ class _Lowerer:
                 raise self._unsupported(
                     f"{expr.func.name} needs a scalar argument", expr
                 )
-            return self._copy(Call, expr, func=expr.func, args=args)
+            copied = self._copy(Call, expr, func=expr.func, args=args)
+            copied.arg_names = list(expr.arg_names)
+            if getattr(expr, "inline_format", False):
+                copied.inline_format = True
+            return copied
         if isinstance(expr.func, Path):
             segments = expr.func.segments
             if segments and segments[0] in {

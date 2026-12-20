@@ -38,14 +38,9 @@ def _cli(tmp_path, command: str, source: str) -> tuple[int, str]:
     return code, stderr.getvalue()
 
 
-def test_a_bare_call_to_a_macro_name_is_refused() -> None:
-    with pytest.raises(TranslateError) as raised:
-        _compile('fn main() { println("hi"); }')
-    error = raised.value
-    assert "unknown function `println`" in str(error)
-    assert error.code == "E003"
-    assert error.name == "println"
-    assert "println!" in error.suggestions
+def test_a_bare_print_call_is_lowered_instead_of_refused() -> None:
+    assert _compile('fn main() { print("hi", 1); }') is None
+    assert _compile('fn main() { eprintln("hi"); }') is None
 
 
 def test_the_macro_form_of_that_name_still_lowers() -> None:
@@ -90,7 +85,7 @@ def test_a_far_typo_carries_no_suggestion() -> None:
 
 
 def test_check_and_run_report_the_same_error_at_the_same_span(tmp_path) -> None:
-    source = 'fn main() {\n    println("hi");\n}'
+    source = 'fn main() {\n    frobnicate("hi");\n}'
     check_code, check_err = _cli(tmp_path, "check", source)
     run_code, run_err = _cli(tmp_path, "run", source)
     assert check_code == 1

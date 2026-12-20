@@ -1574,37 +1574,92 @@ class WasmCodegen:
                     "len on the wasm backend is only supported for String", expr
                 )
             return ("len", I64)
-        if name in {"print", "println"}:
-            if len(expr.args) != 1:
-                raise WasmUnsupportedError(
-                    f"{name} expects exactly one argument on the wasm backend", expr
-                )
-            arg_ty = self._infer(expr.args[0], expr)
-            if arg_ty not in {I64, BOOL, STR}:
-                raise WasmUnsupportedError(
-                    f"cannot print a {arg_ty} value on the wasm backend", expr
-                )
+        if name in {"print", "println", "print_debug"}:
+            names = list(expr.arg_names) + [None] * (
+                len(expr.args) - len(expr.arg_names)
+            )
+            for arg_name, arg in zip(names, expr.args):
+                if arg_name is not None:
+                    if arg_name not in {"sep", "end"} or not isinstance(arg, LitStr):
+                        raise WasmUnsupportedError(
+                            f"`{name}` takes literal `sep`/`end` only", expr
+                        )
+                    continue
+                arg_ty = self._infer(arg, expr)
+                if arg_ty not in {I64, BOOL, STR, F64}:
+                    raise WasmUnsupportedError(
+                        f"cannot print a {arg_ty} value on the wasm backend", expr
+                    )
             return (name, None)
+        if name in {"eprint", "eprintln"}:
+            raise WasmUnsupportedError(
+                "stderr is not wired on the wasm backend; print to stdout "
+                "or use the native lane",
+                expr,
+            )
         return None
 
     def _builtin_call(
         self, expr: Call, kind: str, result: str | None
     ) -> tuple[str, str | None]:
-        arg_code, arg_ty = self._expr(expr.args[0], want_value=True)
         if kind == "len":
+            arg_code, _arg_ty = self._expr(expr.args[0], want_value=True)
             return f"(i64.extend_i32_u (call $__str_len {arg_code}))", I64
-        if kind in {"print", "println"}:
-            if arg_ty == I64:
-                call = f"(call $__poly_print_i64 {arg_code})"
-            elif arg_ty == BOOL:
-                call = f"(call $__poly_print_bool {arg_code})"
-            else:
-                call = (
-                    f"(call $__poly_print_str {arg_code} (call $__str_len {arg_code}))"
+        if kind in {"print", "println", "print_debug"}:
+            names = list(expr.arg_names) + [None] * (
+                len(expr.args) - len(expr.arg_names)
+            )
+            values: list[Expr] = []
+            sep = " "
+            end = "\n"
+            for arg_name, arg in zip(names, expr.args):
+                if arg_name is None:
+                    values.append(arg)
+                elif arg_name == "sep" and isinstance(arg, LitStr):
+                    sep = arg.value
+                elif arg_name == "end" and isinstance(arg, LitStr):
+                    end = arg.value
+            pieces: list[str] = []
+
+            def write_text(text: str) -> None:
+                ptr = self._string_ptr(text)
+                pieces.append(
+                    f"(call $__poly_print_str (i32.const {ptr}) "
+                    f"(call $__str_len (i32.const {ptr})))"
                 )
-            if expr.func.name == "println":
-                return f"(block {call} (call $__poly_print_newline))", None
-            return call, None
+
+            def write_value(value: Expr) -> None:
+                arg_code, arg_ty = self._expr(value, want_value=True)
+                if arg_ty == I64:
+                    pieces.append(f"(call $__poly_print_i64 {arg_code})")
+                elif arg_ty == BOOL:
+                    pieces.append(f"(call $__poly_print_bool {arg_code})")
+                elif arg_ty == F64:
+                    pieces.append(f"(call $__poly_print_f64 {arg_code})")
+                else:
+                    pieces.append(
+                        f"(call $__poly_print_str {arg_code} "
+                        f"(call $__str_len {arg_code}))"
+                    )
+
+            if getattr(expr, "inline_format", False) and isinstance(
+                expr.args[0], LitStr
+            ):
+                chunks = expr.args[0].value.split("{}")
+                write_text(chunks[0])
+                for value, literal in zip(expr.args[1:], chunks[1:]):
+                    write_value(value)
+                    write_text(literal)
+            else:
+                for index, value in enumerate(values):
+                    if index:
+                        write_text(sep)
+                    write_value(value)
+            if end == "\n":
+                pieces.append("(call $__poly_print_newline)")
+            elif end:
+                write_text(end)
+            return f"(block {' '.join(pieces)})" if pieces else "(nop)", None
         raise WasmUnsupportedError(f"unknown builtin {kind!r}", expr)
 
     def _call(self, expr: Call) -> tuple[str, str | None]:
@@ -1822,6 +1877,14 @@ def create_host_linker(
         [],
         lambda caller, pointer, length: output.append(
             read_bytes(caller, pointer, length).decode("utf-8", "replace")
+        ),
+    )
+    define(
+        "__poly_print_f64",
+        [wasmtime.ValType.f64()],
+        [],
+        lambda caller, value: output.append(
+            str(int(value)) if float(value).is_integer() else repr(float(value))
         ),
     )
     define("__poly_print_newline", [], [], lambda caller: output.append("\n"))

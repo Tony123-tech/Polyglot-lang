@@ -145,6 +145,12 @@ _MATH_PRELUDE = (
     "static double pg_num_min_f64(double a, double b) { return a < b ? a : b; }",
     "static double pg_num_max_f64(double a, double b) { return a > b ? a : b; }",
     "static long long pg_num_abs_i64(long long v) { return v < 0 ? -v : v; }",
+    "static inline const char *__poly_debug_str(const char *s) {",
+    "    static char buffer[4096];",
+    '    if (!s) s = "";',
+    '    snprintf(buffer, sizeof(buffer), "\\"%s\\"", s);',
+    "    return buffer;",
+    "}",
     "static void pg_panic(const char *message) {",
     '    fprintf(stderr, "panic: %s\\n", message ? message : "panic");',
     "    abort();",
@@ -5118,7 +5124,119 @@ class CCodeGen:
             return f"{name}_is_empty({target})"
         return None
 
+    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool]]] = {
+        "print": (False, False),
+        "println": (False, False),
+        "eprint": (True, False),
+        "eprintln": (True, False),
+        "print_debug": (False, True),
+    }
+
+    def _print_arg(self, arg: A.Expr, debug: bool) -> tuple[str, str]:
+        """Return the C format specifier and expression for one print value."""
+        if isinstance(arg, A.LitStr):
+            return ('"%s"' if debug else "%s"), _c_string_literal(arg.value)
+        if isinstance(arg, A.LitBool):
+            truth = "1" if arg.value else "0"
+            return "%s", f'({truth} ? "true" : "false")'
+        if isinstance(arg, A.LitInt):
+            return "%lld", self._expr(arg)
+        if isinstance(arg, A.LitFloat):
+            return "%g", self._expr(arg)
+        if isinstance(arg, A.Binary) and arg.op in {
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "&&",
+            "||",
+        }:
+            return "%s", f'(({self._expr(arg)}) ? "true" : "false")'
+        if isinstance(arg, A.Ident):
+            local = self._lookup_local(arg.name)
+            if local is not None:
+                c_type = local.c_type
+                if c_type == "const char *":
+                    value = self._expr(arg)
+                    if debug:
+                        return "%s", f"__poly_debug_str({value})"
+                    return "%s", value
+                if c_type == "bool":
+                    return "%s", f'({self._expr(arg)} ? "true" : "false")'
+                if c_type in {"long long", "int", "short", "char"}:
+                    return "%lld", f"((long long){self._expr(arg)})"
+                if c_type in {"double", "float"}:
+                    return "%g", f"((double){self._expr(arg)})"
+        raise C99UnsupportedError(
+            "print value on the c99 backend (only scalars and strings are "
+            "supported; use the python or native lane for aggregates)",
+            getattr(arg, "line", 0),
+        )
+
+    def _print_builtin(self, node: A.Call) -> str | None:
+        assert isinstance(node.func, A.Ident)
+        kind = self._PRINT_BUILTINS.get(node.func.name)
+        if kind is None:
+            return None
+        stderr, debug = kind
+        values: list[A.Expr] = []
+        sep = " "
+        end = "\n"
+        names = list(node.arg_names) + [None] * (len(node.args) - len(node.arg_names))
+        for name, arg in zip(names, node.args):
+            if name is None:
+                values.append(arg)
+            elif isinstance(arg, A.LitStr):
+                if name == "sep":
+                    sep = arg.value
+                elif name == "end":
+                    end = arg.value
+            else:
+                raise C99UnsupportedError(
+                    "`sep`/`end` must be string literals", node.line
+                )
+        specs: list[str] = []
+        rendered: list[str] = []
+        if getattr(node, "inline_format", False) and isinstance(node.args[0], A.LitStr):
+            template = node.args[0].value
+            pieces = template.split("{}")
+            body = [pieces[0].replace("%", "%%")]
+            for arg, literal in zip(node.args[1:], pieces[1:]):
+                spec, text = self._print_arg(arg, debug)
+                body.append(spec)
+                body.append(literal.replace("%", "%%"))
+                rendered.append(text)
+            fmt = _c_string_literal("".join(body) + end)
+            target = "stderr" if stderr else "stdout"
+            call = f"fprintf({target}, {fmt}"
+            if rendered:
+                call += ", " + ", ".join(rendered)
+            return call + ")"
+        for arg in values:
+            spec, text = self._print_arg(arg, debug)
+            specs.append(spec)
+            rendered.append(text)
+        pieces: list[str] = []
+        for index, (spec, _text) in enumerate(zip(specs, rendered)):
+            if index:
+                pieces.append(sep.replace("%", "%%"))
+            pieces.append(spec)
+        pieces.append(end)
+        fmt = _c_string_literal("".join(pieces))
+        target = "stderr" if stderr else "stdout"
+        call = f"fprintf({target}, {fmt}"
+        if rendered:
+            call += ", " + ", ".join(rendered)
+        call += ")"
+        return call
+
     def _call(self, node: A.Call) -> str:
+        if isinstance(node.func, A.Ident):
+            printed = self._print_builtin(node)
+            if printed is not None:
+                return printed
         if isinstance(node.func, A.Path):
             segments = node.func.segments
             if segments in (["std", "cmp", "max"], ["std", "cmp", "min"]):

@@ -104,4 +104,4 @@ def test_a_type_without_deref_keeps_the_identity_fallback(capsys):
     """Recorded as a divergence: Rust refuses this, this lane returns the value."""
     _run(NO_DEREF)
 
-    assert capsys.readouterr().out.splitlines() == ["Plain(inner=1)"]
+    assert capsys.readouterr().out.splitlines() == ["Plain { inner: 1 }"]

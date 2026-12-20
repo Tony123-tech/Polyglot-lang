@@ -1353,6 +1353,36 @@ class _ExpressionInferrer:
             # The callee is the last segment: `std::cmp::max` calls `max`.
             name = func.segments[-1]
             explicit_args = list(func.generic_args)
+        if name in {"print", "println", "eprint", "eprintln", "print_debug"}:
+            named = list(call.arg_names) + [None] * (
+                len(call.args) - len(call.arg_names)
+            )
+            seen_named = False
+            for arg_name, arg in zip(named, call.args):
+                if arg_name is None:
+                    if seen_named:
+                        self._report(
+                            _API_ERROR,
+                            f"`{name}` takes its values before `sep` and `end`",
+                            arg,
+                        )
+                    self._infer(arg, env)
+                    continue
+                seen_named = True
+                if arg_name not in {"sep", "end"}:
+                    self._report(
+                        _API_ERROR,
+                        f"`{name}` has no `{arg_name}` argument; only `sep` "
+                        "and `end` are available",
+                        arg,
+                    )
+                elif not isinstance(arg, ast.LitStr):
+                    self._report(
+                        _API_ERROR,
+                        f"`{arg_name}` must be a string literal",
+                        arg,
+                    )
+            return _atomic("()")
         if name is not None and name in self.signatures:
             params, ret, generics = self.signatures[name]
             mapping = {

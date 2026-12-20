@@ -275,7 +275,7 @@ fn main() {
 
 
 def test_btreemap_is_ordered_and_counted(capsys):
-    assert _run(BTREE_MAP, capsys) == ["2", "['a', 'b']", "1"]
+    assert _run(BTREE_MAP, capsys) == ["2", '["a", "b"]', "1"]
 
 
 # ---- BinaryHeap ------------------------------------------------------------
@@ -295,7 +295,7 @@ fn main() {
 
 
 def test_binary_heap_is_a_max_heap(capsys):
-    assert _run(BINARY_HEAP, capsys) == ["3", "9", "5", "False"]
+    assert _run(BINARY_HEAP, capsys) == ["3", "9", "5", "false"]
 
 
 def test_binary_heap_pop_on_empty_is_none(capsys):
@@ -306,7 +306,7 @@ fn main() {
     print(h.peek().is_none());
 }
 """
-    assert _run(source, capsys) == ["True", "True"]
+    assert _run(source, capsys) == ["true", "true"]
 
 
 def test_binary_heap_sorted_vec_and_clear(capsys):
@@ -345,7 +345,7 @@ fn main() {
 
 
 def test_once_lock_initialises_once(capsys):
-    assert _run(ONCE_LOCK, capsys) == ["True", "42", "42", "42"]
+    assert _run(ONCE_LOCK, capsys) == ["true", "42", "42", "42"]
 
 
 def test_rust_emits_once_lock():

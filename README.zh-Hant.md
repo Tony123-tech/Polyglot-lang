@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=905d92bd80e4 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=481b0dc2d853 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5095%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5099%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -68,6 +68,12 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
   byte `len`，喺有聲稱嘅 lane 上面真係跑；list/dictionary comprehension 亦喺
   Python 同 native 上面 lower 成有測試嘅 iterator chain。逐 lane 矩陣同拒絕清單喺
   [docs/language-edges.md](docs/language-edges.md)。
+  [docs/language-edges.md](docs/language-edges.md)。
+- **print 係語言嘅一部分。** `print(1, "hello", true)`、
+  `print(1, 2, 3, sep = " | ", end = "!")`、`print("x = {x}")`、寫去 stderr 嘅
+  `eprint`，同埋睇結構嘅 `print_debug`，都係內建呼叫形式，唔係後端自己估嘅
+  helper。參數以借用方式傳入，所以同一個值印兩次合法；Python、native、c99 同
+  wasm 對布林、浮點同共同標量子集輸出一致。見 [SPECIFICATION.md](SPECIFICATION.md) 8.27。
 - **冇 toolkit 喺底層嘅 GUI stack。** `std:gui` 係 opt-in：packed-ARGB 軟件
   raster、內嵌 8x8 bitmap 字型與外部 `.fnt`/XBM/BDF 字型載入器、panel/label/button/text-box 樹，連 column/grid
   排版、拖曳手勢、tween 動畫、漸變、hit testing、focus、鍵盤路由同 PPM 截圖。`polyglot window` 經 C presenter 開真 X11 窗口；Win32
@@ -136,8 +142,8 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？由 `polyglot new` 開始，然後讀 [GUIDE.md](GUIDE.md)。
 
-**目前測試狀態：** 5095 passed, 0 skipped, 850 deselected
-（`pytest -q`，收集到 5945 個之中跑 5095 個；喺 8 核 VM 上大約二十分鐘，`cargo`
+**目前測試狀態：** 5099 passed, 0 skipped, 850 deselected
+（`pytest -q`，收集到 5949 個之中跑 5099 個；喺 8 核 VM 上大約二十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`

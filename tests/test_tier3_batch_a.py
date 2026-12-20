@@ -354,8 +354,8 @@ def test_vecdeque_end_operations_in_order(capsys: pytest.CaptureFixture) -> None
         "3",
         "Some(0)",
         "Some(2)",
-        "False",
-        "True",
+        "false",
+        "true",
     ]
 
 
@@ -369,7 +369,7 @@ def test_vecdeque_iterates_from_the_front(capsys: pytest.CaptureFixture) -> None
 
 def test_derived_ord_orders_by_field(capsys: pytest.CaptureFixture) -> None:
     _run(DERIVE_ORD)
-    assert capsys.readouterr().out.split() == ["True", "False", "False"]
+    assert capsys.readouterr().out.split() == ["true", "false", "false"]
 
 
 def test_ordering_a_struct_without_ord_is_e001() -> None:

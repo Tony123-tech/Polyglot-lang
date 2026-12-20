@@ -76,6 +76,7 @@ fn main() -> i64 {
         "start",
         "\n",
         "42",
+        "\n",
         "true",
         "\n",
         "done",
@@ -226,4 +227,4 @@ def test_cli_run_flushes_host_output(tmp_path, capsys) -> None:
         encoding="utf-8",
     )
     assert main(["run", str(source), "--backend", "wasm"]) == 0
-    assert capsys.readouterr().out == "from wasm\n420\n"
+    assert capsys.readouterr().out == "from wasm\n42\n0\n"

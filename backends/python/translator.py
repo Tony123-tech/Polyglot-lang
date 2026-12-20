@@ -2787,12 +2787,70 @@ def _raise(value, *, line=None, col=None):
     raise value
 
 
+def _runtime_print_text(value, debug=False):
+    """Render one `print` value the way the native lane renders it."""
+    if debug:
+        return _runtime_debug(value)
+    written = getattr(type(value), "__dict__", {}).get("fmt")
+    if callable(written):
+        return str(value.fmt())
+    if isinstance(value, (list, tuple, dict, set, frozenset)):
+        return _runtime_debug(value)
+    fields = getattr(type(value), "__dataclass_fields__", None)
+    if fields:
+        return _runtime_debug(value)
+    if value is None:
+        return "None"
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        if value.is_integer() and abs(value) < 1e16:
+            return str(int(value))
+    return _fmt(value)
+
+
+def _builtin_format(fmt, values):
+    """Fill `{}` holes in a print format string."""
+    from string import Formatter
+
+    parts = []
+    index = 0
+    for literal, _field, spec, _conv in Formatter().parse(fmt):
+        parts.append(literal)
+        if _field is None:
+            continue
+        value = values[index]
+        index += 1
+        if spec:
+            parts.append(format(value, spec))
+        else:
+            parts.append(_runtime_print_text(value))
+    return "".join(parts)
+
+
+def _builtin_print(values, sep=" ", end="\n", debug=False, stderr=False):
+    """Backend for `print`, `eprint` and `print_debug`."""
+    text = sep.join(_runtime_print_text(value, debug) for value in values)
+    stream = sys.stderr if stderr else sys.stdout
+    stream.write(text + end)
+    stream.flush()
+
+
 def _fmt(value):
     """The text a format-string hole contributes, matching how print shows it."""
     if value is True:
         return "true"
     if value is False:
         return "false"
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        if value.is_integer() and abs(value) < 1e16:
+            return str(int(value))
     return str(value)
 
 
@@ -4685,6 +4743,8 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns.update(_FS_HOST_FUNCTIONS)
     ns["_panic"] = _runtime_panic
     ns["_rust_debug"] = _runtime_debug
+    ns["_builtin_print"] = _builtin_print
+    ns["_builtin_format"] = _builtin_format
     ns["_rust_display"] = _runtime_display
     ns["_polyglot_copy"] = _runtime_struct_copy
     ns["_polyglot_move"] = _runtime_move
@@ -13089,6 +13149,78 @@ class Translator:
             loop,
         ]
 
+    _PRINT_BUILTINS: ClassVar[dict[str, tuple[bool, bool, bool]]] = {
+        "print": (False, False, False),
+        "println": (False, False, False),
+        "eprint": (False, True, False),
+        "eprintln": (False, True, False),
+        "print_debug": (False, False, True),
+    }
+
+    def _translate_print_builtin(self, call: Call) -> ast.expr:
+        """Lower `print(...)` and friends, including `sep`/`end` keywords."""
+        assert isinstance(call.func, Ident)
+        _newline, stderr, debug = self._PRINT_BUILTINS[call.func.name]
+        values: list[ast.expr] = []
+        sep = " "
+        end = "\n"
+        named_seen = False
+        names = list(call.arg_names) + [None] * (len(call.args) - len(call.arg_names))
+        for index, (name, arg) in enumerate(zip(names, call.args)):
+            if name is None:
+                if named_seen:
+                    raise TranslateError(
+                        f"`{call.func.name}` takes positional values before "
+                        "`sep` and `end`",
+                        arg.line,
+                        arg.col,
+                        getattr(arg, "span", None),
+                    )
+                values.append(self.translate_expr(arg))
+                continue
+            named_seen = True
+            if name not in {"sep", "end"}:
+                raise TranslateError(
+                    f"`{call.func.name}` does not take a `{name}` argument; "
+                    "only `sep` and `end` are available",
+                    arg.line,
+                    arg.col,
+                    getattr(arg, "span", None),
+                )
+            if not isinstance(arg, LitStr):
+                raise TranslateError(
+                    f"`{name}` must be a string literal so both lanes can "
+                    "build the same output",
+                    arg.line,
+                    arg.col,
+                    getattr(arg, "span", None),
+                )
+            if name == "sep":
+                sep = arg.value
+            else:
+                end = arg.value
+        if getattr(call, "inline_format", False) and values:
+            rendered = ast.Call(
+                func=ast.Name(id="_builtin_format", ctx=ast.Load()),
+                args=[
+                    ast.Constant(value=call.args[0].value),
+                    ast.List(elts=values[1:], ctx=ast.Load()),
+                ],
+                keywords=[],
+            )
+            values = [rendered]
+        return ast.Call(
+            func=ast.Name(id="_builtin_print", ctx=ast.Load()),
+            args=[
+                ast.List(elts=values, ctx=ast.Load()),
+                ast.Constant(value=sep),
+                ast.Constant(value=end),
+                ast.Constant(value=debug),
+                ast.Constant(value=stderr),
+            ],
+            keywords=[],
+        )
+
     def translate_expr(self, e: Expr) -> ast.expr:
         if isinstance(e, Yield):
             return ast.Yield(
@@ -13458,6 +13590,8 @@ class Translator:
                 folded = self._fold_const_call(e)
                 if folded is not None:
                     return folded
+            if isinstance(e.func, Ident) and e.func.name in self._PRINT_BUILTINS:
+                return self._translate_print_builtin(e)
             if isinstance(e.func, Ident) and e.func.name in self.foreign_fns:
                 # A foreign declaration carries a signature but no body. The
                 # call is checked here, at the one place its shape is known,

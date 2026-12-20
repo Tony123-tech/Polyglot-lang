@@ -156,6 +156,16 @@ BORROWING_MACROS = {
     "debug_assert_ne",
 }
 
+# Bare print intrinsics borrow their arguments; a user signature with the
+# same name still wins because `_call` checks `functions` first.
+BORROWING_CALLS = {
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "print_debug",
+}
+
 
 class MoveError(Exception):
     """A use of a value that was moved (or partially moved) earlier."""
@@ -920,6 +930,10 @@ class MoveChecker:
             callee = callee.inner
         if isinstance(callee, Ident):
             sig = self.functions.get(callee.name)
+            if sig is None and callee.name in BORROWING_CALLS:
+                for arg in expr.args:
+                    self._eval(arg)
+                return None
             return self._apply(sig, expr.args)
         if isinstance(callee, Path):
             segments = callee.segments

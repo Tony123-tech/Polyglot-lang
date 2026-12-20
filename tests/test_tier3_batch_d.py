@@ -70,7 +70,7 @@ fn main() {
 
 
 def test_text_search_answers_with_a_number_not_an_error(capsys):
-    assert _run(TEXT_SEARCH, capsys) == ["2", "4", "True", "-1"]
+    assert _run(TEXT_SEARCH, capsys) == ["2", "4", "true", "-1"]
 
 
 TEXT_EDIT = """
@@ -186,7 +186,7 @@ fn main() {
 
 
 def test_sequence_search_mirrors_text_search(capsys):
-    assert _run(SEQ_SEARCH, capsys) == ["True", "1", "2", "-1"]
+    assert _run(SEQ_SEARCH, capsys) == ["true", "1", "2", "-1"]
 
 
 SEQ_PREDICATES = """
@@ -201,7 +201,7 @@ fn main() {
 
 
 def test_sequence_predicates_and_fold(capsys):
-    assert _run(SEQ_PREDICATES, capsys) == ["True", "4", "3", "4321"]
+    assert _run(SEQ_PREDICATES, capsys) == ["true", "4", "3", "4321"]
 
 
 SEQ_AT_OUT_OF_RANGE = """
@@ -231,7 +231,7 @@ fn main() {
 
 
 def test_float_constants_are_known_at_translation_time(capsys):
-    assert _run(FLOAT_CONSTANTS, capsys) == ["True"] * 6
+    assert _run(FLOAT_CONSTANTS, capsys) == ["true"] * 6
 
 
 FLOAT_ROUNDING = """
@@ -247,7 +247,7 @@ fn main() {
 
 
 def test_float_rounding_and_roots(capsys):
-    assert _run(FLOAT_ROUNDING, capsys) == ["2", "3", "3", "-2", "3.0", "3.0"]
+    assert _run(FLOAT_ROUNDING, capsys) == ["2", "3", "3", "-2", "3", "3"]
 
 
 NUMBER_HELPERS = """
@@ -265,7 +265,7 @@ fn main() {
 
 
 def test_numeric_helpers(capsys):
-    assert _run(NUMBER_HELPERS, capsys) == ["7", "-1", "0", "9", "8.0", "5.0", "3", "4"]
+    assert _run(NUMBER_HELPERS, capsys) == ["7", "-1", "0", "9", "8", "5", "3", "4"]
 
 
 NUMBER_FORMAT = """
@@ -381,10 +381,10 @@ def test_json_parse_answers_by_accessor(capsys):
     assert _run(JSON_DOCUMENT, capsys) == [
         "tony",
         "3",
-        "True",
+        "true",
         "1",
         "2",
-        "False",
+        "false",
         "3",
         '[{"name": "tony", "n": 3, "ok": true}, 1, 2]',
     ]
@@ -412,13 +412,13 @@ fn main() {
 
 def test_json_predicates_follow_the_document(capsys):
     assert _run(JSON_KINDS, capsys) == [
-        "True",
-        "True",
-        "True",
-        "True",
-        "True",
-        "True",
-        "True",
+        "true",
+        "true",
+        "true",
+        "true",
+        "true",
+        "true",
+        "true",
         "1",
     ]
 
@@ -563,7 +563,7 @@ fn main() {
 
 
 def test_set_names_the_hash_set(capsys):
-    assert _run(SET_ALIAS, capsys) == ["2", "True", "False"]
+    assert _run(SET_ALIAS, capsys) == ["2", "true", "false"]
 
 
 ARRAY_ALIAS = """

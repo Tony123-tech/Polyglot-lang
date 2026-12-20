@@ -21,6 +21,7 @@ import dataclasses
 import compiler.core.ast_nodes as ast
 
 _FORMAT_MACROS = {"println", "print", "eprintln", "eprint", "format"}
+_PRINT_CALLS = {"println", "print", "eprintln", "eprint"}
 
 
 def _is_identifier(text: str) -> bool:
@@ -86,6 +87,21 @@ def _walk(value: object) -> None:
             fmt.value = text
             for name in names:
                 value.args.append(ast.Ident(fmt.line, fmt.col, name))
+    if (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Ident)
+        and value.func.name in _PRINT_CALLS
+        and len(value.args) == 1
+        and isinstance(value.args[0], ast.LitStr)
+    ):
+        fmt = value.args[0]
+        text, names = rewrite_format(fmt.value)
+        if names:
+            fmt.value = text
+            for name in names:
+                value.args.append(ast.Ident(fmt.line, fmt.col, name))
+            value.arg_names = list(value.arg_names) + [None] * len(names)
+            value.inline_format = True
     if isinstance(value, ast.Node):
         for field in dataclasses.fields(value):
             if field.name == "span":

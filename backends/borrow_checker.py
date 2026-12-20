@@ -4,7 +4,7 @@ import threading
 from dataclasses import fields, is_dataclass
 from typing import Any
 
-from backends.move_check import BORROWING_MACROS, MoveError
+from backends.move_check import BORROWING_CALLS, BORROWING_MACROS, MoveError
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
@@ -602,6 +602,11 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 if isinstance(a, Ident):
                     return consume(a.name, "drop", e)
                 return v_expr(a)
+            if isinstance(e.func, Ident) and e.func.name in BORROWING_CALLS:
+                v_expr(e.func)
+                for a in e.args:
+                    v_expr(a)
+                return
             v_expr(e.func)
             for a in e.args:
                 if isinstance(a, Unary) and a.op in {"&", "&mut"}:

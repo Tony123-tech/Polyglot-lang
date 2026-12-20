@@ -45,6 +45,7 @@ const imports = {
     env: {
         __poly_print_i64: (v) => out.push(String(v)),
         __poly_print_bool: (v) => out.push(v ? "true" : "false"),
+        __poly_print_f64: (v) => out.push(Number.isInteger(v) ? String(v) : String(v)),
         __poly_print_str: (p, n) => out.push(decode(p, n)),
         __poly_print_newline: () => out.push("\n"),
     },
@@ -89,7 +90,7 @@ def test_module_runs_under_node_webassembly(tmp_path) -> None:
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout)
     assert payload["run"] == 3
-    assert payload["out"] == ["hi", "\n", "7"]
+    assert payload["out"] == ["hi", "\n", "7", "\n"]
     assert payload["echoed"] == "from js!"
 
 

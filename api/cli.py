@@ -1609,9 +1609,7 @@ fn add(a: i64, b: i64) -> i64 { a + b }
 fn twice(x: i64) -> i64 { add(x, x) }
 
 fn main() -> i64 {
-    print("twice(3) = ");
-    print(twice(3) as String);
-    print("\n");
+    print("twice(3) =", twice(3));
     twice(3)
 }
 """,

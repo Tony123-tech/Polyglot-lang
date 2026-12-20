@@ -890,6 +890,41 @@ every claim here.
   “source shipped, not executed here” in `docs/std-gui.md` and
   `docs/backends.md`.
 
+### 8.27 Print and display builtins
+
+- **8.27.1** `print`, `println`, `eprint`, `eprintln` and `print_debug` are
+  builtin call forms, not library functions. Each takes zero or more positional
+  values, a literal `sep` (default one space) and a literal `end` (default one
+  newline). `eprint`/`eprintln` write to standard error; the others write to
+  standard output. `print_debug` renders aggregates with their structure, while
+  `print` renders scalars and strings as text.
+- **8.27.2** Positional values MUST precede `sep` and `end`. `sep` and `end`
+  MUST be string literals, because the native lane needs the separator at compile
+  time; an unknown keyword or a positional value after a keyword is `E003`.
+  Passing `sep` or `end` positionally is not special: those strings are ordinary
+  values.
+- **8.27.3** A single string argument MAY contain `{name}` holes; each hole is
+  filled with `name` in the enclosing scope. Formatting specs (`{name:spec}`)
+  are passed through where the lane supports them. Holes holding expressions
+  are Deferred; `{a + b}` is not a hole today.
+- **8.27.4** Python and native lanes print every scalar, `String` and aggregate
+  the language enables, and agree on `true`/`false`, integral floats and
+  structural container output. The c99 lane prints scalars and strings and
+  rejects aggregate values with `E003`; the wasm lane prints scalars, strings
+  and the structural aggregates it already materialises, and reports `eprint`
+  as unavailable because its host has no stderr import.
+- **8.27.5** `print` borrows its arguments; `print(v); print_debug(v);` MUST be
+  accepted. The builtin returns unit, so it may be used as a statement or in a
+  block position. A fallible `Result<(), IOError>` form and user-defined
+  `Display`/`Debug` traits remain Deferred; a type without a printable shape is
+  rejected by the lane rather than printed as a Python `repr`.
+
+**Acceptance criteria**
+
+- `tests/test_print_builtins.py` covers multiple values, `sep`, `end`,
+  interpolation, booleans, floats, `print_debug` borrowing a `Vec`, `eprint` on
+  stderr, and the scalar subset shared with c99/wasm.
+
 ## 9. Toolchain and Delivery
 
 - **9.1** The toolchain MUST include a lexer, a parser, an AST, both backends, diagnostics that map native errors to source positions, and a module mechanism.
@@ -2194,7 +2229,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5095 passed, 0 skipped, 850 deselected, 5945 collected (about
+- `pytest -q`: 5099 passed, 0 skipped, 850 deselected, 5949 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug
