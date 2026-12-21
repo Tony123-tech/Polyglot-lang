@@ -242,3 +242,102 @@ def test_both_timing_out_skips_the_retry(monkeypatch) -> None:
     outcome = fast_fuzz._run_case((0, source, "loop_forever", "control_flow", ()))
     assert calls == [fast_fuzz.STEP_SECONDS], "no retry when both sides hang"
     assert outcome.status == "both_hang", outcome.status
+
+
+def _suspect(source: str, *, name: str = "probe", feature: str = "control_flow"):
+    return fast_fuzz.Outcome(
+        0,
+        "suspect",
+        "lane_hang",
+        "did not finish",
+        "deadbeef",
+        source,
+        name,
+        feature,
+        (),
+    )
+
+
+def test_a_timeout_alone_is_cleared_once_the_pool_is_gone() -> None:
+    """The budget is wall clock, so a preempted worker misses it while looping.
+
+    The pool is torn down before this runs, so nothing competes for the cores
+    and the same case finishes at once -- which means the timeout was the
+    harness, not the program.
+    """
+    verdicts = fast_fuzz._confirm_hangs(
+        [
+            _suspect(
+                "fn main() -> i64 {\n    let mut n = 0;\n    n = n + 1;\n    n\n}\n"
+            )
+        ],
+        seconds=15.0,
+    )
+    assert [item.status for item in verdicts] == ["timeout_cleared"], verdicts
+
+
+def test_a_program_that_really_loops_stays_a_hang(monkeypatch) -> None:
+    """A second timeout, with nothing else on the machine, is a real hang.
+
+    The re-run is what makes the verdict trustworthy, so it has to keep the
+    timeout when the program itself never finishes.
+    """
+    monkeypatch.setattr(
+        fast_fuzz,
+        "_execute",
+        lambda text, *, run_main, seconds: {
+            "kind": "timeout",
+            "stdout": "",
+            "value": None,
+            "detail": "",
+        },
+    )
+    verdicts = fast_fuzz._confirm_hangs(
+        [_suspect("fn main() -> i64 {\n    loop { }\n    0\n}\n")], seconds=0.5
+    )
+    assert [item.status for item in verdicts] == ["candidate"], verdicts
+    assert verdicts[0].kind == "lane_hang"
+
+
+def test_emitted_code_the_host_rejects_is_a_crash_not_a_cleared_timeout(
+    monkeypatch,
+) -> None:
+    """A `SyntaxError` out of the lane is a defect, so it must not be dropped.
+
+    An empty block body used to emit `if (x > 0):` with nothing under it, and
+    `exec` raised `IndentationError`; the re-run saw "not a timeout" and filed
+    the case as cleared. That is how a real emitter bug stays invisible.
+    """
+    monkeypatch.setattr(
+        fast_fuzz,
+        "_execute",
+        lambda text, *, run_main, seconds: {
+            "kind": "raise",
+            "stdout": "",
+            "value": None,
+            "detail": "IndentationError: expected an indented block",
+        },
+    )
+    verdicts = fast_fuzz._confirm_hangs([_suspect("fn main() -> i64 { 1 }\n")])
+    assert [item.status for item in verdicts] == ["candidate"], verdicts
+    assert verdicts[0].kind == "lane_crash"
+    assert "IndentationError" in verdicts[0].detail
+
+
+def test_the_oracle_refuses_a_unit_condition_before_translating() -> None:
+    """`run` rejects a unit-valued condition as `E003`; so must the oracle.
+
+    The reference used to lower it to `int(None)` and report the TypeError as a
+    divergence with the lane blamed, which buried the front-end diagnostic.
+    """
+    fast_fuzz._init_worker(0)
+    source = (
+        "fn main() -> i64 {\n"
+        "    let mut t = 0;\n"
+        "    while if 99 > 100 { t = t + 1; }\n"
+        "    { t }\n"
+        "}\n"
+    )
+    program = fast_fuzz.Parser(fast_fuzz.Lexer(source).lex()).parse_program()
+    outcome = fast_fuzz._reference(program)
+    assert outcome["kind"] == "refused", outcome

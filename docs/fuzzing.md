@@ -236,13 +236,45 @@ normalised, so the same defect reached by two mutations is one line.
 | `unchecked_error` | the lane emitted Python that fails at run time |
 | `c99_*` / `sanitizer_fail` | the C lane's share of the same questions |
 
-`lane_hang` is the one kind that is re-checked before it counts: the per-case
-budget is wall clock (`STEP_SECONDS = 0.25`), so a worker the OS descheduled
-past it reports a timeout with nothing looping. A lone lane timeout is re-run
-once with `RETRY_SECONDS = 3.0`, and only a second timeout is reported — if the
-re-run finishes, the case goes on to the ordinary output comparison. A
-`both_hang` case is not re-run, so the generous budget is only ever spent on a
-result that could be a defect. `tests/test_fast_fuzz.py` pins both directions.
+`lane_hang` is the one kind that is checked twice, and twice is not optional.
+The per-case budget is wall clock (`STEP_SECONDS = 0.25`), and a worker the OS
+descheduled past it reports a timeout with nothing looping at all. A lone lane
+timeout is re-run inline with `RETRY_SECONDS = 3.0`; if that finishes, the case
+goes on to the ordinary output comparison.
+
+An inline re-run is not enough on a busy box, and the 2026-12-20 sweep is what
+proved it: a 50 000-case run on two cores reported six `lane_hang` cases, and
+every one of them finished in 0.16–0.20 s when re-run alone. Under eight
+workers on two cores the inline retry is itself preempted, so it timed out for
+the same reason the first attempt did and confirmed its own false positive. The
+timeout is therefore reported as `suspect` and recorded rather than counted;
+when the pool is torn down, `_confirm_hangs` re-emits each suspect and runs it
+serially with `VERIFY_SECONDS = 15.0` and nothing competing for the cores. Only
+that second timeout is a `lane_hang`.
+
+The serial pass distinguishes three endings, because "not a timeout" is not the
+same as "nothing to see": `timeout` stays a candidate, `raise` becomes a
+`lane_crash` candidate — emitted code the host rejects is a defect of its own,
+and the empty-suite defect below only surfaced after this split — and reaching
+the output comparison means `timeout_cleared`.
+
+A `both_hang` case still spends no budget: if neither side finishes there is no
+disagreement to explain. `tests/test_fast_fuzz.py` pins the cleared, the
+confirmed and the crash verdict, and `tests/test_empty_suite.py` pins the
+emitter bug that made the third verdict necessary.
+
+One asymmetry is worth stating because it cost a sweep: the oracle must ask the
+front end the same questions `polyglot run` asks. It used to call
+`typecheck_assignment_diagnostics` alone, so a program `run` rejects with
+`E003` — ``if`` used where a `bool` is required, `while if 99 > 100 { .. }` —
+was still translated by the reference, which lowered the unit condition to
+`int(None)` and raised `TypeError`. The lane ran the same program and returned
+the right answer, and the report blamed the lane for a divergence that was the
+oracle executing a program the compiler refuses. `_reference` now runs
+`check_array_lengths` and `check_foundations` first and answers `refused`, which
+is the only verdict that keeps "the reference refused" and "the reference
+crashed" apart. Whenever a diagnostic is added to `run`, it belongs in the
+oracle in the same commit.
 
 `oracle_hole`, `both_raise`, `both_hang`, `reference_refused`, `invalid_hang`,
 `leak_expected` and `expected` are statuses, not bugs. `expected` comes from

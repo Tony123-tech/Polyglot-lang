@@ -5670,6 +5670,78 @@ is left open because the fix spans both lowerings. Every one of them came with
 a `.poly` file under `build/fuzz/`, and the seed that produced it stayed in
 `tools/fuzz_targets.py`, so the regression is one `--baseline` away.
 
+## Seven fuzz findings, of which three were the harness talking
+
+A 50 000-case fast sweep reported `distinct bugs: 7` -- two
+`runtime_divergence` sharing one fingerprint and six `lane_hang`. Eight
+candidate files, all reproducible. None of the seven was a wrong answer, and
+the sweep as a whole still turned up a real language defect, which is the
+useful part of the story: a fuzzer's reports are evidence, not verdicts.
+
+**The six hangs were the harness.** Every candidate was emitted and run on its
+own: `rc=0` in 0.16-0.27 s including interpreter start-up, for programs whose
+own work is milliseconds. The reported `lane_hang` cases were a `&mut` borrow
+pair, a record update, `while let Some(x) = source.pop()`, an index read, a
+`match` on `Option`, and an optional-chain read -- nothing with a loop that
+could fail to terminate. The budget is `STEP_SECONDS = 0.25` of wall clock and
+the sweep runs eight workers across two cores, so a worker that is descheduled
+misses the deadline with a program that would finish instantly. The existing
+inline retry (`RETRY_SECONDS = 3.0`) runs inside the same oversubscribed pool
+and is preempted for the same reason, so it confirmed the false positive
+instead of refuting it.
+
+The fix is to move the decision out of the contended phase: a lane timeout now
+reports `suspect`, and the case is not counted until the pool is torn down and
+`_confirm_hangs` re-emits it and runs it serially with `VERIFY_SECONDS = 15.0`.
+Only a timeout with the machine otherwise idle is a `lane_hang`. The same pass
+votes `raise` into `lane_crash` rather than clearing it, because emitted code
+the host rejects is a defect of its own -- and that branch is what surfaced the
+third finding.
+
+**The two divergences were the oracle, not the lane.** Both candidates put a
+unit-valued `if` in a condition position (`while if 99 > 100 { .. }`). `polyglot
+run` rejects that with `E003` -- "condition has no value, give it a `bool`" --
+but `_reference` only called `typecheck_assignment_diagnostics`, so the oracle
+translated a program the CLI refuses, the unit condition lowered to a
+`None` where an `int` was expected, and the reference raised `TypeError` while
+the lane produced a value. The report then described the lane as diverging from
+a crash that only the oracle could produce. `_reference` now runs
+`check_array_lengths` and `check_foundations` -- the same gates `_load_program`
+applies -- and answers `refused`.
+
+**The real defect: an empty block emitted no statement.** Chasing the `raise`
+branch of the new confirmation turned up `if x > 0 { }` compiling to
+
+```python
+if (x > 0):
+return x
+```
+
+on the Python lane, which is an `IndentationError` at `exec`. Empty bodies are
+legal Polyglot everywhere a block is -- `if`, `else`, `while`, `for`, and an arm
+spelled `1 => { },` -- and the reference backend had the same hole in a worse
+place: its match lowering built `ast.If(body=[])`, so `compile()` failed with
+the bare `ValueError: empty body on If` that reached the user as
+`error: empty body on If / note: ValueError`, with no source position. Both
+sides now emit `pass`: `Emitter.mark()`/`since()` let the lane measure whether a
+suite produced a line and append `pass` when it did not (which also covers the
+`defer`-only block, whose marker is not a statement), and the reference inserts
+`ast.Pass()` for an empty arm body. The C99 lane already emitted `;` and is
+pinned so it stays that way.
+
+A fresh 50 000-case sweep now reports `distinct bugs: 0`, `agree=40362`,
+`both_hang=220`, no `candidate` and no `suspect`. `tests/test_empty_suite.py`
+holds the shapes on both Python paths and the C99 lane; `tests/test_fast_fuzz.py`
+holds the three verdicts of the serial confirmation and the oracle gate.
+
+Lesson: the sweep's two kinds of false report had opposite causes -- a wall
+clock that measures the machine rather than the program, and an oracle that
+asked fewer questions than the product does. The second is the dangerous one,
+because it does not look like noise: it accuses the lane with a specific
+exception and a repro. Any diagnostic added to `run` belongs in `_reference` in
+the same commit, and a timing verdict belongs to a phase with nothing else
+running.
+
 ## Bug records — machine-readable
 
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and

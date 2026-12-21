@@ -737,21 +737,31 @@ class PythonLane(Lane):
         if defers:
             self.out.line("try:")
             with self.out.indent():
-                for stmt in block.stmts:
-                    if not isinstance(stmt, irl.SDefer):
-                        self.stmt(stmt)
-                if tail and block.tail is not None:
-                    self.stmt_expr(block.tail)
+                self.block_suite(block, tail=tail)
             self.out.line("finally:")
             with self.out.indent():
                 for stmt in reversed(defers):
                     self.defer_body(stmt)
             return
+        self.block_suite(block, tail=tail)
+
+    def block_suite(self, block: irl.Block, *, tail: bool) -> None:
+        """Emit a block's statements, with `pass` when there are none.
+
+        Python refuses an empty suite, and an empty block is legal Polyglot:
+        `loop { }`, `if x > 0 { }` and `for i in 0..0 { }` all lower to a header
+        with nothing under it, which Python reads as an `IndentationError` at
+        the next dedented line. A `defer`-only block is the same shape, because
+        the marker is not a statement in the output.
+        """
+        mark = self.out.mark()
         for stmt in block.stmts:
             if not isinstance(stmt, irl.SDefer):
                 self.stmt(stmt)
         if tail and block.tail is not None:
             self.stmt_expr(block.tail)
+        if self.out.since(mark) == 0:
+            self.out.line("pass")
 
     def defer_scan(self, stmts, defers, errdefers) -> None:
         for stmt in stmts:

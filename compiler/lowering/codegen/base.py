@@ -50,6 +50,14 @@ class Emitter:
         for text in texts:
             self.line(text)
 
+    def mark(self) -> int:
+        """A position a caller can measure its own output against."""
+        return len(self._lines)
+
+    def since(self, mark: int) -> int:
+        """How many lines were written after ``mark``."""
+        return len(self._lines) - mark
+
     def blank(self) -> None:
         if self._lines and self._lines[-1] != "":
             self._lines.append("")

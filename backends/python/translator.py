@@ -8843,6 +8843,10 @@ class Translator:
                 body: list[ast.stmt] = self._translate_match_body(
                     arm.body, target, value_position
                 )
+            if not body:
+                # `1 => { },` is a legal arm; CPython rejects an `if` with no
+                # suite, so the empty arm still needs a statement of its own.
+                body = [ast.Pass()]
             for name, value in reversed(list(bindings.items())):
                 body.insert(
                     0,

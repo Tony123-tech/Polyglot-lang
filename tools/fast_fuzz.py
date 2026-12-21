@@ -65,6 +65,10 @@ STEP_SECONDS = 0.25
 # miss the budget without the program looping. The case is re-run once with
 # this budget before it counts as a hang.
 RETRY_SECONDS = 3.0
+# A timeout is only a hang if it survives a re-run with nothing else on the
+# machine. The re-run happens once the worker pool has been torn down, so it is
+# the one measurement in this harness that is not competing for a core.
+VERIFY_SECONDS = 15.0
 CHUNK = 64
 PREFIXES = (
     "expr_",
@@ -293,9 +297,28 @@ def _reference(program: Any) -> dict[str, Any]:
     """
     from backends import get_backend
     from backends.errors import TranslateError
+    from compiler.analysis.array_lengths import check_array_lengths
+    from compiler.analysis.foundations_check import check_foundations
     from compiler.types.framework import typecheck_assignment_diagnostics
 
-    diagnostics = typecheck_assignment_diagnostics(program)
+    checked = None
+    try:
+        # `polyglot run` builds its program through `_load_program`, which runs
+        # these two passes before `_precheck_types`. An oracle that only runs
+        # the inference pass therefore compiles programs `run` refuses, and a
+        # unit condition -- E003 raised by `check_foundations` -- came back as a
+        # reference `TypeError` with the lane blamed for agreeing with `run`.
+        checked = check_array_lengths(program)
+        check_foundations(checked)
+    except Exception as error:  # a diagnostic, not a crash: the reference refuses
+        return {
+            "kind": "refused",
+            "stdout": "",
+            "value": None,
+            "detail": _describe(error),
+        }
+
+    diagnostics = typecheck_assignment_diagnostics(checked or program)
     if diagnostics:
         # `run` refuses these before it translates (``api.cli._precheck_types``),
         # so the oracle has to refuse them too. Otherwise a program the language
@@ -476,14 +499,15 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         )
     if lane["kind"] == "timeout":
         # The budget is wall clock: a worker the OS descheduled misses it
-        # without the program looping, and on a two-core box with four workers
-        # that happens often enough to look like a defect class. Re-run the
-        # case alone with a generous budget; only a second timeout is a hang.
+        # without the program looping. Re-run it here first, then again with the
+        # pool stopped (`_confirm_hangs`); only a timeout with no competition
+        # left is a hang. Six `lane_hang` reports on a two-core Mac were all
+        # programs that finish in 3 ms, so this verdict is the last one to make.
         lane = _execute(text, run_main=True, seconds=RETRY_SECONDS)
     if lane["kind"] == "timeout":
         return Outcome(
             index,
-            "candidate",
+            "suspect",
             "lane_hang",
             "python lane did not finish, the reference did",
             _fingerprint("lane_hang", feature, "hang"),
@@ -558,6 +582,82 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         feature,
         mutations,
     )
+
+
+def _confirm_hangs(
+    suspects: Sequence[Outcome], *, seconds: float = VERIFY_SECONDS
+) -> list[Outcome]:
+    """Decide the timeouts serially, with the worker pool already gone.
+
+    The per-case budget is wall clock, so a worker the OS descheduled reports a
+    timeout without the program looping. That is not hypothetical: a 50 000-case
+    sweep on a two-core Mac reported six `lane_hang`s, and every one of those
+    programs finishes in three milliseconds. A verdict that a machine cannot
+    contradict is worth more than the seconds it costs, so the case is re-run
+    here -- alone -- with a budget ten times the pool's.
+    """
+    verdicts: list[Outcome] = []
+    for suspect in suspects:
+        try:
+            text = driver.emit(
+                driver.lower_text(suspect.source),
+                "python",
+                source_name=f"fuzz_{suspect.index}.poly",
+            )
+        except BaseException as error:  # the lane refuses what it used to run
+            verdicts.append(
+                Outcome(
+                    suspect.index,
+                    "timeout_cleared",
+                    detail=_describe(error),
+                    name=suspect.name,
+                    feature=suspect.feature,
+                )
+            )
+            continue
+        result = _execute(text, run_main=True, seconds=seconds)
+        if result["kind"] == "timeout":
+            verdicts.append(
+                Outcome(
+                    suspect.index,
+                    "candidate",
+                    "lane_hang",
+                    suspect.detail,
+                    suspect.fingerprint,
+                    suspect.source,
+                    suspect.name,
+                    suspect.feature,
+                    suspect.mutations,
+                )
+            )
+        elif result["kind"] == "raise":
+            # Emitted code the host rejects is a defect of its own -- an empty
+            # suite used to be a SyntaxError -- so it must not be filed as a
+            # cleared timeout and lost.
+            verdicts.append(
+                Outcome(
+                    suspect.index,
+                    "candidate",
+                    "lane_crash",
+                    result["detail"],
+                    _fingerprint("lane_crash", suspect.feature, result["detail"]),
+                    suspect.source,
+                    suspect.name,
+                    suspect.feature,
+                    suspect.mutations,
+                )
+            )
+        else:
+            verdicts.append(
+                Outcome(
+                    suspect.index,
+                    "timeout_cleared",
+                    detail=f"finished in under {seconds:g}s with no competition",
+                    name=suspect.name,
+                    feature=suspect.feature,
+                )
+            )
+    return verdicts
 
 
 def _cc_error(stderr: str) -> str:
@@ -893,6 +993,7 @@ def run(
         for case in fuzz_targets.iter_cases(seed, cases, weights)
     )
     deadline = started + seconds
+    suspects: list[Outcome] = []
     pool = mp.Pool(
         processes=max(1, workers), initializer=_init_worker, initargs=(c99_every,)
     )
@@ -901,6 +1002,9 @@ def run(
             _run_chunk, _chunks(specs, CHUNK), chunksize=1
         ):
             for outcome in outcomes:
+                if outcome.status == "suspect":
+                    suspects.append(outcome)
+                    continue
                 report.add(outcome)
                 report.absorb_hits(outcome.hits)
             if time.perf_counter() >= deadline:
@@ -908,6 +1012,8 @@ def run(
     finally:
         pool.terminate()
         pool.join()
+    for verdict in _confirm_hangs(suspects):
+        report.add(verdict)
     report.elapsed = time.perf_counter() - started
     return report
 
