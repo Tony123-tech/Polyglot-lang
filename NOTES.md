@@ -6214,10 +6214,33 @@ attribute's brace the body and the field lookup fails with
 - Area: block scoping of `let` in the Python lane and the reference
 - Symptom: `let x = 1; if x > 0 { let x = x + 1; total = total + x; } total + x` answers 4, not 3: the inner binding is still visible outside the block, and the C lane answers 3
 - Root: the Python lane keeps one flat environment dictionary per function and never restores bindings at a block exit, and the reference backend flattens Python blocks the same way, so the two agree with each other and with neither the language nor the C lane
-- Fixed: false
-- Note-section: Fast differential fuzzing — one sweep, six defects
+- Fixed: true
+- Fix-commit: 3e66669
+- Note-section: A condition must be a `bool`, and a block binding stays in its block
 - Gen-template: none
-- Template-note: an open record with the wrong expected value; the `nested_blocks` seed reports it in `--baseline`, and a generated case would encode the leak as the answer
+- Template-note: the `nested_blocks` seed reports the shape in `--baseline`; `tests/test_block_scoping.py` pins the `if`/`while`/`for`/`loop` cases with `break` and `continue`, and a generated case would freeze one of them
+<!-- END BUG -->
+
+<!-- BUG: unit-if-as-condition -->
+- Area: front-end condition typing, `if`/`while` conditions (`_require_condition`)
+- Symptom: `if if 3 > 100 { .. } { total + x }` passed `check`, then `polyglot run` died with `TypeError: int() argument must be a string, a bytes-like object or a real number, not 'NoneType'` while the shared lane answered `None`; the fuzzer reported it as `runtime_divergence` 21 times in a 50 000-case sweep
+- Root: an `if` without `else` answers `()`, but `_infer(cond, env, bool)` passes `bool` down as `expected` and the `IfExpr` branch never unifies against it, so the unit read as `bool` at the condition site; the reference then rendered the condition as `int(...)` and the lane as `if None:` or `while None:`; the fuzzer's oracle translated without the front end's verdict, so the same program was scored as a reference crash with the lane blamed
+- Fixed: true
+- Fix-commit: 3e66669
+- Note-section: A condition must be a `bool`, and a block binding stays in its block
+- Gen-template: none
+- Template-note: the shape is a condition whose source has no value, which the mutation set already reaches (`wrap_block` + `conditions`); a fixed template would pin one nesting depth
+<!-- END BUG -->
+
+<!-- BUG: fuzz-lane-timeout-preemption -->
+- Area: `tools/fast_fuzz.py` per-case budget
+- Symptom: `lane_hang` candidates whose programs run in three milliseconds when re-run alone; three of them in a 50 000-case sweep on a two-core box with four workers, two on the Mac with two workers
+- Root: the per-case budget is wall clock (`STEP_SECONDS = 0.25`), so a worker the OS descheduled past the budget reports a timeout without the program looping; a single `lane_hang` is now re-run once with `RETRY_SECONDS = 3.0` and only a second timeout counts
+- Fixed: true
+- Fix-commit: 3e66669
+- Note-section: A condition must be a `bool`, and a block binding stays in its block
+- Gen-template: none
+- Template-note: the defect is in the harness, not in a program shape; a generated case cannot reproduce a scheduler decision
 <!-- END BUG -->
 
 <!-- BUG: negative-index-wraps -->
