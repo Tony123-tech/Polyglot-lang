@@ -5882,6 +5882,17 @@ when the rule lands.
 - Template-note: pinned by `tests/test_return_context.py`, which compiles both lanes for `return Err(..)` and `return None` and compares with the reference
 <!-- END BUG -->
 
+<!-- BUG: option-question-runtime-panic -->
+- Area: `backends/python/translator.py`, `_Option.__try__`
+- Symptom: `fn main() -> i64 { let o: Option<i64> = Some(4); let n = o?; n }` passed `check` and printed `4` through the shared lowering's Python lane, but the reference raised `E014` -- "`?` cannot unwrap an `Option`; use `guard let` or `match`"
+- Root: `_Option.__try__` refused the shape outright, on a comment that claimed `compiler/analysis/question_marks.py` rejects it first; that checker only rejects the mixed carrier, and `SPECIFICATION.md` 5.2.1 plus 10.223 make an `Option` operand in an `Option` function legal
+- Fixed: true
+- Fix-commit: 9ba2cb2
+- Note-section: `?` on an `Option`: five more seeds, and a rule the runtime had backwards
+- Gen-template: none
+- Template-note: a language rule, pinned by `tests/test_combinators.py::test_option_question_mark_propagates_none`, which asserts `some=9` and `none2` on every backend that runs
+<!-- END BUG -->
+
 <!-- BUG: fuzz-oracle-skips-foundations -->
 - Area: `tools/fast_fuzz.py` reference oracle
 - Symptom: two `runtime_divergence` candidates where the reference raised `TypeError: int() argument must be ... not 'NoneType'` and the lane returned a value, for programs `polyglot run` rejects with `E003`
