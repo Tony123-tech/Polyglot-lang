@@ -5828,6 +5828,28 @@ only add noise. The six records opened on `2026-12-11` all say `none`: each is
 pinned by `tests/test_probe_regressions.py`, where an `xfail` flips to a pass
 when the rule lands.
 
+<!-- BUG: option-map-wraps-closure -->
+- Area: `compiler/lowering/codegen/python_lane.py`, `Option` combinators
+- Symptom: `Some(4).map(|x: i64| x * 2)` evaluated to a function, so a later `+` raised `TypeError: unsupported operand type(s) for +: 'function' and 'int'`; `None.unwrap_or_else(|| 99)` returned the closure itself
+- Root: the lane emitted `{recv}.map(lambda _pl_v: {arg})` and `{recv}.unwrap_or_else(lambda: {arg})`, wrapping an argument the prelude helper already calls, so the closure was returned instead of its result
+- Fixed: true
+- Fix-commit: 3b3a637
+- Note-section: The fuzzer stops throwing its own findings away
+- Gen-template: none
+- Template-note: pinned by `tests/test_return_context.py::test_a_combinator_argument_is_passed_through_not_wrapped`, which asserts the emitted text and the value the reference prints
+<!-- END BUG -->
+
+<!-- BUG: return-err-without-context -->
+- Area: C99 and Zig lanes, `return` rendering
+- Symptom: `fn narrow(n: i64) -> Result<i64, i64> { if n > 10 { return Err(0 - n); } Ok(n) }` failed to compile on C99 (`_pl_res_unknown_err` is undefined; `cc` reported "incompatible types when returning type 'int'") and was refused by Zig as "no settled type for Result value"
+- Root: `return` rendered its expression without the function's return type, so `Ok`/`Err`/`None` had no payload context; a tail expression got it from its position, a `return` has none
+- Fixed: true
+- Fix-commit: 3b3a637
+- Note-section: The fuzzer stops throwing its own findings away
+- Gen-template: none
+- Template-note: pinned by `tests/test_return_context.py`, which compiles both lanes for `return Err(..)` and `return None` and compares with the reference
+<!-- END BUG -->
+
 <!-- BUG: fuzz-oracle-skips-foundations -->
 - Area: `tools/fast_fuzz.py` reference oracle
 - Symptom: two `runtime_divergence` candidates where the reference raised `TypeError: int() argument must be ... not 'NoneType'` and the lane returned a value, for programs `polyglot run` rejects with `E003`
