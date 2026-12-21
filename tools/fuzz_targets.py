@@ -647,7 +647,6 @@ fn main() -> i64 {
 }
 """,
     ),
-
     Seed(
         "result_contract",
         "result",
@@ -750,6 +749,122 @@ fn main() -> i64 {
     let made: Option<i64> = b.map(|x: i64| x * 2);
     let fallback: i64 = None.unwrap_or_else(|| 99);
     doubled.unwrap_or(0) + made.unwrap_or(3) + fallback
+}
+""",
+    ),
+    Seed(
+        "result_question_chain",
+        "result",
+        ("try", "question", "result", "chain", "function"),
+        """fn step_one(n: i64) -> Result<i64, i64> {
+    if n > 20 { return Err(1); }
+    Ok(n + 3)
+}
+
+fn step_two(n: i64) -> Result<i64, i64> {
+    let a: i64 = step_one(n)?;
+    let b: i64 = step_one(a)?;
+    Ok(a + b)
+}
+
+fn main() -> i64 {
+    let hit: Result<i64, i64> = step_two(2);
+    let miss: Result<i64, i64> = step_two(30);
+    hit.unwrap_or(0) + miss.unwrap_or(4)
+}
+""",
+    ),
+    Seed(
+        "option_question_none",
+        "option",
+        ("try", "question", "option", "early_return", "function"),
+        """fn half(n: i64) -> Option<i64> {
+    if n < 2 { return None; }
+    Some(n / 2)
+}
+
+fn twice(n: i64) -> Option<i64> {
+    let a: i64 = half(n)?;
+    let b: i64 = half(a)?;
+    Some(a + b)
+}
+
+fn main() -> i64 {
+    let yes: Option<i64> = twice(12);
+    let no: Option<i64> = twice(1);
+    yes.unwrap_or(0) + no.unwrap_or(9)
+}
+""",
+    ),
+    Seed(
+        "option_iflet_whilelet",
+        "option",
+        ("if_let", "while_let", "option", "pattern_binding", "match"),
+        """fn pick(n: i64) -> Option<i64> {
+    if n > 2 { Some(n) } else { None }
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    if let Some(v) = pick(7) { total = total + v; } else { total = total + 1; }
+    let mut items: Vec<i64> = Vec::new();
+    items.push(2);
+    items.push(5);
+    while let Some(v) = items.pop() { total = total + v; }
+    match pick(0) { Some(v) => { total = total + v; }, None => { total = total + 3; } }
+    total
+}
+""",
+    ),
+    Seed(
+        "result_early_in_loop",
+        "result",
+        ("early_return", "loop", "match", "option", "result"),
+        """fn first_big(items: Vec<i64>, limit: i64) -> Result<i64, i64> {
+    let mut i: i64 = 0;
+    while i < 3 {
+        let at: Option<i64> = items.pop();
+        match at {
+            Some(v) => { if v > limit { return Ok(v); } },
+            None => { return Err(0 - 1); },
+        }
+        i = i + 1;
+    }
+    Err(0 - 2)
+}
+
+fn main() -> i64 {
+    let mut a: Vec<i64> = Vec::new();
+    a.push(1);
+    a.push(9);
+    a.push(3);
+    let mut b: Vec<i64> = Vec::new();
+    b.push(1);
+    first_big(a, 5).unwrap_or(0) * 10 + first_big(b, 5).unwrap_or(7)
+}
+""",
+    ),
+    Seed(
+        "vec_option_mix",
+        "vectors",
+        ("while_let", "vec", "option", "pop", "unwrap_or"),
+        """fn drain(items: Vec<i64>) -> i64 {
+    let mut total: i64 = 0;
+    let mut rest: Vec<i64> = items;
+    while let Some(v) = rest.pop() {
+        let doubled: Option<i64> = Some(v * 2);
+        total = total + doubled.unwrap_or(0);
+    }
+    total
+}
+
+fn main() -> i64 {
+    let mut items: Vec<i64> = Vec::new();
+    items.push(2);
+    items.push(3);
+    items.push(4);
+    let lost: Option<i64> = items.pop();
+    drain(items) + lost.unwrap_or(100)
 }
 """,
     ),
@@ -1211,9 +1326,7 @@ def _still_refuses(source: str, node: str) -> bool:
     return False
 
 
-def lowering_repair(
-    source: str, message: str, rng: random.Random | None = None
-) -> str:
+def lowering_repair(source: str, message: str, rng: random.Random | None = None) -> str:
     """Rewrite *source* so the lane stops refusing the node *message* names.
 
     The generator cannot implement a missing emitter branch, but it can usually

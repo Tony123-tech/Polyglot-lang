@@ -1870,7 +1870,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.221** `for x in v` over a `Vec<T>` is the `IntoIterator` form: it walks the elements in order and consumes the vec. The shared ownership pass applies `E009` to any later use of the binding, so `for` cannot silently read a vec that a later statement still needs; `values.clone()` or borrowing the vec is the documented escape.
 
 - **10.222** `Option::filter` MUST accept a closure that receives the value by reference on the Rust lowering, as `filter`, `take_while` and `skip_while` already do for `Vec`: the Python lowering passes the value itself. A `match` arm bound by `Err(e)` MUST see the language `String` message, not the host exception: the Rust lowering converts the carried `PyErr` into its message at the binding, so `println!("{}", e)` prints `negative` on both backends rather than `RuntimeError: negative` on one.
-- **10.223** `?` MUST carry the same carrier on both sides. A function returning `Result` may not use `?` on an `Option`, and a function returning `Option` may not use `?` on a `Result`; the mixed program is rejected before code generation with `E003`, one message naming both carriers, and the same position on every backend. The rule is checked in `compiler/analysis/question_marks.py`, so the Python lowering no longer reaches the runtime with an `AttributeError` on `_Option.__try__`.
+- **10.223** `?` MUST carry the same carrier on both sides. A function returning `Result` may not use `?` on an `Option`, and a function returning `Option` may not use `?` on a `Result`; the mixed program is rejected before code generation with `E003`, one message naming both carriers, and the same position on every backend. The rule is checked in `compiler/analysis/question_marks.py`, so the Python lowering no longer reaches the runtime with an `AttributeError` on `_Option.__try__`. When the carriers match, `?` propagates the failure the carrier names: a `Result` operand re-raises its `Err` value and an `Option` operand answers `None` from the enclosing function. `Option ?` is therefore legal and MUST NOT fail at run time; the C99 and Zig lanes refuse it by name (`E002`), which is a capability gap of those lanes and not a rule of the language.
 
 - **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
 - **10.100** An irrefutable `let` with a tuple or struct pattern MUST bind each name once, on both backends, instead of raising `E003`. A destructuring let without a value MUST remain `E003`, because there is nothing to destructure. See 6.4.
@@ -2248,7 +2248,7 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5297 passed, 0 skipped, 850 deselected, 6147 collected (about
+- `pytest -q`: 5298 passed, 0 skipped, 850 deselected, 6148 collected (about
   nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug

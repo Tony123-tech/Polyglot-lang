@@ -191,3 +191,45 @@ def test_same_carrier_question_mark_still_works(tmp_path: Path) -> None:
     seen = _outputs(SAME, tmp_path)
     assert seen["python"][:1] == ["ok=6"]
     assert seen["native"][:1] == ["ok=6"]
+
+
+OPTION_QUESTION = """
+fn half(n: i64) -> Option<i64> {
+    if n < 2 {
+        None
+    } else {
+        Some(n / 2)
+    }
+}
+
+fn twice(n: i64) -> Option<i64> {
+    let a: i64 = half(n)?;
+    let b: i64 = half(a)?;
+    Some(a + b)
+}
+
+fn main() -> i64 {
+    match twice(12) {
+        Some(v) => println!("some={}", v),
+        None => println!("none"),
+    }
+    match twice(1) {
+        Some(v) => println!("some2={}", v),
+        None => println!("none2"),
+    }
+    0
+}
+"""
+
+
+def test_option_question_mark_propagates_none(tmp_path: Path) -> None:
+    """`?` on an `Option` leaves the function as `None`; the carrier matches.
+
+    The runtime used to raise `E014` ("`?` cannot unwrap an `Option`") here,
+    which made a legal Option-to-Option `?` a run-time panic even though
+    `question_marks` allows the carrier and `check` passes.
+    """
+    seen = _outputs(OPTION_QUESTION, tmp_path)
+    assert seen["python"][:2] == ["some=9", "none2"]
+    for backend, lines in seen.items():
+        assert lines[:2] == ["some=9", "none2"], backend

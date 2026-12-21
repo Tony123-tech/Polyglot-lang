@@ -5742,6 +5742,38 @@ exception and a repro. Any diagnostic added to `run` belongs in `_reference` in
 the same commit, and a timing verdict belongs to a phase with nothing else
 running.
 
+## `?` on an `Option`: five more seeds, and a rule the runtime had backwards
+
+`SPECIFICATION.md` 5.2.1 rejects `?` only on a value that is neither `Option`
+nor `Result`, and 10.223 requires the two sides to carry the same carrier. So
+`?` on an `Option` inside an `Option`-returning function is legal -- and
+`compiler/analysis/question_marks.py` allows exactly that, rejecting only the
+mixed program.
+
+The Python runtime disagreed. `_Option.__try__` raised `E014` ("`?` cannot
+unwrap an `Option`; use `guard let` or `match`") with a comment claiming the
+checker refused the shape before emission. It does not: `check` passed, `run`
+panicked, and the shared lowering's Python lane -- which implements the
+propagation -- answered the value. A new seed (`option_question_none`) found it
+in one baseline pass, as `lane=ok`, `reference=raise`.
+
+`_Result.__try__` already had the pattern: raise `_ResultErrSentinel`, let the
+function body catch it and return the carried `Err`. `_Option` now does the
+same with `_OptionNoneSentinel`, and an `Option`-returning function whose body
+contains a `?` is wrapped to answer `None` on it. The wrapper is conditional
+(`_body_tries`) so the generated source of the other `Option` functions does
+not move. `SPECIFICATION.md` 10.223 now states the propagation as a rule
+rather than leaving it implied, and `tests/test_combinators.py` pins
+`some=9` / `none2` on every backend that runs.
+
+The seed set is 42 now. The five added in this pass cover what the earlier
+three dozen never reached: `result_question_chain` (two `?` in one body),
+`option_question_none`, `option_iflet_whilelet` (`if let`/`while let`/`match`
+over the same `Option`), `result_early_in_loop` (`return Ok/Err` from inside a
+`while` plus `match` on a `pop`), and `vec_option_mix` (`while let` draining a
+`Vec` of `Option` payloads). All 42 agree with the reference; a 28 160-case
+sweep over them reports no candidate.
+
 ## Bug records — machine-readable
 
 ## The fuzzer stops throwing its own findings away

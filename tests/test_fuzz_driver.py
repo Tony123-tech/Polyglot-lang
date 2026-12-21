@@ -46,7 +46,14 @@ def test_a_substring_target_restricts_the_stream_to_matching_seeds():
             6,
         )
     )
-    expected = {"index_edge", "index_var", "vec_mut", "vectors", "while_let"}
+    expected = {
+        "index_edge",
+        "index_var",
+        "vec_mut",
+        "vec_option_mix",
+        "vectors",
+        "while_let",
+    }
     assert {spec[2] for spec in specs} <= expected
 
 

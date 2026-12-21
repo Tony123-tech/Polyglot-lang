@@ -2820,6 +2820,16 @@ class _ResultErrSentinel(Exception):
         self.result = result
 
 
+class _OptionNoneSentinel(Exception):
+    """`Option ?` met `None`: leave the function with `None`.
+
+    The carrier check (`question_marks`) only refuses a `?` whose two sides are
+    different carriers, so `?` on an `Option` inside an `Option`-returning
+    function is legal and has to propagate. A sentinel is what a plain Python
+    function cannot otherwise do -- `return` from an expression.
+    """
+
+
 def _hashset_new():
     """A fresh set through a helper, so a binding named `set` cannot capture it."""
     return set()
@@ -3122,6 +3132,25 @@ _HOST_TYPES: dict[str, type] = {
 }
 
 
+def _body_tries(block: Block | None) -> bool:
+    """Whether a function body contains a `?` anywhere."""
+    if block is None:
+        return False
+    stack: list[object] = [block]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Try):
+            return True
+        if dataclasses.is_dataclass(node) and not isinstance(node, type):
+            for field in dataclasses.fields(node):
+                if field.name in {"line", "col", "span"}:
+                    continue
+                stack.append(getattr(node, field.name, None))
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    return False
+
+
 def _body_yields(block: Block | None) -> bool:
     """Whether a function body contains a `yield` or `yield from` anywhere."""
     if block is None:
@@ -3185,14 +3214,11 @@ class _Option:
         return self if self._is_some else f()
 
     def __try__(self):
-        # The checker refuses `Option ?` before emission; this backstop turns
-        # the old AttributeError into an actionable runtime diagnostic for
-        # paths the checker cannot name (a function held in a binding).
-        raise RuntimeFailure(
-            "`?` cannot unwrap an `Option`; use `guard let` or `match`",
-            code="E014",
-            help_text="replace `value?` with `guard let Some(v) = value else { ... }`",
-        )
+        # `Option ?` carries the same carrier as the function's return, which
+        # `question_marks` allows; the absence leaves the function as `None`.
+        if self._is_some:
+            return self._value
+        raise _OptionNoneSentinel()
 
     def filter(self, predicate):
         return self if self._is_some and predicate(self._value) else _Option.none()
@@ -4908,6 +4934,7 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_f64_is_finite"] = _f64_is_finite
     ns["_Result"] = _Result
     ns["_ResultErrSentinel"] = _ResultErrSentinel
+    ns["_OptionNoneSentinel"] = _OptionNoneSentinel
     ns["Json"] = _Json
     ns["_Json"] = _Json
     ns["ArrayBuffer"] = _ArrayBuffer
@@ -6004,6 +6031,44 @@ class Translator:
                                         ),
                                         attr="result",
                                         ctx=ast.Load(),
+                                    )
+                                )
+                            ],
+                        )
+                    ],
+                    orelse=[],
+                    finalbody=[],
+                )
+            ]
+        if (
+            isinstance(fn.ret, TypeName)
+            and fn.ret.name == "Option"
+            and _body_tries(fn.body)
+        ):
+            # `?` on an `Option` unwinds to here. Wrapping only the functions
+            # that actually try keeps the other `Option` functions unchanged.
+            body = [
+                ast.Try(
+                    body=body,
+                    handlers=[
+                        ast.ExceptHandler(
+                            type=ast.Name(
+                                id="_OptionNoneSentinel",
+                                ctx=ast.Load(),
+                            ),
+                            name="_polyglot_option_none",
+                            body=[
+                                ast.Return(
+                                    value=ast.Call(
+                                        func=ast.Attribute(
+                                            value=ast.Name(
+                                                id="_Option", ctx=ast.Load()
+                                            ),
+                                            attr="none",
+                                            ctx=ast.Load(),
+                                        ),
+                                        args=[],
+                                        keywords=[],
                                     )
                                 )
                             ],

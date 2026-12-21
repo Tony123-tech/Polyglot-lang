@@ -176,7 +176,7 @@ into a different defect.
 
 ## Corpus
 
-`tools/fuzz_targets.py` holds 37 seed programs and seven mutations; that file
+`tools/fuzz_targets.py` holds 42 seed programs and seven mutations; that file
 is the campaign's taste and is not edited by the fuzzer. A case that reaches a
 label for the first time is copied into `build/fuzz/corpus/` and mutated on
 later runs (one case in eight, by default). The corpus is capped at 256 files;
