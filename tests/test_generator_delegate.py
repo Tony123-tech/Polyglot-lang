@@ -388,3 +388,37 @@ def irl_expr_base():
     from compiler.lowering import ir as irl
 
     return irl.Expr
+
+
+SEND_THROUGH_TWO_BOUNDARIES = """\
+fn inner() -> Iterator<i64> {
+    let got: i64 = yield 1;
+    yield got + 10;
+}
+
+fn middle() -> Iterator<i64> {
+    yield from inner();
+    yield 100;
+}
+
+fn main() {
+    let g: Iterator<i64> = middle();
+    let first: Option<i64> = g.resume();
+    let a: i64 = match first { Some(v) => v, None => -1 };
+    let second: Option<i64> = g.send(5);
+    let b: i64 = match second { Some(v) => v, None => -1 };
+    let third: Option<i64> = g.resume();
+    let c: i64 = match third { Some(v) => v, None => -1 };
+    println!("{}", a * 100 + b * 10 + c);
+}
+"""
+
+
+def test_a_send_crosses_every_delegation_boundary(tmp_path: Path) -> None:
+    """Two links in the chain, one `yield` at the end: the value arrives."""
+    _parity(
+        tmp_path,
+        "send_through_two_boundaries",
+        SEND_THROUGH_TWO_BOUNDARIES,
+        "350\n",
+    )

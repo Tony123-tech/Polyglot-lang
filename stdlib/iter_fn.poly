@@ -1,0 +1,17 @@
+// std:iter_fn — the iterator helpers that take the rule as a `fn` value.
+//
+// Kept out of `std:iter` on purpose: that module is the surface every backend
+// can run, and wasm has no lowering for a function-typed parameter. A caller
+// that includes this module is asking for python, c99 and zig.
+
+/// `fold(gen(), 0, add)` sums; `fold(gen(), 1, mul)` multiplies.
+///
+/// The step is a value, not a special form, so a caller keeps its own
+/// accumulator rule instead of waiting for one helper per operator.
+pub fn fold(values: Iterator<i64>, start: i64, step: fn(i64, i64) -> i64) -> i64 {
+    let mut acc: i64 = start;
+    for value in values {
+        acc = step(acc, value);
+    }
+    acc
+}

@@ -6828,10 +6828,83 @@ the outer value when the block starts and restore it when the block ends — in 
 `loop`, `break` and `continue`, and asserts the lane emits no saved slot when
 nothing shadows.
 
-Pattern bindings are still flat: `match` arms, `if let`, `while let` and `for`
-targets bind through their patterns, which do not go through either `let`
-path, so `let v = 5; if let Some(v) = o { .. }; v` still answers the inner `v`.
-That is a narrower shape of the same defect and it is recorded open rather than
-half-fixed: the C99 lane's own renaming of a shadowed arm binding is itself
-broken (`match v { 5 => { let v = 1; .. } }` emits `v__1` and then reads it
-undeclared), so the cross-lane answer for that shape is not settled either.
+Pattern bindings were the narrower shape of the same defect: `match` arms,
+`if let`, `while let` and `for` targets bind through their patterns, which do
+not go through either `let` path. They are fixed in the next section.
+
+
+## A pattern binding stays inside the body its pattern guards
+
+The block-`let` fix left one shape open on purpose: bindings that come from a
+pattern rather than from a `let`. `let v = 5; let mut total = 0; if let
+Some(v) = Some(2) { total = total + v; }; total + v` answered 4 where the
+language says 7, and the same off-by-the-inner-value showed up through
+`match` arms (6 vs 8 with an `if let` after them), `for v in [1, 2]` (5 vs 8)
+and `while let Some(v) = items.pop()` (4 vs 8). The C99 lane had the mirror
+defect, one rename worse: it renamed the arm's `v` to `v__1`, kept the rename
+for the rest of the function, and then emitted a trailing read of `v__1` that
+does not exist -- a compile error rather than a wrong answer.
+
+A pattern binding is a binding. It shadows for the body it guards and no
+further, and after the body the outer name means what it meant before. Each
+of the three emitters now implements that with its own mechanism, because each
+one keeps names differently:
+
+- **`backends/python` (the reference).** `_visible_names` gains a frame per
+  pattern (`_pattern_scope`), so a nested `let` inside an arm still sees that
+  it shadows. `_shadow_slots` allocates `_pl_shN` slots for the names the new
+  body shadows, and `_shadowed_block_body` wraps the body in
+  `try`/`finally` with the restores, which is the same trick the block path
+  uses and the reason `break`, `continue` and `return` restore too.
+  `translate_match_stmt` collects every arm's `bindings` first and wraps the
+  whole match, because an arm can shadow and another arm can read the outer
+  name. `translate_if_let_stmt`, `translate_while_let` and `translate_for` use
+  `_loop_with_restores` around the loop, and `translate_for` takes its names
+  from `_for_pattern_names`, so a tuple target works.
+- **`python_lane`.** `pattern_names` walks a pattern for every name it binds
+  (`PIdent`, `PBind`, `PStruct`, `PEnum`, `PTuple`, `POr`), and `guard_bindings`
+  saves the slots that already exist in any open `self.scopes` frame and
+  restores them in `finally`. `expr_iflet`, `expr_match` and `expr_for` emit
+  through a closure so the guard wraps the body and not the probe.
+  `expr_while_let` had to be rewritten rather than wrapped: the loop condition
+  is `items.pop()`, so the value must be re-evaluated on each iteration inside
+  the loop, and moving it out turned the loop into a spin.
+- **`c99_lane`.** The lane's `rebind()` writes into one function-level
+  `self.cnames` table and never reclaims an entry, so a shadowed `let v` left
+  `v__1` behind for every later read. `name_scope()` snapshots that table and
+  restores it on exit; `block_to_lines`, `branch_value` and `expr_block` open
+  one, which covers arms, `if let` bodies and value-position blocks.
+
+`tests/test_pattern_scoping.py` pins all four constructs on both Python paths
+against `polyglot run`, checks that a shadowing body emits a `_pl_shN` slot and
+a non-shadowing one does not, and compiles the two shapes the C99 lane can
+lower (`match` arm and `if let`) with `cc`. The `for` and `while let` shapes
+still refuse on C99 for an unrelated reason -- `for over a non-range iterable`
+-- which is a lowering gap, not a scoping one.
+
+Lesson: the same bug has three different mechanisms because three emitters keep
+names three different ways, and the C99 lane failed in the opposite direction
+from the Python ones. A differential test that only compares answers would have
+called C99 "refused" and stopped there; compiling it is what turned the rename
+into evidence.
+
+## `std:iter_fn`: one helper that takes a function
+
+`fold(values, start, step)` is the first `std:iter` helper whose rule comes
+from the caller (`step: fn(i64, i64) -> i64`), and a function-typed parameter is
+the one shape WASM has no type for: `WasmUnsupportedError: function 'fold' has
+an unsupported parameter type 'TypeFn'`. Putting it in `std:iter` would have
+made the module -- and every program that includes it -- fail on WASM, so it
+ships in `stdlib/iter_fn.poly` instead and `std:iter` keeps its promise that
+each helper runs on all four lanes.
+
+Zig had a second, narrower break: `TypeFn` was rendered as
+`*const fn(i64, i64) callconv(.c) i64`, which is a C-ABI pointer, while a
+Polyglot `fn` value is an ordinary Zig `fn`. `fold(digits(), 0, add)` therefore
+failed with "expected type '*const fn (i64, i64) callconv(.c) i64', found
+'*const fn (i64, i64) i64'". The rendering is now the plain pointer type.
+
+`tests/test_std_iter_stdlib.py` runs `fold` on Python, C99 and Zig, and pins
+the WASM refusal in its own test so the split is a decision rather than an
+accident: if WASM gains a funcref parameter, that test fails and the helper can
+move back into `std:iter`.

@@ -12,6 +12,8 @@ position without this lane inventing a second lowering for statements.
 
 from __future__ import annotations
 
+import contextlib
+
 from compiler.lowering import ir as irl
 from compiler.lowering.codegen.base import (
     Emitter,
@@ -143,6 +145,22 @@ class C99Lane(Lane):
             detail,
             getattr(node, "loc", None),
         )
+
+    @contextlib.contextmanager
+    def name_scope(self):
+        """A block's rebindings: a `let` inside braces dies with the braces.
+
+        `rebind` hands a re-declared name a fresh spelling so C accepts two
+        declarations. Inside a nested block that spelling is local to the block,
+        so the mapping has to be undone at its closing brace — otherwise the
+        rest of the function keeps reading a name that is no longer declared.
+        """
+        saved = self.cnames
+        self.cnames = dict(saved)
+        try:
+            yield
+        finally:
+            self.cnames = saved
 
     def cname(self, name: str) -> str:
         """The C spelling of a source name under the current rebindings."""
@@ -1351,20 +1369,22 @@ class C99Lane(Lane):
         return " ".join(lines)
 
     def block_to_lines(self, block: irl.Block, lines: list[str]) -> None:
-        for stmt in block.stmts:
-            self.sub_stmt(stmt, lines)
-        if block.tail is not None:
-            code = self.expr(block.tail)
-            if code and code != "0":
-                lines.append(f"{code};")
+        with self.name_scope():
+            for stmt in block.stmts:
+                self.sub_stmt(stmt, lines)
+            if block.tail is not None:
+                code = self.expr(block.tail)
+                if code and code != "0":
+                    lines.append(f"{code};")
 
     def branch_value(
         self, block: irl.Block, tmp: str, lines: list[str], ty: Ty | None = None
     ) -> None:
-        for stmt in block.stmts:
-            self.sub_stmt(stmt, lines)
-        if block.tail is not None:
-            lines.append(f"{tmp} = {self.value(block.tail, ty)};")
+        with self.name_scope():
+            for stmt in block.stmts:
+                self.sub_stmt(stmt, lines)
+            if block.tail is not None:
+                lines.append(f"{tmp} = {self.value(block.tail, ty)};")
 
     def sub_stmt(self, stmt: irl.Stmt, lines: list[str]) -> None:
         buffer = Emitter()
@@ -1454,15 +1474,16 @@ class C99Lane(Lane):
         lines = ["({"]
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'block result')} {tmp};")
-        for stmt in expr.body.stmts:
-            self.sub_stmt(stmt, lines)
-        if expr.body.tail is not None:
-            code = self.expr(expr.body.tail)
-            if ty.kind == "unit":
-                if code and code != "0":
-                    lines.append(f"{code};")
-            else:
-                lines.append(f"{tmp} = {code};")
+        with self.name_scope():
+            for stmt in expr.body.stmts:
+                self.sub_stmt(stmt, lines)
+            if expr.body.tail is not None:
+                code = self.expr(expr.body.tail)
+                if ty.kind == "unit":
+                    if code and code != "0":
+                        lines.append(f"{code};")
+                else:
+                    lines.append(f"{tmp} = {code};")
         if ty.kind != "unit":
             lines.append(f"{tmp};")
         lines.append("})")

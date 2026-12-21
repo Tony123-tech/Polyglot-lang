@@ -131,6 +131,10 @@ delegated generator once, stores its element, and forwards the sent value.
 - Tuple generator elements lower on Python and WASM only. C99 and Zig refuse
   them by name, so `zip` is not in `std:iter`; `skip_while`, `enumerate_sum`,
   `chain`, and `take_while` run on all four lanes.
+- A function-typed parameter is refused by WASM (`TypeFn`), so the one helper
+  that takes one -- `fold(values, start, step)` -- lives in `std:iter_fn`
+  instead of `std:iter`. `std:iter` keeps its promise that every helper runs on
+  every lane; `std:iter_fn` is a Python/C99/Zig module by construction.
 - Async generators are outside the surface. An `async` function that yields is
   rejected rather than silently treated as a synchronous generator.
 - The annotation check is shape-only: it requires `Iterator<T>` or

@@ -145,10 +145,31 @@ the block and restore it in a `finally`, which also covers `break`, `continue`
 and `return`. `tests/test_block_scoping.py` pins `if`, `while`, `for` and `loop`
 bodies.
 
-Not claimed: pattern bindings (`match` arms, `if let`, `while let`, `for`
-targets) still rebind the function-level name on the Python side, so a `let`
-outside one of those still sees the inner value afterwards. That shape is
-recorded open in `NOTES.md` rather than half-fixed.
+Pattern bindings follow the same rule. A `match` arm, an `if let`, a `while
+let` and a `for` target each shadow the outer name for the body they guard and
+no further:
+
+```polyglot
+fn main() -> i64 {
+    let v = 5;
+    let mut total = 0;
+    if let Some(v) = Some(2) {
+        total = total + v;
+    };
+    total + v
+}
+```
+
+The answer is 7 on every lane, and 8 for the `for` and `while let` shapes over
+`[1, 2]`. Two mechanisms were wrong in opposite directions. Both Python
+emitters write into one namespace per function, so the bound value overwrote the
+outer one; they now save the outer slot (`_pl_shN`), run the body under a
+`try`, and restore in `finally`. The C99 lane renames a shadowed binding
+(`v__1`) but used to keep the rename for the rest of the function, so the
+trailing read compiled to an undeclared `v__1`; the rename table is now saved
+and restored around the same bodies. `tests/test_pattern_scoping.py` pins all
+four constructs on both Python paths, plus `cc` compilation of the two shapes
+the C99 lane can lower.
 
 ## Nested data and patterns
 

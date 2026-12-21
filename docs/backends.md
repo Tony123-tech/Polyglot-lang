@@ -385,7 +385,9 @@ developer tool, not a sandbox.
   fields is a pointer to consecutive eight-byte fields in the data segment.
   C99 and Zig still refuse tuple generator elements, so `zip` is not in
   `std:iter`; `skip_while`, `enumerate_sum`, `chain` and `take_while` do run on
-  all four lanes. See [generators.md](generators.md).
+  all four lanes. `fold` takes a `fn(i64, i64) -> i64`, which WASM has no
+  parameter type for, so it ships separately in `std:iter_fn`. See
+  [generators.md](generators.md).
 - Zig is experimental and opt-in; its narrow AST subset and C-ABI boundary are
   not covered by the Python/native parity contract. `#[parallel]` splits only a
   direct range `for` into up to 16 worker threads with no ordering/reduction

@@ -915,6 +915,48 @@ class PythonLane(Lane):
         self.out.line(f"{tmp} = {code}")
         return tmp
 
+    def pattern_names(self, pattern: irl.Pat) -> list[str]:
+        """Every name a pattern binds, in source order."""
+        if isinstance(pattern, irl.PIdent):
+            return [pattern.name]
+        if isinstance(pattern, irl.PBind):
+            return [pattern.name, *self.pattern_names(pattern.inner)]
+        names: list[str] = []
+        if isinstance(pattern, irl.PStruct):
+            for _field, sub in pattern.fields:
+                names.extend(self.pattern_names(sub))
+            return names
+        for attribute in ("elems", "args", "alts"):
+            for sub in getattr(pattern, attribute, None) or []:
+                names.extend(self.pattern_names(sub))
+        return names
+
+    def guard_bindings(self, names: list[str], emit) -> None:
+        """Run *emit*, putting a shadowed outer binding back afterwards.
+
+        A `match` arm or an `if let` binds a name for the length of the
+        construct, not the function. Python has one namespace per function, so
+        the value is saved around the construct and restored in a `finally`,
+        which is also what `break`, `continue` and `return` take.
+        """
+        saved = [
+            (name, self.shadow_name(name))
+            for name in dict.fromkeys(names)
+            if any(name in frame for frame in self.scopes)
+        ]
+        if not saved:
+            emit()
+            return
+        for name, slot in saved:
+            self.out.line(f"{slot} = {name}")
+        self.out.line("try:")
+        with self.out.indent():
+            emit()
+        self.out.line("finally:")
+        with self.out.indent():
+            for name, slot in reversed(saved):
+                self.out.line(f"{name} = {slot}")
+
     def pattern_bind(
         self, pattern: irl.Pat, code: str, strict: bool = False
     ) -> tuple[str, list[str]]:
@@ -1454,14 +1496,18 @@ class PythonLane(Lane):
         self.out.line(f"{tmp} = None")
         code = self.materialise(self.expr(expr.value))
         cond, binds = self.pattern_bind(expr.pattern, code)
-        self.out.line(f"if {cond}:")
-        with self.out.indent():
-            self.out.lines(binds)
-            self.branch_value(expr.then, tmp)
-        if expr.els is not None:
-            self.out.line("else:")
+
+        def emit() -> None:
+            self.out.line(f"if {cond}:")
             with self.out.indent():
-                self.branch_value(expr.els, tmp)
+                self.out.lines(binds)
+                self.branch_value(expr.then, tmp)
+            if expr.els is not None:
+                self.out.line("else:")
+                with self.out.indent():
+                    self.branch_value(expr.els, tmp)
+
+        self.guard_bindings(self.pattern_names(expr.pattern), emit)
         return tmp
 
     def branch_value(self, branch: irl.Block | irl.Expr | None, tmp: str) -> None:
@@ -1492,21 +1538,28 @@ class PythonLane(Lane):
         self.out.line(f"{target} = {scrutinee}")
         tmp = self.temp("mv")
         self.out.line(f"{tmp} = None")
-        first = True
-        for arm in expr.arms:
-            cond, binds = self.pattern_bind(arm.pattern, target)
-            if arm.guard is not None:
-                guard = self.expr(arm.guard)
-                cond = f"({cond}) and ({guard})" if cond != "True" else guard
-            keyword = "if" if first else "elif"
-            first = False
-            self.out.line(f"{keyword} {cond}:")
+        bound: list[str] = []
+
+        def emit() -> None:
+            first = True
+            for arm in expr.arms:
+                cond, binds = self.pattern_bind(arm.pattern, target)
+                if arm.guard is not None:
+                    guard = self.expr(arm.guard)
+                    cond = f"({cond}) and ({guard})" if cond != "True" else guard
+                keyword = "if" if first else "elif"
+                first = False
+                self.out.line(f"{keyword} {cond}:")
+                with self.out.indent():
+                    self.out.lines(binds)
+                    self.branch_value(arm.body, tmp)
+            self.out.line("else:")
             with self.out.indent():
-                self.out.lines(binds)
-                self.branch_value(arm.body, tmp)
-        self.out.line("else:")
-        with self.out.indent():
-            self.out.line("pass")
+                self.out.line("pass")
+
+        for arm in expr.arms:
+            bound.extend(self.pattern_names(arm.pattern))
+        self.guard_bindings(bound, emit)
         return tmp
 
     def expr_loop(self, expr: irl.ELoop) -> None:
@@ -1565,27 +1618,31 @@ class PythonLane(Lane):
         if flags is not None:
             self.out.line(f"{flags['brk']} = False")
         self.loop_stack.append(flags or {"brk": None, "cont": None, "label": None})
-        self.out.line("while True:")
-        with self.out.indent():
-            if flags is not None:
-                self.out.line(f"if {flags['brk']}:")
-                with self.out.indent():
-                    self.out.line("break")
-            code = self.materialise(self.expr(expr.value))
-            cond, binds = self.pattern_bind(expr.pattern, code)
-            extra = None
-            if expr.guard is not None:
-                extra = self.expr(expr.guard)
-            self.out.line(f"if not ({cond}):")
+
+        def emit() -> None:
+            self.out.line("while True:")
             with self.out.indent():
-                self.out.line("break")
-            if extra is not None:
-                self.out.line(f"if not ({extra}):")
+                if flags is not None:
+                    self.out.line(f"if {flags['brk']}:")
+                    with self.out.indent():
+                        self.out.line("break")
+                # Read the value inside the loop: it is the loop's condition,
+                # and whatever it materialises runs once per iteration.
+                code = self.materialise(self.expr(expr.value))
+                cond, binds = self.pattern_bind(expr.pattern, code)
+                extra = self.expr(expr.guard) if expr.guard is not None else None
+                self.out.line(f"if not ({cond}):")
                 with self.out.indent():
                     self.out.line("break")
-            self.out.lines(binds)
-            self.block_stmts(expr.body)
-            self.loop_footer(flags)
+                if extra is not None:
+                    self.out.line(f"if not ({extra}):")
+                    with self.out.indent():
+                        self.out.line("break")
+                self.out.lines(binds)
+                self.block_stmts(expr.body)
+                self.loop_footer(flags)
+
+        self.guard_bindings(self.pattern_names(expr.pattern), emit)
         self.loop_stack.pop()
 
     def expr_for(self, expr: irl.EFor) -> None:
@@ -1601,14 +1658,18 @@ class PythonLane(Lane):
         else:
             raise self.refuse(expr.pattern, "a refutable for-pattern")
         self.loop_stack.append(flags or {"brk": None, "cont": None, "label": None})
-        self.out.line(f"for {target} in {iterable}:")
-        with self.out.indent():
-            if flags is not None:
-                self.out.line(f"if {flags['brk']}:")
-                with self.out.indent():
-                    self.out.line("break")
-            self.block_stmts(expr.body)
-            self.loop_footer(flags)
+
+        def emit() -> None:
+            self.out.line(f"for {target} in {iterable}:")
+            with self.out.indent():
+                if flags is not None:
+                    self.out.line(f"if {flags['brk']}:")
+                    with self.out.indent():
+                        self.out.line("break")
+                self.block_stmts(expr.body)
+                self.loop_footer(flags)
+
+        self.guard_bindings(self.pattern_names(expr.pattern), emit)
         self.loop_stack.pop()
 
     def expr_break(self, expr: irl.EBreak) -> str:

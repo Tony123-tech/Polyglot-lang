@@ -96,3 +96,48 @@ def test_std_iter_skip_and_enumerate_every_lane(tmp_path, lane: str) -> None:
     path.write_text(SKIP_ENUM_SOURCE, encoding="utf-8")
     namespace = get_backend(lane, trusted=True).compile(load_program(path))
     assert namespace["main"]() == 76
+
+
+FOLD_SOURCE = """\
+include!("std:iter_fn");
+
+fn digits() -> Iterator<i64> {
+    yield 1;
+    yield 2;
+    yield 3;
+}
+
+fn add(acc: i64, value: i64) -> i64 { acc + value }
+
+fn place(acc: i64, value: i64) -> i64 { acc * 10 + value }
+
+fn main() -> i64 {
+    fold(digits(), 100, add) * 1000 + fold(digits(), 0, place)
+}
+"""
+
+
+@pytest.mark.parametrize("lane", ["python", "c99", "zig"])
+def test_std_iter_fold_takes_the_step_as_a_value(tmp_path, lane: str) -> None:
+    """`fold` is the one helper whose rule comes from the caller."""
+    if lane == "zig" and shutil.which("zig") is None:
+        pytest.skip("zig toolchain not installed")
+    path = tmp_path / "fold_probe.poly"
+    path.write_text(FOLD_SOURCE, encoding="utf-8")
+    namespace = get_backend(lane, trusted=True).compile(load_program(path))
+    assert namespace["main"]() == 106 * 1000 + 123
+
+
+def test_fold_is_not_part_of_the_every_lane_surface(tmp_path) -> None:
+    """`std:iter_fn` is separate because wasm has no function-typed parameter.
+
+    Pinning the refusal keeps the split a decision: if wasm gains funcref
+    parameters, this test fails and the helper can move back into `std:iter`.
+    """
+    pytest.importorskip("wasmtime")
+    from backends.wasm.codegen import WasmUnsupportedError
+
+    path = tmp_path / "fold_wasm.poly"
+    path.write_text(FOLD_SOURCE, encoding="utf-8")
+    with pytest.raises(WasmUnsupportedError):
+        get_backend("wasm", trusted=True).compile(load_program(path))

@@ -37,6 +37,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import builtins
+import contextlib
 import dataclasses
 import heapq
 import inspect
@@ -5914,7 +5915,11 @@ class Translator:
         self._async_fn_depth = previous_async_depth + (1 if fn.is_async else 0)
         previous_visible_names = self._visible_names
         self._visible_names = [
-            {param.pattern.name for param in fn.params if isinstance(param.pattern, PatIdent)}
+            {
+                param.pattern.name
+                for param in fn.params
+                if isinstance(param.pattern, PatIdent)
+            }
             | {"self"}
         ]
         previous_return_type = getattr(self, "_return_type", None)
@@ -7800,6 +7805,63 @@ class Translator:
             self._immutable_bindings = previous_immutable
             self._numeric_types = previous_numeric
 
+    @contextlib.contextmanager
+    def _pattern_scope(self, names: list[str] | set[str]):
+        """Expose pattern bindings to nested blocks without leaking them out.
+
+        The bindings a `match` arm, `if let` or a `for` target introduce live in
+        the arm's scope, but a `let` inside the body may shadow one of them and
+        then needs the same save/restore a plain block gets.
+        """
+        self._visible_names.append(set(names))
+        try:
+            yield
+        finally:
+            self._visible_names.pop()
+
+    def _shadow_slots(self, names: list[str]) -> list[tuple[str, str]]:
+        """Fresh slots for the `names` that overwrite a binding still in scope."""
+        outer: set[str] = set()
+        for frame in self._visible_names:
+            outer |= frame
+        found: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for name in names:
+            if name in seen or name not in outer:
+                continue
+            if name in self._static_slots or name in self._cell_bindings:
+                continue
+            seen.add(name)
+            self._shadow_counter += 1
+            found.append((name, f"_pl_sh{self._shadow_counter}"))
+        return found
+
+    def _for_pattern_names(self, pattern: object) -> list[str]:
+        """Every name a `for` target binds."""
+        if isinstance(pattern, PatIdent):
+            return [pattern.name]
+        if isinstance(pattern, PatTuple):
+            names: list[str] = []
+            for element in pattern.elems:
+                names.extend(self._for_pattern_names(element))
+            return names
+        return []
+
+    def _loop_with_restores(self, names: list[str], loop: ast.stmt) -> ast.stmt:
+        """A loop that puts a shadowed outer binding back when it ends.
+
+        A `for` target or a `while let` binding lives for the loop, not for the
+        function: `for v in ..` must not change what `v` means afterwards. The
+        restore is a `finally`, so `break` and a raised error take the same path.
+        """
+        shadowed = self._shadow_slots(names)
+        if not shadowed:
+            return loop
+        wrapped = self._shadowed_block_body(shadowed, [loop])
+        if len(wrapped) == 1:
+            return wrapped[0]
+        return ast.If(test=ast.Constant(value=True), body=wrapped, orelse=[])
+
     def _block_shadowed_names(self, block: Block) -> list[tuple[str, str]]:
         """Bindings this block introduces over a name the enclosing scope owns.
 
@@ -8424,7 +8486,8 @@ class Translator:
         self._loop_contexts.append(context)
         self._loop_scope_depths.append(len(self._drop_scopes))
         try:
-            body = self.translate_block_as_body(w.body)
+            with self._pattern_scope(list(bindings)):
+                body = self.translate_block_as_body(w.body)
         finally:
             self._loop_contexts.pop()
             self._loop_scope_depths.pop()
@@ -8461,11 +8524,12 @@ class Translator:
             ),
             *body,
         ]
-        return ast.While(
+        loop = ast.While(
             test=ast.Constant(value=True),
             body=loop_body,
             orelse=[],
         )
+        return self._loop_with_restores(list(bindings), loop)
 
     def translate_for(
         self,
@@ -8509,7 +8573,8 @@ class Translator:
                 elif loop_type is not None:
                     self._binding_types[name] = loop_type
                 try:
-                    body = self.translate_block_as_body(f.body)
+                    with self._pattern_scope([name]):
+                        body = self.translate_block_as_body(f.body)
                 finally:
                     self._restore_binding(
                         self._numeric_types, name, previous_numeric_type
@@ -8524,7 +8589,8 @@ class Translator:
             self._loop_scope_depths.pop()
             if slot_name is not None and not slot_was_bound:
                 self._slot_bindings.discard(slot_name)
-        return ast.For(target=target, iter=iter_expr, body=body, orelse=[])
+        loop = ast.For(target=target, iter=iter_expr, body=body, orelse=[])
+        return self._loop_with_restores(self._for_pattern_names(f.pattern), loop)
 
     def _mutable_map_iter_slot(
         self,
@@ -8708,7 +8774,8 @@ class Translator:
                     ),
                 )
             ]
-            body.extend(self.translate_block_as_body(ifx.then_block))
+            with self._pattern_scope([binding.name]):
+                body.extend(self.translate_block_as_body(ifx.then_block))
         else:
             raise TranslateError(
                 "if let currently supports Some(binding)",
@@ -8723,12 +8790,14 @@ class Translator:
             orelse = [self.translate_if_stmt(ifx.else_branch)]
         else:
             orelse = []
+        probe = ast.Assign(
+            targets=[ast.Name(id=temp_name, ctx=ast.Store())],
+            value=self.translate_expr(ifx.value),
+        )
+        arm = ast.If(test=test, body=body, orelse=orelse)
         return [
-            ast.Assign(
-                targets=[ast.Name(id=temp_name, ctx=ast.Store())],
-                value=self.translate_expr(ifx.value),
-            ),
-            ast.If(test=test, body=body, orelse=orelse),
+            probe,
+            *self._shadowed_block_body(self._shadow_slots([binding.name]), [arm]),
         ]
 
     def translate_match_stmt(
@@ -8761,6 +8830,7 @@ class Translator:
             if missing
             else None
         )
+        bound: list[str] = []
         for arm in reversed(m.arms):
             self._validate_pattern_bindings(arm.pattern)
             test, bindings = self._pattern_test_bindings(
@@ -8768,9 +8838,11 @@ class Translator:
                 subject,
                 scrutinee_type,
             )
-            body: list[ast.stmt] = self._translate_match_body(
-                arm.body, target, value_position
-            )
+            bound.extend(bindings)
+            with self._pattern_scope(list(bindings)):
+                body: list[ast.stmt] = self._translate_match_body(
+                    arm.body, target, value_position
+                )
             for name, value in reversed(list(bindings.items())):
                 body.insert(
                     0,
@@ -8804,13 +8876,11 @@ class Translator:
                 body=[ast.Pass()],
                 orelse=[],
             )
-        return [
-            ast.Assign(
-                targets=[ast.Name(id=temp_name, ctx=ast.Store())],
-                value=self.translate_expr(m.scrutinee),
-            ),
-            node,
-        ]
+        probe = ast.Assign(
+            targets=[ast.Name(id=temp_name, ctx=ast.Store())],
+            value=self.translate_expr(m.scrutinee),
+        )
+        return [probe, *self._shadowed_block_body(self._shadow_slots(bound), [node])]
 
     def _pattern_test(
         self,
@@ -9454,15 +9524,20 @@ class Translator:
         return self.translate_stmt(ExprStmt(node.line, node.col, node))
 
     def _block_statements(self, block: Block) -> list[ast.stmt]:
-        statements: list[ast.stmt] = []
-        for stmt in block.stmts:
-            statements.extend(self.translate_stmt(stmt))
-        if block.tail is not None:
-            if isinstance(block.tail, (Break, Continue, Return)):
-                statements.extend(self._control_flow_stmts(block.tail))
-            else:
-                statements.append(ast.Expr(value=self.translate_expr(block.tail)))
-        return statements
+        shadowed = self._block_shadowed_names(block)
+        self._visible_names.append(set())
+        try:
+            statements: list[ast.stmt] = []
+            for stmt in block.stmts:
+                statements.extend(self.translate_stmt(stmt))
+            if block.tail is not None:
+                if isinstance(block.tail, (Break, Continue, Return)):
+                    statements.extend(self._control_flow_stmts(block.tail))
+                else:
+                    statements.append(ast.Expr(value=self.translate_expr(block.tail)))
+        finally:
+            self._visible_names.pop()
+        return self._shadowed_block_body(shadowed, statements)
 
     # ---- block-valued branches --------------------------------------------
 
@@ -9486,24 +9561,29 @@ class Translator:
 
     def _block_value_stmts(self, block: Block, target: str | None) -> list[ast.stmt]:
         """Run `block` and hand its tail (or unit) to `target`/`return`."""
-        statements: list[ast.stmt] = []
-        for stmt in block.stmts:
-            statements.extend(self.translate_stmt(stmt))
-        value = (
-            self.translate_expr(block.tail)
-            if block.tail is not None
-            else ast.Constant(value=None)
-        )
-        if target is None:
-            statements.append(ast.Return(value=self._coerce_return_value(value)))
-        else:
-            statements.append(
-                ast.Assign(
-                    targets=[ast.Name(id=target, ctx=ast.Store())],
-                    value=value,
-                )
+        shadowed = self._block_shadowed_names(block)
+        self._visible_names.append(set())
+        try:
+            statements: list[ast.stmt] = []
+            for stmt in block.stmts:
+                statements.extend(self.translate_stmt(stmt))
+            value = (
+                self.translate_expr(block.tail)
+                if block.tail is not None
+                else ast.Constant(value=None)
             )
-        return statements
+            if target is None:
+                statements.append(ast.Return(value=self._coerce_return_value(value)))
+            else:
+                statements.append(
+                    ast.Assign(
+                        targets=[ast.Name(id=target, ctx=ast.Store())],
+                        value=value,
+                    )
+                )
+        finally:
+            self._visible_names.pop()
+        return self._shadowed_block_body(shadowed, statements)
 
     def _translate_if_tail(self, e: IfExpr, target: str | None) -> list[ast.stmt]:
         """`if` whose branches are blocks carrying statements."""

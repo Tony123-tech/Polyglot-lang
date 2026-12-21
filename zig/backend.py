@@ -470,7 +470,11 @@ class ZigCodegen:
         if isinstance(ty, TypeFn):
             params = ", ".join(self._zig_type(t) for t in ty.params)
             ret = self._zig_type(ty.ret)
-            return f"*const fn({params}) callconv(.c) {ret}"
+            # A Polyglot `fn` value is an ordinary Zig `fn`, not an `extern` one:
+            # `callconv(.c)` here would refuse `fold(digits(), 0, add)` with
+            # "expected type '*const fn (i64, i64) callconv(.c) i64', found
+            # '*const fn (i64, i64) i64'".
+            return f"*const fn({params}) {ret}"
         if isinstance(ty, (TypeImplTrait, TypeDynTrait)):
             return "*anyopaque"
         if not isinstance(ty, TypeName):
