@@ -6221,6 +6221,28 @@ attribute's brace the body and the field lookup fails with
 - Template-note: the `nested_blocks` seed reports the shape in `--baseline`; `tests/test_block_scoping.py` pins the `if`/`while`/`for`/`loop` cases with `break` and `continue`, and a generated case would freeze one of them
 <!-- END BUG -->
 
+<!-- BUG: pattern-scope-shadow-bindings-leak -->
+- Area: pattern bindings (`match` arm, `if let`, `while let`, `for`) in both Python emitters and the C99 lane
+- Symptom: `let v = 5; if let Some(v) = Some(2) { total = total + v; }; total + v` answers 4 where the language says 7; `for v in [1, 2]` and `while let Some(v) = items.pop()` are short by the same amount; on the C99 lane the same shapes emit `v__1` and then read an undeclared `v__1`
+- Root: pattern bindings do not go through either `let` path, so nothing scoped them: both Python emitters write into one namespace per function and never restore the outer name, while `c99_lane.rebind` writes into one function-level `cnames` table and never reclaims the entry
+- Fixed: true
+- Fix-commit: 98b755d
+- Note-section: A pattern binding stays inside the body its pattern guards
+- Gen-template: none
+- Template-note: the `nested_blocks` seed already reports the shape through `pat_*` mutations; `tests/test_pattern_scoping.py` pins all four constructs, and a generated case would freeze one nesting depth
+<!-- END BUG -->
+
+<!-- BUG: zig-fn-type-was-c-abi -->
+- Area: Zig lane type rendering for `TypeFn`, and where `std:iter`'s `fold` can live
+- Symptom: `fold(digits(), 0, add)` fails to build with "expected type '*const fn (i64, i64) callconv(.c) i64', found '*const fn (i64, i64) i64'", and the same helper refuses on WASM with "unsupported parameter type 'TypeFn'"
+- Root: a Polyglot `fn` value is an ordinary Zig `fn`, but the type was rendered as a C-ABI pointer; and WASM has no function-typed parameter at all, so a helper taking one cannot be in a module that promises every lane
+- Fixed: true
+- Fix-commit: 98b755d
+- Note-section: `std:iter_fn`: one helper that takes a function
+- Gen-template: none
+- Template-note: the defect is a type spelling in one emitter plus a surface decision; `tests/test_std_iter_stdlib.py` pins both the working lanes and the WASM refusal
+<!-- END BUG -->
+
 <!-- BUG: unit-if-as-condition -->
 - Area: front-end condition typing, `if`/`while` conditions (`_require_condition`)
 - Symptom: `if if 3 > 100 { .. } { total + x }` passed `check`, then `polyglot run` died with `TypeError: int() argument must be a string, a bytes-like object or a real number, not 'NoneType'` while the shared lane answered `None`; the fuzzer reported it as `runtime_divergence` 21 times in a 50 000-case sweep
