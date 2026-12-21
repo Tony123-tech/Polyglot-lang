@@ -543,6 +543,81 @@ class _ExpressionInferrer:
             )
         )
 
+    def _report_condition(self, message: str, node: ast.Node) -> None:
+        """Report a condition refusal both `check` and `run` are allowed to trust."""
+        self.diagnostics.append(
+            TypeDiagnostic(
+                _API_ERROR,
+                message,
+                getattr(node, "line", 0),
+                getattr(node, "col", 0),
+                "condition",
+            )
+        )
+
+    def _condition_source_is_unit(self, node: ast.Expr | None, keyword: str) -> bool:
+        """Whether the condition *node* is an expression that has no value.
+
+        The inferrer answers `bool` for an `if` without `else` because the
+        condition site hands it `expected = bool`, so the unit-ness never shows
+        up in a type. It is a shape fact instead: an `if`, a `while`, a `loop`
+        or a block with no tail produces `()`, and no amount of `expected`
+        gives it one. Nested ones are unwrapped: `if (if c { 1 }) { .. }` is the
+        same defect one paren deeper.
+        """
+        while isinstance(node, ast.Paren):
+            node = node.inner
+        if isinstance(node, ast.IfExpr) and node.else_branch is None:
+            self._report_condition(
+                f"`{keyword}` condition has no value: an `if` without `else` answers "
+                f"`()`, not `bool`; give the inner `if` an `else` branch or compare "
+                f"its operands instead",
+                node,
+            )
+            return True
+        if isinstance(node, (ast.While, ast.Loop, ast.WhileLet)):
+            noun = {"While": "`while`", "Loop": "`loop`", "WhileLet": "`while let`"}
+            self._report_condition(
+                f"`{keyword}` condition has no value: a {noun[type(node).__name__]} "
+                f"loop answers `()`, not `bool`",
+                node,
+            )
+            return True
+        if isinstance(node, ast.Block) and node.tail is None:
+            self._report_condition(
+                f"`{keyword}` condition has no value: a block without a tail "
+                f"expression answers `()`, not `bool`",
+                node,
+            )
+            return True
+        return False
+
+    def _require_condition(
+        self, ty: ast.Type | None, node: ast.Expr, keyword: str
+    ) -> None:
+        """Reject a condition that cannot be read as a `bool`.
+
+        An `if` in expression position without an `else` answers unit, and an
+        `Option`/`Result` answers a wrapper: neither has a truth value, and the
+        Python side used to hand the unit to `int()` and crash at run time with
+        a host `TypeError`. A condition is a place the language decides, so the
+        refusal belongs here and not in a lane. The origin is `condition` so
+        `check` and `run` surface it without also surfacing the inferrer's
+        known reference-only gaps.
+        """
+        if self._condition_source_is_unit(node, keyword):
+            return
+        if ty is None or not isinstance(ty, ast.TypeName):
+            return
+        name = ty.name if isinstance(ty.name, str) else ""
+        if not name or name in {"bool", "?"}:
+            return
+        base = name.split("<", 1)[0]
+        if name in {"()", "unit"} or base in {"Option", "Result"}:
+            self._report_condition(
+                f"`{keyword}` condition must be bool, found {_display(ty)}", node
+            )
+
     def _mark_context(self, start: int) -> None:
         """Tag diagnostics created by a contextual `expected` unification.
 
@@ -1188,7 +1263,8 @@ class _ExpressionInferrer:
             elems = [self._infer(elem, env) or self._fresh() for elem in expr.elems]
             return ast.TypeTuple(expr.line, expr.col, elems)
         if isinstance(expr, ast.IfExpr):
-            self._infer(expr.cond, env, _atomic("bool"))
+            cond_ty = self._infer(expr.cond, env, _atomic("bool"))
+            self._require_condition(cond_ty, expr.cond, "if")
             then_ty = self._walk_block(expr.then_block, env)
             else_ty = self._infer_branch(expr.else_branch, env, expected)
             if then_ty is not None and else_ty is not None:
@@ -1300,7 +1376,9 @@ class _ExpressionInferrer:
             return None
         if isinstance(expr, ast.While):
             cond_ty = self._infer(expr.cond, env, _atomic("bool"))
-            if cond_ty is None:
+            before = len(self.diagnostics)
+            self._require_condition(cond_ty, expr.cond, "while")
+            if cond_ty is None and len(self.diagnostics) == before:
                 start = len(self.diagnostics)
                 self._report(
                     _INFERENCE_MISMATCH,
@@ -1785,6 +1863,7 @@ def typecheck_assignment_diagnostics(
         "IfLet",
         "WhileLet",
         "While",
+        "condition",
         "StructLiteral",
         "Closure",
         "Call",

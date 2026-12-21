@@ -682,6 +682,58 @@ class PythonLane(Lane):
         errdefers = self.err_defer_stmts[-1]
         if block.stmts:
             self.defer_scan(block.stmts, defers, errdefers)
+        shadowed = self.shadowed_bindings(block)
+        if shadowed:
+            saved_shadow = [(name, self.shadow_name(name)) for name in shadowed]
+            for name, slot in saved_shadow:
+                self.out.line(f"{slot} = {name}")
+            self.out.line("try:")
+            with self.out.indent():
+                self.block_body(block, tail=tail, defers=defers)
+            self.out.line("finally:")
+            with self.out.indent():
+                for name, slot in reversed(saved_shadow):
+                    self.out.line(f"{name} = {slot}")
+        else:
+            self.block_body(block, tail=tail, defers=defers)
+        self.scopes.pop()
+        self.defer_stmts.pop()
+        self.err_defer_stmts.pop()
+        self.defer_stmts.extend(saved[0])
+        self.err_defer_stmts.extend(saved[1])
+
+    def shadowed_bindings(self, block: irl.Block) -> list[str]:
+        """Bindings this block introduces that another live scope already owns.
+
+        `let x` inside a block shadows the outer `x` for that block only, but
+        Python has one namespace per function: the emitted assignment would
+        overwrite the outer value and the rest of the function would read the
+        inner one. The caller saves those names around the block instead, so
+        the outer binding is what survives it.
+        """
+        if len(self.scopes) == 1:
+            return []
+        seen: list[str] = []
+        for stmt in block.stmts:
+            if not isinstance(stmt, irl.SLet):
+                continue
+            pattern = stmt.pattern
+            name = pattern.name if isinstance(pattern, irl.PIdent) else None
+            if name is None or name in seen:
+                continue
+            if any(name in frame for frame in self.scopes[:-1]):
+                seen.append(name)
+        return seen
+
+    def shadow_name(self, name: str) -> str:
+        """A fresh slot that holds a shadowed binding's outer value."""
+        self.shadow += 1
+        return f"_pl_sh{self.shadow}_{name}"
+
+    def block_body(
+        self, block: irl.Block, *, tail: bool, defers: list[irl.Stmt]
+    ) -> None:
+        """Emit a block's statements and its defers, without its scope frame."""
         if defers:
             self.out.line("try:")
             with self.out.indent():
@@ -694,17 +746,12 @@ class PythonLane(Lane):
             with self.out.indent():
                 for stmt in reversed(defers):
                     self.defer_body(stmt)
-        else:
-            for stmt in block.stmts:
-                if not isinstance(stmt, irl.SDefer):
-                    self.stmt(stmt)
-            if tail and block.tail is not None:
-                self.stmt_expr(block.tail)
-        self.scopes.pop()
-        self.defer_stmts.pop()
-        self.err_defer_stmts.pop()
-        self.defer_stmts.extend(saved[0])
-        self.err_defer_stmts.extend(saved[1])
+            return
+        for stmt in block.stmts:
+            if not isinstance(stmt, irl.SDefer):
+                self.stmt(stmt)
+        if tail and block.tail is not None:
+            self.stmt_expr(block.tail)
 
     def defer_scan(self, stmts, defers, errdefers) -> None:
         for stmt in stmts:
@@ -1374,10 +1421,25 @@ class PythonLane(Lane):
                 return f"_pl_fdiv({left}, {right})"
         return f"({left} {op} {right})"
 
+    def condition_code(self, expr: irl.Expr, keyword: str) -> str:
+        """Render a condition, refusing a shape that has no truth value.
+
+        The front end rejects these with `E003` (an `if` without `else` answers
+        `()`), so a lane that reaches one holds a program the language already
+        refused. Refusing here rather than emitting `if None:` keeps the lane
+        from answering something the reference never would.
+        """
+        ty = expr.ty
+        if ty is not None and ty.kind == "unit":
+            raise self.refuse(
+                expr, f"`{keyword}` condition must be bool, found ()"
+            )
+        return self.expr(expr)
+
     def expr_if(self, expr: irl.EIf) -> str:
         tmp = self.temp("i")
         self.out.line(f"{tmp} = None")
-        cond = self.expr(expr.cond)
+        cond = self.condition_code(expr.cond, "if")
         self.out.line(f"if {cond}:")
         with self.out.indent():
             self.branch_value(expr.then, tmp)
@@ -1484,7 +1546,7 @@ class PythonLane(Lane):
         flags = self.loop_flags(expr.label)
         if flags is not None:
             self.out.line(f"{flags['brk']} = False")
-        cond = self.expr(expr.cond)
+        cond = self.condition_code(expr.cond, "while")
         self.loop_stack.append(flags or {"brk": None, "cont": None, "label": None})
         header = f"if not {flags['brk']}: break" if flags is not None else None
         self.out.line(f"while {cond}:")

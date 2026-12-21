@@ -6728,3 +6728,87 @@ parameter, so there is nowhere to say what a `yield from` returns, and a value
 tail inside a generator is an E003. `tests/test_generator_delegate.py` pins that
 rule instead of leaving it to be rediscovered, and runs eight delegation shapes
 on both the reference and the lane requiring identical output.
+
+## A condition must be a `bool`, and a block binding stays in its block
+
+The 50 000-case sweep on the Mac reported three defects: one
+`runtime_divergence` seen 21 times and two `lane_hang`. Re-running the sweep
+here reproduced the divergence, produced four more *different* fingerprints of
+the same shape, and showed the hangs were an artefact of the harness.
+
+**The divergence: an `if` without `else` in a condition slot.** The mutated
+program was
+
+```
+if if 3 > 100 { let x = x + 1; total = total + x; }
+{ total + x }
+```
+
+The inner `if` has no `else`, so it answers `()`. Nothing rejected that, so the
+reference lowered the condition to `int(...)` and the host raised
+`TypeError: int() argument must be ... not 'NoneType'` while the shared lane
+answered `None` and called it agreement-free. The inferrer could not see the
+unit either: `_infer(cond, env, bool)` hands `bool` down as `expected`, the
+`IfExpr` branch returns `then_ty or else_ty` and unifies nothing, so an
+`if` without `else` *reads* as `bool` at this site. The rule is a shape fact,
+not a type: an `if` with no `else`, a `while`, a `loop`, or a block with no tail
+has no value, and no `expected` gives it one.
+
+`compiler/types/framework.py` now has `_require_condition`, called from the
+`IfExpr` and `While` branches. It reports `E003` with origin `condition` — the
+origin is what lets `check` and `run` both trust it without also trusting the
+inferrer's known reference-only gaps — and `_condition_source_is_unit` walks
+`Paren` so `if (if c { 1 }) { .. }` is the same defect one wrapper deeper.
+
+- `api/cli.py` picks the `help:` line by origin, so the five-line report says
+  "give the condition a `bool`" instead of "make the value match the declared
+  type at this operand".
+- The lane refuses the same program instead of emitting `if None:`
+  (`condition_code`, `NotLowered: ... condition must be bool, found ()`), so a
+  program the language refuses cannot quietly answer something in a lane.
+
+**The `lane_hang` rows were preemption.** Each artifact ran in three
+milliseconds when re-run alone. The per-case budget is wall clock
+(`STEP_SECONDS = 0.25`), and this box has two cores; four workers mean a worker
+can be descheduled past the budget without its program looping. `fast_fuzz`
+now re-runs a lone lane timeout once with `RETRY_SECONDS = 3.0` before it
+counts: only a second timeout is a hang, and if the re-run finishes the case
+goes on to the ordinary output comparison. `both_hang` still short-circuits, so
+the generous budget is only ever spent on a result that could be a defect.
+
+The same sweep showed why the divergence survived the first fix: the oracle
+compiled the AST with `backends.python` and never asked the front end, so a
+program `run` refuses (`E003`) was scored as a reference crash. `_reference`
+now calls `typecheck_assignment_diagnostics` first and reports `refused`, which
+is the same verdict `api.cli._precheck_types` gives, so a fuzz finding and the
+CLI cannot disagree about whether a program is legal.
+
+**A block `let` no longer escapes its block.** `block-let-shadowing-leaks` had
+been open since the 2026-12-13 sweep, waiting on a semantics decision. The C
+lane already scoped it (3), the C99 lane agreed, and both Python emitters leaked
+(4). The decision is Rust's, which is what the C lane has been implementing all
+along: a `let` in a nested block shadows for that block only.
+
+The two Python emitters share one namespace per function, so the fix is to save
+the outer value when the block starts and restore it when the block ends — in a
+`finally`, which is what makes `break`, `continue` and `return` restore too:
+
+- `python_lane.block_stmts` pre-scans the block for `SLet`/`PIdent` names an
+  outer frame owns, emits `_pl_shN_name = name` around a `try:`/`finally:`, and
+  `block_body` holds the statement emission the save/restore wraps.
+- `backends/python` keeps `_visible_names` (one set per open block, reset per
+  function with the parameters in the outermost frame). `translate_block_as_body`
+  wraps its body in `ast.Try(finalbody=[restore])`. Static slots and closure
+  cells are skipped: assigning the saved value back would bypass the cell.
+
+`tests/test_block_scoping.py` pins 3 and 221 across `if`, `while`, `for`,
+`loop`, `break` and `continue`, and asserts the lane emits no saved slot when
+nothing shadows.
+
+Pattern bindings are still flat: `match` arms, `if let`, `while let` and `for`
+targets bind through their patterns, which do not go through either `let`
+path, so `let v = 5; if let Some(v) = o { .. }; v` still answers the inner `v`.
+That is a narrower shape of the same defect and it is recorded open rather than
+half-fixed: the C99 lane's own renaming of a shadowed arm binding is itself
+broken (`match v { 5 => { let v = 1; .. } }` emits `v__1` and then reads it
+undeclared), so the cross-lane answer for that shape is not settled either.

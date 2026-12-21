@@ -179,3 +179,66 @@ def test_the_lane_agrees_with_the_reference_on_a_seed() -> None:
     outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
     assert outcome.status == "agree", outcome.detail
     assert json.dumps(outcome.hits) is not None
+
+
+def test_a_program_the_front_end_refuses_is_not_a_reference_crash() -> None:
+    """The oracle refuses what `run` refuses, before it translates.
+
+    A unit-valued `while` condition is `E003`; the reference emitter used to
+    lower it to `int(None)` and the case was reported as a reference crash with
+    the lane blamed for the disagreement.
+    """
+    fast_fuzz._init_worker(0)
+    source = (
+        "fn main() -> i64 {\n"
+        "    let mut t = 0;\n"
+        "    while if 99 > 100 { t = t + 1; }\n"
+        "    { t }\n"
+        "}\n"
+    )
+    outcome = fast_fuzz._run_case((0, source, "unit_while", "control_flow", ()))
+    assert outcome.status == "both_refuse", outcome.status
+
+
+def test_a_lane_timeout_is_reconfirmed_before_it_counts(monkeypatch) -> None:
+    """A preempted worker must not read as a hang.
+
+    The per-case budget is wall clock, so a worker the OS descheduled misses it
+    with the program looping. The case is re-run once with a generous budget;
+    only a second timeout is `lane_hang`.
+    """
+    fast_fuzz._init_worker(0)
+    seed = next(item for item in fuzz_targets.SEEDS if item.name == "surface")
+    real = fast_fuzz._execute
+    calls: list[float] = []
+
+    def flaky(text: str, *, run_main: bool, seconds: float = fast_fuzz.STEP_SECONDS):
+        calls.append(seconds)
+        if len(calls) == 1:
+            return {"kind": "timeout", "stdout": "", "value": None, "detail": ""}
+        return real(text, run_main=run_main, seconds=seconds)
+
+    monkeypatch.setattr(fast_fuzz, "_execute", flaky)
+    outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
+    assert calls[1] == fast_fuzz.RETRY_SECONDS
+    assert outcome.status == "agree", outcome.detail
+
+
+def test_both_timing_out_skips_the_retry(monkeypatch) -> None:
+    """`both_hang` is not a bug, so it must not spend the generous budget.
+
+    Only a lane timeout the reference does not share can be a defect, and only
+    that case pays for the re-run.
+    """
+    fast_fuzz._init_worker(0)
+    source = "fn main() -> i64 {\n    loop { }\n    0\n}\n"
+    calls: list[float] = []
+
+    def stuck(text: str, *, run_main: bool, seconds: float = fast_fuzz.STEP_SECONDS):
+        calls.append(seconds)
+        return {"kind": "timeout", "stdout": "", "value": None, "detail": ""}
+
+    monkeypatch.setattr(fast_fuzz, "_execute", stuck)
+    outcome = fast_fuzz._run_case((0, source, "loop_forever", "control_flow", ()))
+    assert calls == [fast_fuzz.STEP_SECONDS], "no retry when both sides hang"
+    assert outcome.status == "both_hang", outcome.status

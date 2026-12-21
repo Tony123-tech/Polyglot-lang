@@ -458,6 +458,13 @@ def cmd_exec(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _typecheck_help(diagnostic) -> str:
+    """The `help:` line for an inference diagnostic, by what it refused."""
+    if getattr(diagnostic, "origin", "") == "condition":
+        return "give the condition a `bool`: compare its operands, or add an `else` branch"
+    return "make the value match the declared type at this operand"
+
+
 def _precheck_types(program) -> None:
     """Report the inference findings `check` trusts before any translation.
 
@@ -475,7 +482,7 @@ def _precheck_types(program) -> None:
         "E003",
         first.message,
         reason=first.message,
-        help_text="make the value match the declared type at this operand",
+        help_text=_typecheck_help(first),
         line=first.line,
         col=first.col,
     )
@@ -1385,7 +1392,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             "E003",
             first.message,
             reason=first.message,
-            help_text="make the value match the declared type at this operand",
+            help_text=_typecheck_help(first),
             line=first.line,
             col=first.col,
         )

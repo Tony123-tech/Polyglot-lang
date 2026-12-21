@@ -211,6 +211,7 @@ fuzz-check:
 		tests/test_fuzz_grammar.py tests/test_fuzz_triage.py tests/test_lane_gaps.py \
 		tests/test_lane_yield.py tests/test_generator_delegate.py \
 		tests/test_suspend_frame.py \
+		tests/test_condition_typing.py tests/test_block_scoping.py \
 		tests/test_function_arguments.py tests/test_ffi_export_run.py
 
 # The Phase 2 observer: for each R1 feature, `match` means both lanes still

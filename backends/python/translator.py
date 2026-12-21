@@ -5276,6 +5276,12 @@ class Translator:
         # where Rust would.
         self._drop_scopes: list[list[tuple[str, int]]] = []
         self._loop_scope_depths: list[int] = []
+        # One entry per open block scope: the source names that scope binds.
+        # Python has a single namespace per function, so a `let` that shadows an
+        # outer binding would overwrite it; the block saves the outer value and
+        # puts it back at exit so the rest of the function still sees it.
+        self._visible_names: list[set[str]] = [set()]
+        self._shadow_counter = 0
         self._temp_counter = 0
         self._binding_types: dict[str, str] = {}
         #: Declared or suffix unit per binding, used by a runtime `as` cast to
@@ -5378,6 +5384,8 @@ class Translator:
         self._async_fn_depth = 0
         self._drop_scopes = []
         self._loop_scope_depths = []
+        self._visible_names = [set()]
+        self._shadow_counter = 0
         self._temp_counter = 0
         self._binding_types.clear()
         self._binding_units.clear()
@@ -5904,6 +5912,11 @@ class Translator:
         previous_return_type_name = self._return_type_name
         previous_async_depth = self._async_fn_depth
         self._async_fn_depth = previous_async_depth + (1 if fn.is_async else 0)
+        previous_visible_names = self._visible_names
+        self._visible_names = [
+            {param.pattern.name for param in fn.params if isinstance(param.pattern, PatIdent)}
+            | {"self"}
+        ]
         previous_return_type = getattr(self, "_return_type", None)
         self._return_type = fn.ret
         self._return_type_name = (
@@ -5942,6 +5955,7 @@ class Translator:
             self._return_type = previous_return_type
             self._async_fn_depth = previous_async_depth
             self._vec_dyn_bindings = previous_vec_dyn
+            self._visible_names = previous_visible_names
         if not body:
             body = [ast.Pass()]
         if (
@@ -7746,7 +7760,9 @@ class Translator:
         previous_slots = set(self._slot_bindings)
         previous_immutable = set(self._immutable_bindings)
         previous_numeric = dict(self._numeric_types)
+        shadowed = self._block_shadowed_names(block)
         self._drop_scopes.append([])
+        self._visible_names.append(set())
         try:
             body: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -7776,12 +7792,74 @@ class Translator:
                 body.append(self._scope_drop(name))
             if not body:
                 body = [ast.Pass()]
-            return body
+            return self._shadowed_block_body(shadowed, body)
         finally:
             self._drop_scopes.pop()
+            self._visible_names.pop()
             self._slot_bindings = previous_slots
             self._immutable_bindings = previous_immutable
             self._numeric_types = previous_numeric
+
+    def _block_shadowed_names(self, block: Block) -> list[tuple[str, str]]:
+        """Bindings this block introduces over a name the enclosing scope owns.
+
+        Python keeps one namespace per function, so `let x` inside a block would
+        overwrite the outer `x` and the rest of the function would read the
+        inner value. The block saves the outer value first and puts it back at
+        exit — including on `break`, `continue` and `return`, which is why the
+        restore lives in a `finally`.
+        """
+        outer: set[str] = set()
+        for frame in self._visible_names:
+            outer |= frame
+        if not outer:
+            return []
+        found: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for stmt in block.stmts:
+            pattern = getattr(stmt, "pattern", None)
+            if not isinstance(stmt, LetStmt) or not isinstance(pattern, PatIdent):
+                continue
+            name = pattern.name
+            if name in seen or name not in outer:
+                continue
+            # A static slot and a closure cell are storage, not a local name:
+            # assigning the saved value back would bypass the cell protocol.
+            if name in self._static_slots or name in self._cell_bindings:
+                continue
+            seen.add(name)
+            self._shadow_counter += 1
+            found.append((name, f"_pl_sh{self._shadow_counter}"))
+        return found
+
+    def _shadowed_block_body(
+        self, shadowed: list[tuple[str, str]], body: list[ast.stmt]
+    ) -> list[ast.stmt]:
+        """Save a shadowed binding's outer value and restore it at block exit."""
+        if not shadowed:
+            return body
+        saves = [
+            ast.Assign(
+                targets=[ast.Name(id=slot, ctx=ast.Store())],
+                value=ast.Name(id=name, ctx=ast.Load()),
+            )
+            for name, slot in shadowed
+        ]
+        restores = [
+            ast.Assign(
+                targets=[ast.Name(id=name, ctx=ast.Store())],
+                value=ast.Name(id=slot, ctx=ast.Load()),
+            )
+            for name, slot in reversed(shadowed)
+        ]
+        return saves + [
+            ast.Try(
+                body=body,
+                handlers=[],
+                orelse=[],
+                finalbody=restores,
+            )
+        ]
 
     def _scope_drop(self, name: str) -> ast.stmt:
         return ast.Expr(
@@ -7928,6 +8006,7 @@ class Translator:
                 s.col,
             )
         target = ast.Name(id=s.pattern.name, ctx=ast.Store())
+        self._visible_names[-1].add(s.pattern.name)
         if s.mutable or s.pattern.mutable:
             self._immutable_bindings.discard(s.pattern.name)
         else:

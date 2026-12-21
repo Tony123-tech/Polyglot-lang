@@ -61,6 +61,10 @@ BUILD = REPO / "build" / "fuzz"
 # a straggler is reported as a hang: 250 ms costs nothing on a case that
 # finishes in 3 ms and stops the false hang.
 STEP_SECONDS = 0.25
+# A lone timeout is a wall-clock verdict, so a worker the OS descheduled can
+# miss the budget without the program looping. The case is re-run once with
+# this budget before it counts as a hang.
+RETRY_SECONDS = 3.0
 CHUNK = 64
 PREFIXES = (
     "expr_",
@@ -231,7 +235,9 @@ class Outcome:
     hits: str = ""
 
 
-def _execute(text: str, *, run_main: bool) -> dict[str, Any]:
+def _execute(
+    text: str, *, run_main: bool, seconds: float = STEP_SECONDS
+) -> dict[str, Any]:
     """Run generated Python under a short alarm, keeping program errors apart.
 
     ``kind`` is ``ok``, ``raise`` (the program itself failed) or ``timeout``;
@@ -240,7 +246,7 @@ def _execute(text: str, *, run_main: bool) -> dict[str, Any]:
     namespace: dict[str, Any] = {"__name__": "fuzz_lane"}
     buffer = io.StringIO()
     try:
-        with _budget(STEP_SECONDS), redirect_stdout(buffer):
+        with _budget(seconds), redirect_stdout(buffer):
             exec(compile(text, "<lane>", "exec"), namespace)  # noqa: S102
     except _Timeout:
         return {
@@ -259,7 +265,7 @@ def _execute(text: str, *, run_main: bool) -> dict[str, Any]:
     if not (run_main and callable(namespace.get("main"))):
         return {"kind": "ok", "stdout": buffer.getvalue(), "value": None, "detail": ""}
     try:
-        with _budget(STEP_SECONDS), redirect_stdout(buffer):
+        with _budget(seconds), redirect_stdout(buffer):
             value = namespace["main"]()
         return {"kind": "ok", "stdout": buffer.getvalue(), "value": value, "detail": ""}
     except _Timeout:
@@ -287,6 +293,21 @@ def _reference(program: Any) -> dict[str, Any]:
     """
     from backends import get_backend
     from backends.errors import TranslateError
+    from compiler.types.framework import typecheck_assignment_diagnostics
+
+    diagnostics = typecheck_assignment_diagnostics(program)
+    if diagnostics:
+        # `run` refuses these before it translates (``api.cli._precheck_types``),
+        # so the oracle has to refuse them too. Otherwise a program the language
+        # rejects is scored as a reference crash and the lane looks wrong for
+        # agreeing with the front end.
+        first = diagnostics[0]
+        return {
+            "kind": "refused",
+            "stdout": "",
+            "value": None,
+            "detail": f"E003: {first.message}",
+        }
 
     buffer = io.StringIO()
     try:
@@ -453,6 +474,12 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         return Outcome(
             index, "invalid_hang", hits=snapshot(hits), name=name, feature=feature
         )
+    if lane["kind"] == "timeout":
+        # The budget is wall clock: a worker the OS descheduled misses it
+        # without the program looping, and on a two-core box with four workers
+        # that happens often enough to look like a defect class. Re-run the
+        # case alone with a generous budget; only a second timeout is a hang.
+        lane = _execute(text, run_main=True, seconds=RETRY_SECONDS)
     if lane["kind"] == "timeout":
         return Outcome(
             index,

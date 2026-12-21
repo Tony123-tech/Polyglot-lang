@@ -101,6 +101,55 @@ Neither module is in `std:prelude`, because C99, Zig and WASM have no seam for
 them and would otherwise fail on the include rather than at the call. The tests
 are `tests/test_stdlib_path_time.py`, and both lanes print the same values.
 
+## A condition is a `bool`, and a block binding is scoped
+
+Two rules that every lane now implements the same way, because both were places
+where the Python side quietly answered something and a native lane answered the
+language.
+
+An `if` or `while` condition must be a `bool`. An `if` in expression position
+with no `else` answers `()`, so it cannot be a condition:
+
+```polyglot
+fn main() -> i64 {
+    let total = 0;
+    if if 3 > 100 { total = total + 1; }
+    { total }
+}
+```
+
+That is `E003` at the inner `if`, reported by `check` and `run` alike, with the
+help line "give the condition a `bool`". Without the rule the reference lowered
+the condition to `int(None)` and raised a host `TypeError`, while the shared lane
+answered `None` — two wrong answers instead of one diagnostic. `Option` and
+`Result` are refused as conditions for the same reason: a wrapper has no truth
+value.
+
+A `let` inside a nested block shadows only inside that block:
+
+```polyglot
+fn main() -> i64 {
+    let x = 1;
+    let mut total = 0;
+    if x > 0 {
+        let x = x + 1;
+        total = total + x;
+    }
+    total + x
+}
+```
+
+The answer is 3 on every lane. The C lane has always scoped it; the two Python
+emitters share one namespace per function, so they save the outer value around
+the block and restore it in a `finally`, which also covers `break`, `continue`
+and `return`. `tests/test_block_scoping.py` pins `if`, `while`, `for` and `loop`
+bodies.
+
+Not claimed: pattern bindings (`match` arms, `if let`, `while let`, `for`
+targets) still rebind the function-level name on the Python side, so a `let`
+outside one of those still sees the inner value afterwards. That shape is
+recorded open in `NOTES.md` rather than half-fixed.
+
 ## Nested data and patterns
 
 Reading through two struct fields and matching the same depth is one rule, not

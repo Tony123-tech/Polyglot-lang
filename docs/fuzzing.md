@@ -236,6 +236,14 @@ normalised, so the same defect reached by two mutations is one line.
 | `unchecked_error` | the lane emitted Python that fails at run time |
 | `c99_*` / `sanitizer_fail` | the C lane's share of the same questions |
 
+`lane_hang` is the one kind that is re-checked before it counts: the per-case
+budget is wall clock (`STEP_SECONDS = 0.25`), so a worker the OS descheduled
+past it reports a timeout with nothing looping. A lone lane timeout is re-run
+once with `RETRY_SECONDS = 3.0`, and only a second timeout is reported — if the
+re-run finishes, the case goes on to the ordinary output comparison. A
+`both_hang` case is not re-run, so the generous budget is only ever spent on a
+result that could be a defect. `tests/test_fast_fuzz.py` pins both directions.
+
 `oracle_hole`, `both_raise`, `both_hang`, `reference_refused`, `invalid_hang`,
 `leak_expected` and `expected` are statuses, not bugs. `expected` comes from
 `tools/fuzz_allow.json`, which matches on kind, feature and optionally a
