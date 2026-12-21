@@ -5760,6 +5760,39 @@ only add noise. The six records opened on `2026-12-11` all say `none`: each is
 pinned by `tests/test_probe_regressions.py`, where an `xfail` flips to a pass
 when the rule lands.
 
+<!-- BUG: fuzz-oracle-skips-foundations -->
+- Area: `tools/fast_fuzz.py` reference oracle
+- Symptom: two `runtime_divergence` candidates where the reference raised `TypeError: int() argument must be ... not 'NoneType'` and the lane returned a value, for programs `polyglot run` rejects with `E003`
+- Root: `_reference` only ran `typecheck_assignment_diagnostics`, so it translated and executed a unit-valued condition that `_load_program` rejects in `check_foundations`
+- Fixed: true
+- Fix-commit: 9c705a4
+- Note-section: Seven fuzz findings, of which three were the harness talking
+- Gen-template: none
+- Template-note: the contract is between two tools, not a language rule, so the pin is `tests/test_fast_fuzz.py::test_the_oracle_refuses_a_unit_condition_before_translating`
+<!-- END BUG -->
+
+<!-- BUG: fuzz-wallclock-timeout-false-hang -->
+- Area: `tools/fast_fuzz.py` timeout verdict
+- Symptom: six `lane_hang` candidates in one 50 000-case sweep, each of which ran to completion in under 0.3 s when re-run on its own
+- Root: the per-case budget is wall clock and the inline retry ran inside the same oversubscribed pool, so a descheduled worker timed out twice and confirmed its own false positive
+- Fixed: true
+- Fix-commit: 9c705a4
+- Note-section: Seven fuzz findings, of which three were the harness talking
+- Gen-template: none
+- Template-note: a harness scheduling property, pinned by `tests/test_fast_fuzz.py::test_a_timeout_alone_is_cleared_once_the_pool_is_gone`
+<!-- END BUG -->
+
+<!-- BUG: empty-block-no-statement -->
+- Area: Python lane and reference emitter, empty block bodies
+- Symptom: `if x > 0 { }` emitted `if (x > 0):` with no suite -- `IndentationError` at `exec` on the lane, and `ValueError: empty body on If` as a bare host error on the reference, reported as `error: empty body on If` with no source position
+- Root: both emitters printed the header and then dedented without checking that the body produced a statement; the lane had no way to ask, and the reference built `ast.If(body=[])` for an empty match arm
+- Fixed: true
+- Fix-commit: 9c705a4
+- Note-section: Seven fuzz findings, of which three were the harness talking
+- Gen-template: none
+- Template-note: pinned on both Python paths and the C99 lane by `tests/test_empty_suite.py`, which is more than a generated corner case can express
+<!-- END BUG -->
+
 <!-- BUG: scope-body-misparse -->
 - Area: result / option scope detection in the parser
 - Symptom: `result { let x = 1; let! y = Ok(x); return y; }` parsed as an identifier plus a block, so the scope never existed and the value was `()`
