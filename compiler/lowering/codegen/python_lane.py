@@ -396,6 +396,8 @@ class PythonLane(Lane):
         self.fn: irl.IFn | None = None
         self.out = Emitter()
         self.temps = 0
+        # Set while emitting a function body: whether it reached a `yield`.
+        self.suspends = False
         self.defer_stmts: list[list[irl.Stmt]] = []
         self.err_defer_stmts: list[list[irl.Stmt]] = []
         self.loop_stack: list[dict[str, object]] = []
@@ -422,6 +424,8 @@ class PythonLane(Lane):
         self.module = module
         self.out = Emitter()
         self.temps = 0
+        # Set while emitting a function body: whether it reached a `yield`.
+        self.suspends = False
         self.units = unit_scales(module.items)
         self.struct_fields = {
             item.name: [name for name, _, _ in item.fields]
@@ -615,10 +619,14 @@ class PythonLane(Lane):
             self.out.line(f"def {name}({', '.join(params)}):")
         else:
             self.out.line(f"def {name}({', '.join(params)}):")
+        self.suspends = False
         with self.out.indent():
             self.out.line("try:")
             with self.out.indent():
-                self.block_stmts(fn.body)
+                if not fn.body.stmts and fn.body.tail is None:
+                    # An empty body still needs a statement inside `try:`.
+                    self.out.line("pass")
+                self.block_stmts(fn.body, tail=False)
                 if fn.body.tail is not None:
                     if self.returns_a_value(fn):
                         self.out.line(f"return {self.expr(fn.body.tail)}")
@@ -627,6 +635,14 @@ class PythonLane(Lane):
                         # In a unit function that tail still runs — a trailing
                         # `match` prints its arm — so emit it as a statement.
                         self.stmt_expr(fn.body.tail)
+                if self.is_generator(fn) and not self.suspends:
+                    # Declared `Iterator<T>` but never suspends: CPython decides
+                    # generator-ness from the compiled body, so `yield from
+                    # empty()` would otherwise iterate a `None`. An unreachable
+                    # `yield` is how the source says "complete immediately".
+                    self.out.line("if False:")
+                    with self.out.indent():
+                        self.out.line("yield")
             self.out.line("except _pl_Propagate as _pl_p:")
             with self.out.indent():
                 self.err_defers()
@@ -636,14 +652,28 @@ class PythonLane(Lane):
                 self.out.line("return _pl_err(_pl_p.value)")
         self.out.blank()
 
+    def is_generator(self, fn: irl.IFn) -> bool:
+        """Whether the declaration names an iterator/generator return type."""
+        ty = fn.ret.ty if fn.ret is not None else None
+        if ty is None or not isinstance(ty.name, str):
+            return False
+        return ty.name.split("<", 1)[0] in {"Iterator", "Generator"}
+
     def returns_a_value(self, fn: irl.IFn) -> bool:
         ty = fn.ret.ty if fn.ret is not None else None
         return not (ty is None or ty.kind == "unit")
 
     # -- statements -------------------------------------------------------
 
-    def block_stmts(self, block: irl.Block) -> None:
-        """Emit statements; `defer` bodies run at the end of this block."""
+    def block_stmts(self, block: irl.Block, *, tail: bool = True) -> None:
+        """Emit statements; `defer` bodies run at the end of this block.
+
+        A block's last expression is evaluated for its effect when the block
+        sits in statement position — `loop { f() }` calls `f`, and a trailing
+        `match` prints its arm. A caller that wants the value instead reads
+        ``block.tail`` itself and passes ``tail=False``; otherwise the tail
+        would be emitted twice.
+        """
         saved = (list(self.defer_stmts), list(self.err_defer_stmts))
         self.scopes.append({})
         self.defer_stmts.append([])
@@ -658,6 +688,8 @@ class PythonLane(Lane):
                 for stmt in block.stmts:
                     if not isinstance(stmt, irl.SDefer):
                         self.stmt(stmt)
+                if tail and block.tail is not None:
+                    self.stmt_expr(block.tail)
             self.out.line("finally:")
             with self.out.indent():
                 for stmt in reversed(defers):
@@ -666,6 +698,8 @@ class PythonLane(Lane):
             for stmt in block.stmts:
                 if not isinstance(stmt, irl.SDefer):
                     self.stmt(stmt)
+            if tail and block.tail is not None:
+                self.stmt_expr(block.tail)
         self.scopes.pop()
         self.defer_stmts.pop()
         self.err_defer_stmts.pop()
@@ -812,6 +846,19 @@ class PythonLane(Lane):
             and code[1:2].isalpha()
             and code.endswith(tuple("0123456789"))
         )
+
+    @staticmethod
+    def is_statement_code(code: str) -> bool:
+        """True when rendered code is statements, not an expression.
+
+        A labelled `break` renders as `_pl_brk1 = True; break`, which can only
+        be a line of its own. A string literal may contain the same characters,
+        so it is excluded rather than searched.
+        """
+        stripped = code.lstrip()
+        if stripped.startswith(('"', "'")):
+            return False
+        return ";" in code or "\n" in code
 
     # -- patterns ---------------------------------------------------------
 
@@ -1017,7 +1064,7 @@ class PythonLane(Lane):
         if kind is irl.EBlock:
             tmp = self.temp("b")
             self.out.line(f"{tmp} = None")
-            self.block_stmts(expr.body)
+            self.block_stmts(expr.body, tail=False)
             if expr.body.tail is not None:
                 self.out.line(f"{tmp} = {self.expr(expr.body.tail)}")
             return tmp
@@ -1099,10 +1146,15 @@ class PythonLane(Lane):
         if kind is irl.EYield:
             # A Python `yield` suspends this very frame, which is what the
             # reference means by it, so the statement form needs no helper.
+            self.suspends = True
             if expr.value is None:
                 return "(yield)"
             return f"(yield {self.expr(expr.value)})"
         if kind is irl.EYieldFrom:
+            # Delegation sits on Python's own `yield from`: CPython forwards
+            # resume, send and close to the child and hands back its return
+            # value, which is exactly the contract the frame plan describes.
+            self.suspends = True
             return f"(yield from {self.expr(expr.value)})"
         if kind is irl.EUnsupported:
             raise self.refuse(
@@ -1354,11 +1406,23 @@ class PythonLane(Lane):
         if branch is None:
             return
         if isinstance(branch, irl.Block):
-            self.block_stmts(branch)
+            self.block_stmts(branch, tail=False)
             if branch.tail is not None:
-                self.out.line(f"{tmp} = {self.expr(branch.tail)}")
+                self.branch_value(branch.tail, tmp)
             return
-        self.out.line(f"{tmp} = {self.expr(branch)}")
+        if isinstance(branch, (irl.EBreak, irl.EContinue, irl.EReturn, irl.ERaise)):
+            # The arm leaves the control flow instead of producing a value.
+            # `_mv = break` is not Python, and neither is assigning a labelled
+            # `brk = True; break`, so the statement stands on its own.
+            self.stmt_expr(branch)
+            return
+        code = self.expr(branch)
+        if self.is_temp(code):
+            return
+        if self.is_statement_code(code):
+            self.out.line(code)
+            return
+        self.out.line(f"{tmp} = {code}")
 
     def expr_match(self, expr: irl.EMatch) -> str:
         scrutinee = self.expr(expr.scrutinee)

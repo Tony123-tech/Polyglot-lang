@@ -1186,6 +1186,21 @@ class _Lowerer:
                 args=() if value is None else (value,),
                 span=_span(node),
             )
+        if isinstance(node, ast.YieldFrom):
+            # Delegation is a suspend point of its own: the frame hands the
+            # child frame's elements upward and must keep the child handle
+            # alive across every suspension, so it cannot be flattened into a
+            # plain `yield` here. The value of the expression is the child's
+            # completion value, which has no declared type in the surface
+            # language; `unknown` keeps the passthrough open for the lanes that
+            # do not model completion values at all.
+            return HirExpr(
+                "yield_from",
+                UNKNOWN_TYPE,
+                args=(self._lower_expr(node.value, env),),
+                span=_span(node),
+                meta={"delegate": True},
+            )
         if isinstance(node, ast.Await):
             return HirExpr(
                 "await",
@@ -1738,6 +1753,23 @@ class _MirBuilder:
                     dest=temp,
                     args=(value,),
                     meta={"element_type": expr.ty},
+                    span=expr.span,
+                )
+            )
+            return _var(temp, expr.ty)
+        elif expr.kind == "yield_from":
+            # One instruction, not a loop over the child: the child frame is a
+            # value the frame plan has to spill, exactly like `yield`. The
+            # delegated handle travels as the instruction argument so the
+            # planner can name it in the point's live set.
+            value = self._lower_expr(expr.args[0]) if expr.args else _unit()
+            temp = dest or self._temp("delegate")
+            self._emit(
+                MirInstr(
+                    "yield_from",
+                    dest=temp,
+                    args=(value,),
+                    meta={"delegate": True, "element_type": expr.ty},
                     span=expr.span,
                 )
             )

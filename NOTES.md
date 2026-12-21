@@ -6672,3 +6672,59 @@ by reading the compiler's own error text.
 - **One test main was missing `<string.h>`.** It called `strcmp` with only
   `stdio.h`; gcc warns, clang under `-std=c99` errors. The test now includes
   the header it uses.
+## `yield from` gets a frame-plan point, and three bugs fell out of it
+
+`EYieldFrom` had been in the IR since the `yield` round, but it existed in name
+only: the HIR/MIR pass from the AST to the shared IR dropped it into an opaque
+`op` expression, so the frame plan in `compiler/ir/suspend.py` could not see a
+delegation at all. A `yield from` in a native lane was invisible rather than
+refused, which is the worse of the two failures.
+
+`yield_from` is now an HIR kind and one MIR instruction, and the frame plan
+treats it as its own suspend kind:
+
+- `_is_suspend` reports `yield_from` for it, tagged `delegate: True` on the point.
+- Its live set always contains the child handle, whether or not a later
+  statement reads it. The next `resume` of the outer frame advances the child,
+  so "nothing reads it again" is not the same as "it is dead"; the ordinary
+  liveness rule would have spilled nothing and resumed a dangling handle.
+- `suspend_frame_layout` lists those `pc` values under `delegates`, the set a
+  resume has to route into a child rather than into its own state.
+- The point's output type is the child's element. When the operand is a call
+  whose result type the lowering could not recover (`yield from inner()`), it
+  falls back to the enclosing function's declared `Iterator<T>` element, and
+  only then to `unknown`.
+
+Reaching that point exposed three defects downstream, none of them about
+delegation itself:
+
+- **The Python lane dropped every non-function block tail.** `block_stmts` never
+  emitted `block.tail`, so `loop { let n = g.resume(); match n { Some(v) => ..,
+  None => break } }` lost the whole `match` and turned into a spin on
+  `_pl_resume`. `c99_lane` and `zig_lane` both handle a block tail; only this
+  lane did not. `block_stmts` now takes `tail: bool = True`, and its two value
+  consumers (`function`, `EBlock`) pass `tail=False`.
+- **A control-flow arm in `branch_value` became an assignment.** A `match` arm
+  whose body is `break` emitted `_t = break`, a syntax error. Arms that are
+  `EBreak`/`EContinue`/`EReturn`/`ERaise`, and any emitted text that is a
+  statement rather than an expression (labelled `break`, `pass`), now go through
+  `stmt_expr`; `is_statement_code` decides which.
+- **Reference: a `break` arm was E003.** `backends/python` only had a statement
+  form for control flow, so `None => break` reached `translate_expr` and failed
+  with `unsupported expression Break`. `_translate_match_body` and the block-tail
+  path now re-enter such a node as a statement.
+
+Two more reference gaps came from the same program: `backends/python/runtime.py`
+had no `__repr__` on its `_Option`, so `println!("{:?}", g.resume())` printed a
+memory address instead of `Some(1)` (the translator's own `_Option` already had
+one), and a function declared `Iterator<T>` with an empty body compiled to a
+plain function returning `None`, so `yield from empty()` delegated to a
+non-iterable. Both sides now emit an unreachable `yield` for a declared
+generator that never suspends, because CPython decides generator-ness by
+compiling the body.
+
+The completion value of a delegation is unit: `Iterator<T>` has one type
+parameter, so there is nowhere to say what a `yield from` returns, and a value
+tail inside a generator is an E003. `tests/test_generator_delegate.py` pins that
+rule instead of leaving it to be rediscovered, and runs eight delegation shapes
+on both the reference and the lane requiring identical output.

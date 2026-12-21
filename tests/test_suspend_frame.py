@@ -211,3 +211,86 @@ def test_non_function_input_is_rejected() -> None:
     """The planning API refuses a value that is not a MIR function."""
     with pytest.raises(PolyglotError, match="E003"):
         suspend_liveness(object())  # type: ignore[arg-type]
+
+
+DELEGATION = """
+fn inner() -> Iterator<i64> {
+    yield 1;
+    yield 2;
+}
+
+fn outer() -> Iterator<i64> {
+    yield 0;
+    yield from inner();
+    yield 3;
+}
+"""
+
+
+def test_yield_from_is_its_own_suspend_kind() -> None:
+    """Delegation is not spelled as a `yield`: the frame has to know the child.
+
+    Flattened into `yield`, a `yield from` would look like any other suspension
+    and the frame would have nothing to advance on the next resume.
+    """
+    _, function = _function(DELEGATION, "outer")
+    analysis = suspend_liveness(function)
+    assert analysis["count"] == 3
+    assert [point["kind"] for point in analysis["points"]] == [
+        "yield",
+        "yield_from",
+        "yield",
+    ]
+    assert [point["delegate"] for point in analysis["points"]] == [False, True, False]
+
+
+def test_delegation_spills_the_child_frame_handle() -> None:
+    """The delegate is live across the point even though nothing reads it after."""
+    _, function = _function(DELEGATION, "outer")
+    analysis = suspend_liveness(function)
+    point = analysis["points"][1]
+    assert point["live"] == ("t2",)
+    assert analysis["captured"] == ("t2",)
+    assert analysis["captured_types"] == (
+        {"name": "t2", "type": "Iterator<i64>"},
+    )
+
+
+def test_delegation_point_hands_the_child_element_upward() -> None:
+    """The point's output type is the child element, not the outer frame's tail."""
+    _, function = _function(DELEGATION, "outer")
+    analysis = suspend_liveness(function)
+    assert [point["output_type"] for point in analysis["points"]] == ["i64"] * 3
+
+
+def test_frame_layout_names_the_delegation_points() -> None:
+    """The layout lists the `pc` values a resume has to route into a child."""
+    _, function = _function(DELEGATION, "outer")
+    layout = suspend_frame_layout(function)
+    assert layout["delegates"] == (2,)
+    assert layout["locals"]["fields"] == (
+        {"name": "t2", "type": "Iterator<i64>"},
+    )
+
+
+def test_delegation_lowers_to_one_mir_instruction() -> None:
+    """One instruction, not a driver loop: the step loop lives in the frame."""
+    _, function = _function(DELEGATION, "outer")
+    ops = [
+        instr.op for block in function.cfg.blocks.values() for instr in block.instructions
+    ]
+    assert ops.count("yield_from") == 1
+    assert ops.count("yield") == 2
+
+
+def test_entry_skeleton_and_liveness_agree_on_delegation() -> None:
+    """`suspend_points` reports the same kind and flag as the full analysis."""
+    _, function = _function(DELEGATION, "outer")
+    skeleton = suspend_points(function)
+    analysis = suspend_liveness(function)
+    assert [point["kind"] for point in skeleton["points"]] == [
+        point["kind"] for point in analysis["points"]
+    ]
+    assert [point["delegate"] for point in skeleton["points"]] == [
+        point["delegate"] for point in analysis["points"]
+    ]

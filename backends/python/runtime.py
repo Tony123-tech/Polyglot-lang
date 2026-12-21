@@ -351,6 +351,11 @@ class _Option:
         self._value = value
         self._is_some = is_some
 
+    def __repr__(self):
+        # See the sibling class in `translator.py`: printing an object address
+        # makes `{}`/`{:?}` depend on the allocator, not on the program.
+        return f"Some({self._value!r})" if self._is_some else "None"
+
     @staticmethod
     def some(v):
         return _Option(v, True)

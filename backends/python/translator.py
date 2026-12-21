@@ -3121,6 +3121,25 @@ _HOST_TYPES: dict[str, type] = {
 }
 
 
+def _body_yields(block: Block | None) -> bool:
+    """Whether a function body contains a `yield` or `yield from` anywhere."""
+    if block is None:
+        return False
+    stack: list[object] = [block]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (Yield, YieldFrom)):
+            return True
+        if dataclasses.is_dataclass(node) and not isinstance(node, type):
+            for field in dataclasses.fields(node):
+                if field.name in {"line", "col", "span"}:
+                    continue
+                stack.append(getattr(node, field.name, None))
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    return False
+
+
 class _Option:
     __slots__ = ("_is_some", "_value")
 
@@ -5925,6 +5944,23 @@ class Translator:
             self._vec_dyn_bindings = previous_vec_dyn
         if not body:
             body = [ast.Pass()]
+        if (
+            isinstance(fn.ret, TypeName)
+            and fn.ret.name in {"Iterator", "Generator"}
+            and not _body_yields(fn.body)
+        ):
+            # Declared `Iterator<T>` with no `yield` anywhere: still a generator,
+            # and it must complete at the first advance. CPython decides
+            # generator-ness by compiling the body, so `yield from empty()` would
+            # otherwise delegate to `None` and raise TypeError. An unreachable
+            # `yield` is the only way to say that in Python.
+            body.append(
+                ast.If(
+                    test=ast.Constant(value=False),
+                    body=[ast.Expr(value=ast.Yield(value=None))],
+                    orelse=[],
+                )
+            )
         if (
             isinstance(fn.ret, TypeName)
             and fn.ret.name == "Result"
@@ -9323,14 +9359,30 @@ class Translator:
             return self._block_statements(body)
         if needs_value:
             return self._value_result_stmts(body, target)
+        if isinstance(body, (Break, Continue, Return)):
+            # An arm that leaves the block instead of producing a value, as in
+            # `None => break`. It is a statement, so it must not go through
+            # `translate_expr`, which has no form for control flow.
+            return self._control_flow_stmts(body)
         return [ast.Expr(value=self.translate_expr(body))]
+
+    def _control_flow_stmts(self, node: Expr) -> list[ast.stmt]:
+        """Lower a `break`/`continue`/`return` written where a value is expected.
+
+        `translate_expr` has no form for control flow, but the statement path
+        already handles all three, so the node is re-entered as a statement.
+        """
+        return self.translate_stmt(ExprStmt(node.line, node.col, node))
 
     def _block_statements(self, block: Block) -> list[ast.stmt]:
         statements: list[ast.stmt] = []
         for stmt in block.stmts:
             statements.extend(self.translate_stmt(stmt))
         if block.tail is not None:
-            statements.append(ast.Expr(value=self.translate_expr(block.tail)))
+            if isinstance(block.tail, (Break, Continue, Return)):
+                statements.extend(self._control_flow_stmts(block.tail))
+            else:
+                statements.append(ast.Expr(value=self.translate_expr(block.tail)))
         return statements
 
     # ---- block-valued branches --------------------------------------------

@@ -35,6 +35,66 @@ regression `test_yield_from_forwards_sent_values` pins that contract on all four
 lanes: a value sent through the outer generator reaches the inner one and comes
 back as the next element.
 
+## Delegation in the shared-lowering lanes
+
+The lanes built on `compiler/lowering` (Python, C99, Zig) do not share the
+runtime of the four backends above, so delegation there is a compiler question,
+not a runtime one. Three pieces make it work, and each of them is a place where
+`yield from` could quietly turn into something else:
+
+- **The IR keeps it.** `yield from x` lowers to `irl.EYieldFrom`, never to a
+  `yield` plus a loop. Flattening at lowering time would lose two things that
+  only the child frame knows: the completion value, and which expression a
+  `send` must resume.
+- **The frame plan knows it.** In `compiler/ir/suspend.py` a delegation is a
+  suspend point of kind `yield_from`, flagged `delegate`. Its live set contains
+  the child handle whether or not anything reads that handle again, because the
+  next resume of the outer frame advances the child; a frame that spilled only
+  the eventually-read locals would resume a dangling handle.
+  `suspend_frame_layout` lists those points under `delegates`, which is the
+  program counter set a resume has to route into a child instead of into its own
+  state.
+- **The Python lane delegates to CPython.** It emits `yield from`, so resume,
+  send, and close forwarding are CPython's, not ours. The lane only has to
+  declare which functions are generators.
+
+The C99 and Zig lanes refuse a generator outright, delegation included, with
+`a generator needs a suspended frame, which this lane does not model`. The
+refusal is deliberately the same message for `yield` and `yield from`: what is
+missing is the frame, and naming a second cause would send a reader looking for
+a delegation-specific bug.
+
+### What a delegating frame has to spill
+
+| Point | Spilled | Why |
+| --- | --- | --- |
+| `yield` | Locals read after the suspension | They are not on a stack that survives |
+| `yield from` | The same, plus the child handle | The next resume advances the child |
+| `await` | The awaited result temporary | The reader is the following `let` |
+
+### Two rules worth knowing
+
+A function declared `Iterator<T>` **is** a generator even when its body has no
+`yield` at all. Both backends therefore emit an unreachable `yield` for it:
+CPython decides generator-ness by compiling the body, so `fn empty() ->
+Iterator<i64> { }` would otherwise be a plain function returning `None`, and
+`yield from empty()` would delegate to a non-iterable. This is why an empty
+delegation is tested rather than assumed.
+
+`Iterator<T>` declares the element type only, so the completion value of a
+delegated frame is typed as unit: `let r = yield from inner();` binds `None`.
+Writing a value tail into a generator (`{ yield 1; 42 }`) is rejected, because
+there is nowhere in the annotation to say what `42` would be. Delegation still
+forwards that value at run time; the surface just cannot spell it yet, and
+adding a second parameter (`Iterator<T, R>`) would touch every backend that reads
+`args[0]` as the element.
+
+Consumer shapes are part of the contract too. `loop { match g.resume() { Some(v)
+=> ..., None => break } }` puts an expression in a block tail and a `break`
+inside a match arm; both have to lower as statements, or the loop loses its
+`match` and spins. `tests/test_generator_delegate.py` runs those shapes on the
+reference and on the Python lane and requires identical output.
+
 ## Lane implementations
 
 | Lane | Execution model | Element types | Notes |
@@ -87,6 +147,13 @@ delegated generator once, stores its element, and forwards the sent value.
 - `tests/test_generator_red_priority.py` pins nested iteration, completion,
   tuple elements and `zip` where supported, and send forwarding through
   `yield from` on all four lanes.
+- `tests/test_generator_delegate.py` runs delegation on the reference and on the
+  shared-lowering Python lane and requires the same output: replay after
+  completion, three levels, send across the boundary, an empty child, a child
+  produced inside a branch, and a consumer that breaks out early.
+- `tests/test_suspend_frame.py` pins the delegation point in the frame plan: its
+  kind, the spilled child handle, the element type it hands upward, and the
+  `delegates` program counters in the layout.
 - `tests/test_yield_python_lane.py` covers the Python generator surface and
   invalid annotations.
 - SPEC 10.297, 10.300, and 8.23.43 define the surface, frame plan, and

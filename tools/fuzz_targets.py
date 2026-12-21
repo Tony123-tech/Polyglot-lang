@@ -581,6 +581,38 @@ fn main() -> i64 {
 """,
     ),
     Seed(
+        "generator_delegate",
+        "generator",
+        (
+            "yield",
+            "yield_from",
+            "generator",
+            "delegate",
+            "for",
+            "while",
+        ),
+        """fn leaf(n: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < n {
+        yield i * 2;
+        i = i + 1;
+    }
+}
+
+fn relay(n: i64) -> Iterator<i64> {
+    yield 100;
+    yield from leaf(n);
+    yield 200;
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for v in relay(3) { total = total + v; }
+    total
+}
+""",
+    ),
+    Seed(
         "exception_defer",
         "exception",
         (

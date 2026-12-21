@@ -82,14 +82,24 @@ def _require_type(value: object, label: str) -> HirType:
 
 
 def _is_suspend(instr: MirInstr) -> tuple[bool, str | None]:
-    """Return whether an instruction suspends, and which kind it is."""
+    """Return whether an instruction suspends, and which kind it is.
+
+    `yield from` is a third kind, not a synonym for `yield`: the frame hands an
+    element upward but keeps a *child* frame handle across the suspension, so
+    the plan has to spill one more thing and the lowering has to know the
+    element arrives from somewhere else.
+    """
     if instr.op == "yield":
         return True, "yield"
+    if instr.op == "yield_from":
+        return True, "yield_from"
     if instr.op == "await":
         return True, "await"
     node = instr.meta.get("node")
     if node == "Yield":
         return True, "yield"
+    if node == "YieldFrom":
+        return True, "yield_from"
     if node == "Await":
         return True, "await"
     return False, None
@@ -135,8 +145,45 @@ def _type_map(function: MirFunction) -> dict[str, HirType]:
     return types
 
 
-def _point_output(instr: MirInstr, kind: str) -> HirType:
-    """Return the value a suspend point hands to its caller."""
+_DELEGABLE = frozenset({"Iterator", "Generator", "AsyncIterator", "Vec", "Array"})
+_UNKNOWN_NAMES = frozenset({"unknown", "?"})
+
+
+def _is_known(ty: HirType) -> bool:
+    """Whether a type carries information beyond "no idea"."""
+    return ty.name not in _UNKNOWN_NAMES
+
+
+def _delegated_element(instr: MirInstr) -> HirType:
+    """The element type a `yield from` operand produces.
+
+    A delegated operand is a value of an iterable type, so its element is the
+    first type argument. An operand whose type is not known here keeps the
+    frame output `unknown` rather than silently claiming the enclosing
+    function's element type: the two agree only when the delegating function
+    forwards elements unchanged.
+    """
+    if instr.args and isinstance(instr.args[0].ty, HirType):
+        operand = instr.args[0].ty
+        if operand.name in _DELEGABLE and operand.args:
+            return operand.args[0]
+    return HirType("unknown")
+
+
+def _point_output(
+    instr: MirInstr,
+    kind: str,
+    *,
+    element: HirType | None = None,
+) -> HirType:
+    """Return the value a suspend point hands to its caller.
+
+    `element` is the enclosing function's declared element type. It is the last
+    resort for a delegation whose operand type the lowering could not recover
+    (`yield from inner()` produces a call result typed `unknown`); a delegating
+    function forwards those elements unchanged, so its own declaration is the
+    best answer available.
+    """
     if kind == "yield":
         if instr.args and isinstance(instr.args[0].ty, HirType):
             return instr.args[0].ty
@@ -144,6 +191,16 @@ def _point_output(instr: MirInstr, kind: str) -> HirType:
         if isinstance(declared, HirType):
             return declared
         return UNIT_TYPE
+    if kind == "yield_from":
+        declared = instr.meta.get("element_type")
+        if isinstance(declared, HirType) and _is_known(declared):
+            return declared
+        operand = _delegated_element(instr)
+        if _is_known(operand):
+            return operand
+        if element is not None and _is_known(element):
+            return element
+        return operand
     declared = instr.meta.get("ty")
     return declared if isinstance(declared, HirType) else HirType("unknown")
 
@@ -164,6 +221,7 @@ def suspend_points(target: MirFunction) -> dict[str, Any]:
     state-machine skeleton.
     """
     function = _require_function(target)
+    element = _function_output(function)
     points: list[dict[str, Any]] = []
     for label in sorted(function.cfg.blocks):
         block = function.cfg.blocks[label]
@@ -176,9 +234,12 @@ def suspend_points(target: MirFunction) -> dict[str, Any]:
                     "index": len(points),
                     "pc": len(points) + 1,
                     "kind": kind,
+                    "delegate": kind == "yield_from",
                     "block": label,
                     "instruction": index,
-                    "output_type": _point_output(instr, kind or "yield").text,
+                    "output_type": _point_output(
+                        instr, kind or "yield", element=element
+                    ).text,
                 }
             )
     return {
@@ -259,15 +320,27 @@ def _live_at_points(
             instr = block.instructions[index]
             marker, kind = _is_suspend(instr)
             if marker:
+                # A delegation point keeps its child frame handle alive even if
+                # nothing reads it again: the next resume of the outer frame
+                # advances the child, so the handle is live across the
+                # suspension by construction, not by a later use.
+                spilled = set(live_now)
+                if kind == "yield_from":
+                    spilled |= {
+                        str(arg.value) for arg in instr.args if arg.kind == "var"
+                    }
                 points.append(
                     {
                         "index": len(points),
                         "pc": len(points) + 1,
                         "kind": kind,
+                        "delegate": kind == "yield_from",
                         "block": label,
                         "instruction": index,
-                        "live": tuple(sorted(live_now)),
-                        "output_type": _point_output(instr, kind or "yield"),
+                        "live": tuple(sorted(spilled)),
+                        "output_type": _point_output(
+                            instr, kind or "yield", element=_function_output(function)
+                        ),
                     }
                 )
             live_now = (live_now - _defs(instr)) | _reads(instr)
@@ -281,9 +354,15 @@ def _live_at_points(
 def suspend_liveness(target: MirFunction) -> dict[str, Any]:
     """Compute instruction-precise liveness at every suspend point.
 
-    For each `yield` or `await`, the result names the values that are read
-    after the suspension and therefore must live in the frame.  Values defined
-    after the point are not captured even when they are live at block exit.
+    For each `yield`, `yield from` or `await`, the result names the values that
+    are read after the suspension and therefore must live in the frame.  Values
+    defined after the point are not captured even when they are live at block
+    exit.
+
+    A `yield from` point additionally keeps its child frame handle, and marks
+    the point `delegate`: the frame hands the child's elements upward and has to
+    advance the child on the next resume, so the handle is live by construction
+    even when no later use reads it.
     """
     function = _require_function(target)
     points, live = _live_at_points(function)
@@ -301,6 +380,7 @@ def suspend_liveness(target: MirFunction) -> dict[str, Any]:
                 "index": point["index"],
                 "pc": point["pc"],
                 "kind": point["kind"],
+                "delegate": point["delegate"],
                 "block": point["block"],
                 "instruction": point["instruction"],
                 "live": point["live"],
@@ -373,11 +453,15 @@ def suspend_frame_layout(
                 "index": point["index"],
                 "pc": point["pc"],
                 "kind": point["kind"],
+                "delegate": point["delegate"],
                 "block": point["block"],
                 "instruction": point["instruction"],
                 "live": point["live"],
             }
             for point in points
+        ),
+        "delegates": tuple(
+            point["pc"] for point in points if point["kind"] == "yield_from"
         ),
         "input_type": in_ty.text,
         "output_type": out_ty.text,
