@@ -805,7 +805,13 @@ def run_c99(
             cc,
             "-std=c99",
             "-O0",
-            "-I",
+            # `-iquote`, not `-I`: the export directory holds the generated
+            # header, and a program called `math.poly` writes `math.h` there.
+            # With `-I` that file shadows the system `<math.h>`, so the emitted
+            # `#include <math.h>` resolves to the export header and `floor`
+            # becomes an implicit declaration. `-iquote` only affects
+            # `#include "..."`, which is exactly what the generated header needs.
+            "-iquote",
             str(out_dir),
             str(main),
             str(result.written["c99"]),

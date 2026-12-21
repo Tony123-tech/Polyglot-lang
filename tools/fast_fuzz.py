@@ -169,6 +169,28 @@ def _alarm(_signum: int, _frame: Any) -> None:
     raise _Timeout("the program did not finish inside the per-case budget")
 
 
+def _drain_alarm() -> None:
+    """Consume a SIGALRM that fired just as the guarded block ended.
+
+    Linux offers ``sigtimedwait``. macOS has ``setitimer`` but not that call,
+    so there the pending signal is dropped by flipping the disposition to
+    ``SIG_IGN``: the kernel discards a pending signal on delivery instead of
+    queueing a Python-level callback.
+    """
+    if hasattr(signal, "sigtimedwait"):
+        try:
+            signal.sigtimedwait({signal.SIGALRM}, 0)
+        except OSError:
+            pass
+        return
+    previous = signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+
 @contextmanager
 def _budget(seconds: float) -> Iterable[None]:
     """Arm SIGALRM for this block and drain anything still pending afterwards.
@@ -189,10 +211,7 @@ def _budget(seconds: float) -> Iterable[None]:
         # genuinely infinite mutation ran forever instead of timing out.
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
         signal.setitimer(signal.ITIMER_REAL, 0)
-        try:
-            signal.sigtimedwait({signal.SIGALRM}, 0)
-        except OSError:
-            pass
+        _drain_alarm()
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 
 

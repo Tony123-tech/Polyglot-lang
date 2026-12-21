@@ -142,6 +142,7 @@ pub fn nums() -> Vec<i64> { vec![1, 2, 3] }
     main.write_text(
         """
 #include <stdio.h>
+#include <string.h>
 #include "shapes.h"
 int main(void) {
     poly_string name = {"hello", 5};

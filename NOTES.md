@@ -6649,3 +6649,26 @@ Remaining, and recorded in `docs/skipped-items.md` as `fuzz-1..4`: width-aware
 integer overflow (the IR carries the spelling but no width), the reference's
 own `usize` range check at a cast, the reference's `int(None)` crash, and
 `#[extend]` on a non-struct target.
+
+## Building the C artefacts on macOS: two harness bugs, not emitter bugs
+
+The full gate failed on the laptop and passed on Linux, which is the signature
+of a harness assumption rather than a codegen defect. Both causes were found
+by reading the compiler's own error text.
+
+- **`-I` let a generated header shadow a system one.** `run_c99` compiled with
+  `-I <export dir>`, and a program called `math.poly` writes `math.h` there.
+  The emitted `#include <math.h>` therefore resolved to the export header, so
+  `floor` in `pg_num_round` became an implicit declaration and clang refused
+  the unit. The flag is now `-iquote`, which only widens `#include "…"`; the
+  angle-include search order is left alone. No emitter change was needed — the
+  header was always there, it was being read from the wrong file.
+- **`signal.sigtimedwait` is Linux-only.** The per-case alarm drain used it to
+  clear a SIGALRM that fired as the budget expired. macOS has `setitimer` but
+  not that call, so every oracle evaluation raised `AttributeError` and read as
+  an `oracle_hole`. On a platform without `sigtimedwait`, the drain now flips
+  the disposition to `SIG_IGN` for the unblock, so the kernel discards the
+  pending signal instead of queueing a Python callback.
+- **One test main was missing `<string.h>`.** It called `strcmp` with only
+  `stdio.h`; gcc warns, clang under `-std=c99` errors. The test now includes
+  the header it uses.
