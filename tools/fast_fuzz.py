@@ -53,7 +53,7 @@ from compiler.lowering import driver
 from compiler.lowering.codegen.base import NotLowered
 from compiler.lowering.lower import lower_program
 from compiler.lowering.types import annotate
-from tools import fuzz_cache, fuzz_targets
+from tools import fuzz_artifacts, fuzz_cache, fuzz_state, fuzz_targets
 
 REPO = Path(__file__).resolve().parent.parent
 BUILD = REPO / "build" / "fuzz"
@@ -69,6 +69,9 @@ RETRY_SECONDS = 3.0
 # machine. The re-run happens once the worker pool has been torn down, so it is
 # the one measurement in this harness that is not competing for a core.
 VERIFY_SECONDS = 15.0
+# A candidate is only worth reading if it is small, so a new one can be shrunk
+# while its fingerprint holds. Off by default: it costs a run per attempt.
+MINIMIZE_ATTEMPTS = 120
 CHUNK = 64
 PREFIXES = (
     "expr_",
@@ -237,6 +240,8 @@ class Outcome:
     feature: str = ""
     mutations: tuple[str, ...] = ()
     hits: str = ""
+    lane: dict[str, Any] | None = None
+    reference: dict[str, Any] | None = None
 
 
 def _execute(
@@ -381,6 +386,49 @@ def _reference(program: Any) -> dict[str, Any]:
 
 def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
+
+
+# Classes the reference wraps a real failure in; the real one is named inside.
+_WRAPPER_CLASSES = {"RuntimeFailure", "OptionalChainMemberError"}
+_DIAGNOSTIC = re.compile(r"error\[E\d+\]")
+
+
+def _specific(detail: str) -> set[str]:
+    """The exception classes in *detail*, minus the wrappers this project adds."""
+    return _error_classes(detail) - _WRAPPER_CLASSES
+
+
+def _panic_verdict(lane_detail: str, reference_detail: str) -> str | None:
+    """How to read two failures, or `None` when they genuinely disagree.
+
+    A disagreement needs evidence, so it takes two specific classes that differ.
+    Three cases are agreement, not a bug: the reference rejected the program
+    outright (its diagnostic code says so, so this is a refusal rather than a
+    crash), either side named only a wrapper class, or the two named a shared
+    class -- the message is prose, and the two hosts word it differently.
+    """
+    if _DIAGNOSTIC.search(reference_detail):
+        return "reference_refused"
+    lane_classes = _specific(lane_detail)
+    reference_classes = _specific(reference_detail)
+    if not lane_classes or not reference_classes or lane_classes & reference_classes:
+        return "both_raise"
+    return None
+
+
+_ERROR_CLASS = re.compile(r"\b([A-Z][A-Za-z]*(?:Error|Failure|Exception))\b")
+
+
+def _error_classes(detail: str) -> set[str]:
+    """Every exception class named in `_describe`'s text.
+
+    The reference wraps what it reports -- `RuntimeFailure: ZeroDivisionError:
+    ...`, `OptionalChainMemberError: AttributeError: ...` -- while the lane hands
+    back the bare class. Comparing first tokens would call every wrapped failure
+    a disagreement, so this collects the classes named anywhere and lets the two
+    sides intersect.
+    """
+    return set(_ERROR_CLASS.findall(detail))
 
 
 def _show(value: Any, limit: int = 120) -> str:
@@ -536,8 +584,35 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         )
 
     if lane["kind"] == "raise" and reference["kind"] == "raise":
+        verdict = _panic_verdict(lane["detail"], reference["detail"])
+        if verdict is not None:
+            return Outcome(
+                index,
+                verdict,
+                hits=snapshot(hits),
+                name=name,
+                feature=feature,
+                lane=lane,
+                reference=reference,
+            )
+        lane_classes = _specific(lane["detail"])
+        reference_classes = _specific(reference["detail"])
+        detail = (
+            f"lane raised {_name(lane_classes)}, reference raised "
+            f"{_name(reference_classes)}: {lane['detail']} / {reference['detail']}"
+        )
         return Outcome(
-            index, "both_raise", hits=snapshot(hits), name=name, feature=feature
+            index,
+            "candidate",
+            "panic_mismatch",
+            detail,
+            _fingerprint("panic_mismatch", feature, detail),
+            source,
+            name,
+            feature,
+            mutations,
+            lane=lane,
+            reference=reference,
         )
 
     if lane["kind"] == "raise" or reference["kind"] == "raise":
@@ -552,6 +627,8 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
             name,
             feature,
             mutations,
+            lane=lane,
+            reference=reference,
         )
 
     if reference["stdout"] != lane["stdout"] or _show(reference["value"]) != _show(
@@ -571,6 +648,8 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
             name,
             feature,
             mutations,
+            lane=lane,
+            reference=reference,
         )
     return _maybe_c99(
         index,
@@ -812,6 +891,8 @@ class Candidate:
     mutations: tuple[str, ...]
     index: int
     count: int = 1
+    lane: dict[str, Any] | None = None
+    reference: dict[str, Any] | None = None
 
 
 class Report:
@@ -826,6 +907,7 @@ class Report:
         self.hits: set[str] = set()
         self.parse_errors: Counter[str] = Counter()
         self.elapsed = 0.0
+        self.host: dict[str, Any] = {}
 
     def add(self, outcome: Outcome) -> None:
         self.cases += 1
@@ -846,6 +928,8 @@ class Report:
                     name=outcome.name,
                     mutations=outcome.mutations,
                     index=outcome.index,
+                    lane=outcome.lane,
+                    reference=outcome.reference,
                 )
             else:
                 existing.count += 1
@@ -878,11 +962,22 @@ class Report:
         rate = self.cases / self.elapsed if self.elapsed else 0.0
         lines = [
             f"cases {self.cases} in {self.elapsed:.1f}s ({rate:.0f}/s)",
+            self._host_line(),
             f"statuses: {', '.join(f'{k}={v}' for k, v in self.statuses.items())}",
             f"distinct bugs: {len(self.candidates)} (expected {sum(self.expected.values())})",
             f"kinds: {', '.join(f'{k}={v}' for k, v in self.kinds.items()) or 'none'}",
         ]
-        return "\n".join(lines)
+        return "\n".join(line for line in lines if line)
+
+    def _host_line(self) -> str:
+        """What the machine was doing, since the budget is wall clock."""
+        if not self.host:
+            return ""
+        load = self.host.get("load", 0.0)
+        return (
+            f"host: {self.host.get('cpus', '?')} cpus, "
+            f"{self.host.get('workers', '?')} workers, load {load:.1f}"
+        )
 
 
 def _load_allow(path: Path) -> dict[str, Any]:
@@ -894,15 +989,103 @@ def _load_allow(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _write_artifacts(report: Report, directory: Path) -> Path:
-    """Write one .poly per distinct bug plus an index and a readable report."""
+def _still_fails(source: str, feature: str, fingerprint: str) -> bool:
+    """Does this program still produce the same candidate?
+
+    The minimizer spends one predicate call per attempt, so it must not pay for
+    the pool, the coverage instrumentation or the c99 lane. The feature has to
+    travel with it: the fingerprint is a hash of kind, feature and detail, so a
+    placeholder feature would never match the case being shrunk.
+    """
+    outcome = _run_case_body((0, source, "minimize", feature, ()))
+    return outcome.status == "candidate" and outcome.fingerprint == fingerprint
+
+
+def _write_case_directory(
+    directory: Path,
+    candidate: Candidate,
+    *,
+    minimize: bool,
+) -> tuple[Path, bool]:
+    """Write the case as a directory a person can rerun without this driver.
+
+    A flat `.poly` is enough to read the bug; the directory adds the two sides'
+    logs, the provenance the fingerprint came from, and a `reproduce.sh` that
+    runs the same program through `check`, both lanes and the C compiler.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    verdict: dict[str, Any] = {
+        "status": "candidate",
+        "layer": 1,
+        "detail": candidate.detail,
+        "lane": _side(candidate.lane, "the python lane"),
+        "reference": _side(candidate.reference, "the reference"),
+    }
+    record = fuzz_artifacts.Case(
+        fingerprint=candidate.fingerprint,
+        kind=candidate.kind,
+        name=candidate.name,
+        feature=candidate.feature,
+        index=candidate.index,
+        mutations=candidate.mutations,
+        compiler_hash=fuzz_state.compiler_hash(REPO),
+        targets_hash=fuzz_state.targets_hash(REPO),
+        run=0,
+    )
+    reduced = None
+    if minimize:
+        reduced = fuzz_artifacts.minimize(
+            candidate.source,
+            lambda text: _still_fails(text, candidate.feature, candidate.fingerprint),
+            attempts=MINIMIZE_ATTEMPTS,
+        )
+        if reduced.strip() == candidate.source.strip():
+            reduced = None
+    path = fuzz_artifacts.write_case(
+        directory, candidate.source, verdict, record, minimized=reduced
+    )
+    return path, reduced is not None
+
+
+def _name(classes: set[str]) -> str:
+    return "/".join(sorted(classes)) if classes else "something unnamed"
+
+
+def _side(side: dict[str, Any] | None, absent: str) -> dict[str, Any]:
+    if not side:
+        return {"kind": "", "detail": absent, "value": "", "stdout": ""}
+    return {
+        "kind": side.get("kind", ""),
+        "error_type": _name(_error_classes(side.get("detail", ""))),
+        "detail": side.get("detail", ""),
+        "value": _show(side.get("value")),
+        "stdout": side.get("stdout", ""),
+    }
+
+
+def _write_artifacts(
+    report: Report, directory: Path, *, minimize: bool = False
+) -> Path:
+    """Write the cases, an index and a readable report.
+
+    Each bug lands twice on purpose: a flat `.poly` to read and a directory with
+    the manifest, the two logs and `reproduce.sh` to actually rerun it. Dropping
+    the directory is what left an earlier sweep's findings unreproducible -- the
+    report named files the driver had already replaced on the next run.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     candidates = directory / "candidates"
     candidates.mkdir(exist_ok=True)
+    cases = directory / "cases"
     index: list[dict[str, Any]] = []
     for candidate in report.bugs:
         filename = f"{candidate.kind}_{candidate.fingerprint}.poly"
         (candidates / filename).write_text(candidate.source, encoding="utf-8")
+        case, reduced = _write_case_directory(
+            cases / f"{candidate.kind}_{candidate.fingerprint}",
+            candidate,
+            minimize=minimize,
+        )
         index.append(
             {
                 "kind": candidate.kind,
@@ -914,9 +1097,14 @@ def _write_artifacts(report: Report, directory: Path) -> Path:
                 "seen": candidate.count,
                 "detail": candidate.detail,
                 "file": str(candidates / filename),
+                "case": str(case),
+                "reduced": reduced,
             }
         )
-    (directory / "index.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+    (directory / "index.json").write_text(
+        json.dumps({"host": report.host, "bugs": index}, indent=2),
+        encoding="utf-8",
+    )
     lines = ["# Fast differential fuzz", "", report.summary(), "", "## Bugs", ""]
     for item in index:
         lines.append(
@@ -924,6 +1112,7 @@ def _write_artifacts(report: Report, directory: Path) -> Path:
         )
         lines.append(f"  - {item['detail']}")
         lines.append(f"  - `{item['file']}`")
+        lines.append(f"  - reproduce: `{item['case']}/reproduce.sh`")
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory / "report.md"
 
@@ -970,6 +1159,44 @@ def baseline(workers: int, artifacts: Path) -> int:
     return 0
 
 
+def _host(workers: int) -> dict[str, Any]:
+    """What the machine looked like when the run started."""
+    try:
+        load = os.getloadavg()[0]
+    except (OSError, AttributeError):  # not every platform has it
+        load = 0.0
+    return {"cpus": os.cpu_count() or 1, "workers": workers, "load": round(load, 2)}
+
+
+def replay(directory: Path) -> int:
+    """Re-run the cases a previous sweep kept and say which still fail.
+
+    A stored candidate is a claim about a compiler that no longer exists, and a
+    report that only ever gets overwritten cannot answer "did the fix land".
+    This walks the case directories, or the flat `.poly` files an older driver
+    wrote, and prints one line per case: `still` or `fixed`.
+    """
+    _init_worker(1)
+    cases: list[tuple[str, str]] = []
+    for path in sorted(directory.rglob("source.poly")):
+        cases.append((path.parent.name, path.read_text(encoding="utf-8")))
+    for path in sorted(directory.glob("candidates/*.poly")):
+        cases.append((path.stem, path.read_text(encoding="utf-8")))
+    if not cases:
+        print(f"no cases under {directory}")
+        return 1
+    still = 0
+    for name, source in cases:
+        outcome = _run_case_body((0, source, name, "replay", ()))
+        verdict = "still" if outcome.status == "candidate" else "fixed"
+        if outcome.status == "candidate":
+            still += 1
+        detail = outcome.kind or outcome.status
+        print(f"{verdict:<6} {name:<48} {detail}")
+    print(f"\n{still} of {len(cases)} cases still fail")
+    return 0 if still == 0 else 1
+
+
 def run(
     *,
     cases: int,
@@ -980,6 +1207,7 @@ def run(
     artifacts: Path,
     cache_path: Path,
     c99_every: int = 0,
+    minimize: bool = False,
 ) -> Report:
     """Run the budget, merging coverage and writing artifacts."""
     guide = fuzz_cache.load(cache_path, repo=REPO)
@@ -988,6 +1216,7 @@ def run(
     ]
     started = time.perf_counter()
     report = Report()
+    report.host = _host(workers)
     specs = (
         (case.index, case.source, case.name, case.feature, case.mutations)
         for case in fuzz_targets.iter_cases(seed, cases, weights)
@@ -1048,7 +1277,20 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="run the untouched seeds and print a parity table",
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--minimize",
+        action="store_true",
+        help="shrink each new candidate while its fingerprint holds",
+    )
+    parser.add_argument(
+        "--replay",
+        type=Path,
+        metavar="DIR",
+        help="re-run the cases a previous sweep kept instead of fuzzing",
+    )
     args = parser.parse_args(argv)
+    if args.replay is not None:
+        return replay(args.replay)
     if args.baseline:
         return baseline(args.workers, Path(args.artifacts or BUILD / "baseline"))
 
@@ -1061,10 +1303,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
         artifacts=args.artifacts,
         cache_path=args.cache,
         c99_every=args.c99_every,
+        minimize=args.minimize,
     )
     allow = _load_allow(args.allow)
     report.expected_kinds(allow)
-    report_path = _write_artifacts(report, args.artifacts)
+    report_path = _write_artifacts(report, args.artifacts, minimize=args.minimize)
     guide = fuzz_cache.load(args.cache, repo=REPO)
     fuzz_cache.merge_hits(guide, report.hits, report.cases)
     fuzz_cache.save(guide, args.cache)

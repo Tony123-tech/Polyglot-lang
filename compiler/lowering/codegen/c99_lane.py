@@ -941,7 +941,11 @@ class C99Lane(Lane):
         if kind is irl.EReturn:
             if expr.value is None:
                 return "return"
-            return f"return {self.expr(expr.value)}"
+            # Render against the declared return type: `return Err(x)` carries no
+            # payload type of its own, so without the context it asked for
+            # `_pl_res_unknown_err` -- a helper nothing defines, which the C
+            # compiler then rejected on the `Result<i64, i64>` function.
+            return f"return {self.value(expr.value, self.ret_ty)}"
         if kind is irl.EBreak:
             if expr.label is not None:
                 raise self.fail("a labelled break", expr)

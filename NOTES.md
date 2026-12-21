@@ -5744,6 +5744,74 @@ running.
 
 ## Bug records — machine-readable
 
+## The fuzzer stops throwing its own findings away
+
+The report used to be the only thing a sweep left behind, and it named files the
+next run rewrote: `build/fuzz/candidates/<kind>_<fingerprint>.poly`. A 50 000-case
+run on 2026-12-20 reported seven distinct bugs; by the time they were read, the
+candidates were gone and none of the seven could be reproduced. The harness was
+right about the bugs and wrong about keeping them.
+
+`build/fuzz/cases/<kind>_<fingerprint>/` is now written for every candidate:
+`source.poly`, `manifest.json` with the seed, index, mutations and both source
+hashes, `lane.log` and `reference.log` apart, and a `reproduce.sh` that finds the
+checkout by walking up to `api/cli.py` (or takes `REPO=`) and runs `check`, `run`,
+both `emit` lanes and the C build. The flat `.poly` stays beside it for reading.
+`--minimize` adds `minimized.poly`, a line-and-literal reduction that keeps the
+fingerprint; the predicate is the case itself, re-run in-process.
+
+`--replay DIR` answers the question a findings directory cannot answer on its
+own: which of these still fail. It walks `source.poly` files and the older flat
+candidates and prints `still` or `fixed` per case. This is how a fix gets
+verified: break the lane, sweep, keep the case, fix, replay, read `fixed`.
+
+Three more things changed in the same pass:
+
+* `panic_mismatch` is a new kind. `both_raise` used to cover every pair of
+  failures, so a lane raising `AttributeError` where the reference raised
+  `ValueError` looked like agreement. The comparison is by exception class, and
+  it is deliberately forgiving: the reference wraps what it reports
+  (`RuntimeFailure: ZeroDivisionError: ...`, `OptionalChainMemberError: ...`), a
+  diagnostic code in the reference's message means it rejected the program
+  rather than crashed (`error[E003]`), and a message that differs within one
+  class is prose. Nine of the first twelve `panic_mismatch` candidates were the
+  wrapper class or the diagnostic, which is why those three exemptions are
+  written down in `_panic_verdict`.
+* The summary line names the machine: `host: 2 cpus, 2 workers, load 1.4`. A
+  wall-clock budget makes the host part of the verdict, and a `suspect` count
+  reads differently on an idle box than on a loaded one.
+* Six seeds cover `Option`/`Result` combinators — `result_contract`,
+  `result_try`, `result_expect`, `option_pop_chain`, `option_branch_tail`,
+  `option_map_closure` — because the existing seeds reached `unwrap_or` and
+  little else. They found two defects before they ever fuzzed.
+
+**`Option::map` wrapped its argument in a lambda.** The lane emitted
+`{recv}.map(lambda _pl_v: {arg})`, so `Some(4).map(|x: i64| x * 2)` called the
+closure with the payload and returned a *function* instead of the doubled value;
+`doubled.unwrap_or(0) + ...` then raised `TypeError: unsupported operand type(s)
+for +: 'function' and 'int'`. `unwrap_or_else` had the same shape
+(`lambda: {arg}`), so `None.unwrap_or_else(|| 99)` returned the closure. Both
+prelude helpers already call what they are handed (`_pl_Opt.map` calls
+`fn(self.value)`), so the wrapper was pure duplication; passing the value
+through fixes it, and `tests/test_return_context.py` pins the emitted text and
+the answer (110, the reference's).
+
+**`return Err(x)` had no return type.** A tail `Ok(n)` inherits the function's
+type from its position; a `return` does not. C99 rendered `Err` against an
+unsettled payload and asked for `_pl_res_unknown_err`, a helper nothing defines,
+so `cc` rejected a valid `Result<i64, i64>` function with "incompatible types
+when returning type 'int'". Zig refused the same program earlier, at `emit`,
+with "no settled type for Result value" — the same missing context, one layer
+up. Both lanes now render a returned expression at `self.ret_ty`
+(`value(expr.value, self.ret_ty)`), which also fixes `return None` from an
+`Option<T>` function. The seed that found it is `result_try`, whose `?`
+propagation was fine all along: the `return Err` in the *helper* was the break,
+and without the seed no run would have compiled that function.
+
+Lesson: a harness that cannot hand back what it found is measuring, not
+fuzzing. Keeping the case, shrinking it and replaying it are not conveniences
+around the sweep — they are what makes a sweep's output a fact.
+
 The format is documented in [docs/bug-records.md](docs/bug-records.md) and
 validated by `tools/bug_index.py` (`make bug-index`, part of `make check`). One
 block per defect that reached a commit; the narrative above stays the long

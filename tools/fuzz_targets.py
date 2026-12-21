@@ -647,6 +647,112 @@ fn main() -> i64 {
 }
 """,
     ),
+
+    Seed(
+        "result_contract",
+        "result",
+        ("unwrap_or", "is_ok", "is_err", "result", "branch_value"),
+        """fn classify(n: i64) -> Result<i64, i64> {
+    if n < 0 { Err(0 - n) } else { Ok(n * 2) }
+}
+
+fn main() -> i64 {
+    let a: Result<i64, i64> = classify(4);
+    let b: Result<i64, i64> = classify(0 - 3);
+    let mut total: i64 = 0;
+    total = total + a.unwrap_or(0);
+    total = total + b.unwrap_or(7);
+    if b.is_err() { total = total + 1; }
+    if a.is_ok() { total = total + 2; }
+    total
+}
+""",
+    ),
+    Seed(
+        "result_try",
+        "result",
+        ("try", "question", "result", "early_return", "function"),
+        """fn narrow(n: i64) -> Result<i64, i64> {
+    if n > 10 { return Err(0 - n); }
+    Ok(n)
+}
+
+fn twice(n: i64) -> Result<i64, i64> {
+    let v: i64 = narrow(n)?;
+    Ok(v * 2)
+}
+
+fn main() -> i64 {
+    let good: Result<i64, i64> = twice(4);
+    let bad: Result<i64, i64> = twice(40);
+    let mut total: i64 = 0;
+    total = total + good.unwrap_or(0);
+    total = total + bad.unwrap_or(5);
+    total
+}
+""",
+    ),
+    Seed(
+        "result_expect",
+        "result",
+        ("expect", "result", "method"),
+        """fn main() -> i64 {
+    let r: Result<i64, i64> = Ok(6);
+    let v: i64 = r.expect("boom");
+    v
+}
+""",
+    ),
+    Seed(
+        "option_pop_chain",
+        "option",
+        ("pop", "option", "is_none", "unwrap_or"),
+        """fn main() -> i64 {
+    let mut items: Vec<i64> = [3, 5];
+    let a: Option<i64> = items.pop();
+    let b: Option<i64> = items.pop();
+    let c: Option<i64> = items.pop();
+    let mut total: i64 = c.unwrap_or(7);
+    total = total + b.unwrap_or(0);
+    total = total + a.unwrap_or(0);
+    if c.is_none() { total = total + 1; }
+    total
+}
+""",
+    ),
+    Seed(
+        "option_branch_tail",
+        "option",
+        ("option", "branch_value", "match", "expr_if"),
+        """fn label(n: i64) -> Option<i64> {
+    if n > 0 { Some(n) } else { None }
+}
+
+fn main() -> i64 {
+    let a: Option<i64> = label(4);
+    let b: Option<i64> = label(0 - 1);
+    let mut total: i64 = 0;
+    total = total + a.unwrap_or(0);
+    total = total + b.unwrap_or(9);
+    match b { Some(v) => { total = total + v; }, None => { total = total + 2; } }
+    total
+}
+""",
+    ),
+    Seed(
+        "option_map_closure",
+        "option",
+        ("map", "option", "closure", "unwrap_or", "unwrap_or_else"),
+        """fn main() -> i64 {
+    let a: Option<i64> = Some(4);
+    let b: Option<i64> = None;
+    let doubled: Option<i64> = a.map(|x: i64| x * 2);
+    let made: Option<i64> = b.map(|x: i64| x * 2);
+    let fallback: i64 = None.unwrap_or_else(|| 99);
+    doubled.unwrap_or(0) + made.unwrap_or(3) + fallback
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

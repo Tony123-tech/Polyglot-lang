@@ -341,3 +341,172 @@ def test_the_oracle_refuses_a_unit_condition_before_translating() -> None:
     program = fast_fuzz.Parser(fast_fuzz.Lexer(source).lex()).parse_program()
     outcome = fast_fuzz._reference(program)
     assert outcome["kind"] == "refused", outcome
+
+
+# ---------------------------------------------------------------------------
+# Keeping a case, shrinking it, and replaying it
+# ---------------------------------------------------------------------------
+
+
+def _report_with_bug(source: str, feature: str = "option") -> fast_fuzz.Report:
+    outcome = fast_fuzz.Outcome(
+        7,
+        "candidate",
+        "runtime_divergence",
+        "lane=raise:TypeError: boom reference=ok:",
+        "deadbeefcafe",
+        source,
+        "probe",
+        feature,
+        ("numbers",),
+        "unused-hits",
+        lane={
+            "kind": "raise",
+            "detail": "TypeError: boom",
+            "stdout": "",
+            "value": None,
+        },
+        reference={"kind": "ok", "detail": "", "stdout": "7\n", "value": 7},
+    )
+    report = fast_fuzz.Report()
+    report.host = {"cpus": 2, "workers": 2, "load": 0.5}
+    report.add(outcome)
+    return report
+
+
+def test_a_candidate_is_kept_as_a_directory_that_explains_itself(
+    tmp_path, monkeypatch
+) -> None:
+    """The report named files a rerun then overwrote, so findings vanished."""
+    monkeypatch.setattr(fast_fuzz.fuzz_state, "compiler_hash", lambda repo: "c0ffee")
+    monkeypatch.setattr(fast_fuzz.fuzz_state, "targets_hash", lambda repo: "beef")
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n")
+    fast_fuzz._write_artifacts(report, tmp_path)
+
+    case = tmp_path / "cases" / "runtime_divergence_deadbeefcafe"
+    manifest = json.loads((case / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["fingerprint"] == "deadbeefcafe"
+    assert manifest["kind"] == "runtime_divergence"
+    assert manifest["compiler_hash"] == "c0ffee"
+    assert manifest["seed"] == "probe"
+    assert "boom" in (case / "lane.log").read_text(encoding="utf-8")
+    assert "7" in (case / "reference.log").read_text(encoding="utf-8")
+    script = case / "reproduce.sh"
+    assert script.exists() and script.stat().st_mode & 0o111
+    assert "source.poly" in script.read_text(encoding="utf-8")
+    # The flat copy stays for reading; the directory is what makes it rerunnable.
+    assert (tmp_path / "candidates" / "runtime_divergence_deadbeefcafe.poly").exists()
+
+    index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+    assert index["host"]["cpus"] == 2
+    assert index["bugs"][0]["case"].endswith("runtime_divergence_deadbeefcafe")
+    assert index["bugs"][0]["reduced"] is False
+    report_text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "reproduce.sh" in report_text
+
+
+def test_minimizing_keeps_a_smaller_program_only_when_it_still_fails(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(fast_fuzz.fuzz_state, "compiler_hash", lambda repo: "c")
+    monkeypatch.setattr(fast_fuzz.fuzz_state, "targets_hash", lambda repo: "t")
+    source = "fn main() -> i64 {\n    let a: i64 = 1;\n    a + 2\n}\n"
+    monkeypatch.setattr(
+        fast_fuzz, "_still_fails", lambda text, feature, fingerprint: True
+    )
+    report = _report_with_bug(source)
+    fast_fuzz._write_artifacts(report, tmp_path, minimize=True)
+    case = tmp_path / "cases" / "runtime_divergence_deadbeefcafe"
+    assert (case / "minimized.poly").exists()
+    assert len((case / "minimized.poly").read_text()) <= len(source)
+
+
+def test_minimizing_declines_when_the_shrunk_program_stops_failing(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(fast_fuzz.fuzz_state, "compiler_hash", lambda repo: "c")
+    monkeypatch.setattr(fast_fuzz.fuzz_state, "targets_hash", lambda repo: "t")
+    monkeypatch.setattr(
+        fast_fuzz, "_still_fails", lambda text, feature, fingerprint: False
+    )
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n")
+    fast_fuzz._write_artifacts(report, tmp_path, minimize=True)
+    case = tmp_path / "cases" / "runtime_divergence_deadbeefcafe"
+    assert not (case / "minimized.poly").exists()
+
+
+def test_replay_reports_a_case_that_still_fails_and_one_that_was_fixed(
+    tmp_path, monkeypatch
+) -> None:
+    kept = tmp_path / "cases" / "runtime_divergence_deadbeefcafe"
+    kept.mkdir(parents=True)
+    (kept / "source.poly").write_text(
+        "fn main() -> i64 {\n    7\n}\n", encoding="utf-8"
+    )
+
+    calls: list[str] = []
+
+    def fake_run_case(spec):
+        calls.append(spec[1])
+        if "0" in spec[1]:
+            return fast_fuzz.Outcome(0, "agree")
+        return fast_fuzz.Outcome(
+            0, "candidate", "runtime_divergence", "still", "deadbeefcafe", spec[1]
+        )
+
+    monkeypatch.setattr(fast_fuzz, "_run_case_body", fake_run_case)
+    assert fast_fuzz.replay(tmp_path) == 1
+
+    (kept / "source.poly").write_text(
+        "fn main() -> i64 {\n    0\n}\n", encoding="utf-8"
+    )
+    assert fast_fuzz.replay(tmp_path) == 0
+    assert len(calls) == 2
+
+
+def test_replay_refuses_a_directory_with_no_cases(tmp_path, capsys) -> None:
+    assert fast_fuzz.replay(tmp_path) == 1
+    assert "no cases" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Two failures are only a bug when the classes differ
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lane_detail", "reference_detail", "expected"),
+    [
+        # The reference rejected the program: `error[E003]` is a refusal, and a
+        # lane that also refused agrees about an invalid program.
+        (
+            "AttributeError: 'map' is not a method on int",
+            "OptionalChainMemberError: error[E003]: `map` is not a method on int",
+            "reference_refused",
+        ),
+        # Same class, different wording: the message is prose.
+        (
+            "ZeroDivisionError: division by zero",
+            "RuntimeFailure: division by zero",
+            "both_raise",
+        ),
+        (
+            "IndexError: list index out of range",
+            "RuntimeFailure: index 9 out of bounds for length 3",
+            "both_raise",
+        ),
+        # The wrapper alone names no contract, so there is nothing to dispute.
+        (
+            "AttributeError: 'x' is not a method on int",
+            "OptionalChainMemberError: rejected",
+            "both_raise",
+        ),
+        # Two specific classes that differ is the one case worth a candidate.
+        ("TypeError: bad", "RuntimeFailure: ValueError: bad", None),
+        ("KeyError: 'x'", "RuntimeFailure: IndexError: nope", None),
+    ],
+)
+def test_two_failures_are_compared_by_exception_class(
+    lane_detail: str, reference_detail: str, expected: str | None
+) -> None:
+    assert fast_fuzz._panic_verdict(lane_detail, reference_detail) == expected

@@ -1314,7 +1314,10 @@ class PythonLane(Lane):
                     return f"([{recv}.value] if {recv}.some else [])"
                 return f"([{recv}.value] if {recv}._ok else [])"
             if name == "unwrap_or_else":
-                return f"{recv}.unwrap_or_else(lambda: {args[0]})"
+                # The combinator calls the value, so the argument is already the
+                # function to call: wrapping it in another lambda returns the
+                # closure instead of its result.
+                return f"{recv}.unwrap_or_else({args[0]})"
             if name in {
                 "unwrap",
                 "expect",
@@ -1329,7 +1332,10 @@ class PythonLane(Lane):
                 "map",
             }:
                 if name == "map":
-                    return f"{recv}.map(lambda _pl_v: {args[0]})"
+                    # `map` calls the value, so a closure argument is already
+                    # the function: `lambda _pl_v: <closure>` would answer the
+                    # closure itself and the payload would become a function.
+                    return f"{recv}.map({args[0]})"
                 return f"{recv}.{name}({', '.join(args)})"
         if kind == "str":
             if name == "len":

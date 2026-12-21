@@ -727,7 +727,9 @@ class ZigLane(Lane):
         if kind is irl.EReturn:
             if expr.value is None:
                 return "return"
-            return f"return {self.expr(expr.value)}"
+            # The declared return type is the context `Ok`/`Err`/`None` needs;
+            # left out, they fall through to a payload type nothing settled.
+            return f"return {self.value(expr.value, self.ret_ty)}"
         if kind is irl.EBreak:
             if expr.label is not None:
                 return f"break :{expr.label}"

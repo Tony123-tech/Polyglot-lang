@@ -124,6 +124,12 @@ existing three layers once it does, with a `ffi_mismatch` kind.
 
 ## Artifacts
 
+The fast driver writes each distinct fingerprint twice: a flat
+`build/fuzz/candidates/<kind>_<fingerprint>.poly` to read, and a directory that
+can be rerun. The report is not the only record, because a report that names
+files the next sweep rewrites leaves nothing behind -- an early 50 000-case run
+reported seven bugs whose cases were gone before they were read.
+
 Each distinct fingerprint gets `build/fuzz/cases/<kind>_<fingerprint>/`:
 
 - `source.poly` — the program that failed;
@@ -135,14 +141,42 @@ Each distinct fingerprint gets `build/fuzz/cases/<kind>_<fingerprint>/`:
 - `minimized.poly` — only with `--minimize`: a line/literal delta reduction
   that keeps the same fingerprint.
 
+`reproduce.sh` takes `REPO=/path/to/polyglot-lang` when the case was copied out
+of the checkout, and `POLY=` to point at a specific interpreter; with neither it
+walks up from the case looking for `api/cli.py`.
+
+`cases/` accumulates across sweeps: a directory is keyed by fingerprint, so a
+later run adds to it rather than replacing it, and `--replay` reads everything
+there.
+
+`index.json` also records the host (`cpus`, `workers`, `load`), because a
+wall-clock budget makes the machine part of the verdict.
+
 The minimizer knows nothing about the language. It deletes a line or shrinks a
 number and asks the oracle whether the same fingerprint comes back. That is
 enough to turn a 20-line mutation into the three lines that matter, and it
 avoids the git archaeology a smarter reducer would need.
 
+## Keeping, shrinking and replaying
+
+```sh
+.venv/bin/python tools/fast_fuzz.py --seconds 300 --minimize   # keep + shrink
+.venv/bin/python tools/fast_fuzz.py --replay build/fuzz/cases  # what still fails
+```
+
+`--replay` prints one line per kept case, `still` or `fixed`, and exits non-zero
+while anything still fails. That is the loop a fix is verified with: break the
+lane, sweep, keep the case, fix, replay, read `fixed`. It also reads the flat
+`candidates/*.poly` files, so a directory from an older run is still usable.
+
+`--minimize` costs one in-process run per attempt (`MINIMIZE_ATTEMPTS = 120`) and
+is off by default. The reduction is line deletion plus literal shrinking; the
+predicate is the same fingerprint coming back, so the shrink can never wander
+into a different defect.
+
 ## Corpus
 
-`tools/fuzz_targets.py` holds 27 seed programs and seven mutations; that file
+`tools/fuzz_targets.py` holds 37 seed programs and seven mutations; that file
 is the campaign's taste and is not edited by the fuzzer. A case that reaches a
 label for the first time is copied into `build/fuzz/corpus/` and mutated on
 later runs (one case in eight, by default). The corpus is capped at 256 files;
@@ -230,6 +264,7 @@ normalised, so the same defect reached by two mutations is one line.
 | `lane_refuses` | the lane refused a program the reference ran |
 | `lane_hang` | the lane did not finish; the reference did |
 | `runtime_divergence` | one side raised, the other returned |
+| `panic_mismatch` | both raised, and the exception classes differ |
 | `reference_divergence` | the reference raised, the lane returned |
 | `value_mismatch` | both finished; stdout or return value differs |
 | `false_diag` | the reference refused what the lane executed |
@@ -275,6 +310,17 @@ oracle executing a program the compiler refuses. `_reference` now runs
 is the only verdict that keeps "the reference refused" and "the reference
 crashed" apart. Whenever a diagnostic is added to `run`, it belongs in the
 oracle in the same commit.
+
+`panic_mismatch` is the one kind that needs an argument, because two failures
+are not automatically a disagreement. A candidate needs two *specific*
+exception classes that differ. Agreement, and therefore `both_raise`, covers
+three things: the reference's message carries a diagnostic code (`error[E003]`),
+which means it rejected the program rather than crashed, so the honest status is
+`reference_refused`; either side named only a wrapper (`RuntimeFailure`,
+`OptionalChainMemberError`), which names no contract of its own; or the two
+share a class, because within one class the message is prose and the two hosts
+word it differently. `_panic_verdict` holds those three exemptions, and nine of
+the first twelve `panic_mismatch` candidates were one of them.
 
 `oracle_hole`, `both_raise`, `both_hang`, `reference_refused`, `invalid_hang`,
 `leak_expected` and `expected` are statuses, not bugs. `expected` comes from
