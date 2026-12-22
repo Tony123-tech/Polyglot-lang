@@ -42,6 +42,13 @@
         "cffba0a9d1f5"
       ],
       "reason": "block-let-shadowing-leaks is a known OPEN semantic decision (NOTES), not a lowering defect"
+    },
+    "reference_divergence": {
+      "features": [
+        "strings",
+        "option"
+      ],
+      "reason": "a `?.` step whose receiver has no annotation answers an `Option`, and the reference then reads the wrapper as a condition: `int() argument must be ... not '_Option'`. stdout matches the lane; only the exit value differs. Recorded as G-11 in docs/backend_gaps.md"
     }
   }
 }

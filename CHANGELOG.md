@@ -1,5 +1,34 @@
 # Changelog
 
+A chain step reaches the method table, and a condition has to be a decision
+(SPEC 3.1.6, 5.3.2):
+
+- `xs?.len()` and `s?.to_upper()` answered `E003` while `xs.len()` ran: a chain
+  step read the host object with `getattr`, so the language's method table was
+  never consulted. Both paths now route a chain call through that table
+  (`_pl_method` in the lane, `_runtime_chain_method` in the reference), which
+  answers `Option` for `first`/`last`/`get` and raises the same `E003` for a
+  name that is not a method.
+- `{:?}` on an `Option` or a `Result` fell through to `repr()` in the reference
+  and printed `Some('HELLO')` / `Ok(2)`'s Python spelling next to the lane's
+  `Some("HELLO")`. `_runtime_debug` now has both branches and the two agree.
+- `if ()` / `while ()` was refused by `check` and by the reference, and read as
+  falsy by a lane that never ran the type checker: the same program raised on
+  one path and took the wrong arm on the other. The lowering runs the
+  condition rule above the lanes, so both answer `E001 expected bool, found ()`.
+  A call answering unit stays accepted, as the reference accepts it.
+- `intersperse` joins the iterator adapters: the separator sits between
+  neighbours and never around them, on a `Vec` and on an `iter()` alike.
+- `async fn main` ran nowhere: the reference called it, dropped the coroutine,
+  and warned "never awaited" while the lane ran it to the end. The entry point
+  now drives the coroutine, so an async program answers its output on both
+  paths.
+- the LSP hover answers a generator's element type: `let g = ticker();` used to
+  hover as the bare name, and now reads `let g: gen<i64>` with a `yields i64`
+  line under it.
+- `tools/update_homebrew.py` pins the formula's `url`, `sha256` and `version`
+  to one release and reports a stale formula with `--check` without writing.
+
 A closure keeps its temp, and a constant has to fit its type (SPEC 2.4.9):
 
 - a `?.` chain answers through a temp, and a lambda body holds no statements, so

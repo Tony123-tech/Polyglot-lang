@@ -132,3 +132,24 @@
 3. G-08（bool 印法，半日）＋ G-09（`to_string`，半日）——兩個半日補兩個真分歧。
 4. G-01（`?` on `Option`）——補完之後 c99/zig 同 python 嘅 Result/Option 面就對齊。
 5. G-04、G-05、G-07、G-02 按實際需求排。
+
+## G-10: a `for` loop over an `async fn`'s generator
+
+`async fn f() -> AsyncIterator<i64>` builds a real async generator, and the
+reference drives it with `asend` / `async for` on the Python API. Plain
+`for v in f()` is not part of that protocol: the reference raises
+`TypeError: 'async_generator' object is not iterable`, while the lane lowers
+the async body to a synchronous generator and walks it. `async fn main` now
+runs to completion in the reference, so the entry point is no longer the
+blocker; the loop is. Fixing it means either an `async for` in the language or
+a lane that emits `async def`, and neither is a hotfix.
+
+## G-11: `?.` on an inferred receiver, then reading the result as a condition
+
+`let s = "hello"; if s?.contains("ell") { .. }` answers an `Option<bool>`, and
+the reference reads the wrapper as a condition: `int() argument must be a
+string ... not '_Option'`. The lane runs the same program and prints the same
+stdout; only the exit value differs. `_require_condition` refuses `Option`
+conditions, but it needs the chain's type, and the inferrer does not answer one
+for a chain whose receiver has no annotation. Fixing it means typing `?.`
+chains in `compiler/types/framework.py`, not widening the condition rule.

@@ -203,7 +203,10 @@ total = 14
 ```
 
 `vec![...]` builds a `Vec<i64>`. `.iter()` borrows the elements, and adapters
-such as `.skip(1)`, `.rev()` and `.filter(...)` can be chained before the loop.
+such as `.skip(1)`, `.rev()`, `.intersperse(0)` and `.filter(...)` can be
+chained before the loop. `intersperse` puts its separator between neighbours
+and nowhere else: `vec![1, 2, 3].iter().intersperse(0).collect()` is
+`[1, 0, 2, 0, 3]`, one element stays `[7]`, and an empty vector stays empty.
 A chain that ends in a value instead of a loop uses the same adapters:
 `.fold(init, |acc, v| ...)`, `.count()`, `.sum()` and `.filter(...)` all run
 wherever an expression is allowed:
