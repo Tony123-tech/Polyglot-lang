@@ -623,10 +623,31 @@ def annotate(module: object) -> None:
                 return opt(inner)
             if method == "get":
                 return opt(inner)
-            if method in {"clone", "into_iter"}:
+            if method in {"clone", "into_iter", "iter"}:
                 return receiver
-            if method == "map":
-                return UNKNOWN
+            # The adapters answer another sequence and keep the element type
+            # where they can: `iter()` and `clone()` are the only ones this
+            # lane can type exactly, and a mapping may change it.
+            if method in {
+                "map",
+                "filter",
+                "skip",
+                "take",
+                "rev",
+                "chain",
+                "zip",
+                "enumerate",
+                "flat_map",
+            }:
+                return receiver
+            if method == "fold":
+                return args[0].ty if args and args[0].ty is not None else UNKNOWN
+            if method == "sum":
+                return inner
+            if method == "count":
+                return I64
+            if method in {"any", "all"}:
+                return BOOL
             return UNKNOWN
         if receiver.kind == "struct":
             impl_table = methods.get(receiver.name, {})

@@ -5774,6 +5774,53 @@ over the same `Option`), `result_early_in_loop` (`return Ok/Err` from inside a
 `Vec` of `Option` payloads). All 42 agree with the reference; a 28 160-case
 sweep over them reports no candidate.
 
+## Iterator adapters, block-valued arms, and a closure that read the caller's temp
+
+Five more seeds, four findings, three fixes. The seeds were chosen for shapes
+the corpus had never put together: a closure that returns `Option`, a chain of
+iterator adapters, a `match` whose arms are blocks, `?` in front of a `match`,
+and `?` inside an arm.
+
+**The lane had no iterator adapters at all.** `SPECIFICATION.md` line 200 lists
+`map`, `filter` and `fold` as normative, and the reference lowers them onto a
+`_reduce` helper, but the Python lane's method table ended at `len`, `push`,
+`pop`, `first`, `last`, `get`, `iter`, `clone`, `sort`, `reverse`, `contains`.
+Everything else fell through to `no lowering for EMethod`: `xs.fold(0, |acc, x|
+acc + x)` was a `lane_refuses` candidate on the first baseline. The adapters are
+comprehensions and two prelude helpers now, and `types.py` gives the chain a
+type so `xs.iter().map(..).sum()` does not land in the `unknown` branch that
+`Option::map` occupies. `iter` on a Vec also types as the Vec it returns, which
+is what makes the rest of the chain dispatch. `skip` and `take` clamp their
+count at zero: Python's `xs[-1:]` wraps around and answers the last element
+where the reference skips none, which an explore round turned into a
+`value_mismatch` of 612 against 710 on a mutated seed.
+
+**A `match` arm whose body is a block dropped its value.** `branch_value` has a
+shortcut: if the rendered code *looks* like a temp (`_i7`, `_mv3`, `_b12`), it
+returns without copying it into the branch's own temp. That was meant for a
+branch that already wrote its value into the branch temp, but no branch does
+that — every expression node writes to a temp of its own. So
+`match x { 0 => { 10 }, _ => { 20 } }` set `_b3 = 10` and `_mv2` stayed `None`,
+and every arm-bodied block in the corpus read as `None`. The copy is restored;
+the shortcut is gone, because a temp is exactly what needs copying.
+
+**A closure whose body is an `if` leaked its statements into the caller.**
+`expr_closure` special-cased an `EBlock` body with no statements and then called
+`self.expr(body)` for anything else. For `EIf` that writes an `if` into the
+enclosing function and returns the temp it filled — a temp the lambda evaluates
+once, at closure creation, with the closure's parameter unbound. The emitted
+code raised `NameError: name 'n' is not defined`. A body that needs statements
+now becomes a nested `def` at the point the closure is built: the statements
+stay inside the closure, the parameters are its parameters, and the name the
+expression returns behaves like the lambda it replaced. A body with real
+statements (`|x| { let y = x + 1; y }`) stays refused on both sides, because the
+reference refuses it too.
+
+The seed set is 47. The 28 160-case sweep in the previous round would have
+found none of these three: it never produced a block-shaped arm, an adapter
+chain, or a closure with a branch in it. That is the argument for seeds that
+combine constructs rather than for a longer run of the same ones.
+
 ## Bug records — machine-readable
 
 ## The fuzzer stops throwing its own findings away

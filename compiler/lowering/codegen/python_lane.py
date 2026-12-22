@@ -153,6 +153,26 @@ def _pl_err(value):
     return _pl_Res(False, value)
 
 
+def _pl_fold(fn, seq, init):
+    """`Iterator::fold`: the accumulator is the callback's first argument."""
+    total = init
+    for item in seq:
+        total = fn(total, item)
+    return total
+
+
+def _pl_filter(fn, seq):
+    return [item for item in seq if fn(item)]
+
+
+def _pl_map(fn, seq):
+    return [fn(item) for item in seq]
+
+
+def _pl_flat_map(fn, seq):
+    return [inner for item in seq for inner in fn(item)]
+
+
 def _pl_div(left, right):
     """Rust integer `/`: truncate toward zero, not Python's floor."""
     quotient = abs(left) // abs(right)
@@ -1360,6 +1380,10 @@ class PythonLane(Lane):
                 return f"{recv}.split({args[0]})"
             if name == "replace":
                 return f"{recv}.replace({args[0]}, {args[1]})"
+        if kind in {"vec", "arr"} or iterator:
+            adapter = self._seq_adapter(name, recv, args)
+            if adapter is not None:
+                return adapter
         if kind in {"vec", "arr"}:
             if name == "len":
                 return f"len({recv})"
@@ -1413,14 +1437,57 @@ class PythonLane(Lane):
             expr, f"`{name}` on {owner or '?'} has no lowering here"
         )
 
+    def _seq_adapter(self, name: str, recv: str, args: list[str]) -> str | None:
+        """The iterator adapters and consumers, over a list.
+
+        A Vec and the list this lane emits for it are the same object, and
+        `iter()` already answers that list, so one table serves both a Vec
+        receiver and the iterator built from one. The lazy adapters are
+        comprehensions because Python has no separate view type here; `fold`
+        and the predicates call into the prelude.
+        """
+        if name == "sum" and not args:
+            return f"sum({recv})"
+        if name == "count" and not args:
+            return f"len({recv})"
+        if name == "fold" and len(args) == 2:
+            return f"_pl_fold({args[1]}, {recv}, {args[0]})"
+        if name == "filter" and len(args) == 1:
+            return f"_pl_filter({args[0]}, {recv})"
+        if name == "map" and len(args) == 1:
+            return f"_pl_map({args[0]}, {recv})"
+        if name == "flat_map" and len(args) == 1:
+            return f"_pl_flat_map({args[0]}, {recv})"
+        if name == "skip" and len(args) == 1:
+            # A negative count is zero, not `xs[-1:]`: Python's slice wraps
+            # around, and the reference clamps at the bottom instead.
+            return f"{recv}[max(0, {args[0]}):]"
+        if name == "take" and len(args) == 1:
+            return f"{recv}[:max(0, {args[0]})]"
+        if name == "rev" and not args:
+            return f"list(reversed({recv}))"
+        if name == "chain" and len(args) == 1:
+            return f"list({recv}) + list({args[0]})"
+        if name == "zip" and len(args) == 1:
+            return f"list(zip({recv}, {args[0]}))"
+        if name == "enumerate" and not args:
+            return f"list(enumerate({recv}))"
+        if name == "any" and len(args) == 1:
+            return f"any({args[0]}(item) for item in {recv})"
+        if name == "all" and len(args) == 1:
+            return f"all({args[0]}(item) for item in {recv})"
+        return None
+
     def expr_closure(self, expr: irl.EClosure) -> str:
-        """A closure whose body is one expression, as a Python lambda.
+        """A closure, as a Python lambda when its body is one expression.
 
         Python lambdas close over the enclosing names by reference and this
         lane passes every owned value through unchanged, so a closure that only
         reads is indistinguishable from the reference lane's copy. A body that
-        runs statements cannot be a lambda, and is still refused: the honest
-        answer there is a named function, which is what the diagnostic says.
+        is an `if`, a `match` or a block with statements cannot be a lambda --
+        Python lambdas hold one expression -- so it becomes a nested `def`
+        built at the point the closure is, which closes over the same names the
+        lambda would have.
         """
         names: list[str] = []
         for pattern, _ty in expr.params:
@@ -1441,8 +1508,26 @@ class PythonLane(Lane):
             if block.tail is None:
                 raise self.refuse(expr, "a closure body with no value")
             body = block.tail
+        if isinstance(body, (irl.EIf, irl.EMatch, irl.ELoop)):
+            return self._closure_def(names, body)
         params = ", ".join(names)
         return f"(lambda {params}: {self.expr(body)})"
+
+    def _closure_def(self, names: list[str], body: irl.Expr) -> str:
+        """Emit a closure body that needs statements as a nested function.
+
+        An `if` or a `match` body cannot be a lambda -- Python lambdas hold one
+        expression -- and `self.expr` would emit its `if` into the enclosing
+        function, leaving the lambda to read a temp nobody reassigns. A nested
+        `def` puts those statements inside the closure, where the reference
+        backend puts them too, and closes over the same names.
+        """
+        name = self.temp("fn")
+        params = ", ".join(names)
+        self.out.line(f"def {name}({params}):")
+        with self.out.indent():
+            self.out.line(f"return {self.expr(body)}")
+        return name
 
     def expr_chain(self, expr: irl.EOptChain) -> str:
         base = self.expr(expr.base)
@@ -1541,11 +1626,17 @@ class PythonLane(Lane):
             self.stmt_expr(branch)
             return
         code = self.expr(branch)
-        if self.is_temp(code):
+        if not code or code == "None":
+            # A statement-shaped or unit-valued arm produces nothing to store.
             return
         if self.is_statement_code(code):
             self.out.line(code)
             return
+        # A branch that produced a value through its own temp (`_i7`, `_mv3`,
+        # `_b12`) still has to be copied into *this* branch's temp: the inner
+        # temp belongs to the inner node, and the arm's value is what the
+        # enclosing match, if or block reads afterwards. Dropping the copy is
+        # how `match x { 0 => { 10 }, _ => { 20 } }` used to answer `None`.
         self.out.line(f"{tmp} = {code}")
 
     def expr_match(self, expr: irl.EMatch) -> str:

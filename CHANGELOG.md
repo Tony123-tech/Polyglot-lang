@@ -1,5 +1,27 @@
 # Changelog
 
+Iterator adapters in the shared lowering (SPEC 5.7):
+
+- the Python lane lowers `fold`, `filter`, `map`, `flat_map`, `skip`, `take`,
+  `rev`, `chain`, `zip`, `enumerate`, `count`, `sum`, `any` and `all` over a
+  Vec and over the list `iter()` returns; `fold` and the predicates call two
+  prelude helpers, the lazy adapters are comprehensions. `skip` and `take`
+  clamp a negative count at zero, which is what the reference does and what
+  Python's negative slice is not.
+- `types.py` types an adapter chain: `iter`/`into_iter`/`clone` answer the
+  receiver, the lazy adapters answer it unchanged, `fold` answers its init,
+  `sum` the element type, `count` `i64`, `any`/`all` `bool`. Before this an
+  adapter chain was `unknown`, which is the branch `Option::map` occupies, so
+  `xs.iter().map(..)` was lowered as an `Option` map.
+- a `match` arm whose body is a block keeps the block's value: the branch temp
+  is copied from the block's temp instead of being left at `None`.
+- a closure whose body is an `if` or a `match` becomes a nested `def` built
+  where the lambda would have been, so its statements stay inside the closure;
+  the emitted module used to raise `NameError` on the closure's own parameter.
+- five seeds join the corpus (`option_closure_return`, `iter_adapter_fold`,
+  `option_nested_iflet`, `result_question_match`, `result_question_in_arm`),
+  47 in total, and all of them agree with the reference.
+
 Generator parity and safety follow-up (SPEC 10.301):
 
 - wasm gains `f64`: literal, unary negation, `+ - * /`, comparison, the

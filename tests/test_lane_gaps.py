@@ -97,7 +97,30 @@ def test_an_expression_closure_becomes_a_lambda(tmp_path: Path):
     assert _run(source) == _reference(source, tmp_path) == "42\n"
 
 
-def test_a_statement_closure_is_refused_with_advice():
+def test_a_block_body_closure_becomes_a_nested_function(tmp_path: Path):
+    """An `if` body cannot be a lambda, so it becomes a local `def`.
+
+    `self.expr` writes an `if` as statements, and a lambda can only hold one
+    expression: the old emission put the `if` in the *enclosing* function and
+    the lambda returned a temp nobody reassigned, which read `n` before it was
+    bound. The nested `def` keeps the statements inside the closure, where the
+    reference backend puts them too.
+    """
+    source = """fn main() {
+    let base: i64 = 4;
+    let mk = |n: i64| -> Option<i64> { if n > base { Some(n) } else { None } };
+    println!("{}", mk(9).unwrap_or(0 - 1) + mk(2).unwrap_or(7));
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == "16\n"
+
+
+def test_a_statement_closure_is_refused_by_the_lane_and_the_reference():
+    """A body with statements is a refusal on both sides, not a lane gap.
+
+    The reference backend answers "name the body as a function", so lowering it
+    would make the lane more capable than the oracle.
+    """
     source = """fn main() {
     let bump = |x: i64| { let y = x + 1; y };
     println!("{}", bump(1));
@@ -291,3 +314,65 @@ fn main() {
 }
 """
     assert _run(source) == "HELLO\nell\n"
+
+
+def test_a_block_arm_keeps_its_value(tmp_path: Path):
+    """A `match` arm whose body is a block still answers the block's value.
+
+    The arm's value is stored in the arm's own temp, and the block stores its
+    value in one of its own. Skipping the copy between them left the arm's
+    temp at its `None` placeholder, so `match x { 0 => { 10 }, _ => { 20 } }`
+    printed `None` instead of the number.
+    """
+    source = """fn arm_block(a: i64) -> i64 {
+    match a {
+        0 => { 10 },
+        _ => { 20 },
+    }
+}
+
+fn arm_if(a: i64) -> i64 {
+    match a {
+        0 => {
+            if a > 1 { 1 } else { 0 - 1 }
+        }
+        _ => { 30 },
+    }
+}
+
+fn main() {
+    println!("{} {} {}", arm_block(0), arm_block(5), arm_if(0));
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == "10 20 -1\n"
+
+
+def test_the_iterator_adapters_match_the_reference(tmp_path: Path):
+    """The adapters SPECIFICATION.md 5.7 promises, on a Vec and on its iter.
+
+    The lane had no table for them, so `fold`, `filter`, `count`, `skip`,
+    `take`, `sum`, `rev`, `chain`, `zip`, `enumerate`, `any` and `all`
+    refused a program the reference runs.
+    """
+    source = """fn main() {
+    let xs = vec![1, 2, 3, 4, 5];
+    println!("{}", xs.fold(0, |acc: i64, x: i64| acc + x));
+    println!("{}", xs.iter().filter(|x: i64| x % 2 == 0).count());
+    println!("{}", xs.iter().skip(1).take(2).sum());
+    println!("{}", xs.iter().rev().take(2).sum());
+    println!("{}", xs.iter().chain(xs.iter()).count());
+    println!("{}", xs.iter().zip(xs.iter()).count());
+    println!("{}", xs.iter().enumerate().count());
+    println!("{}", xs.iter().map(|x: i64| x * 10).sum());
+    println!("{}", xs.iter().flat_map(|x: i64| vec![x, x]).count());
+    println!("{}", xs.iter().any(|x: i64| x > 4));
+    println!("{}", xs.iter().all(|x: i64| x > 0));
+    println!("{}", xs.iter().skip(-1).take(2).sum());
+    println!("{}", xs.iter().take(-1).sum());
+}
+"""
+    assert (
+        _run(source)
+        == _reference(source, tmp_path)
+        == ("15\n2\n5\n9\n10\n5\n5\n150\n10\ntrue\ntrue\n3\n0\n")
+    )

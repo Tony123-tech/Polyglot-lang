@@ -42,6 +42,7 @@
 | EX-020 | 非識別符解構模式 | B | 未降階 | 模式降階只做 identifier | P3 |
 | EX-021 | 聚合型別或 run-time 初始化的 `const` | A | 未降階 | C 靜態初始化限制 | 改用 `static`＋初始化函式 |
 | EX-022 | `HashMap` / `HashSet` / `BTreeMap` / `BTreeSet` | B | 零實作 | 要自建雜湊表＋排序樹 | P3，獨立 tranche |
+| EX-023 | `?` on an `Option`（`Option` 函式內） | B | `E002` 拒絕 | 只降階 `Result` 的 `?`；`Option` 傳播未建模 | P3；reference 同 python lane 已支援，SPEC 10.223 |
 
 ## 4. Zig（研究後端定位）
 
@@ -51,6 +52,7 @@
 | EX-031 | `String` 在**聚合位置**：`Vec<String>`、`Option<String>`、tuple／struct 欄位 | B | 未降階 | 單獨 `String` 參數／回傳已經可以過 ABI（`[*:0]const u8`）；聚合入面仍然冇切片形狀 | P3（等 `Vec`／`Option` 一齊降階） |
 | EX-032 | 唔在 Python/native parity 契約內 | C | 研究級 | 官方定位係 opt-in 實驗 | 唔要求 parity，只要求矩陣一致 |
 | EX-033 | Zig 專屬 intrinsic（`popcount!`、`bitcast!`、`@packed`、`#[unchecked]` 等） | C | 只此一家 | 反向唔對齊：其他後端冇呢啲 | 永不要求其他後端跟 |
+| EX-034 | `?` on an `Option`（`Option` 函式內） | B | `E002` 拒絕 | 同 EX-023：只降階 `Result` 的 `?` | P3；SPEC 10.223 |
 
 ## 5. Native（Rust lane）自身缺口
 

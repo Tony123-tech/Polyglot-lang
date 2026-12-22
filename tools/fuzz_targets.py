@@ -868,6 +868,111 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "option_closure_return",
+        "option",
+        ("closure", "option", "unwrap_or_else", "method", "capture"),
+        """fn main() -> i64 {
+    let base: i64 = 4;
+    let mk = |n: i64| -> Option<i64> { if n > base { Some(n) } else { None } };
+    let high = mk(9).unwrap_or_else(|| 0 - 1);
+    let low = mk(2).unwrap_or_else(|| 7);
+    high + low
+}
+""",
+    ),
+    Seed(
+        "iter_adapter_fold",
+        "vectors",
+        ("method", "vec", "for", "closure"),
+        """fn main() -> i64 {
+    let xs = vec![1, 2, 3, 4, 5];
+    let folded = xs.fold(0, |acc: i64, x: i64| acc + x);
+    let evens = xs.iter().filter(|x: i64| x % 2 == 0).count();
+    let tail = xs.iter().skip(1).take(2).sum();
+    folded + evens + tail
+}
+""",
+    ),
+    Seed(
+        "option_nested_iflet",
+        "option",
+        ("if_let", "match", "option", "pattern_binding"),
+        """fn pick(a: Option<i64>, b: Option<i64>) -> i64 {
+    match a {
+        Some(x) => {
+            if let Some(y) = b {
+                if x > y { x - y } else { y - x }
+            } else {
+                x
+            }
+        }
+        None => 0,
+    }
+}
+
+fn main() -> i64 {
+    pick(Some(9), Some(4)) + pick(Some(3), None) + pick(None, Some(5))
+}
+""",
+    ),
+    Seed(
+        "result_question_match",
+        "result",
+        ("try", "match", "result", "while_let", "early_return"),
+        """fn take_first(xs: Vec<i64>) -> Result<i64, i64> {
+    let mut i = 0;
+    while i < xs.len() {
+        let v = xs[i];
+        if v > 2 {
+            return Ok(v);
+        }
+        i = i + 1;
+    }
+    Err(0 - 1)
+}
+
+fn head_or_zero(xs: Vec<i64>) -> Result<i64, i64> {
+    let v = take_first(xs)?;
+    Ok(v * 2)
+}
+
+fn main() -> i64 {
+    let a = match head_or_zero(vec![1, 2, 3]) {
+        Ok(v) => v,
+        Err(e) => e,
+    };
+    let b = match head_or_zero(vec![1, 2]) {
+        Ok(v) => v,
+        Err(e) => 0 - e,
+    };
+    a + b
+}
+""",
+    ),
+    Seed(
+        "result_question_in_arm",
+        "result",
+        ("try", "match", "result", "unwrap_or"),
+        """fn parse(n: i64) -> Result<i64, i64> {
+    if n > 0 { Ok(n) } else { Err(0 - n) }
+}
+
+fn choose(a: i64, b: i64) -> Result<i64, i64> {
+    match a {
+        0 => Ok(0),
+        _ => { let v = parse(a)?; Ok(v + b) }
+    }
+}
+
+fn main() -> i64 {
+    let x = choose(3, 4).unwrap_or(0 - 1);
+    let y = choose(0, 9).unwrap_or(0 - 2);
+    let z = choose(0 - 2, 1).unwrap_or(5);
+    x + y + z
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)
