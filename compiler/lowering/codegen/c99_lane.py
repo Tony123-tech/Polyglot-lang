@@ -1865,9 +1865,12 @@ class C99Lane(Lane):
                 # quotes it, which a `%s` conversion would silently drop. Any
                 # other spec is alignment or a base this printf cannot express,
                 # and dropping it would print the right value in the wrong shape.
-                if spec == "?" and arg.ty is not None:
-                    if arg.ty.kind in {"i64", "f64", "bool", "char"}:
-                        continue
+                if (
+                    spec == "?"
+                    and arg.ty is not None
+                    and arg.ty.kind in {"i64", "f64", "bool", "char"}
+                ):
+                    continue
                 raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
             body = escaped[0]
             for index, conv in enumerate(conversions):

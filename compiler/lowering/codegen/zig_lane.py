@@ -1322,9 +1322,12 @@ class ZigLane(Lane):
                     continue
                 # `{:?}` on a scalar prints the value, exactly like `{}`; on a
                 # string or a struct it adds structure this lane does not emit.
-                if spec == "?" and arg.ty is not None:
-                    if arg.ty.kind in {"i64", "f64", "bool", "char"}:
-                        continue
+                if (
+                    spec == "?"
+                    and arg.ty is not None
+                    and arg.ty.kind in {"i64", "f64", "bool", "char"}
+                ):
+                    continue
                 raise self.fail(f"the format spec `{{:{spec}}}` has no Zig form")
             body = pieces[0]
             for index, conv in enumerate(conversions):
