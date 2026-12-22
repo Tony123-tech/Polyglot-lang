@@ -7474,3 +7474,57 @@ with a priority, whether it blocks anything, and an estimate.
 - Gen-template: none
 - Template-note: the case needs a `collect` into a declared `Vec` and a second `collect` into `Vec<Result<..>>`; `test_collect_builds_the_sequence_the_adapters_produced` is the template
 <!-- END BUG -->
+
+## A closure keeps its temp, and a constant has to fit its type
+
+The campaign that followed the last commit ran for fifteen minutes and found
+two programs. Neither was arithmetic; both were places where a rule existed
+somewhere and the front end had not heard of it.
+
+The first is the shape the tour teaches for a nested `Option`:
+`nested(5)?.map(|inner: Option<i64>| inner?.unwrap_or(1))`. The lane refused it
+with `NameError: name 'inner' is not defined` — and not because the closure ran,
+because it never ran at all. `?.` answers through a temp, the emitter writes that
+temp as a statement, and a lambda body holds one expression: the line landed in
+`main`, reading `inner` where `inner` is only bound inside the lambda. An `if` or
+a `match` body already went through `_closure_def`, which builds a nested `def`
+and puts the statements back inside the closure; a chain body did not, because a
+chain is an expression on the page. It is not one in the output. The emitter now
+asks the question directly — emit the body, then look at how many lines it wrote
+— and `Emitter.rollback` is what lets it put the buffer back and try the other
+way. The mark sits before the body, so a body that wrote nothing keeps its
+lambda and one that wrote a temp becomes a `def`.
+
+The second is `let mut i: usize = -3;`, which the numbers mutation produced by
+changing a `usize` initialiser. `polyglot check` accepted it, the lane ran it
+with -3 in place, and only the reference complained — at run time, after every
+door had opened. The value has no spelling in the type, so the rule belongs
+where the other "this constant does not fit" rule already lives, in the constant
+folder: a negative constant bound to an unsigned type is a diagnostic, and every
+lane reaches it before it reaches a lane. `fold_constants` is also the pass the
+two fuzz front ends were not applying; both now fold before running either side,
+so a program the front end refuses is never stored as a divergence — the fix
+would otherwise have left the case in the corpus forever, replaying as a
+mismatch between a compiler that refuses and a lane that runs.
+
+<!-- BUG: closure-temp-outside-the-lambda -->
+- Area: Python lane closure emission (`expr_closure`) and `?.` chains
+- Symptom: a closure whose body contains a `?.` chain raised `NameError: name 'inner' is not defined` at the point the closure was defined, on a program the reference ran
+- Root: `expr_chain` answers through a temp statement, and a lambda body holds one expression, so the temp line was emitted in the enclosing function reading a name only the closure binds
+- Fixed: true
+- Fix-commit: a1ceb50
+- Note-section: A closure keeps its temp, and a constant has to fit its type
+- Gen-template: none
+- Template-note: the case needs a `?.` chain inside a closure that is passed to an adapter; `test_a_chain_inside_a_closure_stays_inside_the_closure` is the template
+<!-- END BUG -->
+
+<!-- BUG: unsigned-negative-constant -->
+- Area: front end (`compiler/analysis/const_fold.py`)
+- Symptom: `let mut i: usize = -3;` passed `check`, ran in the lane with -3 in place, and was refused only by the reference, at run time
+- Root: no pass compared a constant against the range of the type it was written against; the lane ignores integer widths, so only the reference's runtime cast noticed
+- Fixed: true
+- Fix-commit: a1ceb50
+- Note-section: A closure keeps its temp, and a constant has to fit its type
+- Gen-template: none
+- Template-note: the case needs a negative constant bound to an unsigned annotation; `test_a_negative_constant_does_not_fit_an_unsigned_type` is the template
+<!-- END BUG -->
