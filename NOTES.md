@@ -7331,3 +7331,14 @@ untyped, so the operator fell through to Python's `%`, which keeps the
 now routes an untyped operand through `_pl_mod`, and `_pl_mod` treats a float
 operand with `math.fmod` (NaN on a zero divisor) instead of the integer
 identity. Replayed through `--replay`: `fixed … agree`.
+
+<!-- BUG: closure-remainder-keeps-divisor-sign -->
+- Area: Python lane binary operators (`%` on an untyped operand)
+- Symptom: `xs.iter().filter(|x: i64| x % 100 == -3).count()` answered 0 where the program's own `fold` showed the `-3` element was there; the same program returned 107 on the lane and 108 on the reference
+- Root: `expr_binary` chose `_pl_div`/`_pl_mod` only when `expr.left.ty` was an integer kind, and a closure parameter reaches the operator untyped, so `%` fell through to Python's modulo, which keeps the divisor's sign
+- Fixed: true
+- Fix-commit: 42ec69f
+- Note-section: A format string means the same thing above the lanes
+- Gen-template: none
+- Template-note: the case needs a negative dividend in a closure predicate; `test_a_remainder_keeps_the_dividend_sign_inside_a_closure` is the template
+<!-- END BUG -->
