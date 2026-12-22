@@ -7342,3 +7342,135 @@ identity. Replayed through `--replay`: `fixed … agree`.
 - Gen-template: none
 - Template-note: the case needs a negative dividend in a closure predicate; `test_a_remainder_keeps_the_dividend_sign_inside_a_closure` is the template
 <!-- END BUG -->
+
+## A guard reads the name its pattern binds
+
+The five seeds were supposed to be insurance against the features they name —
+a generator with `?`, a `Vec<Result>`, an early `return` from nested loops, a
+`collect`ed sequence of results, a guarded `match`. Writing them was instead the
+run that found the defects: every seed that disagreed named a hole somewhere
+else, and the seed that agreed twice in a row did so because a bug had already
+been patched under it.
+
+The first was the guard. `match xs.get(2) { Some(v) if v > 1 => ... }` is the
+shape the tour teaches, and both paths got it wrong in the same direction: the
+pattern's bindings were emitted *inside* the arm, after the guard had already
+been tested. On the lane that is `if v > 1:` above `v = (_m1)` and Python
+answers `UnboundLocalError: cannot access local variable 'v'`; on the reference
+it is `if guard:` wrapping `v = ...`, and the checker answers `unknown name`.
+Neither failure is exotic — it is the first guarded pattern anyone writes. The
+lane now folds each binding into the condition as an assignment expression, and
+the reference does the same in `translate_match_stmt`, which is the one place
+that lowers a `match` as a statement rather than as an expression valued by a
+lambda. `while let` had the milder version of the same order bug: its bindings
+ran after the guard test, so a guarded `while let` read a name that had not been
+assigned on the first iteration.
+
+The second was structural rather than semantic. `first`, `last`, `get` and `pop`
+answer `_pl_some(x) if x is not None else _pl_NONE`, which is a conditional
+expression, and a conditional is not an atom. `.unwrap_or(-1)` appended to that
+text binds to `_pl_NONE` alone, so `xs.first().unwrap_or(-1)` became
+`_pl_some(x) if x is not None else _pl_NONE.unwrap_or(-1)` — the *default* got
+the call and the arm's value stayed a wrapper. The seed printed `Some(10)` where
+the reference printed `10`, and the fix is three pairs of parentheses at the
+three sites that emit a conditional as a receiver.
+
+The third was the harness. The seed `named_capture_print` diverged with
+`reference raised KeyError: 'total'; lane returned None`, and the reference's own
+stdout showed `total = {total}` — the hole had never been expanded. The oracle
+in `tools/fuzz_oracles.py` parsed with `Parser(Lexer(source).lex())` and nothing
+else, so the pass that rewrites `{total}` into a positional slot with the
+expression appended as an argument never ran; the reference then handed the raw
+template to `str.format` and got a `KeyError` for a name that exists in the
+program. `polyglot run` had always expanded first, which is why the same file
+ran clean by hand. The oracle now runs `expand_inline_args` and
+`expand_byte_strings`, in the same order as `api.cli`, and the case replays as
+`agree`.
+
+The fourth and fifth are capability holes rather than disagreements, and they
+only surface once a seed writes the ordinary thing. `"missing".to_string()` is
+how the tour spells an owned `Err` payload, and the lane had no entry for it, so
+the whole program was refused with `E002` while the reference ran it; the lane
+treats `to_string`, `clone` and `to_owned` as the same identity now, and
+`types.py` types the result `str` so a `.len()` chained after it is a `len`.
+`collect()` was simply absent from the adapter table: the lazy adapters already
+answer Python lists, so collecting from one is that list, and the binding's
+declared element type is what lets `.iter()` after it be typed at all.
+
+The fifth seed also turned up a diagnostic that was lying. `println!("{:>5}", n)`
+on c99 and zig answered "a format string whose placeholder count does not match
+its arguments", which reads like a bug in the program. It was a bug in
+`split_format`: it counted `{}` and nothing else, so a template whose only field
+carried a spec looked slotless and every following check compared against the
+wrong number. `split_format_fields` now splits any `{...}` field and returns the
+spec after its colon; c99 and zig accept `{}` and `{:?}` on a scalar — where
+debug and display print the same thing — and refuse `{:>5}`, `{:05}`, `{:#x}`
+and `{:?}` on a string with a message that names the spec. `docs/backend_gaps.md`
+turns the rest of that survey into a table: measured status per feature per lane,
+with a priority, whether it blocks anything, and an estimate.
+
+<!-- BUG: vec-accessor-ternary-swallows-chain -->
+- Area: Python lane method emission (`first`, `last`, `get`, `pop`)
+- Symptom: `xs.first().unwrap_or(-1)` printed `Some(10)` where the reference printed `10`, and an empty vec printed the wrapper instead of the default
+- Root: those four methods answer a conditional expression, and `.unwrap_or(..)` appended to that text bound to the `else` branch alone (`_pl_NONE.unwrap_or(-1)`)
+- Fixed: true
+- Fix-commit: f42dec5
+- Note-section: A guard reads the name its pattern binds
+- Gen-template: none
+- Template-note: the case needs a vec with an element and an empty vec, chained through a fallback; `test_a_chain_continues_past_a_vec_lookup` is the template
+<!-- END BUG -->
+
+<!-- BUG: match-guard-reads-before-binding -->
+- Area: match and while-let guards, both the lane and the reference
+- Symptom: `match xs.get(2) { Some(v) if v > 1 => ... }` raised `UnboundLocalError` on the lane and `unknown name` on the reference
+- Root: the pattern's bindings were emitted inside the arm, after the guard test, so the guard read a name that was assigned only on the way into the body
+- Fixed: true
+- Fix-commit: f42dec5
+- Note-section: A guard reads the name its pattern binds
+- Gen-template: none
+- Template-note: the case needs a guard that reads its own binding, on both an `Option` and a nested `Option`; `test_a_match_guard_sees_the_name_its_pattern_binds` is the template
+<!-- END BUG -->
+
+<!-- BUG: oracle-skips-hole-expansion -->
+- Area: fuzz funnel (`tools/fuzz_oracles.py`)
+- Symptom: `named_capture_print` reported `reference raised KeyError: 'total'; lane returned None`, and the reference's stdout showed `total = {total}`
+- Root: the funnel parsed with `Parser(Lexer(source).lex())` only, skipping `expand_inline_args`, so the reference received the raw template and `str.format` looked up a field no argument filled
+- Fixed: true
+- Fix-commit: f42dec5
+- Note-section: A guard reads the name its pattern binds
+- Gen-template: none
+- Template-note: the case needs a string hole on a `print` and on a `println!` and a run through the oracle; `test_the_oracle_expands_string_holes_like_the_cli` is the template
+<!-- END BUG -->
+
+<!-- BUG: lane-refuses-str-to-string -->
+- Area: Python lane (`str::to_string`)
+- Symptom: `Err("missing".to_string())` — the tour's own spelling — was refused with `E002: `to_string` on str has no lowering here`, while the reference ran it
+- Root: the lane's `kind == "str"` branch listed `clone` and `to_owned` but not `to_string`, and `types.py` had no entry either, so a chained `.len()` was `unknown` as well
+- Fixed: true
+- Fix-commit: f42dec5
+- Note-section: A guard reads the name its pattern binds
+- Gen-template: none
+- Template-note: the case needs a `to_string` on a literal that is then measured; `test_to_string_on_a_str_is_the_value_itself` is the template
+<!-- END BUG -->
+
+<!-- BUG: c99-zig-count-only-bare-holes -->
+- Area: shared lowering (`split_format`) and the c99/zig printf
+- Symptom: `println!("{:>5}", n)` on c99 and zig answered "a format string whose placeholder count does not match its arguments" for a program with one hole and one argument
+- Root: `split_format` counted `{}` and nothing else, so a field carrying a spec was treated as literal text and the count disagreed with the argument list; the lane had already moved to `_slot_count`
+- Fixed: true
+- Fix-commit: f42dec5
+- Note-section: A guard reads the name its pattern binds
+- Gen-template: none
+- Template-note: the case needs one spec'd hole per lane; `docs/backend_gaps.md` records the shape and the two lanes refuse the rest by name
+<!-- END BUG -->
+
+<!-- BUG: lane-unknown-collect -->
+- Area: Python lane adapter table (`collect`)
+- Symptom: `xs.iter().map(|v| f(v)).collect()` was refused with `E002` for an unknown method, while the reference answered a `Vec`
+- Root: `_seq_adapter` had no `collect` row and `types.py` had no return type for it, so the call was `unknown` and any `.iter()` after it untested
+- Fixed: true
+- Fix-commit: f42dec5
+- Note-section: A guard reads the name its pattern binds
+- Gen-template: none
+- Template-note: the case needs a `collect` into a declared `Vec` and a second `collect` into `Vec<Result<..>>`; `test_collect_builds_the_sequence_the_adapters_produced` is the template
+<!-- END BUG -->
