@@ -3317,6 +3317,17 @@ class _Option:
             return f"Some({self._value!r})"
         return "None"
 
+    def __format__(self, spec):
+        """`{}` and `{:?}` both show the structure; other specs pad the text.
+
+        Without this, `f"{opt:?}"` raises `TypeError: unsupported format string
+        passed to _Option.__format__`, so `println!("{:?}", some_option)` failed
+        even though `println!("{}", ...)` worked.
+        """
+        if spec in ("", "?"):
+            return repr(self)
+        return format(repr(self), spec)
+
 
 _OPTION_MEMBERS = _option_member_names(_Option)
 
@@ -3797,6 +3808,12 @@ class _Result:
         if self._is_ok:
             return f"Ok({self._value!r})"
         return f"Err({self._value!r})"
+
+    def __format__(self, spec):
+        """`{}` and `{:?}` both show the structure; other specs pad the text."""
+        if spec in ("", "?"):
+            return repr(self)
+        return format(repr(self), spec)
 
 
 # ---------------------------------------------------------------------------

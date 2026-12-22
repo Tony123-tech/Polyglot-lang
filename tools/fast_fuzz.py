@@ -47,6 +47,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from compiler.analysis.interpolation import expand_inline_args
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
 from compiler.lowering import driver
@@ -450,7 +451,7 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
     _HITS.clear()
 
     try:
-        program = Parser(Lexer(source).lex()).parse_program()
+        program = expand_inline_args(Parser(Lexer(source).lex()).parse_program())
     except (ParseError, LexError) as error:
         return Outcome(
             index, "parse_error", detail=str(error), name=name, feature=feature

@@ -376,3 +376,59 @@ def test_the_iterator_adapters_match_the_reference(tmp_path: Path):
         == _reference(source, tmp_path)
         == ("15\n2\n5\n9\n10\n5\n5\n150\n10\ntrue\ntrue\n3\n0\n")
     )
+
+
+def test_an_implicit_capture_is_interpolated(tmp_path: Path):
+    """`print("{total}")` reads the local by name; the lane printed the braces.
+
+    `_pl_fmt` binds its slots to the arguments it is handed, and a named field
+    hands it nothing, so the name stayed as literal text. `_named_captures`
+    turns `{name}` into a `{}` slot plus the name as an argument, which also
+    covers the mixed form `"{} {name}"` and keeps `{{`/`}}` for the runtime.
+    """
+    source = """fn main() {
+    let total: i64 = 14;
+    let evens: i64 = 2;
+    let label: String = "hi";
+    print("total = {total}, evens = {evens}");
+    println!("label = {label}");
+    println!("{} {total}", label);
+    println!("{{literal}}");
+    println!("{}");
+    println!("same {total} twice {total}");
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == (
+        "total = 14, evens = 2\n"
+        "label = hi\n"
+        "hi 14\n"
+        "{{literal}}\n"
+        "{}\n"
+        "same 14 twice 14\n"
+    )
+
+
+def test_a_spec_reaches_the_formatter(tmp_path: Path):
+    """`{:>5}`, `{:#x}` and `{total:>5}`: the lane printed the spec verbatim.
+
+    The lane only knew `{}` and `{:?}`, and its slot count only counted those,
+    so a field with any other spec was treated as literal text and no argument
+    was consumed for it. `_pl_format` hands the spec to `format`, and
+    `_slot_count` counts every field whatever its spec.
+    """
+    source = """fn main() {
+    let n: i64 = 3;
+    println!("w = [{:>5}]", n);
+    println!("hex = {:#x}", n);
+    println!("dbg = {:?}", n);
+    println!("named = [{n:>5}]");
+    println!("pad = [{:05}]", n);
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == (
+        "w = [    3]\n"
+        "hex = 0x3\n"
+        "dbg = 3\n"
+        "named = [    3]\n"
+        "pad = [00003]\n"
+    )

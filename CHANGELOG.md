@@ -1,5 +1,24 @@
 # Changelog
 
+Format-string holes in the shared lowering (SPEC 8.27.3):
+
+- `lower_text` now runs `expand_inline_args`, the front-end pass `polyglot run`
+  has always run, so a `{name}` or `{name:spec}` hole reaches a lane as a
+  positional slot with the expression appended as an argument. Before this the
+  lowering started from the raw parse tree, so the Python lane printed
+  `total = {total}` where the reference printed `total = 14`. `c99` and `zig`
+  get the same fix because the pass sits above all three lanes.
+- `_pl_fmt` gains `_pl_format`: a slot's spec is applied instead of dropped, so
+  `{:>5}`, `{:#x}`, `{:05}` and `{:?}` all render. `_slot_count` replaces the
+  `split_format(...) + count("{:?}")` pair, which missed every spec other than
+  `?` and treated the whole template as literal text when one appeared.
+- the reference runtime gives `_Result` and `_Option` a `__format__`, so
+  `println!("{:?}", r)` prints `Ok(3)` instead of raising `TypeError:
+  unsupported format string passed to _Result.__format__`.
+- `tools/fast_fuzz.py` builds its programs through the same front end, so the
+  oracle and `run` answer the same question; two seeds join the corpus
+  (`named_capture_print`, `format_specs`), 49 in total, all agreeing.
+
 Iterator adapters in the shared lowering (SPEC 5.7):
 
 - the Python lane lowers `fold`, `filter`, `map`, `flat_map`, `skip`, `take`,

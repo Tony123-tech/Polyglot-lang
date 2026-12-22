@@ -7248,3 +7248,43 @@ failed with "expected type '*const fn (i64, i64) callconv(.c) i64', found
 the WASM refusal in its own test so the split is a decision rather than an
 accident: if WASM gains a funcref parameter, that test fails and the helper can
 move back into `std:iter`.
+
+## A format string means the same thing above the lanes
+
+The tour is documentation, so writing it is how the third round's gaps were
+found: `docs/tour.md` step 4 promised `fold`/`filter`, and the example printed
+`total = {total}, evens = {evens}` on the reference and `total = {total}, …` on
+the Python lane. The difference was not in the lane's formatting helpers —
+`_pl_fmt` already handled `{}` and `{:?}` — but one level up: `polyglot run`
+rewrites `{name}` holes into positional slots before any backend sees them
+(`compiler/analysis/interpolation.py`), and `lower_text` did not. The lane was
+being handed a tree the reference never sees.
+
+The fix is that pass, not a lane copy of it: `lower_text` now calls
+`expand_inline_args` right after parsing, which also gives `c99` and `zig` the
+same holes, and `tools/fast_fuzz.py` builds its programs the same way so the
+oracle and `run` answer the same question. A first attempt implemented the
+rewrite inside `python_lane.py`; it made the lane agree with the reference while
+leaving the two other lanes behind, which is the wrong shape for a front-end
+rule.
+
+With holes arriving as positional slots, what was left was the *spec*:
+
+- `_pl_fmt` only knew `:?`. Every other spec was dropped, so `{:>5}` printed
+  `{:>5}`.
+- the macro path counted slots as `split_format(...)[1] + text.count("{:?}")`,
+  which counts `{}` and `{:?}` and nothing else. A template whose only slot was
+  `{:>5}` therefore looked slotless and took the "print the literal" branch.
+
+`_slot_count` scans for `{`..`}` and skips `{{`/`}}`, so every field counts
+whatever its spec; `_pl_format` applies the spec through `format`, with `?`
+routed to `_pl_debug` and an empty spec to `_pl_show`. `{:>5}`, `{:#x}`,
+`{:05}` and `{n:>5}` now match the reference byte for byte.
+
+Two seeds joined the corpus (`named_capture_print`, `format_specs`, 49 total).
+The second one immediately found a hole on the *other* side of the oracle:
+`println!("{:?}", r)` for a `Result` raised
+`TypeError: unsupported format string passed to _Result.__format__`, because the
+reference runtime classes had no `__format__` and Python's default refuses a
+non-empty spec. Both classes answer `""` and `"?"` with their structural
+`repr`, which is what the lane prints.

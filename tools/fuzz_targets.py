@@ -973,6 +973,48 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "named_capture_print",
+        "print",
+        ("print", "println", "option", "result"),
+        """fn main() {
+    let total = 10;
+    let label = "ok";
+    let r: Result<i64, i64> = Ok(3);
+    print("total = {total}");
+    println!("label = {label}");
+    println!("{} then {total}", label);
+    println!("{{kept}} {total}");
+    println!("{}");
+    print("res = {r:?} n = {total:>4}|");
+}
+""",
+    ),
+    Seed(
+        "format_specs",
+        "print",
+        ("print", "println", "match", "option"),
+        """fn fmt(a: i64) -> i64 {
+    println!("w = [{:>5}]", a);
+    println!("hex = {:#x}", a);
+    println!("pad = [{:05}]", a);
+    println!("dbg = {:?}", a);
+    println!("named = [{a:>3}]");
+    a
+}
+
+fn pick(o: Option<i64>) -> i64 {
+    match o {
+        Some(v) => fmt(v),
+        None => fmt(0),
+    }
+}
+
+fn main() -> i64 {
+    pick(Some(3)) + pick(None)
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

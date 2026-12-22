@@ -146,6 +146,40 @@ fn main() {
 
 The `?` only compiles when the operand is `Option` or `Result`; a plain `i64`
 is rejected before the program runs, with the offending type in the message.
+On an `Option` the same `?` means "carry `None` out of this function", so an
+`Option`-returning function can chain a lookup without a `match`:
+
+```polyglot
+fn first_positive(values: Vec<i64>) -> Option<i64> {
+    for v in values.iter() {
+        if v > 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn doubled_first(values: Vec<i64>) -> Option<i64> {
+    let v = first_positive(values)?;
+    Some(v * 2)
+}
+
+fn main() {
+    match doubled_first(vec![-1, 0, 3]) {
+        Some(v) => print("doubled {v}"),
+        None => print("nothing positive"),
+    }
+    match doubled_first(vec![-1, -2]) {
+        Some(v) => print("doubled {v}"),
+        None => print("nothing positive"),
+    }
+}
+```
+
+```text
+doubled 6
+nothing positive
+```
 
 ## 4. Walk a `Vec` with an iterator
 
@@ -170,6 +204,23 @@ total = 14
 
 `vec![...]` builds a `Vec<i64>`. `.iter()` borrows the elements, and adapters
 such as `.skip(1)`, `.rev()` and `.filter(...)` can be chained before the loop.
+A chain that ends in a value instead of a loop uses the same adapters:
+`.fold(init, |acc, v| ...)`, `.count()`, `.sum()` and `.filter(...)` all run
+wherever an expression is allowed:
+
+```polyglot
+fn main() {
+    let values = vec![1, 2, 3, 4, 5];
+    let total = values.iter().fold(0, |acc: i64, v: i64| acc + v);
+    let evens = values.iter().filter(|v: i64| v % 2 == 0).count();
+    print("total = {total}, evens = {evens}");
+}
+```
+
+```text
+total = 15, evens = 2
+```
+
 The Python and native backends share this surface; the C99 and WASM lanes
 currently reject non-range `for` loops with an explicit error instead of
 guessing.

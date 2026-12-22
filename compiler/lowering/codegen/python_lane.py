@@ -15,7 +15,6 @@ from compiler.lowering.codegen.base import (
     Lane,
     cast_factor,
     py_string,
-    split_format,
     unit_scales,
 )
 from compiler.lowering.types import Ty
@@ -278,8 +277,27 @@ def _pl_debug(value):
     return repr(value)
 
 
+def _pl_format(value, spec):
+    """One `{...}` slot: `spec` is what followed the colon, if anything."""
+    if spec.startswith(":"):
+        spec = spec[1:]
+    if not spec:
+        return _pl_show(value)
+    if spec == "?":
+        return _pl_debug(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        try:
+            return format(value, spec)
+        except (TypeError, ValueError):
+            pass
+    try:
+        return format(_pl_show(value), spec)
+    except (TypeError, ValueError):
+        return _pl_show(value)
+
+
 def _pl_fmt(template, *args):
-    """`println!` formatting: `{}`/`{:?}` take the next argument, `{{`/`}}` are literals."""
+    """`println!` formatting: `{}`/`{name}`/`{:spec}` take the next argument."""
     if not args:
         # `println!("{}")` with nothing to substitute keeps the braces verbatim,
         # `{{` included: the reference only runs `format` when it has arguments.
@@ -304,7 +322,7 @@ def _pl_fmt(template, *args):
             spec = template[index + 1:close]
             value = args[arg] if arg < len(args) else ""
             arg += 1
-            out.append(_pl_debug(value) if spec == ":?" else _pl_show(value))
+            out.append(_pl_format(value, spec))
             index = close + 1
         else:
             out.append(char)
@@ -383,6 +401,29 @@ def _pl_send(gen, value):
 
 
 '''
+
+
+def _slot_count(template: str) -> int:
+    """How many `{..}` fields a format string has; `{{`/`}}` are literals."""
+    count = 0
+    index = 0
+    while index < len(template):
+        char = template[index]
+        if char == "{" and template.startswith("{{", index):
+            index += 2
+            continue
+        if char == "}" and template.startswith("}}", index):
+            index += 2
+            continue
+        if char == "{":
+            close = template.find("}", index)
+            if close > 0:
+                count += 1
+                index = close + 1
+                continue
+        index += 1
+    return count
+
 
 #: Features the lane emits from the shared IR, one line each.
 CAPABILITIES = {
@@ -1288,10 +1329,18 @@ class PythonLane(Lane):
         elif isinstance(expr.callee, irl.EPath):
             name = "::".join(expr.callee.segments)
         args = [self.expr(arg) for arg in expr.args]
-        if name == "print":
-            return f"print({', '.join(args)})"
-        if name == "println":
-            return f"print({', '.join(args)})"
+        if name in {"print", "println"}:
+            first = expr.args[0] if expr.args else None
+            if isinstance(first, irl.EStr):
+                text = first.value
+                if _slot_count(text):
+                    values = [self.expr(arg) for arg in expr.args[1:]]
+                    call = f"_pl_fmt({py_string(text)}, {', '.join(values)})"
+                    # `print` ends with a newline by default (SPEC 8.27.1), so
+                    # both forms become one `print` of the formatted text.
+                    return f"print({call})"
+            rendered = ", ".join(args)
+            return f"print({rendered})"
         if name == "Some":
             return f"_pl_some({args[0]})" if args else "_pl_NONE"
         if name == "None":
@@ -1433,9 +1482,7 @@ class PythonLane(Lane):
                 f"`{name}` on {owner or '?'} "
                 "(by design: the front end reports E003 for it)",
             )
-        raise self.refuse(
-            expr, f"`{name}` on {owner or '?'} has no lowering here"
-        )
+        raise self.refuse(expr, f"`{name}` on {owner or '?'} has no lowering here")
 
     def _seq_adapter(self, name: str, recv: str, args: list[str]) -> str | None:
         """The iterator adapters and consumers, over a list.
@@ -1574,9 +1621,7 @@ class PythonLane(Lane):
         """
         ty = expr.ty
         if ty is not None and ty.kind == "unit":
-            raise self.refuse(
-                expr, f"`{keyword}` condition must be bool, found ()"
-            )
+            raise self.refuse(expr, f"`{keyword}` condition must be bool, found ()")
         return self.expr(expr)
 
     def expr_if(self, expr: irl.EIf) -> str:
@@ -1808,15 +1853,16 @@ class PythonLane(Lane):
                 return "print()" if name == "println" else "print(end='')"
             first = args[0] if args else None
             if isinstance(first, irl.EStr) and len(args) >= 1:
-                # `split_format` knows `{}`; `{:?}` is one slot as well.
-                count = split_format(first.value)[1] + first.value.count("{:?}")
+                text = first.value
+                count = _slot_count(text)
                 # Arguments past the last slot are still evaluated, in order,
                 # before the macro prints: a call there may print too.
-                for extra in args[1 + count:]:
+                for extra in args[1 + count :]:
                     code = self.expr(extra)
                     if not self.is_temp(code):
                         self.out.line(f"_pl_unused = {code}")
-                rest = ", ".join(self.expr(arg) for arg in args[1:])
+                rendered = [self.expr(arg) for arg in args[1:]]
+                rest = ", ".join(rendered)
                 if count == 0:
                     text = py_string(first.value)
                     return (
@@ -1824,7 +1870,7 @@ class PythonLane(Lane):
                         if name == "println"
                         else f"print({text}, end='')"
                     )
-                call = f"_pl_fmt({py_string(first.value)}, {rest})"
+                call = f"_pl_fmt({py_string(text)}, {rest})"
                 return (
                     f"print({call})" if name == "println" else f"print({call}, end='')"
                 )

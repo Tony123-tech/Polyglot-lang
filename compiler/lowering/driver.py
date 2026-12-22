@@ -8,6 +8,7 @@ emit (:func:`capabilities`).
 
 from __future__ import annotations
 
+from compiler.analysis.interpolation import expand_inline_args
 from compiler.core.lexer import Lexer
 from compiler.core.parser import Parser
 from compiler.lowering import ir as irl
@@ -38,6 +39,10 @@ LANE_CLASSES: dict[str, type[Lane]] = {
 def lower_text(source: str) -> irl.Module:
     """Parse *source* and return the typed shared IR."""
     program = Parser(Lexer(source).lex()).parse_program()
+    # `polyglot run` expands `{name}` holes into positional arguments before it
+    # reaches a backend, so the lowering must start from the same tree or the
+    # lane prints the braces the reference fills in.
+    program = expand_inline_args(program)
     module = lower_program(program)
     annotate(module)
     return module
