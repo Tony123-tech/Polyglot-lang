@@ -64,6 +64,7 @@ from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
 from compiler.lowering import driver
 from compiler.lowering.codegen.base import NotLowered
+from runtime.diagnostics import PillarError
 from tools import fast_fuzz as ff
 
 # A raised error of one of these types means the compiler emitted Python that
@@ -545,6 +546,11 @@ def evaluate(
             # The front end rejects this program for a rule the checker owns.
             # The lane refusing it is agreement, not a gap.
             verdict.status = "refused_by_front_end"
+        return verdict
+    except PillarError as refusal:
+        verdict.status = "refused_by_front_end"
+        verdict.detail = str(refusal)
+        verdict.walls = walls(str(refusal))
         return verdict
     except TranslateError as refusal:
         verdict.status = "refused_by_front_end"

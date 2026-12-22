@@ -173,6 +173,16 @@ def _pl_flat_map(fn, seq):
     return [inner for item in seq for inner in fn(item)]
 
 
+def _pl_intersperse(sep, seq):
+    """`intersperse`: the separator between neighbours, never around them."""
+    out = []
+    for item in seq:
+        if out:
+            out.append(sep)
+        out.append(item)
+    return out
+
+
 def _pl_div(left, right):
     """Rust integer `/`: truncate toward zero, not Python's floor."""
     quotient = abs(left) // abs(right)
@@ -198,6 +208,68 @@ def _pl_mod(left, right):
         except ValueError:
             return float("nan")
     return left - _pl_div(left, right) * right
+
+
+def _pl_method(obj, name, args):
+    """Call a language method on the value a chain step reached.
+
+    A `?.` step reads the member off the value the chain has reached, and
+    Python's own attributes are not the language's methods: `s.len()` is
+    `len(s)` here, and `xs.first()` answers an `Option`. Reading the attribute
+    directly made `xs?.len()` a `AttributeError: 'list' object has no attribute
+    'len'` on a program whose dotted `xs.len()` ran. The step goes through this
+    table so a chain and a dotted call reach the same rune.
+    """
+    if isinstance(obj, str):
+        if name == "len":
+            return len(obj)
+        if name == "count":
+            return obj.count(args[0]) if args else len(obj)
+        if name == "to_upper":
+            return obj.upper()
+        if name == "to_lower":
+            return obj.lower()
+        if name == "trim":
+            return obj.strip()
+        if name == "contains":
+            return args[0] in obj
+        if name == "starts_with":
+            return obj.startswith(args[0])
+        if name == "ends_with":
+            return obj.endswith(args[0])
+        if name == "chars":
+            return list(obj)
+        if name == "split":
+            return obj.split(args[0])
+        if name == "replace":
+            return obj.replace(args[0], args[1])
+        if name in {"clone", "to_owned", "to_string"}:
+            return obj
+    if isinstance(obj, (list, tuple)):
+        if name == "len":
+            return len(obj)
+        if name == "is_empty":
+            return not obj
+        if name == "first":
+            return _pl_some(obj[0]) if obj else _pl_NONE
+        if name == "last":
+            return _pl_some(obj[-1]) if obj else _pl_NONE
+        if name == "get":
+            index = args[0] if args else 0
+            if 0 <= index < len(obj):
+                return _pl_some(obj[index])
+            return _pl_NONE
+        if name in {"clone", "into_iter", "iter"}:
+            return obj
+        if name == "sum":
+            return sum(obj)
+        if name == "contains":
+            return args[0] in obj
+    if not hasattr(obj, name):
+        raise AttributeError(
+            "%r is not a method on %s" % (name, type(obj).__name__)
+        )
+    return getattr(obj, name)(*args)
 
 
 def _pl_chain(base, steps):
@@ -227,11 +299,7 @@ def _pl_chain(base, steps):
                 return _pl_NONE
         else:
             name, args = payload
-            if not hasattr(current, name):
-                raise AttributeError(
-                    "%r is not a method on %s" % (name, type(current).__name__)
-                )
-            current = getattr(current, name)(*args)
+            current = _pl_method(current, name, args)
         if isinstance(current, _pl_Opt):
             if not current.some:
                 return _pl_NONE
@@ -1523,6 +1591,8 @@ class PythonLane(Lane):
             return f"_pl_map({args[0]}, {recv})"
         if name == "flat_map" and len(args) == 1:
             return f"_pl_flat_map({args[0]}, {recv})"
+        if name == "intersperse" and len(args) == 1:
+            return f"_pl_intersperse({args[0]}, {recv})"
         if name == "skip" and len(args) == 1:
             # A negative count is zero, not `xs[-1:]`: Python's slice wraps
             # around, and the reference clamps at the bottom instead.

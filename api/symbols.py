@@ -15,12 +15,14 @@ does not pretend to resolve a name used in a branch of a different function.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
 
 from backends.move_check import render_type
 from compiler.core.ast_nodes import (
     Block,
+    Call,
     Closure,
     ConstDecl,
     EnumDecl,
@@ -128,9 +130,31 @@ def _max_line(node: Any) -> int:
     return best
 
 
-def _walk_bindings(node: Any, owner: str, out: list[Symbol]) -> None:
+def _call_return_type(value: Any, returning: dict[str, str] | None) -> str:
+    """The declared return type of the function a `let` initialiser calls.
+
+    `let g = ticker();` carries no annotation, and hovering `g` used to answer
+    the bare name: a generator's element type was nowhere in the hover. Only a
+    direct call to a locally declared function is answered, since that is the
+    one type the file itself settles.
+    """
+    if not returning or not isinstance(value, Call):
+        return ""
+    callee = value.func
+    name = getattr(callee, "name", None)
+    if not isinstance(name, str):
+        return ""
+    return returning.get(name, "")
+
+
+def _walk_bindings(
+    node: Any,
+    owner: str,
+    out: list[Symbol],
+    returning: dict[str, str] | None = None,
+) -> None:
     if isinstance(node, LetStmt) and isinstance(node.pattern, PatIdent):
-        ty = render_type(node.ty)
+        ty = render_type(node.ty) or _call_return_type(node.value, returning)
         prefix = "let mut" if node.mutable else "let"
         detail = f"{prefix} {node.pattern.name}" + (f": {ty}" if ty else "")
         out.append(
@@ -169,10 +193,15 @@ def _walk_bindings(node: Any, owner: str, out: list[Symbol]) -> None:
             children = [value]
         for child in children:
             if is_dataclass(child) and hasattr(child, "line"):
-                _walk_bindings(child, owner, out)
+                _walk_bindings(child, owner, out, returning)
 
 
-def _fn_symbol(fn: FnDecl, kind: str, owner: str | None) -> list[Symbol]:
+def _fn_symbol(
+    fn: FnDecl,
+    kind: str,
+    owner: str | None,
+    returning: dict[str, str] | None = None,
+) -> list[Symbol]:
     start = int(fn.line)
     end = _max_line(fn.body) if fn.body is not None else start
     out = [Symbol(fn.name, kind, _signature(fn), start, int(fn.col), end, owner)]
@@ -191,16 +220,28 @@ def _fn_symbol(fn: FnDecl, kind: str, owner: str | None) -> list[Symbol]:
                 )
             )
     if fn.body is not None:
-        _walk_bindings(fn.body, fn.name, out)
+        _walk_bindings(fn.body, fn.name, out, returning)
     return out
+
+
+def _declared_returns(program: Program) -> dict[str, str]:
+    """The declared return type of every top-level function, as text."""
+    types: dict[str, str] = {}
+    for item in program.items:
+        if isinstance(item, FnDecl):
+            text = render_type(item.ret)
+            if text:
+                types[item.name] = text
+    return types
 
 
 def index_program(program: Program) -> list[Symbol]:
     """Index every name the program declares, in source order."""
     symbols: list[Symbol] = []
+    returning = _declared_returns(program)
     for item in program.items:
         if isinstance(item, FnDecl):
-            symbols.extend(_fn_symbol(item, FUNCTION, None))
+            symbols.extend(_fn_symbol(item, FUNCTION, None, returning))
         elif isinstance(item, StructDecl):
             end = _max_line(item)
             symbols.append(
@@ -289,7 +330,7 @@ def index_program(program: Program) -> list[Symbol]:
                 )
             )
         elif isinstance(item, Block):
-            _walk_bindings(item, "", symbols)
+            _walk_bindings(item, "", symbols, returning)
     return symbols
 
 
@@ -355,11 +396,30 @@ def resolve(symbols: list[Symbol], name: str, line: int, col: int) -> Symbol | N
     return candidates[0] if len(candidates) == 1 else None
 
 
+_GENERATOR = re.compile(r"\b(?:gen|Iterator|Generator)<(.+)>")
+
+
+def _generator_element(text: str) -> str:
+    """The `T` in a `gen<T>` / `Iterator<T>` spelling, or an empty string."""
+    match = _GENERATOR.search(text)
+    return match.group(1).strip() if match else ""
+
+
 def hover_markdown(symbol: Symbol) -> str:
-    return (
+    """The hover card: the declaration, then what a generator yields.
+
+    A generator's element type is the one thing the declaration line does not
+    always show — `let g = ticker();` has no annotation at all — so the hover
+    answers it explicitly rather than leaving it to be read off the callee.
+    """
+    text = (
         "```polyglot\n"
         f"{symbol.detail}\n"
         "```\n"
         f"`{symbol.name}` ({symbol.kind}), declared at line {symbol.line}, "
         f"column {symbol.col}"
     )
+    element = _generator_element(symbol.detail)
+    if element and symbol.kind != FUNCTION:
+        text += f"\n\nyields `{element}`"
+    return text

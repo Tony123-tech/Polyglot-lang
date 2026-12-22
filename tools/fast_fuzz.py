@@ -55,6 +55,7 @@ from compiler.lowering import driver
 from compiler.lowering.codegen.base import NotLowered
 from compiler.lowering.lower import lower_program
 from compiler.lowering.types import annotate
+from runtime.diagnostics import PillarError
 from tools import fuzz_artifacts, fuzz_cache, fuzz_state, fuzz_targets
 
 REPO = Path(__file__).resolve().parent.parent
@@ -485,6 +486,16 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
     try:
         module = lower_program(program)
         annotate(module)
+    except PillarError as refusal:
+        # A coded front-end refusal (a condition that is not a bool, say): the
+        # program never reached a lane, so it is not a lowering crash.
+        return Outcome(
+            index,
+            "front_end_refused",
+            detail=str(refusal),
+            name=name,
+            feature=feature,
+        )
     except BaseException as error:
         detail = f"{type(error).__name__}: {error}"
         return Outcome(

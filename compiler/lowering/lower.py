@@ -637,6 +637,31 @@ def _item(node: ast.Item) -> irl.Item:
 # ---------------------------------------------------------------------------
 
 
+def _reject_non_bool_conditions(program: ast.Program) -> None:
+    """Refuse a condition that is a unit the way `polyglot check` already does.
+
+    `compiler.types.framework` is the pass that knows an `if ()` is not a
+    decision, and `check` runs it; a lane reached through the lowering did not,
+    so it lowered the unit to a falsy host value and `if () { .. } else { .. }`
+    took the wrong arm silently. The rule runs here, above the lanes, so every
+    backend answers the same diagnostic.
+    """
+    from compiler.types.framework import typecheck_infer_expressions
+    from runtime.diagnostics import PillarError
+
+    for diagnostic in typecheck_infer_expressions(program).diagnostics:
+        # The inferrer files this one under `context` (it is reported from the
+        # condition's own inference), so the message is what identifies it.
+        if "expected bool" not in diagnostic.message:
+            continue
+        raise PillarError(
+            diagnostic.code,
+            diagnostic.message,
+            line=diagnostic.line,
+            col=diagnostic.col,
+        )
+
+
 def lower_program(program: ast.Program) -> irl.Module:
     """Lower a parsed program into the shared IR.
 
@@ -647,6 +672,7 @@ def lower_program(program: ast.Program) -> irl.Module:
     from compiler.units import check_units
 
     check_units(program)
+    _reject_non_bool_conditions(program)
     module = irl.Module(
         items=[_item(item) for item in program.items],
         source=getattr(program, "source_lines", None) and "" or "",

@@ -136,8 +136,22 @@ def parse_type(text: str) -> Ty:
 
 
 #: Scalar types that may carry a `<unit>` suffix.
-UNIT_BEARING = frozenset({"i8", "i16", "i32", "i64", "isize", "u8", "u16",
-                          "u32", "u64", "usize", "f32", "f64"})
+UNIT_BEARING = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "isize",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "usize",
+        "f32",
+        "f64",
+    }
+)
 
 
 def _parse_base_type(text: str) -> Ty:
@@ -639,6 +653,7 @@ def annotate(module: object) -> None:
                 "zip",
                 "enumerate",
                 "flat_map",
+                "intersperse",
             }:
                 return receiver
             if method == "collect":

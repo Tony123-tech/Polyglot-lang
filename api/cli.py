@@ -17,6 +17,8 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import inspect
 import json
 import math
 import os
@@ -346,10 +348,24 @@ def _print_error(
 
 
 def _run_main(namespace: dict[str, Any]) -> Any:
+    """Call the program's `main`, driving an async one to completion.
+
+    `async fn main` answers a coroutine; dropping it made the reference print
+    a coroutine repr and a "never awaited" warning while the lane ran the same
+    program to its end. The entry point drives it instead, so an async program
+    answers the same output on both paths.
+    """
     main = namespace.get("main")
     if not callable(main):
         return None
-    return main()
+    result = main()
+    if not inspect.iscoroutine(result):
+        return result
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(result)
+    finally:
+        loop.close()
 
 
 def _jsonable_result(value: Any) -> Any:
@@ -461,7 +477,9 @@ def cmd_exec(args: argparse.Namespace) -> int:
 def _typecheck_help(diagnostic) -> str:
     """The `help:` line for an inference diagnostic, by what it refused."""
     if getattr(diagnostic, "origin", "") == "condition":
-        return "give the condition a `bool`: compare its operands, or add an `else` branch"
+        return (
+            "give the condition a `bool`: compare its operands, or add an `else` branch"
+        )
     return "make the value match the declared type at this operand"
 
 

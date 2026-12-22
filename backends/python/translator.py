@@ -774,6 +774,16 @@ def _runtime_debug(value) -> str:
         return repr(value)
     if isinstance(value, list):
         return "[" + ", ".join(_runtime_debug(item) for item in value) + "]"
+    # The carriers print their payload through this function, not through
+    # `repr`: `Some("HELLO")` is the language's shape, and `repr` answered
+    # `Some('HELLO')` with the host's quotes around it.
+    if isinstance(value, _Option):
+        if not value.is_some():
+            return "None"
+        return "Some(" + _runtime_debug(value.unwrap()) + ")"
+    if isinstance(value, _Result):
+        name = "Ok" if value.is_ok() else "Err"
+        return name + "(" + _runtime_debug(value._value) + ")"
     if isinstance(value, tuple):
         if value and isinstance(value[0], _PythonEnumVariant):
             name = value[0].name
@@ -1189,6 +1199,72 @@ def _runtime_vec_interleave(values: list, other: list) -> list:
     return result
 
 
+def _runtime_chain_method(current, name, args):
+    """Call a language method on the value a chain step reached.
+
+    A `?.` step reads the member off the value the chain has reached, and the
+    host's attributes are not the language's methods: `s.len()` is `len(s)` in
+    this backend, and `xs.first()` answers an `Option`. Reading the attribute
+    directly made `xs?.len()` an `OptionalChainMemberError` on a program whose
+    dotted `xs.len()` ran. The step goes through this table so a chain and a
+    dotted call reach the same rune.
+    """
+    if isinstance(current, str):
+        if name == "len":
+            return len(current)
+        if name == "count":
+            return current.count(args[0]) if args else len(current)
+        if name == "to_upper":
+            return current.upper()
+        if name == "to_lower":
+            return current.lower()
+        if name == "trim":
+            return current.strip()
+        if name == "contains":
+            return args[0] in current
+        if name == "starts_with":
+            return current.startswith(args[0])
+        if name == "ends_with":
+            return current.endswith(args[0])
+        if name == "chars":
+            return list(current)
+        if name == "split":
+            return current.split(args[0])
+        if name == "replace":
+            return current.replace(args[0], args[1])
+        if name in {"clone", "to_owned", "to_string"}:
+            return current
+    if isinstance(current, (list, tuple)):
+        if name == "len":
+            return len(current)
+        if name == "is_empty":
+            return not current
+        if name == "first":
+            return _Option.some(current[0]) if current else _Option.none()
+        if name == "last":
+            return _Option.some(current[-1]) if current else _Option.none()
+        if name == "get":
+            index = args[0] if args else 0
+            if 0 <= index < len(current):
+                return _Option.some(current[index])
+            return _Option.none()
+        if name in {"clone", "into_iter", "iter"}:
+            return current
+        if name == "sum":
+            return sum(current)
+        if name == "contains":
+            return args[0] in current
+    if not hasattr(current, name):
+        from backends.errors import OptionalChainMemberError
+
+        raise OptionalChainMemberError(
+            f"`{name}` is not a method on {type(current).__name__}",
+            0,
+            0,
+        )
+    return getattr(current, name)(*args)
+
+
 def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
     """Evaluate `a?.field` / `a?.m(..)` / `a?[0]` (R1-1); a missing step is None."""
     current = base
@@ -1230,20 +1306,14 @@ def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
             from backends.errors import OptionalChainMemberError
 
             name, method_args = key
-            if not hasattr(current, name):
-                raise OptionalChainMemberError(
-                    f"`{name}` is not a method on {type(current).__name__}",
-                    line,
-                    col,
-                )
-            method = getattr(current, name)
-            if not callable(method):
+            attribute = getattr(current, name, None)
+            if attribute is not None and not callable(attribute):
                 raise OptionalChainMemberError(
                     f"`{name}` on {type(current).__name__} is a field, not a method",
                     line,
                     col,
                 )
-            current = method(*method_args)
+            current = _runtime_chain_method(current, name, method_args)
         else:
             try:
                 current = current[key]
@@ -1516,6 +1586,16 @@ def _runtime_vec_flat_map(values: list, fn) -> list:
     for value in values:
         flat.extend(fn(value))
     return flat
+
+
+def _runtime_vec_intersperse(sep, values: list) -> list:
+    """`intersperse`: the separator goes between neighbours, not around them."""
+    out: list = []
+    for value in values:
+        if out:
+            out.append(sep)
+        out.append(value)
+    return out
 
 
 def _runtime_vec_step_by(values: list, step: int) -> list:
@@ -5014,6 +5094,7 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_spawn"] = _runtime_spawn
     ns["_select"] = _runtime_select
     ns["_vec_flat_map"] = _runtime_vec_flat_map
+    ns["_vec_intersperse"] = _runtime_vec_intersperse
     ns["_vec_step_by"] = _runtime_vec_step_by
     ns["_vec_split_first"] = _runtime_vec_split_first
     ns["_vec_split_last"] = _runtime_vec_split_last
@@ -10779,6 +10860,10 @@ class Translator:
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
         ),
+        "intersperse": (
+            "_handle_vec_iterator_methods",
+            "_handle_tail_methods",
+        ),
         "flatten": (
             "_handle_vec_iterator_methods",
             "_handle_tail_methods",
@@ -11832,6 +11917,16 @@ class Translator:
             return ast.Call(
                 func=ast.Name(id="_vec_flat_map", ctx=ast.Load()),
                 args=[recv, self.translate_expr(e.args[0])],
+                keywords=[],
+            )
+        if (
+            e.method == "intersperse"
+            and len(e.args) == 1
+            and self._is_vec_expr(e.receiver)
+        ):
+            return ast.Call(
+                func=ast.Name(id="_vec_intersperse", ctx=ast.Load()),
+                args=[self.translate_expr(e.args[0]), recv],
                 keywords=[],
             )
         if e.method == "product" and not e.args:
