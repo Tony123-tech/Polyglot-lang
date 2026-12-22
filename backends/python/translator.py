@@ -8929,21 +8929,40 @@ class Translator:
                 # `1 => { },` is a legal arm; CPython rejects an `if` with no
                 # suite, so the empty arm still needs a statement of its own.
                 body = [ast.Pass()]
-            for name, value in reversed(list(bindings.items())):
-                body.insert(
-                    0,
-                    ast.Assign(
-                        targets=[ast.Name(id=name, ctx=ast.Store())],
-                        value=value,
-                    ),
-                )
             if arm.guard is not None:
-                guarded_body: ast.stmt = ast.If(
-                    test=self.translate_expr(arm.guard),
-                    body=body,
-                    orelse=[node] if node is not None else [],
+                # The guard reads the names the pattern binds, and the arm's
+                # body is where those bindings run: hoisting each one into the
+                # test as an assignment expression is what lets the guard see
+                # them, and a false guard still falls through to the next arm.
+                parts: list[ast.expr] = [] if test is None else [test]
+                for name, value in bindings.items():
+                    parts.append(
+                        ast.BoolOp(
+                            op=ast.Or(),
+                            values=[
+                                ast.NamedExpr(
+                                    target=ast.Name(id=name, ctx=ast.Store()),
+                                    value=value,
+                                ),
+                                ast.Constant(value=True),
+                            ],
+                        )
+                    )
+                parts.append(self.translate_expr(arm.guard))
+                test = (
+                    parts[0]
+                    if len(parts) == 1
+                    else ast.BoolOp(op=ast.And(), values=parts)
                 )
-                body = [guarded_body]
+            else:
+                for name, value in reversed(list(bindings.items())):
+                    body.insert(
+                        0,
+                        ast.Assign(
+                            targets=[ast.Name(id=name, ctx=ast.Store())],
+                            value=value,
+                        ),
+                    )
             if test is None:
                 node = ast.If(
                     test=ast.Constant(value=True),

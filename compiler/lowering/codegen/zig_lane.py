@@ -17,7 +17,7 @@ from compiler.lowering.codegen.base import (
     Emitter,
     Lane,
     cast_factor,
-    split_format,
+    split_format_fields,
     unit_scales,
 )
 from compiler.lowering.types import Ty
@@ -1309,28 +1309,35 @@ class ZigLane(Lane):
             # A bare `{}` in the template would make `bufPrint` reject the call,
             # so the text travels as an argument instead of as the format.
             literal = self.string_literal(args[0].value)
-            return f'_pl_write("{{s}}\\n", .{{ {literal} }})' 
+            return f'_pl_write("{{s}}\\n", .{{ {literal} }})'
         if args and isinstance(args[0], irl.EStr):
-            pieces, count = split_format(args[0].value)
+            pieces, specs = split_format_fields(args[0].value)
             conversions = [self.format_for(arg.ty) for arg in args[1:]]
-            if len(conversions) != count:
+            if len(conversions) != len(specs):
                 raise self.fail(
                     "a format string whose placeholder count does not match its arguments"
                 )
+            for spec, arg in zip(specs, args[1:]):
+                if spec == "":
+                    continue
+                # `{:?}` on a scalar prints the value, exactly like `{}`; on a
+                # string or a struct it adds structure this lane does not emit.
+                if spec == "?" and arg.ty is not None:
+                    if arg.ty.kind in {"i64", "f64", "bool", "char"}:
+                        continue
+                raise self.fail(f"the format spec `{{:{spec}}}` has no Zig form")
             body = pieces[0]
             for index, conv in enumerate(conversions):
                 body += conv + pieces[index + 1]
             body += "\n"
             values = [
-                self.printf_value(arg, conv)
-                for arg, conv in zip(args[1:], conversions)
+                self.printf_value(arg, conv) for arg, conv in zip(args[1:], conversions)
             ]
         else:
             conversions = [self.format_for(arg.ty) for arg in args]
             body = " ".join(conversions) + "\n"
             values = [
-                self.printf_value(arg, conv)
-                for arg, conv in zip(args, conversions)
+                self.printf_value(arg, conv) for arg, conv in zip(args, conversions)
             ]
         return f"_pl_write({self.string_literal(body)}, .{{ {', '.join(values)} }})"
 

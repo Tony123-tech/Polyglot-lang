@@ -124,14 +124,16 @@ def py_string(value: str) -> str:
     return "".join(out)
 
 
-def split_format(fmt: str) -> tuple[str, int]:
-    """Split a `println!` format into its text pieces and placeholder count.
+def split_format_fields(fmt: str) -> tuple[list[str], list[str]]:
+    """Split a `println!` format into its text pieces and its field specs.
 
-    ``"{} and {}"`` becomes ``(["", " and ", ""], 2)``.  `{{`/`}}` are literal
-    braces, as in Rust's formatting macros.
+    ``"{} and {:>3}"`` becomes ``(["", " and ", ""], ["", ">3"])``.  `{{`/`}}`
+    are literal braces, as in Rust's formatting macros.  A field is any
+    ``{...}``, not only a bare ``{}``: a spec is part of the field, and counting
+    only the bare form made a spec'd hole look like literal text.
     """
     pieces: list[str] = [""]
-    count = 0
+    specs: list[str] = []
     index = 0
     while index < len(fmt):
         char = fmt[index]
@@ -143,14 +145,31 @@ def split_format(fmt: str) -> tuple[str, int]:
             pieces[-1] += "}"
             index += 2
             continue
-        if char == "{" and fmt[index : index + 2] == "{}":
-            count += 1
+        if char == "{":
+            close = fmt.find("}", index)
+            if close < 0:
+                pieces[-1] += fmt[index:]
+                break
+            field = fmt[index + 1 : close]
+            # `{name:spec}` and `{:spec}` both carry the spec after a colon;
+            # a field with no colon (a bare `{}`, or an index) has no spec.
+            specs.append(field.split(":", 1)[1] if ":" in field else "")
             pieces.append("")
-            index += 2
+            index = close + 1
             continue
         pieces[-1] += char
         index += 1
-    return pieces, count
+    return pieces, specs
+
+
+def split_format(fmt: str) -> tuple[str, int]:
+    """Split a `println!` format into its text pieces and placeholder count.
+
+    ``"{} and {}"`` becomes ``(["", " and ", ""], 2)``.  Kept for callers that
+    only need the count; a field with a spec counts like a bare one.
+    """
+    pieces, specs = split_format_fields(fmt)
+    return pieces, len(specs)
 
 
 class Lane:

@@ -455,3 +455,129 @@ def test_a_remainder_keeps_the_dividend_sign_inside_a_closure(tmp_path: Path):
 }
 """
     assert _run(source) == _reference(source, tmp_path) == ("107 1 0\n-1 1 -1\n108\n")
+
+
+def test_to_string_on_a_str_is_the_value_itself(tmp_path: Path):
+    """`"missing".to_string()` is how the tour writes an owned `Err` payload.
+
+    Python has one string type, so the conversion is the value; the lane had no
+    entry for it and refused the whole program with E002 while the reference ran
+    it, which is a capability hole rather than a design choice.
+    """
+    source = """fn load(n: i64) -> Result<i64, String> {
+    if n > 0 {
+        Ok(n)
+    } else {
+        Err("missing".to_string())
+    }
+}
+
+fn main() {
+    println!("{}", load(4).unwrap_or(0 - 1));
+    println!("{}", load(0).unwrap_or(0 - 2));
+    let owned = "x".to_string();
+    println!("{} {}", owned.len(), owned.to_upper());
+}
+"""
+    assert (
+        _run(source)
+        == _reference(source, tmp_path)
+        == ("4\n-2\n1 X\n")
+    )
+
+
+def test_a_chain_continues_past_a_vec_lookup(tmp_path: Path):
+    """`values.first().unwrap_or(-1)` reads the option, not its default.
+
+    `first`, `last`, `get` and `pop` all render as a conditional expression, and
+    a conditional is not an atom: `A if C else B.unwrap_or(d)` binds the call to
+    `B` alone. The result was `Some(10)` where the reference answered `10`.
+    """
+    source = """fn main() {
+    let xs: Vec<i64> = vec![10, 20];
+    println!("{}", xs.first().unwrap_or(0 - 1));
+    println!("{}", xs.last().unwrap_or(0 - 2));
+    println!("{}", xs.get(5).unwrap_or(0 - 3));
+    let mut ys: Vec<i64> = vec![7];
+    println!("{}", ys.pop().unwrap_or(0 - 4));
+    let empty: Vec<i64> = Vec::new();
+    println!("{}", empty.first().unwrap_or(0 - 5));
+}
+"""
+    assert (
+        _run(source)
+        == _reference(source, tmp_path)
+        == ("10\n20\n-3\n7\n-5\n")
+    )
+
+
+def test_a_match_guard_sees_the_name_its_pattern_binds(tmp_path: Path):
+    """`Some(v) if v > 1` reads `v`, and `v` exists only once the arm is taken.
+
+    Both paths tested the guard before running the bindings: the lane emitted
+    `if v > 1:` above `v = ...` and raised `UnboundLocalError`, and the
+    reference wrapped the arm in `if guard:` with the assignments inside, so it
+    raised `unknown name`. The binding now joins the test itself.
+    """
+    source = """fn main() {
+    let xs: Vec<i64> = vec![1, 2, 3];
+    match xs.get(2) {
+        Some(v) if v > 1 => println!("big {}", v),
+        Some(v) => println!("small {}", v),
+        None => println!("none"),
+    };
+    let o: Option<Option<i64>> = Some(Some(9));
+    let scored = match o {
+        Some(Some(v)) if v > 5 => v * 100,
+        Some(Some(v)) => v,
+        Some(None) => 0 - 3,
+        None => 0 - 4,
+    };
+    println!("{}", scored);
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == ("big 3\n900\n")
+
+
+def test_the_oracle_expands_string_holes_like_the_cli():
+    """The funnel's reference arm parsed without `expand_inline_args`.
+
+    A string literal with a hole reached the reference unexpanded, so the
+    reference tried to interpolate `{total}` itself and raised `KeyError`, and
+    the run recorded a `reference_divergence` that was the harness's own fault.
+    """
+    source = """fn main() {
+    let total = 10;
+    println!("total = {total}");
+    print("twice = {total}");
+}
+"""
+    verdict = fuzz_oracles.evaluate(0, source, name="unit", feature="unit")
+    assert verdict.status == "agree"
+    assert verdict.kind == ""
+
+
+def test_collect_builds_the_sequence_the_adapters_produced(tmp_path: Path):
+    """`collect()` arrived as an unknown method: the adapter table had no row.
+
+    The lazy adapters already answer lists, so collecting from one is that list;
+    the type of a `Vec<Result<i64, i64>>` binding then comes from the receiver,
+    which is what lets `.iter()` after it be typed at all.
+    """
+    source = """fn parse(x: i64) -> Result<i64, i64> {
+    if x % 3 == 0 {
+        Err(x)
+    } else {
+        Ok(x * 10)
+    }
+}
+
+fn main() {
+    let values: Vec<i64> = vec![1, 3, 4, 6, 7];
+    let collected: Vec<Result<i64, i64>> = values.iter().map(|v: i64| parse(v)).collect();
+    let oks = collected.iter().filter(|r: Result<i64, i64>| r.is_ok()).count();
+    let kept: Vec<i64> = values.iter().filter(|v: i64| v % 2 == 1).collect();
+    println!("{} {} {}", oks, kept.len(), kept.first().unwrap_or(0 - 1));
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == ("3 3 1\n")

@@ -221,9 +221,66 @@ fn main() {
 total = 15, evens = 2
 ```
 
+`.collect()` turns a chain back into a `Vec`, and the element type comes from
+the binding it lands in — here a `Vec<Result<i64, i64>>`, so the `filter`
+afterwards can ask each element `is_ok()`:
+
+```polyglot
+fn parse(x: i64) -> Result<i64, i64> {
+    if x % 3 == 0 { Err(x) } else { Ok(x * 10) }
+}
+
+fn main() {
+    let values = vec![1, 3, 4, 6, 7];
+    let parsed: Vec<Result<i64, i64>> = values.iter().map(|v: i64| parse(v)).collect();
+    let oks = parsed.iter().filter(|r: Result<i64, i64>| r.is_ok()).count();
+    let kept: Vec<i64> = values.iter().filter(|v: i64| v % 2 == 1).collect();
+    print("oks = {oks}, kept = {kept.len()}");
+}
+```
+
+```text
+oks = 3, kept = 3
+```
+
+A `for` loop over a generator can propagate an error out of the loop body: `?`
+inside the body leaves the whole function, not just the iteration.
+
+```polyglot
+fn numbers(limit: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < limit {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn checked(x: i64) -> Result<i64, i64> {
+    if x == 3 { Err(0 - x) } else { Ok(x * 2) }
+}
+
+fn total(limit: i64) -> Result<i64, i64> {
+    let mut sum: i64 = 0;
+    for v in numbers(limit) {
+        sum = sum + checked(v)?;
+    }
+    Ok(sum)
+}
+
+fn main() {
+    println!("{:?}", total(4));
+    println!("{:?}", total(2));
+}
+```
+
+```text
+Err(-3)
+Ok(2)
+```
+
 The Python and native backends share this surface; the C99 and WASM lanes
-currently reject non-range `for` loops with an explicit error instead of
-guessing.
+currently reject non-range `for` loops, generator bodies and `collect` with an
+explicit error instead of guessing (`docs/backend_gaps.md` lists each row).
 
 ## 5. Draw a window without a toolkit
 

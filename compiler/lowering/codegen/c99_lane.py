@@ -20,7 +20,7 @@ from compiler.lowering.codegen.base import (
     Lane,
     c_string,
     cast_factor,
-    split_format,
+    split_format_fields,
     unit_scales,
 )
 from compiler.lowering.types import Ty, opt
@@ -1851,28 +1851,37 @@ class C99Lane(Lane):
             # Nothing to substitute, so the text is printed as written.
             return f"printf({c_string(args[0].value.replace('%', '%%') + tail)})"
         if args and isinstance(args[0], irl.EStr):
-            pieces, count = split_format(args[0].value)
+            pieces, specs = split_format_fields(args[0].value)
             escaped = [piece.replace("%", "%%") for piece in pieces]
             conversions = [self.conversion(arg.ty) for arg in args[1:]]
-            if len(conversions) != count:
+            if len(conversions) != len(specs):
                 raise self.fail(
                     "a format string whose placeholder count does not match its arguments"
                 )
+            for spec, arg in zip(specs, args[1:]):
+                if spec == "":
+                    continue
+                # `{:?}` on a scalar prints the value itself; on a string it
+                # quotes it, which a `%s` conversion would silently drop. Any
+                # other spec is alignment or a base this printf cannot express,
+                # and dropping it would print the right value in the wrong shape.
+                if spec == "?" and arg.ty is not None:
+                    if arg.ty.kind in {"i64", "f64", "bool", "char"}:
+                        continue
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
             body = escaped[0]
             for index, conv in enumerate(conversions):
                 body += conv + escaped[index + 1]
             body += tail
             values = [
-                self.printf_value(arg, conv)
-                for arg, conv in zip(args[1:], conversions)
+                self.printf_value(arg, conv) for arg, conv in zip(args[1:], conversions)
             ]
             template = c_string(body)
         else:
             conversions = [self.conversion(arg.ty) for arg in args]
             body = " ".join(conversions) + tail
             values = [
-                self.printf_value(arg, conv)
-                for arg, conv in zip(args, conversions)
+                self.printf_value(arg, conv) for arg, conv in zip(args, conversions)
             ]
             template = c_string(body)
         call = f"printf({template}" + (f", {', '.join(values)}" if values else "") + ")"

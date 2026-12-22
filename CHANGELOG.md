@@ -1,5 +1,40 @@
 # Changelog
 
+Guards and vec accessors in the shared lowering (SPEC 5.3.2, 6.2.9):
+
+- a `match` guard and a `while let` guard now read the names the pattern binds.
+  Both paths tested the guard before running the bindings: the Python lane
+  emitted `if v > 1:` above `v = ...` and raised `UnboundLocalError`, and the
+  reference wrapped the arm in `if guard:` with the assignments inside, so
+  `match xs.get(2) { Some(v) if v > 1 => .. }` failed with `unknown name`. The
+  lane folds the bindings into the condition as assignment expressions, the
+  reference does the same in `translate_match_stmt`, and `while let` runs its
+  bindings before the guard.
+- `first`, `last`, `get` and `pop` answer a conditional expression, and a
+  conditional is not an atom: `xs.first().unwrap_or(-1)` lowered to
+  `A if C else B.unwrap_or(-1)`, so the call bound to the default and the value
+  printed as `Some(10)` instead of `10`. The three sites are parenthesised.
+- `str::to_string` joins the lane's identity conversions, so
+  `Err("missing".to_string())` runs instead of `E002`.
+- `collect()` joins the adapter table and the adapter typing: a chain that ends
+  in `.collect()` answers the list the adapters built, and the binding's element
+  type carries through to the `.iter()` that follows.
+- `split_format` splits `{name:spec}` and `{:spec}` as fields, not as text, and
+  `split_format_fields` hands each lane the spec it must honour. `c99` and `zig`
+  accept `{}` and `{:?}` on a scalar and refuse `{:>5}`, `{:05}` and `{:#x}`
+  with a message naming the spec — the older message claimed the placeholder
+  count was wrong, which was the splitter's fault, not the program's.
+  `docs/backend_gaps.md` records every remaining lane gap with a priority and an
+  estimate.
+- `tools/fuzz_oracles.py` parses through `expand_inline_args` and
+  `expand_byte_strings`, the same front end `polyglot run` uses. Without it the
+  funnel's reference arm saw an uninterpolated template and raised
+  `KeyError: 'total'`, which the run recorded as a lane divergence.
+- five seeds join the corpus (`gen_question`, `iter_result_mix`,
+  `nonlocal_result`, `vec_collect_result`, `match_guard_complex`), 54 in total,
+  all agreeing; the tour gains a `collect` example and a generator whose `?`
+  leaves the loop.
+
 Format-string holes in the shared lowering (SPEC 8.27.3):
 
 - `%` keeps the dividend's sign even when the operand has no type: a closure

@@ -1421,7 +1421,9 @@ class PythonLane(Lane):
                 return f"{recv}.lower()"
             if name == "trim":
                 return f"{recv}.strip()"
-            if name in {"clone", "to_owned"}:
+            if name in {"clone", "to_owned", "to_string"}:
+                # `str` and `String` are the same Python `str`, so a conversion
+                # to an owned string is the value itself.
                 return recv
             if name == "contains":
                 return f"({args[0]} in {recv})"
@@ -1447,7 +1449,9 @@ class PythonLane(Lane):
             if name == "pop":
                 tmp = self.temp("pop")
                 self.out.line(f"{tmp} = {recv}.pop() if {recv} else None")
-                return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
+                # A ternary is an expression, not an atom: a chained `.unwrap_or(..)`
+                # binds to `_pl_NONE` alone without the parentheses.
+                return f"(_pl_some({tmp}) if {tmp} is not None else _pl_NONE)"
             if name in {"first", "last"}:
                 tmp = self.temp("io")
                 self.out.line(
@@ -1455,14 +1459,18 @@ class PythonLane(Lane):
                     if name == "first"
                     else f"{tmp} = {recv}[-1] if {recv} else None"
                 )
-                return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
+                # A ternary is an expression, not an atom: a chained `.unwrap_or(..)`
+                # binds to `_pl_NONE` alone without the parentheses.
+                return f"(_pl_some({tmp}) if {tmp} is not None else _pl_NONE)"
             if name == "get":
                 tmp = self.temp("get")
                 idx = args[0]
                 self.out.line(
                     f"{tmp} = {recv}[{idx}] if 0 <= {idx} < len({recv}) else None"
                 )
-                return f"_pl_some({tmp}) if {tmp} is not None else _pl_NONE"
+                # A ternary is an expression, not an atom: a chained `.unwrap_or(..)`
+                # binds to `_pl_NONE` alone without the parentheses.
+                return f"(_pl_some({tmp}) if {tmp} is not None else _pl_NONE)"
             if name in {"iter", "into_iter"}:
                 # A borrowed view and the container itself iterate the same
                 # elements, and Python has no separate view to build.
@@ -1499,6 +1507,10 @@ class PythonLane(Lane):
         comprehensions because Python has no separate view type here; `fold`
         and the predicates call into the prelude.
         """
+        if name == "collect" and not args:
+            # The adapters above already build lists, so collecting from one is
+            # the list itself; `list(..)` is what copies a borrowed view.
+            return f"list({recv})"
         if name == "sum" and not args:
             return f"sum({recv})"
         if name == "count" and not args:
@@ -1710,7 +1722,16 @@ class PythonLane(Lane):
                 cond, binds = self.pattern_bind(arm.pattern, target)
                 if arm.guard is not None:
                     guard = self.expr(arm.guard)
-                    cond = f"({cond}) and ({guard})" if cond != "True" else guard
+                    # The guard can read a name the pattern binds, and an
+                    # `elif` chain has no block to run the binds in, so they
+                    # join the condition as assignment expressions.
+                    parts: list[str] = [] if cond == "True" else [cond]
+                    for bind in binds:
+                        name, _, value = bind.partition(" = ")
+                        parts.append(f"(({name} := {value}) or True)")
+                    binds = []
+                    parts.append(guard)
+                    cond = " and ".join(parts)
                 keyword = "if" if first else "elif"
                 first = False
                 self.out.line(f"{keyword} {cond}:")
@@ -1798,11 +1819,14 @@ class PythonLane(Lane):
                 self.out.line(f"if not ({cond}):")
                 with self.out.indent():
                     self.out.line("break")
+                # The guard may read a name the pattern binds, so the binds
+                # come first: `while let Some(v) = it.next() if v > 0` reads
+                # `v` in the guard, not only in the body.
+                self.out.lines(binds)
                 if extra is not None:
                     self.out.line(f"if not ({extra}):")
                     with self.out.indent():
                         self.out.line("break")
-                self.out.lines(binds)
                 self.block_stmts(expr.body)
                 self.loop_footer(flags)
 

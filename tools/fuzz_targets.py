@@ -1015,6 +1015,153 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "gen_question",
+        "generator",
+        ("generator", "yield", "for", "try", "result"),
+        """fn numbers(limit: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < limit {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn checked(x: i64) -> Result<i64, i64> {
+    if x == 3 {
+        Err(0 - x)
+    } else {
+        Ok(x * 2)
+    }
+}
+
+fn total(limit: i64) -> Result<i64, i64> {
+    let mut sum: i64 = 0;
+    for v in numbers(limit) {
+        sum = sum + checked(v)?;
+    }
+    Ok(sum)
+}
+
+fn main() {
+    let r: Result<i64, i64> = total(4);
+    println!("{}", r.unwrap_or(0 - 1));
+    let ok: Result<i64, i64> = total(2);
+    println!("{}", ok.unwrap_or(0 - 1));
+}
+""",
+    ),
+    Seed(
+        "iter_result_mix",
+        "iterator",
+        ("iterator", "result", "filter", "fold", "map", "sum"),
+        """fn main() {
+    let xs: Vec<Result<i64, i64>> = vec![Ok(1), Err(2), Ok(3), Err(4)];
+    let oks = xs.iter().filter(|r: Result<i64, i64>| r.is_ok()).count();
+    let errs = xs.iter().filter(|r: Result<i64, i64>| r.is_err()).count();
+    let folded = xs.iter().fold(0, |acc: i64, r: Result<i64, i64>| acc + r.unwrap_or(0));
+    let mapped = xs.iter().map(|r: Result<i64, i64>| r.unwrap_or(0 - 1)).sum();
+    println!("{} {} {} {}", oks, errs, folded, mapped);
+}
+""",
+    ),
+    Seed(
+        "nonlocal_result",
+        "result",
+        ("while", "return", "result", "to_string"),
+        """fn pair_sum(values: Vec<i64>, target: i64) -> Result<i64, String> {
+    let mut i: usize = 0;
+    while i < values.len() {
+        let mut j: usize = 0;
+        while j < values.len() {
+            if values[i] + values[j] == target {
+                return Ok(target);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    Err("missing".to_string())
+}
+
+fn main() {
+    let values: Vec<i64> = vec![1, 2, 3, 4];
+    println!("{}", pair_sum(values, 7).unwrap_or(0 - 1));
+    let other: Vec<i64> = vec![1, 2, 3, 4];
+    println!("{}", pair_sum(other, 99).unwrap_or(0 - 2));
+    let third: Vec<i64> = vec![1, 2, 3, 4];
+    match pair_sum(third, 4) {
+        Ok(v) => println!("found {}", v),
+        Err(message) => println!("none {}", message),
+    };
+}
+""",
+    ),
+    Seed(
+        "vec_collect_result",
+        "iterator",
+        ("vec", "result", "push", "filter", "fold", "collect"),
+        """fn parse(x: i64) -> Result<i64, i64> {
+    if x % 3 == 0 {
+        Err(x)
+    } else {
+        Ok(x * 10)
+    }
+}
+
+fn main() {
+    let values: Vec<i64> = vec![1, 3, 4, 6, 7];
+    let mut results: Vec<Result<i64, i64>> = Vec::new();
+    for v in values.iter() {
+        results.push(parse(v));
+    }
+    let oks = results.iter().filter(|r: Result<i64, i64>| r.is_ok()).count();
+    let errs = results.iter().filter(|r: Result<i64, i64>| r.is_err()).count();
+    let total = results.iter().fold(0, |acc: i64, r: Result<i64, i64>| acc + r.unwrap_or(0));
+    println!("{} {} {}", oks, errs, total);
+    let collected: Vec<Result<i64, i64>> = values.iter().map(|v: i64| parse(v)).collect();
+    println!("{}", collected.iter().filter(|r: Result<i64, i64>| r.is_ok()).count());
+    let first = results.first().unwrap_or(Err(0 - 1));
+    println!("{}", first.unwrap_or(0 - 9));
+}
+""",
+    ),
+    Seed(
+        "match_guard_complex",
+        "match",
+        ("match", "guard", "option", "nested", "closure"),
+        """fn pick(v: i64, n: i64) -> i64 {
+    match v {
+        x if x > n && x % 2 == 0 => x * 2,
+        x if x > n => x + 1,
+        0 => 0 - 1,
+        _ => v,
+    }
+}
+
+fn nested(a: i64) -> Option<Option<i64>> {
+    if a > 0 {
+        Some(Some(a))
+    } else {
+        None
+    }
+}
+
+fn main() {
+    println!("{} {} {} {}", pick(10, 3), pick(9, 3), pick(0, 3), pick(2, 3));
+    let deep = nested(5).map(|inner: Option<i64>| inner.unwrap_or(0)).unwrap_or(0 - 1);
+    let shallow = nested(0 - 2).map(|inner: Option<i64>| inner.unwrap_or(0)).unwrap_or(0 - 2);
+    println!("{} {}", deep, shallow);
+    let matched = match nested(7) {
+        Some(Some(v)) if v > 5 => v * 100,
+        Some(Some(v)) => v,
+        Some(None) => 0 - 3,
+        None => 0 - 4,
+    };
+    println!("{}", matched);
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

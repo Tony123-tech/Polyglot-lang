@@ -57,6 +57,8 @@ from pathlib import Path
 from typing import Any
 
 from backends.errors import TranslateError
+from compiler.analysis.bytes import expand_byte_strings
+from compiler.analysis.interpolation import expand_inline_args
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
 from compiler.lowering import driver
@@ -486,7 +488,12 @@ def evaluate(
     )
     ff._HITS.clear()
     try:
-        program = Parser(Lexer(source).lex()).parse_program()
+        # The oracle has to see the same front end as `polyglot run`: a string
+        # hole is expanded before lowering, so a raw parse would hand the
+        # reference an uninterpolated template (BUG: keyerror in the oracle).
+        program = expand_byte_strings(
+            expand_inline_args(Parser(Lexer(source).lex()).parse_program())
+        )
     except (ParseError, LexError) as error:
         verdict.status = "parse_error"
         verdict.detail = str(error)

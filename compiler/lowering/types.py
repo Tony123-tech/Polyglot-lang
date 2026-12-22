@@ -603,6 +603,7 @@ def annotate(module: object) -> None:
                 "trim",
                 "clone",
                 "to_owned",
+                "to_string",
                 "replace",
             }:
                 return STR
@@ -639,6 +640,8 @@ def annotate(module: object) -> None:
                 "enumerate",
                 "flat_map",
             }:
+                return receiver
+            if method == "collect":
                 return receiver
             if method == "fold":
                 return args[0].ty if args and args[0].ty is not None else UNKNOWN
