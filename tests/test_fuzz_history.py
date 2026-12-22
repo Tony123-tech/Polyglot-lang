@@ -29,10 +29,10 @@ def test_a_first_batch_starts_the_page(tmp_path: Path) -> None:
         _batch(),
         labels={"a": "covered", "b": "uncovered"},
         bugs=[{"fingerprint": "abc", "kind": "lane_refuses", "feature": "loops"}],
-        seeds=3,
+        seeds={"aa11": "001-000001-loops"},
     )
     assert history.cases == 100
-    assert history.seeds == 3
+    assert history.seed_total() == 1
     assert "label a" in new and "label b" in new
     assert "bug abc" in new
     assert fuzz_history.summary_line(history, history.batches[-1]).startswith(
@@ -63,6 +63,81 @@ def test_two_batches_add_their_cases_and_keep_one_row_per_bug() -> None:
     # A label once covered stays covered, even when a later batch missed it.
     assert history.labels["a"] == "covered"
     assert history.coverage() == 0.5
+
+
+def test_a_seed_kept_twice_is_one_seed() -> None:
+    history = _history()
+    fuzz_history.record(
+        history,
+        _batch(),
+        labels={},
+        bugs=[],
+        seeds={"aa11": "001-000001-loops", "bb22": "001-000002-if"},
+    )
+    new = fuzz_history.record(
+        history,
+        _batch(),
+        labels={},
+        bugs=[],
+        seeds={"aa11": "001-000001-loops", "cc33": "003-000009-match"},
+    )
+    assert sorted(history.seeds) == ["aa11", "bb22", "cc33"]
+    assert history.seed_total() == 3
+    assert history.seeds["aa11"]["batch"] == 1
+    assert new == ["seed cc33"]
+    assert "Harvested seeds (3)" in fuzz_history.render(history)
+
+
+def test_a_page_from_the_count_only_schema_still_reads(tmp_path: Path) -> None:
+    path = tmp_path / "history.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "compiler_version": "0.5.0",
+                "cases": 50000,
+                "seeds": 41,
+                "labels": {"a": "covered"},
+                "bugs": {"abc": {"kind": "lane_refuses", "hits": 2}},
+                "batches": [{"batch": 1, "cases": 50000}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    history, problem = fuzz_history.load(path)
+    assert problem is None
+    assert history is not None
+    # The count is kept, not lost, and the page is upgraded on the next save.
+    assert history.seed_total() == 41
+    assert history.seeds == {}
+    assert history.schema == fuzz_history.SCHEMA
+    fuzz_history.record(history, _batch(), labels={}, bugs=[], seeds={"dd44": "x"})
+    assert history.seed_total() == 42
+    assert "plus 41 counted by an older page" in fuzz_history.render(history)
+
+
+def test_a_replay_marks_the_bugs_it_could_re_prove() -> None:
+    history = _history()
+    fuzz_history.record(
+        history,
+        _batch(),
+        labels={},
+        bugs=[
+            {"fingerprint": "abc", "kind": "value_mismatch", "feature": "expr"},
+            {"fingerprint": "def", "kind": "lane_hangs", "feature": "loop"},
+        ],
+        seeds={},
+    )
+    confirmed, fixed, unknown = fuzz_history.mark_replay(
+        history, {"abc": "fixed", "def": "still", "zzz": "still"}
+    )
+    assert (confirmed, fixed, unknown) == (1, 1, 1)
+    assert history.bugs["abc"]["status"] == "fixed"
+    assert history.bugs["def"]["status"] == "confirmed"
+    assert history.bugs["abc"]["replayed_at"]
+    page = fuzz_history.render(history)
+    assert "| `abc` | value_mismatch | expr | 1 | 1 | fixed |" in page
+    assert "| `def` | lane_hangs | loop | 1 | 1 | confirmed |" in page
 
 
 def test_the_page_carries_the_totals_and_the_batch_list() -> None:
@@ -343,3 +418,83 @@ def test_a_fresh_budget_can_be_asked_for(tmp_path: Path, flag: str) -> None:
     fresh = _fuzz(tmp_path, flag)
     assert fresh.returncode == 0, fresh.stderr
     assert "resuming" not in fresh.stdout
+
+
+def test_replay_can_carry_its_verdict_into_the_page(tmp_path: Path) -> None:
+    page = tmp_path / "history.json"
+    history = _history()
+    fuzz_history.record(
+        history,
+        _batch(),
+        labels={"a": "covered"},
+        bugs=[{"fingerprint": "deadbeefcafe", "kind": "value_mismatch"}],
+        seeds={},
+    )
+    fuzz_history.save(page, history)
+    case = tmp_path / "cases" / "value_mismatch_deadbeefcafe"
+    case.mkdir(parents=True)
+    (case / "manifest.json").write_text(
+        json.dumps({"fingerprint": "deadbeefcafe"}), encoding="utf-8"
+    )
+    (case / "source.poly").write_text(
+        "fn main() -> i64 {\n    let xs = [1, 2];\n    xs[0]\n}\n",
+        encoding="utf-8",
+    )
+    replay = subprocess.run(
+        [
+            sys.executable,
+            "tools/fast_fuzz.py",
+            "--replay",
+            str(tmp_path / "cases"),
+            "--update-report",
+            "--report",
+            str(page),
+        ],
+        cwd=str(ROOT),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert replay.returncode == 0, replay.stderr
+    assert "report: 0 confirmed, 1 fixed" in replay.stdout
+    reloaded, problem = fuzz_history.load(page)
+    assert problem is None and reloaded is not None
+    assert reloaded.bugs["deadbeefcafe"]["status"] == "fixed"
+    assert "| fixed |" in (tmp_path / "reports.md").read_text()
+
+
+def test_a_flat_candidate_is_matched_by_its_name(tmp_path: Path) -> None:
+    page = tmp_path / "history.json"
+    history = _history()
+    fuzz_history.record(
+        history,
+        _batch(),
+        labels={},
+        bugs=[{"fingerprint": "0123456789ab", "kind": "emit_crash"}],
+        seeds={},
+    )
+    fuzz_history.save(page, history)
+    flat = tmp_path / "candidates"
+    flat.mkdir()
+    (flat / "emit_crash_math_0123456789ab.poly").write_text(
+        "fn main() -> i64 {\n    1 + 1\n}\n", encoding="utf-8"
+    )
+    replay = subprocess.run(
+        [
+            sys.executable,
+            "tools/fast_fuzz.py",
+            "--replay",
+            str(tmp_path),
+            "--update-report",
+            "--report",
+            str(page),
+        ],
+        cwd=str(ROOT),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert replay.returncode == 0, replay.stderr
+    assert "1 fixed" in replay.stdout

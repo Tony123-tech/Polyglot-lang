@@ -1,5 +1,22 @@
 # Changelog
 
+A replay can now change a bug's row, and a seed is one line however often it is
+harvested:
+
+- harvested seeds are keyed by content hash (`source_digest`, the same hash the
+  corpus uses to drop duplicates), so a program kept in three batches is one
+  entry with the batch it first arrived in, instead of a count that grows when
+  the same seed comes back. `history schema` 3; a page written by schema 2 is
+  read, its count kept as `plus N counted by an older page`, and upgraded on the
+  next save.
+- `tools/fuzz.py --replay DIR --update-report` re-runs the kept cases and folds
+  the verdict into the campaign page: `fixed` when the case now agrees,
+  `confirmed` while it still fails, `replayed_at` on the row, and
+  `not on the page` for a fingerprint the page never listed. The bug table gains
+  a `status` column. Without the flag, `--replay` behaves exactly as before.
+- `tools/fuzz_report.RunStats.seed_hashes` and the driver's two harvest sites
+  record hash and stamp, which is what makes the merge possible.
+
 A campaign outlives the sweep that found part of it:
 
 - `build/fuzz/reports.md` is a page across runs, not a report per run. Each

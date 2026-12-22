@@ -56,7 +56,13 @@ from compiler.lowering.codegen.base import NotLowered
 from compiler.lowering.lower import lower_program
 from compiler.lowering.types import annotate
 from runtime.diagnostics import PillarError
-from tools import fuzz_artifacts, fuzz_cache, fuzz_state, fuzz_targets
+from tools import (
+    fuzz_artifacts,
+    fuzz_cache,
+    fuzz_history,
+    fuzz_state,
+    fuzz_targets,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 BUILD = REPO / "build" / "fuzz"
@@ -1192,33 +1198,96 @@ def _host(workers: int) -> dict[str, Any]:
     return {"cpus": os.cpu_count() or 1, "workers": workers, "load": round(load, 2)}
 
 
-def replay(directory: Path) -> int:
+def _case_fingerprint(path: Path) -> str:
+    """The fingerprint a case was filed under, from its manifest or its name.
+
+    `fuzz_artifacts.write_case` names a directory `<kind>_<fingerprint>` and
+    leaves the same fingerprint in `manifest.json`; the flat `.poly` files an
+    older sweep wrote say `<kind>_<name>_<fingerprint>`. Either way the last
+    twelve characters after the kind are it.
+    """
+    manifest = path.parent / "manifest.json"
+    if manifest.is_file():
+        try:
+            found = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            found = {}
+        fingerprint = str(found.get("fingerprint", ""))
+        if fingerprint:
+            return fingerprint
+    tail = path.stem.rsplit("_", 1)[-1]
+    return tail if len(tail) == 12 else ""
+
+
+def replay(
+    directory: Path,
+    *,
+    update_report: bool = False,
+    report_path: Path | None = None,
+) -> int:
     """Re-run the cases a previous sweep kept and say which still fail.
 
     A stored candidate is a claim about a compiler that no longer exists, and a
     report that only ever gets overwritten cannot answer "did the fix land".
     This walks the case directories, or the flat `.poly` files an older driver
     wrote, and prints one line per case: `still` or `fixed`.
+
+    With *update_report* the campaign page is updated too, so a row marked
+    `fixed` is the same claim as the line that printed it: the case was re-run
+    against this tree and agreed.
     """
     _init_worker(1)
-    cases: list[tuple[str, str]] = []
+    cases: list[tuple[Path, str, str]] = []
     for path in sorted(directory.rglob("source.poly")):
-        cases.append((path.parent.name, path.read_text(encoding="utf-8")))
+        cases.append((path, path.parent.name, path.read_text(encoding="utf-8")))
     for path in sorted(directory.glob("candidates/*.poly")):
-        cases.append((path.stem, path.read_text(encoding="utf-8")))
+        cases.append((path, path.stem, path.read_text(encoding="utf-8")))
     if not cases:
         print(f"no cases under {directory}")
         return 1
     still = 0
-    for name, source in cases:
+    verdicts: dict[str, str] = {}
+    for path, name, source in cases:
         outcome = _run_case_body((0, source, name, "replay", ()))
         verdict = "still" if outcome.status == "candidate" else "fixed"
         if outcome.status == "candidate":
             still += 1
         detail = outcome.kind or outcome.status
         print(f"{verdict:<6} {name:<48} {detail}")
+        fingerprint = _case_fingerprint(path)
+        if fingerprint:
+            verdicts[fingerprint] = verdict
     print(f"\n{still} of {len(cases)} cases still fail")
+    if update_report and verdicts:
+        _update_report(verdicts, report_path or BUILD / "history.json")
     return 0 if still == 0 else 1
+
+
+def _update_report(verdicts: dict[str, str], path: Path) -> None:
+    """Carry the replay's verdicts into the campaign page, or say why not.
+
+    The page lives with the artifacts, not with the case directory, so a replay
+    of a copied-out case set updates nothing rather than the wrong page; an
+    explicit `--report` is how a caller says which page it means.
+    """
+    history, problem = fuzz_history.load(path)
+    if problem:
+        print(f"report: {problem}; bug statuses left alone", file=sys.stderr)
+        return
+    if history is None:
+        print(f"report: no campaign page at {path}; bug statuses left alone")
+        return
+    confirmed, fixed, unknown = fuzz_history.mark_replay(history, verdicts)
+    try:
+        page = fuzz_history.save(path, history)
+    except OSError as error:
+        print(f"report: could not update {path} ({error})", file=sys.stderr)
+        return
+    print(
+        f"report: {confirmed} confirmed, {fixed} fixed"
+        + (f", {unknown} not on the page" if unknown else "")
+        + f" -> {page}"
+    )
 
 
 def run(
@@ -1312,9 +1381,22 @@ def _main(argv: Sequence[str] | None = None) -> int:
         metavar="DIR",
         help="re-run the cases a previous sweep kept instead of fuzzing",
     )
+    parser.add_argument(
+        "--update-report",
+        action="store_true",
+        help="carry replay verdicts into the campaign page (fixed / confirmed)",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        metavar="FILE",
+        help="the campaign page to update (default: build/fuzz/history.json)",
+    )
     args = parser.parse_args(argv)
     if args.replay is not None:
-        return replay(args.replay)
+        return replay(
+            args.replay, update_report=args.update_report, report_path=args.report
+        )
     if args.baseline:
         return baseline(args.workers, Path(args.artifacts or BUILD / "baseline"))
 

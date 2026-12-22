@@ -545,6 +545,10 @@ def run(
                     )
                     if repaired:
                         stats.repairs += 1
+                        stats.seed_hashes.setdefault(
+                            fuzz_artifacts.source_digest(repaired),
+                            f"wallfix-{payload['index']:06d}",
+                        )
                         fuzz_corpus.harvest(
                             REPO,
                             repaired,
@@ -573,6 +577,10 @@ def run(
                 if fresh:
                     stats.fresh += 1
                 if fresh and status == "agree" and mode != "sanity":
+                    stats.seed_hashes.setdefault(
+                        fuzz_artifacts.source_digest(payload["source"]),
+                        f"{stamp_run:03d}-{payload['index']:06d}",
+                    )
                     fuzz_corpus.harvest(
                         REPO,
                         payload["source"],
@@ -1096,7 +1104,7 @@ def _append_history(
     ]
     try:
         fuzz_history.record(
-            history, batch, labels=labels, bugs=bugs, seeds=stats.harvested
+            history, batch, labels=labels, bugs=bugs, seeds=stats.seed_hashes
         )
         page = fuzz_history.save(history_path, history)
     except OSError as error:

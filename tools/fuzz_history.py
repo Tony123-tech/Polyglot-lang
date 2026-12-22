@@ -26,7 +26,13 @@ from pathlib import Path
 from typing import Any
 
 #: Bumped when the on-disk shape changes in a way that a merge cannot repair.
-SCHEMA = 2
+#: 3 moved the harvested seeds from a count to a hash-keyed set.
+SCHEMA = 3
+
+#: The schemas a page can be read from. 2 kept seeds as a bare count; the
+#: harvest list arrived in 3, and an old page is upgraded rather than dropped,
+#: because the cases and bugs in it are still true.
+READABLE = (2, 3)
 
 #: Worst to best. A merge keeps the higher rank, which is what "once covered,
 #: always covered" means in practice.
@@ -63,8 +69,16 @@ class History:
     seconds: float = 0.0
     labels: dict[str, str] = field(default_factory=dict)
     bugs: dict[str, dict[str, Any]] = field(default_factory=dict)
-    seeds: int = 0
+    #: Harvested seeds, keyed by content hash so the same program kept twice in
+    #: two runs is one seed. Each value carries where it came from.
+    seeds: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: A schema-2 page counted seeds without naming them; those stay counted.
+    legacy_seeds: int = 0
     batches: list[dict[str, Any]] = field(default_factory=list)
+
+    def seed_total(self) -> int:
+        """Named seeds plus the ones a schema-2 page only counted."""
+        return len(self.seeds) + self.legacy_seeds
 
     def coverage(self) -> float:
         """The share of known labels already covered."""
@@ -84,11 +98,14 @@ class History:
             "labels": self.labels,
             "bugs": self.bugs,
             "seeds": self.seeds,
+            "legacy_seeds": self.legacy_seeds,
             "batches": self.batches,
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> History:
+        seeds, legacy_seeds = _seeds_from_json(data.get("seeds", 0))
+        legacy_seeds += int(data.get("legacy_seeds", 0) or 0)
         return cls(
             schema=int(data.get("schema", 0)),
             compiler_version=str(data.get("compiler_version", "")),
@@ -98,9 +115,17 @@ class History:
             seconds=float(data.get("seconds", 0.0)),
             labels={str(k): str(v) for k, v in dict(data.get("labels", {})).items()},
             bugs={str(k): dict(v) for k, v in dict(data.get("bugs", {})).items()},
-            seeds=int(data.get("seeds", 0)),
+            seeds=seeds,
+            legacy_seeds=legacy_seeds,
             batches=[dict(item) for item in data.get("batches", [])],
         )
+
+
+def _seeds_from_json(value: Any) -> tuple[dict[str, dict[str, Any]], int]:
+    """Read the seed list, upgrading a schema-2 count into a legacy total."""
+    if isinstance(value, dict):
+        return {str(k): dict(v) for k, v in value.items()}, 0
+    return {}, int(value or 0)
 
 
 def load(path: Path) -> tuple[History | None, str | None]:
@@ -118,12 +143,14 @@ def load(path: Path) -> tuple[History | None, str | None]:
         return None, f"{path} is unreadable; starting a new history"
     if not isinstance(data, dict):
         return None, f"{path} is not a history object; starting a new history"
-    if int(data.get("schema", 0)) != SCHEMA:
+    if int(data.get("schema", 0)) not in READABLE:
         return None, (
             f"{path} was written with schema {data.get('schema')}, "
-            f"this driver writes {SCHEMA}; starting a new history"
+            f"this driver reads {READABLE[-1]}; starting a new history"
         )
-    return History.from_json(data), None
+    history = History.from_json(data)
+    history.schema = SCHEMA
+    return history, None
 
 
 def record(
@@ -132,7 +159,7 @@ def record(
     *,
     labels: dict[str, str],
     bugs: list[dict[str, Any]],
-    seeds: int,
+    seeds: dict[str, str] | int,
 ) -> list[str]:
     """Fold one finished batch into *history*, answering what was new in it.
 
@@ -171,7 +198,19 @@ def record(
             row["hits"] = int(row.get("hits", 1)) + 1
     history.cases += int(batch.get("cases", 0))
     history.seconds += float(batch.get("seconds", 0.0))
-    history.seeds += int(seeds)
+    new_seeds: list[str] = []
+    if isinstance(seeds, dict):
+        for digest, name in seeds.items():
+            if digest in history.seeds:
+                continue
+            history.seeds[digest] = {
+                "name": str(name),
+                "batch": index,
+                "first_seen": now,
+            }
+            new_seeds.append(digest)
+    else:
+        history.legacy_seeds += int(seeds)
     history.batches.append(
         {
             **batch,
@@ -182,9 +221,40 @@ def record(
             "cases_total": history.cases,
         }
     )
-    return [f"label {name}" for name in new_labels] + [
-        f"bug {fingerprint}" for fingerprint in new_bugs
-    ]
+    return (
+        [f"label {name}" for name in new_labels]
+        + [f"bug {fingerprint}" for fingerprint in new_bugs]
+        + [f"seed {digest}" for digest in new_seeds]
+    )
+
+
+def mark_replay(
+    history: History, verdicts: dict[str, str], *, when: str | None = None
+) -> tuple[int, int, int]:
+    """Record what a replay said about the bugs the page lists.
+
+    A page that only ever grows cannot answer "did the fix land": the bug keeps
+    its row and its hits, so a fixed defect looks exactly like a live one. This
+    updates the rows a replay could re-prove — `fixed` when the case now agrees,
+    `confirmed` while it still fails — and leaves a fingerprint nobody has seen
+    alone. Answers `(confirmed, fixed, unknown)`.
+    """
+    now = when or _stamp()
+    confirmed = fixed = unknown = 0
+    for fingerprint, verdict in verdicts.items():
+        row = history.bugs.get(fingerprint)
+        if row is None:
+            unknown += 1
+            continue
+        if verdict == "fixed":
+            row["status"] = "fixed"
+            fixed += 1
+        else:
+            row["status"] = "confirmed"
+            confirmed += 1
+        row["replayed_at"] = now
+    history.updated_at = now
+    return confirmed, fixed, unknown
 
 
 def _clip(detail: str, width: int = 60) -> str:
@@ -214,7 +284,7 @@ def render(history: History) -> str:
         f"- labels: **{len(history.labels)}** known, {covered} covered "
         f"({history.coverage():.0%})",
         f"- distinct bugs: **{len(history.bugs)}**",
-        f"- harvested seeds: {history.seeds}",
+        f"- harvested seeds: {history.seed_total()}",
         "",
         "## Batches",
         "",
@@ -257,13 +327,22 @@ def render(history: History) -> str:
                     str(row.get("feature", "")),
                     str(row.get("first_batch", "")),
                     str(row.get("hits", 1)),
+                    str(row.get("status", "open")),
                     _clip(str(row.get("detail", ""))),
                 ]
                 for fingerprint, row in sorted(
                     history.bugs.items(), key=lambda item: item[1].get("first_batch", 0)
                 )
             ],
-            ["fingerprint", "kind", "feature", "first batch", "hits", "detail"],
+            [
+                "fingerprint",
+                "kind",
+                "feature",
+                "first batch",
+                "hits",
+                "status",
+                "detail",
+            ],
         )
     else:
         lines.append("- none")
@@ -279,6 +358,18 @@ def render(history: History) -> str:
             lines.append(f"- **{state}**: {sample}{more}")
     else:
         lines.append("- none")
+    lines += ["", f"## Harvested seeds ({history.seed_total()})", ""]
+    if history.seeds:
+        for digest, row in sorted(
+            history.seeds.items(), key=lambda item: str(item[1].get("first_seen", ""))
+        ):
+            lines.append(
+                f"- `{digest}` {row.get('name', '')} (batch {row.get('batch', '?')})"
+            )
+    elif not history.legacy_seeds:
+        lines.append("- none")
+    if history.legacy_seeds:
+        lines.append(f"- plus {history.legacy_seeds} counted by an older page")
     return "\n".join(lines) + "\n"
 
 
@@ -324,6 +415,7 @@ __all__ = [
     "History",
     "compiler_version",
     "load",
+    "mark_replay",
     "record",
     "render",
     "save",

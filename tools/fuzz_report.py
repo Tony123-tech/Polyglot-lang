@@ -27,6 +27,9 @@ class RunStats:
     kinds: dict[str, int] = field(default_factory=dict)
     bugs: list[dict[str, Any]] = field(default_factory=list)
     harvested: int = 0
+    #: Harvested seeds as content hash -> stamp, so the campaign can tell one
+    #: program kept in two runs from two programs.
+    seed_hashes: dict[str, str] = field(default_factory=dict)
     parse_errors: int = 0
     known: int = 0
     mode: str = "fast"
@@ -60,7 +63,9 @@ def _cell(text: str, limit: int = 70) -> str:
     return flat[:limit] + ("…" if len(flat) > limit else "")
 
 
-def _split_walls(stats: RunStats) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+def _split_walls(
+    stats: RunStats,
+) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
     """The wall histogram, split into missing lowerings and everything else.
 
     The two are different work. A ``no lowering for X`` wall is a backend item:

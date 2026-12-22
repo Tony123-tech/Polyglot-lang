@@ -210,6 +210,24 @@ The four report flags mean different things:
 `state.json`: the harvested cases are the expensive part of a campaign, and
 wanting a fresh page is not the same as wanting to forget them.
 
+Two lists on the page are sets rather than totals. Harvested seeds are keyed by
+`source_digest`, the same whitespace-insensitive hash the corpus uses to drop
+duplicates, so a program kept in three runs is one line with the batch it first
+arrived in; a page written before schema 3 only counted them, and its count is
+kept as `plus N counted by an older page` rather than thrown away. Bugs carry a
+status that a replay can change:
+
+```sh
+.venv/bin/python tools/fuzz.py --replay build/fuzz/cases --update-report
+```
+
+Each case is re-run against the current tree and the verdict is folded into its
+bug row: `fixed` when the case now agrees, `confirmed` while it still fails,
+with `replayed_at` recording when that was last asked. A fingerprint the page
+never listed is reported as `not on the page` instead of being invented, and an
+explicit `--report FILE` points at another page. Without `--update-report`,
+`--replay` only prints its `still` / `fixed` lines, as before.
+
 ## Interrupting, and continuing
 
 Ctrl+C is not a reason to lose the budget. On `SIGINT` the driver stops
