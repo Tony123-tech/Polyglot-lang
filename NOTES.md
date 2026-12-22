@@ -7288,3 +7288,36 @@ The second one immediately found a hole on the *other* side of the oracle:
 reference runtime classes had no `__format__` and Python's default refuses a
 non-empty spec. Both classes answer `""` and `"?"` with their structural
 `repr`, which is what the lane prints.
+
+<!-- BUG: named-capture-not-interpolated -->
+- Area: shared lowering front end (`lower_text`) and every lane
+- Symptom: `print("total = {total}")` printed `total = {total}` on the Python lane while `polyglot run` printed `total = 14`; `println!("label = {label}")` behaved the same way
+- Root: `polyglot run` calls `expand_inline_args` after parsing, and `lower_text` started straight from `lower_program`, so the lane was handed a tree the reference never sees; `_pl_fmt` only substitutes positional slots
+- Fixed: true
+- Fix-commit: e9a128e
+- Note-section: A format string means the same thing above the lanes
+- Gen-template: none
+- Template-note: the case needs a named hole in a print string plus a matching local; `test_an_implicit_capture_is_interpolated` is the template
+<!-- END BUG -->
+
+<!-- BUG: format-spec-printed-verbatim -->
+- Area: Python lane prelude (`_pl_fmt`) and the print macro slot count
+- Symptom: `println!("w = [{:>5}]", n)` printed `w = [{:>5}]`, and a named field `{n:>5}`, `{:#x}`, `{:05}` all reached stdout as literal text
+- Root: `_pl_fmt` mapped only `:?` and fell back to `_pl_show` otherwise; the macro path counted slots as `split_format(...) + text.count("{:?}")`, so a template whose only field carried another spec looked slotless and took the print-the-literal branch
+- Fixed: true
+- Fix-commit: e9a128e
+- Note-section: A format string means the same thing above the lanes
+- Gen-template: none
+- Template-note: the case needs one field per spec family on an `i64`; `test_a_spec_reaches_the_formatter` is the template
+<!-- END BUG -->
+
+<!-- BUG: reference-result-format-raises -->
+- Area: reference runtime (`backends/python/translator.py`, `_Result` and `_Option`)
+- Symptom: `println!("{:?}", r)` on a `Result` raised `TypeError: unsupported format string passed to _Result.__format__`, while the lane printed `Ok(3)`
+- Root: neither wrapper defined `__format__`, and Python's `object.__format__` refuses a non-empty spec, so the spec the interpolation pass hands to `format` could not be applied
+- Fixed: true
+- Fix-commit: e9a128e
+- Note-section: A format string means the same thing above the lanes
+- Gen-template: none
+- Template-note: the case needs a `Result` and an `Option` printed with `{:?}`; `test_a_spec_reaches_the_formatter` covers the `i64` shape and `println!("r = {r:?}")` is the record's own shape
+<!-- END BUG -->
