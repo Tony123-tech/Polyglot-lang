@@ -254,8 +254,8 @@ def test_clone_of_a_vec_does_not_alias() -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        "fn main() {\n    let o: Option<i64> = Some(3);\n    println!(\"{}\", o.len());\n}\n",
-        "struct P { x: i64 }\nfn main() {\n    let p: Option<P> = Some(P { x: 1 });\n    println!(\"{}\", p.x);\n}\n",
+        'fn main() {\n    let o: Option<i64> = Some(3);\n    println!("{}", o.len());\n}\n',
+        'struct P { x: i64 }\nfn main() {\n    let p: Option<P> = Some(P { x: 1 });\n    println!("{}", p.x);\n}\n',
     ],
 )
 def test_option_members_stay_refused_and_say_why(source: str) -> None:
@@ -398,13 +398,17 @@ def test_an_implicit_capture_is_interpolated(tmp_path: Path):
     println!("same {total} twice {total}");
 }
 """
-    assert _run(source) == _reference(source, tmp_path) == (
-        "total = 14, evens = 2\n"
-        "label = hi\n"
-        "hi 14\n"
-        "{{literal}}\n"
-        "{}\n"
-        "same 14 twice 14\n"
+    assert (
+        _run(source)
+        == _reference(source, tmp_path)
+        == (
+            "total = 14, evens = 2\n"
+            "label = hi\n"
+            "hi 14\n"
+            "{{literal}}\n"
+            "{}\n"
+            "same 14 twice 14\n"
+        )
     )
 
 
@@ -425,10 +429,29 @@ def test_a_spec_reaches_the_formatter(tmp_path: Path):
     println!("pad = [{:05}]", n);
 }
 """
-    assert _run(source) == _reference(source, tmp_path) == (
-        "w = [    3]\n"
-        "hex = 0x3\n"
-        "dbg = 3\n"
-        "named = [    3]\n"
-        "pad = [00003]\n"
+    assert (
+        _run(source)
+        == _reference(source, tmp_path)
+        == ("w = [    3]\nhex = 0x3\ndbg = 3\nnamed = [    3]\npad = [00003]\n")
     )
+
+
+def test_a_remainder_keeps_the_dividend_sign_inside_a_closure(tmp_path: Path):
+    """`x % 100 == -3` is true for `x = -3`; Python's `%` says 97.
+
+    `expr_binary` routed `/` and `%` through `_pl_div`/`_pl_mod` only when the
+    left operand carried an integer type. A closure parameter reaches the
+    operator untyped, so the lane fell back to Python's modulo and the
+    filter counted zero matches where the reference counted one.
+    """
+    source = """fn main() -> i64 {
+    let xs = vec![0, 100, 0, 10, -3];
+    let folded = xs.fold(0, |acc: i64, x: i64| acc + x);
+    let evens = xs.iter().filter(|x: i64| x % 100 == -3).count();
+    let tail = xs.iter().skip(10).take(5).sum();
+    println!("{} {} {}", folded, evens, tail);
+    println!("{} {} {}", -7 % 3, 7 % -3, -7 % -3);
+    folded + evens + tail
+}
+"""
+    assert _run(source) == _reference(source, tmp_path) == ("107 1 0\n-1 1 -1\n108\n")

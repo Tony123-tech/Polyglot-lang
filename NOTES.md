@@ -7321,3 +7321,13 @@ non-empty spec. Both classes answer `""` and `"?"` with their structural
 - Gen-template: none
 - Template-note: the case needs a `Result` and an `Option` printed with `{:?}`; `test_a_spec_reaches_the_formatter` covers the `i64` shape and `println!("r = {r:?}")` is the record's own shape
 <!-- END BUG -->
+
+A 240-second campaign on the new seeds (38 656 cases, 161/s) then found the
+fourth defect, and a different one: `|x: i64| x % 100 == -3` matched nothing on
+the lane. `expr_binary` routes `/` and `%` through `_pl_div`/`_pl_mod` only when
+the left operand carries an integer type, and a closure parameter arrives
+untyped, so the operator fell through to Python's `%`, which keeps the
+*divisor's* sign: `-3 % 100` is 97 there and -3 in the reference. The `%` branch
+now routes an untyped operand through `_pl_mod`, and `_pl_mod` treats a float
+operand with `math.fmod` (NaN on a zero divisor) instead of the integer
+identity. Replayed through `--replay`: `fixed … agree`.

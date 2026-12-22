@@ -36,7 +36,8 @@ INTEGER_KINDS = frozenset(
     }
 )
 
-Prelude = '''import sys as _pl_sys
+Prelude = '''import math as _pl_math
+import sys as _pl_sys
 
 
 class _pl_Opt:
@@ -190,7 +191,12 @@ def _pl_fdiv(left, right):
 
 
 def _pl_mod(left, right):
-    """Rust integer `%`: the remainder keeps the dividend's sign."""
+    """Rust `%`: the remainder keeps the dividend's sign, and is NaN on 0."""
+    if isinstance(left, float) or isinstance(right, float):
+        try:
+            return _pl_math.fmod(left, right)
+        except ValueError:
+            return float("nan")
     return left - _pl_div(left, right) * right
 
 
@@ -1604,9 +1610,15 @@ class PythonLane(Lane):
             # Integer division and remainder follow Rust, not Python: the
             # reference lowers these through _div/_mod for the same reason.
             operand = expr.left.ty
-            if operand is not None and operand.kind in INTEGER_KINDS:
+            kind = operand.kind if operand is not None else None
+            if kind in INTEGER_KINDS:
                 helper = "_pl_div" if op == "/" else "_pl_mod"
                 return f"{helper}({left}, {right})"
+            if op == "%" and kind is None:
+                # A closure parameter can reach the operator untyped, and
+                # Python's `%` keeps the divisor's sign: `-3 % 100` is 97 here
+                # and -3 in the reference. `_pl_mod` decides on the value.
+                return f"_pl_mod({left}, {right})"
             if op == "/" and operand is not None and operand.kind == "f64":
                 return f"_pl_fdiv({left}, {right})"
         return f"({left} {op} {right})"

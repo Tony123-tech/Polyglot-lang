@@ -2,6 +2,12 @@
 
 Format-string holes in the shared lowering (SPEC 8.27.3):
 
+- `%` keeps the dividend's sign even when the operand has no type: a closure
+  parameter reaches `expr_binary` untyped, so `|x: i64| x % 100 == -3` used
+  Python's modulo (97) instead of Rust's (-3) and a filter counted zero
+  matches. `_pl_mod` now decides on the value, including the `f64` case
+  (`math.fmod`, NaN on a zero divisor).
+
 - `lower_text` now runs `expand_inline_args`, the front-end pass `polyglot run`
   has always run, so a `{name}` or `{name:spec}` hole reaches a lane as a
   positional slot with the expression appended as an argument. Before this the
