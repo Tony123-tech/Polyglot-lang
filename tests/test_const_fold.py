@@ -98,3 +98,32 @@ def test_a_const_in_a_loop_bound_is_folded(tmp_path: Path) -> None:
     result = _run_cli("run", str(path))
     assert result.returncode == 0, result.stderr
     assert "6" in result.stdout.split()
+
+
+def test_a_negative_constant_does_not_fit_an_unsigned_type(tmp_path: Path) -> None:
+    """`let i: usize = -3;` has no value, and every lane agrees it does not.
+
+    The reference used to be the only side that noticed, and it noticed at run
+    time, after `check` had already accepted the program: the lane then ran it
+    with the negative value still in place.
+    """
+    path = _program(tmp_path, "let i: usize = -3;\nprintln!(i);\n0")
+    result = _run_cli("check", str(path))
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert "-3 does not fit in usize" in output
+    assert "starts at zero" in output
+
+
+def test_an_unsigned_type_still_takes_a_positive_constant(tmp_path: Path) -> None:
+    path = _program(tmp_path, "let i: usize = 3;\nprintln!(i);\n0")
+    result = _run_cli("run", str(path))
+    assert result.returncode == 0, result.stderr
+    assert "3" in result.stdout.split()
+
+
+def test_a_signed_type_keeps_its_negative_constant(tmp_path: Path) -> None:
+    path = _program(tmp_path, "let i: i64 = -3;\nprintln!(i);\n0")
+    result = _run_cli("run", str(path))
+    assert result.returncode == 0, result.stderr
+    assert "-3" in result.stdout.split()

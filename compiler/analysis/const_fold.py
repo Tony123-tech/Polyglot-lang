@@ -21,6 +21,11 @@ from compiler.core import ast_nodes as ast
 I64_MIN = -(2**63)
 I64_MAX = 2**63 - 1
 
+#: Integer types whose range starts at zero. A negative literal bound to one of
+#: these has no spelling in any lane, so it is caught here rather than left for
+#: each backend to round, wrap or reject on its own.
+UNSIGNED = frozenset({"u8", "u16", "u32", "u64", "u128", "usize"})
+
 _FOLDED = {"+", "-", "*"}
 
 
@@ -68,6 +73,43 @@ def _fold_binary(node: ast.Binary, constants: dict[str, int]) -> ast.Expr:
     return ast.LitInt(node.line, node.col, value, str(value))
 
 
+def _negative_value(expr: ast.Expr, constants: dict[str, int]) -> int | None:
+    """The value of an expression that is a negative integer constant."""
+    if isinstance(expr, ast.Unary) and getattr(expr, "op", None) == "-":
+        value = _constant(expr.operand, constants)
+        return None if value is None else -value
+    value = _constant(expr, constants)
+    return value if value is not None and value < 0 else None
+
+
+def _check_unsigned_binding(node: ast.Node, constants: dict[str, int]) -> None:
+    """Reject a negative constant bound to an unsigned type.
+
+    ``let i: usize = -3`` has no value in any lane: the reference is the only
+    one that noticed, and it noticed at run time, after the program had already
+    been accepted. The rule belongs to the front end, where every lane sees the
+    same refusal, and the check is the same one that refuses an overflowing
+    ``i64`` sum -- the constant does not fit the type it was written against.
+    """
+    ty = getattr(node, "ty", None)
+    name = getattr(ty, "name", None)
+    if name not in UNSIGNED:
+        return
+    value = getattr(node, "value", None)
+    if value is None:
+        return
+    number = _negative_value(value, constants)
+    if number is None:
+        return
+    raise ConstFoldError(
+        f"{number} does not fit in {name}",
+        getattr(node, "line", None) or 0,
+        getattr(node, "col", None) or 0,
+        f"{name} starts at zero, so a negative constant has no value in it; "
+        "use a signed type or a positive constant",
+    )
+
+
 def program_constants(program: ast.Program) -> dict[str, int]:
     """Map top-level integer ``const`` declarations to their values.
 
@@ -104,6 +146,7 @@ def _rewrite(value: object, constants: dict[str, int]) -> object:
             setattr(value, field.name, _rewrite(getattr(value, field.name), constants))
         return value
     if isinstance(value, ast.Node):
+        _check_unsigned_binding(value, constants)
         for field in dataclasses.fields(value):
             if field.name == "span":
                 continue

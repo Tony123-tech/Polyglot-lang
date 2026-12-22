@@ -1576,7 +1576,15 @@ class PythonLane(Lane):
         if isinstance(body, (irl.EIf, irl.EMatch, irl.ELoop)):
             return self._closure_def(names, body)
         params = ", ".join(names)
-        return f"(lambda {params}: {self.expr(body)})"
+        mark = self.out.mark()
+        text = self.expr(body)
+        if self.out.since(mark):
+            # Still one expression in the source, but not one in the output: a
+            # `?.` chain answers through a temp, and that temp line would land
+            # in the enclosing function reading a name only this closure binds.
+            self.out.rollback(mark)
+            return self._closure_def(names, body)
+        return f"(lambda {params}: {text})"
 
     def _closure_def(self, names: list[str], body: irl.Expr) -> str:
         """Emit a closure body that needs statements as a nested function.

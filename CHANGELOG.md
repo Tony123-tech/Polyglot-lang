@@ -1,5 +1,22 @@
 # Changelog
 
+A closure keeps its temp, and a constant has to fit its type (SPEC 2.4.9):
+
+- a `?.` chain answers through a temp, and a lambda body holds no statements, so
+  a chain inside a closure emitted its temp line in the enclosing function:
+  `xs.iter().map(|v: Option<i64>| v?.unwrap_or(1))` raised `NameError: name
+  'v' is not defined` before the closure was ever called. A closure body that
+  needs a statement now becomes a nested `def`, the same way an `if` or a
+  `match` body already did.
+- `let i: usize = -3;` was accepted by `check` and refused at run time by the
+  reference alone; the lane then ran it with the negative value in place. The
+  constant folder now refuses a negative constant bound to an unsigned type, so
+  every lane sees the same diagnostic and naming the same rule.
+- `tools/fast_fuzz.py` and `tools/fuzz_oracles.py` fold constants before either
+  side runs, so a program the front end refuses is not stored as a divergence.
+- `Emitter.rollback` drops the lines written after a mark, which is how a
+  caller asks "did this expression stay an expression?" without guessing.
+
 Guards and vec accessors in the shared lowering (SPEC 5.3.2, 6.2.9):
 
 - a `match` guard and a `while let` guard now read the names the pattern binds.

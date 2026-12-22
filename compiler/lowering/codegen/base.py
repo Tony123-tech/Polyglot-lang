@@ -58,6 +58,18 @@ class Emitter:
         """How many lines were written after ``mark``."""
         return len(self._lines) - mark
 
+    def rollback(self, mark: int) -> None:
+        """Drop everything written after ``mark``.
+
+        A caller that has to know whether an expression stayed an expression
+        emits it first and looks at ``since``; if the answer is no and the
+        emitted lines landed somewhere they cannot stay, this puts the buffer
+        back where it was so the caller can emit the same value a different
+        way. Temp names already handed out stay handed out: a hole in the
+        numbering is harmless, a reused name would not be.
+        """
+        del self._lines[mark:]
+
     def blank(self) -> None:
         if self._lines and self._lines[-1] != "":
             self._lines.append("")

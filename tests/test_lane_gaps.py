@@ -479,11 +479,7 @@ fn main() {
     println!("{} {}", owned.len(), owned.to_upper());
 }
 """
-    assert (
-        _run(source)
-        == _reference(source, tmp_path)
-        == ("4\n-2\n1 X\n")
-    )
+    assert _run(source) == _reference(source, tmp_path) == ("4\n-2\n1 X\n")
 
 
 def test_a_chain_continues_past_a_vec_lookup(tmp_path: Path):
@@ -504,11 +500,7 @@ def test_a_chain_continues_past_a_vec_lookup(tmp_path: Path):
     println!("{}", empty.first().unwrap_or(0 - 5));
 }
 """
-    assert (
-        _run(source)
-        == _reference(source, tmp_path)
-        == ("10\n20\n-3\n7\n-5\n")
-    )
+    assert _run(source) == _reference(source, tmp_path) == ("10\n20\n-3\n7\n-5\n")
 
 
 def test_a_match_guard_sees_the_name_its_pattern_binds(tmp_path: Path):
@@ -581,3 +573,26 @@ fn main() {
 }
 """
     assert _run(source) == _reference(source, tmp_path) == ("3 3 1\n")
+
+
+def test_a_chain_inside_a_closure_stays_inside_the_closure(tmp_path: Path):
+    """`|v| v?.unwrap_or(1)` is one expression, and a `?.` needs a temp.
+
+    The lane emits that temp as a statement, and a lambda body holds no
+    statements, so the line landed in `main` reading `v` -- a name only the
+    lambda binds. The lane raised `NameError: name 'v' is not defined` on a
+    program the reference ran. A body that needs statements now becomes a
+    nested `def`, which puts them where the reference puts them.
+    """
+    source = """fn nested(a: i64) -> Option<Option<i64>> {
+    if a > 100 { Some(Some(a)) } else { None }
+}
+
+fn main() {
+    let deep = nested(5)?.map(|inner: Option<i64>| inner?.unwrap_or(1))?.unwrap_or(0 - 99);
+    println!("{}", deep);
+    let shallow = nested(500);
+    println!("{:?}", shallow.is_some());
+}
+"""
+    assert _run(source) == _reference(source, tmp_path)

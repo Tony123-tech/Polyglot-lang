@@ -58,6 +58,7 @@ from typing import Any
 
 from backends.errors import TranslateError
 from compiler.analysis.bytes import expand_byte_strings
+from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
@@ -494,6 +495,16 @@ def evaluate(
         program = expand_byte_strings(
             expand_inline_args(Parser(Lexer(source).lex()).parse_program())
         )
+        # The constant folder is the other pass `polyglot run` always applies:
+        # it refuses a constant that does not fit the type it was written
+        # against. Without it here, the reference is the only side that notices
+        # `let i: usize = -3`, and it notices at run time.
+        program = fold_constants(program)
+    except ConstFoldError as refusal:
+        verdict.status = "refused_by_front_end"
+        verdict.detail = str(refusal)
+        verdict.walls = walls(str(refusal))
+        return verdict
     except (ParseError, LexError) as error:
         verdict.status = "parse_error"
         verdict.detail = str(error)

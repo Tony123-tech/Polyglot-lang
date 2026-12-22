@@ -47,6 +47,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
@@ -468,6 +469,17 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
             name,
             feature,
             mutations,
+        )
+
+    try:
+        # `polyglot run` folds constants before any lane sees the program, and
+        # the folder is where a constant that does not fit its declared type is
+        # refused. Without it here a case is kept that both sides would have
+        # rejected at the front door.
+        program = fold_constants(program)
+    except ConstFoldError as refusal:
+        return Outcome(
+            index, "front_end_refused", detail=str(refusal), name=name, feature=feature
         )
 
     try:
