@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=e205f9cf1685 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=2ea53481f834 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5332%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5353%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -172,8 +172,8 @@ exporter が実際に書くものだけを主張します。
 初めての方は[5分ツアー](docs/tour.md)から始め、その後 [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5332 passed, 0 skipped, 850 deselected
-（`pytest -q`、収集 6182 件のうち 5332 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5353 passed, 0 skipped, 850 deselected
+（`pytest -q`、収集 6203 件のうち 5353 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を

@@ -47,8 +47,10 @@ from tools import (
     fast_fuzz,
     fuzz_artifacts,
     fuzz_corpus,
+    fuzz_history,
     fuzz_oracles,
     fuzz_report,
+    fuzz_resume,
     fuzz_state,
     fuzz_targets,
 )
@@ -359,6 +361,39 @@ def _minimize(
     return fuzz_artifacts.minimize(source, still_bugs, attempts=attempts)
 
 
+def _checkpoint(
+    path: Path | None,
+    *,
+    mode: str,
+    stats: fuzz_report.RunStats,
+    budget: tuple[int, float] | None,
+    carried: int,
+    carried_seconds: float,
+    status: str,
+) -> None:
+    """Remember how much of the budget is spent, at a checkpoint or at the end.
+
+    This is the half of the campaign a report cannot answer: a report says what
+    was found, and this says how much allowance is left. Writing it on the same
+    cadence as the progress file means a Ctrl+C (or a `kill`) costs at most one
+    interval of budget, not the whole sitting.
+    """
+    if path is None:
+        return
+    cases_target = (budget[0] if budget else 0) or carried + stats.cases
+    seconds_target = (budget[1] if budget else 0.0) or stats.seconds
+    state = fuzz_resume.ResumeState(
+        compiler_version=fuzz_history.compiler_version(REPO),
+        mode=mode,
+        cases_target=cases_target,
+        seconds_target=seconds_target,
+        cases_done=carried + stats.cases,
+        seconds_done=carried_seconds + stats.seconds,
+        status=status,
+    )
+    fuzz_resume.save(path, state)
+
+
 def run(
     *,
     cases: int,
@@ -379,6 +414,10 @@ def run(
     rounds: int = 1,
     diff_every: int = 0,
     grammar: bool = True,
+    resume_path: Path | None = None,
+    budget: tuple[int, float] | None = None,
+    carried: int = 0,
+    carried_seconds: float = 0.0,
 ) -> tuple[fuzz_state.Cache, fuzz_report.RunStats]:
     """Run the budget and fold every outcome into the store.
 
@@ -477,6 +516,15 @@ def run(
                 ):
                     _write_progress(
                         progress_path, stats, cases, candidates, finished=False
+                    )
+                    _checkpoint(
+                        resume_path,
+                        mode=mode,
+                        stats=stats,
+                        budget=budget,
+                        carried=carried,
+                        carried_seconds=carried_seconds,
+                        status="running",
                     )
                     last_progress_cases = stats.cases
                     last_progress_at = now
@@ -629,6 +677,16 @@ def run(
     cache.cases += stats.cases
     fuzz_state.save(cache, state_path)
     _write_progress(progress_path, stats, cases, candidates, finished=True)
+    spent = stats.cases >= cases or stats.seconds >= seconds
+    _checkpoint(
+        resume_path,
+        mode=mode,
+        stats=stats,
+        budget=budget,
+        carried=carried,
+        carried_seconds=carried_seconds,
+        status="completed" if (spent and not _STOP) else "interrupted",
+    )
     return cache, stats
 
 
@@ -775,6 +833,45 @@ def _main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="where the campaign's remaining budget lives (default: "
+        "ARTIFACTS/resume.json)",
+    )
+    parser.add_argument(
+        "--no-resume",
+        dest="no_resume",
+        action="store_true",
+        help="start a fresh budget even when a saved one is waiting",
+    )
+    parser.add_argument(
+        "--clear-resume-state",
+        action="store_true",
+        help="delete the saved budget and stop; corpus and reports are kept",
+    )
+    parser.add_argument(
+        "--report-reset",
+        action="store_true",
+        help="delete the campaign page and its history; corpus and store are kept",
+    )
+    parser.add_argument(
+        "--report-overwrite",
+        action="store_true",
+        help="replace the campaign page with this batch alone (CI runs)",
+    )
+    parser.add_argument(
+        "--force-append",
+        action="store_true",
+        help="merge even when the compiler version disagrees",
+    )
+    parser.add_argument(
+        "--report-summary",
+        action="store_true",
+        help="print the campaign page and stop, without running anything",
+    )
     args = parser.parse_args(argv)
 
     if args.baseline:
@@ -782,12 +879,94 @@ def _main(argv: Sequence[str] | None = None) -> int:
             deep=args.mode == "deep", artifacts=args.artifacts, quiet=args.quiet
         )
 
+    history_path = args.artifacts / "history.json"
+    resume_path = (
+        args.resume if args.resume is not None else args.artifacts / "resume.json"
+    )
+    version = fuzz_history.compiler_version(REPO)
+
+    if args.report_summary:
+        history, problem = fuzz_history.load(history_path)
+        if problem:
+            print(problem, file=sys.stderr)
+        if history is None:
+            print(f"no campaign page yet at {args.artifacts / 'reports.md'}")
+            return 1
+        print(fuzz_history.render(history), end="")
+        return 0
+
+    if args.report_reset:
+        removed = []
+        for path in (
+            history_path,
+            args.artifacts / "reports.md",
+            args.artifacts / "reports.md.bak",
+        ):
+            if path.is_file():
+                path.unlink()
+                removed.append(path.name)
+        kept = "corpus and store kept"
+        print(f"report reset: removed {', '.join(removed) or 'nothing'}; {kept}")
+        if resume_path.is_file():
+            print(
+                f"note: a saved budget is still at {resume_path} and the next run "
+                "continues it; --clear-resume-state forgets it"
+            )
+        return 0
+
+    if args.clear_resume_state:
+        cleared = fuzz_resume.clear(resume_path)
+        print(
+            "resume state cleared"
+            if cleared
+            else f"no resume state at {resume_path} to clear"
+        )
+        return 0
+
+    mode = "fast" if args.mode == "sanity" else args.mode
     cases = len(fuzz_targets.SEEDS) if args.mode == "sanity" else args.cases
+    seconds = args.seconds
+    budget: tuple[int, float] = (cases, seconds)
+    carried = 0
+    carried_seconds = 0.0
+
+    state, problem = fuzz_resume.load(resume_path)
+    if problem and not args.quiet:
+        print(f"resume: {problem}", file=sys.stderr)
+    if state is not None and (args.no_resume or args.report_overwrite):
+        print(
+            "resume: --no-resume asked for a fresh budget; the saved one is kept on disk",
+            file=sys.stderr,
+        )
+        state = None
+    if state is not None:
+        refusal = fuzz_resume.incompatible(
+            state, mode=mode, version=version, force=args.force_append
+        )
+        if refusal is not None:
+            print(
+                f"resume refused: {refusal}; starting a fresh budget "
+                "(pass --force-append to continue anyway)",
+                file=sys.stderr,
+            )
+            state = None
+    if state is not None:
+        cases = state.remaining_cases()
+        seconds = state.remaining_seconds()
+        carried = state.cases_done
+        carried_seconds = state.seconds_done
+        budget = (state.cases_target, state.seconds_target)
+        if not args.quiet:
+            print(
+                f"resuming a `{mode}` campaign: {carried} of {state.cases_target} "
+                f"cases done, {cases} cases and {seconds:.0f}s left"
+            )
+
     cache, stats = run(
         cases=cases,
-        seconds=args.seconds,
+        seconds=seconds,
         workers=args.workers,
-        mode="fast" if args.mode == "sanity" else args.mode,
+        mode=mode,
         every=args.every,
         target=args.target,
         state_path=args.state,
@@ -802,6 +981,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
         rounds=max(1, args.rounds),
         diff_every=max(0, args.diff_every),
         grammar=args.grammar,
+        resume_path=None if args.report_overwrite and args.no_resume else resume_path,
+        budget=budget,
+        carried=carried,
+        carried_seconds=carried_seconds,
     )
     report = fuzz_report.write(cache, stats, args.artifacts)
     print(
@@ -810,6 +993,16 @@ def _main(argv: Sequence[str] | None = None) -> int:
         f"coverage {cache.coverage(stats.scope):.0%} in scope"
     )
     print(f"report: {report}")
+    _append_history(
+        args=args,
+        cache=cache,
+        stats=stats,
+        history_path=history_path,
+        resume_path=resume_path,
+        version=version,
+        mode=mode,
+        carried=carried,
+    )
     if args.json:
         print(
             json.dumps(
@@ -828,8 +1021,93 @@ def _main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["BATCH", "BUILD", "REPO", "baseline", "run"]
+def _append_history(
+    *,
+    args: argparse.Namespace,
+    cache: fuzz_state.Cache,
+    stats: fuzz_report.RunStats,
+    history_path: Path,
+    resume_path: Path,
+    version: str,
+    mode: str,
+    carried: int,
+) -> None:
+    """Fold this batch into the campaign page, or start one for it.
 
+    Everything here is bookkeeping around a run that already succeeded, so a
+    failure to write the page must not turn a good run into a red exit: it is
+    reported on stderr and the artifacts on disk still hold the truth.
+    """
+    if args.report_overwrite:
+        history = fuzz_history.History(compiler_version=version)
+    else:
+        history, problem = fuzz_history.load(history_path)
+        if problem:
+            print(f"history: {problem}", file=sys.stderr)
+        if (
+            history is not None
+            and history.compiler_version
+            and history.compiler_version != version
+            and not args.force_append
+        ):
+            print(
+                f"history: {history_path} was written by compiler "
+                f"{history.compiler_version} and this tree is {version}; starting a "
+                "new page (--force-append merges anyway)",
+                file=sys.stderr,
+            )
+            history = None
+        if history is None:
+            history = fuzz_history.History(compiler_version=version)
+        elif not history.compiler_version:
+            history.compiler_version = version
 
-if __name__ == "__main__":
-    raise SystemExit(_main())
+    interrupted = False
+    if resume_path.is_file():
+        pending, _ = fuzz_resume.load(resume_path)
+        interrupted = pending is not None
+    status = "interrupted" if interrupted else "completed"
+    if interrupted:
+        print(
+            "interrupted: the budget so far is saved, and the next run continues it",
+            file=sys.stderr,
+        )
+
+    batch = {
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "mode": mode,
+        "status": "resumed" if carried and not interrupted else status,
+        "cases": stats.cases,
+        "seconds": round(stats.seconds, 2),
+        "carried": carried,
+        "harvested": stats.harvested,
+    }
+    labels = {
+        name: target.state for name, target in getattr(cache, "targets", {}).items()
+    }
+    bugs = [
+        {
+            "fingerprint": bug.get("fingerprint", ""),
+            "kind": bug.get("kind", ""),
+            "feature": bug.get("feature", ""),
+            "detail": bug.get("detail", ""),
+        }
+        for bug in stats.bugs
+    ]
+    try:
+        fuzz_history.record(
+            history, batch, labels=labels, bugs=bugs, seeds=stats.harvested
+        )
+        page = fuzz_history.save(history_path, history)
+    except OSError as error:
+        print(f"history: could not write the campaign page ({error})", file=sys.stderr)
+        return
+    try:
+        shown = page.relative_to(Path.cwd())
+    except ValueError:
+        shown = page
+    print(
+        f"campaign: {shown} ({fuzz_history.summary_line(history, history.batches[-1])})"
+    )
+    if not interrupted:
+        fuzz_resume.clear(resume_path)

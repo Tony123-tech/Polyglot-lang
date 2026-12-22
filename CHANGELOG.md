@@ -1,5 +1,31 @@
 # Changelog
 
+A campaign outlives the sweep that found part of it:
+
+- `build/fuzz/reports.md` is a page across runs, not a report per run. Each
+  sweep appends a batch, labels merge to their best state (once `covered`,
+  always `covered`), a bug is keyed by fingerprint so a second sighting adds a
+  hit rather than a line, and coverage is recomputed from the union instead of
+  adding two percentages. `tools/fuzz_history.py` writes both that page and
+  `history.json`, each through a temp file, and copies the previous page to
+  `reports.md.bak` before replacing it.
+- `--report-reset` clears the page and its history but keeps the corpus and the
+  store, `--report-overwrite` starts a fresh page from one batch, and
+  `--report-summary` prints the page without running anything.
+- Ctrl+C no longer costs the budget. `SIGINT` stops scheduling, writes a
+  checkpoint, appends the partial batch marked `interrupted`, and says how much
+  is left; the same checkpoint is written every 1 000 cases and every five
+  seconds, so a hard kill is at most one interval stale.
+- `tools/fuzz_resume.py` keeps the remaining allowance in
+  `build/fuzz/resume.json` — budget targets, cases and seconds spent, mode and
+  compiler version — so the next run asks only for the remainder:
+  `resuming a fast campaign: 907 of 5000 cases done, 4093 cases and 593s left`.
+  `--no-resume` ignores it, `--clear-resume-state` deletes it, a mode change is
+  refused outright, and a compiler-version change needs `--force-append`.
+- `tests/test_fuzz_history.py` pins the merge rules, the backup, the corrupt and
+  wrong-schema paths, and the four report flags plus resume end to end through
+  `tools/fuzz.py`.
+
 A chain step reaches the method table, and a condition has to be a decision
 (SPEC 3.1.6, 5.3.2):
 

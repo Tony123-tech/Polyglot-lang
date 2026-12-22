@@ -174,6 +174,86 @@ is off by default. The reduction is line deletion plus literal shrinking; the
 predicate is the same fingerprint coming back, so the shrink can never wander
 into a different defect.
 
+## One page across many runs
+
+`report.md` describes one run: the next sweep overwrites it, so the only way to
+read two sweeps together is to keep both files. A campaign is not one sweep. A
+50 000-case pass interrupted at 30 000 and finished tomorrow is one campaign
+spent over two sittings, and the page should say 80 000 cases in total, not two
+unrelated numbers.
+
+`build/fuzz/reports.md` is that page. Every run appends a batch to it, and the
+merge is done by union rather than by addition: labels merge to their best
+state (once `covered`, always `covered`), a bug is keyed by fingerprint and a
+second sighting adds a hit instead of a line, and coverage is recomputed from
+the union of labels rather than summing two percentages. `history.json` next to
+it holds the same numbers in machine-readable form, and both are written through
+a temp file so an interrupt cannot leave half a page.
+
+```sh
+.venv/bin/python tools/fuzz.py --explore --seconds 600 --workers 4  # append
+.venv/bin/python tools/fuzz.py --report-summary                    # read, no run
+.venv/bin/python tools/fuzz.py --report-reset                      # page only
+.venv/bin/python tools/fuzz.py --report-overwrite                  # clean slate
+```
+
+The four report flags mean different things:
+
+| flag | effect |
+| --- | --- |
+| none | append this run as a new batch on the existing page |
+| `--report-reset` | delete `history.json`, `reports.md` and its backup; the corpus and `state.json` are kept |
+| `--report-overwrite` | start a fresh page from this run alone, without deleting anything first |
+| `--report-summary` | print the page and exit; no fuzzing |
+
+`--report-reset` deliberately does not touch `build/fuzz/cases/` or
+`state.json`: the harvested cases are the expensive part of a campaign, and
+wanting a fresh page is not the same as wanting to forget them.
+
+## Interrupting, and continuing
+
+Ctrl+C is not a reason to lose the budget. On `SIGINT` the driver stops
+scheduling cases, writes a checkpoint, appends the partial batch to the page
+marked `interrupted`, and says what is left:
+
+```
+907 cases in 6.9s (132/s) ...
+interrupted: the budget so far is saved, and the next run continues it
+campaign: build/fuzz/reports.md (report appended | total cases: 907 ...)
+```
+
+The same budget is also checkpointed every 1 000 cases and every five seconds
+next to `progress.json`, so a `kill` that never reaches the handler still leaves
+a state whose count is one checkpoint stale rather than absent.
+
+`build/fuzz/resume.json` is what makes the next run cheap:
+
+```
+resuming a `fast` campaign: 907 of 5000 cases done, 4093 cases and 593s left
+```
+
+The state carries the budget (`cases_target`, `seconds_target`), how much of it
+is spent (`cases_done`, `seconds_done`), the mode and the compiler version, so
+the resumed run asks only for the remainder. Continuing a campaign is the
+default, and the ways out are explicit:
+
+| flag | effect |
+| --- | --- |
+| `--no-resume` | ignore the saved budget and ask for the full `--cases`; the file is kept |
+| `--clear-resume-state` | delete the saved budget, keep the corpus and the page |
+| `--report-overwrite` | a fresh page, and a fresh budget to go with it |
+| `--force-append` | continue despite a compiler-version change |
+
+A mode change is refused even with `--force-append`: `fast` and `explore` walk
+different code, so half of one is not half of the other, and a resumed budget
+that mixes them would be a number nobody can read. A version change is softer —
+the budget is still a budget — so `--force-append` overrides it, and the page
+records the version each batch ran under.
+
+The state is cleared when the budget is spent, so a finished campaign does not
+silently shorten the next one. An interrupted one stays until it is finished or
+cleared.
+
 ## Corpus
 
 `tools/fuzz_targets.py` holds 54 seed programs and seven mutations; that file
