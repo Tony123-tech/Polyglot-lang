@@ -5929,6 +5929,39 @@ when the rule lands.
 - Template-note: pinned by `tests/test_return_context.py`, which compiles both lanes for `return Err(..)` and `return None` and compares with the reference
 <!-- END BUG -->
 
+<!-- BUG: match-arm-block-drops-value -->
+- Area: `compiler/lowering/codegen/python_lane.py`, `branch_value`
+- Symptom: `fn arm(a: i64) -> i64 { match a { 0 => { 10 }, _ => { 20 } } }` answered `None` on every arm while the reference printed the number
+- Root: `branch_value` returned early whenever the rendered branch code looked like a temp, on the assumption that the branch had already stored its value; no branch node stores into the arm's temp, so the copy was always skipped
+- Fixed: true
+- Fix-commit: 309a43e
+- Note-section: Iterator adapters, block-valued arms, and a closure that read the caller's temp
+- Gen-template: none
+- Template-note: a rule about block values, pinned by `tests/test_lane_gaps.py::test_a_block_arm_keeps_its_value`
+<!-- END BUG -->
+
+<!-- BUG: closure-if-body-emitted-in-caller -->
+- Area: `compiler/lowering/codegen/python_lane.py`, `expr_closure`
+- Symptom: `let mk = |n: i64| -> Option<i64> { if n > 4 { Some(n) } else { None } };` emitted an `if` into the enclosing function and a lambda that returned a temp, and the emitted module raised `NameError: name 'n' is not defined`
+- Root: only an `EBlock` body was unwrapped; any other body went through `self.expr`, which writes statements to the current emitter and answers a temp, and a lambda cannot hold statements
+- Fixed: true
+- Fix-commit: 309a43e
+- Note-section: Iterator adapters, block-valued arms, and a closure that read the caller's temp
+- Gen-template: none
+- Template-note: a closure-lowering rule, pinned by `tests/test_lane_gaps.py::test_a_block_body_closure_becomes_a_nested_function`
+<!-- END BUG -->
+
+<!-- BUG: lane-missing-iterator-adapters -->
+- Area: `compiler/lowering/codegen/python_lane.py`, `expr_method`; `compiler/lowering/types.py`, `_method_ty`
+- Symptom: `xs.fold(0, |acc: i64, x: i64| acc + x)` refused with `the python lane has no lowering for EMethod`, while `SPECIFICATION.md` line 200 lists `map`, `filter` and `fold` as normative and the reference runs them
+- Root: the lane's Vec method table stopped at the container mutators, and the type pass left an adapter chain `unknown`, which is the branch `Option::map` occupies
+- Fixed: true
+- Fix-commit: 309a43e
+- Note-section: Iterator adapters, block-valued arms, and a closure that read the caller's temp
+- Gen-template: none
+- Template-note: a documented capability, pinned by `tests/test_lane_gaps.py::test_the_iterator_adapters_match_the_reference`
+<!-- END BUG -->
+
 <!-- BUG: option-question-runtime-panic -->
 - Area: `backends/python/translator.py`, `_Option.__try__`
 - Symptom: `fn main() -> i64 { let o: Option<i64> = Some(4); let n = o?; n }` passed `check` and printed `4` through the shared lowering's Python lane, but the reference raised `E014` -- "`?` cannot unwrap an `Option`; use `guard let` or `match`"
