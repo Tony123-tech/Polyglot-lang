@@ -26,7 +26,7 @@
 | `?` on `Result` | ok | ok | ok | ok | — |
 | `?` on `Option` | ok | ok | 拒絕 | 拒絕 | G-01（EX-023 / EX-034） |
 | `yield` generator | ok | ok | 拒絕 | 拒絕 | G-02 |
-| `async fn` 同步呼叫 | ⚠ 印 coroutine 物件 | ⚠ 同 reference | ⚠ 直接跑，印 `2` | ⚠ 直接跑，印 `2` | G-03 |
+| `async fn` 同步呼叫 | `E003` 拒絕（2026-12-22） | 同 reference | ⚠ 直接跑，印 `41` | ⚠ 直接跑，印 `41` | G-03 |
 | tuple 回傳／`let (a, b) = …` | ok | ok | 拒絕 | 拒絕 | G-04 |
 | `iter()` ＋ adapter 鏈 | ok | ok | 拒絕 | 拒絕 | G-05 |
 | `{:>5}` `{:05}` `{:#x}` | ok | ok | 拒絕（spec） | 拒絕（spec） | G-06 |
@@ -38,6 +38,9 @@
 | `{total}` 命名插值 | ok | ok | ok | ok | 已關閉（`e9a128e`） |
 | `match` + guard 讀綁定名 | ok | ok（本輪修） | ok | ok | 已關閉（本輪） |
 | `Vec::first().unwrap_or(..)` 鏈 | ok | ok（本輪修） | ok | ok | 已關閉（本輪） |
+| `#[extend]` on struct / enum / scalar | ok | ok | ok | ok | 已關閉（2026-12-22） |
+| `-3 as usize` | 拒絕（range check） | 拒絕 | 拒絕 | 拒絕 | 已關閉（2026-12-22） |
+| `for v in vec` | ok | ok | 拒絕 | 拒絕 | G-12 |
 
 ## 3. 逐項
 
@@ -59,15 +62,18 @@
 - **優先級 P3**，工作量 **2–3 週**：要嘛狀態機 transform（把 `yield` 拆成 switch + 保存局部變數），
   要嘛先做「生成器降成 callback」（`for v in g()` 展開成 `g(|v| { … })`），後者 4–6 日但要改前端語意。
 
-### G-03 `async fn` 三邊都唔一致
+### G-03 `async fn` 同步呼叫：reference 拒絕，lane 照跑
 
-- 現況：reference 呼叫 `async fn` 得一個**未 await 嘅 coroutine 物件**，印 `<coroutine object work …>`；
-  c99 / zig 直接跑函式本體印 `2`。三邊都「過」，但答案唔同。
-- 阻塞：**是（方法論上）**——一個三邊都過而三邊都唔同嘅特性，比直接拒絕更危險；
-  fuzz 會吿 `stdout_mismatch`，但噪音來自語意本身唔清。
-- 建議先做「**三個 lane + reference 一齊拒絕同步呼叫 `async fn`**」，工作量 **1–2 日**（前端一個檢查 +
-  一個診斷碼）。真正建模 async（事件迴圈 / 狀態機）**4 週以上**，另開 tranche。
-- **優先級 P1**。
+- 現況（2026-12-22 重測）：reference 對「把 awaitable 當值用」（算術、`println`、方法呼叫、
+  標註成 `i64`）一律報 `E003` 加 `await` 提示，並且唔再印 `<coroutine object work …>`；
+  c99 / zig 反而直接跑函式本體，`println(work())` 印 `41`。三邊仍然唔一致，但方向變咗：
+  以前係 reference 印物件、lane 印數字；現在係 reference 拒絕、lane 照印。
+- 阻塞：**是（方法論上）**——同一個程式 reference 判錯、lane 判對（或反過來），fuzz 會吿
+  `stdout_mismatch`，但噪音來源係語意未定，唔係 lane bug。
+- **優先級 P1**，工作量 **1–2 日**：喺共享 IR 保留 `is_async`，c99 / zig 對「未 await 嘅 async
+  呼叫被當值用」emit 同 reference 一樣嘅拒絕（或喺前端一次過拒絕同步呼叫 `async fn`）。
+  真正建模 async（事件迴圈 / 狀態機）**4 週以上**，另開 tranche。
+- SPEC：8.23.23（呼叫 `async fn` 得 future，唔係值）、8.23.24（await 語意）。
 
 ### G-04 tuple 型別（c99 / zig）
 
@@ -118,12 +124,24 @@
 - **優先級 P2**，工作量 **半日**：c99 要一個 `_pl_str_clone`（`malloc` + `memcpy`，或者 arena 借位），
   zig 直接回 `try allocator.dupe(u8, s)` 或 slice 借位。做完順手把 tour 嘅 snippet 納入 `make tour` 檢查。
 
+### G-12 `for v in vec`（c99 / zig）
+
+- 現況：`E002`，`for over a non-range iterable`。reference 同 python lane 都行。
+  2026-12-22 由 `#[extend] impl Vec<i64>` 嘅探針撞到：extend 本身已經通，卡住嘅係 `for`。
+- 阻塞：**否**，但係 `for x in vec` 係最常見嘅寫法之一，`tour` 同 README 都有。
+- **優先級 P1**，工作量 **1–2 日**：c99 有 `_PlVec_*` 嘅 `len` / `index`，可以將
+  `for v in vec` 降成索引迴圈；zig 有 `_Vec(T).items`，同樣一條 `for (items) |v|`。
+  唔需要 iterator protocol。
+
 ## 4. 冇登記但已知（唔係缺口，係設計）
 
 - `a.map(double)` 具名函式：reference 以 `E003` 拒絕，屬設計（要寫 `|x| double(x)`）。
 - `Vec<Vec<i64>>`、`grid.clone()`：reference 端就 `unknown method or field`。
 - `items[i]` 用 `i64` 索引：`E001`，要 `usize`。
 - `try { }` 只 python lane 有。
+- `as usize` 嘅 range check 三邊一致（2026-12-22）：`-3 as usize` 三個 lane 都用
+  `value -3 does not fit in usize (target width 64-bit)` 拒絕、exit 1；其他整數 cast
+  （`as u8` 等）照 reference 咁 wrap，唔係缺口。
 
 ## 5. 下一步建議順序
 

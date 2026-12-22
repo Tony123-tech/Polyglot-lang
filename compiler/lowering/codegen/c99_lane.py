@@ -49,6 +49,21 @@ _INCLUDES = """#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>"""
 
+_CAST_HELPER = """/* `expr as usize` is the one cast the reference range-checks: a negative
+   value is refused at run time instead of wrapping, so the lanes refuse it the
+   same way rather than letting the C cast wrap to a huge number. */
+static unsigned long long _pl_cast_usize(long long value) {
+    if (value < 0) {
+        fprintf(stderr,
+                "error: value %lld does not fit in usize (target width 64-bit)\\n",
+                value);
+        exit(1);
+    }
+    return (unsigned long long)value;
+}
+
+"""
+
 _HELPERS = """/* Helpers every program from this lane carries. */
 static char *_pl_upper(const char *text) {
     size_t length = strlen(text);
@@ -128,6 +143,7 @@ class C99Lane(Lane):
         self.results: dict[str, Ty] = {}
         self.ret_ty: Ty | None = None
         self.uses_upper = False
+        self.uses_cast_check = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -269,6 +285,7 @@ class C99Lane(Lane):
         self.struct_fields = {}
         self.struct_order = []
         self.uses_upper = False
+        self.uses_cast_check = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -299,10 +316,8 @@ class C99Lane(Lane):
                     )
                 self.enums[item.name] = variants
             elif isinstance(item, irl.IImpl):
-                owner = item.ty.ty
-                if owner is None or owner.kind != "struct":
-                    raise self.fail("extension methods on a non-struct type", item)
-                self.impls.setdefault(owner.name, []).extend(item.methods)
+                key = self.impl_key(item.ty.ty, item)
+                self.impls.setdefault(key, []).extend(item.methods)
 
         for item in module.items:
             if isinstance(item, (irl.IStruct, irl.IEnum)):
@@ -362,6 +377,7 @@ class C99Lane(Lane):
             parts.append("")
         parts.append(_F64_HELPER)
         parts.append(_HELPERS if self.uses_upper else "")
+        parts.append(_CAST_HELPER if self.uses_cast_check else "")
         if self.protos:
             parts.append("")
             parts.extend(f"{proto};" for proto in self.protos)
@@ -592,7 +608,7 @@ class C99Lane(Lane):
         params = self.params(fn, owner=owner)
         ret_c = self.c_type(ret, "method return")
         self.ret_ty = ret
-        head = f"{ret_c} Pl_{owner.name}_{fn.name}({params})"
+        head = f"{ret_c} Pl_{self.impl_key(owner, fn)}_{fn.name}({params})"
         self.protos.append(head)
         self.out = self.body
         self.enter_function(fn)
@@ -615,14 +631,14 @@ class C99Lane(Lane):
             if param.name == "self":
                 if owner is None:
                     raise self.fail("`self` outside an impl block", fn)
-                rendered.append(f"Pl_{owner.name} self")
+                rendered.append(f"{self.self_type(owner, fn)} self")
                 continue
             ty = param.ty.ty if param.ty is not None else None
             rendered.append(
                 f"{self.c_type(ty, f'parameter {param.name}')} {param.name}"
             )
         if owner is not None and "self" not in [param.name for param in fn.params]:
-            rendered.insert(0, f"Pl_{owner.name} self")
+            rendered.insert(0, f"{self.self_type(owner, fn)} self")
         if not rendered:
             return "void"
         return ", ".join(rendered)
@@ -959,6 +975,9 @@ class C99Lane(Lane):
         if kind is irl.ECast:
             target = expr.target.ty
             inner = self.expr(expr.expr)
+            if target is not None and expr.target.text == "usize":
+                self.uses_cast_check = True
+                return f"_pl_cast_usize({inner})"
             cast = f"(({self.c_type(target, 'cast')}){inner})"
             factor = cast_factor(
                 self.units, self.unit_of(expr.expr), target.unit if target else None
@@ -1141,9 +1160,16 @@ class C99Lane(Lane):
                     f"strcmp({recv} + strlen({recv}) - strlen({args[0]}), {args[0]}) == 0)"
                 )
             raise self.fail(f"`{name}` on str has no C form", expr)
-        if ty.kind == "struct":
+        found = self.variant_of(ty)
+        if found is not None:
+            # An enum value's type is spelled `Colour::Red`, but the method is
+            # emitted once per owner (`Pl_Colour_name`), not per variant.
             joined = ", ".join([recv] + args)
-            return f"Pl_{ty.name}_{name}({joined})"
+            return f"Pl_{found[0]}_{name}({joined})"
+        for owner, methods in self.impls.items():
+            if name in [method.name for method in methods] and owner == ty.text:
+                joined = ", ".join([recv] + args)
+                return f"Pl_{owner}_{name}({joined})"
         raise self.fail(f"`{name}` on {ty.text} has no C form", expr)
 
     def expr_try(self, expr: irl.ETryOp) -> str:
@@ -1321,13 +1347,39 @@ class C99Lane(Lane):
             raise self.fail(f"`{name}` is not a field on {ty.name}")
         return fields[name]
 
+    def impl_key(self, owner: Ty | None, item: irl.Node) -> str:
+        """The name this lane files an `impl` block's methods under.
+
+        A struct or enum keeps its own name (`Pl_P_get`); anything else a lane
+        can spell by value is filed under its spelling, so `#[extend] impl i64`
+        becomes `Pl_i64_double`.
+        """
+        if owner is None:
+            raise self.fail("an impl block with no target type", item)
+        if owner.kind == "struct":
+            return owner.name
+        from compiler.lowering.codegen.base import NotLowered
+
+        try:
+            self.c_type(owner, "impl target")
+        except NotLowered as error:
+            raise self.fail(f"extension methods on {owner.text}: {error}", item) from None
+        return owner.text
+
+    def self_type(self, owner: Ty, node: irl.Node) -> str:
+        """The C type of `self`: the struct typedef, or the scalar itself."""
+        if owner.kind == "struct":
+            return f"Pl_{owner.name}"
+        return self.c_type(owner, "self parameter")
+
     def method_type(self, ty: Ty, name: str) -> Ty:
-        if ty.kind != "struct":
-            raise self.fail(f"a method step on {ty.text}")
-        for method in self.impls.get(ty.name, []):
-            if method.name == name:
-                return method.ret.ty if method.ret is not None else Ty("unknown")
-        raise self.fail(f"`{name}` has no impl on {ty.name}")
+        for key, methods in self.impls.items():
+            if key != ty.text:
+                continue
+            for method in methods:
+                if method.name == name:
+                    return method.ret.ty if method.ret is not None else Ty("unknown")
+        raise self.fail(f"`{name}` has no impl on {ty.text}")
 
     def expr_update(self, expr: irl.EStructUpdate) -> str:
         base = self.expr(expr.base)

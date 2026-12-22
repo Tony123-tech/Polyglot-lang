@@ -6,36 +6,36 @@ An item is listed here only when the work would be an architectural change that
 the surrounding code does not support; nothing here is a placeholder pretending
 to work.
 
-| Item | Request | Reason |
-| ---- | ------- | ------ |
-| 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but no language surface maps the name, so a native build of a program using `sleep_ms` would call an undefined function; wiring it is unverifiable here without `cargo`. |
-| 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations, which is a refactor with free-variable analysis. |
-| 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. |
-| 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. |
-| 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. |
-| 171 | `async fn -> Result<T, E>` | Landed: the python lane transfers the `Result` out of the awaitable, so `f().await?` chains (SPEC 8.23.24, `tests/test_tier3_async_drivers.py`). Still refused: none of the other lanes has an awaitable to transfer it from. |
-| 172 | `select!` over futures | The python lane runs the first arm to settle and cancels the rest (SPEC 8.23.24). Not on the native lane: its reactor polls futures but has no `select!` front end, and handlers there would need the block form this reader refuses. |
-| 173 | `join!` over futures | Landed on the python lane (`gather` on one private loop). Not on the native lane, whose enqueue path is internal. |
-| 174 | `spawn` returning a handle | Landed on the python lane: the handle is an asyncio task, awaits its value, and refuses to run with no loop. The native lane can enqueue a task on its reactor but has no name for it. |
-| 175 | `sleep` with timeout on async work | `sleep_ms(...).await` landed, and a timeout is now expressible by racing a `sleep_ms` arm inside `select!`. There is no dedicated `timeout(duration, future)` helper on any lane. |
-| 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. |
-| 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. |
-| 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. |
-| 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. |
-| 195 | `Deref` | Landed for the operator: `*value` calls the type's own `deref` after the owned runtime wrappers (SPEC 8.23.25). Not modelled: auto-deref of method calls (`w.len()` where `Wrapper: Deref<Target = Vec<_>>`), deref coercion at call sites, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. |
-| 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. |
-| 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. |
-| 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. |
-| 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. |
-| 237 | `test --timeout` | Landed: the cases run in killable child processes and a shard that misses the deadline is killed with its process group and reported as a timeout (SPEC 8.23.26). `--parallel` shares the mechanism. |
-| 238 | `test --parallel` | Landed: the cases are sharded across child processes and the merged output matches a serial run, including failure order (SPEC 8.23.26). |
-| 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). |
-| 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. |
-| 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. |
-| fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). Fixing it needs width-aware arithmetic in the shared IR: the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
-| fuzz-2 | `usize` cast of a negative value | `-3 as usize` is rejected by the reference at run time (range check) while the lanes emit `int(-3)` and continues. The cast helper exists in the reference runtime, not in the shared IR, so agreeing means moving the range check into a lane-independent helper. |
-| fuzz-3 | Reference-side crash on `int(None)` | `reference_divergence 9e73128963db`: the reference translator computes `int()` of a `None` while settling a `let` type and raises `TypeError`. The lane prints the program's own output, so this is a defect in the reference, not a lane gap, and is recorded in `bugs.md` rather than fixed here. |
-| fuzz-4 | `#[extend]` on a type that is not a struct | Two extend blocks are now rejected above the lanes (E016), but the reference also rejects an extend whose target is an enum or a scalar; the lowering check only compares method names per owner, so those programs still reach a lane. |
+Every remaining row answers three questions: what was asked, what representation
+is missing (not what effort is missing), and what has to exist first. The last
+column names the SPEC section the promise lives in, or the precondition a
+prerequisite has to satisfy before the row can move — a row without either does
+not belong here.
+
+| Item | Request | Why it is still open | SPEC / precondition |
+| ---- | ------- | -------------------- | ------------------- |
+| 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but no language surface maps the name, so a native build of a program using `sleep_ms` would call an undefined function. | SPEC 8.23.24; first step is a name-mapping table in the native front end, and that cannot be verified here without `cargo`. |
+| 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations. | Precondition: a declaration-level rewrite with free-variable analysis, i.e. the same machinery as 130. |
+| 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. | Precondition: a scope model that survives a splice (today scopes are built per program, not per edit). |
+| 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. | Precondition: a source-line map from generated code back to `.poly` lines. |
+| 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. | Precondition: 147's line map, plus a reloadable translation unit. |
+| 172 | `select!` over futures | The python lane runs the first arm to settle and cancels the rest. The native lane has no `select!` front end: its reactor polls futures but nothing parses an arm list, and its handlers would need the block form this reader refuses. | SPEC 8.23.24; precondition is a native `select!` reader, not a scheduler. |
+| 174 | `spawn` returning a handle | Landed on the python lane: the handle is an asyncio task, awaits its value, and refuses to run with no loop. The native lane can enqueue a task on its reactor but has no language-level name for the handle. | SPEC 8.23.24; precondition is naming the reactor's task in the native front end. |
+| 175 | `sleep` with timeout on async work | `sleep_ms(...).await` landed, and a timeout is expressible by racing a `sleep_ms` arm inside `select!`. There is no dedicated `timeout(duration, future)` helper on any lane. | SPEC 8.23.24; it is a library surface over `select!`, so 172 gates the native half. |
+| 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. | Precondition: a rasteriser the project is willing to ship. |
+| 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. | Same as 177: the visualiser has no scene graph to serialise. |
+| 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. | Precondition: a request shape that carries two modules. |
+| 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. | Precondition: stable node ids in the IR, shared by the explainer and the page. |
+| 195 | `Deref` | Landed for the operator: `*value` calls the type's own `deref` after the owned runtime wrappers. Not modelled: auto-deref of method calls (`w.len()` where `Wrapper: Deref<Target = Vec<_>>`), deref coercion at call sites, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. | SPEC 8.23.25 says auto-deref and coercion are NOT modelled. First step is a receiver-adjustment pass in the type checker, not a codegen change. |
+| 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. | Precondition: the line map of 147. |
+| 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. | Precondition: a step callback from the runner (today it stops only at breakpoints). |
+| 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. | Precondition: one hook the interpreter, c99 and zig lanes all honour. |
+| 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. | Precondition: a trace format; replay then rides on 229's hooks. |
+| 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). | Precondition: 241's suspended frame. |
+| 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. | Precondition: 242. |
+| 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
+| fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). | Precondition: width-aware arithmetic in the shared IR — the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
+| fuzz-3 | Reference-side crash on `int(None)` | `reference_divergence 9e73128963db`: the reference translator computes `int()` of a `None` while settling a `let` type and raises `TypeError`. The lane prints the program's own output, so this is a defect in the reference, not a lane gap. | Recorded in `bugs.md`; it closes when the reference's type settling stops coercing `None`. |
 
 ## Audit, 2026-12-06
 
@@ -57,3 +57,38 @@ signature. The row's reason now says so. A misuse that the check cannot catch
 (arithmetic on the awaitable) used to print a bare host `TypeError`; the CLI
 now reports it as `E003` with an `await` hint, pinned by
 `tests/test_diagnostic_contract.py`.
+
+## Audit, 2026-12-22
+
+Six rows left the table because the work they described landed, and one row's
+reason was wrong rather than stale:
+
+- 171 (`async fn -> Result<T, E>`) and 173 (`join!`) landed on the python lane and
+  were already marked "Landed" — a landed row does not belong in a table of
+  skipped work, so both are gone.
+- 237 (`test --timeout`) and 238 (`test --parallel`) landed with the sharded
+  child-process runner; the table's own header says a landed item leaves.
+- fuzz-2 (`usize` cast of a negative value) landed: both the c99 and the zig lane
+  now call a checked helper, refuse with the reference's sentence
+  (`value -3 does not fit in usize (target width 64-bit)`) and exit 1, while the
+  other integer casts still wrap as the reference wraps them. Pinned by
+  `tests/test_cast_parity.py`.
+- fuzz-4 (`#[extend]` on a type that is not a struct) landed, and its reason was
+  factually wrong. `#[extend] impl Colour` and `#[extend] impl i64` run on the
+  reference (`1` and `6`) — it does **not** reject them — so the gap was in the
+  lanes, not in the reference: c99 spelled an enum receiver
+  `Pl_Colour::Red_name` and both lanes refused a scalar owner outright. Both
+  lanes now file methods under one key per owner (`Pl_Colour_name`,
+  `Pl_i64_double`), take `self` by the owner's own type, and agree with the
+  reference on struct, enum and scalar targets. Pinned by
+  `tests/test_extend_targets.py`.
+
+Two rows gained a SPEC reference and an explicit precondition (195, 172/174),
+because "not modelled" without the section that says so, or "still open"
+without what has to exist first, is a note rather than a reason.
+
+The same audit re-checked the awaitable path end to end: printing an awaitable
+used to print `<coroutine object work at 0x...>`, and every misuse left the
+coroutine unreferenced, so the interpreter printed a `RuntimeWarning` after the
+diagnostic. Printing is now the same `E003` as arithmetic, and the CLI closes
+the awaitables on the failing traceback so one mistake produces one block.

@@ -52,6 +52,10 @@ A requirement is marked Normative when it applies to both backends without platf
     - (c) be selectable by the user so that host-width behaviour remains available.
   - **2.4.13** A program that depends on a specific `usize` width MUST declare it explicitly (mechanism deferred to a later version).
   - **2.4.14** A `for` loop variable takes the element type produced by the iterator. A range over `usize` yields `usize`; a range over `i64` yields `i64`. No implicit conversion is inserted.
+  - **2.4.15** The c99 and zig lanes MUST enforce the 2.4.2 boundary the same way: a value that
+    does not fit the target `usize`/`isize` range at an explicit `as` MUST be refused at run
+    time with `value <v> does not fit in usize (target width 64-bit)` and a non-zero exit,
+    rather than wrapped by the host cast. Every other integer cast follows 2.5 and wraps.
 
 - **2.5** The additional integer types `i8`, `i16`, `i32`, `u8`, `u16`, `u32`, `u64`, `i128`, and `u128` MUST be supported. The implicit-conversion rules of 2.4.6 and the diagnostic requirements of 2.4.7 apply to all integer types (including `usize`, `isize`, and `i64`). Explicit `as` conversions between integer types MUST follow Rust semantics for truncation, wrapping, and sign interpretation. The Python backend enforces integer cast boundaries as documented in 8.1.
 - **2.6** Integer overflow behaviour MUST be documented per backend in Section 8.1. Cross-backend parity is not required.
@@ -1549,7 +1553,11 @@ This section is normative. Each entry MUST reference the requirement or platform
   MUST parse, binding to the value on its left (`work().await`, not only
   `await work()`). `await` MUST be legal inside an `async fn` and MUST be
   refused anywhere else with one sentence naming both the missing `async fn`
-  and `block_on`. A call to `async fn` MUST hand back a future rather than a
+  and `block_on`. Using the future itself where a value is expected — arithmetic
+  on it, printing it, calling a method on it, assigning it to a typed binding —
+  MUST be reported as `E003` with an `await` hint, never shown as
+  `<coroutine object ...>`, and the abandoned coroutine MUST be closed so no
+  `RuntimeWarning: ... was never awaited` follows the diagnostic. A call to `async fn` MUST hand back a future rather than a
   value. A future MUST be drivable from synchronous code (`block_on(future)`),
   two futures MUST be able to interleave (`join!(a, b)`), and a suspension point
   MUST exist that lets the other frame run (`yield_now().await`), because a
@@ -2699,7 +2707,10 @@ keyword.
 `#[extend] impl T { ... }` adds methods to a type from a later block. The
 attribute is accepted on an `impl` block and lowers like any other `impl`, so
 `p.method()` resolves the same way whether the method lives in the original
-`impl` or in an extension. Two extension blocks that declare the same method
+`impl` or in an extension. The target is the type, not only a struct: an enum
+keeps the enum's name as the method's owner (`Pl_Colour_name`, not the variant's
+path), and a scalar is filed under its spelling (`Pl_i64_double`) and takes
+`self` as that scalar. Two extension blocks that declare the same method
 for the same type are E016.
 
 ### 14.7 Units of measure

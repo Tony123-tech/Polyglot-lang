@@ -2935,6 +2935,18 @@ def _raise(value, *, line=None, col=None):
 
 def _runtime_print_text(value, debug=False):
     """Render one `print` value the way the native lane renders it."""
+    if inspect.iscoroutine(value) or inspect.isawaitable(value):
+        # Printing the awaitable itself is the same misuse as arithmetic on it:
+        # `<coroutine object work at 0x...>` is the object's address, not the
+        # function's result. Close it so the interpreter does not also warn
+        # that it was never awaited, then let the CLI name the mistake.
+        closer = getattr(value, "close", None)
+        if callable(closer):
+            closer()
+        raise TypeError(
+            "cannot print a coroutine: the value is an awaitable, "
+            "not the async function's result"
+        )
     if debug:
         return _runtime_debug(value)
     written = getattr(type(value), "__dict__", {}).get("fmt")

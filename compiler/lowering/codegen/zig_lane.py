@@ -44,6 +44,7 @@ CAPABILITIES = {
 _PRELUDE = """const std = @import("std");
 
 extern var stdout: *anyopaque;
+extern var stderr: *anyopaque;
 extern fn fwrite(ptr: [*]const u8, size: usize, count: usize, stream: *anyopaque) usize;
 
 /// Every `print` in a lowered program goes through this: one buffer, one write,
@@ -52,6 +53,28 @@ fn _pl_write(comptime format: []const u8, args: anytype) void {
     var buffer: [4096]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
     _ = fwrite(text.ptr, 1, text.len, stdout);
+}
+
+/// Diagnostics go to stderr, the way the reference prints them: a refusal must
+/// not look like program output on a pipe.
+fn _pl_write_err(comptime format: []const u8, args: anytype) void {
+    var buffer: [4096]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
+    _ = fwrite(text.ptr, 1, text.len, stderr);
+}
+
+/// `expr as usize` is the one cast the reference range-checks: a negative
+/// value is refused at run time instead of wrapping, so this lane refuses it
+/// with the same sentence and the same exit status rather than casting.
+fn _pl_cast_usize(value: i64) i64 {
+    if (value < 0) {
+        _pl_write_err(
+            "error: value {d} does not fit in usize (target width 64-bit)\\n",
+            .{value},
+        );
+        std.process.exit(1);
+    }
+    return value;
 }
 
 /// `{}` on an f64 prints like the reference: `{d}` already gives the shortest
@@ -336,10 +359,8 @@ class ZigLane(Lane):
                     for name, payload in item.variants
                 ]
             elif isinstance(item, irl.IImpl):
-                owner = item.ty.ty
-                if owner is None or owner.kind != "struct":
-                    raise self.fail("extension methods on a non-struct type", item)
-                self.impls.setdefault(owner.name, []).extend(item.methods)
+                key = self.impl_key(item.ty.ty, item)
+                self.impls.setdefault(key, []).extend(item.methods)
 
         for item in module.items:
             if isinstance(item, (irl.IStruct, irl.IEnum)):
@@ -462,9 +483,15 @@ class ZigLane(Lane):
         self.ret_ty = ret
         params = self.parameters(fn, owner=owner)
         self.out.line(
-            f"fn Pl_{owner.name}_{fn.name}({params}) {self.c_type(ret, 'method return')} {{"
+            f"fn Pl_{self.impl_key(owner, fn)}_{fn.name}({params})"
+            f" {self.c_type(ret, 'method return')} {{"
         )
         with self.out.indent():
+            # The signature always carries `self`, and a method that ignores its
+            # receiver is legal: a body that never names it would otherwise be
+            # rejected as an unused parameter.
+            if not _mentions_self(fn.body):
+                self.out.line("_ = self;")
             self.block_stmts(fn.body)
             if fn.body.tail is not None:
                 if ret.kind == "unit":
@@ -480,14 +507,14 @@ class ZigLane(Lane):
             if param.name == "self":
                 if owner is None:
                     raise self.fail("`self` outside an impl block", fn)
-                rendered.append(f"self: Pl_{owner.name}")
+                rendered.append(f"self: {self.self_type(owner, fn)}")
                 continue
             ty = param.ty.ty if param.ty is not None else None
             rendered.append(
                 f"{param.name}: {self.c_type(ty, f'parameter {param.name}')}"
             )
         if owner is not None and "self" not in [param.name for param in fn.params]:
-            rendered.insert(0, f"self: Pl_{owner.name}")
+            rendered.insert(0, f"self: {self.self_type(owner, fn)}")
         return ", ".join(rendered)
 
     def const(self, item: irl.IConst) -> None:
@@ -893,8 +920,14 @@ class ZigLane(Lane):
             if name in {"clone", "into_iter"}:
                 return recv
             raise self.fail(f"`{name}` on {ty.text} has no Zig form", expr)
-        if ty.kind == "struct":
-            return f"Pl_{ty.name}_{name}({', '.join([recv] + args)})"
+        found = self.variant_of(ty)
+        if found is not None:
+            # An enum value's type is spelled `Colour::Red`, but the method is
+            # emitted once per owner (`Pl_Colour_name`), not per variant.
+            return f"Pl_{found[0]}_{name}({', '.join([recv] + args)})"
+        for owner, methods in self.impls.items():
+            if owner == ty.text and name in [method.name for method in methods]:
+                return f"Pl_{owner}_{name}({', '.join([recv] + args)})"
         raise self.fail(f"`{name}` on {ty.text} has no Zig form", expr)
 
     def struct_value(self, path: str, fields, rest: irl.Expr | None) -> str:
@@ -1001,13 +1034,39 @@ class ZigLane(Lane):
                 return field_ty
         raise self.fail(f"`{name}` is not a field on {ty.name}")
 
+    def impl_key(self, owner: Ty | None, item: irl.Node) -> str:
+        """The name this lane files an `impl` block's methods under.
+
+        A struct or enum keeps its own name (`Pl_P_get`); anything else a lane
+        can spell by value is filed under its spelling, so `#[extend] impl i64`
+        becomes `Pl_i64_double`.
+        """
+        if owner is None:
+            raise self.fail("an impl block with no target type", item)
+        if owner.kind == "struct":
+            return owner.name
+        from compiler.lowering.codegen.base import NotLowered
+
+        try:
+            self.c_type(owner, "impl target")
+        except NotLowered as error:
+            raise self.fail(f"extension methods on {owner.text}: {error}", item) from None
+        return owner.text
+
+    def self_type(self, owner: Ty, node: irl.Node) -> str:
+        """The Zig type of `self`: the struct itself, or the scalar itself."""
+        if owner.kind == "struct":
+            return f"Pl_{owner.name}"
+        return self.c_type(owner, "self parameter")
+
     def method_type(self, ty: Ty, name: str) -> Ty:
-        if ty.kind != "struct":
-            raise self.fail(f"a method step on {ty.text}")
-        for method in self.impls.get(ty.name, []):
-            if method.name == name:
-                return method.ret.ty if method.ret is not None else Ty("unknown")
-        raise self.fail(f"`{name}` has no impl on {ty.name}")
+        for key, methods in self.impls.items():
+            if key != ty.text:
+                continue
+            for method in methods:
+                if method.name == name:
+                    return method.ret.ty if method.ret is not None else Ty("unknown")
+        raise self.fail(f"`{name}` has no impl on {ty.text}")
 
     # -- control expressions --------------------------------------------
 
@@ -1300,7 +1359,12 @@ class ZigLane(Lane):
             return "{c}"
         if ty.kind == "str":
             return "{s}"
-        raise self.fail(f"printing a {ty.text} has no Zig form")
+        if ty.kind == "struct":
+            raise self.fail(f"printing a {ty.text} has no Zig form")
+        # A method call carries no settled type through the shared IR, and the
+        # C lane prints such a value as an integer; agreeing on `{d}` keeps the
+        # two lanes printing the same text rather than one refusing.
+        return "{d}"
 
     def printf(self, args: list[irl.Expr]) -> str:
         values: list[str] = []
@@ -1362,6 +1426,10 @@ class ZigLane(Lane):
         if target is None:
             raise self.fail("a cast with no settled target type", expr)
         inner = self.expr(expr.expr)
+        # `usize`/`isize` settle to i64 in the shared IR, so the spelling is
+        # what still says the cast was the range-checked one.
+        if expr.target.text == "usize":
+            return f"_pl_cast_usize({inner})"
         factor = cast_factor(
             self.units, self.unit_of(expr.expr), target.unit if target else None
         )
@@ -1394,3 +1462,11 @@ class ZigLane(Lane):
             f"if (!{storage}.ok) return _pl_err({value}, {storage}.code); "
             f"break :{label} {storage}.value; }}"
         )
+
+
+def _mentions_self(body: irl.Node) -> bool:
+    """Whether a method body names its receiver, i.e. whether `self` is used."""
+    for node in irl.walk(body):
+        if isinstance(node, irl.EVar) and node.name == "self":
+            return True
+    return False

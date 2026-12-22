@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import inspect
 import json
 import math
@@ -27,6 +28,7 @@ import shutil
 import sys
 import time
 import traceback
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -3827,6 +3829,36 @@ def _extract_cfg(argv: list[str]) -> tuple[list[str], list[str]]:
     return rest, values
 
 
+def _close_abandoned_coroutines(error: BaseException | None = None) -> None:
+    """Close awaitables a failed program left in its frames, quietly.
+
+    A misuse such as arithmetic on an awaitable abandons the coroutine it
+    created. Destroying it at interpRebter shutdown would print
+    `RuntimeWarning: coroutine 'work' was never awaited` after the diagnostic,
+    which reads like a second problem. `close` is idempotent, so the frames on
+    the failing traceback are walked and every awaitable in them closed, then
+    anything still unreferenced is collected under a filter.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        tb = error.__traceback__ if error is not None else None
+        while tb is not None:
+            frame = tb.tb_frame
+            for value in list(frame.f_locals.values()):
+                if inspect.isawaitable(value):
+                    closer = getattr(value, "close", None)
+                    if callable(closer):
+                        try:
+                            closer()
+                        except Exception:  # noqa: S110 - closing twice is legal
+                            # A coroutine that is already finished or closed raises
+                            # here; either state is the one this cleanup wanted,
+                            # so the exception carries no information.
+                            pass
+            tb = tb.tb_next
+        gc.collect()
+
+
 def main(argv: list[str] | None = None) -> int:
     # The host interpreter floor (SPEC 9.9) is checked before argument parsing
     # so an unsupported Python never reaches the lexer or a decorator that
@@ -3860,6 +3892,7 @@ def main(argv: list[str] | None = None) -> int:
             verbose=getattr(args, "verbose", False),
             error_format=getattr(args, "error_format", "text"),
         )
+        _close_abandoned_coroutines(error)
         return 2 if args.command == "compile" else 1
     except BrokenPipeError:
         # `polyglot ... | head` closes the pipe while output is still being
@@ -3885,6 +3918,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.command == "compile" and isinstance(error, UntrustedCompileError):
             return 2
+        _close_abandoned_coroutines(error)
         return 1
 
 

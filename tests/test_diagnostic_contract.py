@@ -173,3 +173,64 @@ def test_a_host_that_cannot_run_a_lane_is_not_a_code() -> None:
     host = JITUnavailableError("the JIT backend requires macOS on Apple Silicon")
     assert getattr(host, "code", None) is None
     assert _format_five_line_english(host).splitlines()[0].startswith("error:")
+
+
+# ---------------------------------------------------------------------------
+# Printing an awaitable is the same misuse as arithmetic on one
+# ---------------------------------------------------------------------------
+
+AWAITABLE_MISUSES = {
+    "arithmetic": """
+async fn work() -> i64 { 41 }
+fn main() {
+    let f = work();
+    let x = f + 1;
+    println(x);
+}
+""",
+    "print": """
+async fn work() -> i64 { 41 }
+fn main() {
+    println(work());
+}
+""",
+    "method": """
+async fn work() -> i64 { 41 }
+fn main() {
+    let f = work();
+    println(f.len());
+}
+""",
+    "annotation": """
+async fn work() -> i64 { 41 }
+fn main() {
+    let f = work();
+    let g: i64 = f;
+    println(g);
+}
+""",
+}
+
+
+@pytest.mark.parametrize("name", sorted(AWAITABLE_MISUSES))
+def test_every_awaitable_misuse_reports_one_clean_block(
+    tmp_path, capsys, name: str
+) -> None:
+    """One E003 block, no coroutine repr, no `never awaited` warning.
+
+    Printing an awaitable used to print `<coroutine object work at 0x...>`, and
+    every misuse left the coroutine unreferenced, so the interpreter added
+    `RuntimeWarning: coroutine 'work' was never awaited` after the diagnostic —
+    a second, host-shaped problem in front of the one the user has.
+    """
+    from api.cli import main
+
+    path = tmp_path / f"{name}.poly"
+    path.write_text(AWAITABLE_MISUSES[name].lstrip(), encoding="utf-8")
+    assert main(["run", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert "error[E003]" in captured.err
+    assert "await" in captured.err
+    assert "coroutine object" not in captured.out + captured.err
+    assert "RuntimeWarning" not in captured.err
+    assert "never awaited" not in captured.err
