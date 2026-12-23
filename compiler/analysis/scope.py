@@ -106,6 +106,10 @@ class Binding:
     node: object | None = None
     kind: str = "local"
     uses: list[ast.Ident] = field(default_factory=list)
+    #: The declared type node, when the binding site carried one: a `let`'s
+    #: `ty`, a parameter's `ty`. `None` is the honest answer for `let x = 1;`,
+    #: whose type no declaration states.
+    annotation: object | None = None
 
     @property
     def line(self) -> int | None:
@@ -127,12 +131,14 @@ class Binding:
 class Scope:
     """One lexical scope: the bindings it introduces and the scope enclosing it."""
 
-    __slots__ = ("bindings", "parent", "registry")
+    __slots__ = ("bindings", "owner", "parent", "registry")
 
     def __init__(
         self, parent: Scope | None = None, registry: list[Binding] | None = None
     ) -> None:
         self.parent = parent
+        #: The function this scope belongs to, for hover text like "in `main`".
+        self.owner: str | None = None
         self.bindings: dict[str, Binding] = {}
         # Every `Scope` under one resolver appends to the same list, which is how
         # `bindings()` returns one flat, in-walk-order answer without a second
@@ -144,11 +150,17 @@ class Scope:
         return set(self.bindings)
 
     def bind(
-        self, name: str, node: object | None = None, kind: str = "local"
+        self,
+        name: str,
+        node: object | None = None,
+        kind: str = "local",
+        annotation: object | None = None,
     ) -> Binding | None:
         if not name or name == "_":
             return None
-        binding = Binding(name=name, scope=self, node=node, kind=kind)
+        binding = Binding(
+            name=name, scope=self, node=node, kind=kind, annotation=annotation
+        )
         self.bindings[name] = binding
         self.registry.append(binding)
         return binding
@@ -173,19 +185,27 @@ def _is_type(value: object) -> bool:
     return isinstance(value, ast.Type)
 
 
-def _bind_pattern(pattern: object, scope: Scope, kind: str = "local") -> None:
-    """Bind every name a pattern introduces, including `x @ inner` and nesting."""
+def _bind_pattern(
+    pattern: object, scope: Scope, kind: str = "local", annotation: object = None
+) -> None:
+    """Bind every name a pattern introduces, including `x @ inner` and nesting.
+
+    `annotation` travels down unchanged: `let (a, b): (i64, i64) = p;` states the
+    tuple's type, not each name's, so attaching it to `a` and `b` would be a
+    guess. It rides along for a single-name pattern, where it is exact.
+    """
     if isinstance(pattern, ast.PatIdent):
-        scope.bind(pattern.name, pattern, kind)
+        scope.bind(pattern.name, pattern, kind, annotation)
     elif isinstance(pattern, ast.PatBinding):
-        scope.bind(pattern.name, pattern, kind)
+        scope.bind(pattern.name, pattern, kind, annotation)
         _bind_pattern(pattern.inner, scope, kind)
     elif isinstance(pattern, ast.Node):
+        single = len(_children(pattern)) == 1
         for item in _children(pattern):
-            _bind_pattern(item, scope, kind)
+            _bind_pattern(item, scope, kind, annotation if single else None)
     elif isinstance(pattern, (list, tuple)):
         for item in pattern:
-            _bind_pattern(item, scope, kind)
+            _bind_pattern(item, scope, kind, annotation if len(pattern) == 1 else None)
 
 
 def _pattern_names(pattern: object, names: set[str]) -> None:
@@ -283,8 +303,9 @@ class Resolver:
     def _item(self, item: object, scope: Scope) -> None:
         if isinstance(item, ast.FnDecl):
             inner = scope.child()
+            inner.owner = item.name
             for parameter in item.params:
-                _bind_pattern(parameter.pattern, inner, "param")
+                _bind_pattern(parameter.pattern, inner, "param", parameter.ty)
             for generic in item.generics:
                 inner.bind(generic.name, generic, "generic")
             if item.body is not None:
@@ -323,7 +344,7 @@ class Resolver:
             # `let x = x;` is the shadowing Rust refuses, not a silent alias.
             if statement.value is not None:
                 self._walk(statement.value, scope)
-            _bind_pattern(statement.pattern, scope, "local")
+            _bind_pattern(statement.pattern, scope, "local", statement.ty)
             if statement.else_branch is not None:
                 self._block(statement.else_branch, scope)
             return
@@ -367,8 +388,8 @@ class Resolver:
             return
         if isinstance(node, ast.Closure):
             inner = scope.child()
-            for pattern, _annotation in node.params:
-                _bind_pattern(pattern, inner, "param")
+            for pattern, annotation in node.params:
+                _bind_pattern(pattern, inner, "param", annotation)
             self._walk(node.body, inner)
             return
         if isinstance(node, ast.For):

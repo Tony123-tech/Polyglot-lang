@@ -1328,6 +1328,30 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.309** Hover on a name the scope walk binds answers three things and
+  admits when it cannot answer the second: the declaration it would be written
+  as (`let x: i64`), the kind of binder (`local`, `param`, `catch`, …), and the
+  function the binder lives in, plus the declaration's line and column. The type
+  comes from the `let` or parameter annotation the `Binding` now carries, not
+  from inference, so an unannotated `let x = 1;` says `no type annotation; the
+  type is whatever codegen infers` rather than guessing `i64`. A pattern that
+  binds more than one name drops the annotation (`let (a, b): (i64, i64) = p;`
+  states the tuple's type, not `a`'s), and an `item` still uses its `Symbol`
+  card — hover does not grow a second, weaker description of a function. See
+  10.306, 10.308, 11.81.
+- **10.308** `compiler/analysis/spans.py` maps a text offset to the node, and the
+  binding, it lands on. `offset_of()`/`position_of()` convert between a one-based
+  `(line, column)` and a character offset — characters, not bytes and not UTF-16
+  units, so a line holding CJK text keeps its columns; `spans()` lists every node
+  the parser gave a span to, and `innermost_at()`/`chain_at()` answer the
+  smallest containing node and the enclosing chain. `binding_at_offset()` matches
+  the *name's* extent, not the declaration node's span: a function's span runs
+  from `fn` to its closing brace, so span containment would answer the function
+  for a cursor sitting on a local. Two limits are stated: a node the parser left
+  without a span is reachable only through its `(line, col)`, and a name spelled
+  inside a `Path` or a macro payload is not a binding of this walk (10.305).
+  Absolute spans stay in the AST; only `Located.start`/`end` cross this seam, so
+  an edit must still be spliced and re-checked by its caller.
 - **10.307** A loop used as a value (`let x = for i in 0..3 { i };`, the same
   for `while`, `while let` and `loop`) is refused by the c99 lane with
   `a loop used as a value`, naming the binding. The reference types a loop as
@@ -2230,6 +2254,17 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.81** The language server answers hover for a local, and asks by offset.
+  A local has no `Symbol`, so hover on `x` in `x + 1` used to say nothing; it now
+  states the declaration, the binder kind, the enclosing function and the
+  declaration position, and it declines the type question instead of inventing
+  one when the `let` carries no annotation (10.309). `definition`,
+  `references`, `rename` and hover all locate their binding through
+  `spans.binding_at_offset()` (10.308) rather than by passing a column: an editor
+  position is UTF-16 and a column here is a character count, so a line with a
+  character outside the BMP would have put the two out of step. The
+  public surface is unchanged — this closes the gap between what `definition`
+  already knew and what hover was willing to say. See 10.306, 11.80.
 - **11.80** The scope walk now answers *which* binding a use means, and the
   language server uses that answer. `definition` on a local variable used to
   return nothing — `Symbol` knows module declarations only — and `rename` had to

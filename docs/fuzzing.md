@@ -494,8 +494,18 @@ here.
 - Mutations sometimes produce programs that are type-invalid; those land in
   `reference_refused` or `oracle_hole` and do not inflate the bug count.
 - Four `c99:*` labels — `expr_while`, `expr_for`, `expr_loop`, `expr_while_let`
-  — stay uncovered even with `--emit-lanes c99`: they only fire for a loop in
-  expression position, and the front end refuses that construct with `E003`
-  before any lane sees it. The same is true of a value-position loop in the
-  reference, so no generator change can reach them; they are dead branches in
-  the lane until the language decides `let x = loop { … }` is legal.
+  — are **unreachable**, not merely uncovered, and the store will keep reporting
+  them until the language changes. They fire only for a loop in value position,
+  and the front end refuses that with `E003 type mismatch: expected i64, found ()`
+  before any lane sees it (SPEC 10.307 records the c99 lane's matching refusal,
+  which exists because the lane used to emit `void x = ({ … })` when it was
+  reached by hand). No generator change can reach them: a mutation that produced
+  `let x = for i in 0..3 { i };` would land in `reference_refused`, not in a
+  hit. They are dead branches in the lane until `let x = loop { … }` becomes a
+  legal program.
+- Three more `c99:` labels — `expr_block`, `block_to_lines`, `printf_value` — are
+  reachable and do fire under `--emit-lanes c99`, but `_verifiable()` excludes
+  `emit_hits` from the ledger, so they never appear as verified. That exclusion
+  is the report being honest about what it measured: emitting a construct is not
+  the same evidence as running it, and the three would otherwise inflate the
+  coverage number by three cases of "the lane printed the right C".

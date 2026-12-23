@@ -996,3 +996,60 @@ def test_initialize_advertises_references() -> None:
     state = ServerState()
     result = handle_request(state, "initialize", {"capabilities": {}})
     assert result["capabilities"]["referencesProvider"] is True
+
+
+TYPED_LOCALS = """fn main() -> i64 {
+    let total: i64 = 1;
+    let plain = 2;
+    total + plain
+}
+"""
+
+
+def test_hover_on_a_local_states_its_declared_type_and_where_it_came_from() -> None:
+    state = _open(TYPED_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/hover",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 3, "character": 5},
+        },
+    )
+
+    value = result["contents"]["value"]
+    assert "let total: i64" in value
+    assert "(local)" in value
+    assert "in `main`" in value
+    assert "declared at line 2" in value
+
+
+def test_hover_on_an_unannotated_local_says_so_instead_of_guessing() -> None:
+    state = _open(TYPED_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/hover",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 3, "character": 12},
+        },
+    )
+
+    value = result["contents"]["value"]
+    assert "let plain" in value
+    assert "no type annotation" in value
+
+
+def test_hover_on_a_function_still_uses_the_symbol_card() -> None:
+    state = _open(TYPED_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/hover",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 0, "character": 4},
+        },
+    )
+
+    assert "main" in result["contents"]["value"]
+    assert "(local)" not in result["contents"]["value"]

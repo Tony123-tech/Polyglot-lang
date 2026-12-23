@@ -1,5 +1,23 @@
 # Changelog
 
+Hover answers "what type is this, and where did it come from":
+
+- `compiler/analysis/spans.py` is the one place an offset becomes a position and
+  a node: `offset_of()`/`position_of()` (characters, not bytes), `spans()`,
+  `innermost_at()`, `chain_at()`, and `binding_at_offset()`. The last one matches
+  the *name's* extent, not the declaration node's span — a function's span runs
+  to its closing brace, so span containment alone answered the function for a
+  cursor on a local.
+- `Binding` now carries the declared type (`let x: i64`, a parameter's `ty`) and
+  the scope it belongs to carries the enclosing function's name. Hover on a local
+  states `let x: i64`, the binder kind, the function and the declaration line; an
+  unannotated `let x = 1;` says `no type annotation; the type is whatever codegen
+  infers` instead of guessing. A multi-name pattern drops the annotation, because
+  `let (a, b): (i64, i64)` types the tuple, not `a`.
+- `definition`, `references`, `rename` and hover all locate their binding by
+  character offset now, so a line holding a character outside the BMP no longer
+  risks a column/UTF-16 mismatch.
+
 The C lane refuses a loop used as a value:
 
 - `let x = for i in 0..3 { i };` (and `while`/`while let`/`loop` in that

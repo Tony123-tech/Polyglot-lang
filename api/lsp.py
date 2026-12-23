@@ -20,6 +20,7 @@ from urllib.request import url2pathname
 
 from api.symbols import Symbol, hover_markdown, index_program, resolve
 from api.visualizer import diagnostic, lsp_position_to_offset, span_to_lsp_range
+from compiler.core import ast_nodes as ast
 from compiler.core.ast_nodes import (
     ConstDecl,
     EnumDecl,
@@ -379,16 +380,20 @@ def _binding_of(text: str, position: dict[str, Any]) -> Any:
     definition to jump to and a rename had to be lexical across the whole file.
     `compiler.analysis.scope` answers which binding a use means; this is the one
     place the LSP asks it, so definition, references and rename agree.
+
+    The question is asked by character offset, not by column: an editor position
+    is UTF-16 and a column here is a character count, so a line holding a
+    non-BMP character would put the two out of step. `spans.binding_at_offset()`
+    converts once, in one place.
     """
     found = _token_at(text, position)
     if found is None:
         return None
-    _word, line, col = found
     try:
         program = _parse_document(text)
-        from compiler.analysis.scope import binding_at
+        from compiler.analysis.spans import binding_at_offset
 
-        return binding_at(program, line, col + 1)
+        return binding_at_offset(program, text, _position_to_offset(text, position))
     except Exception:
         return None
 
@@ -517,7 +522,87 @@ def _imported_definition(
     return None
 
 
+def _type_text(text: str, ty: Any) -> str:
+    """The source spelling of a type node, falling back to a reconstruction.
+
+    The parser attaches a span to most type nodes, so slicing the document is
+    exact and costs nothing; the reconstruction is for the ones it does not, and
+    it only ever describes shapes the AST names outright.
+    """
+    span = getattr(ty, "span", None)
+    if isinstance(span, tuple) and len(span) == 2:
+        start, end = span
+        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end:
+            slice_ = text[start:end].strip()
+            if slice_:
+                return slice_
+    if isinstance(ty, ast.TypeName):
+        if ty.args:
+            inner = ", ".join(_type_text(text, arg) for arg in ty.args)
+            return f"{ty.name}<{inner}>"
+        return ty.name
+    if isinstance(ty, ast.TypeRef):
+        return (
+            f"&mut {_type_text(text, ty.inner)}"
+            if ty.mutable
+            else (f"&{_type_text(text, ty.inner)}")
+        )
+    if isinstance(ty, ast.TypeSlice):
+        return f"[{_type_text(text, ty.inner)}]"
+    if isinstance(ty, ast.TypeTuple):
+        return "(" + ", ".join(_type_text(text, item) for item in ty.elems) + ")"
+    if isinstance(ty, ast.TypeUnit):
+        return "()"
+    return "?"
+
+
+def _binding_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
+    """Hover for a name a scope binds: its kind, its type, where it came from.
+
+    A module-level name already has a `Symbol` card, which states the whole
+    declaration. A local has no symbol at all — it is not a program-level
+    declaration — so without this the hover on `x` in `x + 1` said nothing, and
+    the one question worth asking there (what type is `x`?) had no answer in the
+    editor even though the declaration one line up spells it.
+    """
+    binding = _binding_of(text, position)
+    if binding is None or binding.kind == "item":
+        return None
+    line = getattr(binding.node, "line", None)
+    col = getattr(binding.node, "col", None)
+    if line is None or col is None:
+        return None
+    annotation = getattr(binding, "annotation", None)
+    if annotation is not None:
+        declared = f"let {binding.name}: {_type_text(text, annotation)}"
+        shown = _type_text(text, annotation)
+    else:
+        declared = f"let {binding.name}"
+        shown = None
+    where = binding.scope
+    while where is not None and where.owner is None:
+        where = where.parent
+    owner = getattr(where, "owner", None)
+    body = f"```polyglot\n{declared}\n```\n`{binding.name}` ({binding.kind})"
+    if owner:
+        body += f" in `{owner}`"
+    body += f", declared at line {line}, column {col}"
+    if shown is None:
+        body += "\n\nno type annotation; the type is whatever codegen infers"
+    word_range = None
+    found = _token_at(text, position)
+    if found is not None and found[0] == binding.name:
+        word_range = _name_range(found[0], found[1], found[2])
+    return {
+        "contents": {"kind": "markdown", "value": body},
+        "range": word_range or _name_range(binding.name, line, col),
+    }
+
+
 def _symbol_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
+    local = _binding_hover(text, position)
+    if local is not None:
+        return local
     resolved = _resolve_at(text, position)
     if resolved is None:
         return None
