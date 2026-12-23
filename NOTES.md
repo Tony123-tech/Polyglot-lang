@@ -7528,3 +7528,86 @@ mismatch between a compiler that refuses and a lane that runs.
 - Gen-template: none
 - Template-note: the case needs a negative constant bound to an unsigned annotation; `test_a_negative_constant_does_not_fit_an_unsigned_type` is the template
 <!-- END BUG -->
+
+
+## `int()` of a wrapper is a front-end refusal, and a cast the lanes never had
+
+The 2-hour exploration on the Mac ended with two fingerprints and one shape:
+`int()` handed an `Option`. `0d96349493cf` died inside the reference with
+`TypeError: int() argument must be ... not '_Option'`; `9e73128963db` mutated a
+block until the wrapper went in through an `if`. Both were stored as
+`reference_divergence`, and neither diverged in any useful sense — the lane
+printed what the program printed, and the reference crashed on a program the
+checker had no opinion about.
+
+**The checker had no opinion because it does not know `int`.** `_infer_call`
+resolves user signatures, then the print family, then falls through to an
+unknown callee and answers `None`. `int` and `float` are not signatures; they
+are builtins the reference reaches through Python's own `int()`/`float()` at
+lowering time. So `let b = int(a)` where `a: Option<i64>` inferred clean and
+`check` exited 0. The same question had already been answered once for
+conditions — `_require_condition` reports through an origin that `api/cli.py`
+trusts for the `help:` line — so the conversion check is the same mechanism,
+not a new one: `_SCALAR_CONVERSIONS` names the two functions, `_require_convertible`
+infers the arguments first (so a bad argument still gets its own diagnostic
+first) and reports through origin `conversion` when the resolved base is
+`Option` or `Result`. A user `fn int(x: i64) -> i64` shadows it, because the
+branch is guarded by `name not in self.signatures`; that case prints 5, and a
+test pins it.
+
+**The lanes did not have the feature at all.** That only became visible after
+the front end started refusing, because the two new fuzz seeds wrote the legal
+shapes: `int(n)` after `unwrap()`, `float(n) / 2.0`, `int(a)` out of a `match`.
+`fast_fuzz --baseline` reported `candidate:c99_build` on the first run — c99
+emitted `int(n)` where `n` is a `long long`, and `case.c:84` was
+`expected ')' before 'n'`. The lane had been treating `int` as an identifier,
+not a conversion, because nothing had ever asked it to. c99 now casts to the
+target type; zig goes through `@as(i64, ...)`, `@intFromFloat` or
+`@floatFromInt` depending on the argument's own kind; both refuse a string
+argument with `` `int()` of a string has no C form `` rather than emitting a
+cast the C compiler will reject for a different reason.
+
+That exposed a second, quieter defect: `println!("{}", float(n))` printed
+`140731020808360` on c99. The format picker asks the expression for its type,
+`ECall` had no `int`/`float` branch, so the type was unknown and the fallback
+was `%lld` for a `double`. `compiler/lowering/types.py` now types the call:
+`int` is `I64`, `float` is `F64`. Both lanes print `2.5` after that.
+
+**The fuzz funnel was comparing programs the CLI refuses.** `evaluate()`
+applied the passes `run` always applies — byte-string expansion, inline args,
+constant folding — and then ran both sides. It never applied
+`typecheck_assignment_diagnostics`, which is what `_precheck_types` calls, so a
+program `check` rejects was scored as a divergence whenever a lane produced
+output. That is the mechanism behind the same class of noise `fold_constants`
+fixed for the unsigned-constant bug, one layer up. `_front_end_refusal` now
+runs at the end of that block and returns `refused_by_front_end` with the
+diagnostic as its detail, which is why replaying `0d96349493cf` reports
+`both_refuse`.
+
+The alternative was to read a reference `TypeError` as `oracle_hole`. That was
+written and reverted: `oracle_hole` already means "both sides hit a hole", and
+reclassifying one side's crash would have hidden a real reference defect if one
+appeared. The funnel should not decide which side is right; it should not be
+comparing a program the front end rejects.
+
+<!-- BUG: conversion-of-a-wrapper -->
+- Area: front end (`compiler/types/framework.py`) and the CLI's help table
+- Symptom: `let a: Option<i64> = Some(1); let b = int(a);` passed `check` and reached the reference, which raised a bare `TypeError`; fuzz stored it as `reference_divergence 0d96349493cf`
+- Root: `_infer_call` knew signatures, the print family and nothing else, so `int`/`float` resolved as unknown callees and the wrapper was never looked at
+- Fixed: true
+- Fix-commit: 84890bc
+- Note-section: `int()` of a wrapper is a front-end refusal, and a cast the lanes never had
+- Gen-template: none
+- Template-note: the case needs `int()` or `float()` applied to an `Option`/`Result` binding; `test_an_option_into_int_is_refused_by_check_and_run` is the template
+<!-- END BUG -->
+
+<!-- BUG: lane-conversion-cast -->
+- Area: c99 and zig `expr_call`, plus the shared type of a conversion call
+- Symptom: `int(n)` where `n` is a `long long` emitted `int(n)` into C (`expected ')' before 'n'`), and `println!("{}", float(n))` printed `140731020808360`
+- Root: neither lane knew `int`/`float` as conversions, and `ECall` had no type for them, so the format picker fell back to `%lld` for a `double`
+- Fixed: true
+- Fix-commit: 84890bc
+- Note-section: `int()` of a wrapper is a front-end refusal, and a cast the lanes never had
+- Gen-template: none
+- Template-note: the case needs a numeric conversion whose result is printed; `test_int_of_float_truncates` is the template
+<!-- END BUG -->
