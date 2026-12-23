@@ -8361,3 +8361,68 @@ a value type. That redesign is still open, so row 23 stays.
 needs a representation the tree does not have (a Rust future, a rename-based
 splice, a process protocol, a rasteriser, deref coercion at a call site, a
 suspension frame, width-aware arithmetic). The table says which.
+
+**Remaining rows.** Twelve: 23, 147, 172, 174, 175 (native), 177, 195, 229
+(native), 242, 243, 245, fuzz-1. Each needs a representation the tree does not
+have (a Rust future, a process protocol, a rasteriser, deref coercion at a
+call site, a suspension frame, width-aware arithmetic). The table says which.
+
+## A rename that had to agree with itself
+
+The scope walk made `rename` in the language server possible, and the command
+line was still stuck with a lexical `rename`: replace the token everywhere, be
+careful, hope. The gap was never "how do I replace text" — it was "how do I know
+the replacement was the one I meant".
+
+So `refactor --rename --at` answers that question instead of asserting it. The
+edits come from one binding's declaration extent and its use list, which is why
+a same-spelling local in the next function is untouched and a `"x"` inside a
+string is not even a candidate. Then the spliced text is parsed again and walked
+again, and the *binding signature* — every binding as `(name, kind, use count)` —
+has to equal the old signature with exactly one name swapped. Anything else and
+nothing is written; the file does not get a half-applied edit to apologise for.
+
+Two details are worth keeping:
+
+- Applying edits right to left is not an optimisation, it is what keeps earlier
+  offsets valid. Left to right, renaming `x` to `total` shifts every later
+  offset by four and the second edit lands in the wrong place — the kind of bug
+  that only shows up when a name appears twice, which is when a rename is used.
+- Refusing a name that is already bound in that scope is not politeness. A
+  rename onto `y` would not rename anything; it would shadow, and the program
+  would compile and mean something else.
+
+The old whole-file `rename` command stays, and it is not redundant: an `item`'s
+uses include `Path` segments the scope walk does not read, so a scope-aware
+rename of a function would silently miss `mod::fn`. Two commands, two honest
+capabilities, and `--at` is the one that cannot rename the wrong `x`.
+
+## The bool that printed as a number
+
+Deep mode finally ran the zig lane, which is why it is slow, and while it was
+there it compared C stdout: `c='1\n' python='true\n'`.
+
+`println!("{}", true)` lowered to `printf("%d\n", true)`. The type was never in
+doubt — the argument's `ty` is `bool` at the print site — the conversion table
+simply had `%d` for it, and in C a `_Bool` promotes to `int` and prints as `1`.
+Every other display path already spelled the word: a bool inside a struct's
+`{:?}` printed `true`, so the language was already consistent and only this one
+call site was not.
+
+The fix is `%s` over `((value) ? "true" : "false")`, chosen because it keeps the
+format string and the argument in the same order and needs no buffer. What made
+it a bug rather than a preference is that the reference and the lane disagreed
+about what the *same program prints* — the one claim the differential fuzzer
+exists to test, and the reason a 12 000-case deep run is worth 12 000 explore
+cases.
+
+<!-- BUG: c99-bool-prints-as-a-number -->
+- Area: c99 lane (`compiler/lowering/codegen/c99_lane.py`, `conversion` and `printf_value`)
+- Symptom: `println!("{}", true)` printed `1` from the C lane while the reference printed `true`; `println!("{} {}", true, false)` printed `1 0`
+- Root: the conversion table answered `%d` for `bool`, so a `_Bool` promoted to `int` and `printf` wrote the number; every other display path (struct `{:?}`, the python lane) already spelled `true`/`false`
+- Fixed: true
+- Fix-commit: 96547a9
+- Note-section: The bool that printed as a number
+- Gen-template: none
+- Template-note: the shape is `println!("{}", <bool>)`; `test_a_bool_prints_as_a_word_on_the_c_lane` in `tests/test_lane_units.py` compiles and runs the C, so the test fails if the conversion regresses
+<!-- END BUG -->
