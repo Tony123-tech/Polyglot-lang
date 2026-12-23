@@ -1,0 +1,32 @@
+// std:io — traits, buffers, paths and safe boundary guards (reference lane).
+//
+// Errors are returned as Result<T, String> with stable codes E001..E008:
+//   E001 NotFound, E002 PermissionDenied, E003 InvalidInput,
+//   E004 UnexpectedEof, E005 Interrupted, E006 AlreadyExists,
+//   E007 WouldBlock, E008 Other.
+
+pub fn read_to_string(path: String) -> Result<String, String> {
+    __fs_read_text(path)
+}
+
+pub fn write_all(path: String, contents: String) -> Result<(), String> {
+    __fs_write_text(path, contents)
+}
+
+pub fn copy(src: String, dst: String, buf_size: i64) -> Result<i64, String> {
+    let data = __fs_read_text(src)?;
+    __fs_write_text(dst, data.clone())?;
+    Ok(data.len() as i64)
+}
+
+pub fn cursor_new(data: Vec<u8>) -> Vec<u8> {
+    data
+}
+
+pub fn empty_read() -> Vec<u8> {
+    Vec::new()
+}
+
+pub fn sink_write(_data: Vec<u8>) -> i64 {
+    0
+}

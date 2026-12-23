@@ -24,6 +24,8 @@ MODULES = (
     "numpy",
     "linalg",
     "random",
+    "io",
+    "hash",
     "gui",
     "prelude",
 )

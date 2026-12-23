@@ -1,0 +1,8 @@
+// std:yaml — YAML API surface (reference lane, parser pending).
+pub fn parse(text: String) -> Result<String, String> {
+    Err("yaml parser not implemented".to_string())
+}
+
+pub fn stringify(value: String) -> String {
+    value
+}

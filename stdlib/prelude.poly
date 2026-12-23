@@ -11,6 +11,8 @@ include!("std:math");
 include!("std:algo");
 include!("std:str_utils");
 include!("std:fs");
+include!("std:io");
+include!("std:hash");
 include!("std:collections");
 include!("std:numpy");
 include!("std:linalg");
