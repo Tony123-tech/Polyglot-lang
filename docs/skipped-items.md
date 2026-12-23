@@ -36,7 +36,6 @@ not belong here.
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
 | fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). | Precondition: width-aware arithmetic in the shared IR — the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
 | fuzz-3 | Reference-side crash on `int(None)` | The user-level shape is closed: `int()`/`float()` of an `Option` or `Result` is an `E003` before any lane runs (SPEC 2.4.16), so no checked program reaches the reference's `int()`. What is left is the translator's own `int()` while settling a `let` type — unguarded, and unreachable through a program the checker accepts, so it is a hardening task rather than a live divergence. | Precondition: a translator-side refusal that names the wrapper instead of letting `int()` raise; it closes when `int()` stops being called on an `Option`. |
-| fuzz-5 | `int("42")` / `float("2.5")` | The reference parses with Python `int()`/`float()`; both lanes refuse the string form (`` `int()` of a string has no C form ``) rather than emit a cast C cannot compile. The numeric forms agree on both lanes. | Precondition: a digit parser in the lane prelude (`strtoll` / `strtod`), the same helper family as G-09 `to_string`. |
 
 ## Audit, 2026-12-06
 
@@ -103,10 +102,12 @@ the rows below it moved rather than being re-worded:
   of an `Option` or a `Result` is now an `E003` above the lanes, so a checked
   program cannot reach the reference's `int()` at all. What remains is the
   translator's own coercion, which is a hardening task, and the row says so.
-- fuzz-5 is new: the numeric conversions agree on c99, zig and the reference
-  (`tests/test_conversion_lanes.py`), and the string form is refused on both
-  lanes instead of being emitted as a cast that C cannot compile. It is filed
-  as a lane gap with a named precondition, not as a divergence.
+- fuzz-5 (`int("42")` / `float("2.5")`) never stayed in this table: the helper
+  landed the next commit. c99 parses with `strtoll` / `strtod`, zig with
+  `std.fmt.parseInt` / `parseFloat`, both trim space, demand a digit, refuse
+  trailing text and print the reference's own sentence, and the reference's
+  magnitudes now print the same spelled decimal on every lane. SPEC 2.4.17
+  states it.
 
 The fuzz funnel changed with it: `evaluate` now applies the same type check
 `run` and `check` share before it compares anything, so a program the CLI

@@ -77,6 +77,37 @@ fn _pl_cast_usize(value: i64) i64 {
     return value;
 }
 
+/// `int("42")` is a parse, not a cast: the reference calls Python's `int()`,
+/// which skips surrounding space, needs at least one digit, refuses anything
+/// after it, and rejects a number wider than i64. `float()` is the same shape
+/// with Python's own sentence when the text is not a number.
+fn _pl_trim(text: []const u8) []const u8 {
+    const blanks = " \\t\\r\\n";
+    var start: usize = 0;
+    var end: usize = text.len;
+    while (start < end and std.mem.indexOfScalar(u8, blanks, text[start]) != null) {
+        start += 1;
+    }
+    while (end > start and std.mem.indexOfScalar(u8, blanks, text[end - 1]) != null) {
+        end -= 1;
+    }
+    return text[start..end];
+}
+
+fn _pl_int_of_str(text: []const u8) i64 {
+    return std.fmt.parseInt(i64, _pl_trim(text), 10) catch {
+        _pl_write_err("error: invalid literal for int() with base 10: '{s}'\\n", .{text});
+        std.process.exit(1);
+    };
+}
+
+fn _pl_float_of_str(text: []const u8) f64 {
+    return std.fmt.parseFloat(f64, _pl_trim(text)) catch {
+        _pl_write_err("error: could not convert string to float: '{s}'\\n", .{text});
+        std.process.exit(1);
+    };
+}
+
 /// `{}` on an f64 prints like the reference: `{d}` already gives the shortest
 /// round-trip decimal, but it drops the fraction on whole numbers, so `5`
 /// becomes `5.0` here.  A ring of buffers keeps several floats alive in one call.
@@ -868,7 +899,8 @@ class ZigLane(Lane):
             arg = expr.args[0]
             kind = arg.ty.kind if arg.ty is not None else "i64"
             if kind == "str":
-                raise self.fail(f"`{name}()` of a string has no Zig form", expr)
+                helper = "_pl_int_of_str" if name == "int" else "_pl_float_of_str"
+                return f"{helper}({self.expr(arg)})"
             value = self.expr(arg)
             if name == "int":
                 if kind == "f64":

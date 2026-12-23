@@ -1200,6 +1200,22 @@ fn main() {
 }
 """,
     ),
+    Seed(
+        "string_conversion_round_trip",
+        "conversion",
+        ("str", "convert", "parse", "print"),
+        """fn label(v: i64) -> String {
+    if v > 0 { "7" } else { "  -3  " }
+}
+
+fn main() {
+    let doubled = int(label(1)) * 2;
+    let shifted = int(label(0 - 1)) + 1;
+    println!("{} {}", doubled, shifted);
+    println!("{}", float(label(1)) / 2.0);
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

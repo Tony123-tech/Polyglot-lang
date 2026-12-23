@@ -6,9 +6,14 @@ were emitted as calls to a function C and Zig do not have — the C output was
 now emit a cast chosen by the argument's kind, and the seed `conversion_after_
 unwrap` is what found it.
 
-A string argument is still refused on both lanes: parsing digits is a runtime
-helper neither lane carries, and a cast of a `str` would not compile either.
-That is recorded in `docs/skipped-items.md` rather than pretended here.
+A string argument is a parse rather than a cast: the reference reaches Python's
+own `int()` / `float()`, which skip surrounding space, want at least one digit
+and refuse anything after it. Both lanes carry a helper with those rules and
+the reference's own sentence when the text is not a number.
+
+The last case pins the spelling of a float at the magnitude boundaries, where
+`%g` and Python disagree: `250.0` used to print as `2.5e+02`, `1000000.0` as
+`1e+06`.
 """
 
 from __future__ import annotations
@@ -61,6 +66,58 @@ fn main() {
 }
 """,
         "2.5\n",
+    ),
+    "int-of-string": (
+        """
+fn main() {
+    println!("{}", int("42"));
+}
+""",
+        "42\n",
+    ),
+    "int-of-padded-string": (
+        """
+fn main() {
+    println!("{}", int("  -7  "));
+}
+""",
+        "-7\n",
+    ),
+    "float-of-string": (
+        """
+fn main() {
+    println!("{}", float("3.75"));
+}
+""",
+        "3.75\n",
+    ),
+    "float-of-exponent-string": (
+        """
+fn main() {
+    println!("{}", float("2.5e2"));
+}
+""",
+        "250.0\n",
+    ),
+    "int-of-float-string": (
+        """
+fn main() {
+    println!("{}", int(float("9.9")));
+}
+""",
+        "9\n",
+    ),
+    "float-spellings-of-magnitude": (
+        """
+fn main() {
+    println!("{}", 250.0);
+    println!("{}", 1000000.0);
+    println!("{}", 0.0001);
+    println!("{}", 0.00001);
+    println!("{}", 1e16);
+}
+""",
+        "250.0\n1000000.0\n0.0001\n1e-05\n1e+16\n",
     ),
     "conversions-in-one-expression": (
         """
@@ -161,10 +218,87 @@ def test_the_zig_lane_matches_the_reference(tmp_path: Path, name: str) -> None:
     assert done.stdout == expected
 
 
+REFUSALS: dict[str, tuple[str, str]] = {
+    "int-of-garbage": ('int("abc")', "error: invalid literal for int() with base 10: 'abc'"),
+    "int-of-empty": ('int("")', "error: invalid literal for int() with base 10: ''"),
+    "int-of-trailing-text": (
+        'int("12x")',
+        "error: invalid literal for int() with base 10: '12x'",
+    ),
+    "float-of-garbage": ('float("abc")', "error: could not convert string to float: 'abc'"),
+}
+
+
+def _refusal_program(tmp_path: Path, body: str) -> Path:
+    source = tmp_path / "refusal.poly"
+    source.write_text(f'fn main() {{\n    println!("{{}}", {body});\n}}\n', encoding="utf-8")
+    return source
+
+
 @pytest.mark.parametrize("lane", ["c99", "zig"])
-def test_a_string_is_refused_rather_than_emitted_as_a_cast(lane: str) -> None:
-    """`int("42")` has no lane form yet; refusing beats emitting broken code."""
-    text = driver.lower_text('fn main() {\n    println!("{}", int("42"));\n}\n')
-    with pytest.raises(Exception) as caught:
-        driver.emit(text, lane)
-    assert "string" in str(caught.value)
+@pytest.mark.parametrize("name", sorted(REFUSALS))
+def test_a_string_that_is_not_a_number_is_refused_at_run_time(
+    tmp_path: Path, lane: str, name: str
+) -> None:
+    """Both lanes say what the reference says, and stop the program."""
+    body, message = REFUSALS[name]
+    reference = subprocess.run(
+        [sys.executable, "-m", "api.cli", "run", str(_refusal_program(tmp_path, body))],
+        cwd=str(ROOT.parent),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert reference.returncode == 1
+    assert reference.stderr.splitlines()[0].strip() == message
+
+    text = driver.emit(
+        driver.lower_text(_refusal_program(tmp_path, body).read_text(encoding="utf-8")),
+        lane,
+    )
+    directory = tmp_path / "build"
+    directory.mkdir(exist_ok=True)
+    if lane == "c99":
+        compiler = shutil.which("cc") or shutil.which("gcc")
+        if compiler is None:
+            pytest.skip("no C compiler on this machine")
+        source_file = directory / "refusal.c"
+        binary = directory / "refusal-c99"
+        source_file.write_text(text, encoding="utf-8")
+        build = subprocess.run(
+            [
+                compiler,
+                "-std=gnu11",
+                "-Wall",
+                "-Werror",
+                "-Wno-unused-function",
+                "-Wno-unused-variable",
+                "-o",
+                str(binary),
+                str(source_file),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        zig = shutil.which("zig")
+        if zig is None:
+            pytest.skip("no zig on this machine")
+        source_file = directory / "refusal.zig"
+        binary = directory / "refusal-zig"
+        source_file.write_text(text, encoding="utf-8")
+        build = subprocess.run(
+            [zig, "build-exe", "-lc", f"-femit-bin={binary}", str(source_file)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    assert build.returncode == 0, build.stderr
+    done = subprocess.run(
+        [str(binary)], check=False, capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[0].strip() == message

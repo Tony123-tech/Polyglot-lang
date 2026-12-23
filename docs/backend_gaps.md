@@ -135,12 +135,11 @@
 
 ## 4. 冇登記但已知（唔係缺口，係設計）
 
-- `int("42")` / `float("2.5")`（字串轉數字）：reference 用 Python `int()` / `float()`
-  解析，c99 / zig 直接拒絕（`` `int()` of a string has no C form ``），唔會砌一段
-  cast 出嚟呃人。數值版本（`int(n)`、`float(n)`、`int(3.7)`）兩條 lane 都已經對齊
-  reference（2026-12-22，`tests/test_conversion_lanes.py`）。要補就係一個
-  `strtoll` / `strtod` helper，等價 `parse::<i64>()`，屬 G-09 `to_string` 同類嘅
-  string helper 工作。
+- `int("42")` / `float("2.5")`（字串轉數字）：**已對齊**（2026-12-23，SPEC 2.4.17）。
+  c99 用 `strtoll` / `strtod`、zig 用 `std.fmt.parseInt` / `parseFloat`，兩邊都先
+  剪走前後空白、要求至少一位數字、後面唔可以有殘餘字元，失敗時印返 reference 嘅
+  原句（`invalid literal for int() with base 10: '...'`）並 exit 1。唯一差異係寬度：
+  reference 用 Python 大整數，lane 係 i64 / f64，超範圍會拒絕而唔會 wrap。
 - `int()` / `float()` 收 `Option` / `Result`：**前端 E003 拒絕**（SPEC 2.4.16），
   三邊都唔會見到，所以唔係 lane 缺口；`0d96349493cf` 同 `9e73128963db` 兩個
   fuzz 指紋就係呢個家族。

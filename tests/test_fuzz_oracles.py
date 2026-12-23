@@ -121,7 +121,11 @@ def test_a_seed_evaluates_to_agree_through_the_real_lanes():
 def test_the_conversion_seeds_agree_through_the_real_lanes():
     """A conversion of an unwrapped value is a case both sides can run."""
     fast_fuzz._init_worker(0)
-    for name in ("conversion_after_unwrap", "result_conversion_guard"):
+    for name in (
+        "conversion_after_unwrap",
+        "result_conversion_guard",
+        "string_conversion_round_trip",
+    ):
         seed = next(item for item in fuzz_targets.SEEDS if item.name == name)
         verdict = fuzz_oracles.evaluate(
             0, seed.source, name=seed.name, feature=seed.feature

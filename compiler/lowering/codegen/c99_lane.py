@@ -44,7 +44,8 @@ CAPABILITIES = {
     "closures": "no lowering (explicit hole)",
 }
 
-_INCLUDES = """#include <stdbool.h>
+_INCLUDES = """#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>"""
@@ -60,6 +61,57 @@ static unsigned long long _pl_cast_usize(long long value) {
         exit(1);
     }
     return (unsigned long long)value;
+}
+
+"""
+
+_CONVERSION_HELPER = """/* `int("42")` is a parse, not a cast: the reference calls Python's own `int()`,
+   which skips surrounding space, wants at least one digit, refuses anything
+   after it, and rejects a number wider than the lane's i64.  The same three
+   rules, spelled with strtoll so the message names the text, not the buffer. */
+static const char *_pl_skip_space(const char *text) {
+    while (*text == ' ' || *text == '\\t' || *text == '\\n' || *text == '\\r') {
+        text += 1;
+    }
+    return text;
+}
+
+static void _pl_reject(const char *kind, const char *text) {
+    fprintf(stderr, "error: %s: '%s'\\n", kind, text);
+    exit(1);
+}
+
+static long long _pl_int_of_str(const char *text) {
+    const char *start = _pl_skip_space(text);
+    char *end = NULL;
+    long long value;
+    errno = 0;
+    value = strtoll(start, &end, 10);
+    if (end == start) {
+        _pl_reject("invalid literal for int() with base 10", text);
+    }
+    if (errno == ERANGE) {
+        _pl_reject("int() of a number wider than i64 in", text);
+    }
+    if (*_pl_skip_space(end) != '\\0') {
+        _pl_reject("invalid literal for int() with base 10", text);
+    }
+    return value;
+}
+
+static double _pl_float_of_str(const char *text) {
+    const char *start = _pl_skip_space(text);
+    char *end = NULL;
+    double value;
+    errno = 0;
+    value = strtod(start, &end);
+    if (end == start) {
+        _pl_reject("could not convert string to float", text);
+    }
+    if (*_pl_skip_space(end) != '\\0') {
+        _pl_reject("could not convert string to float", text);
+    }
+    return value;
 }
 
 """
@@ -81,43 +133,104 @@ static char *_pl_upper(const char *text) {
 
 
 _F64_HELPER = """/* `{}` on an f64 prints the way the reference does: the shortest decimal that
-   still round-trips, and always with a fraction or an exponent, so `5.0` never
-   comes out as `5`.  A rotating buffer keeps several floats alive at once. */
-/* `{}` on an f64 prints the way the reference does: the shortest decimal that
-   still round-trips, and always with a fraction or an exponent, so `5.0` never
-   comes out as `5`.  A rotating buffer keeps several floats alive at once. */
-static char _pl_f64_slots[8][40];
+   still round-trips, written in fixed notation unless the decimal exponent is
+   below -4 or at/above 17, and always with a fraction or an exponent, so `5.0`
+   never comes out as `5`.  `%g` cannot do that on its own: it switches to an
+   exponent at its precision, so `250.0` came out as `2.5e+02`.  A rotating
+   buffer keeps several floats alive at once. */
+static char _pl_f64_slots[8][64];
 static int _pl_f64_next = 0;
 
 static const char *_pl_f64(double value) {
     char *buf = _pl_f64_slots[_pl_f64_next++ & 7];
+    char work[48];
+    char digits[24];
+    int count = 0;
+    int exponent = 0;
+    int negative = 0;
+    int at = 0;
+    int index;
+    int len = 0;
+    int precision;
     if (value != value) {
-        snprintf(buf, 40, "nan");
+        snprintf(buf, 64, "nan");
         return buf;
     }
     if (value == 0.0) {
         /* No <math.h> here: the lane must link without -lm. */
-        snprintf(buf, 40, (1.0 / value) < 0.0 ? "-0.0" : "0.0");
+        snprintf(buf, 64, (1.0 / value) < 0.0 ? "-0.0" : "0.0");
         return buf;
     }
     if (value > 1.7976931348623157e308) {
-        snprintf(buf, 40, "inf");
+        snprintf(buf, 64, "inf");
         return buf;
     }
     if (value < -1.7976931348623157e308) {
-        snprintf(buf, 40, "-inf");
+        snprintf(buf, 64, "-inf");
         return buf;
     }
-    int digits;
-    for (digits = 1; digits <= 17; digits += 1) {
-        snprintf(buf, 40, "%.*g", digits, value);
-        if (strtod(buf, NULL) == value) {
+    for (precision = 0; precision <= 16; precision += 1) {
+        snprintf(work, sizeof work, "%.*e", precision, value);
+        if (strtod(work, NULL) == value) {
             break;
         }
     }
-    if (strpbrk(buf, ".eE") == NULL) {
-        strcat(buf, ".0");
+    /* `work` reads like `-2.5e+02`: sign, one digit, a point, the rest, exponent. */
+    if (work[at] == '-') {
+        negative = 1;
+        at += 1;
     }
+    for (; work[at] != '\\0' && work[at] != 'e' && work[at] != 'E'; at += 1) {
+        if (work[at] >= '0' && work[at] <= '9' && count < 23) {
+            digits[count++] = work[at];
+        }
+    }
+    if (work[at] != '\\0') {
+        exponent = atoi(work + at + 1);
+    }
+    if (negative) {
+        buf[len++] = '-';
+    }
+    if (exponent < -4 || exponent >= 16) {
+        buf[len++] = digits[0];
+        if (count > 1) {
+            buf[len++] = '.';
+            for (index = 1; index < count; index += 1) {
+                buf[len++] = digits[index];
+            }
+        }
+        buf[len++] = 'e';
+        buf[len++] = exponent < 0 ? '-' : '+';
+        if (exponent < 0) {
+            exponent = -exponent;
+        }
+        if (exponent < 10) {
+            buf[len++] = '0';
+        }
+        len += snprintf(buf + len, (size_t)(64 - len), "%d", exponent);
+    } else if (exponent >= 0) {
+        for (index = 0; index <= exponent; index += 1) {
+            buf[len++] = index < count ? digits[index] : '0';
+        }
+        buf[len++] = '.';
+        if (exponent + 1 >= count) {
+            buf[len++] = '0';
+        } else {
+            for (index = exponent + 1; index < count; index += 1) {
+                buf[len++] = digits[index];
+            }
+        }
+    } else {
+        buf[len++] = '0';
+        buf[len++] = '.';
+        for (index = 0; index < -exponent - 1; index += 1) {
+            buf[len++] = '0';
+        }
+        for (index = 0; index < count; index += 1) {
+            buf[len++] = digits[index];
+        }
+    }
+    buf[len] = '\\0';
     return buf;
 }
 """
@@ -144,6 +257,7 @@ class C99Lane(Lane):
         self.ret_ty: Ty | None = None
         self.uses_upper = False
         self.uses_cast_check = False
+        self.uses_string_conversion = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -286,6 +400,7 @@ class C99Lane(Lane):
         self.struct_order = []
         self.uses_upper = False
         self.uses_cast_check = False
+        self.uses_string_conversion = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -378,6 +493,7 @@ class C99Lane(Lane):
         parts.append(_F64_HELPER)
         parts.append(_HELPERS if self.uses_upper else "")
         parts.append(_CAST_HELPER if self.uses_cast_check else "")
+        parts.append(_CONVERSION_HELPER if self.uses_string_conversion else "")
         if self.protos:
             parts.append("")
             parts.extend(f"{proto};" for proto in self.protos)
@@ -1109,7 +1225,11 @@ class C99Lane(Lane):
             target = "long long" if name == "int" else "double"
             arg = expr.args[0]
             if arg.ty is not None and arg.ty.kind == "str":
-                raise self.fail(f"`{name}()` of a string has no C form", expr)
+                # A string is parsed, not cast: `strtoll` / `strtod` behind a
+                # helper that repeats the reference's own refusal sentence.
+                self.uses_string_conversion = True
+                helper = "_pl_int_of_str" if name == "int" else "_pl_float_of_str"
+                return f"{helper}({self.expr(arg)})"
             return f"(({target})({self.expr(arg)}))"
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         # The argument types were settled by the shared pass, so a bare `None`
