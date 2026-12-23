@@ -7861,3 +7861,36 @@ is a local. And `test_a_program_the_front_end_refuses_is_not_a_reference_crash`
 expected `both_refuse` for a unit-valued `while` condition; the condition slot
 now refuses the program while lowering, so one refusal replaces the pair, and
 the assertion follows the status rather than the wording.
+
+<!-- BUG: campaign-header-counts-fixed-bugs-as-open -->
+- Area: campaign page (`tools/fuzz_history.py`, `render`)
+- Symptom: after `--replay --update-report` marked the campaign's only bug `fixed`, the header still read `distinct bugs: **1**`, so a reader could not tell a fixed campaign from an unexamined one
+- Root: the header counted every fingerprint in `history.bugs`, and status lived only in the per-bug table
+- Fixed: true
+- Fix-commit: 3bc77ba
+- Note-section: A fixed campaign stops counting itself open
+- Gen-template: none
+- Template-note: the defect is in the page, not in a program shape; `test_the_header_says_how_many_bugs_are_still_open` is the equivalent
+<!-- END BUG -->
+
+## A fixed campaign stops counting itself open
+
+`--replay --update-report` has been able to close a bug for two rounds: it
+re-runs the saved cases, marks each fingerprint `fixed` or `confirmed`, and
+rewrites both pages. The header did not follow. It counts `history.bugs`, and
+a fixed bug is still a bug that was found, so the number never moved: a
+campaign that fixed its only defect and a campaign nobody had looked at both
+read `distinct bugs: **1**`.
+
+That number is the first line a reader checks, so it now answers the question
+it looks like it answers. The total stays, because a fixed bug is part of the
+campaign's history, and the open count is appended once it differs:
+`distinct bugs: **2** (1 still open)`. Open means anything a replay has not
+marked `fixed`, which deliberately includes `confirmed`: a bug re-proved on
+the current compiler is the most open thing on the page.
+
+Checked end to end rather than by unit test alone: a page carrying
+`0d96349493cf` reads `distinct bugs: **1**`, and after the real replay of
+`build/fuzz/cases/reference_divergence_0d96349493cf` — which now reports
+`fixed … reference_refused`, `0 of 1 cases still fail` — it reads
+`distinct bugs: **1** (0 still open)` with the bug's row flipped to `fixed`.
