@@ -8426,3 +8426,58 @@ cases.
 - Gen-template: none
 - Template-note: the shape is `println!("{}", <bool>)`; `test_a_bool_prints_as_a_word_on_the_c_lane` in `tests/test_lane_units.py` compiles and runs the C, so the test fails if the conversion regresses
 <!-- END BUG -->
+
+## The statement after the break
+
+A 24-case probe finally built real Zig — `tools/zig_probe.py` pays the seconds
+per case that a fuzz sweep cannot — and the first build it attempted died with
+`main.zig:267:105 error: unreachable code`. The emitted Zig looked like this:
+
+```zig
+it = _blk2: { if ((v > 2)) { break :_blk2 null; } else { break :_blk2 (v + 1); } unreachable; };
+```
+
+Both arms break the labelled block, so the `unreachable;` after them can never be
+reached — and Zig treats dead code as an error rather than a warning. The net
+was there for a reason (a value block whose arms *can* fall out would otherwise
+be a `void` where an `i64` was promised), so the fix is not to delete it but to
+pay for it only where a path can fall out: an `else` arm, a catch-all prong, or
+a body whose last emitted statement is already a `break :label` turns it off.
+
+Two things generalise. A safety net that is emitted unconditionally becomes
+dead code the moment the case it guards for is impossible, and the checker for
+"impossible" is usually sitting right next to the emitter — here, a two-line
+scan of the block's own last line. And a lane that has never been compiled is
+not a lane that compiles: `zig: ok 632` in a fuzz report means the lowering
+returned a string, nothing more.
+
+The same probe found the other half of the same story. A program with
+`let x = 1;` outside and `let x = x + 1;` inside an `if` built nothing:
+`error: local constant 'x' shadows local constant from outer scope`. Zig has no
+shadowing at all, while the reference language allows it, so the lane cannot
+represent that program without renaming — and a rename has to rewrite every
+reference in the scope, which needs a scope-aware renamer the lane does not
+have. It now refuses with that reason. `zig_refused` is the honest bucket for a
+construct the lane does not lower; a build error is not.
+
+<!-- BUG: zig-dead-unreachable-after-break -->
+- Area: zig lane (`compiler/lowering/codegen/zig_lane.py`, `block_value`, `expr_if`, `expr_iflet`, the switch and if-ladder value forms)
+- Symptom: `zig build-exe` failed with `error: unreachable code` for any value block whose arms all broke the label, e.g. `let v = if c { 1 } else { 2 };` inside a `while let` loop (corpus case 7, `value_loops`)
+- Root: every value form appended `unreachable;` after the arms unconditionally, so a block that cannot fall through got a dead statement; Zig rejects dead code as an error
+- Fixed: true
+- Fix-commit: 99b38bc
+- Note-section: The statement after the break
+- Gen-template: none
+- Template-note: `tests/test_zig_dead_net.py` pins all three shapes — an exhaustive value `if` and a catch-all `match` carry no net, a ladder without a catch-all keeps it, and no net ever follows a `break :label`
+<!-- END BUG -->
+
+<!-- BUG: zig-refuses-shadowing -->
+- Area: zig lane (`compiler/lowering/codegen/zig_lane.py`, `stmt_let` and `block_stmts`)
+- Symptom: `zig build-exe` failed with `error: local constant 'x' shadows local constant from outer scope` on a program the reference runs fine (corpus case 9, `nested_blocks`)
+- Root: the language allows shadowing and Zig forbids it; the lane emitted the source name directly, and renaming would require rewriting every reference in the scope
+- Fixed: true
+- Fix-commit: 99b38bc
+- Note-section: The statement after the break
+- Gen-template: none
+- Template-note: `tests/test_zig_shadowing.py` asserts a nested re-declaration is refused with a reason while two sibling blocks may still reuse a name
+<!-- END BUG -->
