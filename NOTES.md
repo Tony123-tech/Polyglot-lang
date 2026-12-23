@@ -8335,7 +8335,29 @@ a map is supplied, and every line event falls back to the generated line
 rather than inventing a `.poly` line. `api/source_map.py` defines the shape;
 emitting it from a backend is what 147 still needs.
 
-**Remaining rows.** Twelve: 23, 147, 172, 174, 175 (native), 177, 195, 229
-(native), 242, 243, 245, fuzz-1. Each needs a representation the tree does not
-have (a Rust future, a process protocol, a rasteriser, deref coercion at a
-call site, a suspension frame, width-aware arithmetic). The table says which.
+**Source lines are stamped, not guessed.** `_apply_source_lines` in the python
+lane walks the generated module and sets each declaration's line to the
+`.poly` line it came from; nested statements inherit that line because the
+language has no per-statement map. The translator keeps the same data as a
+`SourceMap`, `PythonBackend` exposes it as `last_source_map`, and the debugger
+reads it. A stop in `main` at line 5 now says line 5, and a runtime failure at
+line 4 says line 4. Two edges mattered: a node that already carried
+`end_lineno` had to move both ends (a start past its end is rejected by
+`compile()`), and a nested definition with its own source line keeps it, so a
+method is not attributed to its class. Pinned by `tests/test_source_lines.py`.
+
+**A native timer is a name, not a redesign.** The native reactor already had
+`polyglot_sleep_ms`; the missing piece for an exported async function that
+sleeps was the mapping from the language name. `sleep_ms(ms).await` now emits
+`polyglot_sleep_ms(ms).await` and the awaited value is driven by the reactor.
+`tests/test_native_async_timer.py` builds one such function with cargo and
+awaits it from Python. The drivers around it (`block_on`, `spawn`, `select!`)
+still need a plain-Rust future: a native `async fn` hands back `PyResult<PyFuture>`
+at the Python boundary, and a wrapper is not something Rust code can await with
+a value type. That redesign is still open, so row 23 stays.
+
+**Remaining rows.** Fourteen: 23, 129 (rename half), 130 (rename half), 147,
+172, 174, 175 (native), 177, 195, 229 (native), 242, 243, 245, fuzz-1. Each
+needs a representation the tree does not have (a Rust future, a rename-based
+splice, a process protocol, a rasteriser, deref coercion at a call site, a
+suspension frame, width-aware arithmetic). The table says which.

@@ -66,8 +66,15 @@ Nine skipped rows landed, and three were narrowed to the half that is open:
   as JSONL and rendered later without running the program.
 - `repl --backend native` rebuilds one Rust translation unit per line and
   prints a bare expression's value.
-- `api/source_map.py` names the generated-to-source map shape; no backend emits
-  one yet, so `debug --attach` stays in the skip table.
+- the native lane maps `sleep_ms` to `polyglot_sleep_ms`, so an exported async
+  function can await a timer instead of calling an undefined name. The rest of
+  the driver surface (`block_on`, `spawn`, `select!`) still needs an internal
+  plain-Rust future and is not claimed.
+- the python backend stamps each generated declaration with the `.poly` line
+  it came from and exposes the mapping as `last_source_map`. A debugger stop, a
+  traced line and a runtime failure now name the source line, not the generated
+  module's line 1. `debug --attach` still stays in the skip table, because a
+  process protocol is what it lacks now.
 
 A replay can now change a bug's row, and a seed is one line however often it is
 harvested:

@@ -1416,8 +1416,11 @@ This section is normative. Each entry MUST reference the requirement or platform
   `--watch-locals` renders a local when a line changes it, `--trace-calls` logs
   entry and return with depth, `--profile` reports cProfile timings, and
   `--record FILE` writes a JSONL trace that `--replay FILE` renders without
-  running the program again. A missing line map MUST be stated in the banner
-  rather than shown as a wrong source line. `repl --backend native` MUST accept
+  running the program again. The python backend MUST stamp each generated
+  declaration with the `.poly` line it came from and expose the mapping as
+  `last_source_map` (`api/source_map.py`), so a stop and a runtime failure name
+  the line the writer typed; a backend without a map MUST say so in the banner
+  rather than show a wrong source line. `repl --backend native` MUST accept
   declarations and statements, rebuild one translation unit after each line,
   and print a bare expression's value; its diagnostics MUST name the line the
   user typed.
@@ -1695,9 +1698,10 @@ This section is normative. Each entry MUST reference the requirement or platform
   a wait: it answers `Result<T, String>`, `Ok(value)` when the future settles
   inside the budget and `Err("timed out after N ms")` otherwise, cancels the
   losing future, and refuses a settled value by name. These MUST hold on the
-  python lane; the native lane keeps its own reactor and does NOT expose these
-  names yet, and the skip table says so rather than claiming parity (See
-  10.267).
+  python lane; the native lane maps `sleep_ms` to its own reactor timer, so an
+  exported async fn can await one, but it does NOT expose `block_on`, `spawn`
+  or `select!` yet, and the skip table says so rather than claiming parity
+  (See 10.267).
 - **8.23.23** An `async fn` MUST produce a frame that can suspend, and `await`
   MUST be spelled where Rust spells it: `expr.await` is a postfix operator and
   MUST parse, binding to the value on its left (`work().await`, not only

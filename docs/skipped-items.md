@@ -14,10 +14,10 @@ not belong here.
 
 | Item | Request | Why it is still open | SPEC / precondition |
 | ---- | ------- | -------------------- | ------------------- |
-| 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future and `timeout` over it (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but a native `async fn` returns `PyResult<PyFuture>` at the boundary, and there is no `block_on` mapping, so mapping the name alone would still not run. | SPEC 8.23.24; precondition is an internal plain-Rust future for an `async fn` plus a `block_on`/driver mapping in the native front end, not a name table. |
+| 23 | Language-level async timer primitives | The python lane has `sleep_ms`, `spawn`, `select!` and `timeout` (SPEC 8.23.24). The native lane now maps `sleep_ms` to `polyglot_sleep_ms`, so an exported async fn can await its own timer, but a native `async fn` returns `PyResult<PyFuture>` at the boundary, so `block_on` of a language async fn still has no value type to hand back. | SPEC 8.23.24; the timer name is landed; precondition for the drivers is an internal plain-Rust future for an `async fn`. |
 | 129 | `lint --fix` | `lint --fix` landed for two provable findings: it deletes an unused `let` whose initialiser is literals only and inserts `#[inline]` for a hint, refusing an initialiser that names a value or calls a function. A fixer that renames a shadowed binding, deletes a declaration with a free-variable analysis, or repairs an unhygienic capture is still absent, because each needs the declaration-level rewrite below. | Precondition: the rename-based splice of 130; the literal-deletion and attribute cases are landed (SPEC 10.310). |
 | 130 | `refactor --apply` | `refactor --apply` landed for an extraction: it replaces every occurrence of a self-contained repeated block with one call and appends the function, and refuses a block that uses an undeclared name or jumps out. A rename-based `--apply` (rewriting a binding and proving the rename stayed one binding) still needs a splice that reparses and re-runs the scope walk; the offset map exists (`compiler/analysis/spans.py`), the edit itself does not. | Precondition: the splice of 130's second half; detection, extraction and revalidation are landed (SPEC 10.311). |
-| 147 | `debug --attach` | `api/source_map.py` now names the map shape, but no backend emits one yet, and attaching still needs a live-process protocol (pid, socket, ptrace or a cooperative hook); the debugger runs in-process against a Python namespace. | Precondition: a backend that emits a `SourceMap`, then a process protocol on top of it. |
+| 147 | `debug --attach` | The python backend now stamps each generated declaration with its `.poly` line and exposes `last_source_map`, so a stop names a real line. Attaching still needs a live-process protocol (pid, socket, ptrace or a cooperative hook); the debugger runs in-process against a Python namespace. | Precondition: a process protocol. The python line map is landed (SPEC 10.313). |
 | 172 | `select!` over futures | The python lane runs the first arm to settle and cancels the rest. The native lane has no `select!` front end: its reactor polls futures but nothing parses an arm list, and its handlers would need the block form this reader refuses. | SPEC 8.23.24; precondition is a native `select!` reader, not a scheduler. |
 | 174 | `spawn` returning a handle | Landed on the python lane: the handle is an asyncio task, awaits its value, and refuses to run with no loop. The native lane can enqueue a task on its reactor but has no language-level name for the handle. | SPEC 8.23.24; precondition is naming the reactor's task in the native front end. |
 | 175 | `sleep` with timeout on async work | `timeout(ms, future)` landed on the python lane (SPEC 8.23.24): `Ok(value)` inside the budget, `Err` on expiry, the loser cancelled, a settled value refused. The native lane has no helper, because 172 is still open. | SPEC 8.23.24; the native half is gated by 172. |
@@ -183,9 +183,11 @@ by re-wording: a landed row does not belong in a table of skipped work.
   `async fn` returns `PyResult<PyFuture>` at the boundary and the lane has no
   `block_on` mapping, so the row now names an internal future as the
   precondition.
-- 147's precondition moved: `api/source_map.py` now defines the map shape, but
-  no backend emits one. Attaching still needs a process protocol, so the row
-  names that as the remaining precondition.
+- 147 is narrowed to attach itself: the python backend now stamps generated
+  declarations with their `.poly` lines and exposes `last_source_map`, so a
+  stop, a trace line and a runtime failure name the source line. Pinned by
+  `tests/test_source_lines.py`. A live-process protocol is what is still
+  missing.
 
 The remaining fourteen rows are the rows that need a representation the tree
 does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175
