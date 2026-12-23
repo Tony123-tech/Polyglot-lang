@@ -1564,6 +1564,17 @@ class PythonLane(Lane):
                 f"`{name}` on {owner or '?'} "
                 "(by design: the front end reports E003 for it)",
             )
+        if kind == "unknown":
+            # The receiver never carried a type, so neither `check` nor this
+            # lane can say whether the member exists. Naming that here keeps the
+            # refusal out of the emitter backlog: the hole is in the shared type
+            # pass, not in a missing branch below it.
+            raise self.refuse(
+                expr,
+                f"`{name}` on `?` has no lowering here: the receiver's type "
+                "never resolved, so the front end had nothing to look the "
+                "member up on",
+            )
         raise self.refuse(expr, f"`{name}` on {owner or '?'} has no lowering here")
 
     def _seq_adapter(self, name: str, recv: str, args: list[str]) -> str | None:

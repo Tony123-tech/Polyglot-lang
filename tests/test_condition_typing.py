@@ -114,8 +114,9 @@ def test_run_refuses_before_translation() -> None:
 
 def test_lane_refuses_the_same_program() -> None:
     refusal = _lane_refusal(NESTED_IF)
-    assert "condition must be bool" in refusal
-    assert refusal.startswith("NotLowered"), refusal
+    # Either sentence is the condition rule at work: the block is not a bool.
+    assert "condition" in refusal and "bool" in refusal
+    assert refusal.startswith(("NotLowered", "PillarError")), refusal
 
 
 def test_the_lane_refuses_a_unit_while_condition_too() -> None:
@@ -125,8 +126,8 @@ def test_the_lane_refuses_a_unit_while_condition_too() -> None:
     scored by the fuzzer as a divergence instead of a refusal.
     """
     refusal = _lane_refusal(WHILE_NESTED_IF)
-    assert "`while` condition must be bool" in refusal, refusal
-    assert refusal.startswith("NotLowered"), refusal
+    assert "`while` condition" in refusal and "bool" in refusal, refusal
+    assert refusal.startswith(("NotLowered", "PillarError")), refusal
 
 
 def test_a_bool_if_expression_is_still_a_valid_condition() -> None:
@@ -185,3 +186,51 @@ def test_pillar_error_is_what_the_cli_raises() -> None:
     diagnostics = typecheck_assignment_diagnostics(program)
     error = PillarError("E003", diagnostics[0].message)
     assert error.code == "E003"
+
+
+UNIT_CALL_IF = """
+fn nothing() {}
+
+fn main() -> i64 {
+    if nothing() { 1 } else { 0 }
+}
+"""
+
+UNIT_BINDING_IF = """
+fn main() -> i64 {
+    let c = { 1; };
+    if c { 1 } else { 0 }
+}
+"""
+
+
+def test_a_call_that_answers_unit_is_refused_as_a_condition() -> None:
+    """`if nothing()` is E003: the declaration says the call answers `()`.
+
+    The inferrer answers nothing for the call, so the old check read `None` as
+    "no evidence" and let the program through; the lane then refused it with
+    `if condition must be bool, found ()`, which the fuzzer counted as a
+    backend gap. The declaration is the evidence.
+    """
+    diagnostics = _diagnostics(UNIT_CALL_IF)
+    assert diagnostics, "check must refuse a unit call in condition position"
+    assert diagnostics[0].code == "E003"
+    assert "must be bool" in diagnostics[0].message
+
+
+def test_a_block_without_a_tail_binds_unit_not_bool() -> None:
+    """`let c = { 1; };` is unit, so `if c` cannot pass.
+
+    The block branch used to answer the last statement's type, which made `c` a
+    `bool` binding and hid the defect until the lane refused it.
+    """
+    diagnostics = _diagnostics(UNIT_BINDING_IF)
+    assert diagnostics, "a unit binding cannot be a condition"
+    assert diagnostics[0].code == "E003"
+
+
+def test_the_lane_agrees_with_the_front_end_on_both_shapes() -> None:
+    """Both programs stop at `check`, so the lane refusal is unreachable now."""
+    for source in (UNIT_CALL_IF, UNIT_BINDING_IF):
+        assert _diagnostics(source), source
+        assert "must be bool" in _lane_refusal(source)

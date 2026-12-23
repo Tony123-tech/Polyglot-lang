@@ -77,6 +77,11 @@ _NUMERIC_NAMES = frozenset(
     }
 )
 
+# What `int()` / `float()` accept: a number, a `String`/`str` that reads as one,
+# or a `bool` (which `int` answers as 0/1). Anything else is a language-level
+# misuse, so it is refused at check time instead of dying inside CPython.
+_CONVERTIBLE_NAMES = frozenset(_NUMERIC_NAMES | {"bool", "String", "str"})
+
 
 def _is_unit(ty: ast.Type | None) -> bool:
     """Whether *ty* is the unit type in either AST spelling."""
@@ -430,6 +435,10 @@ class _ExpressionInferrer:
         self.signatures: dict[
             str, tuple[list[ast.Type | None], ast.Type | None, list[ast.GenericParam]]
         ] = {}
+        # The declarations behind the signatures. A function with no `->` and no
+        # tail expression answers unit, and only the declaration says so: the
+        # signature carries `None` for both "answers unit" and "not annotated".
+        self.fn_decls: dict[str, ast.FnDecl] = {}
         self.struct_fields: dict[str, dict[str, ast.Type]] = {}
         self.struct_generics: dict[str, list[ast.GenericParam]] = {}
         self.enum_variants: dict[str, dict[str, list[ast.Type] | None]] = {}
@@ -460,6 +469,7 @@ class _ExpressionInferrer:
                     item.ret,
                     item.generics,
                 )
+                self.fn_decls[item.name] = item
                 for stmt in _iter_stmts(item.body):
                     if isinstance(stmt, ast.ItemStmt) and isinstance(
                         stmt.item, ast.FnDecl
@@ -469,6 +479,7 @@ class _ExpressionInferrer:
                             stmt.item.ret,
                             stmt.item.generics,
                         )
+                        self.fn_decls[stmt.item.name] = stmt.item
             elif isinstance(item, ast.StructDecl):
                 self.struct_fields[item.name] = {
                     name: ty for name, ty, _pub in item.fields
@@ -609,7 +620,26 @@ class _ExpressionInferrer:
         """
         if self._condition_source_is_unit(node, keyword):
             return
-        if ty is None or not isinstance(ty, ast.TypeName):
+        if ty is None:
+            # A call to a function declared `-> ()` answers unit at every site,
+            # and a binding whose initialiser was unit keeps that type: the
+            # inferrer hands back nothing for either, so the declaration is the
+            # evidence. Both used to reach the lane, which refused them with a
+            # backlog entry instead of the diagnostic `check` owed.
+            found = self._declared_unit_source(node)
+            if found is not None:
+                self._report_condition(
+                    f"`{keyword}` condition must be bool, found {found}", node
+                )
+            return
+        if _is_unit(ty) or (
+            isinstance(ty, ast.TypeTuple) and not getattr(ty, "elems", ())
+        ):
+            self._report_condition(
+                f"`{keyword}` condition must be bool, found {_display(ty)}", node
+            )
+            return
+        if not isinstance(ty, ast.TypeName):
             return
         name = ty.name if isinstance(ty.name, str) else ""
         if not name or name in {"bool", "?"}:
@@ -620,20 +650,46 @@ class _ExpressionInferrer:
                 f"`{keyword}` condition must be bool, found {_display(ty)}", node
             )
 
+    def _declared_unit_source(self, node: ast.Expr | None) -> str | None:
+        """Name the spelling of a unit-valued condition, or None.
+
+        Only a declaration is consulted: an untyped expression is not evidence
+        of a misuse, but `fn u() {}` and `let c = { 1; };` are.
+        """
+        while isinstance(node, ast.Paren):
+            node = node.inner
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Ident):
+            entry = self.signatures.get(node.func.name)
+            if entry and _is_unit(entry[1]):
+                return "`()`"
+            decl = self.fn_decls.get(node.func.name)
+            if decl is not None and decl.ret is None:
+                # No annotation and no tail expression: the body answers unit,
+                # which is what the lane saw and refused.
+                body = decl.body
+                if body is None or body.tail is None:
+                    return "`()`"
+        if isinstance(node, ast.Ident):
+            declared = self.bindings.get(node.name)
+            if _is_unit(declared):
+                return "`()`"
+        return None
+
     def _require_convertible(
         self, name: str, call: ast.Call, env: Mapping[str, ast.Type]
     ) -> None:
-        """Reject a scalar conversion of a wrapper.
+        """Reject a scalar conversion of a value that has no numeric reading.
 
         `int(x)` and `float(x)` are runtime conversions: they walk a number, a
-        `str` of digits, or a `bool`, and the Python reference answers a
-        `TypeError` for anything else. An `Option` or a `Result` is such a
-        value — it holds a number only after it is unwrapped — and handing one
-        to `int()` used to be the difference between a located diagnostic and a
-        host exception, which is also how the fuzzer saw the reference diverge
-        from a lane that carried the wrapper through. The conversion is a place
-        the language decides, so the refusal belongs here, next to the
-        condition refusal in 2.4.16, and not in a lane.
+        `String` of digits, or a `bool`, and the Python reference answers a
+        `TypeError` for anything else. Two shapes used to reach that host
+        exception. An `Option` or a `Result` holds a number only after it is
+        unwrapped, and a container, a struct, an enum, or unit has no numeric
+        reading at all; both were the difference between a located diagnostic
+        and a codeless runtime failure, which is also how the fuzzer saw the
+        reference diverge from a lane that carried the wrapper through. The
+        conversion is a place the language decides, so the refusal belongs
+        here, next to the condition refusal in 2.4.16, and not in a lane.
         """
         if not call.args:
             return
@@ -641,17 +697,85 @@ class _ExpressionInferrer:
             self._infer(arg, env)
         first = call.args[0]
         actual = _resolve_type(self._infer(first, env), self.substitution)
+        empty_tuple = isinstance(actual, ast.TypeTuple) and not getattr(
+            actual, "elems", ()
+        )
+        unit_shaped = (
+            _is_unit(actual)
+            or empty_tuple
+            or (actual is None and self._conversion_source_is_unit(first))
+        )
+        if unit_shaped:
+            self._report_conversion(
+                f"`{name}()` cannot take `()`: it converts a number, a `String` "
+                "of digits, or a `bool`; a block without a tail expression "
+                "answers unit, so give it one",
+                first,
+            )
+            return
         if not isinstance(actual, ast.TypeName):
+            if isinstance(actual, ast.TypeTuple):
+                self._report_conversion(
+                    f"`{name}()` cannot take {_display(actual)}: it converts a "
+                    "number, a `String` of digits, or a `bool`",
+                    first,
+                )
             return
         base = actual.name.split("<", 1)[0] if isinstance(actual.name, str) else ""
-        if base not in {"Option", "Result"}:
+        if base in {"Option", "Result"}:
+            self._report_conversion(
+                f"`{name}()` cannot take {_display(actual)}: a wrapper holds a "
+                "number only after it is unwrapped; use `unwrap()`, `?`, or a "
+                "`match` on it first",
+                first,
+            )
+            return
+        # An unresolved type variable is not evidence of a misuse: the call may
+        # sit in a generic function whose argument is a number at every
+        # instantiation. `?` is the inferrer admitting it does not know yet.
+        if not base or base == "?" or _is_var(actual):
+            return
+        if base in self._generic_params_of_current_fn():
+            return
+        if base in _CONVERTIBLE_NAMES:
             return
         self._report_conversion(
-            f"`{name}()` cannot take {_display(actual)}: a wrapper holds a "
-            "number only after it is unwrapped; use `unwrap()`, `?`, or a "
-            "`match` on it first",
+            f"`{name}()` cannot take {_display(actual)}: it converts a number, "
+            "a `String` of digits, or a `bool`",
             first,
         )
+
+    def _generic_params_of_current_fn(self) -> frozenset[str]:
+        """The type-parameter names the enclosing function declares.
+
+        A parameter typed `T` is a name, not a resolved type, so a conversion
+        of it looks like a conversion of an unknown nominal type. Inside
+        `fn g<T>(x: T)`, `int(x)` is a promise about every instantiation, not a
+        misuse, so the check has to know which names are the function's own.
+        """
+        entry = self.signatures.get(self.current_fn)
+        if not entry:
+            return frozenset()
+        generics = entry[2] if len(entry) > 2 else ()
+        return frozenset(getattr(param, "name", "") for param in generics or ())
+
+    def _conversion_source_is_unit(self, node: ast.Expr | None) -> bool:
+        """Whether *node* is a source shape that answers `()`.
+
+        The inferrer answers `None` for these, which is the same answer it gives
+        an expression it has not worked out yet, so the shape is the evidence:
+        `()`, a block with no tail, and a loop or `if` without `else` have no
+        numeric reading at any instantiation.
+        """
+        while isinstance(node, ast.Paren):
+            node = node.inner
+        if isinstance(node, ast.TupleExpr) and not node.elems:
+            return True
+        if isinstance(node, (ast.While, ast.Loop, ast.WhileLet)):
+            return True
+        if isinstance(node, ast.IfExpr) and node.else_branch is None:
+            return True
+        return isinstance(node, ast.Block) and node.tail is None
 
     def _report_conversion(self, message: str, node: ast.Node) -> None:
         """Report a refused scalar conversion both `check` and `run` trust."""
@@ -1310,8 +1434,15 @@ class _ExpressionInferrer:
             elems = [self._infer(elem, env) or self._fresh() for elem in expr.elems]
             return ast.TypeTuple(expr.line, expr.col, elems)
         if isinstance(expr, ast.IfExpr):
-            cond_ty = self._infer(expr.cond, env, _atomic("bool"))
+            # Infer the condition without `expected = bool` so the condition
+            # refusal gets the first word: unifying first turned `if nothing()`
+            # into a generic "type mismatch" and buried the sentence that says
+            # what the value actually is.
+            before = len(self.diagnostics)
+            cond_ty = self._infer(expr.cond, env)
             self._require_condition(cond_ty, expr.cond, "if")
+            if len(self.diagnostics) == before and cond_ty is not None:
+                self._unify(cond_ty, _atomic("bool"), expr.cond)
             then_ty = self._walk_block(expr.then_block, env)
             else_ty = self._infer_branch(expr.else_branch, env, expected)
             if then_ty is not None and else_ty is not None:
@@ -1353,6 +1484,11 @@ class _ExpressionInferrer:
             return joined
         if isinstance(expr, ast.Block):
             tail_ty = self._walk_block(expr, env, expected)
+            if expr.tail is None and expr.label_id is None:
+                # A block with no tail expression answers unit. Answering the
+                # last statement's type instead made `let c = { 1; };` a `bool`
+                # binding, so `if c` passed `check` and the lane refused it.
+                return _atomic("()")
             if expr.label_id is not None and tail_ty is not None:
                 return tail_ty
             # The tail already unified against `expected`; repeating it here
@@ -1422,9 +1558,11 @@ class _ExpressionInferrer:
                 return _atomic("()")
             return None
         if isinstance(expr, ast.While):
-            cond_ty = self._infer(expr.cond, env, _atomic("bool"))
             before = len(self.diagnostics)
+            cond_ty = self._infer(expr.cond, env)
             self._require_condition(cond_ty, expr.cond, "while")
+            if cond_ty is not None and len(self.diagnostics) == before:
+                self._unify(cond_ty, _atomic("bool"), expr.cond)
             if cond_ty is None and len(self.diagnostics) == before:
                 start = len(self.diagnostics)
                 self._report(

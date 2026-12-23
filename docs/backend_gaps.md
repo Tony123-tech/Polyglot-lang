@@ -173,10 +173,13 @@ a lane that emits `async def`, and neither is a hotfix.
 
 ## G-11: `?.` on an inferred receiver, then reading the result as a condition
 
-`let s = "hello"; if s?.contains("ell") { .. }` answers an `Option<bool>`, and
-the reference reads the wrapper as a condition: `int() argument must be a
-string ... not '_Option'`. The lane runs the same program and prints the same
-stdout; only the exit value differs. `_require_condition` refuses `Option`
-conditions, but it needs the chain's type, and the inferrer does not answer one
-for a chain whose receiver has no annotation. Fixing it means typing `?.`
-chains in `compiler/types/framework.py`, not widening the condition rule.
+Closed. `let s = "hello"; if s?.contains("ell") { .. }` answered an
+`Option<bool>`, and the reference read the wrapper as a condition: `int()
+argument must be a string ... not '_Option'`. The chain subject check in
+`backends/python/translator.py` only consulted `_known_expr_type`, and a string
+literal binding lives in `_string_bindings`, so the subject looked untyped and
+the chain was allowed. `_check_chain_subject` now consults `literal_type_name`
+and `_string_bindings` too, so `s?.len()` on a `String` is `E014` and the
+`Option<bool>` never reaches a condition (SPEC 2.4.20). The condition side is
+covered separately by `_require_condition`, which now also reads a declaration
+(`fn nothing()`), an empty tuple, and the unit type itself (SPEC 2.4.19).

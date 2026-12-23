@@ -1216,6 +1216,30 @@ fn main() {
 }
 """,
     ),
+    Seed(
+        "option_conversion_paths",
+        "conversion",
+        ("option", "convert", "unwrap", "match"),
+        """fn pick(flag: bool) -> Option<i64> {
+    if flag { Some(7) } else { None }
+}
+
+fn main() -> i64 {
+    let a = pick(true).unwrap_or(0);
+    let b = pick(false).unwrap_or(3);
+    let c = match pick(true) {
+        Some(v) => v,
+        None => 0,
+    };
+    let d = match pick(false) {
+        Some(v) => v,
+        None => 0 - 1,
+    };
+    println!("{} {}", int(a), int(b));
+    int(c) + int(d)
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)
@@ -1474,17 +1498,54 @@ _STRUCTURAL_FUNCS: dict[str, object] = {
 }
 
 
-def _choose_mutations(rng: random.Random, limit: int = 3) -> tuple[str, ...]:
-    """Pick one change, sometimes structural, never the same one twice."""
+def _choose_mutations(
+    rng: random.Random, text: str = "", limit: int = 3
+) -> tuple[str, ...]:
+    """Pick one change, sometimes structural, never the same one twice.
+
+    The operators are filtered by *text*: a wrapper-only swap in a program with
+    no wrapper is a misuse the front end rejects, so spending a case on it
+    teaches nothing.
+    """
     count = rng.randint(1, limit)
+    choices = _mutations_for(text)
     chosen: list[str] = []
     if rng.random() < STRUCTURAL_SHARE:
         chosen.append(rng.choice(_STRUCTURAL))
     while len(chosen) < count:
-        name = rng.choice(_MUTATIONS)
+        name = rng.choice(choices)
         if name not in chosen:
             chosen.append(name)
     return tuple(chosen)
+
+
+#: Operators that only make a well-formed program where a wrapper is present.
+#: Swapping `.` for `?.` in a program with no `Option` anywhere is a misuse the
+#: front end now rejects by name (E014), so the case never reaches a lane and
+#: costs a run without teaching anything.
+_WRAPPER_MUTATIONS = frozenset({"optional", "try"})
+
+_WRAPPER_MARKERS: tuple[str, ...] = (
+    "Some(",
+    "None",
+    "Option",
+    "Ok(",
+    "Err(",
+    "Result",
+    "unwrap",
+)
+
+
+def _has_wrapper(text: str) -> bool:
+    """Whether *text* mentions a wrapper at all, so `?.` / `?` can be legal."""
+    return any(marker in text for marker in _WRAPPER_MARKERS)
+
+
+def _mutations_for(text: str) -> tuple[str, ...]:
+    """The lexical operators that can apply to *text* without a misuse."""
+    if _has_wrapper(text):
+        return _MUTATIONS
+    return tuple(name for name in _MUTATIONS if name not in _WRAPPER_MUTATIONS)
 
 
 def _apply_mutation(name: str, text: str, rng: random.Random) -> str:
@@ -1726,7 +1787,7 @@ def generate_case(
     chosen = (
         ()
         if rng.random() < 0.1
-        else _choose_mutations(rng, limit=3 if rng.random() < 0.7 else 2)
+        else _choose_mutations(rng, base.source, limit=3 if rng.random() < 0.7 else 2)
     )
     source = base.source
     applied: tuple[str, ...] = ()

@@ -499,7 +499,10 @@ def run(
                 stats.statuses[status] = stats.statuses.get(status, 0) + 1
                 for key in payload.get("wall_keys", ()):
                     stats.walls[key] = stats.walls.get(key, 0) + 1
-                    stats.wall_detail.setdefault(key, payload.get("detail", ""))
+                    detail = payload.get("detail", "")
+                    stats.wall_detail.setdefault(key, detail)
+                    seen = stats.wall_kinds.setdefault(key, {})
+                    seen[detail] = seen.get(detail, 0) + 1
                 for lane, outcome in sorted(_lanes(payload).items()):
                     stats.lanes[f"{lane}:{outcome}"] = (
                         stats.lanes.get(f"{lane}:{outcome}", 0) + 1
@@ -876,9 +879,15 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="merge even when the compiler version disagrees",
     )
     parser.add_argument(
+        "--no-append-report",
+        dest="append_report",
+        action="store_false",
+        help="run without touching the page (the stored history still grows)",
+    )
+    parser.add_argument(
         "--report-summary",
         action="store_true",
-        help="print the campaign page and stop, without running anything",
+        help="print both report pages and stop, without running anything",
     )
     args = parser.parse_args(argv)
 
@@ -897,10 +906,17 @@ def _main(argv: Sequence[str] | None = None) -> int:
         history, problem = fuzz_history.load(history_path)
         if problem:
             print(problem, file=sys.stderr)
-        if history is None:
+        page_path = args.artifacts / fuzz_report.REPORT_FILE
+        if history is None and not page_path.is_file():
             print(f"no campaign page yet at {args.artifacts / 'reports.md'}")
             return 1
-        print(fuzz_history.render(history), end="")
+        if history is not None:
+            print(fuzz_history.render(history), end="")
+        # Both pages are reports: the campaign page for the campaign, the run
+        # page for every run behind it. One command prints what a reader opens.
+        if page_path.is_file():
+            print()
+            print(page_path.read_text(encoding="utf-8"), end="")
         return 0
 
     if args.report_reset:
@@ -994,7 +1010,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
         carried=carried,
         carried_seconds=carried_seconds,
     )
-    report = fuzz_report.write(cache, stats, args.artifacts)
+    report = fuzz_report.write(
+        cache,
+        stats,
+        args.artifacts,
+        append=not args.report_overwrite,
+        page=args.append_report,
+    )
     print(
         f"{stats.cases} cases in {stats.seconds:.1f}s ({stats.rates():.0f}/s), "
         f"{len(stats.bugs)} distinct bugs, {stats.harvested} seeds harvested, "

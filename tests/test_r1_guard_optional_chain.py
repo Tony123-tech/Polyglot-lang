@@ -866,3 +866,41 @@ fn main() {
 }
 """
     ) == ["2", "true"]
+
+
+def test_a_string_binding_is_not_a_chain_subject() -> None:
+    """`s?.len()` on a `String` is E014, not an `Option` chain.
+
+    `let s = "ell"` keeps its type in `_string_bindings` rather than the binding
+    table, so the subject check used to see no type and let the step through.
+    The reference then answered an `Option` where the program asked for a
+    number, and the fuzzer read that as a reference/ lane divergence.
+    """
+    from backends.errors import OptionalChainSubjectError
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only(
+            """
+fn main() -> i64 {
+    let s = "ell";
+    let n = s?.len();
+    n
+}
+"""
+        )
+    assert raised.value.code == "E014"
+    assert "String" in str(raised.value)
+
+
+def test_a_string_literal_is_not_a_chain_subject_either() -> None:
+    from backends.errors import OptionalChainSubjectError
+
+    with pytest.raises(OptionalChainSubjectError) as raised:
+        _check_only(
+            """
+fn main() -> bool {
+    "ell"?.contains("l")
+}
+"""
+        )
+    assert raised.value.code == "E014"

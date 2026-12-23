@@ -111,3 +111,75 @@ def test_the_refusal_names_the_wrapper_it_saw(tmp_path, capsys) -> None:
     err = capsys.readouterr().err
     assert "Option<i64>" in err
     assert "`int()`" in err
+
+
+#: Every other non-numeric value a conversion can be handed. A container, a
+#: struct, a tuple and unit have no reading at all, and each one used to pass
+#: `check` and die in CPython with a codeless `TypeError`.
+NON_NUMERIC = {
+    "vec-into-int": """
+fn main() {
+    let v = vec![1, 2];
+    println(int(v));
+}
+""",
+    "struct-into-int": """
+struct P { x: i64 }
+fn main() {
+    let p = P { x: 1 };
+    println(int(p));
+}
+""",
+    "unit-into-int": """
+fn main() {
+    println(int(()));
+}
+""",
+    "empty-block-into-float": """
+fn main() {
+    println(float({ 1; }));
+}
+""",
+    "tuple-into-int": """
+fn main() {
+    let p = (1, 2);
+    println(int(p));
+}
+""",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NON_NUMERIC))
+def test_a_value_with_no_numeric_reading_is_e003(tmp_path, capsys, name: str) -> None:
+    path = tmp_path / f"{name}.poly"
+    path.write_text(NON_NUMERIC[name].lstrip(), encoding="utf-8")
+
+    assert main(["check", str(path)]) == 1
+    checked = capsys.readouterr()
+    assert "error[E003]" in checked.err
+    assert "TypeError" not in checked.err + checked.out
+
+    assert main(["run", str(path)]) == 1
+    ran = capsys.readouterr()
+    assert "error[E003]" in ran.err
+    assert "TypeError" not in ran.err + ran.out
+
+
+GENERIC = """
+fn as_number<T>(x: T) -> i64 {
+    int(x)
+}
+
+fn main() {
+    println(as_number(4));
+}
+"""
+
+
+def test_a_generic_argument_is_not_a_misuse(tmp_path, capsys) -> None:
+    """`fn as_number<T>(x: T)` converts at every instantiation: no diagnostic."""
+    path = tmp_path / "generic.poly"
+    path.write_text(GENERIC.lstrip(), encoding="utf-8")
+
+    assert main(["check", str(path)]) == 0
+    assert capsys.readouterr().err == ""

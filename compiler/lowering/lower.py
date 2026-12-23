@@ -650,9 +650,10 @@ def _reject_non_bool_conditions(program: ast.Program) -> None:
     from runtime.diagnostics import PillarError
 
     for diagnostic in typecheck_infer_expressions(program).diagnostics:
-        # The inferrer files this one under `context` (it is reported from the
-        # condition's own inference), so the message is what identifies it.
-        if "expected bool" not in diagnostic.message:
+        # The origin is the stable identity: the sentence behind it says what
+        # the value is (`must be bool, found ()`) and has been reworded once
+        # already, which is how a message match let a unit through to a lane.
+        if diagnostic.origin != "condition":
             continue
         raise PillarError(
             diagnostic.code,

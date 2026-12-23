@@ -176,19 +176,26 @@ into a different defect.
 
 ## One page across many runs
 
-`report.md` describes one run: the next sweep overwrites it, so the only way to
-read two sweeps together is to keep both files. A campaign is not one sweep. A
-50 000-case pass interrupted at 30 000 and finished tomorrow is one campaign
-spent over two sittings, and the page should say 80 000 cases in total, not two
-unrelated numbers.
+Two pages are written, and both accumulate.
 
-`build/fuzz/reports.md` is that page. Every run appends a batch to it, and the
-merge is done by union rather than by addition: labels merge to their best
-state (once `covered`, always `covered`), a bug is keyed by fingerprint and a
-second sighting adds a hit instead of a line, and coverage is recomputed from
-the union of labels rather than summing two percentages. `history.json` next to
-it holds the same numbers in machine-readable form, and both are written through
-a temp file so an interrupt cannot leave half a page.
+`build/fuzz/report.md` is the one-run page and it keeps every run it has seen: a
+new run appends a section, the totals at the top cover all of them, and the run
+list is newest-first. The merge is done by union rather than by addition: labels
+merge to their best state (once `covered`, always `covered`), a bug is keyed by
+fingerprint and a second sighting adds a hit instead of a line, and coverage is
+recomputed from the union of labels rather than summing two percentages.
+
+`build/fuzz/report-runs.json` next to it is what makes that safe. The page is
+rebuilt from it every run rather than parsed back out of prose, each entry keeps
+its own section, and the oldest entries past twelve lose their section but keep
+their numbers. A page written by an older compiler has no such list behind it,
+so it is not guessed at: it is kept as `report.md.bak` and the new page starts
+clean.
+
+`build/fuzz/reports.md` is the campaign page, one section per campaign batch.
+`history.json` next to it holds the same numbers in machine-readable form, and
+both pages are written through a temp file so an interrupt cannot leave half a
+page.
 
 ```sh
 .venv/bin/python tools/fuzz.py --explore --seconds 600 --workers 4  # append
@@ -201,10 +208,11 @@ The four report flags mean different things:
 
 | flag | effect |
 | --- | --- |
-| none | append this run as a new batch on the existing page |
+| none | append this run to `report.md` and as a new batch on `reports.md` |
+| `--no-append-report` | run without touching either page; the corpus, the state and `walls.json` still grow |
 | `--report-reset` | delete `history.json`, `reports.md` and its backup; the corpus and `state.json` are kept |
-| `--report-overwrite` | start a fresh page from this run alone, without deleting anything first |
-| `--report-summary` | print the page and exit; no fuzzing |
+| `--report-overwrite` | start a fresh `report.md` from this run alone, keeping the old one as `report.md.bak` |
+| `--report-summary` | print both pages (`reports.md`, then `report.md`) and exit; no fuzzing |
 
 `--report-reset` deliberately does not touch `build/fuzz/cases/` or
 `state.json`: the harvested cases are the expensive part of a campaign, and

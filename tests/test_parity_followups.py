@@ -106,10 +106,12 @@ def test_a_unit_condition_is_refused_by_both_paths(tmp_path: Path) -> None:
         source = f"fn main() {{\n    {body}\n}}\n"
         reference = _reference(source, tmp_path)
         assert reference.returncode != 0
-        assert "expected bool" in reference.stderr
+        # Either sentence is a refusal of the same program: the specific one
+        # says what the value is, the older one says what the slot wanted.
+        assert "condition" in reference.stderr
         with pytest.raises(PillarError) as refusal:
             _lane(source)
-        assert "expected bool" in str(refusal.value)
+        assert "condition" in str(refusal.value)
 
 
 def test_intersperse_agrees_with_the_reference(tmp_path: Path) -> None:

@@ -10180,6 +10180,18 @@ class Translator:
         if type_name is None:
             type_name = self._known_expr_type(subject)
         if type_name is None:
+            # A string literal carries its type on the node, and a binding made
+            # from one lives in `_string_bindings`: the binding table has no
+            # entry for either. Without these two the subject looked untyped
+            # and `s?.len()` on a `String` walked through as an `Option`.
+            type_name = literal_type_name(subject)
+        if (
+            type_name is None
+            and isinstance(subject, Ident)
+            and subject.name in self._string_bindings
+        ):
+            type_name = "String"
+        if type_name is None:
             return
         if type_name == "Option" or type_name.startswith("Option<"):
             return

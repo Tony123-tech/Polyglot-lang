@@ -1,5 +1,11 @@
 """Turn the store and one run's counters into a page a human can read.
 
+A page can carry many runs. `report.md` is cumulative: every run appends a
+section, the totals at the top cover all of them, and the machine-readable list
+next to it (`report-runs.json`) is what the next run merges into. A page an
+older compiler wrote is not guessed at — it is kept as `report.md.bak` and the
+new page starts clean, so a format change can never silently mangle history.
+
 The report answers the questions a run is asked: what did it cover, where is
 the code that keeps breaking, which labels still owe a verification after the
 last compiler change, which comparisons did the generator keep losing (the wall
@@ -10,6 +16,7 @@ other emitters agreed. The JSON next to it is the same data for a script.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +56,10 @@ class RunStats:
     exempt: int = 0
     #: The first diagnostic behind each wall key, so the backlog can say why.
     wall_detail: dict[str, str] = field(default_factory=dict)
+    #: How often each diagnostic appeared behind a wall key. One node can be
+    #: refused for different reasons (`EMethod` on a wrapper, or on a receiver
+    #: with no type at all), and only the counts tell which hole is the big one.
+    wall_kinds: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def rates(self) -> float:
         return self.cases / self.seconds if self.seconds else 0.0
@@ -110,21 +121,53 @@ def _coverage_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
 #: Where a node with no lowering has to be fixed, by the kind of hole it is.
 LOWERING_FILE = "compiler/lowering/lower.py"
 EMITTER_FILE = "compiler/lowering/codegen/python_lane.py"
+TYPING_FILE = "compiler/types/framework.py"
 
 
 def _gap_kind(node: str, detail: str) -> tuple[str, str]:
     """(category, file to edit) for one refused node.
 
-    Three kinds of refusal wear the same message. `lowering` means the AST node
+    Four kinds of refusal wear the same message. `lowering` means the AST node
     never became IR. `by-design` means the front end already rejects the program
-    with its own diagnostic, so the lane agreeing is not a gap. Everything else
-    is a real emitter hole, and that is the only category worth a work item.
+    with its own diagnostic, so the lane agreeing is not a gap. `typing` means
+    the node arrived with no type on it, so no pass below the front end could
+    have decided anything: the hole is in the shared type pass, not in a lane.
+    Everything else is a real emitter hole, and the three named kinds are work
+    items in three different files.
     """
     if "reached the lane unsupported" in detail:
         return "lowering", LOWERING_FILE
+    if "never resolved" in detail:
+        return "typing", TYPING_FILE
     if "by design" in detail or "cannot assign to immutable" in detail:
         return "by-design", "—"
     return "emitter", EMITTER_FILE
+
+
+def _dominant_reason(stats: RunStats, key: str) -> tuple[str, str]:
+    """The diagnostic that explains most refusals of *key*, plus the rest.
+
+    A wall key drops the detail, so one node gathers several reasons at once.
+    The row names the one behind the most refusals, and the second element says
+    what the other categories were — `EMethod` is mostly a receiver with no
+    type, but a wrapper receiver shows up there too, and a backlog that blamed
+    only one of them would send the reader to the wrong file.
+    """
+    details = stats.wall_kinds.get(key) or {}
+    if not details:
+        return stats.wall_detail.get(key, ""), ""
+    dominant = max(details.items(), key=lambda item: item[1])[0]
+    node = key.removeprefix(LOWERING_PREFIX)
+    home, _ = _gap_kind(node, dominant)
+    others: dict[str, int] = {}
+    for detail, count in details.items():
+        category, _ = _gap_kind(node, detail)
+        if category != home:
+            others[category] = others.get(category, 0) + count
+    mix = " + ".join(
+        f"{name} {count}" for name, count in sorted(others.items(), key=lambda i: -i[1])
+    )
+    return dominant, mix
 
 
 def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
@@ -139,26 +182,31 @@ def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
             "Nodes the Python lane was asked to lower, most expensive first "
             f"({total} refusals this run). The category says which pass owns "
             "the hole: `emitter` has the node and no branch for it, `lowering` "
-            "never produced the node, `by-design` is a program the front end "
-            "already rejects — only the first two are work items.",
+            "never produced the node, `typing` carried no type on the receiver "
+            "so no pass below the front end could decide, `by-design` is a "
+            "program the front end already rejects — the first three are work "
+            "items, in three different files.",
             "",
             "| # | node | refusals | category | edit | why |",
             "| --- | --- | --- | --- | --- | --- |",
         ]
         for rank, (node, count) in enumerate(lowering[:12], start=1):
-            detail = stats.wall_detail.get(f"{LOWERING_PREFIX}{node}", "")
+            key = f"{LOWERING_PREFIX}{node}"
+            detail, mix = _dominant_reason(stats, key)
             reason = detail.split(" at ", 1)[-1]
             reason = reason.split(": ", 1)[-1] if ": " in reason else reason
             category, path = _gap_kind(node, detail)
+            if mix:
+                category = f"{category} ({mix})"
             lines.append(
                 f"| {rank} | `{node}` | {count} | {category} | `{path}` | "
                 f"{_cell(reason)} |"
             )
         lines += [
             "",
-            "Each row is one emitter branch away from turning its refusals into "
-            "differential evidence, which is why the rows are ordered by count "
-            "and not by node name.",
+            "Each row is one branch, annotation, or type rule away from turning "
+            "its refusals into differential evidence, which is why the rows are "
+            "ordered by count and not by node name.",
         ]
     lines += ["", "## Comparison walls", ""]
     if other:
@@ -257,10 +305,225 @@ def render(cache: fuzz_state.Cache, stats: RunStats, artifacts: Path) -> str:
     return "\n".join(lines)
 
 
-def write(cache: fuzz_state.Cache, stats: RunStats, directory: Path) -> Path:
+#: The machine-readable list of runs behind `report.md`. The page is rebuilt
+#: from this every time, so a run never has to parse prose to merge itself in.
+RUNS_FILE = "report-runs.json"
+REPORT_FILE = "report.md"
+RUNS_SCHEMA = 1
+
+#: How many runs keep their full section. The totals and the run list still
+#: cover every run; past this depth the prose is what gets dropped, not the
+#: numbers, because a 40-run page is read for its first and last entries.
+DETAIL_RUNS = 12
+
+
+def _load_runs(path: Path) -> tuple[list[dict[str, Any]], str]:
+    """The runs a page already has, and a problem worth printing if any."""
+    if not path.is_file():
+        return [], ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [], f"report runs unreadable ({error}); starting a new page"
+    if not isinstance(data, dict) or data.get("schema") != RUNS_SCHEMA:
+        return [], "report runs were written by another schema; starting a new page"
+    runs = data.get("runs")
+    if not isinstance(runs, list):
+        return [], "report runs have no list; starting a new page"
+    return [run for run in runs if isinstance(run, dict)], ""
+
+
+def _demote(body: str) -> list[str]:
+    """One heading level down, so a run sits under the page's own headings."""
+    lines: list[str] = []
+    for line in body.strip().splitlines():
+        if line.startswith("#"):
+            line = "#" + line
+        lines.append(line)
+    return lines
+
+
+def _body(cache: fuzz_state.Cache, stats: RunStats, directory: Path) -> str:
+    """The run's own page, minus its title: the section this run contributes."""
+    text = render(cache, stats, directory)
+    lines = text.splitlines()
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
+def _run_record(
+    cache: fuzz_state.Cache, stats: RunStats, body: str, number: int
+) -> dict[str, Any]:
+    counts = cache.counts()
+    known = len(cache.targets)
+    statuses = dict(sorted(stats.statuses.items(), key=lambda item: -item[1]))
+    return {
+        "number": number,
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "mode": stats.mode + (" (hot round)" if stats.hot_round else ""),
+        "cases": stats.cases,
+        "seconds": round(stats.seconds, 1),
+        "labels": {"covered": counts.get("covered", 0), "known": known},
+        "state": counts,
+        "statuses": statuses,
+        "fresh": stats.fresh,
+        "harvested": stats.harvested,
+        "fingerprints": sorted(
+            {
+                str(bug.get("fingerprint", ""))
+                for bug in stats.bugs
+                if bug.get("fingerprint")
+            }
+        ),
+        "body": body,
+    }
+
+
+def _totals(runs: list[dict[str, Any]]) -> list[str]:
+    cases = sum(int(run.get("cases", 0)) for run in runs)
+    seconds = sum(float(run.get("seconds", 0.0)) for run in runs)
+    last = runs[-1] if runs else {}
+    labels = last.get("labels", {})
+    bugs: set[str] = set()
+    for run in runs:
+        bugs.update(str(item) for item in run.get("fingerprints", []))
+    state = last.get("state", {})
+    harvested = sum(int(run.get("harvested", 0)) for run in runs)
+    return [
+        "## Totals",
+        "",
+        "| runs | cases | time | labels (covered / known) | distinct bugs | harvested seeds |",
+        "| --- | --- | --- | --- | --- | --- |",
+        f"| {len(runs)} | {cases} | {seconds / 60:.0f}m | "
+        f"{labels.get('covered', 0)} / {labels.get('known', 0)} | {len(bugs)} | {harvested} |",
+        "",
+        "Label states are the store's own tallies after the newest run: "
+        f"{state.get('uncovered', 0)} uncovered, {state.get('covered', 0)} covered, "
+        f"{state.get('known_bug', 0)} known-bug, {state.get('fixed', 0)} fixed.",
+    ]
+
+
+def _index(runs: list[dict[str, Any]]) -> list[str]:
+    lines = [
+        "## Runs",
+        "",
+        "Newest first. Every run keeps its own section below; the totals above "
+        "cover all of them.",
+        "",
+        "| # | saved | mode | cases | fresh labels | bugs |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for run in reversed(runs):
+        mode = str(run.get("mode", "")).replace("|", "\\|")
+        lines.append(
+            f"| {run.get('number', '?')} | {run.get('saved_at', '')} | `{mode}` | "
+            f"{run.get('cases', 0)} | {run.get('fresh', 0)} | "
+            f"{len(run.get('fingerprints', []))} |"
+        )
+    return lines
+
+
+def render_page(runs: list[dict[str, Any]], *, note: str = "") -> str:
+    """The whole page: totals, the run list, then the newest sections."""
+    lines = [
+        "# Fuzz reports",
+        "",
+        "One page for the whole campaign. Each run appends a section here; the "
+        "totals cover every run, and nothing a run found is lost when the next "
+        "one starts.",
+        "",
+    ]
+    if note:
+        lines += [f"- {note}", ""]
+    lines += _totals(runs)
+    lines += [""]
+    lines += _index(runs)
+    for run in reversed(runs):
+        body = str(run.get("body", "")).strip()
+        if not body:
+            lines += [
+                "",
+                f"## Run {run.get('number', '?')} — {run.get('mode', '')} · "
+                f"{run.get('cases', 0)} cases · {run.get('saved_at', '')}",
+                "",
+                "_Older than the last "
+                f"{DETAIL_RUNS} runs: its numbers stay in the tables above._",
+            ]
+            continue
+        lines += [
+            "",
+            f"## Run {run.get('number', '?')} — {run.get('mode', '')} · "
+            f"{run.get('cases', 0)} cases · {run.get('saved_at', '')}",
+            "",
+        ]
+        lines += _demote(body)
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def write(
+    cache: fuzz_state.Cache,
+    stats: RunStats,
+    directory: Path,
+    *,
+    append: bool = True,
+    page: bool = True,
+) -> Path:
+    """Merge this run into `report.md`, or replace the page when *append* is off.
+
+    *page* off means "run, but do not touch the page": the store, the counters
+    and the wall histogram are still written, because those are what the next
+    run reads.
+    """
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / "report.md"
-    path.write_text(render(cache, stats, directory), encoding="utf-8")
+    runs_path = directory / RUNS_FILE
+    page_path = directory / REPORT_FILE
+    if not page:
+        return _write_sidecars(cache, stats, directory, page_path)
+    runs, problem = _load_runs(runs_path)
+    # A page from an older compiler has no run list behind it; its prose cannot
+    # be merged into the new shape, so it is kept, not guessed at.
+    note = ""
+    if not append:
+        runs = []
+        problem = ""
+        if page_path.is_file():
+            page_path.replace(page_path.with_suffix(".md.bak"))
+    elif problem:
+        note = problem
+        if page_path.is_file():
+            page_path.replace(page_path.with_suffix(".md.bak"))
+            note += "; the previous page was kept as `report.md.bak`"
+        runs = []
+    elif page_path.is_file() and not runs_path.is_file():
+        note = (
+            "the previous page could not be merged into this one and was kept as "
+            "`report.md.bak`"
+        )
+        page_path.replace(page_path.with_suffix(".md.bak"))
+        runs = []
+
+    number = (max((int(run.get("number", 0)) for run in runs), default=0)) + 1
+    runs.append(_run_record(cache, stats, _body(cache, stats, directory), number))
+    for old in runs[:-DETAIL_RUNS]:
+        if old.get("body"):
+            old["body"] = ""
+    runs_path.write_text(
+        json.dumps({"schema": RUNS_SCHEMA, "runs": runs}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    page_path.write_text(render_page(runs, note=note or problem), encoding="utf-8")
+    return _write_sidecars(cache, stats, directory, page_path)
+
+
+def _write_sidecars(
+    cache: fuzz_state.Cache,
+    stats: RunStats,
+    directory: Path,
+    page_path: Path,
+) -> Path:
+    """The JSON next to the page: the same run, for a script."""
     (directory / "stats.json").write_text(
         json.dumps(
             {"run": asdict(stats), "counts": cache.counts()}, indent=2, default=str
@@ -271,14 +534,33 @@ def write(cache: fuzz_state.Cache, stats: RunStats, directory: Path) -> Path:
     # The wall histogram is written as its own file because the *next* run is
     # the consumer: a generator that knows which comparisons keep failing can
     # bias its next mutations without reading prose.
+    # `kinds` is the same histogram split by the diagnostic behind it: the
+    # backlog row can then say "typing, with a by-design tail" instead of
+    # blaming one reason for a node refused for two.
     (directory / "walls.json").write_text(
         json.dumps(
-            {"walls": stats.walls, "cases": stats.cases}, indent=2, sort_keys=True
+            {
+                "walls": stats.walls,
+                "kinds": {
+                    key: dict(sorted(seen.items(), key=lambda item: -item[1]))
+                    for key, seen in sorted(stats.wall_kinds.items())
+                },
+                "cases": stats.cases,
+            },
+            indent=2,
         )
         + "\n",
         encoding="utf-8",
     )
-    return path
+    return page_path
 
 
-__all__ = ["RunStats", "render", "write"]
+__all__ = [
+    "DETAIL_RUNS",
+    "REPORT_FILE",
+    "RUNS_FILE",
+    "RunStats",
+    "render",
+    "render_page",
+    "write",
+]

@@ -205,7 +205,7 @@ def generate(
         path = harvested[(index // window) % len(harvested)]
         base = path.read_text(encoding="utf-8")
         source, applied, repairs = _apply_chain(
-            base, fuzz_targets._choose_mutations(rng, limit=2), rng
+            base, fuzz_targets._choose_mutations(rng, base, limit=2), rng
         )
         return Case(
             index=index,
@@ -223,7 +223,7 @@ def generate(
         path = pool[(index // template_window) % len(pool)]
         base = path.read_text(encoding="utf-8")
         source, applied, repairs = _apply_chain(
-            base, fuzz_targets._choose_mutations(rng, limit=2), rng
+            base, fuzz_targets._choose_mutations(rng, base, limit=2), rng
         )
         return Case(
             index=index,
@@ -251,7 +251,9 @@ def generate_for(seed_case: Case, index: int) -> Case:
     """Mutate one chosen seed deterministically (the ``--target`` schedule)."""
     rng = random.Random(f"target:{seed_case.name}:{index}")
     source, applied, repairs = _apply_chain(
-        seed_case.source, fuzz_targets._choose_mutations(rng, limit=2), rng
+        seed_case.source,
+        fuzz_targets._choose_mutations(rng, seed_case.source, limit=2),
+        rng,
     )
     return Case(
         index=index,
