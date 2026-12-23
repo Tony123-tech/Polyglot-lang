@@ -6,6 +6,8 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY in this document are t
 
 A requirement is marked Normative when it applies to both backends without platform-specific variation. A requirement is marked Platform-defined when Section 8 defines backend-specific behaviour. A requirement is marked Deferred when it is out of scope for the current version and tracked separately.
 
+An entry number is an identifier, not an ordinal. An entry that has shipped never moves, because `NOTES.md`, `CHANGELOG.md`, the tests and the code cite it by number; a later addition takes the next free number in its group, so Section 10 reads in the order the work landed rather than in numeric order. `python -m tools.spec_order --check` refuses a number written twice and a sentence that names the wrong title version.
+
 ## 1. Positioning
 
 - **1.1** polyglot-lang MUST be defined as a programming language, not as a Python extension.
@@ -1005,7 +1007,7 @@ every claim here.
 - **9.9.1** The floor is syntactic first: the source is written in grammar that exists in 3.10, and `python3.10 -m compileall` over the package is the audit that keeps it so. `[tool.ruff] target-version = "py310"` turns a 3.11+/3.12+ construct into a lint error, so a newer construct cannot enter the tree unnoticed.
 - **9.9.2** Annotations are the part that is not syntax. Python 3.14 defers annotation evaluation through PEP 649; on 3.10–3.13 the same deferral comes from `from __future__ import annotations`, which every module and every generated test module carries. Without it, `def add(a: i64) -> i64` raises `NameError` at definition time, before a decorator that implements an inline language can read the source. A module added without that import is a defect, not a host limitation.
 - **9.9.3** Two standard-library conveniences are 3.11-only and are served by `_compat`: `tomllib` falls back to `tomli`, which `pyproject.toml` declares as a conditional dependency below 3.11, and `typing.Self` falls back to a `TypeVar`, which is safe because the annotation is never evaluated.
-- **9.9.2** The CLI MUST check the floor before it parses arguments and MUST exit with code 2 on an older interpreter, printing one `error:` line naming the required and the actual interpreter and one `help:` line naming PEP 649 and the `Host interpreter` section of `docs/backends.md`. It MUST NOT surface the failure as a traceback, an internal exception, or a `NameError` from a later stage.
+- **9.9.4** The CLI MUST check the floor before it parses arguments and MUST exit with code 2 on an older interpreter, printing one `error:` line naming the required and the actual interpreter and one `help:` line naming PEP 649 and the `Host interpreter` section of `docs/backends.md`. It MUST NOT surface the failure as a traceback, an internal exception, or a `NameError` from a later stage.
 - **9.10** The CLI MUST provide `run`, `build`, and `check` subcommands. Errors MUST use the five-line format of 2.4.7.
 - **9.11** The package MUST be installable as `pip install polyglot-lang`. The Python backend MUST have no native dependencies; the native backend MUST document its Rust toolchain requirement.
 - **9.12** The toolchain MUST expose a stable registry of 100 numbered framework functions spanning lexing/parsing, types/monomorphization, IR/optimization, both backends, hot-patching, concurrency, diagnostics, CI gates, and docs/regression harnesses. `framework_functions.validate_registry()` MUST confirm contiguous numbering, unique names, and importable callables. See `docs/framework_functions.md`.
@@ -1326,6 +1328,15 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.305** The scope walk behind the python lane's identifier check reads the
+  parsed tree, so three surfaces are outside it by construction: a braced
+  macro's payload, which `MacroCall.args` carries as token text (`select!` arms,
+  and any user macro with a `{}` body); a `Path` (`A::B`, `std::fs::read`),
+  which the namespace pass answers and the scope chain does not; and a type
+  position, which is a separate namespace and is not read at all. A name a later
+  pass rewrites keeps the older, program-wide answer, so the check can only
+  refuse more than before. Nothing here is a rename: the walk says which `Ident`
+  resolves to nothing, not which binding a resolving one refers to.
 - **10.304** Method lookup on the python lane follows `impl Deref` one step at
   a time, up to four: a call whose receiver type does not declare the name is
   resolved on the `Target` the program wrote, and a name the receiver type does
@@ -1985,7 +1996,7 @@ Rule 6 asks for Python/native parity except where the item is platform-specific.
 ## 11. Versioning
 
 - **11.1** Any change to Section 8 MUST increase the specification version.
-- **11.1.1** Entries 11.21–11.37 record work folded into the v0.4.0 release. Their earlier labels (`v0.3.9`, `v0.3.9+`, `v0.3.9++`, …) were staging markers written when each entry landed; with the v0.4.0 bump those batches are released, and the specification version in this document's title is v0.4.0. A `+`-suffixed marker retained in an older entry's history MUST NOT be read as a version that shipped on its own.
+- **11.1.1** Entries 11.21–11.37 record work folded into the v0.4.0 release. Their earlier labels (`v0.3.9`, `v0.3.9+`, `v0.3.9++`, …) were staging markers written when each entry landed; with the v0.4.0 bump those batches were released, and the specification version in the title of that release was v0.4.0. A `+`-suffixed marker retained in an older entry's history MUST NOT be read as a version that shipped on its own.
 - **11.2** Narrowing a platform difference MUST be recorded as a version increase and MUST NOT be introduced as a silent test change.
 - **11.3** No async parity test may be added before the async execution model is moved out of Experimental.
   - **11.3.1** A parity test is a test that asserts identical observable behaviour across both backends for the same input. A test that asserts backend-specific behaviour, such as the synchronous Python async test required by 6, is not a parity test.
@@ -2197,6 +2208,21 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.79** The python lane's identifier check is scope-aware. The program-wide
+  name set could not tell that `w` is bound in one function and used in another,
+  so `fn width() { let w = 4; }` and `fn main() { println!("{}", w); }` passed
+  `check` and died with `NameError`. `compiler/analysis/scope.py` walks the
+  program with a lexical scope per block, `for`, `match` arm, closure, `if let`,
+  `while let`, `catch` handler and `guard let`, and the translator refuses the
+  `Ident` nodes it cannot place; the host vocabulary (`split`, `write_text`) is
+  the same table the callee check already used, so the free-function spelling of
+  a method still resolves. `tools/name_resolution.py` prints the same answer over
+  a tree of programs and `make name-resolution` runs it on `examples` and
+  `stdlib`. `tools/spec_order.py` keeps entry numbers unique under the
+  append-only rule of section 0, which is how the duplicate `9.9.2` was found;
+  the CLI's floor check became 9.9.4. The two python paths are now described in
+  `docs/reference-lane.md`, including what must be true before the reference can
+  retire. Limits are 10.305.
 - **11.78** Method lookup now walks `impl Deref` (8.23.25, 10.304). `w.push(4)`
   on a wrapper over `Vec<i64>` used to reach the host as `dataclass.push` and
   die with an `AttributeError` the CLI could only re-label; the call now

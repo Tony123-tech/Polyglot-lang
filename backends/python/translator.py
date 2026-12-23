@@ -5527,6 +5527,29 @@ class Translator:
         self._declared_names = bound_names(program) | set(dropped) | set(extra_names)
         self._call_candidates = callable_candidates(program) | set(extra_names)
         self._declared_types = type_names(program)
+        # The sets above are program-wide, so a name bound in one function
+        # answers a use in another and the mistake survives to run time as a
+        # bare `NameError`. `compiler/analysis/scope.py` answers the question
+        # the sets cannot: which `Ident` nodes no enclosing scope answers. The
+        # identity set is built once; a node the walk never visits (because a
+        # later pass rewrote the tree) simply keeps the coarse answer, so this
+        # can only add refusals, never remove one.
+        self._unresolved_idents: set[int] = set()
+        if self.strict_names:
+            from compiler.analysis.scope import unresolved as scope_unresolved
+
+            allow = (
+                self._host_names()
+                | set(self._METHOD_HANDLER_NAMES)
+                | set(_METHOD_REWRITES)
+                | set(extra_names)
+                | set(dropped)
+            )
+            self._unresolved_idents = {
+                id(finding.node)
+                for finding in scope_unresolved(program, allow)
+                if getattr(finding, "node", None) is not None
+            }
         if self.strict_names:
             self._check_known_types(program)
         self.struct_names.clear()
@@ -6809,6 +6832,20 @@ class Translator:
         if name.startswith(("_method_ref", "_member_ref")):
             # Synthetic receiver names from method-reference lowering.
             return
+        if id(node) in self._unresolved_idents:
+            # The scope walk answered "no enclosing scope binds this", which is
+            # stricter than the program-wide set below: a name that only some
+            # *other* function binds is still a mistake here.
+            from compiler.core.suggest import did_you_mean
+
+            raise TranslateError(
+                f"unknown name `{name}`: no enclosing scope binds it",
+                node.line,
+                node.col,
+                getattr(node, "span", None),
+                suggestions=did_you_mean(name, self._call_candidates),
+                name=name,
+            )
         if (
             name in self._declared_names
             or name in self._call_candidates

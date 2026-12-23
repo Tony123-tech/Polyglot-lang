@@ -15,8 +15,8 @@ not belong here.
 | Item | Request | Why it is still open | SPEC / precondition |
 | ---- | ------- | -------------------- | ------------------- |
 | 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but no language surface maps the name, so a native build of a program using `sleep_ms` would call an undefined function. | SPEC 8.23.24; first step is a name-mapping table in the native front end, and that cannot be verified here without `cargo`. |
-| 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations. | Precondition: a declaration-level rewrite with free-variable analysis, i.e. the same machinery as 130. |
-| 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. | Precondition: a scope model that survives a splice (today scopes are built per program, not per edit). |
+| 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations. | Precondition: a declaration-level rewrite with free-variable analysis, i.e. the same machinery as 130, plus the offset mapping named there. |
+| 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. | Precondition: a scope model that survives a splice, and an offset mapping from edited text back to the node it came from. The scope model now exists (`compiler/analysis/scope.py`, `tools/name_resolution.py`); what is still missing is the mapping, because scopes are built per whole program (`scope.unresolved(program)`) and an edit is a text span. |
 | 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. | Precondition: a source-line map from generated code back to `.poly` lines. |
 | 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. | Precondition: 147's line map, plus a reloadable translation unit. |
 | 172 | `select!` over futures | The python lane runs the first arm to settle and cancels the rest. The native lane has no `select!` front end: its reactor polls futures but nothing parses an arm list, and its handlers would need the block form this reader refuses. | SPEC 8.23.24; precondition is a native `select!` reader, not a scheduler. |
@@ -138,3 +138,9 @@ rather than being annotated:
   `lint` has no `--fix`; `refactor` has no `--apply`; `repl` has no
   `--backend native`. Every row above still names a missing representation
   rather than missing effort.
+- 130 re-checked after the identifier pass: the missing half is no longer the
+  scope model. `compiler/analysis/scope.py` builds scopes per declaration, per
+  block, and per arm, and `tools/name_resolution.py` resolves whole programs
+  with host names supplied by the translator. An `--apply` splice still has no
+  way to say "this text range came from that node", so the row stays; its
+  precondition now names that mapping instead of the model.

@@ -1220,3 +1220,7 @@ def _append_history(
     )
     if not interrupted:
         fuzz_resume.clear(resume_path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

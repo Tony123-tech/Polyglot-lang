@@ -286,6 +286,13 @@ format-check:
 
 docs-sync:
 	$(PYTHON) tools/check_docs_sync.py
+	$(PYTHON) -m tools.spec_order --check
+
+# What the scope walk refuses over the checked-in programs. `examples` is a
+# corpus, not a test: a finding here is a name no scope binds, which `check`
+# now refuses too, so the gate and the compiler agree.
+name-resolution:
+	$(PYTHON) -m tools.name_resolution --check examples stdlib
 
 cross-consistency:
 	$(PYTHON) tools/cross_consistency.py

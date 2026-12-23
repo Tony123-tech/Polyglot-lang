@@ -2339,7 +2339,7 @@ existing generic bound list (SPEC 10.203).
   lexer, a backend, or a traceback. `--help` and `--error-format` do not get a chance
   to fail first.
 - SPEC adds 9.9.1 (why the floor exists and that lowering it needs a compatibility
-  layer plus a host-version matrix) and 9.9.2 (the CLI's refusal contract). 10.57
+  layer plus a host-version matrix) and 9.9.4 (the CLI's refusal contract). 10.57
   records the honest side: the floor is a declared requirement, not a tested range,
   and no 3.11–3.13 run is claimed.
 - README gains a `Host interpreter` section before Quick Start (the reason, the two
