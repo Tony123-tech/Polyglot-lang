@@ -8481,3 +8481,41 @@ construct the lane does not lower; a build error is not.
 - Gen-template: none
 - Template-note: `tests/test_zig_shadowing.py` asserts a nested re-declaration is refused with a reason while two sibling blocks may still reuse a name
 <!-- END BUG -->
+
+## Three native failures a slow run carries
+
+The slow lane is the only place the native (cargo + pyo3) backend is exercised,
+so it is also the only place its gaps surface. A full `-m slow` run on this VM
+ends with three failures, none of them related to the Zig work in the entry
+above, and all three reproduce at `9e704ca` in a worktree, so they are recorded
+here open rather than fixed in passing:
+
+- `test_cross_backend_parity[language_edges]` — the example declares
+  `fn inc(r: &mut i64)`, and the emitted `#[pyfunction] fn inc(mut r: &mut i64)`
+  is not something pyo3 can extract: `&mut i64` is not a `PyFunctionArgument`.
+  A `&mut` to a scalar has no Python-side referent, so the boundary has to take
+  the scalar by value, make a local, and copy it back — which is a decision
+  about *semantics* (does the caller see the mutation?) before it is codegen.
+- `test_cross_backend_parity[yield_demo]` — the example returns
+  `Iterator<i64>`, which the Rust codegen prints verbatim, and a bare trait is
+  not a type (`E0782`, needs `dyn` or `impl`). Generating a real Rust iterator
+  from a `yield` body is a generator transform the native backend does not have.
+- `test_audit_bugs_8::test_result_err_in_unannotated_scope[source2-block-native]`
+  — `{ if true { Err("block") } else { Ok("ok") } }` reaches rustc with two
+  `Result` types that never unify (`E0308`), so the native lane does not infer a
+  common `Result<String, String>` for an unannotated block.
+
+Every one of them is the same shape: a construct the Python lane answers
+exactly and the native lane has no representation for. That is what the slow
+lane is for; turning them into refusals at the backend would turn three red
+tests into three green ones without making a single program run.
+
+<!-- BUG: native-boundary-gaps -->
+- Area: native backend (`backends/rust/codegen.py` signatures, `boundary.py`, generator support)
+- Symptom: `pytest -m slow` ends with three failures — `&mut i64` at the pyo3 boundary, a bare `Iterator<i64>` return type, and two `Result` arms that do not unify
+- Root: no `&mut`-to-scalar boundary rule, no generator transform, no `Result` unification for unannotated blocks
+- Fixed: false
+- Note-section: Three native failures a slow run carries
+- Gen-template: none
+- Template-note: the three named tests are the cases; a fix should turn exactly those green and leave the rest of the slow lane untouched
+<!-- END BUG -->

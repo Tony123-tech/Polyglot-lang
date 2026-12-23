@@ -175,19 +175,21 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 5589 passed, 0 skipped, 854 deselected
-(`pytest -q`, 5589 of 6443 collected; 5585 of them passed in one full run on
-2026-12-23 at `807bac0`, which took fifty-nine minutes on a 2-core VM — about
-twenty on an 8-core VM
+**Current test status:** 5604 passed, 0 skipped, 854 deselected
+(`pytest -q`, 5604 of 6458 collected, one full run on 2026-12-23 at `cde5e28`
+that took twenty-seven minutes at `-n 2` on a 2-core VM — about ten on an 8-core
+VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.
-The slow lane selects 746 cases; the
-VM run with cargo on `PATH` reported 721 passed, 4526 deselected, with three
-cases failing on environment rather than code — rustc 1.97 rewords one message,
-and two cases need a wasm runtime that VM does not install.
+The slow lane selects 753 cases; the run at
+`cde5e28` reported 742 passed, 5705 deselected, with 8 skipped and 3 failed — the
+three are native (cargo + pyo3) gaps recorded open in NOTES: a `&mut i64`
+parameter at the pyo3 boundary (`language_edges`), a generator's bare
+`Iterator<i64>` return type (`yield_demo`), and an unannotated block whose two
+`Result` arms never unify (`test_audit_bugs_8`).
 Platform-only JIT (`-m jit`) and host-dependent (`-m integration`) suites are
 deselected by default and run in their own jobs.
 

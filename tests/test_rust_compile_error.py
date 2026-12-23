@@ -5,6 +5,7 @@ from dataclasses import is_dataclass
 
 import pytest
 
+from backends.errors import LiteralTypeError
 from backends.rust.codegen import RustCodegen
 from backends.rust.compiler import NativeBackend, RustCompileError, _parse_cargo_error
 from compiler.core.lexer import lex
@@ -206,14 +207,32 @@ def test_pretty_includes_original_and_generated_lines():
 
 
 @pytest.mark.slow
+def test_a_string_returned_as_i64_is_caught_before_cargo_runs():
+    """The literal check owns this one now, so it never reaches rustc.
+
+    It used to be the `mismatched types` case in the mapping test below: the
+    backend handed `"wrong"` to cargo and mapped E0308 back. The E001 literal
+    check now answers first, with a span and a polyglot error code, which is the
+    better diagnostic — and the reason the mapping test no longer carries a
+    case whose error is ours.
+    """
+    backend = NativeBackend()
+    program = parse(lex('fn type_error() -> i64 {\n    "wrong"\n}'))
+
+    with pytest.raises(LiteralTypeError) as raised:
+        backend.compile(program)
+
+    assert raised.value.code == "E001"
+    assert raised.value.source_type == "String"
+    assert raised.value.expected_type == "i64"
+    assert "found String" in str(raised.value)
+    assert "expected i64" in str(raised.value)
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("source", "expected_message", "source_line"),
     [
-        (
-            'fn type_error() -> i64 {\n    "wrong"\n}',
-            "mismatched types",
-            2,
-        ),
         (
             "fn immutable_assign() -> i64 {\n"
             "    let value = 1;\n"
