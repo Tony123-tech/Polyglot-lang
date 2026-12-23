@@ -7611,3 +7611,60 @@ comparing a program the front end rejects.
 - Gen-template: none
 - Template-note: the case needs a numeric conversion whose result is printed; `test_int_of_float_truncates` is the template
 <!-- END BUG -->
+
+
+## A string conversion is a parse, and `%g` was spelling floats wrong
+
+Two things came out of finishing `int()` for a string. The first was the parse
+itself; the second was hiding behind it.
+
+**The parse.** `int("42")` reached Python's own `int()`, which skips the
+surrounding space, wants at least one digit, and refuses anything left over.
+Both lanes refused the string form outright, so the program that ran on the
+reference had no lane form at all. c99 now carries `_pl_int_of_str` /
+`_pl_float_of_str` over `strtoll` / `strtod` — skip the space, require that the
+scan consumed something, require that what follows is only space — and zig the
+same two rules over `std.fmt.parseInt` / `parseFloat` with `_pl_trim`. A string
+that is not a number stops the program with the reference's own sentence
+(`invalid literal for int() with base 10: 'abc'`, `could not convert string to
+float: 'abc'`) and exit 1, so a reader sees one failure, not a lane-specific
+one. The one thing the lanes cannot copy is Python's arbitrary precision: they
+carry i64 / f64, and c99 refuses an out-of-range `int()` with `int() of a
+number wider than i64 in '<text>'` instead of wrapping to a wrong number.
+
+**The float.** `float("2.5e2")` is 250.0, and the c99 lane printed `2.5e+02`.
+That was not the parse: the same program with a bare `250.0` printed `2.5e+02`,
+and `1000000.0` printed `1e+06`. `_pl_f64` was taking `%.*g` at the shortest
+precision that round-trips, and `%g` switches to an exponent at its own
+precision — 4 for a 2-digit number — where Python switches only below `1e-4` or
+at `1e16`. The fix is not a bigger precision: it is to take the shortest
+exponent form (`%.*e` with p digits, round-trip checked) and then spell it by
+the exponent's value, fixed when it is between -4 and 15, scientific with a
+padded two-digit exponent otherwise. `printf` cannot express that threshold, so
+the helper places the point itself. Two spells of the same value now agree with
+the reference at every magnitude a program is likely to print.
+
+The zig lane had already spelled it correctly, which is why the divergence
+looked like a missing feature rather than a formatting bug.
+
+<!-- BUG: lane-string-conversion -->
+- Area: c99 and zig `expr_call` and their preludes
+- Symptom: `int("42")` and `float("3.75")` were refused by both lanes (`no C form` / `no Zig form`) while the reference ran them
+- Root: neither lane carried a parse helper; the conversion branch only knew casts, and a cast of a `str` would not compile
+- Fixed: true
+- Fix-commit: 35c7214
+- Note-section: A string conversion is a parse, and `%g` was spelling floats wrong
+- Gen-template: none
+- Template-note: the case needs a numeric string fed to `int()` or `float()`; `test_the_c99_lane_matches_the_reference[int-of-string]` is the template
+<!-- END BUG -->
+
+<!-- BUG: c99-f64-printf-threshold -->
+- Area: c99 lane prelude (`_pl_f64`)
+- Symptom: `println!("{}", 250.0)` printed `2.5e+02` and `1000000.0` printed `1e+06`, where the reference prints `250.0` and `1000000.0`
+- Root: the shortest spelling came from `%g`, which chooses an exponent at its own precision rather than at Python's `1e-4` / `1e16` thresholds
+- Fixed: true
+- Fix-commit: 35c7214
+- Note-section: A string conversion is a parse, and `%g` was spelling floats wrong
+- Gen-template: none
+- Template-note: the case needs a float whose spelling sits between `%g`'s threshold and Python's; `float-spellings-of-magnitude` is the template
+<!-- END BUG -->
