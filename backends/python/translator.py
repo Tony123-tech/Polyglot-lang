@@ -5909,6 +5909,7 @@ class Translator:
             raise ValueError(f"target width must be 32 or 64, got {target_width}")
         self.target_width = HOST_TARGET_WIDTH if target_width is None else target_width
         module = self.translate_program(program)
+        self.source_map = _apply_source_lines(module, program)
         code = compile(module, "<polyglot>", "exec")
         module_name = f"_polyglot_generated_{next(_MODULE_COUNTER)}"
         ns = _runtime_namespace(target_width)
@@ -16468,16 +16469,90 @@ class PythonBackend(BackendBase):
 
     def compile(self, program: Program) -> dict:
         self._check_trust()
-        return self.translator.compile_rust(
+        namespace = self.translator.compile_rust(
             program,
             sandbox=self.sandbox,
             target_width=self.target_width,
         )
+        # Debuggers and build sidecars read this after a compile.  It is the
+        # translator's map, not a second measurement of the same thing.
+        self.last_source_map = getattr(self.translator, "source_map", None)
+        return namespace
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def _source_declaration_lines(program: Program) -> dict[str, int]:
+    """Map a declaration name to the `.poly` line it was written on."""
+
+    lines: dict[str, int] = {}
+    for item in program.items:
+        name = getattr(item, "name", None)
+        line = getattr(item, "line", None)
+        if isinstance(name, str) and isinstance(line, int) and line > 0:
+            lines.setdefault(name, line)
+        for method in getattr(item, "methods", ()) or ():
+            method_name = getattr(method, "name", None)
+            method_line = getattr(method, "line", None)
+            if (
+                isinstance(method_name, str)
+                and isinstance(method_line, int)
+                and method_line > 0
+            ):
+                lines.setdefault(method_name, method_line)
+    return lines
+
+
+def _set_generated_lines(node, line: int, known: dict[str, int]) -> None:
+    """Stamp ``line`` on a generated node and its descendants.
+
+    A nested definition with its own source line keeps that line; every other
+    node inherits the enclosing declaration's, so a traceback and a debugger
+    stop cannot name a line the writer did not write.  Python's compiler only
+    needs a positive line and column, not a line that exists in the file.
+    """
+
+    node.lineno = line
+    node.col_offset = 0
+    # The translator may have stamped an end position on the node already;
+    # a start past its end is rejected by compile(), so move both ends.
+    if getattr(node, "end_lineno", None) is not None:
+        node.end_lineno = line
+        node.end_col_offset = 0
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            own = known.get(child.name)
+            if own is not None:
+                _set_generated_lines(child, own, known)
+                continue
+        _set_generated_lines(child, line, known)
+
+
+def _apply_source_lines(module: ast.Module, program: Program) -> "SourceMap":
+    """Stamp `.poly` lines on the generated module and return the map."""
+
+    from api.source_map import SourceMap
+
+    known = _source_declaration_lines(program)
+    source_map = SourceMap(source="<polyglot>")
+
+    def visit(node) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            line = known.get(node.name)
+            if line is not None:
+                _set_generated_lines(node, line, known)
+                source_map.add(line, line, node=node.name)
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+    visit(module)
+    return source_map
 
 
 def compile_rust(program: Program) -> dict:

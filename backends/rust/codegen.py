@@ -4560,6 +4560,19 @@ class RustCodegen:
                 lane = self._lane_call(e)
                 if lane is not None:
                     return lane
+            if (
+                isinstance(e.func, Ident)
+                and e.func.name == "sleep_ms"
+                and len(e.args) == 1
+            ):
+                # The timer the reactor already owns.  Without this mapping a
+                # native build of an async fn that sleeps called an undefined
+                # `sleep_ms`; the name table is the whole change here.  The
+                # language-level drivers around it (block_on, spawn, select!)
+                # still need an internal plain future, not a name.
+                return (
+                    f"polyglot_sleep_ms({self.expr_to_rust(e.args[0])})"
+                )
             if isinstance(e.func, Path) and e.func.segments == ["thread", "spawn"]:
                 if len(e.args) != 1 or not isinstance(e.args[0], Closure):
                     raise TranslateError(
