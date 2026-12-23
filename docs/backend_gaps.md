@@ -40,7 +40,7 @@
 | `Vec::first().unwrap_or(..)` 鏈 | ok | ok（本輪修） | ok | ok | 已關閉（本輪） |
 | `#[extend]` on struct / enum / scalar | ok | ok | ok | ok | 已關閉（2026-12-22） |
 | `-3 as usize` | 拒絕（range check） | 拒絕 | 拒絕 | 拒絕 | 已關閉（2026-12-22） |
-| `for v in vec` | ok | ok | 拒絕 | 拒絕 | G-12 |
+| `for v in vec` | ok | ok | ok（2026-12-23 修） | ok（2026-12-23 修） | 已關閉（本輪） |
 
 ## 3. 逐項
 
@@ -124,14 +124,25 @@
 - **優先級 P2**，工作量 **半日**：c99 要一個 `_pl_str_clone`（`malloc` + `memcpy`，或者 arena 借位），
   zig 直接回 `try allocator.dupe(u8, s)` 或 slice 借位。做完順手把 tour 嘅 snippet 納入 `make tour` 檢查。
 
-### G-12 `for v in vec`（c99 / zig）
+### G-12 `for v in vec`（c99 / zig）—— **已關閉（2026-12-23）**
 
-- 現況：`E002`，`for over a non-range iterable`。reference 同 python lane 都行。
-  2026-12-22 由 `#[extend] impl Vec<i64>` 嘅探針撞到：extend 本身已經通，卡住嘅係 `for`。
-- 阻塞：**否**，但係 `for x in vec` 係最常見嘅寫法之一，`tour` 同 README 都有。
-- **優先級 P1**，工作量 **1–2 日**：c99 有 `_PlVec_*` 嘅 `len` / `index`，可以將
-  `for v in vec` 降成索引迴圈；zig 有 `_Vec(T).items`，同樣一條 `for (items) |v|`。
-  唔需要 iterator protocol。
+- 原本登記：`E002`，`for over a non-range iterable`。2026-12-23 逐個 lane 實測之後，
+  呢個描述係錯嘅：`for` 本身兩個 lane 都已經支援（c99 走索引、zig 走 `PolyVec.items`），
+  真兇係 **vec 字面值嘅型別**：
+  - **zig**：`let v = vec![1, 2, 3]`（無註解）被記成 `i64`，`_emit_for` 落到
+    `for (v) |x|`，`zig build-lib` 報 "tuple field index must be comptime-known"。
+    根因係 parser 把 `vec![a, b]` 降成同 array literal 一樣嘅 `ArrayExpr`，而 zig 只把
+    `ArrayExpr` 輸出 `.{ ... }`。已補：`_infer_type` 對 Vec 字面值答 `PolyVec(elem)`，
+    `_emit_let` 按註解輸出 `PolyVec(T).from(&[_]T{...})` 或 `[T; N]` tuple，
+    `PolyVec` 加 `fn from(source: []const T)`。
+  - **c99**：`Vec::new()` 被當 enum variant（`E003 unknown enum variant 'Vec::new'`）。
+    已補：`_container_literal` 認 `Vec::new()` / `Vec::with_capacity(..)`，元素型別由
+    註解（`_vec_hint`）釘住，無註解就明確拒絕（`Vec::new()` without an annotation）。
+  - 順帶修好 zig `println!` 帶洞：`std.debug.print` 以前把 fmt 同參數平鋪、`{}` 原樣
+    送出，現在 `_zig_format` 按參數型別換成 `{d}` / `{s}` / `{}` 並組成 tuple。
+- 驗證：`/tmp` 探針四支（無註解 vec、`Vec::new()+push+for`、`vec![]` 帶註解、`[i64;3]`）
+  兩個 lane 都印出 reference 嘅數；測試在 `tests/test_c99_backend.py`（3 個）、
+  `tests/test_zig_containers.py`（3 個，含 println 的 fd 捕獲）。
 
 ## 4. 冇登記但已知（唔係缺口，係設計）
 

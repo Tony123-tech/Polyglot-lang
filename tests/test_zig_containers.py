@@ -353,3 +353,44 @@ def test_zig_slice_pattern_on_nested_vector():
     }
     """
     assert _run(src)["main"]() == 45
+
+
+def test_zig_an_unannotated_vec_literal_is_a_vector():
+    """`vec![1, 2, 3]` used to be typed `i64`, so `for` emitted a tuple loop."""
+    src = """
+    fn main() -> i64 {
+        let v = vec![1, 2, 3];
+        let mut total = 0;
+        for x in v {
+            total = total + x;
+        }
+        total
+    }
+    """
+    assert _run(src)["main"]() == 6
+
+
+def test_zig_an_array_annotation_keeps_the_array_shape():
+    src = """
+    fn main() -> i64 {
+        let a: [i64; 3] = [4, 5, 6];
+        a[0] + a[2]
+    }
+    """
+    assert _run(src)["main"]() == 10
+
+
+def test_zig_print_fills_format_holes(capfd):
+    """`{}` used to reach Zig verbatim, and every argument followed the format."""
+    src = """
+    fn main() -> i64 {
+        let a = 5;
+        let b = 6;
+        println!("{} {}", a, b);
+        println!("sum={}", a + b);
+        0
+    }
+    """
+    assert _run(src)["main"]() == 0
+    captured = capfd.readouterr()
+    assert captured.err.splitlines() == ["5 6", "sum=11"]

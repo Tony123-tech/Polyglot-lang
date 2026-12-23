@@ -183,3 +183,24 @@ def test_a_generic_argument_is_not_a_misuse(tmp_path, capsys) -> None:
 
     assert main(["check", str(path)]) == 0
     assert capsys.readouterr().err == ""
+
+
+def test_a_conversion_the_checker_leaves_open_is_guarded_at_run_time() -> None:
+    """A value whose type the check could not pin reaches the guard, not CPython.
+
+    `int(x)` on a type parameter is a promise about every instantiation, so the
+    checker says nothing. When the promise is broken at run time the message
+    has to name the value and carry the call site — the host's
+    `int() argument must be a string...` has neither.
+    """
+    from backends.python.translator import RuntimeFailure, _runtime_convert
+
+    assert _runtime_convert("12", "int") == 12
+    assert _runtime_convert(3.7, "int") == 3
+    assert _runtime_convert(3, "float") == 3.0
+
+    with pytest.raises(RuntimeFailure) as caught:
+        _runtime_convert(object(), "int", 7, 9)
+
+    assert "`int()` cannot convert object" in str(caught.value)
+    assert (caught.value.line, caught.value.col) == (7, 9)

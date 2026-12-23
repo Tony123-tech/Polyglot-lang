@@ -4851,6 +4851,32 @@ def _runtime_channel_new() -> tuple[_Sender, _Receiver]:
     return (_Sender(queue), _Receiver(queue))
 
 
+def _runtime_convert(value, name: str, line=None, col=None):
+    """`int(v)` / `float(v)` on a value the checker could not type.
+
+    A number, a string of digits, and a `bool` convert; everything else has no
+    numeric reading and used to reach CPython's builtin, which answers a bare
+    `TypeError: int() argument must be a string...` with nothing to point at.
+    The message names the value's type and carries the call site instead.
+    """
+    convert = int if name == "int" else float
+    try:
+        return convert(value)
+    except TypeError:
+        raise RuntimeFailure(
+            f"`{name}()` cannot convert {_runtime_type_name(value)}: it "
+            "converts a number, a `String` of digits, or a `bool`",
+            line=line,
+            col=col,
+        ) from None
+
+
+def _runtime_type_name(value) -> str:
+    """The language name of a runtime value's type, for a diagnostic."""
+    name = type(value).__name__.lstrip("_")
+    return name or type(value).__name__
+
+
 def _runtime_deref(value):
     if isinstance(value, (_MutCell, _MutRef)):
         return value.get()
@@ -5006,6 +5032,7 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_mem_forget"] = _runtime_mem_forget
     ns["_scope_drop"] = _scope_drop
     ns["_polyglot_deref"] = _runtime_deref
+    ns["_runtime_convert"] = _runtime_convert
     ns["_field_ref"] = _runtime_field_ref
     ns["_index_ref"] = _runtime_index_ref
     ns["_pin_new"] = _runtime_pin_new
@@ -9952,6 +9979,10 @@ class Translator:
             )
         if isinstance(expr, Paren):
             return self._known_expr_type(expr.inner)
+        if isinstance(expr, Unary) and expr.op == "*":
+            # `*w` names the `Deref` target, so a receiver this lane rewrote
+            # still answers with the type whose methods it will reach.
+            return self._deref_target_type(self._known_expr_type(expr.operand))
         return literal_type_name(expr)
 
     def _option_value_type_name(self, ty: Type | None) -> str | None:
@@ -10548,6 +10579,11 @@ class Translator:
             return True
         if isinstance(expr, MethodCall):
             return self._is_vec_expr(expr.receiver)
+        if isinstance(expr, Unary) and expr.op == "*":
+            # A receiver this lane wrote itself to spell a `Deref` step: the
+            # value behind it is whatever the target names.
+            target = self._deref_target_type(self._known_expr_type(expr.operand))
+            return target == "Vec"
         if isinstance(expr, Field):
             return self._expr_struct_type(expr) == "Vec"
         if isinstance(expr, Paren):
@@ -10625,6 +10661,65 @@ class Translator:
             if method == e.method
         ]
         return candidates[0] if len(candidates) == 1 else None
+
+    def _deref_target_type(self, type_name: str | None) -> str | None:
+        """The `Target` a program writes in `impl Deref for T`.
+
+        `Deref` is the one trait the lane reads structurally rather than for
+        its methods: it says `T` stands in for another type, and method lookup
+        walks through it. The target is read from the associated `type Target`
+        so a method call can be resolved on the far side of the step.
+        """
+        if type_name is None:
+            return None
+        for impl in self.impl_blocks.get(type_name, ()):
+            if not isinstance(impl.trait, TypeName) or impl.trait.name != "Deref":
+                continue
+            for item in impl.items:
+                if isinstance(item, TypeAlias) and item.name == "Target":
+                    return self._binding_type_name(item.ty)
+            return None
+        return None
+
+    def _autoderef_chain(self, receiver: Expr, method: str | None = None) -> Expr:
+        """Wrap `receiver` in the `*` steps lookup would take, up to four.
+
+        Each step is written as `*receiver` so the rest of the translation
+        sees the type autoderef arrives at. `method` is the name being looked
+        up: a name the receiver type declares stops the walk, because a
+        method on the type itself outranks one behind a `Deref`.
+        """
+        type_name = self._known_expr_type(receiver)
+        for _ in range(4):
+            if type_name is None:
+                break
+            if method is not None and (type_name, method) in self._method_return_types:
+                break
+            target = self._deref_target_type(type_name)
+            if target is None or target == type_name:
+                break
+            receiver = Unary(
+                line=receiver.line,
+                col=receiver.col,
+                span=None,
+                op="*",
+                operand=receiver,
+            )
+            type_name = target
+        return receiver
+
+    def _autoderef_receiver(self, e: MethodCall) -> MethodCall:
+        """Spell out the `Deref` steps method lookup would take.
+
+        `w.push(4)` on a `Wrapper` that derefs to `Vec<i64>` names a method the
+        wrapper does not declare. Rust finds it one step down; without this
+        rewrite the call reaches the host as `dataclass.push` and dies with an
+        `AttributeError` that reads like a typo in the source.
+        """
+        receiver = self._autoderef_chain(e.receiver, method=e.method)
+        if receiver is e.receiver:
+            return e
+        return dataclasses.replace(e, receiver=receiver)
 
     def _is_user_method_call(self, e: MethodCall) -> bool:
         """True when ``e`` resolves to a method declared in an ``impl`` block."""
@@ -14099,6 +14194,28 @@ class Translator:
                 folded = self._fold_const_call(e)
                 if folded is not None:
                     return folded
+            if (
+                isinstance(e.func, Ident)
+                and e.func.name in {"int", "float"}
+                and len(e.args) == 1
+                and self._known_expr_type(e.args[0]) is None
+            ):
+                # The checker refuses a container, a struct, an enum, or unit,
+                # but a value it could not type still reaches CPython's `int()`,
+                # which answers a bare `TypeError` with no position - that is
+                # how the fuzzer saw the reference diverge from a lane that
+                # carried the wrapper through. The call site is the last place
+                # the position is known, so the conversion goes through a guard.
+                return ast.Call(
+                    func=ast.Name(id="_runtime_convert", ctx=ast.Load()),
+                    args=[
+                        self.translate_expr(e.args[0]),
+                        ast.Constant(value=e.func.name),
+                        ast.Constant(value=e.line),
+                        ast.Constant(value=e.col),
+                    ],
+                    keywords=[],
+                )
             if isinstance(e.func, Ident) and e.func.name in self._PRINT_BUILTINS:
                 return self._translate_print_builtin(e)
             if isinstance(e.func, Ident) and e.func.name in self.foreign_fns:
@@ -14748,6 +14865,7 @@ class Translator:
                         )
             return ast.Call(func=func, args=args, keywords=[])
         if isinstance(e, MethodCall):
+            e = self._autoderef_receiver(e)
             self._check_usize_method_args(e)
             # `a?.b.len()` reaches the wrapper: name the two ways out instead
             # of letting the run time answer `object of type '_Option' has no len()`.
@@ -14846,6 +14964,9 @@ class Translator:
                 )
             return ast.Attribute(value=recv, attr=e.name, ctx=ast.Load())
         if isinstance(e, Index):
+            receiver = self._autoderef_chain(e.receiver)
+            if receiver is not e.receiver:
+                e = dataclasses.replace(e, receiver=receiver)
             recv = self.translate_expr(e.receiver)
             if isinstance(e.index, Range):
                 return ast.Call(

@@ -303,6 +303,71 @@ def _quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+#: The Zig specifier that prints each lane type the way the language does:
+#: `{}` is `{d}` for a number and `{s}` for a string, because Zig's own `{}`
+#: prints a slice as a pointer pair unless the specifier says otherwise.
+_ZIG_SPECS = {
+    "i8": "{d}",
+    "i16": "{d}",
+    "i32": "{d}",
+    "i64": "{d}",
+    "isize": "{d}",
+    "u8": "{d}",
+    "u16": "{d}",
+    "u32": "{d}",
+    "u64": "{d}",
+    "usize": "{d}",
+    "f32": "{d}",
+    "f64": "{d}",
+    "bool": "{}",
+    "[]const u8": "{s}",
+}
+
+
+def _zig_format(template: str, types: list) -> str:
+    """Rewrite a `{}` format string into Zig's own spelling.
+
+    `{}` becomes `{d}`/`{s}`/`{}`/`{any}` according to the argument's type,
+    `{:?}` becomes `{any}`, and literal braces are doubled the way Zig's
+    printer expects them. An unknown specifier is left for the caller to
+    refuse rather than silently printing something else.
+    """
+    out: list[str] = []
+    pending = iter(types)
+    index = 0
+    while index < len(template):
+        char = template[index]
+        if char == "{" and template.startswith("{{", index):
+            out.append("{{")
+            index += 2
+            continue
+        if char == "}" and template.startswith("}}", index):
+            out.append("}}")
+            index += 2
+            continue
+        if char == "{":
+            close = template.find("}", index)
+            if close == -1:
+                out.append("{{")
+                index += 1
+                continue
+            spec = template[index + 1 : close]
+            index = close + 1
+            if spec not in {"", "?"}:
+                out.append("{" + spec + "}")
+                continue
+            kind = next(pending, "i64")
+            out.append("{any}" if spec == "?" else _ZIG_SPECS.get(kind, "{any}"))
+            continue
+        if char == "}":
+            out.append("}}")
+            index += 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _attr_arg(fn: FnDecl, *names: str) -> str | None:
     for attr in fn.attributes:
         if attr.name in names and attr.args:
@@ -619,6 +684,15 @@ class ZigCodegen:
             return self._fn_returns.get(name, "i64")
         if isinstance(expr, IfExpr) and expr.then_block.tail is not None:
             return self._infer_type(expr.then_block.tail)
+        if self._vec_literal(expr):
+            # An unannotated literal is a `Vec` whose element type is the
+            # first element's; an empty one has nothing to go on and keeps the
+            # lane's integer default.
+            if isinstance(expr, ArrayExpr):
+                elems = expr.elems
+            else:
+                elems = () if isinstance(expr.args, str) else expr.args
+            return f"PolyVec({self._infer_type(elems[0]) if elems else 'i64'})"
         return "i64"
 
     # ------------------------------------------------------------------
@@ -981,6 +1055,19 @@ fn PolyVec(comptime T: type) type {
 
         fn init() Self {
             return .{};
+        }
+
+        /// The value a `vec![..]` literal builds: one exact-size buffer, so a
+        /// literal never over-allocates the way `push` would.
+        fn from(source: []const T) Self {
+            var out = Self{};
+            if (source.len == 0) return out;
+            const memory = _poly_alloc.alloc(T, source.len) catch @panic("out of memory");
+            @memcpy(memory, source);
+            out.buf = memory.ptr;
+            out.len = source.len;
+            out.cap = source.len;
+            return out;
         }
 
         fn grow(self: *Self, need: usize) void {
@@ -1915,6 +2002,24 @@ fn PolyVec(comptime T: type) type {
             and self._vec_new_call(statement.value)
         ):
             value = f"{ztype}.init()"
+        elif (
+            ztype is not None
+            and ztype.startswith("PolyVec(")
+            and self._vec_literal(statement.value)
+        ):
+            # `vec![...]` is a `Vec`, so the annotation names the element type
+            # and the literal has to become the same value type `Vec::new()`
+            # produces. A bare `.{ ... }` is an anonymous struct: `for x in v`
+            # and `v.push(..)` then read an integer as a slice.
+            value = self._vec_from(ztype, statement.value)
+        elif (
+            ztype is not None
+            and ztype.startswith("[")
+            and isinstance(statement.value, ArrayExpr)
+        ):
+            # A `[T; N]` annotation is the request for the fixed array; the
+            # unannotated literal above is a `Vec` on every lane.
+            value = self._tuple_literal(statement.value)
         if statement.mutable and statement.ty is None:
             mutable_type = self._infer_type(statement.value)
             if mutable_type not in {"void", "anytype", "unknown"}:
@@ -2265,6 +2370,44 @@ fn PolyVec(comptime T: type) type {
             f" break :{label} {dyn_type}{{ .ptr = @ptrCast({slot}), .vtable = &{table} }};"
             f" }}"
         )
+
+    @staticmethod
+    def _vec_literal(value: Any) -> bool:
+        """True for a `Vec` literal.
+
+        `vec![a, b]` and `[a, b]` lower to the same `ArrayExpr` in the parser,
+        and the other two lanes read an unannotated literal as a `Vec`, so this
+        lane does too. A `[T; N]` annotation is what asks for the fixed array,
+        and the caller that has the annotation picks the array form instead.
+        """
+        if isinstance(value, ArrayExpr):
+            return True
+        return isinstance(value, MacroCall) and value.path == "vec"
+
+    def _array_literal(self, expr: ArrayExpr) -> str:
+        """A `Vec` value from a literal, with the element type from the first."""
+        elem = self._infer_type(expr.elems[0]) if expr.elems else "i64"
+        items = ", ".join(self._emit_expr(item) for item in expr.elems)
+        return f"PolyVec({elem}).from(&[_]{elem}{{ {items} }})"
+
+    def _tuple_literal(self, expr: ArrayExpr) -> str:
+        """The fixed-array spelling, kept for a `[T; N]` annotation."""
+        items = ", ".join(self._emit_expr(item) for item in expr.elems)
+        return f".{{ {items} }}"
+
+    def _vec_from(self, ztype: str, value: MacroCall | ArrayExpr) -> str:
+        """`vec![a, b]` as the same value type `Vec::new()` builds.
+
+        The element type comes from the binding's annotation, because an empty
+        literal (`let v: Vec<i64> = vec![];`) carries no element of its own.
+        """
+        elem = ztype[len("PolyVec(") : -1]
+        if isinstance(value, ArrayExpr):
+            args: tuple = tuple(value.elems)
+        else:
+            args = () if isinstance(value.args, str) else tuple(value.args)
+        items = ", ".join(self._emit_expr(arg) for arg in args)
+        return f"{ztype}.from(&[_]{elem}{{ {items} }})"
 
     @staticmethod
     def _vec_new_call(value: Any) -> bool:
@@ -2744,8 +2887,7 @@ fn PolyVec(comptime T: type) type {
             items = ", ".join(self._emit_expr(item) for item in expr.elems)
             return f".{{ {items} }}"
         if isinstance(expr, ArrayExpr):
-            items = ", ".join(self._emit_expr(item) for item in expr.elems)
-            return f".{{ {items} }}"
+            return self._array_literal(expr)
         if isinstance(expr, RepeatArray):
             return f"[_]{self._emit_expr(expr.elem)} ** {self._emit_expr(expr.count)}"
         if isinstance(expr, StructLiteral):
@@ -2907,6 +3049,34 @@ fn PolyVec(comptime T: type) type {
             return f"@as({expected_ztype}, @intCast({rendered}))"
         return rendered
 
+    def _emit_print(self, call: str, holes: list[Any]) -> str:
+        """Lower `println!`/`print!` onto `std.debug.print`.
+
+        Zig's printer takes a comptime format string and a tuple, so a call
+        written as `println!("{}", x)` cannot be passed through: the language's
+        `{}` has to become a Zig specifier that matches the argument's type, and
+        the arguments have to be a tuple. Printing was never exercised here
+        because the tests compare return values, so every hole took the
+        `std.debug.print(x)` shape and `zig build-lib` refused an integer where
+        a tuple was expected.
+        """
+        if not holes:
+            text = "\n" if call == "println" else ""
+            return f'std.debug.print("{text}", .{{}})'
+        fmt = holes[0]
+        if not isinstance(fmt, LitStr):
+            raise ZigUnsupportedError(
+                "`print` with a computed format string; pass a literal",
+                fmt,
+            )
+        rest = holes[1:]
+        piece = _zig_format(fmt.value, [self._infer_type(arg) for arg in rest])
+        if call == "println":
+            piece += "\n"
+        body = ", ".join(self._emit_expr(arg) for arg in rest)
+        suffix = f", .{{ {body} }}" if rest else ", .{}"
+        return f"std.debug.print({_quote(piece)}{suffix})"
+
     def _emit_call(self, expr: Call) -> str:
         func = expr.func
         if isinstance(func, Ident) and func.name == "_fmt":
@@ -2955,7 +3125,7 @@ fn PolyVec(comptime T: type) type {
             if segments[:1] == ["String"] and name == "from" and expr.args:
                 return self._emit_expr(expr.args[0])
             if name in {"print", "println", "eprintln"}:
-                return f"std.debug.print({args})"
+                return self._emit_print(name, list(expr.args))
             if name == "panic":
                 return self._emit_fail(expr, args)
             if len(segments) == 2 and (segments[0], name) in self._method_names:
@@ -2975,7 +3145,7 @@ fn PolyVec(comptime T: type) type {
             if name == "Err" and len(expr.args) == 1:
                 return _error_expr(expr.args[0], None)
             if name in {"print", "println", "eprintln"}:
-                return f"std.debug.print({args})"
+                return self._emit_print(name, list(expr.args))
             if name == "panic":
                 return self._emit_fail(expr, args)
             if name in {"assert"}:
@@ -3272,9 +3442,14 @@ fn PolyVec(comptime T: type) type {
         if expr.path == "assert":
             return self._emit_assert(expr)
         if expr.path in {"println", "print"}:
-            return f"std.debug.print({args})"
+            return self._emit_print(expr.path, list(expr.args or ()))
         if expr.path == "vec":
-            return f".{{ {args} }}"
+            # A `vec![...]` is a `Vec`, not a tuple: the value type carries the
+            # length, so a bare `.{ .. }` would be read back as an anonymous
+            # struct by `for x in v`, `v.push(..)` and `v.len()`.
+            args_list = () if isinstance(expr.args, str) else expr.args
+            elem = self._infer_type(args_list[0]) if args_list else "i64"
+            return f"PolyVec({elem}).from(&[_]{elem}{{ {args} }})"
         return f"@{expr.path}({args})"
 
     def _emit_asm(self, expr: MacroCall) -> str:

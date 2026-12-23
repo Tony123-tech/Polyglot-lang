@@ -26,7 +26,7 @@ not belong here.
 | 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. | Same as 177: the visualiser has no scene graph to serialise. |
 | 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. | Precondition: a request shape that carries two modules. |
 | 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. | Precondition: stable node ids in the IR, shared by the explainer and the page. |
-| 195 | `Deref` | Landed for the operator: `*value` calls the type's own `deref` after the owned runtime wrappers. Not modelled: auto-deref of method calls (`w.len()` where `Wrapper: Deref<Target = Vec<_>>`), deref coercion at call sites, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. | SPEC 8.23.25 says auto-deref and coercion are NOT modelled. First step is a receiver-adjustment pass in the type checker, not a codegen change. |
+| 195 | `Deref` | Landed for the operator and for method lookup: `*value` calls the type's own `deref` after the owned runtime wrappers, and a name the receiver type does not declare is looked up on the `Target` (an index expression reads through the same step). Not modelled: deref coercion at a call site, where Rust would accept `&Wrapper` where `&Vec<i64>` is declared, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. | SPEC 8.23.25 states both remaining limits. Coercion needs a site-by-site adjustment in the checker, not a codegen change. |
 | 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. | Precondition: the line map of 147. |
 | 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. | Precondition: a step callback from the runner (today it stops only at breakpoints). |
 | 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. | Precondition: one hook the interpreter, c99 and zig lanes all honour. |
@@ -35,7 +35,6 @@ not belong here.
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. | Precondition: 242. |
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
 | fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). | Precondition: width-aware arithmetic in the shared IR — the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
-| fuzz-3 | Reference-side crash on `int(None)` | The user-level shape is closed: `int()`/`float()` of an `Option` or `Result` is an `E003` before any lane runs (SPEC 2.4.16), so no checked program reaches the reference's `int()`. What is left is the translator's own `int()` while settling a `let` type — unguarded, and unreachable through a program the checker accepts, so it is a hardening task rather than a live divergence. | Precondition: a translator-side refusal that names the wrapper instead of letting `int()` raise; it closes when `int()` stops being called on an `Option`. |
 
 ## Audit, 2026-12-06
 
@@ -113,3 +112,29 @@ The fuzz funnel changed with it: `evaluate` now applies the same type check
 `run` and `check` share before it compares anything, so a program the CLI
 refuses is `refused_by_front_end` rather than a `reference_divergence`. That is
 what turned `0d96349493cf` from a bug into agreement.
+
+## Audit, 2026-12-23 (second pass)
+
+The four items the last batch named are closed or narrowed, so the table moved
+rather than being annotated:
+
+- fuzz-3 left the table. Its remaining half was the translator's own `int()` on
+  a value the checker leaves untyped; that call now goes through
+  `_runtime_convert`, which names the value's type and carries the call site
+  instead of letting CPython raise `TypeError: int() argument must be a
+  string...`. With the user-level shape already `E003` above the lanes
+  (SPEC 2.4.16), nothing on the row is still open. Pinned by
+  `tests/test_conversion_diagnostics.py`.
+- 195 narrowed: auto-deref of method calls landed (`tests/test_tier3_deref.py`),
+  index expressions included, so the row now lists only coercion at a call site
+  and the no-`Deref` divergence the slice deliberately keeps.
+- The G-12 shape (`for v in vec`) left `docs/backend_gaps.md` instead of being
+  re-worded there: it was never the `for` statement. zig typed an unannotated
+  `vec![...]` as an `i64`, and c99 refused `Vec::new()`; both lanes now run the
+  program the reference runs.
+- The claimed absences were re-checked at the CLI for this pass: `debug` has no
+  `--attach`, `--break-on-panic`, `--watch-locals`, `--trace-calls`, `--profile`
+  or `--record`; `visualizer` has no `--export`, `--diff` or `--explain`;
+  `lint` has no `--fix`; `refactor` has no `--apply`; `repl` has no
+  `--backend native`. Every row above still names a missing representation
+  rather than missing effort.

@@ -2161,6 +2161,17 @@ class CCodeGen:
         )
 
     @staticmethod
+    @staticmethod
+    def _is_vec_new(value: Any) -> bool:
+        """True for a `Vec::new()`/`Vec::with_capacity(..)` call."""
+        return (
+            isinstance(value, A.Call)
+            and isinstance(value.func, A.Path)
+            and value.func.segments[:1] == ["Vec"]
+            and value.func.segments[-1] in {"new", "with_capacity"}
+        )
+
+    @staticmethod
     def _is_vec_type(c_type: str | None) -> bool:
         return bool(c_type) and c_type.startswith("pg_vec_")
 
@@ -3269,7 +3280,8 @@ class CCodeGen:
         self._allow_owned_call = owned_call
         hint = None
         container_hint = None
-        if isinstance(stmt.value, A.ArrayExpr) and not stmt.value.elems:
+        empty_literal = isinstance(stmt.value, A.ArrayExpr) and not stmt.value.elems
+        if empty_literal or self._is_vec_new(stmt.value):
             annotated = (
                 self._type_of(stmt.ty, stmt.line) if stmt.ty is not None else None
             )
@@ -5070,6 +5082,18 @@ class CCodeGen:
         if len(segments) != 2 or segments[1] not in {"new", "with_capacity"}:
             return None
         root = segments[0]
+        if root == "Vec":
+            # `Vec::new()` is the same value an empty `vec![]` is; the element
+            # type comes from the binding's annotation, which reaches the
+            # emitter as `_vec_hint`. Without one there is nothing to spell:
+            # this lane has no generic vector to fall back on.
+            c_type = self._vec_hint
+            if c_type is None:
+                raise C99UnsupportedError(
+                    "`Vec::new()` without an annotation to pin its element type",
+                    node.line,
+                )
+            return f"({c_type}){{ 0, 0, 0 }}"
         if root not in {"HashMap", "Map", "HashSet", "Set"}:
             return None
         c_type = None

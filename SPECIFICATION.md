@@ -1326,6 +1326,15 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.304** Method lookup on the python lane follows `impl Deref` one step at
+  a time, up to four: a call whose receiver type does not declare the name is
+  resolved on the `Target` the program wrote, and a name the receiver type does
+  declare keeps precedence, so `w.push(4)` on a wrapper over `Vec<i64>` mutates
+  the vector while a wrapper that defines its own `len` still answers its own.
+  The step is written into the tree as `*w` before dispatch, so the Vec, String
+  and container predicates see the type lookup would have used rather than a
+  name they cannot resolve; an index expression reads through the same step, so
+  `w[3]` indexes the target. Coercion at a call site is still not modelled.
 - **10.303** The python lane lowers a labelled block to a one-shot
   `while True` whose result slot and exit flag live in fresh names; a
   `return 'name value` assigns the slot and breaks through the existing
@@ -1574,9 +1583,12 @@ This section is normative. Each entry MUST reference the requirement or platform
   wrapper whose `Target` is `i64` reads as `i64` under the operator instead of
   reading as itself. A reference MUST keep dereferencing to its referent, and
   the runtime wrappers the lane owns (`Rc`, `Cell`/`Mutex` guards, `Pin`,
-  `ManuallyDrop`) MUST keep their own projections. Auto-deref of method calls
-  and coercions is NOT modelled, and dereferencing a type with no `Deref` still
-  returns the value where Rust would refuse it; the decision is recorded in
+  `ManuallyDrop`) MUST keep their own projections. Method lookup MUST walk the
+  same step: a call names a method on the target when the receiver type does not
+  declare it, a method the receiver type declares wins over the target's, and
+  an index expression reads through the step as well. Deref coercion at a call
+  site is NOT modelled, and dereferencing a type with no `Deref` still returns
+  the value where Rust would refuse it; both decisions are recorded in
   `docs/skipped-items.md` rather than left implicit. See 10.268.
 - **8.23.24** A suspended frame MUST have something to wait for and a way to
   run beside itself: `sleep_ms(ms)` MUST be a future that suspends rather than a
@@ -2185,6 +2197,22 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.78** Method lookup now walks `impl Deref` (8.23.25, 10.304). `w.push(4)`
+  on a wrapper over `Vec<i64>` used to reach the host as `dataclass.push` and
+  die with an `AttributeError` the CLI could only re-label; the call now
+  resolves on the target, a method the wrapper declares still wins, and `w[3]`
+  indexes through the same step. The translator's `int()` grew the guard the
+  skip table asked for: a value the checker could not type converts through a
+  helper that names the value and carries the call site instead of raising
+  `TypeError: int() argument must be a string...`. The two lanes that refused
+  the `for v in vec` shape now run it: zig types an unannotated `vec![...]` as
+  the vector it is rather than as an `i64` tuple, prints `{}` holes by the
+  argument's type instead of passing the format through verbatim, and carries
+  `PolyVec.from`; c99 accepts `Vec::new()` / `Vec::with_capacity(..)` when an
+  annotation pins the element type and refuses it by name when none does.
+  Three cases in `tests/test_tier3_deref.py`, one in
+  `tests/test_conversion_diagnostics.py`, three in `tests/test_c99_backend.py`,
+  three in `tests/test_zig_containers.py`.
 - **11.77** Batch C opened the advanced language surface (8.23.35-8.23.38,
   10.278-10.281): `static` as storage with a working `static mut`, `move`
   closures that snapshot at creation, `BinaryHeap` as a max-heap beside the

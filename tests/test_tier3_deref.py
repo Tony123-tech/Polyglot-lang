@@ -10,9 +10,10 @@ runtime wrappers it owned (`Rc`, `Cell`, `Pin`, `ManuallyDrop`) and treated
 every user type as a reference — the identity on this lane.
 
 This slice keeps that fallback and adds the projection: a value whose class
-carries a `deref` method is projected through it. Auto-deref of method calls
-and coercions is not modelled, and `*w` on a type without `Deref` still
-returns the value rather than being refused.
+carries a `deref` method is projected through it. Method lookup now walks the
+same step — `w.push(4)` on a wrapper that derefs to `Vec<i64>` reaches the
+vector — while a method the wrapper declares itself still wins. `*w` on a type
+without `Deref` still returns the value rather than being refused.
 """
 
 from __future__ import annotations
@@ -105,3 +106,85 @@ def test_a_type_without_deref_keeps_the_identity_fallback(capsys):
     _run(NO_DEREF)
 
     assert capsys.readouterr().out.splitlines() == ["Plain { inner: 1 }"]
+
+
+VECTOR_WRAPPER = """
+struct Wrapper {
+    inner: Vec<i64>,
+}
+
+impl Deref for Wrapper {
+    type Target = Vec<i64>;
+    fn deref(&self) -> &Vec<i64> {
+        &self.inner
+    }
+}
+
+fn main() {
+    let mut w = Wrapper { inner: vec![1, 2, 3] };
+    w.push(4);
+    print(w.len());
+    print(w[3]);
+}
+"""
+
+OWN_METHOD_WINS = """
+struct Wrapper {
+    inner: Vec<i64>,
+}
+
+impl Wrapper {
+    fn len(&self) -> i64 {
+        42
+    }
+}
+
+impl Deref for Wrapper {
+    type Target = Vec<i64>;
+    fn deref(&self) -> &Vec<i64> {
+        &self.inner
+    }
+}
+
+fn main() {
+    let w = Wrapper { inner: vec![1, 2, 3] };
+    print(w.len());
+}
+"""
+
+STRING_WRAPPER = """
+struct Name {
+    text: String,
+}
+
+impl Deref for Name {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.text
+    }
+}
+
+fn main() {
+    let n = Name { text: String::from("hello") };
+    print(n.len());
+}
+"""
+
+
+def test_method_lookup_walks_one_deref_step(capsys):
+    """`w.push(4)` names no method of `Wrapper`; the vector behind it has one."""
+    _run(VECTOR_WRAPPER)
+
+    assert capsys.readouterr().out.splitlines() == ["4", "4"]
+
+
+def test_a_method_the_wrapper_declares_still_wins(capsys):
+    _run(OWN_METHOD_WINS)
+
+    assert capsys.readouterr().out.splitlines() == ["42"]
+
+
+def test_a_string_target_answers_string_methods(capsys):
+    _run(STRING_WRAPPER)
+
+    assert capsys.readouterr().out.splitlines() == ["5"]

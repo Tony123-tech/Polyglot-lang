@@ -1359,3 +1359,36 @@ fn unwrap(value: Result<i64, i64>) -> i64 {
     assert "pg_vec_i64" in text and ".data[" in text
     assert "pg_option_i64" in text
     assert "pg_result_i64_i64" in text
+
+
+def test_vec_new_with_an_annotation_agrees():
+    """`Vec::new()` is the empty vector; the annotation pins its element type."""
+    source = """
+fn f() -> i64 {
+    let mut v: Vec<i64> = Vec::new();
+    v.push(1); v.push(2); v.push(3);
+    let mut total: i64 = 0;
+    for value in v { total = total + value; }
+    total
+}
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 6
+
+
+def test_vec_new_with_a_capacity_agrees():
+    source = """
+fn f() -> i64 {
+    let mut v: Vec<i64> = Vec::with_capacity(8);
+    v.push(4);
+    v.len() as i64
+}
+"""
+    assert _c99(source)["f"]() == _python(source)["f"]() == 1
+
+
+def test_vec_new_without_an_annotation_is_refused_by_name():
+    """No annotation leaves no element type to spell: the refusal names it."""
+    source = "fn f() -> i64 { let v = Vec::new(); v.len() as i64 }"
+    with pytest.raises(C99UnsupportedError) as caught:
+        _c99(source)
+    assert "Vec::new()" in str(caught.value)
