@@ -482,11 +482,19 @@ here.
 
 ## Limits worth knowing
 
-- The 33 `zig:*` labels have never been credited by any run, including deep
-  mode with `zig` on `PATH` (12 664 cases) and `--emit-lanes zig`. Zig is emitted
-  and built for those cases, so the labels are not evidence of a gap in the lane;
-  they are a gap in this driver's bookkeeping — nothing in the label walk hands a
-  `zig:` row a hit. Treat the zig column as unmeasured rather than as 0 % covered.
+- The 33 `zig:*` labels stay at zero, and the earlier explanation here was
+  wrong in one detail worth correcting. `--emit-lanes zig` alone does nothing:
+  the emit sampling rides on `--emit-every`, which defaults to 0, so runs that
+  passed only the lane name never asked zig to lower anything. With
+  `--emit-every 3 --emit-lanes zig` on a 4 480-case explore, 1 494 cases asked
+  the zig lane to lower the program and it answered `ok` 632 times and refused
+  742 — a 50 % emit refusal rate, which is the useful number here.
+- A `zig:` label reached that way is credited as *front-end* coverage and never
+  as a comparison: nothing builds or runs Zig, `coverage_scope()` keeps `zig` out
+  of every mode's denominator, and `_verifiable()` drops emit-only hits from the
+  verified set. So the row reads 0 % because the lane is never executed, not
+  because its labels are lost. Treat the zig column as *emit-credited, never
+  verified*, rather than as 0 % covered.
 - The Python lane is healthy against the reference: a 50 000-case sweep found
   no new defect there. The output comes from the young C lane, whose ceiling is
   ~30 cases/s, so "bugs per minute" is bounded by `cc`, not by the pool.
