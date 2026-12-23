@@ -56,6 +56,13 @@ A requirement is marked Normative when it applies to both backends without platf
     does not fit the target `usize`/`isize` range at an explicit `as` MUST be refused at run
     time with `value <v> does not fit in usize (target width 64-bit)` and a non-zero exit,
     rather than wrapped by the host cast. Every other integer cast follows 2.5 and wraps.
+  - **2.4.16** The scalar conversions `int()` and `float()` MUST NOT take an `Option` or a
+    `Result`. A wrapper holds a number only after it is unwrapped, so `int(maybe)` is a
+    diagnostic, not a conversion: it MUST be reported as `E003` before any backend runs the
+    program, with a hint to `unwrap()`, use `?`, or `match` on the value first. The refusal
+    MUST be the same for `check` and `run`, and MUST NOT depend on a lane: a lane that
+    carried the wrapper through, or a reference that raised a host `TypeError` for it, is a
+    defect in the front end, not a difference between backends.
 
 - **2.5** The additional integer types `i8`, `i16`, `i32`, `u8`, `u16`, `u32`, `u64`, `i128`, and `u128` MUST be supported. The implicit-conversion rules of 2.4.6 and the diagnostic requirements of 2.4.7 apply to all integer types (including `usize`, `isize`, and `i64`). Explicit `as` conversions between integer types MUST follow Rust semantics for truncation, wrapping, and sign interpretation. The Python backend enforces integer cast boundaries as documented in 8.1.
 - **2.6** Integer overflow behaviour MUST be documented per backend in Section 8.1. Cross-backend parity is not required.
@@ -85,6 +92,7 @@ A requirement is marked Normative when it applies to both backends without platf
 - A test exists for 2.4.10 (the width of `usize` and `isize` is determined by the compilation target, not the host).
 - A test exists for 2.4.11 and 2.4.12 (cross-compilation simulation rejects out-of-range values, preserves the target width, and can be disabled to fall back to host width).
 - A test exists for 2.4.14 (range loop variables retain the range element type without implicit conversions).
+- A test exists for 2.4.16 (`int()`/`float()` of an `Option` or `Result` is an `E003` in both `check` and `run`, and the fuzz funnel counts the program as refused rather than as a divergence).
 
 - **2.9** A failure detected while a program runs MUST be reported as a located diagnostic, not as an exception raised by the host language the backend is written in.
   - **2.9.1** The guarded operations are integer `/` and `%` with a zero divisor, out-of-bounds indexing of `Vec`, arrays, and slices on the Python backend, out-of-bounds assignment through an index (`v[i] = x`, including compound assignment) on the Python backend, and `panic!`, `assert!`, `assert_eq!`, and `assert_ne!` on both backends. The native backend does not emit a located guard for index assignment; Rust's own bounds check still panics. The Zig backend cannot guard indexing: a `&[T]` parameter lowers to a many-item pointer `[*]T` with no length, and the release build disables Zig's own safety check, so an out-of-range read is undefined behaviour (10.54).

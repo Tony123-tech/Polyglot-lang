@@ -56,6 +56,8 @@ def _display(ty: ast.Type | None) -> str:
     return ast.type_display_name(ty)
 
 
+_SCALAR_CONVERSIONS = frozenset({"int", "float"})
+
 _NUMERIC_NAMES = frozenset(
     {
         "i8",
@@ -617,6 +619,51 @@ class _ExpressionInferrer:
             self._report_condition(
                 f"`{keyword}` condition must be bool, found {_display(ty)}", node
             )
+
+    def _require_convertible(
+        self, name: str, call: ast.Call, env: Mapping[str, ast.Type]
+    ) -> None:
+        """Reject a scalar conversion of a wrapper.
+
+        `int(x)` and `float(x)` are runtime conversions: they walk a number, a
+        `str` of digits, or a `bool`, and the Python reference answers a
+        `TypeError` for anything else. An `Option` or a `Result` is such a
+        value — it holds a number only after it is unwrapped — and handing one
+        to `int()` used to be the difference between a located diagnostic and a
+        host exception, which is also how the fuzzer saw the reference diverge
+        from a lane that carried the wrapper through. The conversion is a place
+        the language decides, so the refusal belongs here, next to the
+        condition refusal in 2.4.16, and not in a lane.
+        """
+        if not call.args:
+            return
+        for arg in call.args[1:]:
+            self._infer(arg, env)
+        first = call.args[0]
+        actual = _resolve_type(self._infer(first, env), self.substitution)
+        if not isinstance(actual, ast.TypeName):
+            return
+        base = actual.name.split("<", 1)[0] if isinstance(actual.name, str) else ""
+        if base not in {"Option", "Result"}:
+            return
+        self._report_conversion(
+            f"`{name}()` cannot take {_display(actual)}: a wrapper holds a "
+            "number only after it is unwrapped; use `unwrap()`, `?`, or a "
+            "`match` on it first",
+            first,
+        )
+
+    def _report_conversion(self, message: str, node: ast.Node) -> None:
+        """Report a refused scalar conversion both `check` and `run` trust."""
+        self.diagnostics.append(
+            TypeDiagnostic(
+                _API_ERROR,
+                message,
+                getattr(node, "line", 0),
+                getattr(node, "col", 0),
+                "conversion",
+            )
+        )
 
     def _mark_context(self, start: int) -> None:
         """Tag diagnostics created by a contextual `expected` unification.
@@ -1475,6 +1522,9 @@ class _ExpressionInferrer:
             # The callee is the last segment: `std::cmp::max` calls `max`.
             name = func.segments[-1]
             explicit_args = list(func.generic_args)
+        if name in _SCALAR_CONVERSIONS and name not in self.signatures:
+            self._require_convertible(name, call, env)
+            return None
         if name in {
             "print",
             "println",
@@ -1864,6 +1914,7 @@ def typecheck_assignment_diagnostics(
         "WhileLet",
         "While",
         "condition",
+        "conversion",
         "StructLiteral",
         "Closure",
         "Call",

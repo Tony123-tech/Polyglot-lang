@@ -859,6 +859,24 @@ class ZigLane(Lane):
             name = "::".join(expr.callee.segments)
         if name in {"print", "println"}:
             return self.printf(expr.args)
+        if name in {"int", "float"} and len(expr.args) == 1:
+            # A conversion, not a call: `int(x)` narrows to the lane's integer
+            # spelling and `float(x)` widens to f64. Zig refuses the two
+            # spellings that cross the integer/float line, so the source type
+            # picks the builtin. A string argument needs a parse the lane does
+            # not carry yet.
+            arg = expr.args[0]
+            kind = arg.ty.kind if arg.ty is not None else "i64"
+            if kind == "str":
+                raise self.fail(f"`{name}()` of a string has no Zig form", expr)
+            value = self.expr(arg)
+            if name == "int":
+                if kind == "f64":
+                    return f"@as(i64, @intFromFloat({value}))"
+                return f"@as(i64, {value})"
+            if kind == "f64":
+                return f"@as(f64, {value})"
+            return f"@as(f64, @floatFromInt({value}))"
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         args = ", ".join(self.expr(arg) for arg in expr.args)
         return f"{callee}({args})"

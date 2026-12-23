@@ -426,6 +426,11 @@ def annotate(module: object) -> None:
                 )  # type: ignore[attr-defined]
             if name in {"print", "println"}:
                 return UNIT
+            if name in {"int", "float"} and len(expr.args) == 1:  # type: ignore[attr-defined]
+                # A conversion answers a number of its own kind: without this the
+                # lanes saw an unknown type and printed it with the integer
+                # specifier, so `println!("{}", float(n))` printed garbage.
+                return I64 if name == "int" else F64
             if name in funcs:
                 return funcs[name]
             if callee.kind == "struct":

@@ -482,6 +482,8 @@ def _typecheck_help(diagnostic) -> str:
         return (
             "give the condition a `bool`: compare its operands, or add an `else` branch"
         )
+    if getattr(diagnostic, "origin", "") == "conversion":
+        return "unwrap the value first (`unwrap()`, `?`, or `match`) and convert the number"
     return "make the value match the declared type at this operand"
 
 

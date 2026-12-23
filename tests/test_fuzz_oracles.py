@@ -118,6 +118,39 @@ def test_a_seed_evaluates_to_agree_through_the_real_lanes():
     assert verdict.lane.stdout == verdict.reference.stdout
 
 
+def test_the_conversion_seeds_agree_through_the_real_lanes():
+    """A conversion of an unwrapped value is a case both sides can run."""
+    fast_fuzz._init_worker(0)
+    for name in ("conversion_after_unwrap", "result_conversion_guard"):
+        seed = next(item for item in fuzz_targets.SEEDS if item.name == name)
+        verdict = fuzz_oracles.evaluate(
+            0, seed.source, name=seed.name, feature=seed.feature
+        )
+        assert verdict.status == "agree", f"{name}: {verdict.status} {verdict.detail}"
+
+
+def test_a_program_the_cli_refuses_never_becomes_a_divergence():
+    """`int()` of a wrapper is refused before any lane sees it.
+
+    The fuzzer found this shape as a `reference_divergence`: the reference
+    answered a host `TypeError` while the lane carried the wrapper through. The
+    refusal is the checker's (2.4.16), so the oracle has to apply the same gate
+    the CLI does instead of comparing a program `run` would not run.
+    """
+    fast_fuzz._init_worker(0)
+    verdict = fuzz_oracles.evaluate(
+        0,
+        "fn main() {\n"
+        "    let a: Option<i64> = Some(1);\n"
+        "    println(int(a));\n"
+        "}\n",
+        name="conversion_wrapper",
+        feature="conversion",
+    )
+    assert verdict.status == "refused_by_front_end"
+    assert "int()" in verdict.detail
+
+
 def test_garbage_fails_to_parse_rather_than_pretending_to_be_a_bug():
     verdict = fuzz_oracles.evaluate(0, "fn main( {")
     assert verdict.status == "parse_error"

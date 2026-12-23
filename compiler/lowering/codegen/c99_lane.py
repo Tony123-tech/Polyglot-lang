@@ -1101,6 +1101,16 @@ class C99Lane(Lane):
             name = "::".join(expr.callee.segments)
         if name in {"print", "println"}:
             return self.printf(expr.args, newline=True)
+        if name in {"int", "float"} and len(expr.args) == 1:
+            # `int(x)` and `float(x)` are conversions, not calls: the reference
+            # runtime spells them as a Python builtin, the C spelling is a cast.
+            # A string argument needs a parse the lane does not carry yet, so it
+            # is refused rather than emitted as a cast C cannot compile.
+            target = "long long" if name == "int" else "double"
+            arg = expr.args[0]
+            if arg.ty is not None and arg.ty.kind == "str":
+                raise self.fail(f"`{name}()` of a string has no C form", expr)
+            return f"(({target})({self.expr(arg)}))"
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         # The argument types were settled by the shared pass, so a bare `None`
         # knows which Option it belongs to at the call site.

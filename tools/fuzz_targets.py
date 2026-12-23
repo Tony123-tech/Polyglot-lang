@@ -1162,6 +1162,44 @@ fn main() {
 }
 """,
     ),
+    Seed(
+        "conversion_after_unwrap",
+        "conversion",
+        ("option", "unwrap", "convert", "let"),
+        """fn pick(flag: bool) -> Option<i64> {
+    if flag { Some(41) } else { None }
+}
+
+fn main() {
+    let n = pick(true).unwrap();
+    let m = pick(false).unwrap_or(1);
+    println!("{} {}", int(n) + 1, int(m) * 2);
+    let f = float(n) / 2.0;
+    println!("{}", f);
+}
+""",
+    ),
+    Seed(
+        "result_conversion_guard",
+        "conversion",
+        ("result", "match", "convert", "guard"),
+        """fn parse(v: i64) -> Result<i64, String> {
+    if v >= 0 { Ok(v) } else { Err("negative") }
+}
+
+fn main() {
+    let a = match parse(7) {
+        Ok(v) => v,
+        Err(_) => 0,
+    };
+    let b = match parse(0 - 1) {
+        Ok(v) => v,
+        Err(_) => 0 - 1,
+    };
+    println!("{} {}", int(a) + 1, int(b) - 1);
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

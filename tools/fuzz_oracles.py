@@ -468,6 +468,24 @@ def _program_is_illegal(program: object) -> bool:
     return False
 
 
+def _front_end_refusal(program: object) -> str | None:
+    """The first diagnosed error `polyglot run` refuses before translating.
+
+    `api.cli._precheck_types` is shared by `run` and `check`, so a program that
+    reaches it and comes back with a diagnostic never reaches a lane in the
+    real product. The oracle has to apply the same gate: without it a case the
+    CLI refuses is compared as if it were legal, and a reference that failed
+    inside its own generated code reads as a lane divergence.
+    """
+    from compiler.types.framework import typecheck_assignment_diagnostics
+
+    diagnostics = typecheck_assignment_diagnostics(program)  # type: ignore[arg-type]
+    if not diagnostics:
+        return None
+    first = diagnostics[0]
+    return f"{first.code}: {first.message}"
+
+
 def evaluate(
     index: int,
     source: str,
@@ -501,6 +519,18 @@ def evaluate(
         # against. Without it here, the reference is the only side that notices
         # `let i: usize = -3`, and it notices at run time.
         program = fold_constants(program)
+        # The type check `polyglot run` and `polyglot check` both apply before
+        # translating is the third shared pass. Without it the oracle ran a
+        # program the CLI refuses, and a reference that failed inside its own
+        # generated code looked like a lane divergence (BUG: int() of a
+        # wrapper); with it, a refused program is agreement between the front
+        # end and the lanes that never see it.
+        refusal = _front_end_refusal(program)
+        if refusal is not None:
+            verdict.status = "refused_by_front_end"
+            verdict.detail = refusal
+            verdict.walls = walls(refusal)
+            return verdict
     except ConstFoldError as refusal:
         verdict.status = "refused_by_front_end"
         verdict.detail = str(refusal)
