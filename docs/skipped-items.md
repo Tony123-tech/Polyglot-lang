@@ -144,3 +144,17 @@ rather than being annotated:
   with host names supplied by the translator. An `--apply` splice still has no
   way to say "this text range came from that node", so the row stays; its
   precondition now names that mapping instead of the model.
+
+## Audit, 2026-12-23 (third pass)
+
+One row's precondition was met and the row still stays, for a narrower reason:
+
+- 130: the offset mapping now exists. `compiler/analysis/spans.py` answers
+  "which node is this text offset on" (`innermost_at()`), "which names enclose
+  it" (`chain_at()`) and "which binding owns it" (`binding_at_offset()`), keyed
+  on the *name's* extent rather than a declaration's span (SPEC 10.308). The
+  language server already relies on it. What `--apply` still lacks is not
+  locality but the edit itself: a splice has to rewrite text, reparse, and
+  re-run the scope walk to prove the rename stayed one binding — the map says
+  where to cut, not what the new text should say. The row now says exactly that.
+- 129 inherits the same position, since its fixer was waiting on 130's mapping.
