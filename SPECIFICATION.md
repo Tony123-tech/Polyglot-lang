@@ -1328,6 +1328,37 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.316** `{}` on a `bool` prints `true` or `false` in every lane. The c99 lane
+  used `%d` for a bool, so `println!("{}", true)` printed `1` where the reference
+  printed `true` — a divergence the deep fuzz mode found as `c99_mismatch`, not
+  a design decision. The type is known at the print site, so the conversion is
+  `%s` over `((value) ? "true" : "false")`; `{:?}` on a bool is the same text, and
+  a bool inside a struct's `{:?}` was already spelled the same way. See 10.307,
+  10.296.
+- **10.315** `polyglot refactor --rename OLD=NEW --at LINE:COLUMN` renames exactly
+  one binding, and only keeps the result if a second walk agrees. The edits are
+  the declaration's name extent plus every `Ident` the walk gave that binding
+  (`compiler/analysis/rename.py`), applied right to left so earlier offsets stay
+  valid; comments and string contents are unreachable because an edit is never a
+  text search. After splicing, the new text is parsed and walked again and its
+  binding signature — `(name, kind, use count)` for every binding — must equal
+  the old signature with exactly one name replaced, or nothing is written. Four
+  refusals are stated rather than worked around: an `item` (its `Path` uses are
+  outside the walk), a name already bound in that scope (the rename would
+  shadow), a position the walk does not bind, and a non-identifier. `--apply`
+  writes; without it the command prints `line: old -> new`. The project-wide
+  lexical `rename` command is unchanged and still the right tool for an `item`.
+  See 10.306, 10.308, 10.314.
+- **10.314** Completion answers with the names the cursor can mean, not just the
+  ones the file declares. `_scoped_completion_items()` takes the enclosing
+  `FnDecl` from the span chain, then lists the bindings whose owning scope is
+  that function and whose declaration precedes the cursor, each carrying
+  `local: i64` (or `parameter`/`catch name`/`type parameter`) detail; module
+  symbols and snippets follow. One limit is stated: scopes record their parent
+  and owner but not their line extent, so a `let` whose block has closed can
+  still be offered. An extra suggestion costs a keystroke; dropping a live name
+  would be a wrong answer, so the approximation leans outward. See 10.306,
+  10.309, 11.82.
 - **10.309** Hover on a name the scope walk binds answers three things and
   admits when it cannot answer the second: the declaration it would be written
   as (`let x: i64`), the kind of binder (`local`, `param`, `catch`, …), and the
@@ -2300,6 +2331,16 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.82** The scope walk reaches the two places that had been guessing. The
+  language server's completion now offers the enclosing function's locals,
+  parameters and type parameters with their declared types (10.314) instead of
+  only module symbols; and `polyglot refactor --rename --at` renames one binding
+  and proves the edit by re-walking the result (10.315), which is the first
+  `--apply` in this project that cannot silently rename the wrong `x`. The
+  lexical, project-wide `rename` command keeps its job — an `item`'s uses
+  include `Path` segments the scope walk does not read — so the two commands
+  state different capabilities rather than one growing into the other. See
+  10.306, 10.315.
 - **11.81** The language server answers hover for a local, and asks by offset.
   A local has no `Symbol`, so hover on `x` in `x + 1` used to say nothing; it now
   states the declaration, the binder kind, the enclosing function and the

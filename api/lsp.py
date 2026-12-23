@@ -803,6 +803,89 @@ def _semantic_tokens(text: str) -> dict[str, Any]:
     return {"data": data}
 
 
+COMPLETION_VARIABLE = 6
+
+
+def _enclosing_function(
+    program: Program, text: str, position: dict[str, Any]
+) -> str | None:
+    """The name of the function whose body holds the cursor, if any."""
+    from compiler.analysis import spans as span_map
+
+    offset = _position_to_offset(text, position)
+    for node in span_map.chain_at(program, offset):
+        if isinstance(node, FnDecl):
+            return node.name
+    return None
+
+
+def _scope_owner(scope: Any) -> str | None:
+    """The function a scope belongs to, walking out until one names it."""
+    while scope is not None and scope.owner is None:
+        scope = scope.parent
+    return getattr(scope, "owner", None)
+
+
+def _scoped_completion_items(
+    text: str, position: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Names the cursor can actually mean: locals, parameters, generics, catches.
+
+    `_item_symbols()` lists what the file declares at module level; a local is
+    not a declaration the program has, so `total` never appeared in completion
+    even though hover and definition already knew it. The filter is the
+    enclosing function plus "declared before the cursor" — a binding from a
+    sibling function or from a later line cannot be what the user is typing.
+
+    It can over-offer one thing: a `let` inside a block that has already closed
+    is still listed, because the walk records scopes but not their line extents.
+    An extra suggestion is a nuisance; a missing one is a bug in the list, so
+    the error is made in the harmless direction.
+    """
+    from compiler.analysis.scope import bindings
+
+    try:
+        program = _parse_document(text)
+    except Exception:
+        return []
+    owner = _enclosing_function(program, text, position)
+    line = int(position.get("line", 0)) + 1
+    column = int(position.get("character", 0)) + 1
+    items: list[dict[str, Any]] = []
+    for binding in bindings(program):
+        if binding.kind == "item":
+            continue
+        if _scope_owner(binding.scope) != owner:
+            continue
+        declared = binding.position()
+        if declared is not None and declared >= (line, column):
+            continue
+        annotation = getattr(binding, "annotation", None)
+        detail = "local"
+        if binding.kind == "param":
+            detail = "parameter"
+        elif binding.kind == "generic":
+            detail = "type parameter"
+        elif binding.kind == "catch":
+            detail = "catch name"
+        if annotation is not None:
+            detail += f": {_type_text(text, annotation)}"
+        kind = (
+            COMPLETION_TYPE_PARAMETER
+            if binding.kind == "generic"
+            else COMPLETION_VARIABLE
+        )
+        items.append(
+            {
+                "label": binding.name,
+                "kind": kind,
+                "detail": detail,
+                "sortText": f"0{binding.name}",
+            }
+        )
+    return items
+
+
 def _word_prefix(text: str, position: dict[str, Any]) -> str:
     line_index = int(position.get("line", 0))
     character = int(position.get("character", 0))
@@ -1584,6 +1667,7 @@ def handle_request(
             items.append({"label": name, "kind": kind})
         position = params.get("position")
         if isinstance(position, dict):
+            items.extend(_scoped_completion_items(text, position))
             prefix = _word_prefix(text, position)
             for snippet in snippets(_parse_document(text), prefix):
                 items.append(snippet.as_lsp())

@@ -989,6 +989,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
 
 def cmd_refactor(args: argparse.Namespace) -> int:
+    if getattr(args, "rename", None):
+        return _refactor_rename(args)
+
     from api.refactor_suggest import render, suggest
 
     program = load_program(args.file)
@@ -1000,6 +1003,54 @@ def cmd_refactor(args: argparse.Namespace) -> int:
         return 0
     for line in render(suggest(program)):
         print(line)
+    return 0
+
+
+def _refactor_rename(args: argparse.Namespace) -> int:
+    """Rename one binding, then prove the edit kept the program's shape.
+
+    A rename is the one refactoring whose correctness can be checked rather
+    than argued: the scope walk says which identifiers belong together, and
+    running it again on the new text says whether the edit kept them together.
+    So the file is only written when that second walk agrees.
+    """
+    from compiler.analysis.rename import plan
+
+    name, _, new_name = str(args.rename).partition("=")
+    if not name or not new_name:
+        print("error: --rename wants NAME=NEW", file=sys.stderr)
+        return 2
+    if not getattr(args, "at", None):
+        print("error: --rename needs --at LINE:COLUMN", file=sys.stderr)
+        return 2
+    try:
+        line_text, _, column_text = str(args.at).partition(":")
+        line, column = int(line_text), int(column_text)
+    except ValueError:
+        print("error: --at wants LINE:COLUMN", file=sys.stderr)
+        return 2
+
+    path = Path(args.file)
+    text = path.read_text(encoding="utf-8")
+    outcome = plan(text, line, column, new_name)
+    if outcome.binding is not None and outcome.binding.name != name:
+        print(
+            f"error: {line}:{column} is `{outcome.binding.name}`, not `{name}`",
+            file=sys.stderr,
+        )
+        return 2
+    if not outcome.ok:
+        for problem in outcome.problems:
+            print(f"error: {problem}", file=sys.stderr)
+        return 1
+
+    for line_text_out in outcome.diff_lines(text):
+        print(line_text_out)
+    if not args.apply:
+        print(f"{len(outcome.edits)} edit(s); nothing written (add --apply)")
+        return 0
+    path.write_text(outcome.text, encoding="utf-8")
+    print(f"renamed `{name}` to `{new_name}` in {len(outcome.edits)} place(s)")
     return 0
 
 
@@ -3353,9 +3404,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     refactor_p.add_argument("file")
     refactor_p.add_argument(
+        "--rename",
+        metavar="NAME=NEW",
+        help=(
+            "rename one scope-bound name (a local, parameter, catch name or "
+            "generic) at --at; the result is re-parsed and re-walked before "
+            "anything is written"
+        ),
+    )
+    refactor_p.add_argument(
+        "--at",
+        metavar="LINE:COLUMN",
+        help="the 1-based position of the name to rename (required with --rename)",
+    )
+    refactor_p.add_argument(
         "--apply",
         action="store_true",
-        help="Rewrite safe extract candidates in place, then re-check the file",
+        help=(
+            "write the file: a safe extract candidate, or the single rename named "
+            "by --rename"
+        ),
     )
     refactor_p.set_defaults(func=cmd_refactor)
 

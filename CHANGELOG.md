@@ -1,5 +1,29 @@
 # Changelog
 
+The C lane prints a bool as a word:
+
+- `println!("{}", true)` emitted `printf("%d\n", true)` and printed `1`, while
+  the reference printed `true`. The deep fuzz mode found it (`c99_mismatch`,
+  seed `display-normalises-a-bool`); the fix is `%s` over a ternary, so both
+  lanes agree on what a program prints. Pinned by
+  `test_a_bool_prints_as_a_word_on_the_c_lane`.
+
+A rename that proves itself, and completion that knows the locals:
+
+- `polyglot refactor --rename OLD=NEW --at LINE:COLUMN` renames one binding —
+  a local, parameter, catch name or type parameter — from the scope walk's use
+  list, so a same-spelling local in another function is untouched and a string
+  literal is never a candidate. After splicing it re-parses and re-walks the
+  result, and writes only if the binding signature is the old one with exactly
+  one name replaced; four cases are refused by name (an `item`, a name already
+  bound in that scope, a position the walk does not bind, a non-identifier).
+  `--apply` writes; without it the edits are printed and nothing changes.
+- language-server completion now offers the enclosing function's locals,
+  parameters and type parameters first, with `local: i64`-style detail and
+  filtered to declarations above the cursor, before module symbols and
+  snippets. One stated limit: scopes do not record line extents, so a `let`
+  whose block has closed can still be offered.
+
 Hover answers "what type is this, and where did it come from":
 
 - `compiler/analysis/spans.py` is the one place an offset becomes a position and

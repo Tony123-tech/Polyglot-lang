@@ -482,6 +482,11 @@ here.
 
 ## Limits worth knowing
 
+- The 33 `zig:*` labels have never been credited by any run, including deep
+  mode with `zig` on `PATH` (12 664 cases) and `--emit-lanes zig`. Zig is emitted
+  and built for those cases, so the labels are not evidence of a gap in the lane;
+  they are a gap in this driver's bookkeeping — nothing in the label walk hands a
+  `zig:` row a hit. Treat the zig column as unmeasured rather than as 0 % covered.
 - The Python lane is healthy against the reference: a 50 000-case sweep found
   no new defect there. The output comes from the young C lane, whose ceiling is
   ~30 cases/s, so "bugs per minute" is bounded by `cc`, not by the pool.

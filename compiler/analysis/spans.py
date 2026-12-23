@@ -135,7 +135,7 @@ def chain_at(program: ast.Program, offset: int) -> list[Any]:
     return [located.node for located in holding]
 
 
-def _name_span(node: object, name: str, text: str) -> tuple[int, int] | None:
+def name_span(node: object, name: str, text: str) -> tuple[int, int] | None:
     """The offsets the *name itself* occupies on `node`, when they can be found.
 
     A declaration node's `span` covers the whole declaration — a function's span
@@ -186,7 +186,7 @@ def binding_at_offset(program: ast.Program, text: str, offset: int) -> Any | Non
         for node in [binding.node, *binding.uses]:
             if node is None:
                 continue
-            found_span = _name_span(node, binding.name, text)
+            found_span = name_span(node, binding.name, text)
             if found_span is None:
                 continue
             start, end = found_span

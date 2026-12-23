@@ -1053,3 +1053,82 @@ def test_hover_on_a_function_still_uses_the_symbol_card() -> None:
 
     assert "main" in result["contents"]["value"]
     assert "(local)" not in result["contents"]["value"]
+
+
+def test_completion_offers_the_visible_local_with_its_type() -> None:
+    state = _open(TYPED_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/completion",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 3, "character": 5},
+        },
+    )
+
+    labels = {item["label"]: item for item in result}
+    assert "total" in labels
+    assert labels["total"]["kind"] == 6
+    assert labels["total"]["detail"] == "local: i64"
+
+
+def test_completion_does_not_offer_another_functions_local() -> None:
+    text = """fn a() -> i64 {
+    let hidden: i64 = 1;
+    hidden
+}
+
+fn b() -> i64 {
+    0
+}
+"""
+    state = _open(text)
+    result = handle_request(
+        state,
+        "textDocument/completion",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 6, "character": 4},
+        },
+    )
+
+    assert "hidden" not in {item["label"] for item in result}
+
+
+def test_completion_does_not_offer_a_name_declared_later() -> None:
+    text = """fn main() -> i64 {
+    later
+    let later: i64 = 1;
+    later
+}
+"""
+    state = _open(text)
+    result = handle_request(
+        state,
+        "textDocument/completion",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 1, "character": 4},
+        },
+    )
+
+    assert "later" not in {item["label"] for item in result}
+
+
+def test_completion_offers_a_parameter_as_a_parameter() -> None:
+    text = """fn add(left: i64, right: i64) -> i64 {
+    left
+}
+"""
+    state = _open(text)
+    result = handle_request(
+        state,
+        "textDocument/completion",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 1, "character": 4},
+        },
+    )
+
+    labels = {item["label"]: item for item in result}
+    assert labels["left"]["detail"] == "parameter: i64"
