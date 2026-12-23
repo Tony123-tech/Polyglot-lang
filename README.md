@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5358%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-5409%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -175,8 +175,8 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 5358 passed, 0 skipped, 850 deselected
-(`pytest -q`, 5358 of 6208 collected; about twenty minutes on an 8-core VM
+**Current test status:** 5409 passed, 0 skipped, 850 deselected
+(`pytest -q`, 5409 of 6259 collected; about twenty minutes on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
