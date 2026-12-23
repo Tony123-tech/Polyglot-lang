@@ -2503,8 +2503,9 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5484 passed, 0 skipped, 850 deselected, 6334 collected (about
-  nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
+- `pytest -q`: 5585 passed, 0 skipped, 853 deselected, 6438 collected (re-measured
+  2026-12-23 on a 2-core VM: fifty-nine minutes at `-n 2`; about nineteen minutes
+  on an 8-core VM with `cargo` found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
