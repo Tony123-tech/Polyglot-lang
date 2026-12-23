@@ -8142,3 +8142,34 @@ re-ordering is exactly the change that breaks citations.
 - Gen-template: none
 - Template-note: `tests/test_spec_order.py` pins the scanner against synthetic text; the real file is checked by `python -m tools.spec_order --check`, which `make docs-sync` runs
 <!-- END BUG -->
+
+## The rename that had to rewrite the whole file
+
+`textDocument/rename` replaced every identifier with the spelling under the
+cursor. On a file where two functions each declare `x`, that is wrong: renaming
+`x` in `b` also rewrote `a`'s `x`, and the edited file still compiled, which is
+the worst kind of wrong — the compiler agreed with the mistake.
+
+The cause was the same missing representation as the identifier check's: nothing
+said *which* binding a use means. `Symbol` knows module declarations; a `let` has
+no symbol at all, so `definition` on a local variable returned nothing and
+`rename` fell back to matching the word.
+
+`compiler/analysis/scope.py` now records a `Binding` per binder — module
+declaration, parameter, type parameter, `catch` name, and every `let`/`for`/arm/
+`if let`/`while let`/`guard let` binder — and appends to it every `Ident` the walk
+resolves to it. The traversal is the one that already answered "does anything
+bind this", so there is no second opinion to drift: `unresolved()` reports the
+nodes no binding claims, `bindings()` reports the ones a binding claims.
+
+What the language server does with it is deliberately narrow. `binding_at()`
+takes a 1-based position, so `definition`, `references` and `rename` all agree on
+which binding the cursor is on; rename emits the declaration plus that binding's
+uses and nothing else. Two shapes stay lexical, and both are stated in 10.306
+rather than papered over: a function or type is renamed across the whole file,
+because a `Path` segment (`pkg::name`) is not a use this walk reads and a
+scope-accurate rename of an item would therefore miss call sites; and a `mod`
+member is not a binding here at all, because namespacing owns that resolution.
+The tests pin both — `test_a_path_segment_is_not_a_use_of_the_item_binding` and
+`test_a_module_member_is_not_a_binding_of_this_walk` — so the fallback is a
+recorded limit, not a surprise.
