@@ -624,7 +624,7 @@ already-installed package, a source checkout, or a `python -m` run never hits it
 `build_parser()`, exiting 2 with one `error:` line naming both versions and one
 `help:` line naming PEP 649 and the README section. SPEC 9.9.1 states the reason and
 the condition for lowering it (a compatibility layer plus a recorded host-version
-matrix); 9.9.2 states the refusal contract, including that it may not surface as a
+matrix); 9.9.4 states the refusal contract, including that it may not surface as a
 traceback. README had a `Host interpreter` section above Quick Start; that
 section now lives in `docs/backends.md` as "Host interpreter". 10.57 states
 what is *not* claimed: no 3.11–3.13 run is recorded, and the refusal is the only part
@@ -8064,4 +8064,81 @@ the reference fails with the language's own sentence and a location.
 - Note-section: A deref the lookup could not see
 - Gen-template: none
 - Template-note: the guard fires only where the checker leaves the type open, which a template cannot promise; `test_a_conversion_the_checker_leaves_open_is_guarded_at_run_time` is the equivalent
+<!-- END BUG -->
+
+## A name the enclosing scope did not bind
+
+The identifier check had one set of names for the whole program. `_declared_names`
+walked every declaration and every `let`, then `_check_ident` asked whether a
+name appeared in that set. Two failures followed from that and both were visible
+from the outside. A typo in a `println!` was caught — the name was missing
+everywhere — but a name that exists in *another* function was accepted, because
+the set is program-wide:
+
+```polyglot
+fn width() -> i64 { let w = 4; w }
+fn main() { println!("{}", w); }   // w is not in main's scope
+```
+
+That program passed `check` and then failed at run time with a Python
+`NameError`, which the CLI could only re-label. The second failure was the
+typo's message: `E003 unknown name` with no suggestion, because the set held no
+notion of "close enough and nearby".
+
+What was missing was not effort but a representation: a scope. `compiler/analysis/scope.py`
+builds one now. `Scope` is a parent link plus the names it binds; `Resolver`
+walks the program and keeps a stack. A `FnDecl` opens a child scope for its
+params and generics, a `Block` opens one, a `LetStmt` walks its value *before*
+binding its pattern (so `let x = x;` still reads the outer `x`), a `For` walks its
+iterable before the pattern binds inside the body, and `MatchArm`, `Closure`,
+`IfLet` and `WhileLet` each get their own. Two of these were not obvious:
+`GuardLet` has to bind into the *current* scope, not a child, because the code
+after the guard reads it; and a macro's braced payload is a `str` in this AST, so
+`MacroCall` walks only the list-shaped arguments — `println!("{x}")` is text, not
+a name reference.
+
+`Unresolved` carries the node it came from, so the translator can ask
+`id(node) in self._unresolved_idents` at the point where it already had the node
+in hand. That is why the change only ever *adds* a refusal: if the rewrite pass
+swapped a node out and the identity no longer matches, the old coarse answer
+stands. `tools/name_resolution.py --check examples stdlib` reports 42 files and
+zero unresolved names, which is the false-positive budget for the whole corpus;
+the one remaining hit in `tests/cases` is the fixture that is meant to fail.
+
+## Entries that shared a number
+
+`SPECIFICATION.md` called two different entries `9.9.2` — an annotation rule and
+the CLI floor — because each was appended next to the other in a later pass.
+Ordering had also drifted: `10.87` sits between `10.144` and `10.145`, and
+`10.289` between `10.94` and `10.95`. The numbers are not decoration; `10.305`
+is cited from `tools/`, `11.79` from `CHANGELOG.md`, and a reader following a
+citation to a number that names two things cannot tell which one is meant.
+
+Rather than renumber (which would break every existing citation), the later
+entry became `9.9.4` and the append-only rule moved into §0 where a contributor
+will read it: a new entry takes the next free number in its section, and
+`python -m tools.spec_order --check` enforces uniqueness and the version claim in
+the title. The ordering drift is reported by `--list` and left alone, because
+re-ordering is exactly the change that breaks citations.
+
+<!-- BUG: a-binding-in-another-function-answers-this-one -->
+- Area: python lane (`backends/python/translator.py`, `_check_ident`, `_declared_names`)
+- Symptom: `fn width() { let w = 4; }` plus `fn main() { println!("{}", w); }` passed `check` and failed at run time with a Python `NameError`, which the CLI could only re-label as `E003`
+- Root: the identifier check held one set of names for the whole program, so a `let` in any function satisfied a use in any other; there was no scope to ask, and no node identity to point a message at
+- Fixed: true
+- Fix-commit: 883dac6
+- Note-section: A name the enclosing scope did not bind
+- Gen-template: none
+- Template-note: the shape needs two functions and a use in the wrong one; `test_a_binding_in_another_function_does_not_answer` is the equivalent
+<!-- END BUG -->
+
+<!-- BUG: spec-entry-number-written-twice -->
+- Area: `SPECIFICATION.md` (§0, 9.9.2/9.9.4)
+- Symptom: two different entries both carried `9.9.2` — the annotation rule and the CLI floor — so a citation to that number named two rules; `10.87` and `10.289` were also out of order relative to their neighbours
+- Root: entries were appended by hand next to a related one, and nothing checked uniqueness or the version named in the title
+- Fixed: true
+- Fix-commit: 883dac6
+- Note-section: Entries that shared a number
+- Gen-template: none
+- Template-note: `tests/test_spec_order.py` pins the scanner against synthetic text; the real file is checked by `python -m tools.spec_order --check`, which `make docs-sync` runs
 <!-- END BUG -->
