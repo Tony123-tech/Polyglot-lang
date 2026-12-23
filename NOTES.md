@@ -8215,3 +8215,63 @@ resolving anything the language does not have.
 - Gen-template: none
 - Template-note: the shape needs a loop in a `let` initialiser; `test_c99_refuses_a_loop_used_as_a_value` in `tests/test_lane_gaps.py` is the equivalent
 <!-- END BUG -->
+
+## The span that covered the whole body
+
+An offset map is easy to write and easy to get subtly wrong, and the first
+version of `binding_at_offset()` was both. It asked each binding's declaration
+node one question — "does your span contain this offset?" — and took the first
+yes. On a cursor sitting on `total` in `total + 1`, the answer came back `main`:
+
+```
+use x -> ('x', 'local', 2)
+```
+
+was what the smoke test should have printed, and the first run printed a
+function. A `FnDecl`'s span covers the whole function body, so *every* offset
+inside `main` was "covered" by `main`, and the loop returned on the first
+binding that claimed it.
+
+The fix is the discipline the module was already named after: look for the
+smallest covering extent, and match the *name's* extent rather than the node's.
+A declaration node is not a name — its span is a declaration. So
+`_name_span()` slices the source and asks whether those characters spell the
+name, falling back to the recorded `(line, col)` only when the text there
+agrees. After that the function answers for its own name, the local for its own,
+and a cursor on `->` answers nothing at all.
+
+Two things this episode settled:
+
+- The tests are what caught it. `test_binding_at_offset_answers_the_local_not_
+  the_function` was written before the code was wired into the language server,
+  which is the only reason the server never served `main` as the type of `total`.
+- "Contains" is the wrong question for a tree. `innermost_at()` already knew
+  that; the binding lookup was a second implementation of the same question that
+  had not learned it yet. The two now share the answer instead of the rule.
+
+## A hover that had no type to show
+
+Hover worked for anything with a `Symbol` and said nothing about a local, because
+a `let` inside a function is not a module declaration and was never indexed. The
+gap was not that the type was unknown — the declaration one line above spells it
+— but that nothing on the hover path had kept it.
+
+`Binding` keeps it now (`annotation`), straight from the `let`'s `ty` or the
+parameter's, and `Scope.owner` records which function the scope belongs to. Hover
+prints `let total: i64`, the binder kind, `in main`, and the declaration
+position.
+
+The interesting decision is the one it refuses to make. For `let plain = 2;`
+there is no annotation, and the honest hover says so: "no type annotation; the
+type is whatever codegen infers". Guessing `i64` from the literal would be right
+most of the time and wrong exactly when it matters — after a mutation, a trait
+method's return type, or an integer the front end widens differently per lane. A
+card that admits it does not know is more useful than one that is sometimes
+wrong, and it matches the line this project draws everywhere else: state the
+boundary, do not paper over it.
+
+A pattern that binds several names drops the annotation rather than sharing it.
+`let (a, b): (i64, i64) = p;` types the tuple; attaching `(i64, i64)` to `a`
+would be a plausible lie. `_bind_pattern()` carries the annotation through a
+single-name pattern and sets it to `None` otherwise — the same distinction, made
+once, where the pattern is walked.
