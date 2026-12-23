@@ -498,3 +498,24 @@ def test_a_flat_candidate_is_matched_by_its_name(tmp_path: Path) -> None:
     )
     assert replay.returncode == 0, replay.stderr
     assert "1 fixed" in replay.stdout
+
+
+def test_the_header_says_how_many_bugs_are_still_open(tmp_path: Path) -> None:
+    """A fixed campaign must stop reading like an unexamined one."""
+    history = _history()
+    fuzz_history.record(
+        history,
+        _batch(),
+        labels={},
+        bugs=[
+            {"fingerprint": "abc", "kind": "value_mismatch", "feature": "expr"},
+            {"fingerprint": "def", "kind": "lane_hangs", "feature": "loop"},
+        ],
+        seeds={},
+    )
+    assert "- distinct bugs: **2**" in fuzz_history.render(history)
+    fuzz_history.mark_replay(history, {"abc": "fixed"})
+    page = fuzz_history.render(history)
+    assert "- distinct bugs: **2** (1 still open)" in page
+    fuzz_history.mark_replay(history, {"def": "fixed"})
+    assert "- distinct bugs: **2** (0 still open)" in fuzz_history.render(history)

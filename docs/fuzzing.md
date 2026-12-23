@@ -195,7 +195,10 @@ clean.
 `build/fuzz/reports.md` is the campaign page, one section per campaign batch.
 `history.json` next to it holds the same numbers in machine-readable form, and
 both pages are written through a temp file so an interrupt cannot leave half a
-page.
+page. A replay is what closes a bug: `--replay DIR --update-report` re-runs the
+saved cases and marks each fingerprint `fixed` or `confirmed` on the page, and
+the header then reads `distinct bugs: 2 (1 still open)` so a campaign that
+fixed its only defect no longer looks like one nobody has examined.
 
 ```sh
 .venv/bin/python tools/fuzz.py --explore --seconds 600 --workers 4  # append

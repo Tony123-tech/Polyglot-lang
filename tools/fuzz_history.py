@@ -270,6 +270,20 @@ def _table(rows: list[list[str]], header: list[str]) -> list[str]:
     return lines
 
 
+def _bug_line(history: History) -> str:
+    """`distinct bugs`, with the still-open count once a replay has closed one.
+
+    A campaign that fixed its only defect used to keep reading `distinct bugs:
+    **1**` for ever, so the header could not answer the one question a reader
+    has after a fix: is anything still open?
+    """
+    total = len(history.bugs)
+    open_count = sum(1 for bug in history.bugs.values() if bug.get("status") != "fixed")
+    if total == 0 or open_count == total:
+        return f"- distinct bugs: **{total}**"
+    return f"- distinct bugs: **{total}** ({open_count} still open)"
+
+
 def render(history: History) -> str:
     """The page: totals first, then the batches that made them."""
     covered = sum(1 for state in history.labels.values() if state == "covered")
@@ -283,7 +297,7 @@ def render(history: History) -> str:
         f"- cases: **{history.cases}** in {history.seconds:.0f}s",
         f"- labels: **{len(history.labels)}** known, {covered} covered "
         f"({history.coverage():.0%})",
-        f"- distinct bugs: **{len(history.bugs)}**",
+        _bug_line(history),
         f"- harvested seeds: {history.seed_total()}",
         "",
         "## Batches",
