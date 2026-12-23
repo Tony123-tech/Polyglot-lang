@@ -1,0 +1,6 @@
+// bug: conversion-of-a-non-number
+// template: conversion_of_a_non_number
+// expect: stdout None
+fn main() -> i64 {
+    int((1, 2))
+}

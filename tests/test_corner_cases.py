@@ -51,8 +51,31 @@ def _params() -> list[pytest.param]:
     return params
 
 
+def _precheck(program: object) -> None:
+    """Apply the gate `polyglot run` and `polyglot check` share before a backend.
+
+    Without it a case that the product refuses (`int()` of a `Vec`, a condition
+    that is not a `bool`) reaches the translator and fails with a host
+    `TypeError`, so the case cannot pin the diagnostic code the user actually
+    sees.
+    """
+    from compiler.types.framework import typecheck_assignment_diagnostics
+    from runtime.diagnostics import PillarError
+
+    for diagnostic in typecheck_assignment_diagnostics(program):  # type: ignore[arg-type]
+        raise PillarError(
+            "E003",
+            diagnostic.message,
+            reason=diagnostic.message,
+            line=diagnostic.line,
+            col=diagnostic.col,
+        )
+
+
 def _run(source: str) -> list[str]:
-    namespace = get_backend("python", trusted=True).compile(parse(lex(source)))
+    program = parse(lex(source))
+    _precheck(program)
+    namespace = get_backend("python", trusted=True).compile(program)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         namespace["main"]()

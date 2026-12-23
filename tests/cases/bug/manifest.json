@@ -801,6 +801,100 @@
       },
       "control": true,
       "file": "tests/cases/bug/free-callee-passes-check/macro-and-binding-calls-run.poly"
+    },
+    {
+      "id": "optional-chain-on-a-string.literal-subject-is-e014",
+      "bug": "optional-chain-on-a-string",
+      "template": "chain_on_a_string_subject",
+      "kind": "program",
+      "expectation": {
+        "error": "E014",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/optional-chain-on-a-string/literal-subject-is-e014.poly"
+    },
+    {
+      "id": "optional-chain-on-a-string.binding-subject-is-e014",
+      "bug": "optional-chain-on-a-string",
+      "template": "chain_on_a_string_subject",
+      "kind": "program",
+      "expectation": {
+        "error": "E014",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/optional-chain-on-a-string/binding-subject-is-e014.poly"
+    },
+    {
+      "id": "optional-chain-on-a-string.option-subject-still-chains",
+      "bug": "optional-chain-on-a-string",
+      "template": "chain_on_a_string_subject",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "3"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/optional-chain-on-a-string/option-subject-still-chains.poly"
+    },
+    {
+      "id": "conversion-of-a-non-number.vec-is-refused",
+      "bug": "conversion-of-a-non-number",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/conversion-of-a-non-number/vec-is-refused.poly"
+    },
+    {
+      "id": "conversion-of-a-non-number.struct-is-refused",
+      "bug": "conversion-of-a-non-number",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/conversion-of-a-non-number/struct-is-refused.poly"
+    },
+    {
+      "id": "conversion-of-a-non-number.tuple-is-refused",
+      "bug": "conversion-of-a-non-number",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/conversion-of-a-non-number/tuple-is-refused.poly"
+    },
+    {
+      "id": "conversion-of-a-non-number.unit-is-refused",
+      "bug": "conversion-of-a-non-number",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/conversion-of-a-non-number/unit-is-refused.poly"
+    },
+    {
+      "id": "conversion-of-a-non-number.numeric-string-still-converts",
+      "bug": "conversion-of-a-non-number",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "42"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/conversion-of-a-non-number/numeric-string-still-converts.poly"
     }
   ]
 }

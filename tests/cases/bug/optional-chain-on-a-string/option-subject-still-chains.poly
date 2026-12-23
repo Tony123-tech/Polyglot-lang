@@ -1,0 +1,9 @@
+// bug: optional-chain-on-a-string
+// template: chain_on_a_string_subject
+// expect: stdout ['3']
+fn main() -> i64 {
+    let s: Option<String> = Some("ell");
+    let n = s?.len();
+    println!("{}", n.unwrap());
+    0
+}

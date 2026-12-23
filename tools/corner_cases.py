@@ -1287,6 +1287,126 @@ fn main() {
     ]
 
 
+def _chain_on_a_string_subject(record: bug_index.Record) -> list[Case]:
+    """`?.` on a `String` is E014: a literal and a binding both count."""
+    return [
+        Case(
+            record.id,
+            "chain_on_a_string_subject",
+            "literal-subject-is-e014",
+            "program",
+            {"error": "E014"},
+            body="""
+fn main() -> i64 {
+    let n = "ell"?.len();
+    n.unwrap()
+}
+""",
+        ),
+        Case(
+            record.id,
+            "chain_on_a_string_subject",
+            "binding-subject-is-e014",
+            "program",
+            {"error": "E014"},
+            body="""
+fn main() -> i64 {
+    let s = "ell";
+    let n = s?.len();
+    n.unwrap()
+}
+""",
+        ),
+        Case(
+            record.id,
+            "chain_on_a_string_subject",
+            "option-subject-still-chains",
+            "program",
+            {"stdout": ["3"]},
+            body="""
+fn main() -> i64 {
+    let s: Option<String> = Some("ell");
+    let n = s?.len();
+    println!("{}", n.unwrap());
+    0
+}
+""",
+            control=True,
+        ),
+    ]
+
+
+def _conversion_of_a_non_number(record: bug_index.Record) -> list[Case]:
+    """`int()` reads a whitelist: a container, a struct, a tuple and unit refuse."""
+    cases: list[Case] = []
+    for name, body in (
+        (
+            "vec-is-refused",
+            """
+fn main() -> i64 {
+    let v: Vec<i64> = Vec::new();
+    int(v)
+}
+""",
+        ),
+        (
+            "struct-is-refused",
+            """
+struct Point { x: i64 }
+
+fn main() -> i64 {
+    let p = Point { x: 1 };
+    int(p)
+}
+""",
+        ),
+        (
+            "tuple-is-refused",
+            """
+fn main() -> i64 {
+    int((1, 2))
+}
+""",
+        ),
+        (
+            "unit-is-refused",
+            """
+fn nothing() {}
+
+fn main() -> i64 {
+    int(nothing())
+}
+""",
+        ),
+    ):
+        cases.append(
+            Case(
+                record.id,
+                "conversion_of_a_non_number",
+                name,
+                "program",
+                {"error": "E003"},
+                body=body,
+            )
+        )
+    cases.append(
+        Case(
+            record.id,
+            "conversion_of_a_non_number",
+            "numeric-string-still-converts",
+            "program",
+            {"stdout": ["42"]},
+            body="""
+fn main() {
+    println!("{}", int("42"));
+}
+""",
+            control=True,
+        )
+    )
+    return cases
+
+
 TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "scope_let_chain": _scope_let_chain,
     "scope_struct_literal": _scope_struct_literal,
@@ -1316,6 +1436,8 @@ TEMPLATES: dict[str, Callable[[bug_index.Record], list[Case]]] = {
     "container_method_typo": _container_method_typo,
     "unit_annotation_typo": _unit_annotation_typo,
     "free_callee_not_declared": _free_callee_not_declared,
+    "chain_on_a_string_subject": _chain_on_a_string_subject,
+    "conversion_of_a_non_number": _conversion_of_a_non_number,
 }
 
 

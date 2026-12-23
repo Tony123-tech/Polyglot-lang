@@ -7763,7 +7763,7 @@ prints both pages, because a reader opens the report, not a mode.
 - Fixed: true
 - Fix-commit: fdaf557
 - Note-section: A string is not an `Option`, and `int()` reads a whitelist
-- Gen-template: option_conversion_paths
+- Gen-template: chain_on_a_string_subject
 <!-- END BUG -->
 
 <!-- BUG: conversion-of-a-non-number -->
@@ -7773,7 +7773,7 @@ prints both pages, because a reader opens the report, not a mode.
 - Fixed: true
 - Fix-commit: fdaf557
 - Note-section: A string is not an `Option`, and `int()` reads a whitelist
-- Gen-template: option_conversion_paths
+- Gen-template: conversion_of_a_non_number
 <!-- END BUG -->
 
 <!-- BUG: unit-in-a-condition -->

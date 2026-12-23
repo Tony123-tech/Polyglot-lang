@@ -764,8 +764,10 @@ class _ExpressionInferrer:
 
         The inferrer answers `None` for these, which is the same answer it gives
         an expression it has not worked out yet, so the shape is the evidence:
-        `()`, a block with no tail, and a loop or `if` without `else` have no
-        numeric reading at any instantiation.
+        `()`, a block with no tail, a loop or `if` without `else`, and a call
+        to a function declared without a return type have no numeric reading at
+        any instantiation. The call matters because `int(nothing())` used to
+        pass `check` and die inside the reference with a host `TypeError`.
         """
         while isinstance(node, ast.Paren):
             node = node.inner
@@ -775,7 +777,23 @@ class _ExpressionInferrer:
             return True
         if isinstance(node, ast.IfExpr) and node.else_branch is None:
             return True
+        if isinstance(node, ast.Call):
+            return self._call_answers_unit(node.func)
         return isinstance(node, ast.Block) and node.tail is None
+
+    def _call_answers_unit(self, func: ast.Expr) -> bool:
+        """Whether calling *func* produces `()` by declaration."""
+        name: str | None = None
+        if isinstance(func, ast.Ident):
+            name = func.name
+        elif isinstance(func, ast.Path):
+            name = func.segments[-1]
+        if name is None:
+            return False
+        if name in {"print", "println", "eprint", "eprintln", "print_debug"}:
+            return True
+        signature = self.signatures.get(name)
+        return signature is not None and signature[1] is None
 
     def _report_conversion(self, message: str, node: ast.Node) -> None:
         """Report a refused scalar conversion both `check` and `run` trust."""

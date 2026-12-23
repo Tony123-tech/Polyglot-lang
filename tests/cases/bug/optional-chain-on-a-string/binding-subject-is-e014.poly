@@ -1,0 +1,8 @@
+// bug: optional-chain-on-a-string
+// template: chain_on_a_string_subject
+// expect: stdout None
+fn main() -> i64 {
+    let s = "ell";
+    let n = s?.len();
+    n.unwrap()
+}
