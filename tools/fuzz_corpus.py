@@ -114,6 +114,58 @@ def template_tiers(repo: Path) -> tuple[list[Path], list[Path]]:
     return agreed, divergent
 
 
+#: Example programs and stdlib modules are real syntax, not just mutation
+#: targets. A file longer than this is a whole program with its own runtime
+#: (gui.poly), so mutating it costs more than the grammar it teaches.
+LIBRARY_MAX_LINES = 240
+LIBRARY_CAP = 48
+
+
+def library_seed_paths(repo: Path) -> list[Path]:
+    """Programs under ``examples/`` and ``stdlib/`` that are worth mutating."""
+    paths: list[Path] = []
+    for root in (repo / "examples", repo / "stdlib"):
+        if root.is_dir():
+            paths.extend(sorted(root.rglob("*.poly")))
+    kept: list[Path] = []
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not text.strip() or len(text.splitlines()) > LIBRARY_MAX_LINES:
+            continue
+        kept.append(path)
+    return kept[:LIBRARY_CAP]
+
+
+def library_tiers(repo: Path) -> tuple[list[Path], list[Path]]:
+    """Split library programs into agreeing and divergent, like the templates.
+
+    Only a program the front end accepts and the Python lane lowers is kept:
+    a record that lowers nothing can only produce refusals. The split matters
+    because a divergent program is mutated but not diffed, so a known
+    divergence is not reported again on every run.
+    """
+    from compiler.lowering import driver as lowering
+    from tools import fuzz_oracles
+
+    agreed: list[Path] = []
+    divergent: list[Path] = []
+    for index, path in enumerate(library_seed_paths(repo)):
+        try:
+            text = path.read_text(encoding="utf-8")
+            lowering.lower_text(text)
+        except Exception:  # noqa: S112 - a refused file is just out
+            continue
+        verdict = fuzz_oracles.evaluate(index, text, name=path.stem, feature="library")
+        if verdict.status == "agree":
+            agreed.append(path)
+        else:
+            divergent.append(path)
+    return agreed, divergent
+
+
 def usable_templates(repo: Path) -> list[Path]:
     """The templates worth mutating: the A tier, and only the A tier.
 

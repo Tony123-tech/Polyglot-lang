@@ -1,5 +1,27 @@
 # Changelog
 
+The fuzzer measures and reaches more, and costs less per case:
+
+- Coverage can credit `zig:*` labels: they join the denominator only when zig
+  is asked for, and the hit snapshot is taken after the differential pass.
+  A zig link that fails on the host's `stdout`/`stderr` spelling is a status
+  (`runtime seam not linked`), not a `zig_build` bug.
+- `--differential-every N` samples the zig build on its own cadence, cheaper
+  than `--diff-every`, which still runs zig and C at `-O2`.
+- `--target @uncovered` and `--target @pending` spend a run on labels the
+  store has never reached, or on labels the compiler moved under.
+- `--audit-allow` reports stale excuses: unknown kinds, features no seed has,
+  dead fingerprints, missing reasons, overbroad entries and expired dates.
+- Deep C builds are cached under `build/fuzz/ccache`, keyed by emitted C and
+  flags, so replays, minimization and resumed runs skip `cc`.
+- The minimizer removes line chunks (largest first, then halve), splits a
+  line that holds several statements, and replaces an expression with a
+  literal, instead of only deleting whole lines and shrinking numbers.
+- The mutation table gains `add_impl`, `add_while_let`, `add_iterator` and
+  `add_enum_match`, and the template window also draws on `examples/` and
+  `stdlib/` programs the front end accepts.
+
+
 The C lane prints a bool as a word:
 
 - `println!("{}", true)` emitted `printf("%d\n", true)` and printed `1`, while

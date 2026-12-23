@@ -240,3 +240,116 @@ def test_the_weighted_wheel_visits_every_seed_and_is_repeatable(tmp_path):
     assert set(picks) == set(paths)
     assert picks.count(paths[0]) > picks.count(paths[2])
     assert picks == [fuzz_corpus.pick_harvested(paths, wheel, s) for s in range(24)]
+
+
+def test_uncovered_and_pending_targets_read_the_store():
+    from tools import fuzz_corpus
+
+    keys = [
+        key
+        for key in fuzz_state.discover(fuzz_driver.REPO)
+        if fuzz_corpus.by_labels(fuzz_driver.REPO, [key])
+    ][:2]
+    assert len(keys) == 2, "the seed table must reach at least two labels"
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    for key in keys:
+        cache.targets[key] = fuzz_state.Target(key)
+    cache.touch([keys[0]], "c", run=1)  # pending_revalidate
+
+    uncovered = fuzz_driver.resolve_target(cache, "@uncovered", run=1)
+    pending = fuzz_driver.resolve_target(cache, "@pending", run=1)
+    assert cache.uncovered() == [keys[1]]
+    assert cache.pending() == [keys[0]]
+    assert uncovered is not None
+    assert pending is not None
+
+
+def test_an_unknown_at_target_names_the_known_ones():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    try:
+        fuzz_driver.resolve_target(cache, "@nope", run=1)
+    except SystemExit as error:
+        assert "@uncovered" in str(error)
+        assert "@pending" in str(error)
+    else:  # pragma: no cover - the refusal is the point
+        raise AssertionError("unknown @target was accepted")
+
+
+def test_zig_joins_the_scope_only_when_it_is_asked_for():
+    assert "zig" not in fuzz_driver.run_scope("fast")
+    assert "zig" not in fuzz_driver.run_scope("deep")
+    assert "zig" in fuzz_driver.run_scope("deep", differential_every=5)
+    assert "zig" in fuzz_driver.run_scope("explore", emit_lanes=("zig",))
+
+
+def test_differential_every_samples_the_zig_half_alone():
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    specs = list(
+        fuzz_driver._specs(
+            8,
+            cache,
+            [],
+            fixed=None,
+            deep=True,
+            every=100,
+            sanitize=False,
+            differential_every=2,
+        )
+    )
+    assert [spec[9] for spec in specs] == [True, False, True, False] * 2
+    assert all(spec[7] is False for spec in specs)
+
+
+def test_the_allow_audit_finds_stale_excuses(tmp_path):
+    import json
+
+    path = tmp_path / "allow.json"
+    path.write_text(
+        json.dumps(
+            {
+                "expected": {
+                    "not_a_kind": {"features": ["option"], "reason": "typo"},
+                    "value_mismatch": [
+                        {"features": ["renamed_feature"], "reason": "old name"},
+                        {
+                            "fingerprints": ["deadbeef"],
+                            "reason": "a case nobody kept",
+                        },
+                        {
+                            "features": ["option"],
+                            "reason": "expired",
+                            "expires": "2000-01-01",
+                        },
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        fuzz_driver.audit_allow(path, tmp_path / "artifacts", tmp_path / "h.json") == 1
+    )
+    assert (
+        fuzz_driver.audit_allow(
+            tmp_path / "missing.json", tmp_path / "artifacts", tmp_path / "h.json"
+        )
+        == 1
+    )
+
+
+def test_the_allow_audit_accepts_a_live_entry(tmp_path):
+    import json
+
+    feature = fuzz_targets.SEEDS[0].feature
+    path = tmp_path / "allow.json"
+    path.write_text(
+        json.dumps(
+            {
+                "expected": {
+                    "value_mismatch": [{"features": [feature], "reason": "known"}],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert fuzz_driver.audit_allow(path, tmp_path / "a", tmp_path / "h.json") == 0

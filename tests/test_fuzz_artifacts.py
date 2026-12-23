@@ -113,3 +113,33 @@ def test_target_mode_uses_only_matching_seeds():
         any("vec" in part for part in (*case.expects, case.feature, case.name))
         for case in cases
     )
+
+
+def test_the_minimizer_drops_a_chunk_of_lines():
+    source = (
+        "fn main() -> i64 {\n"
+        "    let a = 1;\n"
+        "    let b = 2;\n"
+        "    let c = 3;\n"
+        "    let bug = 4; // BUG\n"
+        "    a + b + c + bug\n"
+        "}\n"
+    )
+    reduced = fuzz_artifacts.minimize(source, lambda text: "BUG" in text)
+    assert "BUG" in reduced
+    assert "let a = 1" not in reduced
+
+
+def test_the_minimizer_rewrites_an_expression():
+    source = "fn main() -> i64 {\n    let x: i64 = 1 + 2 + 3;\n    x\n}\n"
+    candidates = list(fuzz_artifacts._candidates(source))
+    assert any("let x: i64 = 0;" in candidate for candidate in candidates)
+
+
+def test_the_minimizer_can_split_one_line_of_statements():
+    source = "fn main() -> i64 {\n    let a = 1; let b = 2;\n    a + b\n}\n"
+    candidates = list(fuzz_artifacts._candidates(source))
+    assert any(
+        candidate.strip().splitlines()[1].strip() == "let b = 2;"
+        for candidate in candidates
+    )

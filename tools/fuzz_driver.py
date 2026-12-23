@@ -143,6 +143,26 @@ def coverage_scope(mode: str) -> tuple[str, ...]:
     return ("base", "python", "ir")
 
 
+def run_scope(
+    mode: str,
+    diff_every: int = 0,
+    differential_every: int = 0,
+    emit_lanes: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """The label families this run can reach, including zig when it is asked.
+
+    A zig label can only be reached when zig is emitted or built, so zig joins
+    the denominator only in those runs. Counting it always was why the zig
+    column read as 0% covered for a year of sweeps.
+    """
+    scope = list(coverage_scope(mode))
+    if (
+        diff_every > 0 or differential_every > 0 or "zig" in emit_lanes
+    ) and "zig" not in scope:
+        scope.append("zig")
+    return tuple(scope)
+
+
 def _expected(
     reason_map: dict[str, Any],
     kind: str,
@@ -177,8 +197,126 @@ def _expected(
     return None
 
 
+#: The candidate kinds the funnel can produce. An allow-file that names any
+#: other kind is a typo, not an excuse: nothing can ever match it.
+ALLOW_KINDS = frozenset(
+    {
+        "emit_crash",
+        "parse_crash",
+        "lane_refuses",
+        "lane_crash",
+        "lane_hang",
+        "reference_hang",
+        "runtime_divergence",
+        "panic_mismatch",
+        "reference_divergence",
+        "reference_raises",
+        "ir_gap",
+        "unchecked_error",
+        "false_diag",
+        "value_mismatch",
+        "c99_mismatch",
+        "c99_build",
+        "c99_emit_crash",
+        "sanitizer_fail",
+        "zig_emit_crash",
+        "zig_build",
+        "zig_mismatch",
+        "opt_mismatch",
+        "unlowered",
+    }
+)
+
+
+def audit_allow(
+    allow_path: Path, artifacts: Path, history_path: Path, *, today: str | None = None
+) -> int:
+    """Report allow-file entries that can no longer excuse anything.
+
+    An excuse outlives the defect it was written for unless someone checks. An
+    entry is stale when its kind cannot be reported, when a feature name no
+    seed carries, or when a pinned fingerprint has no saved case and no
+    history row. An ``expires`` date in the past is an error, so a temporary
+    excuse cannot become permanent by being forgotten.
+    """
+    try:
+        document = json.loads(allow_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"allow: cannot read {allow_path}: {error}", file=sys.stderr)
+        return 1
+    expected_map = document.get("expected", {})
+    if not isinstance(expected_map, dict):
+        print(f"allow: {allow_path} has no `expected` object", file=sys.stderr)
+        return 1
+    features = {seed.feature for seed in fuzz_targets.SEEDS}
+    fingerprints: set[str] = set()
+    cases_root = artifacts / "cases"
+    if cases_root.is_dir():
+        for directory in cases_root.iterdir():
+            if directory.is_dir() and "_" in directory.name:
+                fingerprints.add(directory.name.split("_", 1)[1])
+    history, _problem = fuzz_history.load(history_path)
+    if history is not None:
+        fingerprints.update(str(key) for key in history.bugs)
+    stamp = today or time.strftime("%Y-%m-%d")
+    problems = 0
+    checked = 0
+    for kind, entry in sorted(expected_map.items()):
+        entries = entry if isinstance(entry, list) else [entry]
+        if not isinstance(entry, list) and not isinstance(entry, dict):
+            print(f"allow: {kind}: entry must be an object or a list")
+            problems += 1
+            continue
+        if kind not in ALLOW_KINDS:
+            print(f"allow: {kind}: unknown kind; no case can report it")
+            problems += 1
+        for index, item in enumerate(entries):
+            checked += 1
+            label = kind if len(entries) == 1 else f"{kind}[{index}]"
+            if not isinstance(item, dict):
+                print(f"allow: {label}: entry is not an object")
+                problems += 1
+                continue
+            reason = str(item.get("reason", "")).strip()
+            if not reason:
+                print(f"allow: {label}: no reason written")
+                problems += 1
+            names = item.get("features", [])
+            for name in names if isinstance(names, list) else []:
+                if name not in features:
+                    print(f"allow: {label}: feature {name!r} is not in any seed")
+                    problems += 1
+            pinned = item.get("fingerprints", [])
+            for value in pinned if isinstance(pinned, list) else []:
+                if value not in fingerprints:
+                    print(
+                        f"allow: {label}: fingerprint {value} has no saved case "
+                        "and no history row (fixed, or never seen)"
+                    )
+                    problems += 1
+            if not names and not pinned and not item.get("codes"):
+                print(
+                    f"allow: {label}: no feature, code or fingerprint; this entry "
+                    "excuses every case of its kind"
+                )
+                problems += 1
+            expires = item.get("expires")
+            if expires is not None:
+                text = str(expires)
+                if len(text) == 10 and text < stamp:
+                    print(f"allow: {label}: expired on {text}")
+                    problems += 1
+    if problems:
+        print(f"allow audit: {problems} problem(s) in {checked} entr(y/ies)")
+        return 1
+    print(f"allow audit: {checked} entr(y/ies), no stale excuses")
+    return 0
+
+
 def _work(
-    spec: tuple[int, str, str, str, tuple[str, ...], bool, bool, bool, tuple[str, ...]],
+    spec: tuple[
+        int, str, str, str, tuple[str, ...], bool, bool, bool, bool, tuple[str, ...]
+    ],
 ) -> dict[str, Any]:
     """Execute one case in a worker: this is the only function that compiles."""
     (
@@ -191,6 +329,7 @@ def _work(
         sanitize,
         differential,
         emit_lanes,
+        zig_only,
     ) = spec
     verdict = fuzz_oracles.evaluate(
         index,
@@ -201,6 +340,7 @@ def _work(
         deep=deep,
         sanitize=sanitize,
         differential=differential,
+        zig_only=zig_only,
         emit_lanes=emit_lanes,
     )
     payload = verdict.as_dict()
@@ -210,6 +350,7 @@ def _work(
     payload["deep"] = deep
     payload["sanitize"] = sanitize
     payload["differential"] = differential
+    payload["zig_only"] = zig_only
     payload["emit_lanes"] = list(emit_lanes)
     payload["emit_hits"] = list(verdict.emit_hits)
     payload["wall_keys"] = [wall.key for wall in verdict.walls]
@@ -222,11 +363,13 @@ def resolve_target(
     """Turn ``--target`` into a seed list.
 
     Three forms: a substring (``expr_chain``), a glob over labels
-    (``c99:*``), and two names that read the store — ``@hot`` (enough
-    samples and a bug rate above the gate) and ``@bug`` (a live
-    fingerprint). ``@hot`` falls back to the whole corpus with a warning
+    (``c99:*``), and names that read the store — ``@hot`` (enough samples
+    and a bug rate above the gate), ``@bug`` (a live fingerprint),
+    ``@uncovered`` (never reached) and ``@pending`` (reached before the
+    compiler moved). ``@hot`` falls back to the whole corpus with a warning
     rather than refusing to run: an empty hot set is information, not an
-    error.
+    error. The same fallback covers ``@uncovered`` and ``@pending``, because
+    an empty set means the work is done, not that the command is invalid.
     """
     if target is None:
         return None
@@ -235,8 +378,14 @@ def resolve_target(
             keys = cache.hot()
         elif target == "@bug":
             keys = sorted(key for key, t in cache.targets.items() if t.fingerprints)
+        elif target == "@uncovered":
+            keys = cache.uncovered()
+        elif target == "@pending":
+            keys = cache.pending()
         else:
-            raise SystemExit(f"unknown @target {target!r}; use @hot or @bug")
+            raise SystemExit(
+                f"unknown @target {target!r}; use @hot, @bug, @uncovered or @pending"
+            )
         if not keys:
             print(f"warning: {target} is empty, running the whole corpus")
             return None
@@ -289,19 +438,21 @@ def _specs(
     sanitize: bool,
     templates: Sequence[Path] = (),
     diff_every: int = 0,
+    differential_every: int = 0,
     exempt_templates: Sequence[Path] = (),
     emit_every: int = 0,
     emit_lanes: Sequence[str] = (),
 ) -> Iterator[
-    tuple[int, str, str, str, tuple[str, ...], bool, bool, bool, tuple[str, ...]]
+    tuple[int, str, str, str, tuple[str, ...], bool, bool, bool, bool, tuple[str, ...]]
 ]:
     """The case stream: deterministic, weighted by the store, never materialised.
 
-    Four samplings ride on the index, because the stream has no other clock:
+    Five samplings ride on the index, because the stream has no other clock:
     ``every`` decides which cases pay for a C build, ``diff_every`` which pay
-    for a second full comparison, ``emit_every`` which ask another lane to lower
-    the program without building anything, and the corpus itself decides which
-    cases style.
+    for a full second comparison, ``differential_every`` which pay for the zig
+    half alone, ``emit_every`` which ask another lane to lower the program
+    without building anything, and the corpus itself decides which cases
+    style.
     """
     # Once per stream: a harvested seed's weight depends on the store, which
     # does not move while a round is being generated, and recomputing it per
@@ -328,6 +479,15 @@ def _specs(
         differential = (
             deep and diff_every > 0 and index % max(1, diff_every) == 0
         ) and not case.exempt
+        # The zig build is the expensive half of the differential pass, so it
+        # gets its own cadence: a sweep can measure zig parity without paying
+        # for the C -O2 rebuild on every sampled case.
+        zig_only = (
+            deep
+            and differential_every > 0
+            and index % max(1, differential_every) == 0
+            and not differential
+        ) and not case.exempt
         # Emit credit is cheap and orthogonal to the build sampling: a case
         # that already pays for a C build does not need a second emit, so the
         # two masks never overlap.
@@ -344,6 +504,7 @@ def _specs(
             sampled and sanitize,
             differential,
             emitted,
+            zig_only,
         )
 
 
@@ -456,6 +617,7 @@ def run(
     progress_path: Path | None = None,
     rounds: int = 1,
     diff_every: int = 0,
+    differential_every: int = 0,
     emit_every: int = 0,
     emit_lanes: Sequence[str] = (),
     grammar: bool = True,
@@ -477,25 +639,30 @@ def run(
     cache = fuzz_state.load(state_path, repo=REPO)
     deep_mode = mode == "deep"
     explore = mode == "explore"
-    stats = fuzz_report.RunStats(mode=mode, scope=coverage_scope(mode))
+    stats = fuzz_report.RunStats(
+        mode=mode,
+        scope=run_scope(mode, diff_every, differential_every, emit_lanes),
+    )
     seen: set[str] = set()
     candidates: list[dict[str, Any]] = []
     allow = fast_fuzz._load_allow(allow_path)
     expected_map = dict(allow.get("expected", {}))
     if grammar:
         agreed, divergent = fuzz_corpus.template_tiers(REPO)
-        templates: Sequence[Path] = tuple(agreed) + tuple(divergent)
-        exempt_templates: Sequence[Path] = tuple(divergent)
+        library_ok, library_bad = fuzz_corpus.library_tiers(REPO)
+        templates: Sequence[Path] = (
+            tuple(agreed) + tuple(divergent) + tuple(library_ok) + tuple(library_bad)
+        )
+        exempt_templates: Sequence[Path] = tuple(divergent) + tuple(library_bad)
     else:
         templates, exempt_templates = (), ()
 
     started = time.perf_counter()
     if not quiet and grammar:
-        total = len(fuzz_corpus.template_seeds(REPO))
         print(
-            f"templates: {len(templates)} of {total} survive the funnel "
-            f"(A={len(agreed)} agreeing, B={len(divergent)} divergent, "
-            f"C={total - len(templates)} refused up front)"
+            f"templates: {len(templates)} seeds survive the funnel "
+            f"(bug records A={len(agreed)} B={len(divergent)}; "
+            f"library A={len(library_ok)} B={len(library_bad)})"
         )
     global _STOP
     _STOP = False
@@ -533,6 +700,7 @@ def run(
                 sanitize=sanitize,
                 templates=templates,
                 diff_every=diff_every,
+                differential_every=differential_every,
                 exempt_templates=exempt_templates,
                 emit_every=emit_every,
                 emit_lanes=emit_lanes,
@@ -856,7 +1024,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="in deep mode, run the C build and sanitizers on every Nth clean case",
     )
     parser.add_argument(
-        "--target", metavar="LABEL", help="only fuzz seeds mentioning this label"
+        "--target",
+        metavar="LABEL",
+        help=(
+            "only fuzz seeds mentioning this label; @hot, @bug, @uncovered and "
+            "@pending read the store"
+        ),
     )
     parser.add_argument(
         "--hot-every",
@@ -880,6 +1053,16 @@ def _main(argv: Sequence[str] | None = None) -> int:
         default=0,
         metavar="N",
         help="in deep mode, on every Nth clean case also build zig and C -O2 (0 = off)",
+    )
+    parser.add_argument(
+        "--differential-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "in deep mode, on every Nth clean case run the zig lane alone "
+            "(cheaper than --diff-every; 0 = off)"
+        ),
     )
     parser.add_argument(
         "--emit-every",
@@ -912,6 +1095,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--allow", type=Path, default=REPO / "tools" / "fuzz_allow.json"
+    )
+    parser.add_argument(
+        "--audit-allow",
+        action="store_true",
+        help=(
+            "check the allow file for unknown kinds, stale features, dead "
+            "fingerprints and expired entries; run nothing"
+        ),
     )
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument(
@@ -981,6 +1172,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
         args.resume if args.resume is not None else args.artifacts / "resume.json"
     )
     version = fuzz_history.compiler_version(REPO)
+
+    if args.audit_allow:
+        return audit_allow(args.allow, args.artifacts, history_path)
 
     if args.report_summary:
         history, problem = fuzz_history.load(history_path)
@@ -1084,6 +1278,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         progress_path=args.progress or (args.artifacts / "progress.json"),
         rounds=max(1, args.rounds),
         diff_every=max(0, args.diff_every),
+        differential_every=max(0, args.differential_every),
         emit_every=max(0, args.emit_every),
         emit_lanes=tuple(
             part.strip() for part in args.emit_lanes.split(",") if part.strip()
