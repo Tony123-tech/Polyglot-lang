@@ -848,6 +848,11 @@ class C99Lane(Lane):
             )
         if stmt.value is None:
             raise self.fail("a binding without a value", stmt)
+        if isinstance(stmt.value, (irl.EFor, irl.EWhile, irl.EWhileLet, irl.ELoop)):
+            # The reference types a loop expression as `()`, so this binding has no
+            # value to hold; emitting `void x = ({ ... })` produced C that no
+            # compiler accepts, and nothing above refused the program first.
+            raise self.fail("a loop used as a value", stmt)
         if isinstance(stmt.pattern, irl.PIdent):
             ty = (
                 stmt.ty.ty

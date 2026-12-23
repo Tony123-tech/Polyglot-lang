@@ -1,5 +1,13 @@
 # Changelog
 
+The C lane refuses a loop used as a value:
+
+- `let x = for i in 0..3 { i };` (and `while`/`while let`/`loop` in that
+  position) used to emit `void x = ({ ... })`, which no C compiler accepts. The
+  reference types a loop as `()`, so the program is already `E003` there; the c99
+  lane now refuses with `a loop used as a value` and names the binding, instead
+  of handing invalid C to `cc`.
+
 Navigation answers "which `x`" instead of "some `x`":
 
 - `compiler/analysis/scope.py` keeps one `Binding` per binder and, for each, the

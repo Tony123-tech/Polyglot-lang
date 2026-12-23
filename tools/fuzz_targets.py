@@ -1240,6 +1240,63 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "value_loops",
+        "value_position",
+        (
+            "expr_for",
+            "expr_while",
+            "expr_loop",
+            "expr_block",
+            "while_let",
+            "printf_value",
+            "block_to_lines",
+        ),
+        """fn sum_to(limit: i64) -> i64 {
+    let mut total = 0;
+    for i in 0..limit {
+        total = total + i;
+    }
+    total
+}
+
+fn countdown(n: i64) -> i64 {
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+    }
+    left
+}
+
+fn first_some(start: Option<i64>) -> i64 {
+    let mut it = start;
+    let mut seen = 0;
+    while let Some(v) = it {
+        seen = v;
+        it = if v > 2 { None } else { Some(v + 1) };
+    }
+    seen
+}
+
+fn scoped(x: i64) -> i64 {
+    let inner = {
+        let doubled = x * 2;
+        doubled + 1
+    };
+    inner
+}
+
+fn main() -> i64 {
+    let a = sum_to(4);
+    let b = countdown(3);
+    let c = first_some(Some(1));
+    let d = scoped(2);
+    println!("{} {} {} {}", a, b, c, d);
+    println!("{}", "text");
+    a + b + c + d
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

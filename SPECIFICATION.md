@@ -1328,6 +1328,13 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.307** A loop used as a value (`let x = for i in 0..3 { i };`, the same
+  for `while`, `while let` and `loop`) is refused by the c99 lane with
+  `a loop used as a value`, naming the binding. The reference types a loop as
+  `()`, so such a program is already `E003` there; the c99 lane used to take that
+  `()` into the C declaration and print `void x = ({ ... })`, which no C compiler
+  accepts. The refusal is the lane's own (there is no unit value to store), not a
+  claim that the program is well typed.
 - **10.306** The same walk answers which binding a resolving identifier means.
   `compiler/analysis/scope.py` records one `Binding` per binder — module
   declaration (`item`), parameter (`param`), type parameter (`generic`), `catch`

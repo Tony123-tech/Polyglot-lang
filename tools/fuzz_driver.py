@@ -548,8 +548,13 @@ def run(
                     stats.walls[key] = stats.walls.get(key, 0) + 1
                     detail = payload.get("detail", "")
                     stats.wall_detail.setdefault(key, detail)
-                    seen = stats.wall_kinds.setdefault(key, {})
-                    seen[detail] = seen.get(detail, 0) + 1
+                    # A local counter per wall kind. It must not be called
+                    # `seen`: that name is the fingerprint set below, and
+                    # rebinding it here turned the next duplicate check into
+                    # `dict.add`, which crashed the pool after the first case
+                    # that carried a wall key.
+                    kinds = stats.wall_kinds.setdefault(key, {})
+                    kinds[detail] = kinds.get(detail, 0) + 1
                 if payload.get("emit_lanes"):
                     stats.emit_cases += 1
                     for answer in payload.get("extra", {}).get("emit", ()):
