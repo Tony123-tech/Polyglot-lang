@@ -7786,3 +7786,78 @@ prints both pages, because a reader opens the report, not a mode.
 - Gen-template: none
 - Template-note: the case needs a unit-valued condition, by call or by block binding; `test_a_call_that_answers_unit_is_refused_as_a_condition` and `test_a_block_without_a_tail_binds_unit_not_bool` are the templates
 <!-- END BUG -->
+
+<!-- BUG: c99-labels-unreachable-in-explore -->
+- Area: fuzz driver (`tools/fuzz_oracles.py`, `tools/fuzz_driver.py`)
+- Symptom: 867 250 cases over eighteen explore batches reached 202 labels in the first batch and none afterwards; `distinct bugs` stayed at one and the page read as a saturated corpus, while 104 `c99:*` labels sat uncovered
+- Root: `c99:*` labels are written by the c99 lane, and explore mode only ever calls the Python lane; c99 runs in `deep` mode or on a `--diff-every` sample, so no amount of explore cases could credit one
+- Fixed: true
+- Fix-commit: 3fc30c2
+- Note-section: An explore run can credit a lane it never runs
+- Gen-template: none
+- Template-note: the defect is in the harness, not in a program shape; `test_an_emit_only_lane_credits_its_labels_and_nothing_else` is the equivalent
+<!-- END BUG -->
+
+<!-- BUG: boundary-refusal-read-as-divergence -->
+- Area: fuzz oracle (`tools/fuzz_oracles.py`, reference observation)
+- Symptom: `fn main() -> i64 { let v: Vec<i64> = Vec::new(); v.len() }` was stored as `reference_divergence` with `TypeErrorForBoundary: error[E001] type mismatch`, although `polyglot check` and `polyglot run` both refuse it
+- Root: `TypeErrorForBoundary` is not a `TranslateError`, so the reference observation recorded it as a crash in generated code instead of the front-end refusal it is
+- Fixed: true
+- Fix-commit: 3fc30c2
+- Note-section: An explore run can credit a lane it never runs
+- Gen-template: none
+- Template-note: the case needs a value whose type disagrees with the signature it returns from; `test_a_boundary_refusal_is_not_a_divergence` is the template
+<!-- END BUG -->
+
+## An explore run can credit a lane it never runs
+
+Eighteen explore batches, 867 250 cases, and the coverage table did not move
+after the first. The obvious reading is a corpus that has learned everything it
+can reach, and it was wrong: the labels that stayed uncovered were the ones a
+backend owns, and explore mode never calls a backend. `fuzz_cache.discover_targets`
+makes one label per IR class and one per lane method, `fast_fuzz._instrument`
+wraps those methods on every lane, and `fuzz_oracles.evaluate` lowers and emits
+with the Python lane only. c99 runs when `deep` builds C on one case in eight,
+or on a `--diff-every` sample, and explore has neither. No number of cases was
+going to credit `c99:expr_match`; the mode had no path to it.
+
+The fix is to ask the lane a question it can answer without a compiler: lower
+this program and tell me what you touched. `--emit-every N --emit-lanes
+c99,zig` does that on every Nth case, in the worker that already holds the
+typed IR, and records the answer per lane (`c99: ok`, `c99: refused (...)`,
+`c99: <Exception>: ...`). Nothing is built and nothing is run, so the labels it
+reaches are front-end coverage and not evidence: `evaluate` returns them
+separately as `emit_hits`, the driver touches them for coverage and skips them
+for `verify`, and the report prints its own line — how many cases asked, and
+what each lane answered — instead of folding them into the differential share.
+
+The effect is not subtle. Two thousand explore cases with `--emit-every 20
+--emit-lanes c99,zig` cover 38 of 44 c99 labels and 31 of 33 zig labels, all of
+them verified by nothing, which is exactly right: the coverage rose and the
+differential share did not. At `--emit-every 3` it is 40 of 44 and 33 of 33.
+The four that stay uncovered — `expr_while`, `expr_for`, `expr_loop`,
+`expr_while_let` — fire only for a loop in expression position, and
+`let x = while … { }` is `E003 unsupported expression Loop` in the reference
+itself. They are dead branches in the lane until the language decides that
+construct is legal, and `docs/fuzzing.md` now says so instead of leaving them
+looking like work nobody got to.
+
+The other half of the same complaint was the harvested seeds. Batch seven
+produced seventeen of them, and every later batch mutated them in strict
+rotation, so a seed harvested at the end of a batch waited behind sixteen
+others before its first mutation. The rotation is now a weighted wheel:
+`harvested_weights` gives a never-picked seed `2.0`, a picked one
+`max(0.35, energy)`, and `pick_harvested` walks the wheel with a golden-ratio
+stride so consecutive windows land on different seeds while the weights still
+decide the mix. The driver computes the weights once per run, not once per
+case: 250 files times 50 000 cases is a quarter of the budget spent looking up
+energies.
+
+Two smaller things came out of the same test run. Writing the weighted draw
+again inside `generate` shadowed the module's own `weights(cache)`, and the
+function that calls it at the end died with `UnboundLocalError` on the first
+case that had no harvested seed to pick from — a name that reads like a local
+is a local. And `test_a_program_the_front_end_refuses_is_not_a_reference_crash`
+expected `both_refuse` for a unit-valued `while` condition; the condition slot
+now refuses the program while lowering, so one refusal replaces the pair, and
+the assertion follows the status rather than the wording.
