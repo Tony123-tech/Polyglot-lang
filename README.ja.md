@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=c1435211c015 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=c271dc052515 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -172,7 +172,7 @@ exporter が実際に書くものだけを主張します。
 初めての方は[5分ツアー](docs/tour.md)から始め、その後 [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5433 passed, 0 skipped, 850 deselected
+**現在のテスト状況:** 5484 passed, 0 skipped, 850 deselected
 （`pytest -q`、収集 6283 件のうち 5433 件を実行。8 コア VM で約 20 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
