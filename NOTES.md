@@ -8275,3 +8275,67 @@ A pattern that binds several names drops the annotation rather than sharing it.
 would be a plausible lie. `_bind_pattern()` carries the annotation through a
 single-name pattern and sets it to `None` otherwise — the same distinction, made
 once, where the pattern is walked.
+
+## Skipped-items batch — fixes that refuse, exports that say what they did not run
+
+**Scope.** Nine rows left `docs/skipped-items.md` (129, 130, 148, 178, 179,
+180, 227, 228, 230) and three were narrowed (23, 175, 229). The common rule is
+that a surface may land with a limit, but it must refuse the case it cannot
+prove and say so in the output.
+
+**`lint --fix` and `refactor --apply` write last.** Both build the edited text
+in memory, run the language server's own document validator, and write only
+when it reports no diagnostic. `lint --fix` deletes an unused `let` only when
+the initialiser is literals (a name would make deletion a drop-order and
+ownership change), and inserts `#[inline]` for a hint. `refactor --apply`
+extracts a block that declares every name it uses; it replaced only the safe
+half of the row and leaves loop-to-for read-only, because the rewrite needs the
+loop's entry value and a proof the counter is not read afterwards.
+
+**The free-name check had two blind spots.** The language server scanned the
+block text as-is, so `print("same")` looked like a free variable `same` and a
+legal extraction was refused; the scan now strips string and character
+literals and comments. It also did not know the builtin call forms (`print`,
+`vec`, `panic`, the async drivers), which are names a block uses without
+declaring. Both were found by writing the apply test first; the LSP's own
+extract action benefits from the same fix. Pinned by
+`tests/test_refactor_apply.py` and `tests/test_lint_fix.py`.
+
+**The visualizer exports build the scene the live page lacks.**
+`api/visualizer_export.py` lays the AST out as one column per leaf and one row
+per depth, draws it as SVG, caps the drawing at 240 nodes and puts the cap and
+"no program was run" in the footer. `--diff` reuses the existing AST diff page
+so both programs live in one file. `--explain` indexes nodes by their source
+line and pairs each diagnostic with the nodes on that line; a clean program
+says there is no diagnostic-to-node pair, because explaining a line that did
+not fail would be a lie. PNG stays skipped: there is no rasteriser. Pinned by
+`tests/test_visualizer_export.py`.
+
+**Native async is a redesign, not a name table.** Row 23 said the missing step
+was a native name map. Reading the generator showed otherwise: a native
+`async fn` returns `PyResult<PyFuture>` at the Python boundary, so a call from
+Rust code hands back a wrapper that cannot be awaited, and `block_on` has no
+mapping at all. Mapping `sleep_ms` would compile a program that still cannot
+run. The row now names an internal plain-Rust future and a driver mapping as
+the precondition, and the same redesign gates 172/174/175's native half.
+
+**`timeout` is a Result, not a stall.** `timeout(ms, future)` answers
+`Result<T, String>`: `Ok(value)` inside the budget, `Err("timed out after N
+ms")` otherwise. `asyncio.wait_for` cancels the losing future, and a settled
+value is refused by name instead of being wrapped in a wait that never
+happened. The display of a `String` payload prints the host's quotes
+(`Err('...')`); the test asserts the shape and the message, not the quote
+style, because that spelling is pre-existing lane behaviour and not this
+helper's promise.
+
+**Debug flags without a map are honest.** `--break-on-panic`, `--trace-calls`,
+`--watch-locals`, `--profile`, `--record` and `--replay` run over the Python
+trace hook. The banner still says the namespace carries no source lines unless
+a map is supplied, and every line event falls back to the generated line
+rather than inventing a `.poly` line. `api/source_map.py` defines the shape;
+emitting it from a backend is what 147 still needs.
+
+**Remaining rows.** Twelve: 23, 147, 172, 174, 175 (native), 177, 195, 229
+(native), 242, 243, 245, fuzz-1. Each needs a representation the tree does not
+have (a Rust future, a process protocol, a rasteriser, deref coercion at a
+call site, a suspension frame, width-aware arithmetic). The table says which.

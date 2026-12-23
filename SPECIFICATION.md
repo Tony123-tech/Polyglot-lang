@@ -1383,6 +1383,44 @@ This section is normative. Each entry MUST reference the requirement or platform
   refuse more than before. The walk also says which binding a resolving `Ident`
   refers to (10.306); the two answers come from one traversal, so a refusal and a
   rename cannot disagree about which scope they mean.
+  refuse more than before. Nothing here is a rename: the walk says which `Ident`
+  resolves to nothing, not which binding a resolving one refers to.
+- **10.310** `lint --fix` MUST rewrite only the findings it can prove: an
+  unused `let` whose initialiser is built from literals only is deleted, and an
+  `inline-hint` gains `#[inline]` above its function. An initialiser that names
+  a binding or calls a function MUST be refused by name, because deleting it
+  could change drop order, ownership or a side effect. Shadowing, an unhygienic
+  capture and an uncalled function have no rewrite and MUST be refused rather
+  than guessed. The edited file MUST parse and check before it is written; a
+  refused file MUST stay byte-identical.
+- **10.311** `refactor --apply` MUST rewrite an extract-function candidate and
+  nothing else. The repeated block MUST declare every name it uses (after
+  string literals and comments are removed from the scan, so a string is never
+  read as a free name), MUST not contain `return`, `break` or `continue`, MUST
+  be one statement per line, and MUST hold the same text at every occurrence.
+  Every occurrence becomes a call and one function is appended. The edited file
+  MUST pass the language server's own document check before it is written. A
+  loop-to-for suggestion stays read-only because the rewrite needs the loop's
+  entry value and a proof that the counter is not read afterwards.
+- **10.312** `visualizer --export svg FILE --out PATH` MUST write a static tree
+  drawing: one column per leaf, one row per depth, a cap of 240 drawn nodes,
+  and a footer that says when the tree was cut and that no program ran. A
+  source that does not parse MUST be refused with exit 1 and MUST write no
+  file. `visualizer --diff BEFORE AFTER --out PATH` MUST write the AST diff
+  page for the two programs in one page. `visualizer --explain FILE --out PATH`
+  MUST pair each diagnostic with the nodes on its line and MUST say so when the
+  program has no diagnostic. These exports are static: they need no
+  JavaScript, no server and no PNG rasteriser.
+- **10.313** `debug` MUST expose the hooks a recorded session needs:
+  `--break-on-panic` stops on the frame that raised a runtime failure,
+  `--watch-locals` renders a local when a line changes it, `--trace-calls` logs
+  entry and return with depth, `--profile` reports cProfile timings, and
+  `--record FILE` writes a JSONL trace that `--replay FILE` renders without
+  running the program again. A missing line map MUST be stated in the banner
+  rather than shown as a wrong source line. `repl --backend native` MUST accept
+  declarations and statements, rebuild one translation unit after each line,
+  and print a bare expression's value; its diagnostics MUST name the line the
+  user typed.
 - **10.304** Method lookup on the python lane follows `impl Deref` one step at
   a time, up to four: a call whose receiver type does not declare the name is
   resolved on the `Target` the program wrote, and a name the receiver type does
@@ -1653,9 +1691,13 @@ This section is normative. Each entry MUST reference the requirement or platform
   MUST refuse to run when no loop exists, and `select! { name = future =>
   handler, ... }` MUST run the handler of the first arm that settles and cancel
   the rest. An `async fn -> Result<T, E>` MUST transfer its `Result` out of the
-  awaitable, so `?` works on an awaited call. These MUST hold on the python
-  lane; the native lane keeps its own reactor and does NOT expose these names
-  yet, and the skip table says so rather than claiming parity (See 10.267).
+  awaitable, so `?` works on an awaited call. `timeout(ms, future)` MUST bound
+  a wait: it answers `Result<T, String>`, `Ok(value)` when the future settles
+  inside the budget and `Err("timed out after N ms")` otherwise, cancels the
+  losing future, and refuses a settled value by name. These MUST hold on the
+  python lane; the native lane keeps its own reactor and does NOT expose these
+  names yet, and the skip table says so rather than claiming parity (See
+  10.267).
 - **8.23.23** An `async fn` MUST produce a frame that can suspend, and `await`
   MUST be spelled where Rust spells it: `expr.await` is a postfix operator and
   MUST parse, binding to the value on its left (`work().await`, not only

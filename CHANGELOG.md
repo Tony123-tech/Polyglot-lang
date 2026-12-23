@@ -39,6 +39,36 @@ Navigation answers "which `x`" instead of "some `x`":
   advertised. A function or type still renames lexically, because a `Path`
   segment (`pkg::name`) is not a use the scope walk reads.
 
+Nine skipped rows landed, and three were narrowed to the half that is open:
+
+- `polyglot lint --fix` deletes an unused `let` whose initialiser is literals
+  only and inserts `#[inline]` for a hint. It refuses an initialiser that names
+  a value or calls a function, refuses shadowing and uncalled functions, and
+  writes only after the edited file checks.
+- `polyglot refactor --apply` extracts a repeated block into one function and
+  replaces every occurrence with a call. The block must declare every name it
+  uses (strings and comments are stripped before the scan), must not jump out,
+  must be one statement per line, and must be the same text at every
+  occurrence. The language server's own document check gates the write, and
+  loop-to-for stays a suggestion.
+- the extract check no longer reads text inside a string literal as a name, and
+  it knows the builtin call forms, so `print("same")` no longer counts as a
+  free variable `same`.
+- `polyglot visualizer --export svg FILE` writes a static tree drawing with a
+  240-node cap; `--diff BEFORE AFTER` writes the AST diff page for two programs;
+  `--explain FILE` pairs each diagnostic with the nodes on its line. All three
+  are dependency-free files and name the program they did not run.
+- `timeout(ms, future)` joins the async drivers on the python lane: `Ok(value)`
+  inside the budget, `Err("timed out after N ms")` on expiry, the losing future
+  cancelled, and a settled value refused by name.
+- `debug` gains `--break-on-panic`, `--watch-locals`, `--trace-calls`,
+  `--profile`, `--record FILE` and `--replay FILE`; a session can be recorded
+  as JSONL and rendered later without running the program.
+- `repl --backend native` rebuilds one Rust translation unit per line and
+  prints a bare expression's value.
+- `api/source_map.py` names the generated-to-source map shape; no backend emits
+  one yet, so `debug --attach` stays in the skip table.
+
 A replay can now change a bug's row, and a seed is one line however often it is
 harvested:
 

@@ -14,23 +14,16 @@ not belong here.
 
 | Item | Request | Why it is still open | SPEC / precondition |
 | ---- | ------- | -------------------- | ------------------- |
-| 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but no language surface maps the name, so a native build of a program using `sleep_ms` would call an undefined function. | SPEC 8.23.24; first step is a name-mapping table in the native front end, and that cannot be verified here without `cargo`. |
-| 129 | `lint --fix` | Lint findings here are whole-program shapes (dead code, shadowing, unhygienic captures), not local token rewrites; a fixer would need to delete or rename declarations. | Precondition: a declaration-level rewrite with free-variable analysis, i.e. the same machinery as 130, plus the offset mapping named there (now landed, SPEC 10.308); still absent is the declaration-level rewrite. |
-| 130 | `refactor --apply` | Apply needs a scope-aware splice plus free-variable renaming, the same gap the command's own help names; emitting a patch that compiles is the hard part, not detecting the pattern. | Precondition: a scope model that survives a splice, and an offset mapping from edited text back to the node it came from. The scope model now exists (`compiler/analysis/scope.py`), and so does the use list each binding carries (`scope.bindings()`), which is what a rename needs; the offset mapping also exists now (`compiler/analysis/spans.py`: `spans()`, `innermost_at()`, `binding_at_offset()`, SPEC 10.308). What is still missing is the splice itself: applying an edit to the text, reparsing, and re-running the scope walk to prove the rename stayed a single binding — the mapping says which node an offset belongs to, and says nothing about what the new text should say. |
-| 147 | `debug --attach` | Attaching needs a live process protocol (pid, socket, ptrace or a cooperative hook); the debugger here runs in-process against a Python namespace and generated code carries no source lines, so there is no target to attach to. | Precondition: a source-line map from generated code back to `.poly` lines. |
-| 148 | `repl --backend native` | The REPL compiles one line at a time against a live Python namespace; a native backend would have to rebuild and reload a shared library per line, and its diagnostics would then disagree with the scratchpad semantics. | Precondition: 147's line map, plus a reloadable translation unit. |
+| 23 | Language-level async timer primitives | The python lane has `sleep_ms` as a future and `timeout` over it (SPEC 8.23.24). The native lane carries `polyglot_sleep_ms` and a reactor, but a native `async fn` returns `PyResult<PyFuture>` at the boundary, and there is no `block_on` mapping, so mapping the name alone would still not run. | SPEC 8.23.24; precondition is an internal plain-Rust future for an `async fn` plus a `block_on`/driver mapping in the native front end, not a name table. |
+| 129 | `lint --fix` | `lint --fix` landed for two provable findings: it deletes an unused `let` whose initialiser is literals only and inserts `#[inline]` for a hint, refusing an initialiser that names a value or calls a function. A fixer that renames a shadowed binding, deletes a declaration with a free-variable analysis, or repairs an unhygienic capture is still absent, because each needs the declaration-level rewrite below. | Precondition: the rename-based splice of 130; the literal-deletion and attribute cases are landed (SPEC 10.310). |
+| 130 | `refactor --apply` | `refactor --apply` landed for an extraction: it replaces every occurrence of a self-contained repeated block with one call and appends the function, and refuses a block that uses an undeclared name or jumps out. A rename-based `--apply` (rewriting a binding and proving the rename stayed one binding) still needs a splice that reparses and re-runs the scope walk; the offset map exists (`compiler/analysis/spans.py`), the edit itself does not. | Precondition: the splice of 130's second half; detection, extraction and revalidation are landed (SPEC 10.311). |
+| 147 | `debug --attach` | `api/source_map.py` now names the map shape, but no backend emits one yet, and attaching still needs a live-process protocol (pid, socket, ptrace or a cooperative hook); the debugger runs in-process against a Python namespace. | Precondition: a backend that emits a `SourceMap`, then a process protocol on top of it. |
 | 172 | `select!` over futures | The python lane runs the first arm to settle and cancels the rest. The native lane has no `select!` front end: its reactor polls futures but nothing parses an arm list, and its handlers would need the block form this reader refuses. | SPEC 8.23.24; precondition is a native `select!` reader, not a scheduler. |
 | 174 | `spawn` returning a handle | Landed on the python lane: the handle is an asyncio task, awaits its value, and refuses to run with no loop. The native lane can enqueue a task on its reactor but has no language-level name for the handle. | SPEC 8.23.24; precondition is naming the reactor's task in the native front end. |
-| 175 | `sleep` with timeout on async work | `sleep_ms(...).await` landed, and a timeout is expressible by racing a `sleep_ms` arm inside `select!`. There is no dedicated `timeout(duration, future)` helper on any lane. | SPEC 8.23.24; it is a library surface over `select!`, so 172 gates the native half. |
-| 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. | Precondition: a rasteriser the project is willing to ship. |
-| 178 | `visualizer --export svg` | The page renders live DOM, not a drawable scene; `graph --format svg` is the SVG export that exists. | Same as 177: the visualiser has no scene graph to serialise. |
-| 179 | `visualizer --diff` | The diff view needs two programs loaded in one page; the server accepts one program per request today. | Precondition: a request shape that carries two modules. |
-| 180 | `visualizer --explain` | The explainer text is available as `explain`; embedding it per node needs a diagnostic-to-node index the page does not build. | Precondition: stable node ids in the IR, shared by the explainer and the page. |
+| 175 | `sleep` with timeout on async work | `timeout(ms, future)` landed on the python lane (SPEC 8.23.24): `Ok(value)` inside the budget, `Err` on expiry, the loser cancelled, a settled value refused. The native lane has no helper, because 172 is still open. | SPEC 8.23.24; the native half is gated by 172. |
+| 177 | `visualizer --export png` | No rasteriser is present and adding one (or shelling out to one) is outside the dependency-free server's contract. SVG export now exists, which is the drawable form the project ships. | Precondition: a rasteriser the project is willing to ship. |
 | 195 | `Deref` | Landed for the operator and for method lookup: `*value` calls the type's own `deref` after the owned runtime wrappers, and a name the receiver type does not declare is looked up on the `Target` (an index expression reads through the same step). Not modelled: deref coercion at a call site, where Rust would accept `&Wrapper` where `&Vec<i64>` is declared, and the refusal Rust makes for `*p` on a type with no `Deref` — that one returns the value and is recorded as a deliberate divergence. | SPEC 8.23.25 states both remaining limits. Coercion needs a site-by-site adjustment in the checker, not a codegen change. |
-| 227 | `debug --break-on-panic` | Breakpoints are function-level and generated code has no source lines; a panic hook that stops the debugger would need a source-line map first. | Precondition: the line map of 147. |
-| 228 | `debug --watch-locals` | The debugger inspects locals on request; watching needs a re-render loop tied to execution, which the in-process runner does not expose. | Precondition: a step callback from the runner (today it stops only at breakpoints). |
-| 229 | `debug --trace-calls` | Function-call tracing needs instrumentation points in every backend. | Precondition: one hook the interpreter, c99 and zig lanes all honour. |
-| 230 | `debug --profile` / `--record` | Profiling exists as `profile`; recording a session needs a trace format and a replay runner. | Precondition: a trace format; replay then rides on 229's hooks. |
+| 229 | `debug --trace-calls` | `--trace-calls` landed over the python lane's trace hook (SPEC 10.313). Tracing a c99, zig or native run still needs one instrumentation hook every lane honours. | Precondition: one hook the interpreter, c99 and zig lanes all honour. |
 | 242 | Async closures | Depends on 241 and the async model (SPEC 11.3). | Precondition: 241's suspended frame. |
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. | Precondition: 242. |
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
@@ -139,7 +132,7 @@ rather than being annotated:
   `--backend native`. Every row above still names a missing representation
   rather than missing effort.
 - 130 re-checked after the identifier pass: the missing half is no longer the
-  scope model. `compiler/analysis/scope.py` builds scopes per declaration, per
+  scope model.   `compiler/analysis/scope.py` builds scopes per declaration, per
   block, and per arm, and `tools/name_resolution.py` resolves whole programs
   with host names supplied by the translator. An `--apply` splice still has no
   way to say "this text range came from that node", so the row stays; its
@@ -158,3 +151,43 @@ One row's precondition was met and the row still stays, for a narrower reason:
   re-run the scope walk to prove the rename stayed one binding — the map says
   where to cut, not what the new text should say. The row now says exactly that.
 - 129 inherits the same position, since its fixer was waiting on 130's mapping.
+
+Seven rows left the table because the work they described landed (148, 178,
+179, 180, 227, 228, 230), and six were narrowed to the half that is still
+open (23, 129, 130, 147, 175, 229). The rows moved by their own rule, not
+by re-wording: a landed row does not belong in a table of skipped work.
+
+- 129 (`lint --fix`) and 130 (`refactor --apply`) landed for the cases they
+  can prove, and both rows stay for the rename-based half. Each refuses a
+  candidate by name and writes only after the edited file passes the language
+  server's own document check. 129 deletes an unused `let` whose initialiser is
+  literals only and inserts `#[inline]`; 130 applies a self-contained extract
+  candidate and leaves loop-to-for and rename-based apply read-only. Pinned by
+  `tests/test_lint_fix.py` and `tests/test_refactor_apply.py`.
+- 148 (`repl --backend native`) landed: the session rebuilds one translation
+  unit per line and prints a bare expression's value; `echo 'let x = 1; x +
+  1'` answers `2` under `--backend native` on this host.
+- 178, 179 and 180 landed as static exports (`visualizer --export svg`,
+  `--diff`, `--explain`). The scene graph is built before drawing, the diff
+  page carries both programs, and the explain page indexes nodes by source
+  line. A parse error writes no SVG and exits 1. Pinned by
+  `tests/test_visualizer_export.py`. 177 (PNG) stays: the project ships no
+  rasteriser.
+- 227, 228 and 230 landed over the python lane's trace hook:
+  `--break-on-panic`, `--watch-locals`, `--profile`, `--record` and `--replay`
+  exist and the trace replays without running the program. 229 is narrowed to
+  the cross-lane hook it still asks for.
+- 175 is narrowed: `timeout(ms, future)` now answers `Result<T, String>` on the
+  python lane and cancels the loser; the native half waits for 172.
+- 23's reason was wrong rather than stale. A name table cannot fix it: a native
+  `async fn` returns `PyResult<PyFuture>` at the boundary and the lane has no
+  `block_on` mapping, so the row now names an internal future as the
+  precondition.
+- 147's precondition moved: `api/source_map.py` now defines the map shape, but
+  no backend emits one. Attaching still needs a process protocol, so the row
+  names that as the remaining precondition.
+
+The remaining fourteen rows are the rows that need a representation the tree
+does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175
+(native half), 177, 195, 229 (native half), 242, 243, 245 and fuzz-1. Each one names that representation in its last
+column.
