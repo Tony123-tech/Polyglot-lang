@@ -1539,6 +1539,27 @@ async def _runtime_select(arms):
     return arms[winner][1](tasks[winner].result())
 
 
+async def _runtime_timeout(ms, future):
+    """`timeout(ms, future)` bounds how long a frame waits for a future.
+
+    The value is a `Result<T, String>`: `Ok(value)` when the future settles
+    inside the budget, and `Err("timed out after N ms")` otherwise.  A losing
+    future is cancelled (that is what `asyncio.wait_for` does), so a timeout
+    does not leave work running whose result nobody reads.  A settled value is
+    refused by name instead of being wrapped, because a timeout around a value
+    would suggest a wait that never happened.
+    """
+
+    if not inspect.isawaitable(future):
+        raise RuntimeError("`timeout` needs a future, not a settled value")
+    budget = max(0, ms) / 1000
+    try:
+        value = await asyncio.wait_for(future, budget)
+    except TimeoutError:
+        return _Result.from_err(f"timed out after {max(0, ms)} ms")
+    return _Result.from_ok(value)
+
+
 async def _runtime_yield_now():
     """Give the event loop a chance to resume another frame."""
 
@@ -5130,6 +5151,7 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_join"] = _runtime_join
     ns["_yield_now"] = _runtime_yield_now
     ns["_sleep_ms"] = _runtime_sleep_ms
+    ns["_timeout"] = _runtime_timeout
     ns["_spawn"] = _runtime_spawn
     ns["_select"] = _runtime_select
     ns["_vec_flat_map"] = _runtime_vec_flat_map
@@ -14763,6 +14785,19 @@ class Translator:
                 return ast.Call(
                     func=ast.Name(id="_sleep_ms", ctx=ast.Load()),
                     args=[self.translate_expr(e.args[0])],
+                    keywords=[],
+                )
+            if (
+                len(e.args) == 2
+                and isinstance(e.func, Ident)
+                and e.func.name == "timeout"
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_timeout", ctx=ast.Load()),
+                    args=[
+                        self.translate_expr(e.args[0]),
+                        self.translate_expr(e.args[1]),
+                    ],
                     keywords=[],
                 )
             if len(e.args) == 1 and (

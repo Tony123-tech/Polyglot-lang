@@ -1701,6 +1701,33 @@ _KEYWORDS = frozenset(
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# Call forms the language itself provides.  An extract-function block that
+# prints or builds a vector uses these names without declaring them, so the
+# self-containment check must know them, or a legal extraction is refused.
+_BUILTIN_CALLS = frozenset(
+    {
+        "print",
+        "println",
+        "eprint",
+        "eprintln",
+        "print_debug",
+        "try_print",
+        "try_eprint",
+        "format",
+        "vec",
+        "panic",
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "dbg",
+        "sleep_ms",
+        "spawn",
+        "timeout",
+        "block_on",
+        "yield_now",
+    }
+)
+
 
 def _range_offsets(text: str, text_range: dict[str, Any]) -> tuple[int, int]:
     return (
@@ -1756,18 +1783,25 @@ def _block_declares_everything_it_uses(text: str, block: str) -> bool:
     would not compile; refusing the action is better than shipping a broken
     edit.
     """
+    # Text inside a string literal is not a name.  Scanning it as one made
+    # `print("same")` look like a free variable `same`, which refused a legal
+    # extraction; comments are stripped for the same reason.
+    scanned = re.sub(r'"(?:\\.|[^"\\])*"', '""', block)
+    scanned = re.sub(r"'(?:\\.|[^'\\])*'", "''", scanned)
+    scanned = re.sub(r"//[^\n]*", "", scanned)
     known = set(_KEYWORDS)
+    known.update(_BUILTIN_CALLS)
     known.update(re.findall(r"(?m)^\s*(?:fn|struct|enum|const)\s+([A-Za-z_]\w*)", text))
-    for match in re.finditer(r"(?m)^\s*let\s+(?:mut\s+)?([A-Za-z_]\w*)", block):
+    for match in re.finditer(r"(?m)^\s*let\s+(?:mut\s+)?([A-Za-z_]\w*)", scanned):
         known.add(match.group(1))
-    for match in _IDENTIFIER.finditer(block):
+    for match in _IDENTIFIER.finditer(scanned):
         word = match.group(0)
         if word in known:
             continue
         end = match.end()
-        if end < len(block) and block[end] == "!":
+        if end < len(scanned) and scanned[end] == "!":
             continue  # a macro invocation
-        before = block[max(0, match.start() - 2) : match.start()]
+        before = scanned[max(0, match.start() - 2) : match.start()]
         if before.endswith("::"):
             continue  # a path segment
         return False

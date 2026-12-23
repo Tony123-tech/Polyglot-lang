@@ -36,6 +36,10 @@ class Suggestion:
     kind: str
     line: int
     message: str
+    # For extract-function: (first line, statement count) for every occurrence,
+    # in source order.  The apply path needs both ends of each block; the line
+    # alone cannot say how much text a candidate covers.
+    occurrences: tuple[tuple[int, int], ...] = ()
 
 
 def _shape(node) -> str:
@@ -133,6 +137,19 @@ def _walk(block: Block | object) -> list:
     return [node for node in children(block)]
 
 
+def _bare_call(stmt) -> bool:
+    """True for `name();` with no arguments: extracting it extracts a call."""
+
+    from compiler.core.ast_nodes import Call
+
+    expr = stmt.expr if isinstance(stmt, ExprStmt) else stmt
+    return (
+        isinstance(expr, Call)
+        and isinstance(expr.func, Ident)
+        and not expr.args
+    )
+
+
 def _extract_candidates(fn: FnDecl) -> list[Suggestion]:
     out: list[Suggestion] = []
     seen: dict[str, list] = {}
@@ -140,6 +157,12 @@ def _extract_candidates(fn: FnDecl) -> list[Suggestion]:
         if isinstance(node, Block) and node.stmts:
             shapes = [_shape(stmt) for stmt in node.stmts]
             for start in range(len(shapes) - MIN_SEQUENCE + 1):
+                window = node.stmts[start : start + MIN_SEQUENCE]
+                # Two identical bare calls are what an applied extraction creates.
+                # Suggesting them again would offer to wrap a call in a function
+                # that only calls it, and an --apply loop would never settle.
+                if all(_bare_call(stmt) for stmt in window):
+                    continue
                 key = ";".join(shapes[start : start + MIN_SEQUENCE])
                 first = node.stmts[start]
                 seen.setdefault(key, []).append(
@@ -155,6 +178,7 @@ def _extract_candidates(fn: FnDecl) -> list[Suggestion]:
                 lines[0],
                 f"{MIN_SEQUENCE}+ identical statements at lines {', '.join(str(line) for line in lines)} "
                 "in the same block: candidate for an extracted function",
+                occurrences=tuple((hit[0].line, hit[1]) for hit in hits),
             )
         )
     return out

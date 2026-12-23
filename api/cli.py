@@ -668,6 +668,13 @@ def cmd_lint(args: argparse.Namespace) -> int:
             print(line, file=sys.stderr)
         return 0
 
+    if getattr(args, "fix", False):
+        from api.lint_fix import apply_file
+
+        for line in apply_file(Path(args.file)):
+            print(line, file=sys.stderr)
+        return 0
+
     from api.lint import lint, render
 
     program = load_program(args.file)
@@ -985,6 +992,12 @@ def cmd_refactor(args: argparse.Namespace) -> int:
     from api.refactor_suggest import render, suggest
 
     program = load_program(args.file)
+    if getattr(args, "apply", False):
+        from api.refactor_apply import apply_file
+
+        for line in apply_file(Path(args.file)):
+            print(line)
+        return 0
     for line in render(suggest(program)):
         print(line)
     return 0
@@ -1056,6 +1069,15 @@ def cmd_parity(args: argparse.Namespace) -> int:
 def cmd_debug(args: argparse.Namespace) -> int:
     from api.debugger import Debugger
 
+    replay = getattr(args, "replay", None)
+    if replay:
+        from api.debugger import replay_trace
+
+        replay_trace(replay, sys.stdout)
+        return 0
+    if not getattr(args, "file", None):
+        print("error: debug needs a file (or --replay TRACE)", file=sys.stderr)
+        return 2
     if getattr(args, "watch", False):
         from api.watch import watch
 
@@ -1072,8 +1094,20 @@ def cmd_debug(args: argparse.Namespace) -> int:
         commands = Path(args.commands).read_text(encoding="utf-8").splitlines()
     else:
         commands = sys.stdin.read().splitlines()
+    source_map = getattr(backend, "last_source_map", None)
+    if source_map is None:
+        source_map = getattr(backend, "source_map", None)
     debugger = Debugger(
-        namespace, commands, sys.stdout, breakpoints=args.breakpoint or []
+        namespace,
+        commands,
+        sys.stdout,
+        breakpoints=args.breakpoint or [],
+        break_on_panic=getattr(args, "break_on_panic", False),
+        watch_locals=getattr(args, "watch_locals", False),
+        trace_calls=getattr(args, "trace_calls", False),
+        profile=getattr(args, "profile", False),
+        record=getattr(args, "record", None),
+        source_map=source_map,
     )
     return debugger.run()
 
@@ -1333,6 +1367,7 @@ def cmd_repl(args: argparse.Namespace) -> int:
     return repl_loop(
         load=list(getattr(args, "load", []) or []),
         history=history or None,
+        backend=getattr(args, "backend", "python"),
     )
 
 
@@ -1343,6 +1378,45 @@ def cmd_lsp(args: argparse.Namespace) -> int:
 
 
 def cmd_visualizer(args: argparse.Namespace) -> int:
+    if getattr(args, "diff", None):
+        from api.astdiff_html import write as write_diff
+
+        before, after = args.diff
+        out = Path(getattr(args, "out", None) or "ast-diff.html")
+        write_diff(
+            out,
+            _read_source(before),
+            Path(after).read_text(encoding="utf-8"),
+            Path(before).name,
+            Path(after).name,
+        )
+        print(f"wrote {out}")
+        return 0
+    if getattr(args, "export", None):
+        if not args.file:
+            print("error: --export needs a source file", file=sys.stderr)
+            return 2
+        from api.visualizer_export import write_svg
+
+        out = Path(getattr(args, "out", None) or "ast.svg")
+        try:
+            write_svg(out, _read_source(args.file), Path(args.file).name)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        print(f"wrote {out}")
+        return 0
+    if getattr(args, "explain", False):
+        if not args.file:
+            print("error: --explain needs a source file", file=sys.stderr)
+            return 2
+        from api.visualizer_export import write_explain
+
+        out = Path(getattr(args, "out", None) or "ast-explain.html")
+        write_explain(out, _read_source(args.file), Path(args.file).name)
+        print(f"wrote {out}")
+        return 0
+
     from api.visualizer_server import serve
 
     return serve(
@@ -3183,6 +3257,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Only the #[inline] suggestions",
     )
+    lint_p.add_argument(
+        "--fix",
+        action="store_true",
+        help="Apply the safe fixes (unused literal bindings, #[inline] hints) and re-check",
+    )
     lint_p.set_defaults(func=cmd_lint)
 
     hoist_p = sub.add_parser(
@@ -3264,13 +3343,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     refactor_p = sub.add_parser(
         "refactor",
-        help="Read-only refactoring suggestions",
+        help="Refactoring suggestions, or a safe extraction applied",
         description=(
-            "Suggests loop-to-for rewrites and repeated statement sequences worth extracting. "
-            "Nothing is rewritten: extraction needs free-variable analysis and a scope-aware splice."
+            "Suggests loop-to-for rewrites and repeated statement sequences worth "
+            "extracting. --apply rewrites only an extract candidate whose block "
+            "declares every name it uses, and only after the edited file checks; "
+            "anything else is refused by name."
         ),
     )
     refactor_p.add_argument("file")
+    refactor_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Rewrite safe extract candidates in place, then re-check the file",
+    )
     refactor_p.set_defaults(func=cmd_refactor)
 
     game_p = sub.add_parser(
@@ -3443,18 +3529,54 @@ def build_parser() -> argparse.ArgumentParser:
         "debug",
         help="Start a REPL debugger with function-level breakpoints",
         description=(
-            "Breakpoints are function-level because generated code carries no source "
-            "lines. Inspection is by name: `locals` and `print <name>`; arbitrary "
-            "expressions are not evaluated."
+            "Trace and inspect a program with mapped .poly source lines when a "
+            "source map is available. Breakpoints are function-level. Inspection "
+            "is by name: `locals` and `print <name>`; arbitrary expressions are "
+            "not evaluated."
         ),
     )
-    debug_p.add_argument("file")
+    debug_p.add_argument("file", nargs="?")
     debug_p.add_argument("--break", dest="breakpoint", action="append", metavar="FN")
     debug_p.add_argument("--commands", default=None, metavar="FILE")
     debug_p.add_argument(
         "--watch",
         action="store_true",
         help="Re-run the debugger whenever the file changes (use with --commands)",
+    )
+    debug_p.add_argument(
+        "--break-on-panic",
+        dest="break_on_panic",
+        action="store_true",
+        help="Stop in the debugger on the frame that raises a runtime failure",
+    )
+    debug_p.add_argument(
+        "--watch-locals",
+        dest="watch_locals",
+        action="store_true",
+        help="Print locals whenever a source line changes them",
+    )
+    debug_p.add_argument(
+        "--trace-calls",
+        dest="trace_calls",
+        action="store_true",
+        help="Log function entry and return with call depth",
+    )
+    debug_p.add_argument(
+        "--profile",
+        action="store_true",
+        help="Collect cProfile timings while debugging and report them at exit",
+    )
+    debug_p.add_argument(
+        "--record",
+        default=None,
+        metavar="FILE",
+        help="Write the session's call/line/stop trace as JSONL to FILE",
+    )
+    debug_p.add_argument(
+        "--replay",
+        default=None,
+        metavar="FILE",
+        help="Render a trace previously written by --record without running the program",
     )
     debug_p.set_defaults(func=cmd_debug)
 
@@ -3616,6 +3738,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="Compile a file into the session namespace before reading input",
     )
+    repl_p.add_argument(
+        "--backend",
+        choices=("python", "native"),
+        default="python",
+        help="Evaluation backend: python (default) or native (incremental Rust rebuilds)",
+    )
     repl_p.set_defaults(func=cmd_repl)
 
     lsp_p = sub.add_parser(
@@ -3728,6 +3856,36 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("dark", "light", "auto"),
         default="dark",
         help="Page palette: dark (default), light, or auto (follow the system)",
+    )
+    visualizer_p.add_argument(
+        "file",
+        nargs="?",
+        metavar="FILE",
+        help="Source file for --export svg or --explain",
+    )
+    visualizer_p.add_argument(
+        "--export",
+        choices=("svg",),
+        default=None,
+        help="Write a static drawing of the AST instead of serving the page",
+    )
+    visualizer_p.add_argument(
+        "--diff",
+        nargs=2,
+        default=None,
+        metavar=("BEFORE", "AFTER"),
+        help="Write the AST diff page for two programs",
+    )
+    visualizer_p.add_argument(
+        "--explain",
+        action="store_true",
+        help="Write a page pairing each diagnostic with the nodes on its line",
+    )
+    visualizer_p.add_argument(
+        "--out",
+        default=None,
+        metavar="FILE",
+        help="Output path for --export, --diff or --explain",
     )
     visualizer_p.set_defaults(func=cmd_visualizer, open_browser=True)
 

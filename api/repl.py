@@ -20,6 +20,7 @@ Two honest limits, stated here so they are not mistaken for bugs:
 from __future__ import annotations
 
 import ast
+import os
 import re
 from collections.abc import Callable
 
@@ -146,6 +147,7 @@ class ReplSession:
         *,
         out: Callable[[str], None] = print,
         err: Callable[[str], None] | None = None,
+        backend: str = "python",
     ) -> None:
         self.out = out
         if err is None:
@@ -154,8 +156,21 @@ class ReplSession:
             self.err = lambda text: print(text, file=sys.stderr)
         else:
             self.err = err
-        self.namespace = _fresh_namespace()
+        if backend not in {"python", "native"}:
+            raise ValueError(f"unsupported repl backend: {backend!r}")
+        self.backend = backend
+        self.namespace = {} if backend == "native" else _fresh_namespace()
         self.lines: list[str] = []
+        # Native sessions rebuild a single translation unit from every line
+        # submitted so far. The backend's incremental mode keeps Cargo's
+        # target directory warm under a session-scoped cache key so each new
+        # line is a fragment rebuild, not a fresh project.
+        self._native_loaded: list[str] = []
+        self._native_decls: list[str] = []
+        self._native_stmts: list[list[str]] = []
+        self._native_output = ""
+        self._native_scope = f"repl-{os.getpid()}-{id(self):x}"
+        self._native_expression = 0
 
     # -- compilation ------------------------------------------------------
     def _translate(self, line: str) -> list[ast.stmt]:
@@ -191,6 +206,8 @@ class ReplSession:
         in the namespace rather than a run, because loading a file to poke at
         its functions should not also run the program.
         """
+        if self.backend == "native":
+            return self._load_native(path)
         from compiler.core.include_expander import load_program
 
         try:
@@ -208,17 +225,219 @@ class ReplSession:
         self.lines.append(f"load {path}")
         return True
 
+    # -- native backend ---------------------------------------------------
+    @staticmethod
+    def _native_is_declaration(line: str) -> bool:
+        """True when ``line`` parses as a top-level item, not a statement."""
+        try:
+            program = parse(lex(line + "\n"))
+        except Exception:
+            return False
+        return bool(program.items)
+
+    def _native_units(self) -> tuple[list[str], list[str]]:
+        """Return (declaration text lines, statement text lines)."""
+        declaration_lines: list[str] = []
+        for block in self._native_loaded:
+            declaration_lines.extend(block.splitlines())
+        for decl in self._native_decls:
+            declaration_lines.extend(decl.splitlines())
+        statement_lines: list[str] = []
+        for statement in self._native_stmts:
+            statement_lines.extend(statement)
+        return declaration_lines, statement_lines
+
+    def _native_source(
+        self,
+        *,
+        declaration: str | None = None,
+        statement: list[str] | None = None,
+    ) -> tuple[str, int, int]:
+        """Build the session translation unit and the new line's extent.
+
+        Returns ``(source, first_new_line, line_count)`` with 1-based lines.
+        """
+        declaration_lines, statement_lines = self._native_units()
+        lines: list[str] = list(declaration_lines)
+        if declaration is not None:
+            new_first = len(lines) + 1
+            lines.extend(declaration.splitlines())
+            new_count = len(declaration.splitlines())
+        else:
+            new_first = 0
+            new_count = 0
+        lines.append("fn __polyglot_repl_main() -> i64 {")
+        lines.extend(statement_lines)
+        if statement is not None:
+            new_first = len(lines) + 1
+            lines.extend(statement)
+            new_count = len(statement)
+        lines.append("    0")
+        lines.append("}")
+        return "\n".join(lines) + "\n", new_first, new_count
+
+    def _native_rebase(
+        self,
+        error: BaseException,
+        *,
+        first_line: int,
+        line_count: int,
+        typed: str,
+    ) -> None:
+        """Move a diagnostic on the rebuilt unit back onto the line typed."""
+        raw = getattr(error, "line", None)
+        if not isinstance(raw, int):
+            raw = getattr(error, "source_line", None)
+        if isinstance(raw, int) and first_line <= raw < first_line + line_count:
+            # A REPL feed is one line the user typed, even when the native
+            # harness expands an expression into two synthetic lines.
+            for attr in ("line", "source_line"):
+                if hasattr(error, attr):
+                    try:
+                        setattr(error, attr, 1)
+                    except Exception:
+                        pass
+            if hasattr(error, "source_line_text"):
+                try:
+                    error.source_line_text = typed
+                except Exception:
+                    pass
+            if hasattr(error, "col") and isinstance(error.col, int):
+                try:
+                    error.col = max(1, error.col)
+                except Exception:
+                    pass
+
+    def _native_report(self, error: BaseException) -> None:
+        from api.cli import _format_five_line
+
+        self.err(_format_five_line(error))
+
+    @staticmethod
+    def _native_run(entry: Callable[[], object]) -> str:
+        """Call the entry point and return everything it wrote to stdout."""
+        import sys
+        import tempfile
+
+        sys.stdout.flush()
+        try:
+            saved = os.dup(1)
+        except OSError:
+            entry()
+            return ""
+        handle = tempfile.TemporaryFile()
+        try:
+            os.dup2(handle.fileno(), 1)
+            try:
+                entry()
+            finally:
+                sys.stdout.flush()
+                os.dup2(saved, 1)
+            handle.seek(0)
+            return handle.read().decode("utf-8", "replace")
+        finally:
+            os.close(saved)
+            handle.close()
+
+    def _native_compile(self, source: str):
+        from api.cli import _parse_program
+
+        from backends import get_backend
+
+        program = _parse_program(source)
+        backend = get_backend("native", trusted=True)
+        return backend.compile(
+            program,
+            module_name="polyglot_repl",
+            incremental=True,
+            cache_scope=self._native_scope,
+        )
+
+    def _load_native(self, path: str) -> bool:
+        try:
+            source = open(path, encoding="utf-8").read()
+        except OSError as error:
+            self.err(f"error: could not load {path}: {type(error).__name__}: {error}")
+            return False
+        self._native_loaded.append(source)
+        try:
+            combined, _, _ = self._native_source()
+            self._native_compile(combined)
+        except Exception as error:
+            self._native_loaded.pop()
+            self.err(f"error: could not load {path}: {type(error).__name__}: {error}")
+            return False
+        self.lines.append(f"load {path}")
+        return True
+
+    def _feed_native(self, line: str) -> bool:
+        declaration: str | None = None
+        statement: list[str] | None = None
+        if self._native_is_declaration(line):
+            declaration = line
+        elif _looks_like_expression(line):
+            self._native_expression += 1
+            name = f"__repl_value_{self._native_expression}"
+            statement = [f"let {name} = {line};", f"print_debug({name});"]
+        else:
+            statement = [line]
+        source, first, count = self._native_source(
+            declaration=declaration, statement=statement
+        )
+        try:
+            namespace = self._native_compile(source)
+            if declaration is None:
+                entry = namespace.get("__polyglot_repl_main")
+                if not callable(entry):
+                    self.err("error: the native session produced no entry point")
+                    return False
+                captured = self._native_run(entry)
+            else:
+                # Defining an item must not re-run statements submitted on
+                # earlier lines; compiling it is the whole feed.
+                captured = self._native_output
+        except Exception as error:
+            self._native_rebase(
+                error,
+                first_line=first,
+                line_count=max(1, count),
+                typed=line,
+            )
+            if isinstance(error, OSError):
+                self.err(f"error: {error}")
+            elif hasattr(error, "code") or hasattr(error, "format"):
+                self._native_report(error)
+            else:
+                self.err(f"runtime error: {type(error).__name__}: {error}")
+            return False
+        if declaration is not None:
+            self._native_decls.append(declaration)
+        else:
+            assert statement is not None
+            self._native_stmts.append(statement)
+        if captured.startswith(self._native_output):
+            delta = captured[len(self._native_output) :]
+        else:
+            delta = captured
+        self._native_output = captured
+        for output_line in delta.splitlines():
+            self.out(output_line)
+        self.lines.append(line)
+        return True
+
     def feed(self, line: str) -> bool:
         """Compile and run one line. Return False only when it failed."""
         if not line.strip():
             return True
         refused = _refused_name(line)
-        if refused is not None:
+        if refused is not None and self.backend == "python":
             self.err(
                 f"error: `{refused}` is not available in the session; "
                 "the repl only runs Polyglot"
             )
             return False
+        if self.backend == "native":
+            return self._feed_native(line)
         try:
             module = self._translate(line)
         except (LexError, ParseError) as error:
@@ -270,13 +489,17 @@ class ReplSession:
             self.err(frames)
 
 
-def repl_loop(stdin=None, stdout=None, load=None, history=None) -> int:
+def repl_loop(
+    stdin=None, stdout=None, load=None, history=None, backend: str = "python"
+) -> int:
     """Read lines from stdin until EOF; a failing line does not end the session."""
     import sys
 
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
-    session = ReplSession(out=lambda text: print(text, file=stdout))
+    session = ReplSession(
+        out=lambda text: print(text, file=stdout), backend=backend
+    )
     for path in load or []:
         if not session.load(str(path)):
             return 2
