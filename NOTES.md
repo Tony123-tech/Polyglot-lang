@@ -7937,3 +7937,131 @@ could only observe what the translator raised. It now applies the same
 precheck `run` and `check` share, which is why `int(nothing())` failed there
 first: with the gate in place the case reported the `TypeError` instead of
 `E003`, and the hole in the shape table was the reason.
+
+## The lanes that refused the vector loop
+
+`docs/backend_gaps.md` carried G-12 for two rounds: "`for v in vec` — c99 and
+zig refuse it". Neither lane refused the loop. Measured one case at a time,
+`for x in v` already ran on both; what failed was the vector the loop was
+walking, and it failed for a different reason on each lane.
+
+On zig, `let v = vec![1, 2, 3]` with no annotation was recorded as `i64`. The
+parser lowers `vec![a, b]` to the same `ArrayExpr` an array literal uses, and
+zig printed every `ArrayExpr` as `.{ ... }`, a tuple; `_infer_type` then
+answered the element type for the binding, so `_emit_for` chose
+`for (v) |x|` instead of `for (v.items()) |x|` and `zig build-lib` answered
+"tuple field index must be comptime-known" — a message about indexing that
+names neither the vector nor the loop. The type now follows the literal in both
+directions: a `vec![]` value infers `PolyVec(elem)`, a binding annotated
+`Vec<T>` emits `PolyVec(T).from(&[_]T{ ... })`, and an annotation of `[T; N]`
+keeps the tuple form so a fixed-length array does not quietly become a vector.
+`PolyVec` grew the `from` it needed; its parameter is called `source` because
+`items` collides with the method of that name.
+
+On c99, `Vec::new()` was read as an enum variant: `E003 unknown enum variant
+'Vec::new'`. The emitter had one place that knew how to spell an empty vector —
+the annotation hint that a `vec![]` binding sets — and `Vec::new()` never
+reached it, because a call on a `Path` first goes through the container-literal
+table. `Vec::new()` and `Vec::with_capacity(n)` are now in that table, typed by
+the same hint; with no annotation there is no element type to spell, and the
+refusal says so instead of naming an enum.
+
+zig had a third defect on the same path, and it was the wider one: `println!`
+with any hole did not work at all. `std.debug.print` was handed the format and
+the arguments flattened into one tuple, and `{}` went through verbatim — Zig
+prints a slice as a pointer pair and a `bool` as `true`/`false` only when the
+specifier says so, and a `{}` with two arguments and one tuple is a compile
+error. `_zig_format` rewrites the template hole by hole against the argument's
+type (`{d}`, `{s}`, `{}`), doubles literal braces, and `_emit_print` builds the
+tuple. The test suite had never caught it because every zig test compares a
+return value: `compile_zig` hands back a namespace and nothing printed. The new
+case captures fd 2 through `capfd`, which is what a Zig `std.debug.print` writes
+to.
+
+## A deref the lookup could not see
+
+`*w` has projected through `impl Deref` since 11.73, and the docs said method
+calls did not follow it. They now do, in the python lane, as a rewrite rather
+than a runtime fallback: before dispatch, a call whose receiver type does not
+declare the name is wrapped in `*` — the same node `*w` uses — and the walk
+repeats while the next type is itself a `Deref` author, up to four steps. Two
+consequences fell out of writing the step into the tree rather than hiding it in
+a helper: the Vec and String predicates now see `*w` as the type lookup arrives
+at, so `push` lowers to `_vec_push` on the projected list instead of reaching the
+host as `dataclass.push`; and the index path gets the same treatment, so `w[3]`
+reads through the step. A name the receiver type declares still wins, because
+the walk checks `_method_return_types` before it takes a step.
+
+`_known_expr_type` learned one rule to make this work: `*e` answers the `Target`
+of `e`'s type when that type writes one. That rule is what the Vec/String
+predicates consult, and what made the frozen `type Target` declaration load
+bearing rather than decorative.
+
+Two things are deliberately still outside: coercion at a call site (Rust accepts
+`&Wrapper` where `&Vec<i64>` is declared; the checker does not adjust arities
+that way) and the refusal Rust makes for `*p` on a type without `Deref`. Both are
+stated in 8.23.25 and in `docs/skipped-items.md` instead of being left to a
+reader's guess.
+
+The translator's `int()` grew the guard the skip table asked for last round. The
+checker refuses a container, a struct, an enum, and unit (2.4.16), but a value it
+cannot type still went to CPython's builtin, which answers `TypeError: int()
+argument must be a string... not '_Option'` with no position — the shape the
+fuzzer first reported as `0d96349493cf`. Such a call now goes through
+`_runtime_convert`, which names the value's type and carries the call site, so
+the reference fails with the language's own sentence and a location.
+
+<!-- BUG: zig-vector-literal-loses-its-element-type -->
+- Area: zig backend (`zig/backend.py`, `_infer_type`, `_emit_let`, `_emit_expr`)
+- Symptom: `let v = vec![1, 2, 3]; for x in v { }` failed as `Zig build-lib failed: tuple field index must be comptime-known`, naming neither the vector nor the loop; `docs/backend_gaps.md` had recorded the same program as a missing `for` over a `Vec`
+- Root: the parser lowers `vec![...]` to the same `ArrayExpr` an array literal uses, and this lane printed every `ArrayExpr` as a tuple while `_infer_type` answered the element type for the binding, so `_emit_for` chose the tuple loop
+- Fixed: true
+- Fix-commit: aa2121d
+- Note-section: The lanes that refused the vector loop
+- Gen-template: none
+- Template-note: the shape needs three statements and a loop body, which no `tools/corner_cases.py` template writes; `test_zig_an_unannotated_vec_literal_is_a_vector` is the equivalent
+<!-- END BUG -->
+
+<!-- BUG: zig-print-holes-pass-through-as-is -->
+- Area: zig backend (`zig/backend.py`, `_emit_print`, `_zig_format`)
+- Symptom: `println!("{}", 5)` did not compile at all, and `println!("{} {}", a, b)` was worse — the format and both arguments were flattened into one tuple, so Zig refused the call
+- Root: `std.debug.print({args})` was emitted with the macro's arguments joined, and `{}` was not translated to Zig's spelling (`{d}`, `{s}`, `{}`), which Zig reads as its own default for the argument's type
+- Fixed: true
+- Fix-commit: aa2121d
+- Note-section: The lanes that refused the vector loop
+- Gen-template: none
+- Template-note: printing is observed through fd 2, not through a return value, so the equivalent is `test_zig_print_fills_format_holes` with `capfd`
+<!-- END BUG -->
+
+<!-- BUG: c99-vec-new-read-as-an-enum-variant -->
+- Area: c99 backend (`backends/c99/codegen.py`, `_container_literal`, `_vec_hint`)
+- Symptom: `let mut v: Vec<i64> = Vec::new();` was refused with `E003 unknown enum variant 'Vec::new'`, which points at the wrong construct on a lane where `vec![]` in the same binding works
+- Root: only an empty `ArrayExpr` set the element-type hint, and a `Path` call fell through the container-literal table into the enum-constructor path
+- Fixed: true
+- Fix-commit: aa2121d
+- Note-section: The lanes that refused the vector loop
+- Gen-template: none
+- Template-note: `Vec::new()` needs a `let` with an annotation to mean anything, and the corner-case templates write expressions; `test_vec_new_with_an_annotation_agrees` is the equivalent
+<!-- END BUG -->
+
+<!-- BUG: deref-methods-unreachable-through-method-lookup -->
+- Area: python lane (`backends/python/translator.py`, `_autoderef_chain`, `_autoderef_receiver`)
+- Symptom: `w.push(4)` on a `Wrapper` with `impl Deref for Wrapper { type Target = Vec<i64>; }` passed `check` and then failed `run` as `AttributeError: 'Wrapper' object has no attribute 'push'`, which the CLI could only re-label as `E003 unknown method or field on this value`
+- Root: `*w` projected through `impl Deref`, but method dispatch read the receiver's own impl blocks only, so a name that lives on the `Target` was never found; the docs recorded the gap rather than the shape
+- Fixed: true
+- Fix-commit: aa2121d
+- Note-section: A deref the lookup could not see
+- Gen-template: none
+- Template-note: the shape needs a struct, a trait impl with an associated type, and a method call; `test_method_lookup_walks_one_deref_step` is the equivalent
+<!-- END BUG -->
+
+<!-- BUG: int-of-an-untyped-value-reaches-cpython -->
+- Area: python lane (`backends/python/translator.py`, `_runtime_convert`)
+- Symptom: a value the checker could not type reached CPython's `int()` and raised `TypeError: int() argument must be a string... not '_Option'` with no position — the reference-side shape the fuzzer filed as `0d96349493cf`
+- Root: the conversion check refuses the shapes it can name (2.4.16), but an argument whose type the inferrer leaves open was passed to the builtin unchanged
+- Fixed: true
+- Fix-commit: aa2121d
+- Note-section: A deref the lookup could not see
+- Gen-template: none
+- Template-note: the guard fires only where the checker leaves the type open, which a template cannot promise; `test_a_conversion_the_checker_leaves_open_is_guarded_at_run_time` is the equivalent
+<!-- END BUG -->
