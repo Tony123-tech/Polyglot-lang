@@ -288,6 +288,14 @@ label for the first time is copied into `build/fuzz/corpus/` and mutated on
 later runs (one case in eight, by default). The corpus is capped at 256 files;
 deleting the directory is the reset button.
 
+Which harvested seed gets mutated is a weighted draw, not a rotation. A seed
+the campaign has never picked is worth twice a warmed one, and after that the
+energy the seed earned decides, with a floor so a cooled seed still comes back
+round: a bug only a stale program can reach must not be walled off by the
+seeds that arrived after it. The draw strides the wheel by the golden ratio
+(`0.618…`) rather than stepping index by index, so consecutive windows land on
+different seeds while the weights still decide the mix.
+
 ## Modes and commands
 
 ```sh
@@ -301,6 +309,7 @@ deleting the directory is the reset button.
 .venv/bin/python tools/fuzz_driver.py --hot-every 5 --cases 50000   # every 5th run is hot
 .venv/bin/python tools/fuzz_driver.py --baseline                    # parity table
 .venv/bin/python tools/fuzz_driver.py --minimize --cases 2000        # reduce new bugs
+.venv/bin/python tools/fuzz_driver.py --cases 2000 --emit-every 20    # credit c99 labels
 ```
 
 `make fuzz`, `make fuzz-sanity`, `make fuzz-deep-layered`, `make fuzz-state`
@@ -317,6 +326,14 @@ nothing stops the run.
 round: the whole budget goes to the labels that cleared the density gate,
 because the weighted sampler only ever reaches them by luck. An empty hot set
 falls back to the normal stream, so a healthy store still gets its sweep.
+
+`--emit-every N` (default 0, off) asks another lane to lower the program every
+Nth case without building or running it: `--emit-lanes c99,zig` names the lanes.
+This is the only way an explore run can reach `<lane>:*` labels at all — those
+labels are emitted by the lane, and a mode that never calls it leaves them
+uncovered no matter how many cases it spends. Emit-only labels count as
+front-end coverage and never as verified coverage: nothing ran, so nothing
+agreed, and the report says so in its own line under the coverage table.
 
 Deep mode pays the C build on every `--every`-th clean case (default 8) and
 `--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail` for
@@ -473,3 +490,9 @@ here.
   that prints inside `main` is compared on those prints plus the return value.
 - Mutations sometimes produce programs that are type-invalid; those land in
   `reference_refused` or `oracle_hole` and do not inflate the bug count.
+- Four `c99:*` labels — `expr_while`, `expr_for`, `expr_loop`, `expr_while_let`
+  — stay uncovered even with `--emit-lanes c99`: they only fire for a loop in
+  expression position, and the front end refuses that construct with `E003`
+  before any lane sees it. The same is true of a value-position loop in the
+  reference, so no generator change can reach them; they are dead branches in
+  the lane until the language decides `let x = loop { … }` is legal.

@@ -36,7 +36,7 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -178,10 +178,20 @@ def _expected(
 
 
 def _work(
-    spec: tuple[int, str, str, str, tuple[str, ...], bool, bool, bool],
+    spec: tuple[int, str, str, str, tuple[str, ...], bool, bool, bool, tuple[str, ...]],
 ) -> dict[str, Any]:
     """Execute one case in a worker: this is the only function that compiles."""
-    index, source, name, feature, mutations, deep, sanitize, differential = spec
+    (
+        index,
+        source,
+        name,
+        feature,
+        mutations,
+        deep,
+        sanitize,
+        differential,
+        emit_lanes,
+    ) = spec
     verdict = fuzz_oracles.evaluate(
         index,
         source,
@@ -191,6 +201,7 @@ def _work(
         deep=deep,
         sanitize=sanitize,
         differential=differential,
+        emit_lanes=emit_lanes,
     )
     payload = verdict.as_dict()
     payload["source"] = verdict.source
@@ -199,6 +210,8 @@ def _work(
     payload["deep"] = deep
     payload["sanitize"] = sanitize
     payload["differential"] = differential
+    payload["emit_lanes"] = list(emit_lanes)
+    payload["emit_hits"] = list(verdict.emit_hits)
     payload["wall_keys"] = [wall.key for wall in verdict.walls]
     return payload
 
@@ -277,13 +290,25 @@ def _specs(
     templates: Sequence[Path] = (),
     diff_every: int = 0,
     exempt_templates: Sequence[Path] = (),
-) -> Iterator[tuple[int, str, str, str, tuple[str, ...], bool, bool, bool]]:
+    emit_every: int = 0,
+    emit_lanes: Sequence[str] = (),
+) -> Iterator[
+    tuple[int, str, str, str, tuple[str, ...], bool, bool, bool, tuple[str, ...]]
+]:
     """The case stream: deterministic, weighted by the store, never materialised.
 
-    Three samplings ride on the index, because the stream has no other clock:
+    Four samplings ride on the index, because the stream has no other clock:
     ``every`` decides which cases pay for a C build, ``diff_every`` which pay
-    for a second emitter, and the corpus itself decides which cases style.
+    for a second full comparison, ``emit_every`` which ask another lane to lower
+    the program without building anything, and the corpus itself decides which
+    cases style.
     """
+    # Once per stream: a harvested seed's weight depends on the store, which
+    # does not move while a round is being generated, and recomputing it per
+    # case is 250 lookups times fifty thousand cases for no new information.
+    harvest_weights = (
+        fuzz_corpus.harvested_weights(cache, harvested) if harvested else []
+    )
     for index in range(cases):
         if fixed:
             seed = fixed[index % len(fixed)]
@@ -295,6 +320,7 @@ def _specs(
                 harvested,
                 templates=templates,
                 exempt_templates=exempt_templates,
+                harvest_weights=harvest_weights,
             )
         sampled = deep and (index % max(1, every) == 0)
         # A B-tier template is known to diverge unmutated; diffing it would only
@@ -302,6 +328,12 @@ def _specs(
         differential = (
             deep and diff_every > 0 and index % max(1, diff_every) == 0
         ) and not case.exempt
+        # Emit credit is cheap and orthogonal to the build sampling: a case
+        # that already pays for a C build does not need a second emit, so the
+        # two masks never overlap.
+        emitted: tuple[str, ...] = ()
+        if emit_every > 0 and emit_lanes and index % emit_every == 0 and not sampled:
+            emitted = tuple(emit_lanes)
         yield (
             index,
             case.source,
@@ -311,7 +343,18 @@ def _specs(
             sampled,
             sampled and sanitize,
             differential,
+            emitted,
         )
+
+
+def _verifiable(hits: Iterable[str], emit_only: set[str]) -> list[str]:
+    """The labels a clean case is allowed to mark verified.
+
+    A label reached only by asking a lane to emit the program says the emitter
+    has a branch for it. It does not say the branch produces the same answer,
+    so counting it as verified would turn "we generated C" into "C agrees".
+    """
+    return [label for label in hits if label not in emit_only]
 
 
 def _confirmed_flake(payload: dict[str, Any]) -> bool:
@@ -413,6 +456,8 @@ def run(
     progress_path: Path | None = None,
     rounds: int = 1,
     diff_every: int = 0,
+    emit_every: int = 0,
+    emit_lanes: Sequence[str] = (),
     grammar: bool = True,
     resume_path: Path | None = None,
     budget: tuple[int, float] | None = None,
@@ -489,6 +534,8 @@ def run(
                 templates=templates,
                 diff_every=diff_every,
                 exempt_templates=exempt_templates,
+                emit_every=emit_every,
+                emit_lanes=emit_lanes,
             )
             empty = True
             for payload in pool.imap_unordered(_work, specs, chunksize=1):
@@ -503,6 +550,18 @@ def run(
                     stats.wall_detail.setdefault(key, detail)
                     seen = stats.wall_kinds.setdefault(key, {})
                     seen[detail] = seen.get(detail, 0) + 1
+                if payload.get("emit_lanes"):
+                    stats.emit_cases += 1
+                    for answer in payload.get("extra", {}).get("emit", ()):
+                        key = (
+                            str(answer).split(":", 1)[0]
+                            + ": "
+                            + ("ok" if str(answer).endswith("ok") else "refused")
+                        )
+                        stats.emit_outcomes[key] = stats.emit_outcomes.get(key, 0) + 1
+                # Emit-only labels are coverage, never evidence: nothing ran,
+                # so a label reached this way may be touched but not verified.
+                emit_only = set(payload.get("emit_hits", ()))
                 for lane, outcome in sorted(_lanes(payload).items()):
                     stats.lanes[f"{lane}:{outcome}"] = (
                         stats.lanes.get(f"{lane}:{outcome}", 0) + 1
@@ -566,7 +625,7 @@ def run(
                     # leaving them pending only hides that map behind an
                     # unimplemented emitter.
                     if explore and hits:
-                        for label in hits:
+                        for label in _verifiable(hits, emit_only):
                             cache.verify(label, cache.compiler_hash)
                         stats.exempt += 1
                     continue
@@ -592,7 +651,7 @@ def run(
                     cache.harvest(1)
                     stats.harvested += 1
                 if status == "agree":
-                    for label in hits:
+                    for label in _verifiable(hits, emit_only):
                         cache.verify(label, cache.compiler_hash)
                     continue
                 if status != "candidate":
@@ -616,7 +675,7 @@ def run(
                     # exception surface is Python-lane only and the reference
                     # refuses it by design. Revalidate those labels so coverage
                     # does not stay pending forever on an expected refusal.
-                    for label in hits:
+                    for label in _verifiable(hits, emit_only):
                         cache.verify(label, cache.compiler_hash)
                     stats.statuses["expected"] = stats.statuses.get("expected", 0) + 1
                     continue
@@ -818,6 +877,22 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="in deep mode, on every Nth clean case also build zig and C -O2 (0 = off)",
     )
     parser.add_argument(
+        "--emit-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "on every Nth case, also lower the program with the other lanes "
+            "(no build, no run) so their labels can be credited (0 = off)"
+        ),
+    )
+    parser.add_argument(
+        "--emit-lanes",
+        default="c99",
+        metavar="LANES",
+        help="comma-separated lanes --emit-every asks (default c99)",
+    )
+    parser.add_argument(
         "--no-grammar",
         dest="grammar",
         action="store_false",
@@ -1004,6 +1079,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
         progress_path=args.progress or (args.artifacts / "progress.json"),
         rounds=max(1, args.rounds),
         diff_every=max(0, args.diff_every),
+        emit_every=max(0, args.emit_every),
+        emit_lanes=tuple(
+            part.strip() for part in args.emit_lanes.split(",") if part.strip()
+        ),
         grammar=args.grammar,
         resume_path=None if args.report_overwrite and args.no_resume else resume_path,
         budget=budget,

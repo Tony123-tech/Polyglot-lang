@@ -210,6 +210,10 @@ class Verdict:
     reference: Observation = field(default_factory=Observation)
     extra: dict[str, Any] = field(default_factory=dict)
     walls: tuple[Wall, ...] = ()
+    #: Labels reached only because a lane was asked to *emit* the program. They
+    #: are real coverage and not evidence: nothing ran, so they may be touched
+    #: and must never be marked verified.
+    emit_hits: tuple[str, ...] = ()
 
     @property
     def is_bug(self) -> bool:
@@ -230,6 +234,7 @@ class Verdict:
             "lane": self.lane.as_dict(),
             "reference": self.reference.as_dict(),
             "walls": [wall.as_dict() for wall in self.walls],
+            **({"emit_hits": list(self.emit_hits)} if self.emit_hits else {}),
             **({"extra": self.extra} if self.extra else {}),
         }
 
@@ -496,6 +501,7 @@ def evaluate(
     deep: bool = False,
     sanitize: bool = False,
     differential: bool = False,
+    emit_lanes: tuple[str, ...] = (),
 ) -> Verdict:
     """Run one program through the funnel and return its verdict."""
     verdict = Verdict(
@@ -598,9 +604,41 @@ def evaluate(
         verdict.origin = _origin(verdict.hits, verdict.kind)
         return verdict
 
+    # Emit-only credit: a lane the program never runs can still be asked to
+    # lower it, and every method that ran is a label reached. That is the only
+    # way an explore run can credit `c99:*` at all — without it those labels are
+    # unreachable no matter how many cases the campaign spends, which is what
+    # 800k cases with no fresh label actually were. The emit is pure Python; a
+    # build and a run stay the deep pass's job, so nothing here claims parity.
+    for lane in emit_lanes:
+        try:
+            driver.emit(module, lane, source_name=f"fuzz_{index}.{lane}")
+            verdict.extra.setdefault("emit", []).append(f"{lane}: ok")
+        except NotLowered as refusal:
+            verdict.extra.setdefault("emit", []).append(f"{lane}: refused ({refusal})")
+        except BaseException as error:  # a lane crash is still its own finding
+            verdict.extra.setdefault("emit", []).append(
+                f"{lane}: {type(error).__name__}: {error}"
+            )
+
+    if emit_lanes:
+        emitted = set(emit_lanes)
+        verdict.emit_hits = tuple(
+            label for label in ff._HITS if label.split(":", 1)[0] in emitted
+        )
     verdict.hits = tuple(ff._HITS)
     verdict.lane = _lane_run(text)
     verdict.reference = _reference_run(program)
+    if verdict.reference.error_type == "TypeErrorForBoundary":
+        # The reference backend refuses a value that crosses a type boundary:
+        # `v.len()` returned where the signature says `i64`. `polyglot check`
+        # prints the same E001 and exits, so no lane result can contradict it.
+        # Without this the case reads as a divergence only because the shared
+        # lane is laxer than the reference at that boundary.
+        verdict.status = "refused_by_front_end"
+        verdict.detail = verdict.reference.detail
+        verdict.walls = walls(verdict.detail)
+        return verdict
 
     status, kind, layer, detail = classify(
         verdict.lane, verdict.reference, feature=feature, index=index

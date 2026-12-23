@@ -60,6 +60,10 @@ class RunStats:
     #: refused for different reasons (`EMethod` on a wrapper, or on a receiver
     #: with no type at all), and only the counts tell which hole is the big one.
     wall_kinds: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: Cases that asked another lane to lower the program without building it.
+    emit_cases: int = 0
+    #: What those asks answered, by "lane: outcome" ("c99: ok", "c99: refused").
+    emit_outcomes: dict[str, int] = field(default_factory=dict)
 
     def rates(self) -> float:
         return self.cases / self.seconds if self.seconds else 0.0
@@ -114,6 +118,15 @@ def _coverage_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
         lines.append(
             f"\n- {stats.exempt} cases were credited as front-end coverage after a "
             "lane refusal (explore mode); they are not differential evidence."
+        )
+    if stats.emit_cases:
+        parts = ", ".join(
+            f"{key} {count}" for key, count in sorted(stats.emit_outcomes.items())
+        )
+        lines.append(
+            f"\n- {stats.emit_cases} cases asked another lane to lower the program "
+            f"without building it ({parts or 'no answer recorded'}); a label reached "
+            "that way counts as front-end coverage and not as a comparison."
         )
     return lines
 

@@ -169,3 +169,53 @@ def test_a_fingerprint_is_stable_across_numbers_and_paths():
     )
     assert first == second
     assert fuzz_oracles._fingerprint("lane_hang", "f", "x") != first
+
+
+def test_an_emit_only_lane_credits_its_labels_and_nothing_else():
+    """Asking c99 to lower a program is coverage, not a comparison.
+
+    An explore run never builds or runs c99, so `c99:*` labels used to be
+    unreachable no matter how many cases the campaign spent. Emitting the
+    program in the same worker reaches them, and the labels it reached must
+    stay out of the verified set: nothing ran, so nothing agreed.
+    """
+    fast_fuzz._init_worker(0)
+    seed = fuzz_targets.SEEDS[0]
+    plain = fuzz_oracles.evaluate(0, seed.source, name=seed.name)
+    emitted = fuzz_oracles.evaluate(
+        0, seed.source, name=seed.name, emit_lanes=("c99",)
+    )
+    assert emitted.status == plain.status
+    assert emitted.extra["emit"] == ["c99: ok"]
+    assert emitted.emit_hits, "c99 lowering of a whole program must touch something"
+    assert {label.split(":", 1)[0] for label in emitted.emit_hits} == {"c99"}
+    assert set(emitted.hits) - set(plain.hits) == set(emitted.emit_hits)
+
+
+def test_a_boundary_refusal_is_not_a_divergence():
+    """`len()` returns `usize` where the signature says `i64`.
+
+    The reference backend refuses that boundary with E001, and `polyglot check`
+    prints the same code and exits. The shared lane is laxer there, so before
+    this the case read as `reference_divergence`: a bug report for a program
+    the CLI already rejects.
+    """
+    fast_fuzz._init_worker(0)
+    verdict = fuzz_oracles.evaluate(
+        0, "fn main() -> i64 { let v: Vec<i64> = Vec::new(); v.len() }"
+    )
+    assert verdict.status == "refused_by_front_end"
+    assert "E001" in verdict.detail
+
+
+def test_an_unknown_emit_lane_is_recorded_not_raised():
+    """A lane name the driver does not know must not crash the case."""
+    fast_fuzz._init_worker(0)
+    seed = fuzz_targets.SEEDS[0]
+    plain = fuzz_oracles.evaluate(0, seed.source, name=seed.name)
+    asked = fuzz_oracles.evaluate(
+        0, seed.source, name=seed.name, emit_lanes=("nope",)
+    )
+    assert asked.status == plain.status
+    assert asked.extra["emit"][0].startswith("nope: ")
+    assert asked.emit_hits == ()

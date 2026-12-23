@@ -24,7 +24,7 @@ the same index.
 from __future__ import annotations
 
 import random
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +35,17 @@ CORPUS_CAP = 256
 TEMPLATE_WINDOW = 5
 #: Reading every bug case on every case would be worse than the fuzzing.
 TEMPLATE_CAP = 96
+#: A harvested seed nobody has mutated yet is the freshest thing in the corpus:
+#: it is the one program that reached ground the hand-written seeds cannot. The
+#: rotation used to ignore that and walk the list in arrival order, so a batch
+#: of seventeen new seeds waited behind every older one.
+HARVEST_NEWCOMER = 2.0
+#: A harvested seed that keeps paying keeps its weight, one that paid once and
+#: stopped decays to this floor; neither may fall out of the lottery entirely.
+HARVEST_FLOOR = 0.35
+#: The golden-ratio step spreads successive picks around the wheel instead of
+#: hovering on one seed when one weight dominates.
+WHEEL_STEP = 0.6180339887498949
 
 
 @dataclass(frozen=True)
@@ -151,6 +162,45 @@ def weights(cache: fuzz_state.Cache) -> list[float]:
     ]
 
 
+def harvested_weights(cache: fuzz_state.Cache, paths: Iterable[Path]) -> list[float]:
+    """One weight per harvested seed: a newcomer first, then its own energy.
+
+    A seed the store has never picked is worth the most, because it is the only
+    program in the corpus that demonstrably reached something new; after that
+    the energy it earned decides. The floor keeps a cooled seed in the lottery,
+    so a bug that only a stale seed can reach is not walled off forever.
+    """
+    weights: list[float] = []
+    for path in paths:
+        stat = cache.seeds.get(f"harvested:{path.stem}")
+        if stat is None or not stat.picks:
+            weights.append(HARVEST_NEWCOMER)
+        else:
+            weights.append(max(HARVEST_FLOOR, cache.energy(stat.key)))
+    return weights
+
+
+def pick_harvested(paths: list[Path], weights: list[float], slot: int) -> Path:
+    """The *slot*-th pick from the weighted wheel, deterministically.
+
+    The wheel is walked by a golden-ratio stride so consecutive slots land on
+    different seeds; an index modulo the list length would have made every
+    window a fixed rotation no weight could change.
+    """
+    if not paths:
+        raise ValueError("no harvested seeds to pick from")
+    total = sum(weights)
+    if total <= 0:
+        return paths[slot % len(paths)]
+    point = ((slot * WHEEL_STEP) % 1.0) * total
+    seen = 0.0
+    for path, weight in zip(paths, weights):
+        seen += weight
+        if point < seen:
+            return path
+    return paths[-1]
+
+
 def _apply_chain(
     base: str, chosen: Iterable[str], rng: random.Random
 ) -> tuple[str, tuple[str, ...], int]:
@@ -189,20 +239,29 @@ def generate(
     templates: Iterable[Path] = (),
     template_window: int = TEMPLATE_WINDOW,
     exempt_templates: Iterable[Path] = (),
+    harvest_weights: Sequence[float] | None = None,
 ) -> Case:
     """Build case *index*: mostly mutations of the hand-written seeds.
 
     Every *window*-th case mutates a harvested seed instead, which is how a
     program that once reached new ground keeps paying off; every
     *template_window*-th case mutates a corner-case program, which is how the
-    campaign gets syntactically deep input without inventing it.
+    campaign gets syntactically deep input without inventing it. The harvested
+    pick is weighted by :func:`harvested_weights`, so a fresh seed is mutated
+    before an old one that has stopped paying; *harvest_weights* lets the
+    caller compute that once per round instead of once per case.
     """
     rng = random.Random(f"ultimate:{index}")
     # The cap prunes the oldest seeds, so a harvested path can disappear between
     # rounds; a missing one is skipped rather than crashing the worker.
     harvested = [path for path in harvested if path.exists()]
     if harvested and index % window == 0:
-        path = harvested[(index // window) % len(harvested)]
+        wheel = (
+            list(harvest_weights)
+            if harvest_weights is not None and len(harvest_weights) == len(harvested)
+            else harvested_weights(cache, harvested)
+        )
+        path = pick_harvested(harvested, wheel, index // window)
         base = path.read_text(encoding="utf-8")
         source, applied, repairs = _apply_chain(
             base, fuzz_targets._choose_mutations(rng, base, limit=2), rng

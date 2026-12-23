@@ -120,3 +120,23 @@ def test_old_runs_keep_their_row_and_lose_only_their_prose(tmp_path: Path) -> No
     page = (tmp_path / "report.md").read_text(encoding="utf-8")
     assert "## Run 1 —" in page
     assert "its numbers stay in the tables above" in page
+
+
+def test_an_emit_run_says_what_the_other_lane_answered(tmp_path: Path) -> None:
+    """Emit-only coverage has to be visible, or the gap reads as zero work."""
+    cache = _cache(covered=2, known=4)
+    stats = _stats(20, "explore")
+    stats.emit_cases = 10
+    stats.emit_outcomes = {"c99: ok": 6, "c99: refused": 4}
+    fuzz_report.write(cache, stats, tmp_path)
+    page = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "10 cases asked another lane to lower the program" in page
+    assert "c99: ok 6" in page and "c99: refused 4" in page
+    assert "not as a comparison" in page
+
+
+def test_a_run_without_emit_says_nothing_about_it(tmp_path: Path) -> None:
+    cache = _cache(covered=2, known=4)
+    fuzz_report.write(cache, _stats(5), tmp_path)
+    page = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "asked another lane" not in page

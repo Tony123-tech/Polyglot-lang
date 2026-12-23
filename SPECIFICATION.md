@@ -84,6 +84,11 @@ A requirement is marked Normative when it applies to both backends without platf
     `String` value or literal: `s?.len()` on a `String` is `E014`, not a chain. A subject whose
     type inference left unknown stays unjudged, but every subject whose type the front end
     knows MUST be checked.
+  - **2.4.21** A value whose type does not match the boundary it crosses MUST be refused with
+    `E001` from both `check` and `run`, before any lane lowers the program. A fuzz case that
+    hits this rule MUST be classified as a front-end refusal, never as a divergence: the
+    shared lane being laxer than the reference at a boundary is not a disagreement about a
+    legal program.
 
 - **2.5** The additional integer types `i8`, `i16`, `i32`, `u8`, `u16`, `u32`, `u64`, `i128`, and `u128` MUST be supported. The implicit-conversion rules of 2.4.6 and the diagnostic requirements of 2.4.7 apply to all integer types (including `usize`, `isize`, and `i64`). Explicit `as` conversions between integer types MUST follow Rust semantics for truncation, wrapping, and sign interpretation. The Python backend enforces integer cast boundaries as documented in 8.1.
 - **2.6** Integer overflow behaviour MUST be documented per backend in Section 8.1. Cross-backend parity is not required.
@@ -117,6 +122,7 @@ A requirement is marked Normative when it applies to both backends without platf
 - A test exists for 2.4.18 (`int()`/`float()` of a `Vec`, a struct, a tuple and unit are `E003` in both `check` and `run`, and a generic `int(x)` over `T` stays legal).
 - A test exists for 2.4.19 (`if nothing()` and `if c` where `c = { 1; }` are `E003` from `check`, and the lane is never asked).
 - A test exists for 2.4.20 (`s?.len()` and `"ell"?.contains(..)` on a `String` are `E014`).
+- A test exists for 2.4.21 (`v.len()` returned from an `i64` function is `E001` in both `check` and `run`, and the fuzz funnel counts the program as refused rather than as a `reference_divergence`).
 - A test exists for 2.4.17 (`int("42")`, `int("  -7  ")`, `float("3.75")` and `float("2.5e2")` agree across the reference, c99 and zig, and a non-numeric string fails with the same first line and exit status on all three).
 
 - **2.9** A failure detected while a program runs MUST be reported as a located diagnostic, not as an exception raised by the host language the backend is written in.

@@ -197,7 +197,9 @@ def test_a_program_the_front_end_refuses_is_not_a_reference_crash() -> None:
         "}\n"
     )
     outcome = fast_fuzz._run_case((0, source, "unit_while", "control_flow", ()))
-    assert outcome.status == "both_refuse", outcome.status
+    # The condition slot now refuses the program while lowering, so no lane is
+    # asked: one refusal replaces the old "both sides refused" pair.
+    assert outcome.status == "front_end_refused", outcome.status
 
 
 def test_a_lane_timeout_is_reconfirmed_before_it_counts(monkeypatch) -> None:

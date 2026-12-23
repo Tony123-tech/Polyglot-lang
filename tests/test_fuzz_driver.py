@@ -157,3 +157,86 @@ def test_the_exception_seed_covers_the_python_only_labels():
         "python:stmt_catch",
     ):
         assert any(part in key for part in seed.expects), key
+
+
+def test_emit_sampling_is_independent_of_the_deep_sample():
+    """Explore runs must be able to ask for emit credit without a build."""
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    specs = list(
+        fuzz_driver._specs(
+            6,
+            cache,
+            [],
+            fixed=None,
+            deep=False,
+            every=4,
+            sanitize=False,
+            emit_every=2,
+            emit_lanes=("c99",),
+        )
+    )
+    assert [spec[8] for spec in specs] == [
+        ("c99",),
+        (),
+        ("c99",),
+        (),
+        ("c99",),
+        (),
+    ]
+    assert all(spec[5] is False for spec in specs)
+
+
+def test_an_emit_sample_yields_the_deep_sample_slot():
+    """One case must not pay for a C build and an emit pass at once."""
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    specs = list(
+        fuzz_driver._specs(
+            6,
+            cache,
+            [],
+            fixed=None,
+            deep=True,
+            every=4,
+            sanitize=False,
+            emit_every=2,
+            emit_lanes=("c99",),
+        )
+    )
+    assert [spec[5] for spec in specs] == [True, False, False, False, True, False]
+    assert [spec[8] for spec in specs] == [(), (), ("c99",), (), (), ()]
+    assert not any(spec[5] and spec[8] for spec in specs)
+
+
+def test_a_new_harvested_seed_outweighs_a_cooled_one(tmp_path):
+    """The first pick of a harvest must be able to beat an old favourite."""
+    from pathlib import Path
+
+    from tools import fuzz_corpus
+
+    cache = fuzz_state.Cache(compiler_hash="c", targets_hash="t")
+    old = Path(tmp_path) / "old.poly"
+    new = Path(tmp_path) / "new.poly"
+    old.write_text("fn main() -> i64 { 0 }", encoding="utf-8")
+    new.write_text("fn main() -> i64 { 1 }", encoding="utf-8")
+    key = f"harvested:{old.stem}"
+    cache.seeds[key] = fuzz_state.SeedStat(key=key, picks=4)
+    picked = fuzz_corpus.harvested_weights(cache, [old, new])
+    assert picked[1] == fuzz_corpus.HARVEST_NEWCOMER
+    assert picked[0] >= fuzz_corpus.HARVEST_FLOOR
+    assert picked[1] > picked[0]
+
+
+def test_the_weighted_wheel_visits_every_seed_and_is_repeatable(tmp_path):
+    """Stride-based, so a heavy seed dominates without starving the rest."""
+    from pathlib import Path
+
+    from tools import fuzz_corpus
+
+    paths = [Path(tmp_path) / f"{name}.poly" for name in ("a", "b", "c")]
+    for path in paths:
+        path.write_text("fn main() -> i64 { 0 }", encoding="utf-8")
+    wheel = [10.0, 1.0, 1.0]
+    picks = [fuzz_corpus.pick_harvested(paths, wheel, slot) for slot in range(24)]
+    assert set(picks) == set(paths)
+    assert picks.count(paths[0]) > picks.count(paths[2])
+    assert picks == [fuzz_corpus.pick_harvested(paths, wheel, s) for s in range(24)]
