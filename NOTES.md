@@ -8173,3 +8173,45 @@ member is not a binding here at all, because namespacing owns that resolution.
 The tests pin both — `test_a_path_segment_is_not_a_use_of_the_item_binding` and
 `test_a_module_member_is_not_a_binding_of_this_walk` — so the fallback is a
 recorded limit, not a surprise.
+
+## A `void` that no compiler accepted
+
+The new `value_loops` seed exists because seven `c99:` labels had never been
+reached: `expr_for`, `expr_while`, `expr_loop`, `expr_while_let`, `expr_block`,
+`block_to_lines`, `printf_value`. Six of them need a construct in *value*
+position, and the generator had none.
+
+Writing the seed found something better than a label. `let hit = for i in
+0..limit { i };` lowered on the c99 lane to:
+
+```c
+void hit = ({ for (long long i = 0LL; i < limit; i += 1) { i; } });
+```
+
+which `cc` rejects three ways (`variable or field 'hit' declared void`, `void
+value not ignored`). The reference had already refused the same program —
+`error[E003]: type mismatch: expected i64, found ()`, because a loop's type is
+`()`, so `break out;` carries no value and `let chosen = loop { ... }` is `()`.
+The C lane took that `()` straight into the declaration and printed it.
+
+The fix is a refusal, not a lowering: there is no unit *value* in C to store, and
+`stmt_let` now raises `a loop used as a value` for `for`/`while`/`while let`/
+`loop` in an initialiser (10.307). Naming the shape is honest — the lane cannot
+emit it — and it keeps `cc`'s three errors out of the report, where they read as
+compiler bugs rather than as the missing type check they were.
+
+The seed that found it is kept, minus the value-position loops: `sum_to`,
+`countdown`, `first_some`, `scoped`, a string `println!` and a block expression.
+Both lanes print `6 0 3 5 / text / 14` for it, so it can earn those labels without
+resolving anything the language does not have.
+
+<!-- BUG: c99-loop-in-value-position-emits-void -->
+- Area: c99 lane (`compiler/lowering/codegen/c99_lane.py`, `stmt_let`)
+- Symptom: `let hit = for i in 0..limit { i };` lowered to `void hit = ({ for (...) { i; } });`, which `cc` rejects with `variable or field 'hit' declared void`; the reference refuses the same program first with `E003: type mismatch: expected i64, found ()`
+- Root: a loop's type is `()`, and `stmt_let` took the initialiser's type into the C declaration without asking whether a binding can hold it — so a type the reference rejects became invalid C instead of a named refusal
+- Fixed: true
+- Fix-commit: 33f6c9c
+- Note-section: A `void` that no compiler accepted
+- Gen-template: none
+- Template-note: the shape needs a loop in a `let` initialiser; `test_c99_refuses_a_loop_used_as_a_value` in `tests/test_lane_gaps.py` is the equivalent
+<!-- END BUG -->
