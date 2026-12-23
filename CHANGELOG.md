@@ -24,6 +24,22 @@ A rename that proves itself, and completion that knows the locals:
   snippets. One stated limit: scopes do not record line extents, so a `let`
   whose block has closed can still be offered.
 
+The bundled standard library grew by about fifty helpers:
+
+- `std:math` adds float min/max/clamp, sign and parity checks, `factorial`,
+  `fibonacci`, power-of-two helpers, floor division and remainder, and
+  `isqrt`. Fallible cases return `Option`.
+- `std:str_utils` adds character counts, ASCII/digit/letter tests,
+  character-indexed search, truncation, word splitting, centring and prefix
+  removal. Search counts characters, not bytes.
+- `std:algo` adds merging of sorted vectors, lower/upper bounds, right
+  rotation, take/drop, mean, even counts, sum of squares, partitioning,
+  order-preserving dedup and index-of-extreme.
+- `std:collections` adds `MapI64`, an insertion-ordered i64 map, and extends
+  `Counter` with `add_many`, `remove`, `values` and `merge`.
+- `docs/stdlib.md` lists the modules and the new names. Both backends run the
+  new helpers; `tests/test_stdlib.py` checks them.
+
 Hover answers "what type is this, and where did it come from":
 
 - `compiler/analysis/spans.py` is the one place an offset becomes a position and

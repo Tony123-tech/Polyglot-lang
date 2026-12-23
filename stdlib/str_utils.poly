@@ -156,3 +156,110 @@ pub fn contains_any(text: String, needles: Vec<String>) -> bool {
 pub fn count_lines(text: String) -> i64 {
     text.lines().len() as i64
 }
+
+// Unicode scalars, so a multi-byte character counts once.
+pub fn char_count(text: String) -> i64 {
+    text.chars().len() as i64
+}
+
+pub fn is_ascii_text(text: String) -> bool {
+    text.is_ascii()
+}
+
+pub fn is_digit_text(text: String) -> bool {
+    if text.is_empty() { return false; }
+    let digits = "0123456789";
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        if !digits.contains(chars[i].to_string()) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn is_alpha_text(text: String) -> bool {
+    if text.is_empty() { return false; }
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        if !letters.contains(chars[i].to_string()) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+// First occurrence as a character index, not a byte offset.
+pub fn find_char_index(text: String, needle: String) -> Option<i64> {
+    let found = text.find(needle);
+    if found.is_none() { return None; }
+    let target = match found { Some(value) => value, None => 0 };
+    let chars = text.chars();
+    let mut offset = 0;
+    let mut index = 0;
+    while index < chars.len() && offset < target {
+        offset = offset + chars[index].to_string().len();
+        index = index + 1;
+    }
+    Some(index as i64)
+}
+
+// Last occurrence as a character index, not a byte offset.
+pub fn rfind_char_index(text: String, needle: String) -> Option<i64> {
+    let found = text.rfind(needle);
+    if found.is_none() { return None; }
+    let target = match found { Some(value) => value, None => 0 };
+    let chars = text.chars();
+    let mut offset = 0;
+    let mut index = 0;
+    while index < chars.len() && offset < target {
+        offset = offset + chars[index].to_string().len();
+        index = index + 1;
+    }
+    Some(index as i64)
+}
+
+// Keep at most `width` leading characters.
+pub fn truncate_chars(text: String, width: usize) -> String {
+    let chars = text.chars();
+    if chars.len() <= width { return text; }
+    let mut out = "".to_string();
+    let mut i = 0;
+    while i < width {
+        out = format!("{}{}", out, chars[i]);
+        i = i + 1;
+    }
+    out
+}
+
+pub fn words(text: String) -> Vec<String> {
+    text.split_whitespace()
+}
+
+pub fn count_words(text: String) -> i64 {
+    words(text).len() as i64
+}
+
+pub fn pad_center(text: String, width: usize, fill: String) -> String {
+    let size = text.chars().len();
+    if size >= width || fill.is_empty() { return text; }
+    let padding = width - size;
+    let left = padding / 2;
+    let right = padding - left;
+    pad_right(pad_left(text, size + left, fill.clone()), width, fill)
+}
+
+pub fn remove_prefix(text: String, prefix: String) -> String {
+    if !text.starts_with(prefix.clone()) { return text; }
+    text.replacen(prefix, "".to_string(), 1)
+}
+
+pub fn starts_with_any(text: String, prefixes: Vec<String>) -> bool {
+    let mut i = 0;
+    while i < prefixes.len() {
+        if text.starts_with(prefixes[i].clone()) { return true; }
+        i = i + 1;
+    }
+    false
+}

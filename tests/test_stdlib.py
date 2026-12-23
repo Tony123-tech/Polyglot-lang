@@ -630,3 +630,190 @@ def test_algo_added_helpers_native_backend(native_ns):
     assert native_ns["all_equal"]([2, 2, 2]) is True
     assert native_ns["rotate_left"]([1, 2, 3, 4], 7) == [4, 1, 2, 3]
     assert native_ns["zip_sum"]([1, 2, 3], [10, 20]) == [11, 22]
+
+
+def test_math_added_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "math")
+
+    assert ns["min_f64"](-1.5, 2.0) == -1.5
+    assert ns["max_f64"](-1.5, 2.0) == 2.0
+    assert ns["clamp_f64"](5.0, 0.0, 3.0) == 3.0
+    assert ns["sign_i64"](-9) == -1
+    assert ns["sign_i64"](0) == 0
+    assert ns["sign_i64"](4) == 1
+    assert ns["is_even"](4) is True
+    assert ns["is_odd"](4) is False
+    assert ns["factorial"](5).unwrap() == 120
+    assert ns["factorial"](-1).is_none()
+    assert ns["factorial"](21).is_none()
+    assert ns["fibonacci"](10).unwrap() == 55
+    assert ns["fibonacci"](-1).is_none()
+    assert ns["is_power_of_two"](16) is True
+    assert ns["is_power_of_two"](15) is False
+    assert ns["next_power_of_two"](17).unwrap() == 32
+    assert ns["next_power_of_two"](0).is_none()
+    assert ns["log2_floor"](17).unwrap() == 4
+    assert ns["log2_floor"](0).is_none()
+    assert ns["abs_diff"](3, 9) == 6
+    assert ns["div_floor"](-7, 2).unwrap() == -4
+    assert ns["mod_floor"](-7, 2).unwrap() == 1
+    assert ns["div_floor"](1, 0).is_none()
+    assert ns["isqrt"](26).unwrap() == 5
+    assert ns["isqrt"](-1).is_none()
+
+
+def test_str_utils_more_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "str_utils")
+
+    assert ns["char_count"]("héllo") == 5
+    assert ns["is_ascii_text"]("abc") is True
+    assert ns["is_ascii_text"]("hé") is False
+    assert ns["is_digit_text"]("123") is True
+    assert ns["is_digit_text"]("12a") is False
+    assert ns["is_digit_text"]("") is False
+    assert ns["is_alpha_text"]("Abc") is True
+    assert ns["is_alpha_text"]("Ab1") is False
+    assert ns["find_char_index"]("héllo", "llo").unwrap() == 2
+    assert ns["rfind_char_index"]("abcabc", "bc").unwrap() == 4
+    assert ns["find_char_index"]("abc", "z").is_none()
+    assert ns["truncate_chars"]("héllo", 2) == "hé"
+    assert ns["truncate_chars"]("ab", 5) == "ab"
+    assert ns["words"](" a  b\tc ") == ["a", "b", "c"]
+    assert ns["count_words"]("a b c") == 3
+    assert ns["pad_center"]("ab", 6, "-") == "--ab--"
+    assert ns["pad_center"]("ab", 1, "-") == "ab"
+    assert ns["remove_prefix"]("foobar", "foo") == "bar"
+    assert ns["remove_prefix"]("bar", "foo") == "bar"
+    assert ns["starts_with_any"]("hello", ["x", "he"]) is True
+    assert ns["starts_with_any"]("hello", ["x", "yo"]) is False
+
+
+def test_algo_more_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "algo")
+
+    assert ns["merge_sorted"]([1, 3, 5], [2, 4]) == [1, 2, 3, 4, 5]
+    assert ns["merge_sorted"]([], [1]) == [1]
+    assert ns["lower_bound"]([1, 2, 2, 3], 2) == 1
+    assert ns["upper_bound"]([1, 2, 2, 3], 2) == 3
+    assert ns["rotate_right"]([1, 2, 3, 4], 1) == [4, 1, 2, 3]
+    assert ns["rotate_right"]([1, 2, 3, 4], 7) == [2, 3, 4, 1]
+    assert ns["take_values"]([1, 2, 3], 2) == [1, 2]
+    assert ns["take_values"]([1], 5) == [1]
+    assert ns["drop_values"]([1, 2, 3], 2) == [3]
+    assert ns["drop_values"]([1], 5) == []
+    assert ns["mean_f64"]([1, 2, 3]).unwrap() == 2.0
+    assert ns["mean_f64"]([]).is_none()
+    assert ns["count_even"]([1, 2, 4]) == 2
+    assert ns["sum_squares"]([1, 2, 3]) == 14
+    below, at_or_above = ns["partition"]([5, 1, 4, 2], 3)
+    assert below == [1, 2]
+    assert at_or_above == [5, 4]
+    assert ns["dedup_preserve"]([3, 1, 3, 2, 1]) == [3, 1, 2]
+    assert ns["index_of_max"]([1, 9, 3]).unwrap() == 1
+    assert ns["index_of_min"]([4, 2, 9]).unwrap() == 1
+    assert ns["index_of_max"]([]).is_none()
+
+
+def test_collections_map_and_counter_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "collections")
+
+    mapping = ns["MapI64"].new()
+    assert mapping.len() == 0
+    assert mapping.is_empty() is True
+    assert mapping.insert(1, 10).is_none()
+    assert mapping.insert(2, 20).is_none()
+    assert mapping.insert(1, 11).unwrap() == 10
+    assert mapping.get(1).unwrap() == 11
+    assert mapping.get_or(9, -1) == -1
+    assert mapping.contains_key(2) is True
+    assert mapping.keys() == [1, 2]
+    assert mapping.values() == [11, 20]
+    assert mapping.to_pairs() == [(1, 11), (2, 20)]
+    assert mapping.remove(1).unwrap() == 11
+    assert mapping.remove(1).is_none()
+    assert mapping.len() == 1
+
+    built = ns["map_from_pairs"]([(1, 2), (3, 4)])
+    assert built.get(3).unwrap() == 4
+    assert built.len() == 2
+
+    counter = ns["counter_from_names"](["x", "y", "x"])
+    assert counter.get("x") == 2
+    assert counter.len() == 2
+    counter.add_many("y", 3)
+    assert counter.get("y") == 4
+    assert counter.total() == 6
+    counter.remove("x")
+    assert counter.keys() == ["y"]
+
+    other = ns["Counter"].new()
+    other.add("y")
+    counter.merge(other)
+    assert counter.get("y") == 5
+    assert counter.values() == [5]
+
+
+@pytest.mark.native
+def test_stdlib_growth_native_backend(native_ns):
+    assert native_ns["min_f64"](-1.5, 2.0) == -1.5
+    assert native_ns["clamp_f64"](5.0, 0.0, 3.0) == 3.0
+    assert native_ns["sign_i64"](-9) == -1
+    assert native_ns["is_even"](4) is True
+    assert native_ns["factorial"](5) == 120
+    assert native_ns["factorial"](21) is None
+    assert native_ns["fibonacci"](10) == 55
+    assert native_ns["is_power_of_two"](16) is True
+    assert native_ns["next_power_of_two"](17) == 32
+    assert native_ns["log2_floor"](17) == 4
+    assert native_ns["div_floor"](-7, 2) == -4
+    assert native_ns["mod_floor"](-7, 2) == 1
+    assert native_ns["isqrt"](26) == 5
+
+    assert native_ns["char_count"]("héllo") == 5
+    assert native_ns["is_digit_text"]("123") is True
+    assert native_ns["is_digit_text"]("12a") is False
+    assert native_ns["is_alpha_text"]("Abc") is True
+    assert native_ns["find_char_index"]("héllo", "llo") == 2
+    assert native_ns["rfind_char_index"]("abcabc", "bc") == 4
+    assert native_ns["truncate_chars"]("héllo", 2) == "hé"
+    assert native_ns["words"](" a  b\tc ") == ["a", "b", "c"]
+    assert native_ns["pad_center"]("ab", 6, "-") == "--ab--"
+    assert native_ns["remove_prefix"]("foobar", "foo") == "bar"
+    assert native_ns["starts_with_any"]("hello", ["x", "he"]) is True
+
+    assert native_ns["merge_sorted"]([1, 3, 5], [2, 4]) == [1, 2, 3, 4, 5]
+    assert native_ns["lower_bound"]([1, 2, 2, 3], 2) == 1
+    assert native_ns["upper_bound"]([1, 2, 2, 3], 2) == 3
+    assert native_ns["rotate_right"]([1, 2, 3, 4], 7) == [2, 3, 4, 1]
+    assert native_ns["take_values"]([1, 2, 3], 2) == [1, 2]
+    assert native_ns["drop_values"]([1, 2, 3], 2) == [3]
+    assert native_ns["mean_f64"]([1, 2, 3]) == 2.0
+    assert native_ns["count_even"]([1, 2, 4]) == 2
+    assert native_ns["sum_squares"]([1, 2, 3]) == 14
+    below, at_or_above = native_ns["partition"]([5, 1, 4, 2], 3)
+    assert below == [1, 2]
+    assert at_or_above == [5, 4]
+    assert native_ns["dedup_preserve"]([3, 1, 3, 2, 1]) == [3, 1, 2]
+    assert native_ns["index_of_max"]([1, 9, 3]) == 1
+
+    mapping = native_ns["MapI64"]()
+    assert mapping.is_empty() is True
+    assert mapping.insert(1, 10) is None
+    assert mapping.insert(1, 11) == 10
+    assert mapping.get(1) == 11
+    assert mapping.get_or(9, -1) == -1
+    assert mapping.keys() == [1]
+    assert mapping.remove(1) == 11
+    assert mapping.remove(1) is None
+    assert native_ns["map_from_pairs"]([(1, 2), (3, 4)]).get(3) == 4
+
+    counter = native_ns["counter_from_names"](["x", "y", "x"])
+    assert counter.get("x") == 2
+    counter.add_many("y", 3)
+    assert counter.get("y") == 4
+    other = native_ns["Counter"]()
+    other.add("y")
+    counter.merge(other)
+    assert counter.get("y") == 5
+    counter.remove("x")
+    assert counter.keys() == ["y"]
