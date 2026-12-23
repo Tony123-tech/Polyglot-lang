@@ -175,9 +175,10 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 5585 passed, 0 skipped, 853 deselected
-(`pytest -q`, 5585 of 6438 collected; re-measured 2026-12-23 on a 2-core VM, which
-took fifty-nine minutes — about twenty on an 8-core VM
+**Current test status:** 5589 passed, 0 skipped, 854 deselected
+(`pytest -q`, 5589 of 6443 collected; 5585 of them passed in one full run on
+2026-12-23 at `807bac0`, which took fifty-nine minutes on a 2-core VM — about
+twenty on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they

@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=58e4d2ede1c3 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=db8e80ad5ed4 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -147,9 +147,9 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？先睇[五分鐘導覽](docs/tour.md)，再讀 [GUIDE.md](GUIDE.md) 走更長的路。
 
-**目前測試狀態：** 5585 passed, 0 skipped, 853 deselected
-（`pytest -q`，收集到 6438 個之中跑 5585 個；2026-12-23 喺 2 核 VM 上重測，`-n 2`
-用咗五十九分鐘，8 核 VM 上大約二十分鐘，`cargo`
+**目前測試狀態：** 5589 passed, 0 skipped, 854 deselected
+（`pytest -q`，收集到 6443 個之中跑 5589 個；2026-12-23 喺 `807bac0` 一次全量跑
+5585 個過，2 核 VM 上 `-n 2` 用咗五十九分鐘，8 核 VM 上大約二十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`
