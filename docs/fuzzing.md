@@ -347,6 +347,39 @@ means the lane emitted C that does not compile, and is always a candidate. Zig
 is not fuzzed: `zig build-exe` costs seconds per case, so it belongs to the
 corpus tests, not to a sweep.
 
+### Running Zig for real
+
+Emit credit is cheap; execution is what settles a lane. `tools/zig_probe.py`
+pays the build cost on a fixed sample instead of inside the sweep, so the Zig
+column can say "measured on N cases" rather than "never executed":
+
+```sh
+.venv/bin/python -m tools.zig_probe --cases 24 --artifacts build/fuzz/zig-probe24
+```
+
+For each corpus index it asks `polyglot check` first, then runs the program on
+the Python lane and on real Zig, and compares what both printed. `main() -> i64`
+prints its value on every compiled lane, so the Python side appends that value
+too; comparing bare `stdout` would read it as a Zig-only extra line. Each case
+lands in exactly one bucket, and only three of them are findings:
+
+| verdict | meaning |
+| --- | --- |
+| `agree` | both lanes printed the same thing |
+| `front_end_rejected` | `polyglot check` refuses the program, so comparing lanes says nothing |
+| `zig_refused` | the lane has no lowering for a construct; a capability gap, not a bug |
+| `mismatch` / `zig_build_failed` / `zig_emit_crash` | a defect: wrong answer, Zig that does not compile, or an escaping exception |
+
+Exit status is 1 when any of the three defect buckets is non-empty, so the tool
+can gate a release the way `fuzz_triage` does. A 24-case sample reads `agree 5`,
+`zig_refused 12`, `front_end_rejected 7` — half the corpus is not even a legal
+program, so the honest sample size for lane comparison is the agreeing plus
+refused ones. On that sample the probe found two emitter defects, both fixed: a
+trailing `unreachable;` emitted after every arm already broke the label (Zig
+rejects dead code as an error, not a warning), and a local that shadows an outer
+one, which Zig forbids outright — the lane now refuses that with a reason
+instead of emitting a program that will not build.
+
 ## Long runs, watching and triage
 
 A run that is meant to outlive a terminal publishes progress itself:
