@@ -7668,3 +7668,121 @@ looked like a missing feature rather than a formatting bug.
 - Gen-template: none
 - Template-note: the case needs a float whose spelling sits between `%g`'s threshold and Python's; `float-spellings-of-magnitude` is the template
 <!-- END BUG -->
+
+## A string is not an `Option`, and `int()` reads a whitelist
+
+The fuzz page named one bug and the name pointed at the wrong place.
+`0d96349493cf` was stored as `reference_divergence` with the reference raising
+`TypeError: int() argument must be a string ... not '_Option'`, and the obvious
+reading — a wrapper walked into `int()` — was already fixed: `_require_convertible`
+refuses an `Option` or a `Result` argument, and it does so before any lane runs.
+The saved case says otherwise. Its program never calls `int()` on a binding:
+
+```
+let s = "ell";
+let upper = s?.to_upper();
+...
+if s?.contains("a") { ... }
+```
+
+The reference lowered `n` — the result of `s?.len()` — through `_cast(n, 'i64')`,
+and the cast found an `_Option` because the chain produced one. The lane's
+`_pl_chain` produced `Some(3)`, and the two agreed about stdout until the exit
+code. So the divergence was never about conversion; the wrapper got in because
+`?.` accepted a `String` subject.
+
+**Why `?.` did.** `_check_chain_subject` asked two questions — is this a call to
+a declared function, and what does `_known_expr_type` say — and a binding made
+from a string literal answers neither: the literal's type lives on the node
+(`literal_type_name`), and a string binding is recorded in `_string_bindings`,
+not in the binding table. `let s = "ell"; s?.len()` therefore looked like an
+untyped receiver, and an untyped receiver is not judged. Both lookups are now
+consulted, so the subject resolves to `String` and the chain is `E014`. The
+regression test uses the saved case's own shape, since the mutation that found
+it was one `optional` edit away from a seed the suite already had.
+
+**`int()` had a blacklist where it needed a whitelist.** Refusing `Option` and
+`Result` left every other non-numeric type walking into CPython: `int(vec)`,
+`int(struct)`, `int((1, 2))` and `int({ 1; })` all reached the reference and all
+died with a bare `TypeError`, which the funnel reads as a divergence, not as a
+refusal. The rule is now the question a reader would ask — can this value be
+read as a number? — so `_CONVERTIBLE_NAMES` is the numeric names plus `bool`,
+`String` and `str`, and anything else is `E003` naming the type it saw. A unit
+shaped argument (`()`, an empty block, a loop, an `if` without `else`) gets its
+own sentence, because "give the block a tail" is the fix and "cannot take `Vec`"
+is not. A type variable is not evidence of a misuse: `fn g<T>(x: T) { int(x) }`
+is a promise about every instantiation, so the check reads the enclosing
+function's generics and lets it through.
+
+**A condition is a `bool`, and a block without a tail is not one.** The backlog
+had `EIf` at 66 refusals with `if condition must be bool, found ()`. Two shapes
+produced it, and neither was an emitter bug: `fn u() {}` used as `if u()`, and
+`let c = { 1; }; if c`. The first needed the declaration — a signature carries
+`None` for both "answers unit" and "not annotated", and only the body's tail
+tells them apart — and the second needed block inference to stop answering the
+last statement's type. `_declared_unit_source` reads the declaration, the
+`ast.Block` branch answers unit when there is no tail, and `if`/`while` now
+infer the condition *before* unifying it with `bool`, so the specific sentence
+survives instead of being replaced by a generic `type mismatch`.
+
+**The biggest backlog row was not a backlog row.** `EMethod` sat at 1,090
+refusals under `emitter`, next to a file to edit. Sampling the generator shows
+what those cases are: `impl Box { fn doubled(self) }` called on `Option<Box>`,
+and `a.x()` where `a` has no type at all. The first is a program `check` already
+rejects, and the second cannot be judged by any pass below the front end because
+the receiver never carried a type. Only after the sample did the report gain a
+`typing` category and a per-reason histogram: one node can be refused for two
+reasons, and a row that blames one of them sends the reader to the wrong file.
+`EMethod` now reads `typing (by-design 43 + emitter 12)`, and the 12 are the
+honest remainder — a member that does not exist on a receiver whose type is
+known, which `check` still lets through and the reference catches with
+`AttributeError`. Closing that means a member table for the scalar surfaces,
+which is a language decision, not a branch.
+
+**The generator was making cases no compiler can judge.** Mutation applied
+`optional` and `try` to any base, including a base with no wrapper in it, which
+is where `a.x()` on an untyped `a` came from. Those two mutations now apply only
+to text that already mentions `Some(`, `None`, `Option`, `Ok(`, `Err(`,
+`Result` or `unwrap`, and a new seed walks the conversion paths that are legal:
+`unwrap_or`, two `match` arms, and `int()` on each result. Fifty-eight seeds
+agree in baseline.
+
+**The page keeps its runs.** `report.md` used to describe one sweep, and the
+campaign page was the only place two sweeps met. The run page now accumulates:
+`report-runs.json` holds every run's numbers and section, the page is rebuilt
+from it, totals cover all runs, and the oldest sections past twelve keep their
+numbers but lose their prose. A page written before this change has no run list
+behind it, so it is kept as `report.md.bak` rather than parsed back out of
+prose. `--no-append-report` runs without touching a page, and `--report-summary`
+prints both pages, because a reader opens the report, not a mode.
+
+<!-- BUG: optional-chain-on-a-string -->
+- Area: front end (`backends/python/translator.py`, `_check_chain_subject`)
+- Symptom: `let s = "ell"; s?.len()` was accepted, the chain produced an `Option`, and the reference raised `TypeError: int() argument must be ... not '_Option'` where the lane printed `Some(3)`; fuzz stored it as `reference_divergence 0d96349493cf`
+- Root: the subject check consulted the call table and the binding table only, and a string literal's type lives on the node while a string binding lives in `_string_bindings`
+- Fixed: true
+- Fix-commit: fdaf557
+- Note-section: A string is not an `Option`, and `int()` reads a whitelist
+- Gen-template: option_conversion_paths
+<!-- END BUG -->
+
+<!-- BUG: conversion-of-a-non-number -->
+- Area: front end (`compiler/types/framework.py`, `_require_convertible`)
+- Symptom: `int(vec)`, `int(my_struct)`, `int((1, 2))` and `int({ 1; })` passed `check` and died inside the reference with a bare `TypeError`
+- Root: the check listed the two wrapper types it refused, so every other non-numeric type was allowed by omission
+- Fixed: true
+- Fix-commit: fdaf557
+- Note-section: A string is not an `Option`, and `int()` reads a whitelist
+- Gen-template: option_conversion_paths
+<!-- END BUG -->
+
+<!-- BUG: unit-in-a-condition -->
+- Area: front end (`compiler/types/framework.py`, `_require_condition` and block inference)
+- Symptom: `fn u() {} if u() { .. }` and `let c = { 1; }; if c { .. }` passed `check`, and the Python lane refused them with `if condition must be bool, found ()`; the backlog counted 66 such refusals as an emitter hole
+- Root: a block without a tail answered its last statement's type, and a signature cannot tell "answers unit" from "not annotated", so the condition slot had nothing to report
+- Fixed: true
+- Fix-commit: fdaf557
+- Note-section: A string is not an `Option`, and `int()` reads a whitelist
+- Gen-template: none
+- Template-note: the case needs a unit-valued condition, by call or by block binding; `test_a_call_that_answers_unit_is_refused_as_a_condition` and `test_a_block_without_a_tail_binds_unit_not_bool` are the templates
+<!-- END BUG -->
