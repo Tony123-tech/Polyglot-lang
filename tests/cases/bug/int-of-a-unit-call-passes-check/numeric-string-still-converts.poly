@@ -1,0 +1,6 @@
+// bug: int-of-a-unit-call-passes-check
+// template: conversion_of_a_non_number
+// expect: stdout ['42']
+fn main() {
+    println!("{}", int("42"));
+}

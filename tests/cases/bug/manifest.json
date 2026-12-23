@@ -895,6 +895,64 @@
       },
       "control": true,
       "file": "tests/cases/bug/conversion-of-a-non-number/numeric-string-still-converts.poly"
+    },
+    {
+      "id": "int-of-a-unit-call-passes-check.vec-is-refused",
+      "bug": "int-of-a-unit-call-passes-check",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/int-of-a-unit-call-passes-check/vec-is-refused.poly"
+    },
+    {
+      "id": "int-of-a-unit-call-passes-check.struct-is-refused",
+      "bug": "int-of-a-unit-call-passes-check",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/int-of-a-unit-call-passes-check/struct-is-refused.poly"
+    },
+    {
+      "id": "int-of-a-unit-call-passes-check.tuple-is-refused",
+      "bug": "int-of-a-unit-call-passes-check",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/int-of-a-unit-call-passes-check/tuple-is-refused.poly"
+    },
+    {
+      "id": "int-of-a-unit-call-passes-check.unit-is-refused",
+      "bug": "int-of-a-unit-call-passes-check",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "error": "E003",
+        "known_failure": false
+      },
+      "file": "tests/cases/bug/int-of-a-unit-call-passes-check/unit-is-refused.poly"
+    },
+    {
+      "id": "int-of-a-unit-call-passes-check.numeric-string-still-converts",
+      "bug": "int-of-a-unit-call-passes-check",
+      "template": "conversion_of_a_non_number",
+      "kind": "program",
+      "expectation": {
+        "stdout": [
+          "42"
+        ],
+        "known_failure": false
+      },
+      "control": true,
+      "file": "tests/cases/bug/int-of-a-unit-call-passes-check/numeric-string-still-converts.poly"
     }
   ]
 }

@@ -7894,3 +7894,46 @@ Checked end to end rather than by unit test alone: a page carrying
 `build/fuzz/cases/reference_divergence_0d96349493cf` — which now reports
 `fixed … reference_refused`, `0 of 1 cases still fail` — it reads
 `distinct bugs: **1** (0 still open)` with the bug's row flipped to `fixed`.
+
+<!-- BUG: int-of-a-unit-call-passes-check -->
+- Area: front end (`compiler/types/framework.py`, `_conversion_source_is_unit`)
+- Symptom: `fn nothing() {}` and `int(nothing())` passed `check` with exit 0 and then failed `run` inside the reference with `TypeError: int() argument must be … not NoneType`; the corner-case generator could not pin the diagnostic code because there was none
+- Root: the unit shapes were recognised syntactically (`()`, a block without a tail, a loop, an `if` without `else`), and a call to a function declared without a return type is none of those, so the conversion fell through to the translator
+- Fixed: true
+- Fix-commit: 88a053e
+- Note-section: A call that declares no return type answers unit
+- Gen-template: conversion_of_a_non_number
+<!-- END BUG -->
+
+## A call that declares no return type answers unit
+
+`check` and `run` are supposed to agree about which programs exist. They
+disagreed about one: `fn nothing() {}` followed by `int(nothing())` exited 0
+from `check` and died in `run` with a host `TypeError`, which is the shape
+2.4.16 to 2.4.18 were written to remove.
+
+The conversion check refuses a value that has no numeric reading by looking at
+the shape of the argument, because the inferrer answers `None` both for "this
+is unit" and for "I have not worked this out yet". The shapes it knew were a
+unit literal, a block without a tail, a loop, and an `if` without an `else`;
+a call was not one of them, so `int(nothing())` looked like an expression
+nobody had typed yet and was left alone. It is not: a function declared
+without a return type answers `()`, and a `print` family call does the same,
+so both are now unit by declaration and the argument is refused with `E003`
+before any backend sees it.
+
+The corner-case work is what surfaced it. Two records from the previous round
+named `option_conversion_paths` as their `Gen-template`, which is a seed name,
+not a template: `make corner-cases-check` fails on a name it cannot expand, and
+it had been failing since those records landed. Both records now name real
+templates — `chain_on_a_string_subject` and `conversion_of_a_non_number` — and
+the templates write the same cases a hand-written regression would: the two
+literal and binding forms of `s?.len()`, the four non-numeric conversions, and
+a control case beside each so a passing suite says the refusal is narrow and
+not a blanket `int()` ban.
+
+That generator also ran its programs straight into the backend, so a case
+could only observe what the translator raised. It now applies the same
+precheck `run` and `check` share, which is why `int(nothing())` failed there
+first: with the gate in place the case reported the `TypeError` instead of
+`E003`, and the hole in the shape table was the reason.

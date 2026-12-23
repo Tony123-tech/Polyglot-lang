@@ -1,0 +1,7 @@
+// bug: int-of-a-unit-call-passes-check
+// template: conversion_of_a_non_number
+// expect: stdout None
+fn main() -> i64 {
+    let v: Vec<i64> = Vec::new();
+    int(v)
+}

@@ -1,0 +1,9 @@
+// bug: int-of-a-unit-call-passes-check
+// template: conversion_of_a_non_number
+// expect: stdout None
+struct Point { x: i64 }
+
+fn main() -> i64 {
+    let p = Point { x: 1 };
+    int(p)
+}
