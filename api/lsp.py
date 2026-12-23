@@ -372,6 +372,48 @@ def _declaration_location(uri: str, symbol: Symbol) -> dict[str, Any]:
     return {"uri": uri, "range": _declaration_range(symbol)}
 
 
+def _binding_of(text: str, position: dict[str, Any]) -> Any:
+    """The scope-aware binding under the cursor, or `None`.
+
+    `Symbol` knows module-level declarations only, so a local `let` had no
+    definition to jump to and a rename had to be lexical across the whole file.
+    `compiler.analysis.scope` answers which binding a use means; this is the one
+    place the LSP asks it, so definition, references and rename agree.
+    """
+    found = _token_at(text, position)
+    if found is None:
+        return None
+    _word, line, col = found
+    try:
+        program = _parse_document(text)
+        from compiler.analysis.scope import binding_at
+
+        return binding_at(program, line, col + 1)
+    except Exception:
+        return None
+
+
+def _name_range(name: str, line: int, col: int) -> dict[str, Any]:
+    return {
+        "start": {"line": line - 1, "character": col - 1},
+        "end": {"line": line - 1, "character": col - 1 + len(name)},
+    }
+
+
+def _binding_ranges(
+    binding: Any, include_declaration: bool = True
+) -> list[dict[str, Any]]:
+    """Every position that spells this binding, declaration first by source order."""
+    ranges: list[dict[str, Any]] = []
+    position = binding.position()
+    if include_declaration and position is not None:
+        ranges.append(_name_range(binding.name, position[0], position[1]))
+    for use in binding.uses:
+        ranges.append(_name_range(binding.name, use.line, use.col))
+    ranges.sort(key=lambda item: (item["start"]["line"], item["start"]["character"]))
+    return ranges
+
+
 def _token_at(text: str, position: dict[str, Any]) -> tuple[str, int, int] | None:
     """The word under the cursor plus its 1-based line and 0-based column."""
     offset = _position_to_offset(text, position)
@@ -1196,6 +1238,7 @@ def handle_request(
             "capabilities": {
                 "textDocumentSync": 1,
                 "definitionProvider": True,
+                "referencesProvider": True,
                 "hoverProvider": True,
                 "documentSymbolProvider": True,
                 "codeLensProvider": {"resolveProvider": True},
@@ -1284,10 +1327,27 @@ def handle_request(
         uri = _text_document_uri(params)
         text = state.documents.get(uri, "")
         position = params.get("position", {})
+        # A local binding is invisible to the module symbol table, and it also
+        # shadows it, so the scope answer has to be asked first.
+        binding = _binding_of(text, position)
+        if binding is not None and binding.kind != "item" and binding.position():
+            line, col = binding.position()
+            return {"uri": uri, "range": _name_range(binding.name, line, col)}
         resolved = _resolve_at(text, position)
         if resolved:
             return _declaration_location(uri, resolved[0])
         return _imported_definition(uri, text, position)
+
+    if method == "textDocument/references":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        binding = _binding_of(text, params.get("position", {}))
+        if binding is None:
+            return []
+        include = bool((params.get("context") or {}).get("includeDeclaration", True))
+        return [
+            {"uri": uri, "range": span} for span in _binding_ranges(binding, include)
+        ]
 
     if method == "textDocument/hover":
         uri = _text_document_uri(params)
@@ -1336,10 +1396,23 @@ def handle_request(
     if method == "textDocument/rename":
         uri = _text_document_uri(params)
         text = state.documents.get(uri, "")
-        name = _symbol_name_at(text, params.get("position", {}))
+        position = params.get("position", {})
+        name = _symbol_name_at(text, position)
         new_name = str(params.get("newName", ""))
         if not name or not new_name or not re.fullmatch(r"[A-Za-z_][\w]*", new_name):
             return None
+        binding = _binding_of(text, position)
+        if binding is not None and binding.kind != "item":
+            # The use list is the rename: a shadowed name in a sibling scope is
+            # a different binding, so it must not be rewritten.
+            return {
+                "changes": {
+                    uri: [
+                        {"range": span, "newText": new_name}
+                        for span in _binding_ranges(binding, True)
+                    ]
+                }
+            }
         ranges = _identifier_positions(text, name)
         if not ranges:
             return None

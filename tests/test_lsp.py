@@ -860,3 +860,139 @@ fn main() -> i64 {
 def test_initialize_advertises_document_color() -> None:
     capabilities = handle_request(ServerState(), "initialize", {})["capabilities"]
     assert capabilities["colorProvider"] is True
+
+
+TWO_LOCALS = """\
+fn a() -> i64 {
+    let x: i64 = 1;
+    x + 1
+}
+fn b() -> i64 {
+    let x: i64 = 2;
+    x * 2
+}
+fn main() -> i64 { a() + b() }
+"""
+
+
+def test_definition_on_a_local_variable_finds_its_let() -> None:
+    state = _open(TWO_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/definition",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 6, "character": 4},
+        },
+    )
+
+    assert result == {
+        "uri": "file:///main.poly",
+        "range": {
+            "start": {"line": 5, "character": 8},
+            "end": {"line": 5, "character": 9},
+        },
+    }
+
+
+def test_references_lists_the_binding_this_use_means() -> None:
+    state = _open(TWO_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/references",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 6, "character": 4},
+            "context": {"includeDeclaration": True},
+        },
+    )
+
+    lines = [
+        (item["range"]["start"]["line"], item["range"]["start"]["character"])
+        for item in result
+    ]
+    assert lines == [(5, 8), (6, 4)]
+
+
+def test_rename_rewrites_only_the_binding_under_the_cursor() -> None:
+    state = _open(TWO_LOCALS)
+    result = handle_request(
+        state,
+        "textDocument/rename",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 6, "character": 4},
+            "newName": "y",
+        },
+    )
+
+    spans = result["changes"]["file:///main.poly"]
+    assert spans == [
+        {
+            "range": {
+                "start": {"line": 5, "character": 8},
+                "end": {"line": 5, "character": 9},
+            },
+            "newText": "y",
+        },
+        {
+            "range": {
+                "start": {"line": 6, "character": 4},
+                "end": {"line": 6, "character": 5},
+            },
+            "newText": "y",
+        },
+    ]
+
+
+def test_rename_of_a_function_stays_program_wide() -> None:
+    state = _open()
+    result = handle_request(
+        state,
+        "textDocument/rename",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 0, "character": 4},
+            "newName": "sum",
+        },
+    )
+
+    spans = result["changes"]["file:///main.poly"]
+    assert [span["range"]["start"]["line"] for span in spans] == [0, 1]
+
+
+def test_references_on_a_name_no_scope_binds_is_empty() -> None:
+    state = _open('fn main() -> i64 { println!("hi"); 0 }\n')
+    result = handle_request(
+        state,
+        "textDocument/references",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 0, "character": 20},
+            "context": {"includeDeclaration": True},
+        },
+    )
+
+    assert result == []
+
+
+def test_references_on_a_function_lists_declaration_and_calls() -> None:
+    state = _open()
+    result = handle_request(
+        state,
+        "textDocument/references",
+        {
+            "textDocument": {"uri": "file:///main.poly"},
+            "position": {"line": 1, "character": 20},
+            "context": {"includeDeclaration": True},
+        },
+    )
+
+    lines = [item["range"]["start"]["line"] for item in result]
+    assert lines == [0, 1]
+
+
+def test_initialize_advertises_references() -> None:
+    state = ServerState()
+    result = handle_request(state, "initialize", {"capabilities": {}})
+    assert result["capabilities"]["referencesProvider"] is True

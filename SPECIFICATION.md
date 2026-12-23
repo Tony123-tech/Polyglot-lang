@@ -1328,6 +1328,20 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.306** The same walk answers which binding a resolving identifier means.
+  `compiler/analysis/scope.py` records one `Binding` per binder — module
+  declaration (`item`), parameter (`param`), type parameter (`generic`), `catch`
+  handler name (`catch`), and every `let`/`for`/`match` arm/`if let`/`while let`/
+  `guard let` binder (`local`) — and appends to it every `Ident` the walk resolves
+  to it, so a shadowed name is two bindings with disjoint use lists rather than
+  one name. `bindings()` returns them and `binding_at(line, column)` answers a
+  1-based position, which is what the language server asks: `definition` on a
+  local goes to its binder, `references` lists exactly that binding's uses, and
+  `rename` rewrites only the binding under the cursor. Two limits are stated
+  rather than hidden: an `item` binding's uses exclude `Path` segments, so an
+  item rename keeps the lexical, whole-file behaviour; and a `mod` member is not
+  a binding of this walk, because namespacing owns that resolution. See 10.305,
+  11.80.
 - **10.305** The scope walk behind the python lane's identifier check reads the
   parsed tree, so three surfaces are outside it by construction: a braced
   macro's payload, which `MacroCall.args` carries as token text (`select!` arms,
@@ -1335,8 +1349,9 @@ This section is normative. Each entry MUST reference the requirement or platform
   which the namespace pass answers and the scope chain does not; and a type
   position, which is a separate namespace and is not read at all. A name a later
   pass rewrites keeps the older, program-wide answer, so the check can only
-  refuse more than before. Nothing here is a rename: the walk says which `Ident`
-  resolves to nothing, not which binding a resolving one refers to.
+  refuse more than before. The walk also says which binding a resolving `Ident`
+  refers to (10.306); the two answers come from one traversal, so a refusal and a
+  rename cannot disagree about which scope they mean.
 - **10.304** Method lookup on the python lane follows `impl Deref` one step at
   a time, up to four: a call whose receiver type does not declare the name is
   resolved on the `Target` the program wrote, and a name the receiver type does
@@ -2208,6 +2223,16 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.80** The scope walk now answers *which* binding a use means, and the
+  language server uses that answer. `definition` on a local variable used to
+  return nothing — `Symbol` knows module declarations only — and `rename` had to
+  rewrite every identifier of that spelling in the file, which is wrong the
+  moment two functions each declare `x`. `bindings()` gives each binder its own
+  use list, so `definition` jumps to the `let`, `references` lists exactly the
+  uses of the clicked binding, and `rename` rewrites only those; a function or
+  type still renames lexically, because its uses include `Path` segments the walk
+  does not read. `referencesProvider` is advertised for the first time. See
+  10.306, 11.79.
 - **11.79** The python lane's identifier check is scope-aware. The program-wide
   name set could not tell that `w` is bound in one function and used in another,
   so `fn width() { let w = 4; }` and `fn main() { println!("{}", w); }` passed

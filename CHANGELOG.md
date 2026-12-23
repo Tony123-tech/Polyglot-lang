@@ -1,5 +1,18 @@
 # Changelog
 
+Navigation answers "which `x`" instead of "some `x`":
+
+- `compiler/analysis/scope.py` keeps one `Binding` per binder and, for each, the
+  identifiers that resolve to it. A shadowed name is two bindings with disjoint
+  use lists, not one name used twice. `bindings()` returns them and
+  `binding_at(line, column)` answers a 1-based position.
+- the language server uses it: `definition` on a local variable now finds its
+  `let` (it used to work for module declarations only), `references` lists the
+  clicked binding's uses, and `rename` rewrites only that binding instead of
+  every identifier of the same spelling in the file. `referencesProvider` is
+  advertised. A function or type still renames lexically, because a `Path`
+  segment (`pkg::name`) is not a use the scope walk reads.
+
 A replay can now change a bug's row, and a seed is one line however often it is
 harvested:
 
