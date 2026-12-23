@@ -1100,7 +1100,9 @@ class ZigLane(Lane):
         try:
             self.c_type(owner, "impl target")
         except NotLowered as error:
-            raise self.fail(f"extension methods on {owner.text}: {error}", item) from None
+            raise self.fail(
+                f"extension methods on {owner.text}: {error}", item
+            ) from None
         return owner.text
 
     def self_type(self, owner: Ty, node: irl.Node) -> str:

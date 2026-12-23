@@ -144,10 +144,7 @@ def test_a_program_the_cli_refuses_never_becomes_a_divergence():
     fast_fuzz._init_worker(0)
     verdict = fuzz_oracles.evaluate(
         0,
-        "fn main() {\n"
-        "    let a: Option<i64> = Some(1);\n"
-        "    println(int(a));\n"
-        "}\n",
+        "fn main() {\n    let a: Option<i64> = Some(1);\n    println(int(a));\n}\n",
         name="conversion_wrapper",
         feature="conversion",
     )
@@ -182,9 +179,7 @@ def test_an_emit_only_lane_credits_its_labels_and_nothing_else():
     fast_fuzz._init_worker(0)
     seed = fuzz_targets.SEEDS[0]
     plain = fuzz_oracles.evaluate(0, seed.source, name=seed.name)
-    emitted = fuzz_oracles.evaluate(
-        0, seed.source, name=seed.name, emit_lanes=("c99",)
-    )
+    emitted = fuzz_oracles.evaluate(0, seed.source, name=seed.name, emit_lanes=("c99",))
     assert emitted.status == plain.status
     assert emitted.extra["emit"] == ["c99: ok"]
     assert emitted.emit_hits, "c99 lowering of a whole program must touch something"
@@ -213,9 +208,7 @@ def test_an_unknown_emit_lane_is_recorded_not_raised():
     fast_fuzz._init_worker(0)
     seed = fuzz_targets.SEEDS[0]
     plain = fuzz_oracles.evaluate(0, seed.source, name=seed.name)
-    asked = fuzz_oracles.evaluate(
-        0, seed.source, name=seed.name, emit_lanes=("nope",)
-    )
+    asked = fuzz_oracles.evaluate(0, seed.source, name=seed.name, emit_lanes=("nope",))
     assert asked.status == plain.status
     assert asked.extra["emit"][0].startswith("nope: ")
     assert asked.emit_hits == ()

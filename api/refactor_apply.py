@@ -94,18 +94,14 @@ def apply_extraction(text: str, suggestion: Suggestion) -> tuple[str, str]:
     occurrences = tuple(sorted(set(occurrences)))
     counts = {count for _line, count in occurrences}
     if len(counts) != 1 or counts.pop() < MIN_SEQUENCE:
-        raise ApplyRefused(
-            "the occurrences cover different numbers of statements"
-        )
+        raise ApplyRefused("the occurrences cover different numbers of statements")
 
     lines = text.split("\n")
     # Every occurrence must name the same text; a shape match that is not the
     # same text would need a parameter, which is the free-variable case again.
     blocks = [_block_text(lines, line, count) for line, count in occurrences]
     if len(set(blocks)) != 1:
-        raise ApplyRefused(
-            "the occurrences have the same shape but not the same text"
-        )
+        raise ApplyRefused("the occurrences have the same shape but not the same text")
     block = blocks[0]
     if any(word in block for word in ("return", "break", "continue")):
         raise ApplyRefused("the block leaves its own block; a call cannot")

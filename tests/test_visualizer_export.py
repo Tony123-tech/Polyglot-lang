@@ -10,8 +10,6 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import pytest
-
 from api.cli import main
 from api.visualizer_export import render_explain, render_svg
 
@@ -35,7 +33,19 @@ fn main() -> i64 {
 
 def test_svg_is_valid_xml_and_names_the_program(tmp_path):
     path = tmp_path / "ast.svg"
-    assert main(["visualizer", "--export", "svg", _write(tmp_path, SIMPLE), "--out", str(path)]) == 0
+    assert (
+        main(
+            [
+                "visualizer",
+                "--export",
+                "svg",
+                _write(tmp_path, SIMPLE),
+                "--out",
+                str(path),
+            ]
+        )
+        == 0
+    )
 
     root = ET.parse(path).getroot()
     labels = [node.text for node in root.iter() if node.tag.endswith("text")]

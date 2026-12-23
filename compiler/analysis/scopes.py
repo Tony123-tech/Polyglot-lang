@@ -114,8 +114,7 @@ class SourceIndex:
             token for token in lex(source) if token.type is not TokenType.EOF
         ]
         self._by_start: dict[tuple[int, int], int] = {
-            (token.line, token.col): index
-            for index, token in enumerate(self.tokens)
+            (token.line, token.col): index for index, token in enumerate(self.tokens)
         }
 
     def line_start_offset(self, line: int) -> int:
@@ -205,9 +204,7 @@ class SourceIndex:
                     return index
         return None
 
-    def block_braces(
-        self, block: ast.Block
-    ) -> tuple[int, int, int, int] | None:
+    def block_braces(self, block: ast.Block) -> tuple[int, int, int, int] | None:
         """Return ``(open_start, open_end, close_start, close_end)``."""
         index = self.token_index_at(block.line, block.col)
         if index is None:
@@ -261,9 +258,7 @@ class SourceIndex:
         start = self.offset(stmt.line, stmt.col)
         return (start, start)
 
-    def _semicolon_statement_span(
-        self, line: int, col: int
-    ) -> tuple[int, int] | None:
+    def _semicolon_statement_span(self, line: int, col: int) -> tuple[int, int] | None:
         index = self.token_index_at(line, col)
         if index is None:
             return None
@@ -474,9 +469,7 @@ class OpaqueMacro:
 
 
 class _Builder:
-    def __init__(
-        self, program: ast.Program, source: str | None
-    ) -> None:
+    def __init__(self, program: ast.Program, source: str | None) -> None:
         self.program = program
         self.source = source
         self.index = SourceIndex(source) if source is not None else None
@@ -490,7 +483,9 @@ class _Builder:
         self._current_owner: str | None = None
         self._current_function: str | None = None
         self._scope_stack: list[int] = []
-        self.global_scope = self.new_scope("global", None, None, 0, len(source) if source else None)
+        self.global_scope = self.new_scope(
+            "global", None, None, 0, len(source) if source else None
+        )
 
     # -- scopes / bindings -------------------------------------------------
 
@@ -696,14 +691,13 @@ class _Builder:
         span_override: tuple[int, int] | None = None,
     ) -> Reference:
         span = span_override
-        if span is None:
-            if self.index is not None:
-                node_span = getattr(node, "span", None)
-                if isinstance(node_span, (tuple, list)) and len(node_span) == 2:
-                    span = (int(node_span[0]), int(node_span[1]))
-                else:
-                    start = self.index.offset(node.line, node.col)
-                    span = (start, start + len(name))
+        if span is None and self.index is not None:
+            node_span = getattr(node, "span", None)
+            if isinstance(node_span, (tuple, list)) and len(node_span) == 2:
+                span = (int(node_span[0]), int(node_span[1]))
+            else:
+                start = self.index.offset(node.line, node.col)
+                span = (start, start + len(name))
         binding = self.resolve(name, scope_id)
         reference = Reference(
             id=self._next_reference,
@@ -744,9 +738,7 @@ class _Builder:
                 line=item.line,
                 col=item.col,
                 ident_span=ident,
-                declaration_span=(
-                    self.index.item_span(item) if self.index else None
-                ),
+                declaration_span=(self.index.item_span(item) if self.index else None),
                 node=item,
                 statement=item,
                 owner=None,
@@ -904,9 +896,7 @@ class _Builder:
                     param.pattern,
                     scope_id,
                     "param",
-                    mutable=bool(
-                        getattr(param.pattern, "mutable", False)
-                    ),
+                    mutable=bool(getattr(param.pattern, "mutable", False)),
                     type_node=param.ty,
                     initializer=param.default,
                     node=param,
@@ -987,9 +977,7 @@ class _Builder:
         elif isinstance(stmt, ast.CatchBlock):
             self.walk_block(stmt.body, scope_id, scope_kind="catch-body")
             span = (
-                self._block_scope_span(stmt.handler)
-                if self.index is not None
-                else None
+                self._block_scope_span(stmt.handler) if self.index is not None else None
             )
             handler_scope = self.new_scope(
                 "catch-handler",
@@ -1060,10 +1048,7 @@ class _Builder:
             return
         elif isinstance(expr, ast.Block):
             self.walk_block(expr, scope_id)
-        elif isinstance(expr, ast.Assign):
-            self._mark_target(expr.target, scope_id)
-            self.walk_expr(expr.value, scope_id)
-        elif isinstance(expr, ast.CompoundAssign):
+        elif isinstance(expr, (ast.Assign, ast.CompoundAssign)):
             self._mark_target(expr.target, scope_id)
             self.walk_expr(expr.value, scope_id)
         elif isinstance(expr, ast.Unary):
@@ -1092,15 +1077,13 @@ class _Builder:
         elif isinstance(expr, ast.OptChain):
             self.walk_expr(expr.base, scope_id)
             for step_kind, payload in expr.steps:
-                if step_kind == "call":
-                    if isinstance(payload, tuple):
-                        name, args = payload
-                        if isinstance(args, (list, tuple)):
-                            for arg in args:
-                                self.walk_expr(arg, scope_id)
-                elif step_kind == "index":
-                    if isinstance(payload, ast.Expr):
-                        self.walk_expr(payload, scope_id)
+                if step_kind == "call" and isinstance(payload, tuple):
+                    _called, args = payload
+                    if isinstance(args, (list, tuple)):
+                        for arg in args:
+                            self.walk_expr(arg, scope_id)
+                elif step_kind == "index" and isinstance(payload, ast.Expr):
+                    self.walk_expr(payload, scope_id)
         elif isinstance(expr, ast.StructUpdate):
             self.walk_expr(expr.base, scope_id)
             for _name, value in expr.fields:
@@ -1137,27 +1120,19 @@ class _Builder:
             self.bind_pattern(
                 expr.pattern, then_scope, "if-let", node=expr, statement=expr
             )
-            self.walk_block(
-                expr.then_block, then_scope, reuse_scope=True
-            )
+            self.walk_block(expr.then_block, then_scope, reuse_scope=True)
             self._walk_else(expr.else_branch, scope_id)
         elif isinstance(expr, ast.MatchExpr):
             self.walk_expr(expr.scrutinee, scope_id)
             for arm in expr.arms:
-                arm_scope = self.new_scope(
-                    "match-arm", scope_id, self._current_owner
-                )
+                arm_scope = self.new_scope("match-arm", scope_id, self._current_owner)
                 self.bind_pattern(arm.pattern, arm_scope, "match", node=arm)
                 if arm.guard is not None:
                     self.walk_expr(arm.guard, arm_scope)
                 self.walk_expr(arm.body, arm_scope)
         elif isinstance(expr, ast.For):
             self.walk_expr(expr.iter, scope_id)
-            span = (
-                self._block_scope_span(expr.body)
-                if self.index is not None
-                else None
-            )
+            span = self._block_scope_span(expr.body) if self.index is not None else None
             loop_scope = self.new_scope(
                 "for",
                 scope_id,
@@ -1172,11 +1147,7 @@ class _Builder:
             self.walk_block(expr.body, scope_id, scope_kind="loop-body")
         elif isinstance(expr, ast.WhileLet):
             self.walk_expr(expr.value, scope_id)
-            span = (
-                self._block_scope_span(expr.body)
-                if self.index is not None
-                else None
-            )
+            span = self._block_scope_span(expr.body) if self.index is not None else None
             loop_scope = self.new_scope(
                 "while-let",
                 scope_id,
@@ -1235,18 +1206,16 @@ class _Builder:
             self.walk_block(expr.block, scope_id, scope_kind="try")
         elif isinstance(expr, (ast.CatchBlock,)):
             self.walk_stmt(expr, scope_id)  # type: ignore[arg-type]
-        elif isinstance(expr, (ast.Return, ast.Break)):
-            if expr.value is not None:
-                self.walk_expr(expr.value, scope_id)
-        elif isinstance(expr, ast.Yield):
+        elif isinstance(expr, (ast.Return, ast.Break, ast.Yield)):
             if expr.value is not None:
                 self.walk_expr(expr.value, scope_id)
         elif isinstance(expr, ast.YieldFrom):
             self.walk_expr(expr.value, scope_id)
         elif isinstance(expr, ast.Paren):
             self.walk_expr(expr.inner, scope_id)
-        elif isinstance(expr, (ast.Await, ast.Try, ast.OptionSome,
-                               ast.ResultOk, ast.ResultErr)):
+        elif isinstance(
+            expr, (ast.Await, ast.Try, ast.OptionSome, ast.ResultOk, ast.ResultErr)
+        ):
             self.walk_expr(expr.expr if hasattr(expr, "expr") else expr.value, scope_id)  # type: ignore[attr-defined]
         elif isinstance(expr, (ast.OptionNone, ast.Continue)):
             return
@@ -1262,9 +1231,10 @@ class _Builder:
                 self._walk_unknown(value, scope_id)
 
     def _walk_unknown(self, value: Any, scope_id: int) -> None:
-        if isinstance(value, ast.Pattern) or isinstance(
+        if isinstance(
             value,
             (
+                ast.Pattern,
                 ast.TypeName,
                 ast.TypeRef,
                 ast.TypeSlice,
@@ -1284,7 +1254,9 @@ class _Builder:
                 self._walk_unknown(item, scope_id)
 
     def _walk_else(
-        self, branch: ast.Expr | ast.Block | ast.IfExpr | ast.IfLet | None, scope_id: int
+        self,
+        branch: ast.Expr | ast.Block | ast.IfExpr | ast.IfLet | None,
+        scope_id: int,
     ) -> None:
         if branch is None:
             return
@@ -1317,9 +1289,7 @@ class ScopeModel:
         self.index = SourceIndex(source) if source is not None else None
 
     @classmethod
-    def analyze(
-        cls, program: ast.Program, source: str | None = None
-    ) -> "ScopeModel":
+    def analyze(cls, program: ast.Program, source: str | None = None) -> ScopeModel:
         builder = _Builder(program, source)
         builder.build()
         return cls(
@@ -1331,7 +1301,7 @@ class ScopeModel:
         )
 
     @classmethod
-    def from_source(cls, source: str) -> "ScopeModel":
+    def from_source(cls, source: str) -> ScopeModel:
         return cls.analyze(parse(lex(source)), source)
 
     @property
@@ -1383,13 +1353,19 @@ class ScopeModel:
 
     def reference_at(self, offset: int) -> Reference | None:
         for reference in self.references:
-            if reference.span is not None and reference.span[0] <= offset < reference.span[1]:
+            if (
+                reference.span is not None
+                and reference.span[0] <= offset < reference.span[1]
+            ):
                 return reference
         return None
 
     def binding_at_offset(self, offset: int) -> Binding | None:
         for binding in self.bindings:
-            if binding.ident_span is not None and binding.ident_span[0] <= offset < binding.ident_span[1]:
+            if (
+                binding.ident_span is not None
+                and binding.ident_span[0] <= offset < binding.ident_span[1]
+            ):
                 return binding
         return None
 
@@ -1474,10 +1450,10 @@ class ScopeModel:
         free_ids = {binding.id for binding in self.free_variables(start, end)}
         mutated: set[int] = set()
         for reference in self.references_in(start, end):
-            if (
-                reference.binding_id in free_ids
-                and reference.kind in {"write", "mutate"}
-            ):
+            if reference.binding_id in free_ids and reference.kind in {
+                "write",
+                "mutate",
+            }:
                 mutated.add(reference.binding_id)
         return [
             binding
@@ -1521,16 +1497,14 @@ class ScopeModel:
 
     def with_splices(
         self, splices: list[DeclarationSplice] | tuple[DeclarationSplice, ...]
-    ) -> "ScopeModel":
+    ) -> ScopeModel:
         if self.source is None:
             raise ValueError("cannot splice a model built without source text")
         rewritten = apply_declaration_splices(self.source, splices)
         return ScopeModel.from_source(rewritten)
 
 
-def analyze_scopes(
-    program: ast.Program, source: str | None = None
-) -> ScopeModel:
+def analyze_scopes(program: ast.Program, source: str | None = None) -> ScopeModel:
     return ScopeModel.analyze(program, source)
 
 
@@ -1539,10 +1513,10 @@ def analyze_source(source: str) -> ScopeModel:
 
 
 __all__ = [
-    "Binding",
-    "DeclarationSplice",
     "GLOBAL_BINDING_KINDS",
     "GLOBAL_SCOPE",
+    "Binding",
+    "DeclarationSplice",
     "OpaqueMacro",
     "Reference",
     "Scope",

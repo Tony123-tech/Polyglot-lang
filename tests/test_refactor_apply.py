@@ -112,6 +112,7 @@ def test_applied_file_runs_through_the_cli(tmp_path):
         capture_output=True,
         text=True,
         cwd=Path(__file__).resolve().parent.parent,
+        check=False,
     )
 
     assert result.returncode == 0, result.stderr

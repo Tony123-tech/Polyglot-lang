@@ -50,7 +50,7 @@ import struct
 import sys
 from collections.abc import Iterable
 from functools import cmp_to_key, reduce
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import quote as _urllib_quote
 from urllib.parse import unquote as _urllib_unquote
 
@@ -228,6 +228,9 @@ from compiler.core.ast_nodes import (
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 from runtime.feature_gates import validate_program_features
+
+if TYPE_CHECKING:
+    from api.source_map import SourceMap
 
 _SAFE_BUILTINS = frozenset(
     {
@@ -16531,7 +16534,7 @@ def _set_generated_lines(node, line: int, known: dict[str, int]) -> None:
         _set_generated_lines(child, line, known)
 
 
-def _apply_source_lines(module: ast.Module, program: Program) -> "SourceMap":
+def _apply_source_lines(module: ast.Module, program: Program) -> SourceMap:
     """Stamp `.poly` lines on the generated module and return the map."""
 
     from api.source_map import SourceMap

@@ -23,6 +23,7 @@ import ast
 import os
 import re
 from collections.abc import Callable
+from pathlib import Path
 
 from compiler.core.lexer import LexError, lex
 from compiler.core.parser import ParseError, parse
@@ -295,17 +296,17 @@ class ReplSession:
                 if hasattr(error, attr):
                     try:
                         setattr(error, attr, 1)
-                    except Exception:
+                    except Exception:  # noqa: S110 - a read-only error class is not a load failure
                         pass
             if hasattr(error, "source_line_text"):
                 try:
                     error.source_line_text = typed
-                except Exception:
+                except Exception:  # noqa: S110 - a read-only error class is not a load failure
                     pass
             if hasattr(error, "col") and isinstance(error.col, int):
                 try:
                     error.col = max(1, error.col)
-                except Exception:
+                except Exception:  # noqa: S110 - a read-only error class is not a load failure
                     pass
 
     def _native_report(self, error: BaseException) -> None:
@@ -325,7 +326,9 @@ class ReplSession:
         except OSError:
             entry()
             return ""
-        handle = tempfile.TemporaryFile()
+        # Not a `with`: the handle has to stay open across the redirect swap and
+        # is closed explicitly once stdout is restored.
+        handle = tempfile.TemporaryFile()  # noqa: SIM115
         try:
             os.dup2(handle.fileno(), 1)
             try:
@@ -341,7 +344,6 @@ class ReplSession:
 
     def _native_compile(self, source: str):
         from api.cli import _parse_program
-
         from backends import get_backend
 
         program = _parse_program(source)
@@ -355,7 +357,7 @@ class ReplSession:
 
     def _load_native(self, path: str) -> bool:
         try:
-            source = open(path, encoding="utf-8").read()
+            source = Path(path).read_text(encoding="utf-8")
         except OSError as error:
             self.err(f"error: could not load {path}: {type(error).__name__}: {error}")
             return False
@@ -497,9 +499,7 @@ def repl_loop(
 
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
-    session = ReplSession(
-        out=lambda text: print(text, file=stdout), backend=backend
-    )
+    session = ReplSession(out=lambda text: print(text, file=stdout), backend=backend)
     for path in load or []:
         if not session.load(str(path)):
             return 2

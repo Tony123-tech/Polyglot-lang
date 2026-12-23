@@ -143,11 +143,7 @@ def _bare_call(stmt) -> bool:
     from compiler.core.ast_nodes import Call
 
     expr = stmt.expr if isinstance(stmt, ExprStmt) else stmt
-    return (
-        isinstance(expr, Call)
-        and isinstance(expr.func, Ident)
-        and not expr.args
-    )
+    return isinstance(expr, Call) and isinstance(expr.func, Ident) and not expr.args
 
 
 def _extract_candidates(fn: FnDecl) -> list[Suggestion]:

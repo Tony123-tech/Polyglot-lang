@@ -36,16 +36,19 @@ def _write(tmp_path: Path) -> Path:
 def _debug(path: Path, tmp_path: Path, function: str, commands: str, capsys):
     script = tmp_path / "commands.txt"
     script.write_text(commands, encoding="utf-8")
-    assert main(
-        [
-            "debug",
-            str(path),
-            "--break",
-            function,
-            "--commands",
-            str(script),
-        ]
-    ) == 0
+    assert (
+        main(
+            [
+                "debug",
+                str(path),
+                "--break",
+                function,
+                "--commands",
+                str(script),
+            ]
+        )
+        == 0
+    )
     return capsys.readouterr().out
 
 
@@ -57,9 +60,7 @@ def test_a_stop_in_main_names_its_line(tmp_path, capsys):
 
 
 def test_a_stop_in_helper_names_its_line_and_its_local(tmp_path, capsys):
-    out = _debug(
-        _write(tmp_path), tmp_path, "helper", "print n\ncontinue\n", capsys
-    )
+    out = _debug(_write(tmp_path), tmp_path, "helper", "print n\ncontinue\n", capsys)
 
     assert "stopped in `helper` at line 1" in out
     assert "n = 1" in out

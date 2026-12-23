@@ -93,7 +93,14 @@ def test_the_c99_lane_refuses_the_cast_the_reference_refuses(
     source_file = _emit(tmp_path, source, "c99", "c")
     binary = tmp_path / "a.out"
     build = subprocess.run(
-        [compiler, "-std=gnu11", "-Wno-unused-function", "-o", str(binary), str(source_file)],
+        [
+            compiler,
+            "-std=gnu11",
+            "-Wno-unused-function",
+            "-o",
+            str(binary),
+            str(source_file),
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -114,7 +121,14 @@ def test_the_c99_lane_leaves_a_legal_cast_alone(tmp_path: Path) -> None:
     source_file = _emit(tmp_path, POSITIVE, "c99", "c")
     binary = tmp_path / "a.out"
     build = subprocess.run(
-        [compiler, "-std=gnu11", "-Wno-unused-function", "-o", str(binary), str(source_file)],
+        [
+            compiler,
+            "-std=gnu11",
+            "-Wno-unused-function",
+            "-o",
+            str(binary),
+            str(source_file),
+        ],
         check=False,
         capture_output=True,
         text=True,

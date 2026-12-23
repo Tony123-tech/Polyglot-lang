@@ -219,19 +219,27 @@ def test_the_zig_lane_matches_the_reference(tmp_path: Path, name: str) -> None:
 
 
 REFUSALS: dict[str, tuple[str, str]] = {
-    "int-of-garbage": ('int("abc")', "error: invalid literal for int() with base 10: 'abc'"),
+    "int-of-garbage": (
+        'int("abc")',
+        "error: invalid literal for int() with base 10: 'abc'",
+    ),
     "int-of-empty": ('int("")', "error: invalid literal for int() with base 10: ''"),
     "int-of-trailing-text": (
         'int("12x")',
         "error: invalid literal for int() with base 10: '12x'",
     ),
-    "float-of-garbage": ('float("abc")', "error: could not convert string to float: 'abc'"),
+    "float-of-garbage": (
+        'float("abc")',
+        "error: could not convert string to float: 'abc'",
+    ),
 }
 
 
 def _refusal_program(tmp_path: Path, body: str) -> Path:
     source = tmp_path / "refusal.poly"
-    source.write_text(f'fn main() {{\n    println!("{{}}", {body});\n}}\n', encoding="utf-8")
+    source.write_text(
+        f'fn main() {{\n    println!("{{}}", {body});\n}}\n', encoding="utf-8"
+    )
     return source
 
 

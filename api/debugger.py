@@ -163,9 +163,7 @@ class Debugger:
         names = code.co_varnames[:count]
         return {name: frame.f_locals.get(name) for name in names}
 
-    def _record_event(
-        self, event: str, frame=None, **fields: Any
-    ) -> None:
+    def _record_event(self, event: str, frame=None, **fields: Any) -> None:
         if self.record_path is None:
             return
         entry: dict[str, Any] = {"event": event, "format": TRACE_FORMAT}
@@ -203,7 +201,6 @@ class Debugger:
                 f"stopped in `{frame.f_code.co_name}`{suffix} "
                 f"(stop {self.stopped_count})"
             )
-        line, column = self._mapped_location(frame)
         self._record_event(
             "stop",
             frame,
@@ -276,7 +273,9 @@ class Debugger:
         if previous is None:
             self._watch_snapshots[key] = visible
             return
-        changed = sorted(name for name, value in visible.items() if previous.get(name) != value)
+        changed = sorted(
+            name for name, value in visible.items() if previous.get(name) != value
+        )
         for name in changed:
             self._write(f"watch: {name} = {visible[name]}")
             self._record_event(
@@ -326,7 +325,6 @@ class Debugger:
                 raise SystemExit(0)
             return self._trace
         if event == "line":
-            line, _column = self._mapped_location(frame)
             self._record_event("line", frame, generated_line=frame.f_lineno)
             if self.watch_locals:
                 self._watch(frame)

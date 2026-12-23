@@ -251,9 +251,7 @@ def test_delegation_spills_the_child_frame_handle() -> None:
     point = analysis["points"][1]
     assert point["live"] == ("t2",)
     assert analysis["captured"] == ("t2",)
-    assert analysis["captured_types"] == (
-        {"name": "t2", "type": "Iterator<i64>"},
-    )
+    assert analysis["captured_types"] == ({"name": "t2", "type": "Iterator<i64>"},)
 
 
 def test_delegation_point_hands_the_child_element_upward() -> None:
@@ -268,16 +266,16 @@ def test_frame_layout_names_the_delegation_points() -> None:
     _, function = _function(DELEGATION, "outer")
     layout = suspend_frame_layout(function)
     assert layout["delegates"] == (2,)
-    assert layout["locals"]["fields"] == (
-        {"name": "t2", "type": "Iterator<i64>"},
-    )
+    assert layout["locals"]["fields"] == ({"name": "t2", "type": "Iterator<i64>"},)
 
 
 def test_delegation_lowers_to_one_mir_instruction() -> None:
     """One instruction, not a driver loop: the step loop lives in the frame."""
     _, function = _function(DELEGATION, "outer")
     ops = [
-        instr.op for block in function.cfg.blocks.values() for instr in block.instructions
+        instr.op
+        for block in function.cfg.blocks.values()
+        for instr in block.instructions
     ]
     assert ops.count("yield_from") == 1
     assert ops.count("yield") == 2

@@ -605,9 +605,7 @@ def test_c99_refuses_a_loop_used_as_a_value():
     # fuzzer's `value_loops` seed is what found it.
     from compiler.lowering.codegen.c99_lane import C99Lane
 
-    module = driver.lower_text(
-        'fn main() -> i64 { let x = for i in 0..3 { i }; 0 }'
-    )
+    module = driver.lower_text("fn main() -> i64 { let x = for i in 0..3 { i }; 0 }")
     with pytest.raises(NotLowered) as caught:
         C99Lane().emit(module)
     assert "a loop used as a value" in str(caught.value)

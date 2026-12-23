@@ -4570,9 +4570,7 @@ class RustCodegen:
                 # `sleep_ms`; the name table is the whole change here.  The
                 # language-level drivers around it (block_on, spawn, select!)
                 # still need an internal plain future, not a name.
-                return (
-                    f"polyglot_sleep_ms({self.expr_to_rust(e.args[0])})"
-                )
+                return f"polyglot_sleep_ms({self.expr_to_rust(e.args[0])})"
             if isinstance(e.func, Path) and e.func.segments == ["thread", "spawn"]:
                 if len(e.args) != 1 or not isinstance(e.args[0], Closure):
                     raise TranslateError(

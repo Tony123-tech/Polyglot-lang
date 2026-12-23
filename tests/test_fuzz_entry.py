@@ -44,6 +44,7 @@ def test_the_driver_runs_when_it_is_the_program():
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
     assert done.returncode == 0
     assert "fuzz_driver" in done.stdout
