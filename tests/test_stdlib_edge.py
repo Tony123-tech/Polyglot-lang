@@ -21,8 +21,8 @@ def test_hash_string_deterministic(tmp_path):
     source = (
         'include!("std:hash");\n'
         "fn main() -> i64 {\n"
-        "    let a = hash_string(\"hello\", 7);\n"
-        "    let b = hash_string(\"hello\", 7);\n"
+        '    let a = hash_string("hello", 7);\n'
+        '    let b = hash_string("hello", 7);\n'
         "    if a == b { 1 } else { 0 }\n"
         "}\n"
     )
@@ -33,8 +33,8 @@ def test_hash_string_length_prefix_diverges(tmp_path):
     source = (
         'include!("std:hash");\n'
         "fn main() -> i64 {\n"
-        "    let a = hash_string(\"ab\", 7);\n"
-        "    let b = hash_string(\"a\", 7);\n"
+        '    let a = hash_string("ab", 7);\n'
+        '    let b = hash_string("a", 7);\n'
         "    if a == b { 0 } else { 1 }\n"
         "}\n"
     )
@@ -45,7 +45,7 @@ def test_json_stub_errors_on_parse(tmp_path):
     source = (
         'include!("std:json");\n'
         "fn main() -> i64 {\n"
-        "    match parse(\"not json\") {\n"
+        '    match parse("not json") {\n'
         "        Ok(_) => 0,\n"
         "        Err(_) => 1,\n"
         "    }\n"
@@ -58,7 +58,7 @@ def test_yaml_stub_errors_on_parse(tmp_path):
     source = (
         'include!("std:yaml");\n'
         "fn main() -> i64 {\n"
-        "    match parse(\"a: 1\") {\n"
+        '    match parse("a: 1") {\n'
         "        Ok(_) => 0,\n"
         "        Err(_) => 1,\n"
         "    }\n"

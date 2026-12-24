@@ -10,7 +10,7 @@ import random
 from pathlib import Path
 
 #: Fixture directories (relative to repo root)
-FIXTURE_ROOTS = (Path("examples"), Path("tests/cases/bug"))
+FIXTURE_ROOTS = (Path("examples"), Path("tests/cases/bug"), Path("stdlib"))
 
 #: Lexical operators that keep the program valid
 _MUTATIONS = (
