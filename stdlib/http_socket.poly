@@ -12,10 +12,9 @@
 // The message boundary is EOF. Every request this module sends carries
 // `Connection: close`, so a compliant server closes the socket when the message
 // is complete, and "read until the peer hangs up" is the whole framing rule.
-// Because of that, one transfer encoding is refused explicitly rather than
-// mis-parsed: `Transfer-Encoding: chunked` cannot be framed by EOF alone, so it
-// comes back as `HttpError::BadResponse` with a message that says so. A silent
-// wrong body would be worse than a loud refusal.
+// A `Transfer-Encoding: chunked` body is decoded after the header block is
+// split off. A reply that carries both `Content-Length` and chunked encoding is
+// refused, because the two framing rules can disagree.
 //
 // Scope, stated so nothing here is mistaken for more than it is:
 //
@@ -391,6 +390,113 @@ fn hs_header_value(headers: Vec<Header>, wanted: String) -> Option<String> {
     None
 }
 
+fn hs_hex_value(character: String) -> i64 {
+    let lower = "0123456789abcdef".chars();
+    let upper = "0123456789ABCDEF".chars();
+    let mut index = 0;
+    while index < (lower.len() as i64) {
+        if lower[index as usize] == character || upper[index as usize] == character {
+            return index;
+        }
+        index = index + 1;
+    }
+    return 0 - 1;
+}
+
+// One chunk-size line: hex digits, optionally followed by `;extensions`.
+fn hs_parse_chunk_size(line: String) -> Option<i64> {
+    let chars = line.chars();
+    let total = chars.len() as i64;
+    let mut index: i64 = 0;
+    let mut value: i64 = 0;
+    let mut digits: i64 = 0;
+    while index < total {
+        let ch = format!("{}", chars[index as usize]);
+        if ch == ";".to_string() {
+            index = total;
+        } else {
+            let digit = hs_hex_value(ch);
+            if digit < 0 {
+                return None;
+            }
+            value = value * 16 + digit;
+            digits = digits + 1;
+            index = index + 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    Some(value)
+}
+
+fn hs_decode_chunked(payload: String) -> Result<String, HttpError> {
+    let chars = payload.chars();
+    let limit: i64 = chars.len() as i64;
+    let mut out = "".to_string();
+    let mut position: i64 = 0;
+    while true {
+        let marker = hs_index_from(payload.clone(), "\r\n".to_string(), position);
+        if marker.is_none() {
+            return Err(HttpError::BadResponse(
+                "the chunked body has no CRLF after a chunk size".to_string(),
+            ));
+        }
+        let line_end = marker.unwrap();
+        let line = hs_slice(payload.clone(), position, line_end);
+        let size = hs_parse_chunk_size(line.clone());
+        if size.is_none() {
+            return Err(HttpError::BadResponse(format!(
+                "invalid chunk size line: {}",
+                line
+            )));
+        }
+        let amount = size.unwrap();
+        position = line_end + 2;
+        if amount == 0 {
+            while true {
+                let trailer_end = hs_index_from(
+                    payload.clone(), "\r\n".to_string(), position
+                );
+                if trailer_end.is_none() {
+                    return Err(HttpError::BadResponse(
+                        "the chunked trailers have no terminating CRLF".to_string(),
+                    ));
+                }
+                let end = trailer_end.unwrap();
+                if end == position {
+                    position = position + 2;
+                    if position < limit {
+                        return Err(HttpError::BadResponse(
+                            "trailing data after the chunked body".to_string(),
+                        ));
+                    }
+                    return Ok(out.clone());
+                }
+                position = end + 2;
+            }
+        }
+        if position + amount > limit {
+            return Err(HttpError::BadResponse(format!(
+                "chunked body ended before its declared size {}",
+                amount
+            )));
+        }
+        out = format!("{}{}", out.clone(), hs_slice(payload.clone(), position, position + amount));
+        position = position + amount;
+        if position + 1 >= limit
+            || chars[position as usize] != "\r".to_string()
+            || chars[(position + 1) as usize] != "\n".to_string()
+        {
+            return Err(HttpError::BadResponse(
+                "chunk data is not followed by CRLF".to_string(),
+            ));
+        }
+        position = position + 2;
+    }
+    Ok(out)
+}
+
 pub fn parse_reply(payload: String) -> Result<HttpResponse, HttpError> {
     let split = split_head_body(payload);
     if split.is_none() {
@@ -423,18 +529,31 @@ pub fn parse_reply(payload: String) -> Result<HttpResponse, HttpError> {
     };
     let headers = parse_header_block(header_text);
     let encoding = hs_header_value(headers.clone(), "transfer-encoding".to_string());
+    let mut chunked = false;
     if encoding.is_some() {
         let value = encoding.unwrap();
         if hs_index_of(hs_upper(value), "CHUNKED".to_string()).is_some() {
-            return Err(HttpError::BadResponse(
-                "chunked transfer encoding is not supported by the socket transport".to_string(),
-            ));
+            chunked = true;
         }
+    }
+    let length = hs_header_value(headers.clone(), "content-length".to_string());
+    if chunked && length.is_some() {
+        return Err(HttpError::BadResponse(
+            "the reply carries both Content-Length and chunked transfer encoding".to_string(),
+        ));
+    }
+    let mut body = halves.body;
+    if chunked {
+        let decoded = hs_decode_chunked(body);
+        if decoded.is_err() {
+            return Err(decoded.unwrap_err());
+        }
+        body = decoded.unwrap();
     }
     Ok(HttpResponse {
         status: status.unwrap(),
         headers: headers,
-        body: halves.body,
+        body: body,
     })
 }
 

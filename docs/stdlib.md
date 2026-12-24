@@ -240,11 +240,12 @@ __tcp_exchange(host, port, request, timeout_ms) -> Result<String, String>
 
 open, write, read until the peer closes. That last clause is the framing rule,
 and it is why every request carries `Connection: close`: EOF marks the end of
-the message, so no length bookkeeping is needed and a body may contain anything,
-including a line that looks like a header. It is also why one encoding is
-refused rather than guessed at — `Transfer-Encoding: chunked` cannot be framed
-by EOF, so a chunked reply comes back as `BadResponse` with a message that says
-so.
+the message, so a body may contain anything, including a line that looks like a
+header. A `Transfer-Encoding: chunked` body is decoded after the head is split
+off, with extensions ignored and trailers consumed. A reply that carries both
+`Content-Length` and chunked encoding is refused as `BadResponse`, because the
+two framing rules can disagree; truncated bodies and invalid chunk-size lines
+are refused the same way.
 
 What is deliberately absent, each for a stated reason:
 

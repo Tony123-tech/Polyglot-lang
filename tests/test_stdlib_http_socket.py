@@ -8,8 +8,8 @@ only writes bytes and reads until the peer closes.
 So the tests are in two halves, the same split as ``test_stdlib_http_urllib``:
 
 * the pure half pins the text: how a url splits, what the request looks like,
-  and what the parser does with a reply — including the two replies it must
-  refuse rather than guess at (no header block, chunked transfer encoding);
+  and what the parser does with a reply — including chunked decoding, trailer
+  handling, and the malformed bodies it must refuse rather than guess at;
 * the socket half runs a real server and checks the framing rule end to end —
   ``Connection: close`` means EOF marks the end of the message, a 404 is a
   response, a 302 is not followed, and a refused connection and a timeout land
@@ -119,7 +119,7 @@ def dead_port():
 
 
 class _ChunkedHandler(socketserver.BaseRequestHandler):
-    """A server that answers with chunked framing, which this transport refuses."""
+    """A server that answers with chunked framing for the socket transport to decode."""
 
     def handle(self):
         self.request.recv(65536)
@@ -145,6 +145,16 @@ def chunked_server():
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def socket_namespace(tmp_path_factory):
+    work = tmp_path_factory.mktemp("http_socket")
+    path = work / "module.poly"
+    path.write_text(
+        'include!("std:http_socket");\nfn main() -> i64 { 0 }\n', encoding="utf-8"
+    )
+    return compile_rust(load_program(path))
 
 
 # ---------------------------------------------------------------------------
@@ -436,24 +446,39 @@ def test_parse_reply_keeps_blank_lines_and_an_empty_body(tmp_path: Path):
     assert lines == ["line one", "", "line three", "[]"]
 
 
-def test_parse_reply_refuses_chunked_rather_than_guessing(tmp_path: Path):
+def test_parse_reply_decodes_a_chunked_body(tmp_path: Path):
     lines = _run(
         tmp_path,
         """
-    let payload = "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n0\\r\\n\\r\\n";
+    let payload = "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n6\\r\\n world\\r\\n0\\r\\n\\r\\n";
     match parse_reply(payload) {
         Ok(response) => {
-            println!("unexpected {}", response.body);
+            println!("{}", response.body);
         }
         Err(problem) => {
-            println!("{}", describe_error(problem));
+            println!("err {}", describe_error(problem));
         }
     }
 """,
     )
-    assert lines == [
-        "bad response: chunked transfer encoding is not supported by the socket transport"
-    ]
+    assert lines == ["hello world"]
+
+
+def test_a_chunked_reply_is_decoded_end_to_end(tmp_path: Path, chunked_server: int):
+    lines = _run(
+        tmp_path,
+        f"""
+    match fetch("http://127.0.0.1:{chunked_server}/chunked") {{
+        Ok(response) => {{
+            println!("{{}} {{}}", response.status, response.body);
+        }}
+        Err(problem) => {{
+            println!("err {{}}", describe_error(problem));
+        }}
+    }}
+""",
+    )
+    assert lines == ["200 hello"]
 
 
 def test_parse_reply_refuses_a_body_without_a_header_block(tmp_path: Path):
@@ -482,6 +507,124 @@ def test_parse_reply_refuses_a_body_without_a_header_block(tmp_path: Path):
         "bad response: the reply has no header block",
         "bad response: the status line carries no status: nonsense",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Chunked decoding properties
+# ---------------------------------------------------------------------------
+
+CHUNKED_HEAD = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+
+def _encode_chunked(
+    payload: str,
+    sizes: list[int],
+    *,
+    extension: bool = False,
+    trailers: tuple[str, ...] = (),
+) -> str:
+    parts: list[str] = []
+    position = 0
+    for index, size in enumerate(sizes):
+        chunk = payload[position : position + size]
+        position += len(chunk)
+        suffix = f";ext={index}" if extension else ""
+        parts.append(f"{len(chunk):X}{suffix}\r\n{chunk}\r\n")
+    assert position == len(payload)
+    parts.append("0\r\n")
+    for trailer in trailers:
+        parts.append(f"{trailer}\r\n")
+    parts.append("\r\n")
+    return "".join(parts)
+
+
+def _chunk_error(namespace, payload: str) -> str:
+    result = namespace["parse_reply"](payload)
+    assert result.is_err(), f"expected an error for {payload!r}"
+    return namespace["describe_error"](result.unwrap_err())
+
+
+@pytest.mark.parametrize(
+    ("payload", "sizes"),
+    [
+        ("", []),
+        ("a", [1]),
+        ("hello", [1, 1, 1, 1, 1]),
+        ("hello world", [5, 6]),
+        ("chunked body works", [2, 3, 4, 5, 4]),
+        ("0123456789abcdef", [10, 6]),
+    ],
+)
+@pytest.mark.parametrize("extension", [False, True])
+def test_chunked_property_round_trips_any_chunk_split(
+    socket_namespace, payload: str, sizes: list[int], extension: bool
+) -> None:
+    encoded = _encode_chunked(payload, sizes, extension=extension)
+    result = socket_namespace["parse_reply"](CHUNKED_HEAD + encoded)
+    assert result.is_ok(), result.unwrap_err()
+    assert result.unwrap().body == payload
+
+
+def test_chunked_property_accepts_trailers_and_uppercase_hex(socket_namespace) -> None:
+    encoded = _encode_chunked(
+        "hello", [2, 3], extension=True, trailers=("X-A: 1", "X-B: two")
+    )
+    result = socket_namespace["parse_reply"](CHUNKED_HEAD + encoded)
+    assert result.is_ok(), result.unwrap_err()
+    assert result.unwrap().body == "hello"
+
+
+@pytest.mark.parametrize(
+    ("payload", "sizes"),
+    [
+        ("", []),
+        ("hello", [2, 3]),
+        ("hello world", [5, 6]),
+        ("0123456789abcdef", [10, 6]),
+    ],
+)
+def test_chunked_property_every_truncated_body_is_refused(
+    socket_namespace, payload: str, sizes: list[int]
+) -> None:
+    encoded = _encode_chunked(payload, sizes)
+    for cut in range(len(encoded)):
+        result = socket_namespace["parse_reply"](CHUNKED_HEAD + encoded[:cut])
+        assert result.is_err(), (cut, encoded[:cut])
+
+
+@pytest.mark.parametrize("trailers", [(), ("X-A: 1",), ("X-A: 1", "X-B: two")])
+def test_chunked_property_truncated_trailers_are_refused(
+    socket_namespace, trailers: tuple[str, ...]
+) -> None:
+    encoded = _encode_chunked("hi", [2], trailers=trailers)
+    message = _chunk_error(socket_namespace, CHUNKED_HEAD + encoded[:-2])
+    assert message.startswith("bad response: the chunked trailers")
+
+
+@pytest.mark.parametrize(
+    "line", ["zz", "g1", "-1", "0x10", " 5", "5 ", "1.0", ";ext", "", "+5"]
+)
+def test_chunked_property_invalid_hex_size_lines_are_refused(
+    socket_namespace, line: str
+) -> None:
+    payload = CHUNKED_HEAD + f"{line}\r\nhello\r\n0\r\n\r\n"
+    message = _chunk_error(socket_namespace, payload)
+    assert message.startswith("bad response: invalid chunk size line")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: chunked\r\nContent-Length: 5\r\n",
+        "content-length: 0\r\nTransfer-Encoding: CHUNKED\r\n",
+        "Content-Length: 5\r\nTransfer-Encoding: gzip, chunked\r\n",
+    ],
+)
+def test_chunked_with_content_length_is_refused(socket_namespace, headers: str) -> None:
+    payload = "HTTP/1.1 200 OK\r\n" + headers + "\r\n5\r\nhello\r\n0\r\n\r\n"
+    message = _chunk_error(socket_namespace, payload)
+    assert "both Content-Length and chunked transfer encoding" in message
 
 
 # ---------------------------------------------------------------------------
@@ -628,25 +771,6 @@ def test_a_silent_server_times_out(tmp_path: Path, server: str):
 """,
     )
     assert lines == ["the request timed out"]
-
-
-def test_a_chunked_reply_is_refused_end_to_end(tmp_path: Path, chunked_server: int):
-    lines = _run(
-        tmp_path,
-        f"""
-    match fetch("http://127.0.0.1:{chunked_server}/chunked") {{
-        Ok(response) => {{
-            println!("unexpected {{}}", response.body);
-        }}
-        Err(problem) => {{
-            println!("{{}}", describe_error(problem));
-        }}
-    }}
-""",
-    )
-    assert lines == [
-        "bad response: chunked transfer encoding is not supported by the socket transport"
-    ]
 
 
 def test_https_is_refused_before_a_socket_is_opened(tmp_path: Path, dead_port: int):
