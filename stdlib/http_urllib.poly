@@ -42,9 +42,11 @@ fn hu_len(text: String) -> i64 {
 
 fn hu_slice(text: String, start: i64, end: i64) -> String {
     let chars = text.chars();
+    // `len()` is a `usize` on the native lane; count once, in `i64`.
+    let total = chars.len() as i64;
     let mut out = "".to_string();
     let mut index = 0;
-    while index < chars.len() {
+    while index < total {
         if (index as i64) >= start {
             if (index as i64) < end {
                 out = format!("{}{}", out, chars[index]);
@@ -58,20 +60,22 @@ fn hu_slice(text: String, start: i64, end: i64) -> String {
 fn hu_index_from(text: String, needle: String, from: i64) -> Option<i64> {
     let hay = text.chars();
     let pin = needle.chars();
-    if pin.len() == 0 {
+    let hay_len = hay.len() as i64;
+    let pin_len = pin.len() as i64;
+    if pin_len == 0 {
         return Some(from);
     }
-    if pin.len() > hay.len() {
+    if pin_len > hay_len {
         return None;
     }
     let mut start = from;
     if start < 0 {
         start = 0;
     }
-    while start + pin.len() <= hay.len() {
+    while start + pin_len <= hay_len {
         let mut offset = 0;
         let mut same = true;
-        while offset < pin.len() && same {
+        while offset < pin_len && same {
             if hay[(start + offset) as usize] != pin[offset as usize] {
                 same = false;
             }
@@ -128,13 +132,14 @@ fn hu_digit(character: String) -> i64 {
 // response, which is a `BadResponse` rather than a zero.
 fn hu_parse_status(line: String) -> Option<i64> {
     let chars = line.chars();
-    if chars.len() == 0 {
+    let total = chars.len() as i64;
+    if total == 0 {
         return None;
     }
     let mut index = 0;
     let mut value = 0;
     let mut digits = 0;
-    while index < chars.len() {
+    while index < total {
         let digit = hu_digit(format!("{}", chars[index]));
         if digit < 0 {
             break;
@@ -232,14 +237,18 @@ pub fn send_request(request_value: HttpRequest) -> Result<HttpResponse, HttpErro
     if checked.is_err() {
         return Err(checked.unwrap_err());
     }
-    let body = match request_value.body {
+    // `.clone()` because a String payload is moved, not copied: reading the
+    // body must not take it away from the field reads below, and the native
+    // lane passes the method and url by value.
+    let body = match request_value.body.clone() {
         Some(text) => text,
         None => "".to_string(),
     };
+    let head = hu_header_block(request_value.clone());
     let raw = __http_send(
         request_value.method,
         request_value.url,
-        hu_header_block(request_value.clone()),
+        head,
         body,
         request_value.timeout_ms,
     );

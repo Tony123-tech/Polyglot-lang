@@ -87,9 +87,12 @@ fn text_len(text: String) -> i64 {
 
 fn slice_text(text: String, start: i64, end: i64) -> String {
     let chars = text.chars();
+    // `chars` is a `Vec<char>` on the native lane, so `len()` is a `usize`
+    // and cannot meet an `i64` counter; count once, in the counter's type.
+    let total = chars.len() as i64;
     let mut out = "".to_string();
     let mut index = 0;
-    while index < chars.len() {
+    while index < total {
         // The counter is a `usize` on the native lane while the bounds are
         // `i64`, so compare in `i64` rather than relying on the counter's type.
         if (index as i64) >= start {
@@ -113,17 +116,19 @@ fn slice_from(text: String, start: i64) -> String {
 fn index_of(text: String, needle: String) -> Option<i64> {
     let hay = text.chars();
     let pin = needle.chars();
-    if pin.len() == 0 {
+    let hay_len = hay.len() as i64;
+    let pin_len = pin.len() as i64;
+    if pin_len == 0 {
         return Some(0);
     }
-    if pin.len() > hay.len() {
+    if pin_len > hay_len {
         return None;
     }
     let mut start = 0;
-    while start + pin.len() <= hay.len() {
+    while start + pin_len <= hay_len {
         let mut offset = 0;
         let mut same = true;
-        while offset < pin.len() && same {
+        while offset < pin_len && same {
             if hay[(start + offset) as usize] != pin[offset as usize] {
                 same = false;
             }

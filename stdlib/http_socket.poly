@@ -66,9 +66,11 @@ fn hs_len(text: String) -> i64 {
 
 fn hs_slice(text: String, start: i64, end: i64) -> String {
     let chars = text.chars();
+    // `len()` is a `usize` on the native lane; count once, in `i64`.
+    let total = chars.len() as i64;
     let mut out = "".to_string();
     let mut index: i64 = 0;
-    while index < chars.len() {
+    while index < total {
         if (index as i64) >= start {
             if (index as i64) < end {
                 out = format!("{}{}", out, chars[index as usize]);
@@ -82,20 +84,22 @@ fn hs_slice(text: String, start: i64, end: i64) -> String {
 fn hs_index_from(text: String, needle: String, from: i64) -> Option<i64> {
     let hay = text.chars();
     let pin = needle.chars();
-    if pin.len() == 0 {
+    let hay_len = hay.len() as i64;
+    let pin_len = pin.len() as i64;
+    if pin_len == 0 {
         return Some(from);
     }
-    if pin.len() > hay.len() {
+    if pin_len > hay_len {
         return None;
     }
     let mut start: i64 = from;
     if start < 0 {
         start = 0;
     }
-    while start + pin.len() <= hay.len() {
+    while start + pin_len <= hay_len {
         let mut offset: i64 = 0;
         let mut same = true;
-        while offset < pin.len() && same {
+        while offset < pin_len && same {
             if hay[(start + offset) as usize] != pin[offset as usize] {
                 same = false;
             }
@@ -139,13 +143,15 @@ fn hs_upper(text: String) -> String {
     let chars = text.chars();
     let lower = "abcdefghijklmnopqrstuvwxyz".chars();
     let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars();
+    let total = chars.len() as i64;
+    let letters = lower.len() as i64;
     let mut out = "".to_string();
     let mut index: i64 = 0;
-    while index < chars.len() {
+    while index < total {
         let ch = chars[index as usize];
         let mut mapped = format!("{}", ch);
         let mut swap: i64 = 0;
-        while swap < lower.len() {
+        while swap < letters {
             if ch == lower[swap as usize] {
                 mapped = format!("{}", upper[swap as usize]);
             }
@@ -160,9 +166,10 @@ fn hs_upper(text: String) -> String {
 fn hs_digit(character: String) -> i64 {
     let digits = "0123456789".chars();
     let target = character.chars();
+    let total = digits.len() as i64;
     let mut index: i64 = 0;
     let mut found: i64 = 0 - 1;
-    while index < digits.len() {
+    while index < total {
         if found < 0 {
             if digits[index as usize] == target[0] {
                 found = index as i64;
@@ -178,16 +185,17 @@ fn hs_digit(character: String) -> i64 {
 // only disguise a malformed reply.
 fn hs_parse_int(text: String) -> Option<i64> {
     let chars = text.chars();
-    if chars.len() == 0 {
+    let total = chars.len() as i64;
+    if total == 0 {
         return None;
     }
     let mut index: i64 = 0;
     let mut value: i64 = 0;
     let mut digits: i64 = 0;
-    while index < chars.len() {
+    while index < total {
         let digit = hs_digit(format!("{}", chars[index as usize]));
         if digit < 0 {
-            index = chars.len();
+            index = total;
         } else {
             value = value * 10 + digit;
             digits = digits + 1;
