@@ -1,0 +1,235 @@
+// std:http_client — one GET, over the framing parser and a real socket.
+//
+// The layer below this one is split on purpose: `std:http_core` decides where a
+// message ends from bytes, `std:http_connection` owns the socket and the receive
+// loop, and this module holds the part that is policy — how a url becomes a
+// request, which headers a client adds, and which failures are worth naming
+// separately.
+//
+// Scope, stated plainly: `http` only, GET only, no redirects, no content
+// decoding, no cookies, no TLS. Each of those is a layer, and each is missing
+// here rather than being half-present:
+//
+//   * `https` is refused by name, never downgraded.
+//   * a 3xx is returned as a reply, never followed, so the caller keeps the
+//     choice (and the Location header) instead of inheriting a policy.
+//   * a compressed body would be returned compressed, so the request does not
+//     ask for one: no `Accept-Encoding` is sent.
+//   * `Connection: close` is sent, so a reply ends when the peer closes even
+//     when it carries no framing headers. The parser still handles chunked and
+//     keep-alive, because a server may ignore the request.
+//
+// Failures are strings with a stable first word, so a caller can branch without
+// a second enum in its path:
+//
+//     "url: …"        the url is not something this module can request
+//     "tls: …"        the url needs a TLS seam this lane does not have
+//     "timeout"       connect or a recv exceeded the budget
+//     "transport: …"  the socket failed
+//     "protocol: …"   bytes arrived but are not a usable HTTP message
+//
+// Nothing in an error message repeats a header value, so a key cannot leak into
+// a log through a failed request.
+
+include!("std:http_connection");
+
+const DEFAULT_TIMEOUT_MS: i64 = 30000;
+
+// A parsed http url. `problem` is empty when the url is usable, so the caller
+// checks one field instead of unwrapping a result on a path where the placeholder
+// would be a lie.
+pub struct Endpoint {
+    scheme: String,
+    host: String,
+    port: i64,
+    target: String,
+    problem: String,
+}
+
+fn client_problem(problem: String) -> Endpoint {
+    return Endpoint {
+        scheme: "".to_string(),
+        host: "".to_string(),
+        port: 0,
+        target: "".to_string(),
+        problem: problem,
+    };
+}
+
+// Split `http://host[:port][/path][?query][#frag]`. A url with userinfo is
+// refused rather than parsed, because the only thing to do with it is send a
+// credential this module cannot keep out of a log.
+pub fn parse_url(url: String) -> Endpoint {
+    let scheme_end = hc_index(url.clone(), "://".to_string());
+    if scheme_end <= 0 {
+        return client_problem("no scheme".to_string());
+    }
+    let scheme = hc_lower(hc_slice(url.clone(), 0, scheme_end));
+    if scheme == "https".to_string() {
+        return client_problem("https needs a TLS seam".to_string());
+    }
+    if scheme != "http".to_string() {
+        return client_problem(format!("unsupported scheme: {}", scheme));
+    }
+    let rest = hc_from(url.clone(), scheme_end + 3);
+    let hash = hc_index(rest.clone(), "#".to_string());
+    let mut body = rest.clone();
+    if hash >= 0 {
+        body = hc_slice(rest.clone(), 0, hash);
+    }
+    let mut authority = body.clone();
+    let mut target = "/".to_string();
+    let slash = hc_index(body.clone(), "/".to_string());
+    let query = hc_index(body.clone(), "?".to_string());
+    let mut cut = -1;
+    if slash >= 0 {
+        cut = slash;
+    }
+    if query >= 0 && (cut < 0 || query < cut) {
+        cut = query;
+    }
+    if cut >= 0 {
+        authority = hc_slice(body.clone(), 0, cut);
+        target = hc_from(body.clone(), cut);
+        if hc_starts_with(target.clone(), "?".to_string()) {
+            target = format!("/{}", target);
+        }
+    }
+    if authority == "".to_string() {
+        return client_problem("no host".to_string());
+    }
+    if hc_contains(authority.clone(), "@".to_string()) {
+        return client_problem("userinfo is not supported".to_string());
+    }
+    if hc_contains(authority.clone(), " ".to_string()) {
+        return client_problem("host contains a space".to_string());
+    }
+    let mut host = authority.clone();
+    let mut port = 80;
+    let colon = hc_index(authority.clone(), ":".to_string());
+    if colon >= 0 {
+        host = hc_slice(authority.clone(), 0, colon);
+        let port_text = hc_from(authority.clone(), colon + 1);
+        let parsed = hc_parse_count(port_text.clone());
+        if parsed <= 0 || parsed > 65535 {
+            return client_problem(format!("bad port: {}", port_text));
+        }
+        port = parsed;
+    }
+    if host == "".to_string() {
+        return client_problem("no host".to_string());
+    }
+    return Endpoint {
+        scheme: scheme,
+        host: host,
+        port: port,
+        target: target,
+        problem: "".to_string(),
+    };
+}
+
+// A stable category for a failure string, so a caller can retry without parsing
+// prose. Anything unrecognised is a protocol failure: it arrived from a peer.
+pub fn error_kind(detail: String) -> String {
+    if detail == "timeout".to_string() {
+        return "timeout".to_string();
+    }
+    if hc_starts_with(detail.clone(), "url: ".to_string()) {
+        return "url".to_string();
+    }
+    if hc_starts_with(detail.clone(), "tls: ".to_string()) {
+        return "tls".to_string();
+    }
+    if hc_starts_with(detail.clone(), "transport: ".to_string()) {
+        return "transport".to_string();
+    }
+    if hc_starts_with(detail.clone(), "protocol: ".to_string()) {
+        return "protocol".to_string();
+    }
+    return "protocol".to_string();
+}
+
+// The head of a GET. `Host` carries the port when it is not 80, which is the one
+// place the url's authority has to be reconstructed.
+pub fn get_head(endpoint: Endpoint) -> String {
+    let mut host_header = endpoint.host.clone();
+    if endpoint.port != 80 {
+        host_header = format!("{}:{}", endpoint.host, endpoint.port);
+    }
+    let mut headers: Vec<HeaderPair> = Vec::new();
+    headers.push(HeaderPair {
+        name: "Host".to_string(),
+        value: host_header,
+    });
+    headers.push(HeaderPair {
+        name: "User-Agent".to_string(),
+        value: "polyglot-http/0.1".to_string(),
+    });
+    headers.push(HeaderPair {
+        name: "Accept".to_string(),
+        value: "*/*".to_string(),
+    });
+    headers.push(HeaderPair {
+        name: "Connection".to_string(),
+        value: "close".to_string(),
+    });
+    return encode_request_head("GET".to_string(), endpoint.target.clone(), headers);
+}
+
+// Give a raw failure its category. A framing failure from the parser already
+// says what it is; anything else from the socket is transport.
+pub fn client_wrap(detail: String) -> String {
+    if detail == "timeout".to_string() {
+        return "timeout".to_string();
+    }
+    if hc_starts_with(detail.clone(), "url: ".to_string()) {
+        return detail;
+    }
+    if hc_starts_with(detail.clone(), "tls: ".to_string()) {
+        return detail;
+    }
+    if hc_starts_with(detail.clone(), "protocol-error".to_string()) {
+        return format!("protocol: {}", detail);
+    }
+    if hc_starts_with(detail.clone(), "framing-conflict".to_string()) {
+        return format!("protocol: {}", detail);
+    }
+    if hc_starts_with(detail.clone(), "too-large".to_string()) {
+        return format!("protocol: {}", detail);
+    }
+    if hc_starts_with(detail.clone(), "truncated".to_string()) {
+        return format!("protocol: {}", detail);
+    }
+    return format!("transport: {}", detail);
+}
+
+fn get_once(url: String, timeout_ms: i64) -> Result<Reply, String> {
+    let endpoint = parse_url(url.clone());
+    if endpoint.problem != "".to_string() {
+        if hc_contains(endpoint.problem.clone(), "TLS".to_string()) {
+            return Err(format!("tls: {}", endpoint.problem));
+        }
+        return Err(format!("url: {}", endpoint.problem));
+    }
+    let mut connection = http_connection::open(endpoint.host.clone(), endpoint.port, timeout_ms)?;
+    let head = get_head(endpoint);
+    let reply = connection.exchange(head);
+    connection.close();
+    let value = reply?;
+    return Ok(value);
+}
+
+// GET a url. The connection is closed on every path, including a failure, and
+// the failure is categorised once, here.
+pub fn get_with_timeout(url: String, timeout_ms: i64) -> Result<Reply, String> {
+    let outcome = get_once(url, timeout_ms);
+    let wrapped = match outcome {
+        Ok(value) => Ok(value),
+        Err(detail) => Err(client_wrap(detail)),
+    };
+    return wrapped;
+}
+
+pub fn get(url: String) -> Result<Reply, String> {
+    return get_with_timeout(url, DEFAULT_TIMEOUT_MS);
+}

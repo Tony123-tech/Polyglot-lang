@@ -3953,6 +3953,10 @@ _FS_HELPERS = frozenset(
         "__fs_is_dir",
         "__http_send",
         "__tcp_exchange",
+        "__tcp_connect",
+        "__tcp_send",
+        "__tcp_recv",
+        "__tcp_close",
         "__chr",
     }
 )
@@ -4040,6 +4044,90 @@ def _host_tcp_exchange(host: str, port: int, request: str, timeout_ms: int) -> _
     except (OSError, UnicodeError, ValueError) as error:
         return _Result.from_err(str(error))
     return _Result.from_ok(bytes(received).decode("utf-8", "replace"))
+
+
+# ---------------------------------------------------------------------------
+# Host seam for a byte-level HTTP client. `__tcp_exchange` below is one call that
+# opens, writes, reads to EOF and closes, which cannot frame a message: the
+# parser never sees bytes until the reply is over, so a chunked body and a
+# keep-alive second message are both invisible to it. These four seams split
+# that one call so `stdlib/http_connection.poly` can hand `std:http_core` the
+# bytes as they arrive:
+#
+#     __tcp_connect(host, port, timeout_ms) -> Result<i64, String>
+#     __tcp_send(handle, data)              -> Result<i64, String>   bytes written
+#     __tcp_recv(handle, max_bytes, timeout_ms) -> Result<String, String>
+#     __tcp_close(handle)                   -> Result<i64, String>
+#
+# A handle is an index into this module's own table, not a file descriptor, so
+# a stale handle fails with "unknown handle" instead of closing some other
+# socket. `recv` returns the empty string at EOF, which is how the connection
+# layer tells "the peer closed" from "no bytes yet"; the latter is "timeout"
+# exactly, matching every other seam here. Bytes are decoded as UTF-8 with
+# replacement: headers are ASCII, and a body this transport is used for is text.
+# ---------------------------------------------------------------------------
+
+_TCP_HANDLES: dict[int, object] = {}
+_TCP_NEXT_HANDLE = [0]
+
+
+def _host_tcp_connect(host: str, port: int, timeout_ms: int) -> _Result:
+    import socket
+
+    seconds = max(timeout_ms, 1) / 1000.0
+    try:
+        sock = socket.create_connection((host, int(port)), timeout=seconds)
+        sock.settimeout(seconds)
+    except TimeoutError:
+        return _Result.from_err("timeout")
+    except (OSError, ValueError, UnicodeError) as error:
+        return _Result.from_err(str(error))
+    _TCP_NEXT_HANDLE[0] += 1
+    handle = _TCP_NEXT_HANDLE[0]
+    _TCP_HANDLES[handle] = sock
+    return _Result.from_ok(handle)
+
+
+def _host_tcp_send(handle: int, data: str) -> _Result:
+    sock = _TCP_HANDLES.get(int(handle))
+    if sock is None:
+        return _Result.from_err("unknown handle")
+    payload = data.encode("utf-8")
+    try:
+        sock.sendall(payload)
+    except TimeoutError:
+        return _Result.from_err("timeout")
+    except OSError as error:
+        return _Result.from_err(str(error))
+    return _Result.from_ok(len(payload))
+
+
+def _host_tcp_recv(handle: int, max_bytes: int, timeout_ms: int) -> _Result:
+    sock = _TCP_HANDLES.get(int(handle))
+    if sock is None:
+        return _Result.from_err("unknown handle")
+    limit = int(max_bytes)
+    if limit <= 0:
+        return _Result.from_err("max_bytes must be positive")
+    try:
+        sock.settimeout(max(timeout_ms, 1) / 1000.0)
+        data = sock.recv(limit)
+    except TimeoutError:
+        return _Result.from_err("timeout")
+    except OSError as error:
+        return _Result.from_err(str(error))
+    return _Result.from_ok(data.decode("utf-8", "replace"))
+
+
+def _host_tcp_close(handle: int) -> _Result:
+    sock = _TCP_HANDLES.pop(int(handle), None)
+    if sock is None:
+        return _Result.from_err("unknown handle")
+    try:
+        sock.close()
+    except OSError as error:
+        return _Result.from_err(str(error))
+    return _Result.from_ok(1)
 
 
 def _http_status_text(status: int, reason: str) -> str:
@@ -4235,6 +4323,10 @@ _FS_HOST_FUNCTIONS = {
     "__time_sleep_ms": _host_time_sleep_ms,
     "__http_send": _host_http_send,
     "__tcp_exchange": _host_tcp_exchange,
+    "__tcp_connect": _host_tcp_connect,
+    "__tcp_send": _host_tcp_send,
+    "__tcp_recv": _host_tcp_recv,
+    "__tcp_close": _host_tcp_close,
     "__chr": _host_chr,
 }
 

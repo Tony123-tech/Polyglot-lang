@@ -1,0 +1,390 @@
+// std:http_connection — a socket, a parser, and the loop that joins them.
+//
+// `std:http_core` frames a message from bytes it is handed; this module is what
+// hands them over. It owns one connection (connect, send, recv, close) and one
+// parser, and it keeps the bytes that arrive after `MessageEnd` for the next
+// message instead of throwing them away, which is what a transport that reads to
+// EOF cannot do.
+//
+// The loop, stated once:
+//
+//     send the request
+//     repeat
+//       feed whatever has arrived to the parser
+//       handle its events until MessageEnd
+//       if it needs more, recv again
+//     until the message ends or the peer closes
+//
+// A close in the middle of a message is not "an empty body": it is
+// `connection closed before the message ended`, unless the message had no
+// framing at all, in which case the close is exactly what ends it and
+// `http_core.finish` says so.
+//
+include!("std:http_core");
+
+// Lane status: reference lane only, and only where the four `__tcp_*` seams in
+// `backends/python/translator.py` exist. A lane without them fails at the call
+// with `unknown function`, which is honest: this module is a transport, not a
+// shape.
+
+// A response, assembled. `headers` keeps the order and the case the server sent;
+// `reason` is empty when the status line carried none.
+pub struct Reply {
+    status: i64,
+    reason: String,
+    headers: Vec<HeaderPair>,
+    body: String,
+    trailers: Vec<HeaderPair>,
+}
+
+// How much one `recv` may take, and how much a whole body may reach. A reply
+// larger than `max_body_bytes` is refused by the parser as `too-large`, not
+// buffered.
+const DEFAULT_RECV_BYTES: i64 = 65536;
+const DEFAULT_BODY_LIMIT: i64 = 8388608;
+
+pub struct Connection {
+    socket: i64,
+    parser: Parser,
+    pending: String,
+    timeout_ms: i64,
+    max_bytes: i64,
+    closed: bool,
+}
+
+// Host seams are reached through module-level wrappers, never from a method
+// body: a `__name` written inside a class body is mangled by the Python lane
+// (`_Connection__tcp_send`), and the call then names something that does not
+// exist. The wrapper lives at module scope, where `__tcp_send` is ordinary, and
+// the method calls the wrapper. Recorded in NOTES.md.
+fn tcp_connect_raw(host: String, port: i64, timeout_ms: i64) -> Result<i64, String> {
+    return __tcp_connect(host, port, timeout_ms);
+}
+
+fn tcp_send_raw(socket: i64, text: String) -> Result<i64, String> {
+    return __tcp_send(socket, text);
+}
+
+fn tcp_recv_raw(socket: i64, max_bytes: i64, timeout_ms: i64) -> Result<String, String> {
+    return __tcp_recv(socket, max_bytes, timeout_ms);
+}
+
+fn tcp_close_raw(socket: i64) -> Result<i64, String> {
+    return __tcp_close(socket);
+}
+
+// Open a connection. The timeout is for connect and for each recv, not for the
+// whole exchange: a slow body is not a failed request.
+pub fn open(host: String, port: i64, timeout_ms: i64) -> Result<Connection, String> {
+    let budget = timeout_ms;
+    if budget <= 0 {
+        return Err("timeout_ms must be positive".to_string());
+    }
+    let raw_socket = tcp_connect_raw(host, port, budget)?;
+    return Ok(Connection {
+        socket: raw_socket,
+        parser: new_parser_with_limits(8192, DEFAULT_BODY_LIMIT),
+        pending: "".to_string(),
+        timeout_ms: budget,
+        max_bytes: DEFAULT_RECV_BYTES,
+        closed: false,
+    });
+}
+
+impl Connection {
+    pub fn socket_handle(&self) -> i64 {
+        return self.socket;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        return self.closed;
+    }
+
+    pub fn timeout(&self) -> i64 {
+        return self.timeout_ms;
+    }
+
+    // True when no partial message is buffered: the connection can carry the
+    // next request without losing a byte.
+    pub fn is_idle(&self) -> bool {
+        if self.closed {
+            return false;
+        }
+        return self.parser.is_idle();
+    }
+
+    pub fn close(&mut self) -> i64 {
+        if self.closed {
+            return 0;
+        }
+        self.closed = true;
+        let code = match tcp_close_raw(self.socket) {
+            Ok(value) => value,
+            Err(_detail) => 0,
+        };
+        return code;
+    }
+
+    // Write the whole request. A partial write is a transport failure, not a
+    // shorter request.
+    pub fn send_text(&mut self, text: String) -> Result<i64, String> {
+        if self.closed {
+            return Err("connection is closed".to_string());
+        }
+        let size = text.chars().len() as i64;
+        let written = tcp_send_raw(self.socket, text)?;
+        if written != size {
+            return Err(format!("short write: {} of {} bytes", written, size));
+        }
+        return Ok(written);
+    }
+
+    // Hand everything already received to the parser. The return is however many
+    // events became decidable, and never more than one message's worth.
+    pub fn deliver(&mut self) -> Vec<HttpEvent> {
+        let text = self.pending.clone();
+        self.pending = "".to_string();
+        return self.parser.feed(text);
+    }
+
+    // One recv. `Ok(0)` is the peer closing, which is not an error: it is how a
+    // close-delimited body ends.
+    pub fn fill(&mut self) -> Result<i64, String> {
+        if self.closed {
+            return Ok(0);
+        }
+        let chunk = tcp_recv_raw(self.socket, self.max_bytes, self.timeout_ms)?;
+        let size = chunk.chars().len() as i64;
+        if size == 0 {
+            return Ok(0);
+        }
+        self.pending = format!("{}{}", self.pending, chunk);
+        return Ok(size);
+    }
+
+    // Read one reply. Events are folded as they arrive, so a body split across
+    // ten reads is one body, and a keep-alive second reply stays in the parser
+    // for the next call.
+    pub fn read_reply(&mut self) -> Result<Reply, String> {
+        let mut status = 0;
+        let mut reason = "".to_string();
+        let mut headers: Vec<HeaderPair> = Vec::new();
+        let mut trailers: Vec<HeaderPair> = Vec::new();
+        let mut body = "".to_string();
+        let mut done = false;
+        let mut eof = false;
+        while !done {
+            let events = self.deliver();
+            let mut index = 0;
+            while index < (events.len() as i64) {
+                let event = events[index as usize].clone();
+                let name = http_core::event_name(event.clone());
+                if name == "status".to_string() {
+                    let info = match event {
+                        HttpEvent::Status(value) => value,
+                        _ => StatusInfo {
+                            status: 0,
+                            reason: "".to_string(),
+                        },
+                    };
+                    status = info.status;
+                    reason = info.reason;
+                } else if name == "header".to_string() {
+                    match event {
+                        HttpEvent::Header(pair) => headers.push(pair),
+                        _ => {
+                            status = status + 0;
+                        }
+                    }
+                } else if name == "body".to_string() {
+                    let piece = match event {
+                        HttpEvent::Body(value) => value,
+                        _ => "".to_string(),
+                    };
+                    body = format!("{}{}", body, piece);
+                } else if name == "trailer".to_string() {
+                    match event {
+                        HttpEvent::Trailer(pair) => trailers.push(pair),
+                        _ => {
+                            status = status + 0;
+                        }
+                    }
+                } else if name == "message-end".to_string() {
+                    done = true;
+                } else if name == "failed".to_string() {
+                    let problem = match event {
+                        HttpEvent::Failed(value) => value,
+                        _ => Problem {
+                            code: "protocol-error".to_string(),
+                            detail: "".to_string(),
+                        },
+                    };
+                    return Err(format!("{}: {}", problem.code, problem.detail));
+                }
+                index = index + 1;
+            }
+            if done {
+                break;
+            }
+            let received = self.fill()?;
+            if received == 0 {
+                if eof {
+                    return Err("connection closed before the message ended".to_string());
+                }
+                eof = true;
+                let tail = self.parser.finish();
+                let mut ended = false;
+                let mut failure = "".to_string();
+                let mut i = 0;
+                while i < (tail.len() as i64) {
+                    let event = tail[i as usize].clone();
+                    let name = http_core::event_name(event.clone());
+                    if name == "message-end".to_string() {
+                        ended = true;
+                    }
+                    if name == "failed".to_string() {
+                        let problem = match event {
+                            HttpEvent::Failed(value) => value,
+                            _ => Problem {
+                                code: "protocol-error".to_string(),
+                                detail: "".to_string(),
+                            },
+                        };
+                        failure = format!("{}: {}", problem.code, problem.detail);
+                    }
+                    i = i + 1;
+                }
+                if ended {
+                    done = true;
+                } else {
+                    if failure != "".to_string() {
+                        return Err(failure);
+                    }
+                    return Err("connection closed before the message ended".to_string());
+                }
+            }
+        }
+        return Ok(Reply {
+            status: status,
+            reason: reason,
+            headers: headers,
+            body: body,
+            trailers: trailers,
+        });
+    }
+
+    // Send a prepared request and read its reply.
+    pub fn exchange(&mut self, request: String) -> Result<Reply, String> {
+        let sent = self.send_text(request)?;
+        if sent <= 0 {
+            return Err("nothing was written".to_string());
+        }
+        return self.read_reply();
+    }
+}
+
+// -- reading a reply without a connection ---------------------------------
+//
+// A caller that already holds the bytes (a test, a recorded trace, a lane with
+// its own transport) gets the same `Reply` by feeding a parser directly.
+
+pub fn reply_from_text(raw: String) -> Result<Reply, String> {
+    let mut parser = new_parser();
+    let events = parser.feed(raw);
+    let mut status = 0;
+    let mut reason = "".to_string();
+    let mut headers: Vec<HeaderPair> = Vec::new();
+    let mut trailers: Vec<HeaderPair> = Vec::new();
+    let mut body = "".to_string();
+    let mut done = false;
+    let mut index = 0;
+    while index < (events.len() as i64) {
+        let event = events[index as usize].clone();
+        let name = http_core::event_name(event.clone());
+        if name == "status".to_string() {
+            let info = match event {
+                HttpEvent::Status(value) => value,
+                _ => StatusInfo {
+                    status: 0,
+                    reason: "".to_string(),
+                },
+            };
+            status = info.status;
+            reason = info.reason;
+        } else if name == "header".to_string() {
+            match event {
+                HttpEvent::Header(pair) => headers.push(pair),
+                _ => {
+                    status = status + 0;
+                }
+            }
+        } else if name == "body".to_string() {
+            let piece = match event {
+                HttpEvent::Body(value) => value,
+                _ => "".to_string(),
+            };
+            body = format!("{}{}", body, piece);
+        } else if name == "trailer".to_string() {
+            match event {
+                HttpEvent::Trailer(pair) => trailers.push(pair),
+                _ => {
+                    status = status + 0;
+                }
+            }
+        } else if name == "message-end".to_string() {
+            done = true;
+        } else if name == "failed".to_string() {
+            let problem = match event {
+                HttpEvent::Failed(value) => value,
+                _ => Problem {
+                    code: "protocol-error".to_string(),
+                    detail: "".to_string(),
+                },
+            };
+            return Err(format!("{}: {}", problem.code, problem.detail));
+        }
+        index = index + 1;
+    }
+    if !done {
+        return Err("truncated: the message ended without MessageEnd".to_string());
+    }
+    return Ok(Reply {
+        status: status,
+        reason: reason,
+        headers: headers,
+        body: body,
+        trailers: trailers,
+    });
+}
+
+// The value of one header in a reply, or None.
+pub fn reply_header(reply: Reply, name: String) -> Option<String> {
+    return header_value(reply.headers, name);
+}
+
+// The value of one trailer in a reply, or None. A trailer is only present when
+// the body was chunked and the server chose to send one.
+pub fn reply_trailer(reply: Reply, name: String) -> Option<String> {
+    return header_value(reply.trailers, name);
+}
+
+pub fn is_success(reply: Reply) -> bool {
+    return reply.status >= 200 && reply.status < 300;
+}
+
+pub fn is_redirect(reply: Reply) -> bool {
+    return reply.status >= 300 && reply.status < 400;
+}
+
+pub fn is_client_error(reply: Reply) -> bool {
+    return reply.status >= 400 && reply.status < 500;
+}
+
+pub fn is_server_error(reply: Reply) -> bool {
+    return reply.status >= 500 && reply.status < 600;
+}
+
+// `status reason`, for a log line. Never includes a header value.
+pub fn describe_reply(reply: Reply) -> String {
+    return format!("{} {}", reply.status, reply.reason);
+}

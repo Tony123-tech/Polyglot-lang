@@ -9093,3 +9093,27 @@ and every later field is left with a default following it. Renaming the method
 (`current_phase`, `last_problem`) fixed it. The diagnostic is the real finding:
 a name collision between a field and a method should be refused at `check` time
 with a location, not surface later as a Python `TypeError` naming neither.
+
+## Three traps found while wiring a socket to the new HTTP parser
+
+**A `__name` written inside an `impl` is mangled by the Python lane.** The new
+transport calls host seams (`__tcp_send`, `__tcp_recv`) and the first version
+called them straight from `impl Connection` methods. `check` passed, and the
+failure arrived at run time as `NameError: name '_Connection__tcp_send' is not
+defined`: Python mangles any `__identifier` written inside a class body, and the
+emitted call sits inside the generated class. `std:json_text` never hit this
+because its one seam (`__chr`) is called from a module-level function. The
+transport now goes through module-level wrappers (`tcp_send_raw` and friends).
+The real fix is in the emitter: a host-helper call should be emitted as
+`globals()["__tcp_send"](…)`, which no class body can mangle, and a `__`-prefixed
+name should never be emitted verbatim into a class body.
+
+**`handle` is a keyword.** `let handle = …` is refused with
+`expected pattern, got HANDLE`, at the binding, which is a good error once you
+know the word is reserved; the message would be better if it said so.
+
+**A qualified std module name only resolves for a directly-included module.**
+`include!("std:http_client")` pulls in `std:http_connection`, whose functions are
+callable bare, but `http_connection::reply_header(…)` from that program fails
+with `unknown name`. The prefix is registered for the module the program
+includes, not for its transitive includes.
