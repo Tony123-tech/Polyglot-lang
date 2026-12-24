@@ -786,3 +786,266 @@ def test_textbox_limits_overlapping_drag_and_tween_retarget(
         "0 160 100 80",
         "60 60 0",
     ]
+
+
+GLYPH_WIDTH_LIMIT = """\
+include!("std:gui");
+
+fn fnt(path: String) -> String {
+    match load_fnt_font(path) {
+        Ok(f) => "ok ".to_string() + &f.width.to_string(),
+        Err(error) => error,
+    }
+}
+
+fn xbm(map: String, atlas: String) -> String {
+    match load_xbm_font(map, atlas) {
+        Ok(f) => "ok ".to_string() + &f.width.to_string(),
+        Err(error) => error,
+    }
+}
+
+fn bdf(path: String) -> String {
+    match load_bdf_font(path) {
+        Ok(f) => "ok ".to_string() + &f.width.to_string(),
+        Err(error) => error,
+    }
+}
+
+fn main() -> i64 {
+    println!("{}", gui_glyph_width_limit());
+    println!("{}", fnt("__F55__".to_string()));
+    println!("{}", fnt("__F56__".to_string()));
+    println!("{}", fnt("__F57__".to_string()));
+    println!("{}", fnt("__F64__".to_string()));
+    println!("{}", xbm("__MAP__".to_string(), "__ATLAS__".to_string()));
+    println!("{}", bdf("__BDF__".to_string()));
+    0
+}
+"""
+
+
+def _fnt_text(width: int) -> str:
+    return f"gui-fnt {width} 1 65 1 6\n0\n"
+
+
+def test_a_glyph_row_wider_than_56_pixels_is_refused(tmp_path: Path, capsys) -> None:
+    for width in (55, 56, 57, 64):
+        (tmp_path / f"w{width}.fnt").write_text(_fnt_text(width), encoding="utf-8")
+    map_file = tmp_path / "wide.xbm.map"
+    map_file.write_text(
+        "cell=57 8\nfirst=65\ncount=1\ngrid=1\nadvance=8\n", encoding="utf-8"
+    )
+    bdf = tmp_path / "wide.bdf"
+    bdf.write_text(
+        "STARTFONT 2.1\nFONT wide\nSIZE 8 75 75\nFONTBOUNDINGBOX 57 8 0 0\n"
+        "CHARS 1\nSTARTCHAR A\nENCODING 65\nDWIDTH 8 0\nBBX 57 8 0 0\n"
+        "BITMAP\n7E\n42\n42\n42\n42\n42\n42\n7E\nENDCHAR\nENDFONT\n",
+        encoding="utf-8",
+    )
+    source = (
+        GLYPH_WIDTH_LIMIT.replace("__F55__", str(tmp_path / "w55.fnt"))
+        .replace("__F56__", str(tmp_path / "w56.fnt"))
+        .replace("__F57__", str(tmp_path / "w57.fnt"))
+        .replace("__F64__", str(tmp_path / "w64.fnt"))
+        .replace("__MAP__", str(map_file))
+        .replace("__ATLAS__", str(Path("examples/gui/fonts/tiny.xbm")))
+        .replace("__BDF__", str(bdf))
+    )
+    namespace = _run(tmp_path, source)
+    assert namespace["main"]() == 0
+    lines = capsys.readouterr().out.strip().split("\n")
+    # 56 fits: stride 56 leaves bit 55 as the leftmost pixel, and 2^55 < 2^63.
+    # 57 is the first width that pads to stride 64 and puts a pixel on bit 63.
+    assert lines[0] == "56"
+    assert lines[1] == "ok 55"
+    assert lines[2] == "ok 56"
+    for line in lines[3:]:
+        assert "at most 56" in line
+
+
+RECT_CLAMP = """\
+include!("std:gui");
+
+fn main() -> i64 {
+    let square = Rect::new(0, 0, 10, 10);
+    let over = square.inset(20);
+    println!("{} {} {} {}", over.x, over.y, over.w, over.h);
+    println!("{}", over.right() >= over.x && over.is_empty());
+    let grown = square.pad(-5, -6);
+    println!("{} {} {} {}", grown.x, grown.y, grown.w, grown.h);
+    let small = Rect::new(4, 4, 2, 2);
+    let tiny = small.inset(8);
+    println!("{} {}", tiny.w, tiny.is_empty());
+    0
+}
+"""
+
+
+def test_insetting_past_the_edge_gives_an_empty_rect(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, RECT_CLAMP)
+    assert namespace["main"]() == 0
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "20 20 0 0",
+        "true",
+        "-5 -6 20 22",
+        "0 true",
+    ]
+
+
+TEXTBOX_BYTES = """\
+include!("std:gui");
+
+static mut CHANGES: i64 = 0;
+
+fn changed(_id: i64) { CHANGES = CHANGES + 1; }
+
+fn main() -> i64 {
+    let mut app = App::new("text".to_string(), 200, 120);
+    let entry = app.textbox("name".to_string(), changed);
+    app.set_max_len(entry, 4);
+    // The `e` with an accent is two UTF-8 bytes; both are dropped, so `cursor`
+    // and `backspace` keep agreeing with `len()`.
+    println!("{}", app.set_text_value(entry, "AéB".to_string()));
+    println!("{}", app.text_of(entry));
+    println!("{}", app.set_text_value(entry, "ABCDE".to_string()));
+    println!("{}", app.text_of(entry));
+    println!("{}", app.insert_char(entry, 233));
+    println!("{}", app.insert_char(entry, 65));
+    println!("{} {}", app.text_of(entry), CHANGES);
+    println!("{} {} {}", app.backspace(entry), app.backspace(entry), app.backspace(entry));
+    println!("[{}]", app.text_of(entry));
+    println!("{}", app.backspace(entry));
+    entry
+}
+"""
+
+
+def test_textboxes_stay_ascii_so_a_byte_is_a_character(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, TEXTBOX_BYTES)
+    assert namespace["main"]() == 0
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "true",
+        "AB",
+        "false",
+        "AB",
+        "false",
+        "true",
+        "ABA 1",
+        "true true true",
+        "[]",
+        "false",
+    ]
+
+
+CARET_AND_CLOSE = """\
+include!("std:gui");
+
+fn changed(_id: i64) {}
+
+fn diff(a: Image, b: Image) -> i64 {
+    let mut count = 0;
+    let mut y = 0;
+    while y < a.height {
+        let mut x = 0;
+        while x < a.width {
+            let p = a.get(x, y);
+            let q = b.get(x, y);
+            if p.r != q.r || p.g != q.g || p.b != q.b { count = count + 1; }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    count
+}
+
+fn main() -> i64 {
+    let mut app = App::new("caret".to_string(), 220, 140);
+    let entry = app.textbox("name".to_string(), changed);
+    app.focus(entry);
+    app.set_text_value(entry, "AB".to_string());
+    // `set_text_value` leaves the cursor at the end; moving it back to the
+    // start has to move the caret, so the two renders differ. Rendering the
+    // same cursor twice must not differ at all.
+    let at_end = app.render();
+    let mut node = app.nodes[0].clone();
+    node.cursor = 0;
+    app.nodes[0] = node.clone();
+    let at_start = app.render();
+    let again = app.render();
+    println!("{} {}", diff(at_end.clone(), at_start.clone()) > 0, diff(at_start.clone(), again.clone()));
+
+    let rect = app.close_button_rect();
+    println!("{} {} {} {}", rect.x, rect.y, rect.w, rect.h);
+    app.mouse_down(rect.x + 10, rect.y + 10);
+    println!("{}", app.is_closed());
+    let mut other = App::new("other".to_string(), 220, 140);
+    other.mouse_down(rect.x + 10, 90);
+    println!("{}", other.is_closed());
+    other.request_close();
+    println!("{}", other.is_closed());
+    0
+}
+"""
+
+
+def test_caret_follows_the_cursor_and_the_title_bar_closes(
+    tmp_path: Path, capsys
+) -> None:
+    namespace = _run(tmp_path, CARET_AND_CLOSE)
+    assert namespace["main"]() == 0
+    assert capsys.readouterr().out.strip().split("\n") == [
+        "true 0",
+        "190 7 20 20",
+        "true",
+        "false",
+        "true",
+    ]
+
+
+IMAGE_METRICS = """\
+include!("std:gui");
+
+fn dark_rows(image: Image) -> String {
+    let mut out = "".to_string();
+    let mut y = 0;
+    while y < image.height {
+        let mut lit = 0;
+        let mut x = 0;
+        while x < image.width {
+            if image.get(x, y).r > 0 { lit = lit + 1; }
+            x = x + 1;
+        }
+        if lit > 0 { out = out + &"#".to_string(); } else { out = out + &".".to_string(); }
+        y = y + 1;
+    }
+    out
+}
+
+fn main() -> i64 {
+    let font = Font::embedded();
+    let two = "A\\nA".to_string();
+    println!("{} {}", Image::text_height(two.clone(), 1), font.text_height(two.clone(), 1));
+    println!("{} {}", Image::text_height(two.clone(), 3), font.text_height(two.clone(), 3));
+    let mut image = Image::new(24, 40, Color::hex(0x000000));
+    image.draw_text(0, 0, two.clone(), Color::hex(0xffffff), 1);
+    println!("{}", dark_rows(image));
+    0
+}
+"""
+
+
+def test_image_text_metrics_match_the_embedded_font(tmp_path: Path, capsys) -> None:
+    namespace = _run(tmp_path, IMAGE_METRICS)
+    assert namespace["main"]() == 0
+    lines = capsys.readouterr().out.strip().split("\n")
+    # 8 px of glyph plus a 2 px lead, twice, minus the trailing lead.
+    assert lines[0] == "18 18"
+    assert lines[1] == "54 54"
+    rows = lines[2]
+    assert len(rows) == 40
+    # The second line starts at 10, not at 8: that gap is the lead the two
+    # functions have to agree on.
+    assert rows.index("#") == 0
+    assert rows[8:10] == ".."
+    assert rows[10] == "#"

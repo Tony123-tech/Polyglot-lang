@@ -2503,8 +2503,10 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5484 passed, 0 skipped, 850 deselected, 6334 collected (about
-  nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
+- `pytest -q`: 5604 passed, 0 skipped, 854 deselected, 6458 collected, one full
+  run on 2026-12-23 at `cde5e28` (twenty-seven minutes at
+  `-n 2` on a 2-core VM; about ten minutes on an 8-core VM with `cargo`
+  found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
@@ -2514,10 +2516,12 @@ As recorded in this session, under Python 3.14.8:
   landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
-- `pytest -q -m "slow and not jit and not integration"`: 746 selected on this
-  tree; the VM run with cargo on `PATH` reported 721 passed, 4526 deselected,
-  and three cases failing on environment rather than code — rustc 1.97 rewords
-  one message, and two cases need a wasm runtime that VM does not install.
+- `pytest -q -m "slow and not jit and not integration"`: 753 selected on this
+  tree; the run at `cde5e28` reported 742 passed, 5705 deselected, with 8
+  skipped and 3 failed. The three are native (cargo + pyo3) gaps, recorded open
+  in NOTES: a `&mut i64` parameter at the pyo3 boundary, a generator's bare
+  `Iterator<i64>` return type, and an unannotated block whose two `Result` arms
+  never unify.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

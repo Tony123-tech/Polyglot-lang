@@ -87,12 +87,8 @@ clean when nothing has re-run them, and must not throw away the knowledge
 either.
 
 Coverage is counted against what a mode can reach, not against everything
-discovered: `zig:` labels join the denominator only when zig is emitted or
-built (`--emit-lanes zig`, `--diff-every`, `--differential-every`), and
-`c99:` labels only run in deep mode, so the fast denominator is `base`,
-`python` and `ir`. A zig hit is credited: the emit adds its labels to the
-hit list after the run snapshot used to be taken, so the 33 rows were
-unmeasured rather than unreached. Without that split a
+discovered: `zig:` labels are never fuzzed and `c99:` labels only run in deep
+mode, so the fast denominator is `base`, `python` and `ir`. Without that split a
 healthy fast pass looked like 12% coverage when 71% of its reachable labels had
 been hit. The `ir:` labels were unreachable for a second reason — only lane
 methods were wrapped, so no `ir:` label could ever be marked — and the driver
@@ -142,8 +138,7 @@ Each distinct fingerprint gets `build/fuzz/cases/<kind>_<fingerprint>/`:
 - `lane.log`, `reference.log` — what each side did;
 - `reproduce.sh` — runs `check`, `run`, both `lowering emit` lanes, and the C
   build, so the case reproduces without this driver;
-- `minimized.poly` — only with `--minimize`: a line, statement and literal
-  delta reduction
+- `minimized.poly` — only with `--minimize`: a line/literal delta reduction
   that keeps the same fingerprint.
 
 `reproduce.sh` takes `REPO=/path/to/polyglot-lang` when the case was copied out
@@ -290,14 +285,8 @@ cleared.
 
 ## Corpus
 
-`tools/fuzz_targets.py` holds 54 seed programs and fifteen mutations; that file
-is the campaign's taste and is not edited by the fuzzer. Eight of the mutations
-are structural: `insert_stmt`, `wrap_block`, `add_helper`, `add_struct`,
-`add_impl`, `add_while_let`, `add_iterator` and `add_enum_match`. One case in
-five mutates a bug template instead of a hand-written seed, and the same
-window now also draws from `examples/` and `stdlib/`: those files are read at
-start, the front end must accept them, and the divergent ones are mutated but
-not diffed. A case that reaches a
+`tools/fuzz_targets.py` holds 54 seed programs and seven mutations; that file
+is the campaign's taste and is not edited by the fuzzer. A case that reaches a
 label for the first time is copied into `build/fuzz/corpus/` and mutated on
 later runs (one case in eight, by default). The corpus is capped at 256 files;
 deleting the directory is the reset button.
@@ -331,9 +320,7 @@ and `make fuzz-baseline` wrap the common ones. `make fuzz-state` prints the
 state counts and coverage without running anything.
 
 `--target` takes three forms: a substring (`expr_chain`), a glob over label
-keys (`c99:*`, `*:expr_*`), or a name that reads the store: `@hot`, `@bug`,
-`@uncovered` (never reached) and `@pending` (reached before the compiler
-moved). An empty
+keys (`c99:*`, `*:expr_*`), or `@hot` / `@bug`, which read the store. An empty
 `@hot` set prints a warning and runs the whole corpus — no label clearing both
 gates is information, not a reason to refuse work — while a glob that matches
 nothing stops the run.
@@ -347,22 +334,7 @@ falls back to the normal stream, so a healthy store still gets its sweep.
 Nth case without building or running it: `--emit-lanes c99,zig` names the lanes.
 This is the only way an explore run can reach `<lane>:*` labels at all — those
 labels are emitted by the lane, and a mode that never calls it leaves them
-uncovered no matter how many cases it spends.
-
-`--differential-every N` runs the zig lane alone on every Nth clean deep case.
-`--diff-every` still runs the full pass (zig and C at `-O2`), so this is the
-cheap way to measure zig parity without paying for the second C build.
-
-`--audit-allow` runs nothing and checks `tools/fuzz_allow.json`: an unknown
-kind, a feature no seed carries, a pinned fingerprint with no saved case or
-history row, a missing reason, an entry that excuses its whole kind, and an
-`expires` date in the past are all reported. It exits 1 when it finds one, so a
-fixed bug cannot stay excused because nobody reread the file.
-
-Deep C builds are cached under `build/fuzz/ccache`, keyed by the emitted C and
-the compile flags (`POLYGLOT_FUZZ_CCACHE` moves it). A replay, a minimize pass
-or a resumed run reuses the binary instead of paying `cc` again; the cache is
-bounded to 512 files, oldest first. Emit-only labels count as
+uncovered no matter how many cases it spends. Emit-only labels count as
 front-end coverage and never as verified coverage: nothing ran, so nothing
 agreed, and the report says so in its own line under the coverage table.
 
@@ -374,6 +346,39 @@ builds leaks, and counting those would drown the real errors. `c99_build`
 means the lane emitted C that does not compile, and is always a candidate. Zig
 is not fuzzed: `zig build-exe` costs seconds per case, so it belongs to the
 corpus tests, not to a sweep.
+
+### Running Zig for real
+
+Emit credit is cheap; execution is what settles a lane. `tools/zig_probe.py`
+pays the build cost on a fixed sample instead of inside the sweep, so the Zig
+column can say "measured on N cases" rather than "never executed":
+
+```sh
+.venv/bin/python -m tools.zig_probe --cases 24 --artifacts build/fuzz/zig-probe24
+```
+
+For each corpus index it asks `polyglot check` first, then runs the program on
+the Python lane and on real Zig, and compares what both printed. `main() -> i64`
+prints its value on every compiled lane, so the Python side appends that value
+too; comparing bare `stdout` would read it as a Zig-only extra line. Each case
+lands in exactly one bucket, and only three of them are findings:
+
+| verdict | meaning |
+| --- | --- |
+| `agree` | both lanes printed the same thing |
+| `front_end_rejected` | `polyglot check` refuses the program, so comparing lanes says nothing |
+| `zig_refused` | the lane has no lowering for a construct; a capability gap, not a bug |
+| `mismatch` / `zig_build_failed` / `zig_emit_crash` | a defect: wrong answer, Zig that does not compile, or an escaping exception |
+
+Exit status is 1 when any of the three defect buckets is non-empty, so the tool
+can gate a release the way `fuzz_triage` does. A 24-case sample reads `agree 5`,
+`zig_refused 12`, `front_end_rejected 7` — half the corpus is not even a legal
+program, so the honest sample size for lane comparison is the agreeing plus
+refused ones. On that sample the probe found two emitter defects, both fixed: a
+trailing `unreachable;` emitted after every arm already broke the label (Zig
+rejects dead code as an error, not a warning), and a local that shadows an outer
+one, which Zig forbids outright — the lane now refuses that with a reason
+instead of emitting a program that will not build.
 
 ## Long runs, watching and triage
 
@@ -510,12 +515,19 @@ here.
 
 ## Limits worth knowing
 
-- The 33 `zig:*` labels are credited now. They join the coverage denominator
-  only when zig is asked for, and the labels the zig emit adds are taken after
-  the differential pass instead of before it. On a host whose libc names
-  `stdout`/`stderr` differently the zig binary fails to link; that is recorded
-  as `runtime seam not linked`, the labels stay unverified, and the case is not
-  reported as a `zig_build` defect.
+- The 33 `zig:*` labels stay at zero, and the earlier explanation here was
+  wrong in one detail worth correcting. `--emit-lanes zig` alone does nothing:
+  the emit sampling rides on `--emit-every`, which defaults to 0, so runs that
+  passed only the lane name never asked zig to lower anything. With
+  `--emit-every 3 --emit-lanes zig` on a 4 480-case explore, 1 494 cases asked
+  the zig lane to lower the program and it answered `ok` 632 times and refused
+  742 — a 50 % emit refusal rate, which is the useful number here.
+- A `zig:` label reached that way is credited as *front-end* coverage and never
+  as a comparison: nothing builds or runs Zig, `coverage_scope()` keeps `zig` out
+  of every mode's denominator, and `_verifiable()` drops emit-only hits from the
+  verified set. So the row reads 0 % because the lane is never executed, not
+  because its labels are lost. Treat the zig column as *emit-credited, never
+  verified*, rather than as 0 % covered.
 - The Python lane is healthy against the reference: a 50 000-case sweep found
   no new defect there. The output comes from the young C lane, whose ceiling is
   ~30 cases/s, so "bugs per minute" is bounded by `cc`, not by the pool.

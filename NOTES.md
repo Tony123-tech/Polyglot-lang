@@ -8426,3 +8426,158 @@ cases.
 - Gen-template: none
 - Template-note: the shape is `println!("{}", <bool>)`; `test_a_bool_prints_as_a_word_on_the_c_lane` in `tests/test_lane_units.py` compiles and runs the C, so the test fails if the conversion regresses
 <!-- END BUG -->
+
+## The statement after the break
+
+A 24-case probe finally built real Zig — `tools/zig_probe.py` pays the seconds
+per case that a fuzz sweep cannot — and the first build it attempted died with
+`main.zig:267:105 error: unreachable code`. The emitted Zig looked like this:
+
+```zig
+it = _blk2: { if ((v > 2)) { break :_blk2 null; } else { break :_blk2 (v + 1); } unreachable; };
+```
+
+Both arms break the labelled block, so the `unreachable;` after them can never be
+reached — and Zig treats dead code as an error rather than a warning. The net
+was there for a reason (a value block whose arms *can* fall out would otherwise
+be a `void` where an `i64` was promised), so the fix is not to delete it but to
+pay for it only where a path can fall out: an `else` arm, a catch-all prong, or
+a body whose last emitted statement is already a `break :label` turns it off.
+
+Two things generalise. A safety net that is emitted unconditionally becomes
+dead code the moment the case it guards for is impossible, and the checker for
+"impossible" is usually sitting right next to the emitter — here, a two-line
+scan of the block's own last line. And a lane that has never been compiled is
+not a lane that compiles: `zig: ok 632` in a fuzz report means the lowering
+returned a string, nothing more.
+
+The same probe found the other half of the same story. A program with
+`let x = 1;` outside and `let x = x + 1;` inside an `if` built nothing:
+`error: local constant 'x' shadows local constant from outer scope`. Zig has no
+shadowing at all, while the reference language allows it, so the lane cannot
+represent that program without renaming — and a rename has to rewrite every
+reference in the scope, which needs a scope-aware renamer the lane does not
+have. It now refuses with that reason. `zig_refused` is the honest bucket for a
+construct the lane does not lower; a build error is not.
+
+<!-- BUG: zig-dead-unreachable-after-break -->
+- Area: zig lane (`compiler/lowering/codegen/zig_lane.py`, `block_value`, `expr_if`, `expr_iflet`, the switch and if-ladder value forms)
+- Symptom: `zig build-exe` failed with `error: unreachable code` for any value block whose arms all broke the label, e.g. `let v = if c { 1 } else { 2 };` inside a `while let` loop (corpus case 7, `value_loops`)
+- Root: every value form appended `unreachable;` after the arms unconditionally, so a block that cannot fall through got a dead statement; Zig rejects dead code as an error
+- Fixed: true
+- Fix-commit: 99b38bc
+- Note-section: The statement after the break
+- Gen-template: none
+- Template-note: `tests/test_zig_dead_net.py` pins all three shapes — an exhaustive value `if` and a catch-all `match` carry no net, a ladder without a catch-all keeps it, and no net ever follows a `break :label`
+<!-- END BUG -->
+
+<!-- BUG: zig-refuses-shadowing -->
+- Area: zig lane (`compiler/lowering/codegen/zig_lane.py`, `stmt_let` and `block_stmts`)
+- Symptom: `zig build-exe` failed with `error: local constant 'x' shadows local constant from outer scope` on a program the reference runs fine (corpus case 9, `nested_blocks`)
+- Root: the language allows shadowing and Zig forbids it; the lane emitted the source name directly, and renaming would require rewriting every reference in the scope
+- Fixed: true
+- Fix-commit: 99b38bc
+- Note-section: The statement after the break
+- Gen-template: none
+- Template-note: `tests/test_zig_shadowing.py` asserts a nested re-declaration is refused with a reason while two sibling blocks may still reuse a name
+<!-- END BUG -->
+
+## Three native failures a slow run carries
+
+The slow lane is the only place the native (cargo + pyo3) backend is exercised,
+so it is also the only place its gaps surface. A full `-m slow` run on this VM
+ends with three failures, none of them related to the Zig work in the entry
+above, and all three reproduce at `9e704ca` in a worktree, so they are recorded
+here open rather than fixed in passing:
+
+- `test_cross_backend_parity[language_edges]` — the example declares
+  `fn inc(r: &mut i64)`, and the emitted `#[pyfunction] fn inc(mut r: &mut i64)`
+  is not something pyo3 can extract: `&mut i64` is not a `PyFunctionArgument`.
+  A `&mut` to a scalar has no Python-side referent, so the boundary has to take
+  the scalar by value, make a local, and copy it back — which is a decision
+  about *semantics* (does the caller see the mutation?) before it is codegen.
+- `test_cross_backend_parity[yield_demo]` — the example returns
+  `Iterator<i64>`, which the Rust codegen prints verbatim, and a bare trait is
+  not a type (`E0782`, needs `dyn` or `impl`). Generating a real Rust iterator
+  from a `yield` body is a generator transform the native backend does not have.
+- `test_audit_bugs_8::test_result_err_in_unannotated_scope[source2-block-native]`
+  — `{ if true { Err("block") } else { Ok("ok") } }` reaches rustc with two
+  `Result` types that never unify (`E0308`), so the native lane does not infer a
+  common `Result<String, String>` for an unannotated block.
+
+Every one of them is the same shape: a construct the Python lane answers
+exactly and the native lane has no representation for. That is what the slow
+lane is for; turning them into refusals at the backend would turn three red
+tests into three green ones without making a single program run.
+
+<!-- BUG: native-boundary-gaps -->
+- Area: native backend (`backends/rust/codegen.py` signatures, `boundary.py`, generator support)
+- Symptom: `pytest -m slow` ends with three failures — `&mut i64` at the pyo3 boundary, a bare `Iterator<i64>` return type, and two `Result` arms that do not unify
+- Root: no `&mut`-to-scalar boundary rule, no generator transform, no `Result` unification for unannotated blocks
+- Fixed: false
+- Note-section: Three native failures a slow run carries
+- Gen-template: none
+- Template-note: the three named tests are the cases; a fix should turn exactly those green and leave the rest of the slow lane untouched
+<!-- END BUG -->
+
+## What a 30-item audit of `std:gui` turned up
+
+`stdlib/gui.poly` is 2 400 lines of raster, bitmap-font and widget code with no
+dependencies, which makes it a good place for an audit to find real defects
+rather than style: it has its own arithmetic, its own string handling and its
+own geometry, and nothing upstream catches a mistake in any of them.
+
+Four of the thirty items were bugs. Three of them are arithmetic:
+
+- A glyph row is one `i64`, drawn from bit `stride - 1` with
+  `stride = gui_ceil8(width)`. Width 57 already pads to 64, so the leftmost
+  pixel lands on bit 63 and `gui_pow2(63)` overflows. The loaders capped width
+  at 63 — every width from 57 to 63 walked straight into it. The real limit is
+  56, and the reason is now in `gui_glyph_width_limit()`.
+- `backspace` counted bytes with `text.len()` and stripped characters with
+  `chars()`, so the two disagreed the moment the box held anything above
+  U+007F. The box is ASCII-only by construction (`insert_char` takes 32..126),
+  so the fix was to hold that invariant at the other entrance —
+  `set_text_value` — and drop the last *byte*.
+- `Rect::inset`/`pad` built the struct directly and skipped the clamp in
+  `Rect::new`, so insetting past the edge gave a negative width and a `right()`
+  to the left of `x`. Anything that then intersected it got a rect that looked
+  non-empty to `intersection`'s max/min pair.
+
+The fourth was a metric: `Image::draw_text` advanced `8 * s + 2 * s` per line
+while `Image::text_height` reserved `10 * s`, two literals that happened to
+agree. They now share `gui_builtin_line_height()`.
+
+Two things surfaced while fixing it that are *not* gui problems, and are
+recorded below rather than worked around silently.
+
+<!-- BUG: gui-glyph-row-overflow -->
+- Area: `stdlib/gui.poly` (`gui_fnt_from_text`, `gui_xbm_from_map`, `gui_bdf_from_text`, `Font::draw_line`)
+- Symptom: a font with a glyph 57–63 px wide loaded happily and then drew garbage or panicked; `gui_pow2(63)` is one past `i64::MAX`
+- Root: the width cap was `63`, but the cap that matters is the *stride*: `ceil8(57) == 64`, and the draw loop starts at bit `stride - 1`
+- Fixed: true
+- Fix-commit: c4a8bbf
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: `test_a_glyph_row_wider_than_56_pixels_is_refused` walks 55, 56, 57 and 64 through all three loaders and asserts the message says 56
+<!-- END BUG -->
+
+<!-- BUG: numeric-to-char-only-in-methods -->
+- Area: `compiler/types/inference.py` (`infer_cast_type`) and wherever method bodies are checked
+- Symptom: `let ch = (code as u8) as char;` is accepted inside an `impl` method and rejected as `error[E003]: cannot cast u8 to char` in a free function; `self.s as i64` where `s: String` passes `polyglot check` inside a method
+- Root: `infer_cast_type` has a `char -> numeric` branch and no `numeric -> char` one, and method bodies are not run through cast validation at all, so the two paths disagree about the same expression
+- Fixed: false
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: the gui module spells the cast out inside each method, which is the form that works today; a fix should make the free-function helper compile and should reject the `String as i64` method cast
+<!-- END BUG -->
+
+<!-- BUG: method-call-on-struct-temporary -->
+- Area: Python lane (`backends/python/translator.py`), call receiver lowering
+- Symptom: `Rect::new(4, 4, 2, 2).inset(8)` raises `TypeError: object of type 'Rect' has no len()` at runtime; binding the constructor to a local first works
+- Root: a method call whose receiver is a struct constructor is lowered as if the constructor's arguments were a collection
+- Fixed: false
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: `test_insetting_past_the_edge_gives_an_empty_rect` binds the constructor to a local with a comment-free `let`, so it covers the clamp and not this
+<!-- END BUG -->

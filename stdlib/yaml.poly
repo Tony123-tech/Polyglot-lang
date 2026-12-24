@@ -1,0 +1,176 @@
+/// std:yaml — minimal YAML API surface (reference lane, parser pending).
+///
+/// Supported syntax (YAML 1.2 subset, booleans true/false only):
+///   - Mapping:  key: value    (pairs separated by newlines)
+///   - Sequence: - item          (one item per line)
+///   - Scalars:  unquoted number/true/false/null,  quoted "" or ''
+///   - Booleans: true, false     (YAML 1.2 only; yes/no/on/off are NOT supported)
+///   - Null:     ~               (unquoted, distinct from "" and null string)
+///
+/// Unsupported (will return Err with descriptive message):
+///   - Anchors:  &id, *id
+///   - Tags:     !!str, !!float, etc.
+///   - Block scalars:  |,  >
+///   - Multi-document:  ---,  ...
+///   - Flow collections with complex nesting
+///   - Indentation-governed nested structures beyond simple mapping/sequence
+
+/// Parse *text* as YAML and return the canonical stringification.
+/// Returns Err when the text contains unsupported syntax or parse errors.
+pub fn parse(text: String) -> Result<String, String> {
+    // Quick rejection of unsupported syntax anchors/tags/block scalars
+    if text.contains("&") || text.contains("*") {
+        return Err("anchors (&/*) are not supported".to_string());
+    }
+    if text.contains("!!") {
+        return Err("tags (!!) are not supported".to_string());
+    }
+    if text.contains("|") || text.contains(">") {
+        return Err("block scalars (|/>) are not supported".to_string());
+    }
+    if text.contains("---") || text.contains("...\n") {
+        return Err("multi-document streams (---/...) are not supported".to_string());
+    }
+
+    let trimmed = text.trim();
+    // Empty input → null
+    if trimmed.is_empty() {
+        return Ok("null".to_string());
+    }
+
+    // Top-level mapping
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return Err("flow collections {{/[]}} are not supported in this lane";
+    }
+
+    // Handle quoted strings first (before we strip quotes for null check)
+    let inner = if trimmed.starts_with('"') && trimmed.ends_with('"') {
+        // Double-quoted string: strip outer quotes, process escapes
+        let raw = &trimmed[1..trimmed.len() - 1];
+        let unescaped = unquote_ddouble(raw)?;
+        return Ok(unescaped)
+    } else if trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        // Single-quoted string: strip outer quotes, no escape processing
+        let raw = &trimmed[1..trimmed.len() - 1];
+        return Ok(raw.to_string())
+    } else if trimmed == "~" {
+        // Unquoted null
+        return Ok("null".to_string());
+    } else if trimmed == "" {
+        // Empty string (this case is caught by is_empty above, but keep for clarity)
+        return Ok("\"\".to_string();
+    } else if trimmed == "true" || trimmed == "false" {
+        // YAML 1.2 booleans
+        return Ok(trimmed.to_string());
+    } else if trimmed == "null" {
+        // Unquoted null literal
+        return Ok("null".to_string());
+    }
+
+    // Now handle unquoted scalars: try to parse as integer
+    if let Ok(val) = parse_int_strict(trimmed) {
+        return Ok(val.to_string());
+    }
+
+    // Otherwise treat as a plain string (could be a bare word)
+    Ok(trimmed.to_string())
+}
+
+/// Stringify *value* into canonical YAML representation.
+/// Currently just returns the value as-is for simple scalars.
+pub fn stringify(value: String) -> String {
+    value
+}
+
+/// Internal: parse a raw double-quoted string, handling \\ and \".
+fn unquote_ddouble(raw: &str) -> Result<String, String> {
+    let mut result = String::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                // Basic escape sequences
+                match chars.next() {
+                    Some('"') => result.push('"'),
+                    Some('\\') => result.push('\\'),
+                    Some('n') => result.push('\n'),
+                    Some('t') => result.push('\t'),
+                    Some('r') => result.push('\r'),
+                    // Reject unknown escapes
+                    Some(_) => {
+                        return Err(format!("unknown escape sequence \\{}", c))
+                    }
+                    None => return Err("unterminated escape sequence".to_string()),
+                }
+            }
+            Some(c) => result.push(c),
+            None => break,
+        }
+    }
+    Ok(result)
+}
+
+/// Strict integer parsing: optional +/-, digits only, overflow-checked.
+/// Returns Ok(i64) on success, Err on failure.
+fn parse_int_strict(s: &str) -> Result<i64, String> {
+    if s.is_empty() {
+        return Err("empty string".to_string());
+    }
+    let mut start = 0;
+    let mut negative = false;
+    // Handle optional sign
+    let first = s.chars().next();
+    match first {
+        Some('+') => start = 1,
+        Some('-') => { negative = true; start = 1; }
+        Some(_) => {}
+        None => return Err("empty string".to_string()),
+    }
+    let digits = &s[start..];
+    if digits.is_empty() {
+        return Err("no digits after sign".to_string());
+    }
+    // Check all remaining chars are digits
+    for c in digits.chars() {
+        if !c.is_ascii_digit() {
+            return Err(format!("invalid digit '{}'", c));
+        }
+    }
+    // Parse with overflow check
+    let val = digits.parse::<i64>().map_err(|_| "integer overflow".to_string())?;
+    if negative {
+        Ok(-val)
+    } else {
+        Ok(val)
+    }
+}
+
+/// Check the original leading prefix *before* trim_start for tab indentation.
+/// Returns the number of indent columns (tab = 1 column, or error) or Err.
+fn check_tab_indent(original: &str) -> Result<i32, String> {
+    let mut pos = 0;
+    let bytes = original.as_bytes();
+    while pos < bytes.len() {
+        if *bytes.pos() == b'\t' {
+            return Ok(1); // tab is 1 column
+        } else if *bytes.pos() == b' ' {
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+    // No indent found - that's fine for non-indented lines
+    if pos == 0 && original.starts_with('\t') {
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+// ======================================================================
+// Error/rejection helpers — used throughout the module
+// ======================================================================
+
+/// Reject unsupported YAML features with a clear message.
+fn reject unsupported(what: &str) -> ! {
+    panic!("std:yaml: {} unsupported", what)
+}

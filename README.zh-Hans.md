@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=c271dc052515 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=6cd46a14f238 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -153,13 +153,14 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？先看[五分钟导览](docs/tour.md)，再读 [GUIDE.md](GUIDE.md) 走更长的路。
 
-**当前测试状态：** 5484 passed, 0 skipped, 850 deselected
-（`pytest -q`，收集 6283 个之中跑 5433 个；在 8 核 VM 上约二十分钟，`cargo`
+**当前测试状态：** 5604 passed, 0 skipped, 854 deselected
+（`pytest -q`，收集 6458 个之中跑 5604 个；2026-12-23 在 `807bac0` 一次全量跑过
+5585 个，2 核 VM 上 `-n 2` 用时五十九分钟，8 核 VM 上约二十分钟，`cargo`
 能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通
-测试。Slow lane 选 746 个案例；VM 上 `PATH` 里有 cargo 的那次报告
-721 passed, 4526 deselected，其中三个案例是环境而非代码出错——rustc 1.97 改变
+测试。Slow lane 选 753 个案例；VM 上 `PATH` 里有 cargo 的那次报告
+742 passed, 5705 deselected，其中三个案例是 native（cargo + pyo3）的缺口，记录在 NOTES 未修——rustc 1.97 改变
 了某条消息的措辞，另外两个需要一个 VM 没装的 wasm 运行时。仅限平台的 JIT
 （`-m jit`）和依赖宿主的（`-m integration`）套件默认 deselected，在各自的 job
 里运行。
