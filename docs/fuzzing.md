@@ -347,6 +347,39 @@ means the lane emitted C that does not compile, and is always a candidate. Zig
 is not fuzzed: `zig build-exe` costs seconds per case, so it belongs to the
 corpus tests, not to a sweep.
 
+### Running Zig for real
+
+Emit credit is cheap; execution is what settles a lane. `tools/zig_probe.py`
+pays the build cost on a fixed sample instead of inside the sweep, so the Zig
+column can say "measured on N cases" rather than "never executed":
+
+```sh
+.venv/bin/python -m tools.zig_probe --cases 24 --artifacts build/fuzz/zig-probe24
+```
+
+For each corpus index it asks `polyglot check` first, then runs the program on
+the Python lane and on real Zig, and compares what both printed. `main() -> i64`
+prints its value on every compiled lane, so the Python side appends that value
+too; comparing bare `stdout` would read it as a Zig-only extra line. Each case
+lands in exactly one bucket, and only three of them are findings:
+
+| verdict | meaning |
+| --- | --- |
+| `agree` | both lanes printed the same thing |
+| `front_end_rejected` | `polyglot check` refuses the program, so comparing lanes says nothing |
+| `zig_refused` | the lane has no lowering for a construct; a capability gap, not a bug |
+| `mismatch` / `zig_build_failed` / `zig_emit_crash` | a defect: wrong answer, Zig that does not compile, or an escaping exception |
+
+Exit status is 1 when any of the three defect buckets is non-empty, so the tool
+can gate a release the way `fuzz_triage` does. A 24-case sample reads `agree 5`,
+`zig_refused 12`, `front_end_rejected 7` — half the corpus is not even a legal
+program, so the honest sample size for lane comparison is the agreeing plus
+refused ones. On that sample the probe found two emitter defects, both fixed: a
+trailing `unreachable;` emitted after every arm already broke the label (Zig
+rejects dead code as an error, not a warning), and a local that shadows an outer
+one, which Zig forbids outright — the lane now refuses that with a reason
+instead of emitting a program that will not build.
+
 ## Long runs, watching and triage
 
 A run that is meant to outlive a terminal publishes progress itself:
@@ -482,6 +515,19 @@ here.
 
 ## Limits worth knowing
 
+- The 33 `zig:*` labels stay at zero, and the earlier explanation here was
+  wrong in one detail worth correcting. `--emit-lanes zig` alone does nothing:
+  the emit sampling rides on `--emit-every`, which defaults to 0, so runs that
+  passed only the lane name never asked zig to lower anything. With
+  `--emit-every 3 --emit-lanes zig` on a 4 480-case explore, 1 494 cases asked
+  the zig lane to lower the program and it answered `ok` 632 times and refused
+  742 — a 50 % emit refusal rate, which is the useful number here.
+- A `zig:` label reached that way is credited as *front-end* coverage and never
+  as a comparison: nothing builds or runs Zig, `coverage_scope()` keeps `zig` out
+  of every mode's denominator, and `_verifiable()` drops emit-only hits from the
+  verified set. So the row reads 0 % because the lane is never executed, not
+  because its labels are lost. Treat the zig column as *emit-credited, never
+  verified*, rather than as 0 % covered.
 - The Python lane is healthy against the reference: a 50 000-case sweep found
   no new defect there. The output comes from the young C lane, whose ceiling is
   ~30 cases/s, so "bugs per minute" is bounded by `cc`, not by the pool.
@@ -494,8 +540,18 @@ here.
 - Mutations sometimes produce programs that are type-invalid; those land in
   `reference_refused` or `oracle_hole` and do not inflate the bug count.
 - Four `c99:*` labels — `expr_while`, `expr_for`, `expr_loop`, `expr_while_let`
-  — stay uncovered even with `--emit-lanes c99`: they only fire for a loop in
-  expression position, and the front end refuses that construct with `E003`
-  before any lane sees it. The same is true of a value-position loop in the
-  reference, so no generator change can reach them; they are dead branches in
-  the lane until the language decides `let x = loop { … }` is legal.
+  — are **unreachable**, not merely uncovered, and the store will keep reporting
+  them until the language changes. They fire only for a loop in value position,
+  and the front end refuses that with `E003 type mismatch: expected i64, found ()`
+  before any lane sees it (SPEC 10.307 records the c99 lane's matching refusal,
+  which exists because the lane used to emit `void x = ({ … })` when it was
+  reached by hand). No generator change can reach them: a mutation that produced
+  `let x = for i in 0..3 { i };` would land in `reference_refused`, not in a
+  hit. They are dead branches in the lane until `let x = loop { … }` becomes a
+  legal program.
+- Three more `c99:` labels — `expr_block`, `block_to_lines`, `printf_value` — are
+  reachable and do fire under `--emit-lanes c99`, but `_verifiable()` excludes
+  `emit_hits` from the ledger, so they never appear as verified. That exclusion
+  is the report being honest about what it measured: emitting a construct is not
+  the same evidence as running it, and the three would otherwise inflate the
+  coverage number by three cases of "the lane printed the right C".

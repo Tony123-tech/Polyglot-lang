@@ -8142,3 +8142,591 @@ re-ordering is exactly the change that breaks citations.
 - Gen-template: none
 - Template-note: `tests/test_spec_order.py` pins the scanner against synthetic text; the real file is checked by `python -m tools.spec_order --check`, which `make docs-sync` runs
 <!-- END BUG -->
+
+## The rename that had to rewrite the whole file
+
+`textDocument/rename` replaced every identifier with the spelling under the
+cursor. On a file where two functions each declare `x`, that is wrong: renaming
+`x` in `b` also rewrote `a`'s `x`, and the edited file still compiled, which is
+the worst kind of wrong — the compiler agreed with the mistake.
+
+The cause was the same missing representation as the identifier check's: nothing
+said *which* binding a use means. `Symbol` knows module declarations; a `let` has
+no symbol at all, so `definition` on a local variable returned nothing and
+`rename` fell back to matching the word.
+
+`compiler/analysis/scope.py` now records a `Binding` per binder — module
+declaration, parameter, type parameter, `catch` name, and every `let`/`for`/arm/
+`if let`/`while let`/`guard let` binder — and appends to it every `Ident` the walk
+resolves to it. The traversal is the one that already answered "does anything
+bind this", so there is no second opinion to drift: `unresolved()` reports the
+nodes no binding claims, `bindings()` reports the ones a binding claims.
+
+What the language server does with it is deliberately narrow. `binding_at()`
+takes a 1-based position, so `definition`, `references` and `rename` all agree on
+which binding the cursor is on; rename emits the declaration plus that binding's
+uses and nothing else. Two shapes stay lexical, and both are stated in 10.306
+rather than papered over: a function or type is renamed across the whole file,
+because a `Path` segment (`pkg::name`) is not a use this walk reads and a
+scope-accurate rename of an item would therefore miss call sites; and a `mod`
+member is not a binding here at all, because namespacing owns that resolution.
+The tests pin both — `test_a_path_segment_is_not_a_use_of_the_item_binding` and
+`test_a_module_member_is_not_a_binding_of_this_walk` — so the fallback is a
+recorded limit, not a surprise.
+
+## A `void` that no compiler accepted
+
+The new `value_loops` seed exists because seven `c99:` labels had never been
+reached: `expr_for`, `expr_while`, `expr_loop`, `expr_while_let`, `expr_block`,
+`block_to_lines`, `printf_value`. Six of them need a construct in *value*
+position, and the generator had none.
+
+Writing the seed found something better than a label. `let hit = for i in
+0..limit { i };` lowered on the c99 lane to:
+
+```c
+void hit = ({ for (long long i = 0LL; i < limit; i += 1) { i; } });
+```
+
+which `cc` rejects three ways (`variable or field 'hit' declared void`, `void
+value not ignored`). The reference had already refused the same program —
+`error[E003]: type mismatch: expected i64, found ()`, because a loop's type is
+`()`, so `break out;` carries no value and `let chosen = loop { ... }` is `()`.
+The C lane took that `()` straight into the declaration and printed it.
+
+The fix is a refusal, not a lowering: there is no unit *value* in C to store, and
+`stmt_let` now raises `a loop used as a value` for `for`/`while`/`while let`/
+`loop` in an initialiser (10.307). Naming the shape is honest — the lane cannot
+emit it — and it keeps `cc`'s three errors out of the report, where they read as
+compiler bugs rather than as the missing type check they were.
+
+The seed that found it is kept, minus the value-position loops: `sum_to`,
+`countdown`, `first_some`, `scoped`, a string `println!` and a block expression.
+Both lanes print `6 0 3 5 / text / 14` for it, so it can earn those labels without
+resolving anything the language does not have.
+
+<!-- BUG: c99-loop-in-value-position-emits-void -->
+- Area: c99 lane (`compiler/lowering/codegen/c99_lane.py`, `stmt_let`)
+- Symptom: `let hit = for i in 0..limit { i };` lowered to `void hit = ({ for (...) { i; } });`, which `cc` rejects with `variable or field 'hit' declared void`; the reference refuses the same program first with `E003: type mismatch: expected i64, found ()`
+- Root: a loop's type is `()`, and `stmt_let` took the initialiser's type into the C declaration without asking whether a binding can hold it — so a type the reference rejects became invalid C instead of a named refusal
+- Fixed: true
+- Fix-commit: 33f6c9c
+- Note-section: A `void` that no compiler accepted
+- Gen-template: none
+- Template-note: the shape needs a loop in a `let` initialiser; `test_c99_refuses_a_loop_used_as_a_value` in `tests/test_lane_gaps.py` is the equivalent
+<!-- END BUG -->
+
+## The span that covered the whole body
+
+An offset map is easy to write and easy to get subtly wrong, and the first
+version of `binding_at_offset()` was both. It asked each binding's declaration
+node one question — "does your span contain this offset?" — and took the first
+yes. On a cursor sitting on `total` in `total + 1`, the answer came back `main`:
+
+```
+use x -> ('x', 'local', 2)
+```
+
+was what the smoke test should have printed, and the first run printed a
+function. A `FnDecl`'s span covers the whole function body, so *every* offset
+inside `main` was "covered" by `main`, and the loop returned on the first
+binding that claimed it.
+
+The fix is the discipline the module was already named after: look for the
+smallest covering extent, and match the *name's* extent rather than the node's.
+A declaration node is not a name — its span is a declaration. So
+`_name_span()` slices the source and asks whether those characters spell the
+name, falling back to the recorded `(line, col)` only when the text there
+agrees. After that the function answers for its own name, the local for its own,
+and a cursor on `->` answers nothing at all.
+
+Two things this episode settled:
+
+- The tests are what caught it. `test_binding_at_offset_answers_the_local_not_
+  the_function` was written before the code was wired into the language server,
+  which is the only reason the server never served `main` as the type of `total`.
+- "Contains" is the wrong question for a tree. `innermost_at()` already knew
+  that; the binding lookup was a second implementation of the same question that
+  had not learned it yet. The two now share the answer instead of the rule.
+
+## A hover that had no type to show
+
+Hover worked for anything with a `Symbol` and said nothing about a local, because
+a `let` inside a function is not a module declaration and was never indexed. The
+gap was not that the type was unknown — the declaration one line above spells it
+— but that nothing on the hover path had kept it.
+
+`Binding` keeps it now (`annotation`), straight from the `let`'s `ty` or the
+parameter's, and `Scope.owner` records which function the scope belongs to. Hover
+prints `let total: i64`, the binder kind, `in main`, and the declaration
+position.
+
+The interesting decision is the one it refuses to make. For `let plain = 2;`
+there is no annotation, and the honest hover says so: "no type annotation; the
+type is whatever codegen infers". Guessing `i64` from the literal would be right
+most of the time and wrong exactly when it matters — after a mutation, a trait
+method's return type, or an integer the front end widens differently per lane. A
+card that admits it does not know is more useful than one that is sometimes
+wrong, and it matches the line this project draws everywhere else: state the
+boundary, do not paper over it.
+
+A pattern that binds several names drops the annotation rather than sharing it.
+`let (a, b): (i64, i64) = p;` types the tuple; attaching `(i64, i64)` to `a`
+would be a plausible lie. `_bind_pattern()` carries the annotation through a
+single-name pattern and sets it to `None` otherwise — the same distinction, made
+once, where the pattern is walked.
+
+## Skipped-items batch — fixes that refuse, exports that say what they did not run
+
+**Scope.** Nine rows left `docs/skipped-items.md` (129, 130, 148, 178, 179,
+180, 227, 228, 230) and three were narrowed (23, 175, 229). The common rule is
+that a surface may land with a limit, but it must refuse the case it cannot
+prove and say so in the output.
+
+**`lint --fix` and `refactor --apply` write last.** Both build the edited text
+in memory, run the language server's own document validator, and write only
+when it reports no diagnostic. `lint --fix` deletes an unused `let` only when
+the initialiser is literals (a name would make deletion a drop-order and
+ownership change), and inserts `#[inline]` for a hint. `refactor --apply`
+extracts a block that declares every name it uses; it replaced only the safe
+half of the row and leaves loop-to-for read-only, because the rewrite needs the
+loop's entry value and a proof the counter is not read afterwards.
+
+**The free-name check had two blind spots.** The language server scanned the
+block text as-is, so `print("same")` looked like a free variable `same` and a
+legal extraction was refused; the scan now strips string and character
+literals and comments. It also did not know the builtin call forms (`print`,
+`vec`, `panic`, the async drivers), which are names a block uses without
+declaring. Both were found by writing the apply test first; the LSP's own
+extract action benefits from the same fix. Pinned by
+`tests/test_refactor_apply.py` and `tests/test_lint_fix.py`.
+
+**The visualizer exports build the scene the live page lacks.**
+`api/visualizer_export.py` lays the AST out as one column per leaf and one row
+per depth, draws it as SVG, caps the drawing at 240 nodes and puts the cap and
+"no program was run" in the footer. `--diff` reuses the existing AST diff page
+so both programs live in one file. `--explain` indexes nodes by their source
+line and pairs each diagnostic with the nodes on that line; a clean program
+says there is no diagnostic-to-node pair, because explaining a line that did
+not fail would be a lie. PNG stays skipped: there is no rasteriser. Pinned by
+`tests/test_visualizer_export.py`.
+
+**Native async is a redesign, not a name table.** Row 23 said the missing step
+was a native name map. Reading the generator showed otherwise: a native
+`async fn` returns `PyResult<PyFuture>` at the Python boundary, so a call from
+Rust code hands back a wrapper that cannot be awaited, and `block_on` has no
+mapping at all. Mapping `sleep_ms` would compile a program that still cannot
+run. The row now names an internal plain-Rust future and a driver mapping as
+the precondition, and the same redesign gates 172/174/175's native half.
+
+**`timeout` is a Result, not a stall.** `timeout(ms, future)` answers
+`Result<T, String>`: `Ok(value)` inside the budget, `Err("timed out after N
+ms")` otherwise. `asyncio.wait_for` cancels the losing future, and a settled
+value is refused by name instead of being wrapped in a wait that never
+happened. The display of a `String` payload prints the host's quotes
+(`Err('...')`); the test asserts the shape and the message, not the quote
+style, because that spelling is pre-existing lane behaviour and not this
+helper's promise.
+
+**Debug flags without a map are honest.** `--break-on-panic`, `--trace-calls`,
+`--watch-locals`, `--profile`, `--record` and `--replay` run over the Python
+trace hook. The banner still says the namespace carries no source lines unless
+a map is supplied, and every line event falls back to the generated line
+rather than inventing a `.poly` line. `api/source_map.py` defines the shape;
+emitting it from a backend is what 147 still needs.
+
+**Source lines are stamped, not guessed.** `_apply_source_lines` in the python
+lane walks the generated module and sets each declaration's line to the
+`.poly` line it came from; nested statements inherit that line because the
+language has no per-statement map. The translator keeps the same data as a
+`SourceMap`, `PythonBackend` exposes it as `last_source_map`, and the debugger
+reads it. A stop in `main` at line 5 now says line 5, and a runtime failure at
+line 4 says line 4. Two edges mattered: a node that already carried
+`end_lineno` had to move both ends (a start past its end is rejected by
+`compile()`), and a nested definition with its own source line keeps it, so a
+method is not attributed to its class. Pinned by `tests/test_source_lines.py`.
+
+**A native timer is a name, not a redesign.** The native reactor already had
+`polyglot_sleep_ms`; the missing piece for an exported async function that
+sleeps was the mapping from the language name. `sleep_ms(ms).await` now emits
+`polyglot_sleep_ms(ms).await` and the awaited value is driven by the reactor.
+`tests/test_native_async_timer.py` builds one such function with cargo and
+awaits it from Python. The drivers around it (`block_on`, `spawn`, `select!`)
+still need a plain-Rust future: a native `async fn` hands back `PyResult<PyFuture>`
+at the Python boundary, and a wrapper is not something Rust code can await with
+a value type. That redesign is still open, so row 23 stays.
+
+**Remaining rows.** Fourteen: 23, 129 (rename half), 130 (rename half), 147,
+172, 174, 175 (native), 177, 195, 229 (native), 242, 243, 245, fuzz-1. Each
+needs a representation the tree does not have (a Rust future, a rename-based
+splice, a process protocol, a rasteriser, deref coercion at a call site, a
+suspension frame, width-aware arithmetic). The table says which.
+
+**Remaining rows.** Twelve: 23, 147, 172, 174, 175 (native), 177, 195, 229
+(native), 242, 243, 245, fuzz-1. Each needs a representation the tree does not
+have (a Rust future, a process protocol, a rasteriser, deref coercion at a
+call site, a suspension frame, width-aware arithmetic). The table says which.
+
+## A rename that had to agree with itself
+
+The scope walk made `rename` in the language server possible, and the command
+line was still stuck with a lexical `rename`: replace the token everywhere, be
+careful, hope. The gap was never "how do I replace text" — it was "how do I know
+the replacement was the one I meant".
+
+So `refactor --rename --at` answers that question instead of asserting it. The
+edits come from one binding's declaration extent and its use list, which is why
+a same-spelling local in the next function is untouched and a `"x"` inside a
+string is not even a candidate. Then the spliced text is parsed again and walked
+again, and the *binding signature* — every binding as `(name, kind, use count)` —
+has to equal the old signature with exactly one name swapped. Anything else and
+nothing is written; the file does not get a half-applied edit to apologise for.
+
+Two details are worth keeping:
+
+- Applying edits right to left is not an optimisation, it is what keeps earlier
+  offsets valid. Left to right, renaming `x` to `total` shifts every later
+  offset by four and the second edit lands in the wrong place — the kind of bug
+  that only shows up when a name appears twice, which is when a rename is used.
+- Refusing a name that is already bound in that scope is not politeness. A
+  rename onto `y` would not rename anything; it would shadow, and the program
+  would compile and mean something else.
+
+The old whole-file `rename` command stays, and it is not redundant: an `item`'s
+uses include `Path` segments the scope walk does not read, so a scope-aware
+rename of a function would silently miss `mod::fn`. Two commands, two honest
+capabilities, and `--at` is the one that cannot rename the wrong `x`.
+
+## The bool that printed as a number
+
+Deep mode finally ran the zig lane, which is why it is slow, and while it was
+there it compared C stdout: `c='1\n' python='true\n'`.
+
+`println!("{}", true)` lowered to `printf("%d\n", true)`. The type was never in
+doubt — the argument's `ty` is `bool` at the print site — the conversion table
+simply had `%d` for it, and in C a `_Bool` promotes to `int` and prints as `1`.
+Every other display path already spelled the word: a bool inside a struct's
+`{:?}` printed `true`, so the language was already consistent and only this one
+call site was not.
+
+The fix is `%s` over `((value) ? "true" : "false")`, chosen because it keeps the
+format string and the argument in the same order and needs no buffer. What made
+it a bug rather than a preference is that the reference and the lane disagreed
+about what the *same program prints* — the one claim the differential fuzzer
+exists to test, and the reason a 12 000-case deep run is worth 12 000 explore
+cases.
+
+<!-- BUG: c99-bool-prints-as-a-number -->
+- Area: c99 lane (`compiler/lowering/codegen/c99_lane.py`, `conversion` and `printf_value`)
+- Symptom: `println!("{}", true)` printed `1` from the C lane while the reference printed `true`; `println!("{} {}", true, false)` printed `1 0`
+- Root: the conversion table answered `%d` for `bool`, so a `_Bool` promoted to `int` and `printf` wrote the number; every other display path (struct `{:?}`, the python lane) already spelled `true`/`false`
+- Fixed: true
+- Fix-commit: 96547a9
+- Note-section: The bool that printed as a number
+- Gen-template: none
+- Template-note: the shape is `println!("{}", <bool>)`; `test_a_bool_prints_as_a_word_on_the_c_lane` in `tests/test_lane_units.py` compiles and runs the C, so the test fails if the conversion regresses
+<!-- END BUG -->
+
+## The statement after the break
+
+A 24-case probe finally built real Zig — `tools/zig_probe.py` pays the seconds
+per case that a fuzz sweep cannot — and the first build it attempted died with
+`main.zig:267:105 error: unreachable code`. The emitted Zig looked like this:
+
+```zig
+it = _blk2: { if ((v > 2)) { break :_blk2 null; } else { break :_blk2 (v + 1); } unreachable; };
+```
+
+Both arms break the labelled block, so the `unreachable;` after them can never be
+reached — and Zig treats dead code as an error rather than a warning. The net
+was there for a reason (a value block whose arms *can* fall out would otherwise
+be a `void` where an `i64` was promised), so the fix is not to delete it but to
+pay for it only where a path can fall out: an `else` arm, a catch-all prong, or
+a body whose last emitted statement is already a `break :label` turns it off.
+
+Two things generalise. A safety net that is emitted unconditionally becomes
+dead code the moment the case it guards for is impossible, and the checker for
+"impossible" is usually sitting right next to the emitter — here, a two-line
+scan of the block's own last line. And a lane that has never been compiled is
+not a lane that compiles: `zig: ok 632` in a fuzz report means the lowering
+returned a string, nothing more.
+
+The same probe found the other half of the same story. A program with
+`let x = 1;` outside and `let x = x + 1;` inside an `if` built nothing:
+`error: local constant 'x' shadows local constant from outer scope`. Zig has no
+shadowing at all, while the reference language allows it, so the lane cannot
+represent that program without renaming — and a rename has to rewrite every
+reference in the scope, which needs a scope-aware renamer the lane does not
+have. It now refuses with that reason. `zig_refused` is the honest bucket for a
+construct the lane does not lower; a build error is not.
+
+<!-- BUG: zig-dead-unreachable-after-break -->
+- Area: zig lane (`compiler/lowering/codegen/zig_lane.py`, `block_value`, `expr_if`, `expr_iflet`, the switch and if-ladder value forms)
+- Symptom: `zig build-exe` failed with `error: unreachable code` for any value block whose arms all broke the label, e.g. `let v = if c { 1 } else { 2 };` inside a `while let` loop (corpus case 7, `value_loops`)
+- Root: every value form appended `unreachable;` after the arms unconditionally, so a block that cannot fall through got a dead statement; Zig rejects dead code as an error
+- Fixed: true
+- Fix-commit: 99b38bc
+- Note-section: The statement after the break
+- Gen-template: none
+- Template-note: `tests/test_zig_dead_net.py` pins all three shapes — an exhaustive value `if` and a catch-all `match` carry no net, a ladder without a catch-all keeps it, and no net ever follows a `break :label`
+<!-- END BUG -->
+
+<!-- BUG: zig-refuses-shadowing -->
+- Area: zig lane (`compiler/lowering/codegen/zig_lane.py`, `stmt_let` and `block_stmts`)
+- Symptom: `zig build-exe` failed with `error: local constant 'x' shadows local constant from outer scope` on a program the reference runs fine (corpus case 9, `nested_blocks`)
+- Root: the language allows shadowing and Zig forbids it; the lane emitted the source name directly, and renaming would require rewriting every reference in the scope
+- Fixed: true
+- Fix-commit: 99b38bc
+- Note-section: The statement after the break
+- Gen-template: none
+- Template-note: `tests/test_zig_shadowing.py` asserts a nested re-declaration is refused with a reason while two sibling blocks may still reuse a name
+<!-- END BUG -->
+
+## Three native failures a slow run carries
+
+The slow lane is the only place the native (cargo + pyo3) backend is exercised,
+so it is also the only place its gaps surface. A full `-m slow` run on this VM
+ends with three failures, none of them related to the Zig work in the entry
+above, and all three reproduce at `9e704ca` in a worktree, so they are recorded
+here open rather than fixed in passing:
+
+- `test_cross_backend_parity[language_edges]` — the example declares
+  `fn inc(r: &mut i64)`, and the emitted `#[pyfunction] fn inc(mut r: &mut i64)`
+  is not something pyo3 can extract: `&mut i64` is not a `PyFunctionArgument`.
+  A `&mut` to a scalar has no Python-side referent, so the boundary has to take
+  the scalar by value, make a local, and copy it back — which is a decision
+  about *semantics* (does the caller see the mutation?) before it is codegen.
+- `test_cross_backend_parity[yield_demo]` — the example returns
+  `Iterator<i64>`, which the Rust codegen prints verbatim, and a bare trait is
+  not a type (`E0782`, needs `dyn` or `impl`). Generating a real Rust iterator
+  from a `yield` body is a generator transform the native backend does not have.
+- `test_audit_bugs_8::test_result_err_in_unannotated_scope[source2-block-native]`
+  — `{ if true { Err("block") } else { Ok("ok") } }` reaches rustc with two
+  `Result` types that never unify (`E0308`), so the native lane does not infer a
+  common `Result<String, String>` for an unannotated block.
+
+Every one of them is the same shape: a construct the Python lane answers
+exactly and the native lane has no representation for. That is what the slow
+lane is for; turning them into refusals at the backend would turn three red
+tests into three green ones without making a single program run.
+
+<!-- BUG: native-boundary-gaps -->
+- Area: native backend (`backends/rust/codegen.py` signatures, `boundary.py`, generator support)
+- Symptom: `pytest -m slow` ends with three failures — `&mut i64` at the pyo3 boundary, a bare `Iterator<i64>` return type, and two `Result` arms that do not unify
+- Root: no `&mut`-to-scalar boundary rule, no generator transform, no `Result` unification for unannotated blocks
+- Fixed: false
+- Note-section: Three native failures a slow run carries
+- Gen-template: none
+- Template-note: the three named tests are the cases; a fix should turn exactly those green and leave the rest of the slow lane untouched
+<!-- END BUG -->
+
+## What a 30-item audit of `std:gui` turned up
+
+`stdlib/gui.poly` is 2 400 lines of raster, bitmap-font and widget code with no
+dependencies, which makes it a good place for an audit to find real defects
+rather than style: it has its own arithmetic, its own string handling and its
+own geometry, and nothing upstream catches a mistake in any of them.
+
+Four of the thirty items were bugs. Three of them are arithmetic:
+
+- A glyph row is one `i64`, drawn from bit `stride - 1` with
+  `stride = gui_ceil8(width)`. Width 57 already pads to 64, so the leftmost
+  pixel lands on bit 63 and `gui_pow2(63)` overflows. The loaders capped width
+  at 63 — every width from 57 to 63 walked straight into it. The real limit is
+  56, and the reason is now in `gui_glyph_width_limit()`.
+- `backspace` counted bytes with `text.len()` and stripped characters with
+  `chars()`, so the two disagreed the moment the box held anything above
+  U+007F. The box is ASCII-only by construction (`insert_char` takes 32..126),
+  so the fix was to hold that invariant at the other entrance —
+  `set_text_value` — and drop the last *byte*.
+- `Rect::inset`/`pad` built the struct directly and skipped the clamp in
+  `Rect::new`, so insetting past the edge gave a negative width and a `right()`
+  to the left of `x`. Anything that then intersected it got a rect that looked
+  non-empty to `intersection`'s max/min pair.
+
+The fourth was a metric: `Image::draw_text` advanced `8 * s + 2 * s` per line
+while `Image::text_height` reserved `10 * s`, two literals that happened to
+agree. They now share `gui_builtin_line_height()`.
+
+Two things surfaced while fixing it that are *not* gui problems, and are
+recorded below rather than worked around silently.
+
+<!-- BUG: gui-glyph-row-overflow -->
+- Area: `stdlib/gui.poly` (`gui_fnt_from_text`, `gui_xbm_from_map`, `gui_bdf_from_text`, `Font::draw_line`)
+- Symptom: a font with a glyph 57–63 px wide loaded happily and then drew garbage or panicked; `gui_pow2(63)` is one past `i64::MAX`
+- Root: the width cap was `63`, but the cap that matters is the *stride*: `ceil8(57) == 64`, and the draw loop starts at bit `stride - 1`
+- Fixed: true
+- Fix-commit: c4a8bbf
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: `test_a_glyph_row_wider_than_56_pixels_is_refused` walks 55, 56, 57 and 64 through all three loaders and asserts the message says 56
+<!-- END BUG -->
+
+<!-- BUG: numeric-to-char-only-in-methods -->
+- Area: `compiler/types/inference.py` (`infer_cast_type`) and wherever method bodies are checked
+- Symptom: `let ch = (code as u8) as char;` is accepted inside an `impl` method and rejected as `error[E003]: cannot cast u8 to char` in a free function; `self.s as i64` where `s: String` passes `polyglot check` inside a method
+- Root: `infer_cast_type` has a `char -> numeric` branch and no `numeric -> char` one, and method bodies are not run through cast validation at all, so the two paths disagree about the same expression
+- Fixed: false
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: the gui module spells the cast out inside each method, which is the form that works today; a fix should make the free-function helper compile and should reject the `String as i64` method cast
+<!-- END BUG -->
+
+<!-- BUG: method-call-on-struct-temporary -->
+- Area: Python lane (`backends/python/translator.py`), call receiver lowering
+- Symptom: `Rect::new(4, 4, 2, 2).inset(8)` raises `TypeError: object of type 'Rect' has no len()` at runtime; binding the constructor to a local first works
+- Root: a method call whose receiver is a struct constructor is lowered as if the constructor's arguments were a collection
+- Fixed: false
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: `test_insetting_past_the_edge_gives_an_empty_rect` binds the constructor to a local with a comment-free `let`, so it covers the clamp and not this
+<!-- END BUG -->
+
+## What a collections audit got right and wrong
+
+`stdlib/collections.poly` is the smallest of the stdlib modules and the one most
+likely to be audited by a model, because five containers in 340 lines look
+tractable. An audit arrived with one "compilation-level problem" and a list of
+nits. The compilation-level problem did not exist, and two of the nits could not
+be applied as written. What follows is the item-by-item result, because a
+plausible audit is more dangerous than an obviously wrong one.
+
+**The `HashMap` finding was wrong, and acting on it would have broken the
+parser.** The audit said `dict_from_pairs` referenced an undefined type and
+should be deleted or rewritten to return `Vec<(K, V)>`. `HashMap` is built in:
+`_CONTAINER_ALIASES` in `compiler/core/parser.py` maps `Map` onto it, and
+`docs/backends.md` lists it as supported on python and native. Worse, the parser
+lowers `{k => v for … in …}` directly onto a call to `dict_from_pairs`, and
+`compiler/analysis/monomorph.py` uses it as a generic seeding example. Deleting
+the function deletes dictionary comprehensions. It stays, with a comment saying
+what it is and pointing at `map_from_pairs` as the ordered, `Vec`-backed
+counterpart.
+
+That also corrected a belief of mine: the module does *not* need a dict literal.
+`{"a" => 1}` is a parse error in this language — `_dict_comprehension_ahead`
+sees the top-level `=>` and then demands `for`. Only the comprehension form
+exists, and it always lands on `dict_from_pairs`.
+
+**`pub` was the opposite case: not urgent, but right.** The audit said every
+method lacked `pub` and was therefore unusable outside the module. Through
+`include!("std:collections")` that is false, because the expansion is textual
+and lands in one scope; a private method is callable. Through the module path
+(`use polyglot::collections::Stack;`) the failure is `NotLowered`, from the
+backend, before `pub` is consulted. So `pub` gates nothing observable today. It
+is still correct to add: the other stdlib modules spell their surface `pub fn`,
+and the module path is where the compiler is heading. Every method now has it,
+and `test_every_container_method_is_pub` keeps it that way.
+
+**Renaming `SetI64`/`MapI64` to `Set`/`Map` is impossible.** The audit read the
+`I64` suffix as an inconsistency with `Stack` and `Queue`. Both names are
+already taken: the parser's container aliases turn `Set` into `HashSet` and `Map`
+into `HashMap` before the name ever resolves. The suffix is the reason those two
+containers exist under a distinct name at all, so it stays, and the module
+header now says so.
+
+**The field names needed changing, but not to what the audit proposed.** It
+called `map_keys`/`map_values` redundant and asked for `keys`/`values`. Those
+collide with the accessor methods of the same name. The field wins in the Python
+lane and the call becomes `TypeError: 'list' object is not callable` — at
+runtime, with `check` silent, which is recorded as a bug below. `key_order` and
+`value_order` say what the fields actually are (insertion order) and do not
+collide.
+
+**Two `insert`s that return different things are intentional.** `SetI64::insert`
+returns whether the value was absent; `MapI64::insert` returns the previous
+value. Both match their standard-library counterparts elsewhere, and each now
+cross-references the other in a comment so the next reader does not "fix" one
+into the other.
+
+**`Counter` did have a real duplicate.** `add` and `add_many` were implemented
+twice, in two separate `impl` blocks, and the two copies had to be kept in step
+by hand. They are now one block, `add` delegates to `add_many(key, 1)`, and the
+parallel-array invariant (`names` and `counts` are the same length, no duplicate
+names, every write goes through `add_many` or `remove`) is stated once at the top.
+`add_many` documented the case it had been silently permitting: a negative
+amount, which makes the counter a multiset with possibly negative counts, and
+`top_key` then returns the largest of them whatever its sign. `merge` takes its
+argument by value and consumes it; changing the signature to `&Counter` works,
+but is a breaking change to a published module for no behavioural gain, so the
+comment says "consumed — clone first if you need it after".
+
+**Complexity was undocumented and is now on every method.** Everything here is a
+`Vec` scan: `O(n)` for `insert`/`get`/`contains`/`remove` on all four containers,
+`O(1)` push for `Stack`, `O(n)` for `Queue::dequeue` because it shifts rather
+than keeping a head index, `O(n)` copies for every `to_vec`. The module is for
+short collections, and the header now says that instead of leaving the next
+caller to measure it.
+
+**Not done, and said instead of faked:** there is no iterator protocol for these
+structs. The language has no way to implement `IntoIterator` for a user type
+yet, so `for x in counter` cannot be spelled; `to_vec` returns a copy because
+there is no way to lend out a `&Vec` from behind `&self`. Both are in comments
+where a caller will look.
+
+<!-- BUG: field-shadows-method -->
+- Area: Python lane (`backends/python/translator.py`), member access; `check` accepts it
+- Symptom: a struct with a field `keys` and a method `keys()` compiles and then `b.keys()` raises `TypeError: 'list' object is not callable`, because the field access wins over the method
+- Root: member lookup is attribute lookup on the translated object; a field and a method share one namespace, and nothing rejects the collision at check time
+- Fixed: false
+- Note-section: What a collections audit got right and wrong
+- Gen-template: none
+- Template-note: `stdlib/collections.poly` avoids the collision by naming the fields `key_order`/`value_order`; a fix should diagnose it instead of leaving it to a runtime `TypeError`
+<!-- END BUG -->
+
+## A YAML module that did not lex, and the second rewrite
+
+`stdlib/yaml.poly` arrived in `b4dde44` as "minimal YAML API surface (reference
+lane, parser pending)". It never lexed: `Ok("\"\".to_string();` is a string
+literal with no closing quote, so `polyglot check stdlib/yaml.poly` failed at
+line 94 before any backend was reached. Nothing noticed, because nothing
+referenced it — not `tests/test_stdlib.py`'s `MODULES`, not `docs/stdlib.md`,
+not `prelude`, not one test. An unreferenced module is not covered by the suite
+even when the suite is green.
+
+A rewrite was drafted against that version and audited before merging. The audit
+found the class of defect that only shows up when the draft is actually compiled:
+
+- `bytes.pos()` — a method that does not exist in this language.
+- `fn reject unsupported(what: &str) -> !` — an identifier with a space in it.
+- `match chars.next() { ... }` nested inside another `match` arm, re-binding the
+  outer variable, so the "unknown escape" message printed the wrong character.
+- `Some(c) => ...` matched against an already-unwrapped `char`.
+- `parse::<i64>()` and `map_err`, neither of which the language has.
+- A dead `trimmed == ""` branch, and a `check_tab_indent` that no caller ever
+  invoked — tab indentation was documented as refused and never checked.
+- `&str` parameters, while every other stdlib module passes `String` by value.
+
+The draft also deleted the mapping and sequence branches while its header still
+promised them, which is a regression dressed as a fix. So the rewrite here is
+not that draft: the module was written again from the documented contract, and
+everything in the header is something the code does.
+
+What the module is now: `parse_map` returns `Vec<Entry>`, `parse_seq` returns
+`Vec<String>`, `parse` returns canonical text, `lookup`/`has_key` answer per key,
+`parse_scalar` normalises one value, `stringify_entries`/`stringify_seq` write it
+back. It refuses, with the line number, everything it does not read: indentation,
+tabs, nested blocks, flow collections, anchors, tags, block scalars, document
+markers, unknown escapes, and integers outside `i64`. Integer canonicalisation is
+done on the digit string rather than by arithmetic, so `-9223372036854775808`
+reads and `9223372036854775808` is rejected without any overflow path.
+
+Two things about the shape are compiler constraints, not taste. There is no
+`Document` wrapper: `parse_map` returns a `Vec` because a method call on a struct
+that came back through `Result` does not lower on the Python lane — `doc.len()`
+became Python's `len(doc)` and `doc.is_empty()` died inside on `self.items.len()`.
+And `Entry`'s fields are `key_text`/`value_text`, not `key`/`value`, because a
+field and a method of the same name collide (see the bug below).
+
+`tests/test_stdlib.py` now lists `yaml` in `MODULES` and runs a probe over a
+document with comments, a duplicate key, `+007`, `~`, an escaped string and a
+single-quoted string, over a sequence, and over seven refusal cases.
+
+<!-- BUG: struct-method-on-result-payload -->
+- Area: Python lane (`backends/python/translator.py`), method dispatch on a struct value that came out of `Result`/`Option`
+- Symptom: `let doc = parse_map(text)?; doc.len()` raises `TypeError: object of type 'Document' has no len()` — the call is emitted as Python's `len(doc)`; `doc.is_empty()`, whose body is `self.items.len() == 0`, fails the same way inside the method
+- Root: the receiver's struct type is not tracked through `?`/`unwrap`/`match`-binding, so a method named like a builtin (`len`) is lowered to the builtin, and `self` inside the method is not typed either
+- Fixed: false
+- Note-section: A YAML module that did not lex, and the second rewrite
+- Gen-template: none
+- Template-note: `stdlib/yaml.poly` avoids the problem by returning `Vec<Entry>` and using free functions (`lookup`, `has_key`, `stringify_entries`); `tests/test_stdlib.py::test_yaml_parses_flat_documents` would start failing if the wrapper came back, which is the signal that the lane was fixed
+<!-- END BUG -->

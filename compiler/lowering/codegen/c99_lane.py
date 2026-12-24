@@ -848,6 +848,11 @@ class C99Lane(Lane):
             )
         if stmt.value is None:
             raise self.fail("a binding without a value", stmt)
+        if isinstance(stmt.value, (irl.EFor, irl.EWhile, irl.EWhileLet, irl.ELoop)):
+            # The reference types a loop expression as `()`, so this binding has no
+            # value to hold; emitting `void x = ({ ... })` produced C that no
+            # compiler accepts, and nothing above refused the program first.
+            raise self.fail("a loop used as a value", stmt)
         if isinstance(stmt.pattern, irl.PIdent):
             ty = (
                 stmt.ty.ty
@@ -1493,7 +1498,9 @@ class C99Lane(Lane):
         try:
             self.c_type(owner, "impl target")
         except NotLowered as error:
-            raise self.fail(f"extension methods on {owner.text}: {error}", item) from None
+            raise self.fail(
+                f"extension methods on {owner.text}: {error}", item
+            ) from None
         return owner.text
 
     def self_type(self, owner: Ty, node: irl.Node) -> str:
@@ -2017,7 +2024,9 @@ class C99Lane(Lane):
         if ty.kind == "f64":
             return "%s"
         if ty.kind == "bool":
-            return "%d"
+            # `{}` on a bool prints `true`/`false`, not `1`/`0`: the two lanes
+            # must agree on what a program prints, and the reference says words.
+            return "%s"
         if ty.kind == "char":
             return "%c"
         if ty.kind == "str":
@@ -2077,6 +2086,8 @@ class C99Lane(Lane):
         inner = self.expr(arg)
         if conversion == "%s" and arg.ty is not None and arg.ty.kind == "f64":
             return f"_pl_f64((double)({inner}))"
+        if conversion == "%s" and arg.ty is not None and arg.ty.kind == "bool":
+            return f'(({inner}) ? "true" : "false")'
         return inner
 
     def expr_macro(self, expr: irl.EMacro) -> str:

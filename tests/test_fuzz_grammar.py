@@ -346,7 +346,9 @@ def test_explore_mode_skips_the_differential_lane():
 
 
 def test_a_lowering_refusal_is_rewritten_into_syntax_the_lane_has():
-    source = 'fn main() { let v: Vec<i64> = vec![1, 2]; println!("{}", v.iter().count()); }'
+    source = (
+        'fn main() { let v: Vec<i64> = vec![1, 2]; println!("{}", v.iter().count()); }'
+    )
     message = "the python lane has no lowering for EMethod at 1:60: `iter`"
     repaired = fuzz_targets.lowering_repair(source, message, random.Random(0))
     assert repaired and "iter()" not in repaired
@@ -356,7 +358,7 @@ def test_a_lowering_refusal_is_rewritten_into_syntax_the_lane_has():
 def test_an_iterating_for_loop_keeps_its_body_when_the_view_is_dropped():
     source = (
         "fn main() { let v: Vec<i64> = vec![1]; let mut s: i64 = 0; "
-        "for x in v.iter() { s = s + x; } println!(\"{}\", s); }"
+        'for x in v.iter() { s = s + x; } println!("{}", s); }'
     )
     message = "the python lane has no lowering for EMethod at 1:70: `iter`"
     repaired = fuzz_targets.lowering_repair(source, message, random.Random(0))
@@ -364,10 +366,13 @@ def test_an_iterating_for_loop_keeps_its_body_when_the_view_is_dropped():
 
 
 def test_a_node_with_no_known_rewrite_is_left_alone():
-    source = "fn main() { println!(\"hi\"); }"
-    assert fuzz_targets.lowering_repair(
-        source, "the python lane has no lowering for EField", random.Random(0)
-    ) == ""
+    source = 'fn main() { println!("hi"); }'
+    assert (
+        fuzz_targets.lowering_repair(
+            source, "the python lane has no lowering for EField", random.Random(0)
+        )
+        == ""
+    )
     assert fuzz_targets.refused_node("expected expression, got SEMI") == ""
 
 

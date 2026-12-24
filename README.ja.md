@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=c271dc052515 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=f0fddee83ef3 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -172,15 +172,16 @@ exporter が実際に書くものだけを主張します。
 初めての方は[5分ツアー](docs/tour.md)から始め、その後 [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 5484 passed, 0 skipped, 850 deselected
-（`pytest -q`、収集 6283 件のうち 5433 件を実行。8 コア VM で約 20 分、
+**現在のテスト状況:** 5630 passed, 0 skipped, 854 deselected
+（`pytest -q`、収集 6484 件のうち 5630 件を実行。2026-12-24 の `e8f7288` で
+2 コア VM、`-n 2` で 27 分。8 コア VM では約 10 分、
 `cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
 ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
 探ったときに見つかった 6 件の記録は、ルールが実装された今は
 `tests/test_probe_regressions.py` で通常のテストとして走ります。
-slow lane は 746 件を選び、`PATH` に cargo がある VM は 721 passed,
-4526 deselected と報告しましたが、うち 3 件はコードではなく環境による失敗です
+slow lane は 750 件を選び、`PATH` に cargo がある VM は 742 passed,
+5734 deselected、5 skipped と報告しましたが、うち 3 件は native（cargo + pyo3）の欠落で、NOTES に未修正として記録しています
 ——rustc 1.97 がメッセージの文言を変え、2 件は VM に入れていない wasm
 ランタイムを必要とします。プラットフォーム限定の JIT（`-m jit`）とホスト依存
 （`-m integration`）のスイートは既定で deselected となり、それぞれのジョブで

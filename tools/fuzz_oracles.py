@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
 import subprocess
 import tempfile
@@ -501,6 +502,7 @@ def evaluate(
     deep: bool = False,
     sanitize: bool = False,
     differential: bool = False,
+    zig_only: bool = False,
     emit_lanes: tuple[str, ...] = (),
 ) -> Verdict:
     """Run one program through the funnel and return its verdict."""
@@ -658,6 +660,20 @@ def evaluate(
         verdict = _deep(verdict, module, index, feature, sanitize)
     if differential and verdict.status == "agree":
         verdict = _differential(verdict, module, index, feature)
+    elif zig_only and verdict.status == "agree":
+        verdict = _differential(verdict, module, index, feature, opt=False)
+    if differential or zig_only:
+        # The zig emit adds its labels to the hit list while the differential
+        # pass runs, after the snapshot above. Take them now, or a zig result
+        # is never credited and its 33 labels stay unmeasured forever.
+        verdict.hits = tuple(ff._HITS)
+        if verdict.extra.get("zig") == "runtime seam not linked":
+            verdict.emit_hits = tuple(
+                dict.fromkeys(
+                    tuple(verdict.emit_hits)
+                    + tuple(label for label in verdict.hits if label.startswith("zig:"))
+                )
+            )
     return verdict
 
 
@@ -697,60 +713,58 @@ def _deep(
     if cc is None:
         verdict.extra["c99"] = "no C compiler"
         return verdict
-    with tempfile.TemporaryDirectory(prefix="fuzz-c99-") as scratch:
-        path = Path(scratch) / "case.c"
-        binary = Path(scratch) / "case"
-        path.write_text(c_text, encoding="utf-8")
-        flags = [cc, "-std=gnu11", "-w"]
+    flags = [cc, "-std=gnu11", "-w"]
+    if sanitize:
+        flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
+    binary, failure = _cc_build(flags, c_text)
+    if binary is None:
+        verdict.extra["c99"] = _cc_error(failure)
         if sanitize:
-            flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
-        build = subprocess.run(
-            [*flags, str(path), "-o", str(binary)],
-            check=False,
-            capture_output=True,
-            text=True,
+            return _bug(verdict, "c99_build", 3, _cc_error(failure))
+        return verdict
+    try:
+        finished = subprocess.run(
+            [str(binary)], check=False, capture_output=True, text=True, timeout=3
         )
-        if build.returncode != 0:
-            verdict.extra["c99"] = _cc_error(build.stderr)
-            if sanitize:
-                return _bug(verdict, "c99_build", 3, _cc_error(build.stderr))
-            return verdict
-        try:
-            finished = subprocess.run(
-                [str(binary)], check=False, capture_output=True, text=True, timeout=3
-            )
-        except subprocess.TimeoutExpired:
-            verdict.extra["c99"] = "did not finish"
-            return verdict
-        report = finished.stderr
-        if any(marker in report for marker in MEMORY_ERRORS):
-            verdict = _bug(verdict, "sanitizer_fail", 3, _sanitizer_line(report))
-            verdict.extra["c99"] = report[:2000]
-            return verdict
-        if any(marker in report for marker in LEAK_MARKERS):
-            # The shared C lane does not free its heap allocations yet: every
-            # Vec or String it builds leaks. Counting each of those as a bug
-            # would drown the real memory errors, so a leak-only report is a
-            # status, not a candidate, until ownership lands in the lane.
-            verdict.status = "leak_expected"
-            verdict.extra["c99"] = report[:600]
-            return verdict
-        expected = _expected_stdout(verdict)
-        if finished.returncode != 0:
-            verdict.extra["c99"] = f"exit {finished.returncode}"
-            return verdict
-        if finished.stdout != expected:
-            verdict = _bug(
-                verdict,
-                "c99_mismatch",
-                3,
-                f"c={finished.stdout!r} python={expected!r}",
-            )
-            verdict.extra["c99"] = finished.stdout
+    except subprocess.TimeoutExpired:
+        verdict.extra["c99"] = "did not finish"
+        return verdict
+    report = finished.stderr
+    if any(marker in report for marker in MEMORY_ERRORS):
+        verdict = _bug(verdict, "sanitizer_fail", 3, _sanitizer_line(report))
+        verdict.extra["c99"] = report[:2000]
+        return verdict
+    if any(marker in report for marker in LEAK_MARKERS):
+        # The shared C lane does not free its heap allocations yet: every
+        # Vec or String it builds leaks. Counting each of those as a bug
+        # would drown the real memory errors, so a leak-only report is a
+        # status, not a candidate, until ownership lands in the lane.
+        verdict.status = "leak_expected"
+        verdict.extra["c99"] = report[:600]
+        return verdict
+    expected = _expected_stdout(verdict)
+    if finished.returncode != 0:
+        verdict.extra["c99"] = f"exit {finished.returncode}"
+        return verdict
+    if finished.stdout != expected:
+        verdict = _bug(
+            verdict,
+            "c99_mismatch",
+            3,
+            f"c={finished.stdout!r} python={expected!r}",
+        )
+        verdict.extra["c99"] = finished.stdout
     return verdict
 
 
-def _differential(verdict: Verdict, module: Any, index: int, feature: str) -> Verdict:
+def _differential(
+    verdict: Verdict,
+    module: Any,
+    index: int,
+    feature: str,
+    *,
+    opt: bool = True,
+) -> Verdict:
     """Layer 4: the same module through a second emitter, and at ``-O2``.
 
     Two independent questions, both cheap enough to sample:
@@ -780,6 +794,8 @@ def _differential(verdict: Verdict, module: Any, index: int, feature: str) -> Ve
             verdict = _zig_run(verdict, zig, zig_text, index, feature, expected)
             if verdict.status != "agree":
                 return verdict
+    if not opt:
+        return verdict
     return _opt_run(verdict, module, index, feature, expected)
 
 
@@ -805,6 +821,13 @@ def _zig_run(
             timeout=180,
         )
         if build.returncode != 0:
+            # The emitted zig declares libc's stdout/stderr; on a host whose
+            # libc spells them differently the link fails for every program
+            # that prints. That is the harness's runtime seam, not the case, so
+            # it is a status and the labels stay unverified.
+            if "_stdout" in build.stderr or "_stderr" in build.stderr:
+                verdict.extra["zig"] = "runtime seam not linked"
+                return verdict
             verdict.extra["zig"] = _lanes_error(build.stderr)
             if "error:" in build.stderr:
                 return _bug(verdict, "zig_build", 4, _lanes_error(build.stderr))
@@ -841,38 +864,88 @@ def _opt_run(
         c_text = driver.emit(module, "c99", source_name=f"fuzz_{index}_opt.c")
     except (NotLowered, BaseException):
         return verdict
-    with tempfile.TemporaryDirectory(prefix="fuzz-opt-") as scratch:
-        source = Path(scratch) / "case.c"
-        binary = Path(scratch) / "case"
-        source.write_text(c_text, encoding="utf-8")
-        build = subprocess.run(
-            [cc, "-std=gnu11", "-w", "-O2", str(source), "-o", str(binary)],
-            check=False,
-            capture_output=True,
-            text=True,
+    binary, _failure = _cc_build([cc, "-std=gnu11", "-w", "-O2"], c_text)
+    if binary is None:
+        return verdict
+    try:
+        finished = subprocess.run(
+            [str(binary)], check=False, capture_output=True, text=True, timeout=3
         )
-        if build.returncode != 0:
-            return verdict
-        try:
-            finished = subprocess.run(
-                [str(binary)], check=False, capture_output=True, text=True, timeout=3
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            return verdict
-        if finished.returncode != 0 or finished.stdout == expected:
-            return verdict
-        return _bug(
-            verdict,
-            "opt_mismatch",
-            4,
-            f"c -O2={finished.stdout!r} python={expected!r}",
-        )
+    except (subprocess.TimeoutExpired, OSError):
+        return verdict
+    if finished.returncode != 0 or finished.stdout == expected:
+        return verdict
+    return _bug(
+        verdict,
+        "opt_mismatch",
+        4,
+        f"c -O2={finished.stdout!r} python={expected!r}",
+    )
 
 
 def _find_cc() -> str | None:
     import shutil
 
     return shutil.which("cc") or shutil.which("gcc")
+
+
+#: Where built C cases are kept between runs. A fuzz campaign re-runs the
+#: same program when it is harvested, replayed, minimized or resumed, and each
+#: of those used to pay a fresh ``cc`` build. The key is the output text plus
+#: the flags, so a compiler change cannot reuse an old binary.
+CC_CACHE = Path(__file__).resolve().parent.parent / "build" / "fuzz" / "ccache"
+CC_CACHE_LIMIT = 512
+
+
+def _cc_cache_dir() -> Path:
+    override = os.environ.get("POLYGLOT_FUZZ_CCACHE")
+    return Path(override) if override else CC_CACHE
+
+
+def _cc_trim(root: Path) -> None:
+    """Keep the cache bounded: delete the oldest binaries past the limit."""
+    try:
+        entries = sorted(root.iterdir(), key=lambda path: path.stat().st_mtime)
+        for stale in entries[: max(0, len(entries) - CC_CACHE_LIMIT)]:
+            stale.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _cc_build(flags: list[str], text: str) -> tuple[Path | None, str]:
+    """Compile *text* once, keyed by flags and content. Returns (binary, stderr)."""
+    root = _cc_cache_dir()
+    key = hashlib.sha256(("\0".join(flags) + "\n" + text).encode("utf-8")).hexdigest()
+    cached = root / key
+    if cached.is_file():
+        return cached, ""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        root = Path(tempfile.mkdtemp(prefix="fuzz-cc-"))
+        cached = root / key
+    with tempfile.TemporaryDirectory(prefix="fuzz-c99-") as scratch:
+        source = Path(scratch) / "case.c"
+        source.write_text(text, encoding="utf-8")
+        binary = root / f".{key}.{os.getpid()}.tmp"
+        build = subprocess.run(
+            [*flags, str(source), "-o", str(binary)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if build.returncode != 0:
+            binary.unlink(missing_ok=True)
+            return None, build.stderr
+        try:
+            os.replace(binary, cached)
+        except OSError:
+            # Another worker may have won the race; either binary will do.
+            binary.unlink(missing_ok=True)
+            if not cached.is_file():
+                return None, "cc could not store its output"
+        _cc_trim(root)
+        return cached, ""
 
 
 def _find_zig() -> str | None:

@@ -1240,6 +1240,63 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "value_loops",
+        "value_position",
+        (
+            "expr_for",
+            "expr_while",
+            "expr_loop",
+            "expr_block",
+            "while_let",
+            "printf_value",
+            "block_to_lines",
+        ),
+        """fn sum_to(limit: i64) -> i64 {
+    let mut total = 0;
+    for i in 0..limit {
+        total = total + i;
+    }
+    total
+}
+
+fn countdown(n: i64) -> i64 {
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+    }
+    left
+}
+
+fn first_some(start: Option<i64>) -> i64 {
+    let mut it = start;
+    let mut seen = 0;
+    while let Some(v) = it {
+        seen = v;
+        it = if v > 2 { None } else { Some(v + 1) };
+    }
+    seen
+}
+
+fn scoped(x: i64) -> i64 {
+    let inner = {
+        let doubled = x * 2;
+        doubled + 1
+    };
+    inner
+}
+
+fn main() -> i64 {
+    let a = sum_to(4);
+    let b = countdown(3);
+    let c = first_some(Some(1));
+    let d = scoped(2);
+    println!("{} {} {} {}", a, b, c, d);
+    println!("{}", "text");
+    a + b + c + d
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)
@@ -1273,6 +1330,10 @@ _STRUCTURAL: tuple[str, ...] = (
     "wrap_block",
     "add_helper",
     "add_struct",
+    "add_impl",
+    "add_while_let",
+    "add_iterator",
+    "add_enum_match",
 )
 #: Half the cases get one structural change before the lexical havoc pass.
 STRUCTURAL_SHARE = 0.5
@@ -1490,11 +1551,79 @@ def _mutate_add_struct(text: str, rng: random.Random) -> str:
     )
 
 
+def _mutate_add_impl(text: str, rng: random.Random) -> str:
+    """Append a struct with a method, and a caller that dispatches on it."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"struct Store{tag} {{ value: i64 }}\n"
+        f"\n"
+        f"impl Store{tag} {{\n"
+        f"    fn bump(&self, by: i64) -> i64 {{ self.value + by }}\n"
+        f"}}\n"
+        f"\n"
+        f"fn store_probe_{tag}(seed: i64) -> i64 {{\n"
+        f"    let held = Store{tag} {{ value: seed }};\n"
+        f"    held.bump(2)\n"
+        f"}}\n"
+    )
+
+
+def _mutate_add_while_let(text: str, rng: random.Random) -> str:
+    """Append a `while let` drain over a Vec, a pattern nothing else splices."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"fn drain_{tag}(seed: i64) -> i64 {{\n"
+        f"    let mut items: Vec<i64> = [seed, seed + 1, seed + 2].to_vec();\n"
+        f"    let mut total: i64 = 0;\n"
+        f"    while let Some(value) = items.pop() {{ total = total + value; }}\n"
+        f"    total\n"
+        f"}}\n"
+    )
+
+
+def _mutate_add_iterator(text: str, rng: random.Random) -> str:
+    """Append a generator and the for loop that drives it."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"fn stream_{tag}(n: i64) -> Iterator<i64> {{\n"
+        f"    let mut i: i64 = 0;\n"
+        f"    while i < n {{ yield i; i = i + 1; }}\n"
+        f"}}\n"
+        f"\n"
+        f"fn stream_sum_{tag}(seed: i64) -> i64 {{\n"
+        f"    let mut total: i64 = 0;\n"
+        f"    for value in stream_{tag}(3) {{ total = total + value + seed; }}\n"
+        f"    total\n"
+        f"}}\n"
+    )
+
+
+def _mutate_add_enum_match(text: str, rng: random.Random) -> str:
+    """Append an enum and a match that binds its payload."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"enum Choice{tag} {{ Empty, Taken(i64) }}\n"
+        f"\n"
+        f"fn choice_probe_{tag}(seed: i64) -> i64 {{\n"
+        f"    let held = if seed > 0 {{ Choice{tag}::Taken(seed) }} else {{ Choice{tag}::Empty }};\n"
+        f"    match held {{ Choice{tag}::Empty => 0, Choice{tag}::Taken(v) => v + 1 }}\n"
+        f"}}\n"
+    )
+
+
 _STRUCTURAL_FUNCS: dict[str, object] = {
     "insert_stmt": _mutate_insert_stmt,
     "wrap_block": _mutate_wrap_block,
     "add_helper": _mutate_add_helper,
     "add_struct": _mutate_add_struct,
+    "add_impl": _mutate_add_impl,
+    "add_while_let": _mutate_add_while_let,
+    "add_iterator": _mutate_add_iterator,
+    "add_enum_match": _mutate_add_enum_match,
 }
 
 

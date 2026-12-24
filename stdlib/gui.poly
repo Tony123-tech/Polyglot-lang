@@ -18,6 +18,10 @@
 
 include!("std:fs");
 
+// These three stay local on purpose. `std:math` carries `min_i64`/`max_i64`,
+// but including it here would pull the whole maths surface into a raster
+// module that only ever compares two scalars, and the module is already
+// `include!`-ed into every GUI program.
 fn gui_min_i64(a: i64, b: i64) -> i64 {
     if a < b { a } else { b }
 }
@@ -28,6 +32,14 @@ fn gui_max_i64(a: i64, b: i64) -> i64 {
 
 fn gui_abs_i64(a: i64) -> i64 {
     if a < 0 { -a } else { a }
+}
+
+// The builtin face is 8 px tall with a 2 px lead, which is what
+// `Font::embedded().line_height()` reports. `Image::draw_text` and
+// `Image::text_height` both go through this one number so a layer of text and
+// the space reserved for it cannot disagree.
+fn gui_builtin_line_height() -> i64 {
+    10
 }
 
 // ---------------------------------------------------------------------------
@@ -51,7 +63,9 @@ impl Color {
         Color { r: r, g: g, b: b, a: 255 }
     }
 
-    // `0xRRGGBB`, fully opaque.
+    // `0xRRGGBB`, fully opaque. `value` is expected to be non-negative: the
+    // division and `%` below are truncating, so a negative mask would produce
+    // negative channels rather than wrapping like a bit mask would.
     pub fn hex(value: i64) -> Color {
         let r = (value / 65536) % 256;
         let g = (value / 256) % 256;
@@ -140,23 +154,25 @@ impl Rect {
             && self.y < other.bottom() && other.y < self.bottom()
     }
 
+    // `Rect::new` clamps, so insetting past the edge gives an empty rect
+    // instead of a negative width that would make `right()` sit left of `x`.
     pub fn inset(self, amount: i64) -> Rect {
-        Rect {
-            x: self.x + amount,
-            y: self.y + amount,
-            w: self.w - amount * 2,
-            h: self.h - amount * 2,
-        }
+        Rect::new(
+            self.x + amount,
+            self.y + amount,
+            self.w - amount * 2,
+            self.h - amount * 2,
+        )
     }
 
     // Padding with independent horizontal and vertical amounts.
     pub fn pad(self, horizontal: i64, vertical: i64) -> Rect {
-        Rect {
-            x: self.x + horizontal,
-            y: self.y + vertical,
-            w: self.w - horizontal * 2,
-            h: self.h - vertical * 2,
-        }
+        Rect::new(
+            self.x + horizontal,
+            self.y + vertical,
+            self.w - horizontal * 2,
+            self.h - vertical * 2,
+        )
     }
 
     pub fn intersection(self, other: Rect) -> Rect {
@@ -293,6 +309,13 @@ impl Image {
     // Blend modes: 0 source-over, 1 multiply, 2 additive, 3 screen.
     // The result is still composited with the source alpha.
     pub fn blend_with(&mut self, x: i64, y: i64, color: Color, mode: i64) {
+        // Mode 0 is the plain source-over composite, and `blend` already takes
+        // the opaque fast path. Falling through here would do the same divides
+        // for the same answer.
+        if mode == 0 {
+            self.blend(x, y, color);
+            return;
+        }
         if !color.is_visible() { return; }
         if !self.clip.contains(x, y) {
             return;
@@ -508,6 +531,8 @@ impl Image {
         while y < r.bottom() {
             let mut x = r.x;
             while x < r.right() {
+                // A single row (or column) has no gradient to run, so it takes
+                // the end colour rather than dividing by zero.
                 let t = if vertical {
                     if r.h <= 1 { 100 } else { (y - r.y) * 100 / (r.h - 1) }
                 } else if r.w <= 1 { 100 } else { (x - r.x) * 100 / (r.w - 1) };
@@ -601,6 +626,9 @@ impl Image {
         }
     }
 
+    // Draws with the builtin 8x8 face only. `Image` holds no font, so this
+    // advances 10 * scale per line and 9 * scale per character; a custom face
+    // has its own metrics and must go through `Font::draw_text`.
     pub fn draw_text(&mut self, x: i64, y: i64, text: String, color: Color, scale: i64) {
         let s = gui_max_i64(1, scale);
         let lines = text.split("\n");
@@ -608,7 +636,7 @@ impl Image {
         let mut line_y = y;
         while i < lines.len() {
             self.draw_text_line(x, line_y, lines[i].clone(), color, s);
-            line_y = line_y + 8 * s + 2 * s;
+            line_y = line_y + gui_builtin_line_height() * s;
             i = i + 1;
         }
     }
@@ -620,6 +648,8 @@ impl Image {
         let mut i = 0;
         while i < bytes.len() {
             let code = bytes[i] as i64;
+            // The builtin table covers 32..126; anything else draws as '?'
+            // (code 63, slot 31) rather than reaching past the vector.
             let mut index = code - 32;
             if index < 0 || index > 94 { index = 31; }
             let glyph = glyphs[index as usize].clone();
@@ -663,9 +693,13 @@ impl Image {
         let s = gui_max_i64(1, scale);
         let lines = text.split("\n");
         let n = if lines.len() == 0 { 1 } else { lines.len() as i64 };
-        n * 10 * s - 2 * s
+        n * gui_builtin_line_height() * s - 2 * s
     }
 
+    // Pixels come from `get`, which reads the whole surface: a clip region
+    // limits what may be written *into* an image, never what a copy reads out
+    // of it, so `source.clip` is ignored here on purpose. Clip the destination
+    // (`set_clip`) to shape a blit.
     pub fn blit(&mut self, source: Image, dx: i64, dy: i64) {
         let mut y = 0;
         while y < source.height {
@@ -726,7 +760,9 @@ pub fn gui_ease(kind: i64, progress: i64) -> i64 {
         return 100 - inv * inv / 100;
     }
     if kind == 3 {
-        let inv = 100 - t;
+        // Smoothstep. `t` is clamped to 0..100 above, so the product peaks at
+        // 100 * 100 * 100 = 1 000 000 — four orders below the i64 ceiling. A
+        // caller that skips the clamp would overflow here before anything else.
         return t * t * (300 - 2 * t) / 10000;
     }
     if kind == 4 {
@@ -797,7 +833,9 @@ impl RectTween {
             start: start,
             to: to,
             progress: Tween::new(0, 100, duration_ms, easing),
-            active: true,
+            // A zero-length tween is already at its end, so it must not be
+            // reported active for the one frame before `step` notices.
+            active: duration_ms > 0,
         }
     }
 
@@ -832,7 +870,7 @@ impl ColorTween {
             start: start,
             to: to,
             progress: Tween::new(0, 100, duration_ms, easing),
-            active: true,
+            active: duration_ms > 0,
         }
     }
 
@@ -875,6 +913,8 @@ pub struct Font {
     pub glyphs: Vec<FontGlyph>,
 }
 
+// Safe for `exp <= 62`. Callers reach it through `gui_glyph_width_limit()`,
+// which keeps `stride - 1` at or below 55.
 fn gui_pow2(exp: i64) -> i64 {
     let mut value = 1;
     let mut i = 0;
@@ -888,6 +928,14 @@ fn gui_pow2(exp: i64) -> i64 {
 fn gui_ceil8(value: i64) -> i64 {
     if value <= 0 { return 0; }
     (value + 7) / 8 * 8
+}
+
+// One glyph row is packed into one i64, and the drawing loop starts at bit
+// `stride - 1` where `stride = gui_ceil8(width)`. A width of 57 already pads to
+// a stride of 64, so the first bit it asks for is 2^63 — one past i64::MAX.
+// 56 is therefore the largest representable glyph width, not an arbitrary cap.
+fn gui_glyph_width_limit() -> i64 {
+    56
 }
 
 fn gui_parse_i64(text: String) -> i64 {
@@ -921,7 +969,9 @@ fn gui_hex_digit(c: i64) -> i64 {
     value
 }
 
-fn gui_parse_hex_row(text: String, width: i64) -> i64 {
+// Parses one row of packed hex digits. The width is implied by the digits
+// themselves; a malformed row simply stops at the first non-hex byte.
+fn gui_parse_hex_row(text: String) -> i64 {
     let row_text = text.trim().to_string();
     let bytes = row_text.as_bytes();
     let mut value = 0;
@@ -983,6 +1033,9 @@ impl Font {
         }
     }
 
+    // Linear in the number of glyphs. That is the builtin 95 (and no more than
+    // a few hundred for a loaded face); a face with thousands of glyphs wants a
+    // sorted table and a binary search instead.
     fn lookup(&self, code: i64) -> i64 {
         let mut i = 0;
         while i < self.glyphs.len() {
@@ -1131,7 +1184,12 @@ fn gui_fnt_from_text(text: String) -> Result<Font, String> {
     if width <= 0 || height <= 0 || count <= 0 {
         return Err("font dimensions and count must be positive".to_string());
     }
-    if width > 63 { return Err("glyph width must be at most 63".to_string()); }
+    if width > gui_glyph_width_limit() {
+        return Err(
+            "glyph width must be at most 56: one row is packed into an i64 and a width of 57 pads the stride to 64, whose top bit does not fit"
+                .to_string()
+        );
+    }
     let stride = gui_ceil8(width);
     let mut glyphs = [].to_vec();
     let mut line_index = header + 1;
@@ -1148,7 +1206,7 @@ fn gui_fnt_from_text(text: String) -> Result<Font, String> {
             if line_index >= lines.len() {
                 return Err("font ended before all glyph rows".to_string());
             }
-            rows.push(gui_parse_hex_row(lines[line_index as usize].clone(), width));
+            rows.push(gui_parse_hex_row(lines[line_index as usize].clone()));
             line_index = line_index + 1;
             y = y + 1;
         }
@@ -1216,7 +1274,12 @@ fn gui_xbm_from_map(map_text: String, atlas: XbmImage) -> Result<Font, String> {
     if cell_w <= 0 || cell_h <= 0 || count <= 0 || grid <= 0 {
         return Err("xbm map needs positive cell, count and grid".to_string());
     }
-    if cell_w > 63 { return Err("xbm cell width must be at most 63".to_string()); }
+    if cell_w > gui_glyph_width_limit() {
+        return Err(
+            "xbm cell width must be at most 56: one row is packed into an i64 and a width of 57 pads the stride to 64"
+                .to_string()
+        );
+    }
     if advance <= 0 { advance = cell_w + 1; }
     if atlas.width < cell_w * grid || atlas.height < cell_h * ((count + grid - 1) / grid) {
         return Err("xbm atlas is too small for the map".to_string());
@@ -1281,6 +1344,9 @@ fn gui_xbm_dimension(text: String, tag: String) -> i64 {
     0
 }
 
+// Reads the `{ 0x.., 0x.. }` body of an XBM. Only 0x-prefixed hex is accepted:
+// the XBM spec writes hex, and skipping anything else is what keeps a stray
+// decimal from being read as a row.
 fn gui_xbm_data(text: String) -> Vec<i64> {
     let bytes = text.as_bytes();
     let mut out = [].to_vec();
@@ -1411,7 +1477,17 @@ fn gui_bdf_from_text(text: String) -> Result<Font, String> {
             in_bitmap = true;
         } else if in_bitmap {
             if line.starts_with("ENDCHAR") {
-                if code >= 0 && glyph_w > 0 && glyph_h > 0 && glyph_w <= 63 {
+                // A wide glyph is refused rather than dropped: silently
+                // discarding it would leave a font that draws nothing for that
+                // character, which looks like a missing glyph and not like a
+                // font this renderer cannot pack.
+                if glyph_w > gui_glyph_width_limit() && glyph_h > 0 {
+                    return Err(
+                        "bdf glyph width must be at most 56: one row is packed into an i64 and a width of 57 pads the stride to 64, whose top bit does not fit"
+                            .to_string()
+                    );
+                }
+                if code >= 0 && glyph_w > 0 && glyph_h > 0 && glyph_w <= gui_glyph_width_limit() {
                     glyphs.push(FontGlyph {
                         code: code,
                         width: glyph_w,
@@ -1425,7 +1501,7 @@ fn gui_bdf_from_text(text: String) -> Result<Font, String> {
                 }
                 in_bitmap = false;
             } else {
-                rows.push(gui_parse_hex_row(line.clone(), glyph_w));
+                rows.push(gui_parse_hex_row(line.clone()));
             }
         }
         i = i + 1;
@@ -1502,6 +1578,9 @@ pub struct App {
     pub anim_rects: Vec<RectTween>,
     pub anim_colors: Vec<ColorTween>,
     pub font: Font,
+    // Set by the title-bar button, or by `request_close()`. The app is a
+    // painting library, so closing is a flag the caller polls, not an `exit`.
+    pub closed: bool,
 }
 
 impl App {
@@ -1537,6 +1616,7 @@ impl App {
             anim_rects: [].to_vec(),
             anim_colors: [].to_vec(),
             font: Font::embedded(),
+            closed: false,
         }
     }
 
@@ -1551,6 +1631,25 @@ impl App {
 
     pub fn titlebar_height(&self) -> i64 {
         34
+    }
+
+    // The disc the title bar paints, as a rect. `render` and the hit test read
+    // this one function so the two cannot drift apart.
+    pub fn close_button_rect(&self) -> Rect {
+        let cx = self.width - 20;
+        let cy = self.titlebar_height() / 2;
+        Rect::new(cx - 10, cy - 10, 20, 20)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    // A host that has its own window decorations calls this instead of drawing
+    // the builtin button.
+    pub fn request_close(&mut self) {
+        self.closed = true;
+        self.needs_repaint = true;
     }
 
     pub fn content_rect(&self) -> Rect {
@@ -1827,12 +1926,27 @@ impl App {
         self.nodes[index as usize].text.clone()
     }
 
+    // The text box is ASCII-only: `insert_char` accepts 32..126 and this
+    // filter drops every byte outside that range. Keeping the invariant here is
+    // what lets `cursor`, `max_len` and `backspace` all count bytes — a byte is
+    // a character, so the three cannot disagree.
     pub fn set_text_value(&mut self, id: i64, text: String) -> bool {
         let index = self.find(id);
         if index < 0 { return false; }
         if self.nodes[index as usize].kind != 3 { return false; }
-        if text.len() as i64 > self.nodes[index as usize].max_len { return false; }
-        self.nodes[index as usize].text = text;
+        let bytes = text.as_bytes();
+        let mut clean = "".to_string();
+        let mut i = 0;
+        while i < bytes.len() {
+            let code = bytes[i] as i64;
+            if code >= 32 && code <= 126 {
+                let ch = (code as u8) as char;
+                clean = clean + &ch.to_string();
+            }
+            i = i + 1;
+        }
+        if clean.len() as i64 > self.nodes[index as usize].max_len { return false; }
+        self.nodes[index as usize].text = clean;
         self.nodes[index as usize].cursor = self.nodes[index as usize].text.len() as i64;
         true
     }
@@ -1897,12 +2011,17 @@ impl App {
         if index < 0 { return false; }
         let node = self.nodes[index as usize].clone();
         if node.kind != 3 || !node.enabled || !node.visible { return false; }
-        if node.text.len() == 0 { return false; }
-        let n = node.text.len() as i64;
+        let bytes = node.text.as_bytes();
+        if bytes.len() == 0 { return false; }
+        // One byte is one character (see the ASCII note on `set_text_value`),
+        // so dropping the last byte drops the last character. Mixing a char
+        // count with a byte count here would keep the wrong character as soon
+        // as anything above U+007F got into the string.
         let mut out = "".to_string();
         let mut i = 0;
-        for c in node.text.chars() {
-            if i < n - 1 { out = out + &c.to_string(); }
+        while i + 1 < bytes.len() {
+            let ch = (bytes[i] as u8) as char;
+            out = out + &ch.to_string();
             i = i + 1;
         }
         self.nodes[index as usize].text = out;
@@ -1999,6 +2118,10 @@ impl App {
         gap: i64,
         row_height: i64,
     ) -> i64 {
+        // `row_height > 0` means a fixed cell height, so every row is that
+        // tall even when its tallest node is shorter; `<= 0` asks for rows that
+        // fit their content. `column` only ever stacks, which is why the two
+        // differ here.
         let cols = gui_max_i64(1, columns);
         let cell_w = gui_max_i64(0, (area.w - gap * (cols - 1)) / cols);
         let mut rh = row_height;
@@ -2118,6 +2241,12 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, x: i64, y: i64) {
+        // The title bar is chrome, not content: a press on the close disc ends
+        // the app instead of falling through to the node hit test.
+        if y < self.titlebar_height() && self.close_button_rect().contains(x, y) {
+            self.request_close();
+            return;
+        }
         let hit = self.hit_target(x, y);
         self.pressed = hit;
         if hit >= 0 { self.focused = hit; }
@@ -2288,7 +2417,22 @@ impl App {
             self.font.draw_text(img, tx, ty, node.placeholder.clone(), self.muted, node.scale);
         } else {
             self.font.draw_text(img, tx, ty, node.text.clone(), node.fg, node.scale);
-            tx = tx + self.font.text_width(node.text.clone(), node.scale) + 1;
+            // The caret sits where `cursor` says, not at the end of the string:
+            // the field is public API, so a caller that moves it gets a caret
+            // that moves with it.
+            let mut caret = node.cursor;
+            if caret < 0 { caret = 0; }
+            let length = node.text.len() as i64;
+            if caret > length { caret = length; }
+            let bytes = node.text.as_bytes();
+            let mut prefix = "".to_string();
+            let mut i = 0;
+            while i < caret {
+                let ch = (bytes[i as usize] as u8) as char;
+                prefix = prefix + &ch.to_string();
+                i = i + 1;
+            }
+            tx = tx + self.font.text_width(prefix, node.scale) + 1;
         }
         let blink = (self.clock_ms / 500) % 2 == 0;
         if focused && blink {
@@ -2304,10 +2448,13 @@ impl App {
         img.fill_rect(Rect::new(0, 0, self.width, tb), self.titlebar);
         img.fill_rect(Rect::new(0, tb - 5, self.width, 5), Color::hex(0x252a35));
         self.font.draw_text(&mut img, 12, (tb - self.font.height * 2) / 2, self.title, Color::hex(0xffffff), 2);
-        img.circle(self.width - 20, tb / 2 - 2, 7, Color::hex(0x8c97ab).with_alpha(60));
-        img.circle(self.width - 20, tb / 2 - 1, 6, Color::hex(0xe45a5a));
-        img.line(self.width - 23, tb / 2 - 4, self.width - 17, tb / 2 + 2, Color::hex(0xffffff));
-        img.line(self.width - 23, tb / 2 + 2, self.width - 17, tb / 2 - 4, Color::hex(0xffffff));
+        let close = self.close_button_rect();
+        let cx = close.x + close.w / 2;
+        let cy = close.y + close.h / 2;
+        img.circle(cx, cy - 2, 7, Color::hex(0x8c97ab).with_alpha(60));
+        img.circle(cx, cy - 1, 6, Color::hex(0xe45a5a));
+        img.line(cx - 3, cy - 3, cx + 3, cy + 3, Color::hex(0xffffff));
+        img.line(cx - 3, cy + 3, cx + 3, cy - 3, Color::hex(0xffffff));
         img.blit(content, 0, tb);
         img.stroke_rect(Rect::new(0, 0, self.width, self.height), 1, Color::hex(0x1f242e));
         img

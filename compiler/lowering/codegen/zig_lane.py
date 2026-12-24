@@ -494,6 +494,7 @@ class ZigLane(Lane):
             ret = Ty("unit")
         self.ret_ty = ret
         params = self.parameters(fn)
+        self.scopes = [{param.name for param in fn.params}]
         self.out.line(f"fn {name}({params}) {self.c_type(ret, 'return type')} {{")
         with self.out.indent():
             self.block_stmts(fn.body)
@@ -512,6 +513,7 @@ class ZigLane(Lane):
         if ret is None:
             ret = Ty("unit")
         self.ret_ty = ret
+        self.scopes = [{param.name for param in fn.params} | {"self"}]
         params = self.parameters(fn, owner=owner)
         self.out.line(
             f"fn Pl_{self.impl_key(owner, fn)}_{fn.name}({params})"
@@ -560,8 +562,14 @@ class ZigLane(Lane):
     # -- statements ------------------------------------------------------
 
     def block_stmts(self, block: irl.Block) -> None:
-        for stmt in block.stmts:
-            self.stmt(stmt)
+        # A block opens a scope: a name declared inside it may be reused by a
+        # sibling block, but not by a block nested in it.
+        self.scopes.append(set())
+        try:
+            for stmt in block.stmts:
+                self.stmt(stmt)
+        finally:
+            self.scopes.pop()
 
     def expr_statement(self, expr: irl.Expr | None) -> None:
         code = self.expr(expr)
@@ -669,6 +677,14 @@ class ZigLane(Lane):
             stmt.ty.ty if stmt.ty is not None and stmt.ty.ty is not None else None
         )
         ty = declared or (stmt.pattern.ty or stmt.value.ty)
+        if any(stmt.pattern.name in scope for scope in self.scopes):
+            # Zig rejects a local that shadows an outer one, and renaming would
+            # have to rewrite every reference in the scope. Until the lane has a
+            # scope-aware renamer, saying so beats emitting code Zig refuses.
+            raise self.fail(
+                f"a local `{stmt.pattern.name}` that shadows an outer one", stmt
+            )
+        self.scopes[-1].add(stmt.pattern.name)
         keyword = "var" if (stmt.mutable or stmt.pattern.mutable) else "const"
         code = self.value(stmt.value, ty)
         self.out.line(
@@ -1100,7 +1116,9 @@ class ZigLane(Lane):
         try:
             self.c_type(owner, "impl target")
         except NotLowered as error:
-            raise self.fail(f"extension methods on {owner.text}: {error}", item) from None
+            raise self.fail(
+                f"extension methods on {owner.text}: {error}", item
+            ) from None
         return owner.text
 
     def self_type(self, owner: Ty, node: irl.Node) -> str:
@@ -1144,7 +1162,12 @@ class ZigLane(Lane):
         label = self.temp("blk")
         lines = [f"{label}: {{"]
         self.branch_lines(body, ty, label, lines)
-        lines.append("unreachable; }")
+        # The net catches a block that falls through the label. A block whose
+        # last emitted statement is already a `break :label` cannot fall
+        # through, and a statement after it is dead code that zig refuses.
+        if not _breaks_out(lines, label):
+            lines.append("unreachable;")
+        lines.append("}")
         return " ".join(lines)
 
     def branch_lines(
@@ -1191,7 +1214,7 @@ class ZigLane(Lane):
                 self.branch_lines(expr.els, ty, label, lines)
             else:
                 lines.append(f"break :{label} {self.value(expr.els, ty)};")
-        lines.append("} unreachable; }")
+        lines.append("} }" if expr.els is not None else "} unreachable; }")
         return " ".join(lines)
 
     def expr_iflet(self, expr: irl.EIfLet) -> str:
@@ -1220,7 +1243,7 @@ class ZigLane(Lane):
                 self.branch_lines(expr.els, ty, label, lines)
             else:
                 lines.append(f"break :{label} {self.value(expr.els, ty)};")
-        lines.append("} unreachable; }")
+        lines.append("} }" if expr.els is not None else "} unreachable; }")
         return " ".join(lines)
 
     def expr_for(self, expr: irl.EFor) -> str:
@@ -1342,7 +1365,10 @@ class ZigLane(Lane):
         switch = f"switch ({subject}) {{ {', '.join(prongs)} }}"
         if ty.kind == "unit":
             return f"{{ {prefix} {switch} }}"
-        return f"{label}: {{ {prefix} {switch} unreachable; }}"
+        # With an `else` prong every path breaks the label, so a following
+        # statement would be unreachable code rather than a safety net.
+        tail = "" if default is not None else " unreachable;"
+        return f"{label}: {{ {prefix} {switch}{tail} }}"
 
     def arm_body(self, body: irl.Expr, ty: Ty, label: str) -> str:
         if isinstance(body, irl.EBlock):
@@ -1392,7 +1418,13 @@ class ZigLane(Lane):
         joined = " ".join(arms)
         if ty.kind == "unit":
             return f"{{ {prefix} {joined} }}"
-        return f"{label}: {{ {prefix} {joined} unreachable; }}"
+        # A catch-all arm closes the ladder; without one the label can be
+        # reached by falling out, so the net stays.
+        closes = any(
+            isinstance(arm.pattern, (irl.PIdent, irl.PWild)) for arm in expr.arms
+        )
+        tail = "" if closes else " unreachable;"
+        return f"{label}: {{ {prefix} {joined}{tail} }}"
 
     # -- printing --------------------------------------------------------
 
@@ -1519,4 +1551,19 @@ def _mentions_self(body: irl.Node) -> bool:
     for node in irl.walk(body):
         if isinstance(node, irl.EVar) and node.name == "self":
             return True
+    return False
+
+
+def _breaks_out(lines: list[str], label: str) -> bool:
+    """Whether the emitted block already leaves through `break :label`.
+
+    A trailing `unreachable` after such a break is dead code, and Zig treats
+    dead code as an error rather than a warning, so the net has to be paid for
+    only where a path can actually fall out.
+    """
+    for line in reversed(lines):
+        text = line.strip()
+        if not text:
+            continue
+        return text.endswith(";") and f"break :{label}" in text
     return False

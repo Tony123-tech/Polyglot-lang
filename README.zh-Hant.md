@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=c271dc052515 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=f0fddee83ef3 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -147,13 +147,14 @@ toolchain——寫喺 `docs/ffi.md`，所以呢頁只聲稱 exporter 真係寫�
 
 初到？先睇[五分鐘導覽](docs/tour.md)，再讀 [GUIDE.md](GUIDE.md) 走更長的路。
 
-**目前測試狀態：** 5484 passed, 0 skipped, 850 deselected
-（`pytest -q`，收集到 6283 個之中跑 5433 個；喺 8 核 VM 上大約二十分鐘，`cargo`
+**目前測試狀態：** 5630 passed, 0 skipped, 854 deselected
+（`pytest -q`，收集到 6484 個之中跑 5630 個；2026-12-24 喺 `e8f7288` 一次全量跑，
+2 核 VM 上 `-n 2` 用咗二十七分鐘，8 核 VM 上大約十分鐘，`cargo`
 喺 `PATH` 或者 `~/.cargo/bin` 搵到；冇工具鏈嘅主機就會 skip 62 個 `native` 案例）。由 bug 記錄
 生成嘅 63 個案例已計在內：bug 開住嗰陣佢哋跑成 `xfail`，修好之後就過；探測
 R1/R2 面時搵到嘅六條記錄，規則落地之後喺 `tests/test_probe_regressions.py`
-跑成普通測試。Slow lane 揀 746 個案例；VM 上 `PATH` 有 cargo
-嗰次報 721 passed, 4526 deselected，其中三個案例係環境而唔係程式出錯——rustc
+跑成普通測試。Slow lane 揀 750 個案例；VM 上 `PATH` 有 cargo
+嗰次報 742 passed, 5734 deselected、5 skipped，其中三個案例係 native（cargo + pyo3）嘅缺口，記錄在 NOTES 未修——rustc
 1.97 改咗一則訊息嘅措辭，另外兩個要一個 VM 冇裝嘅 wasm runtime。
 只限平台嘅 JIT（`-m jit`）同靠宿主嘅（`-m integration`）套件預設 deselected，
 喺各自嘅 job 跑。

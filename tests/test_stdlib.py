@@ -21,6 +21,7 @@ MODULES = (
     "algo",
     "str_utils",
     "collections",
+    "yaml",
     "numpy",
     "linalg",
     "random",
@@ -632,3 +633,368 @@ def test_algo_added_helpers_native_backend(native_ns):
     assert native_ns["all_equal"]([2, 2, 2]) is True
     assert native_ns["rotate_left"]([1, 2, 3, 4], 7) == [4, 1, 2, 3]
     assert native_ns["zip_sum"]([1, 2, 3], [10, 20]) == [11, 22]
+
+
+def test_math_added_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "math")
+
+    assert ns["min_f64"](-1.5, 2.0) == -1.5
+    assert ns["max_f64"](-1.5, 2.0) == 2.0
+    assert ns["clamp_f64"](5.0, 0.0, 3.0) == 3.0
+    assert ns["sign_i64"](-9) == -1
+    assert ns["sign_i64"](0) == 0
+    assert ns["sign_i64"](4) == 1
+    assert ns["is_even"](4) is True
+    assert ns["is_odd"](4) is False
+    assert ns["factorial"](5).unwrap() == 120
+    assert ns["factorial"](-1).is_none()
+    assert ns["factorial"](21).is_none()
+    assert ns["fibonacci"](10).unwrap() == 55
+    assert ns["fibonacci"](-1).is_none()
+    assert ns["is_power_of_two"](16) is True
+    assert ns["is_power_of_two"](15) is False
+    assert ns["next_power_of_two"](17).unwrap() == 32
+    assert ns["next_power_of_two"](0).is_none()
+    assert ns["log2_floor"](17).unwrap() == 4
+    assert ns["log2_floor"](0).is_none()
+    assert ns["abs_diff"](3, 9) == 6
+    assert ns["div_floor"](-7, 2).unwrap() == -4
+    assert ns["mod_floor"](-7, 2).unwrap() == 1
+    assert ns["div_floor"](1, 0).is_none()
+    assert ns["isqrt"](26).unwrap() == 5
+    assert ns["isqrt"](-1).is_none()
+
+
+def test_str_utils_more_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "str_utils")
+
+    assert ns["char_count"]("héllo") == 5
+    assert ns["is_ascii_text"]("abc") is True
+    assert ns["is_ascii_text"]("hé") is False
+    assert ns["is_digit_text"]("123") is True
+    assert ns["is_digit_text"]("12a") is False
+    assert ns["is_digit_text"]("") is False
+    assert ns["is_alpha_text"]("Abc") is True
+    assert ns["is_alpha_text"]("Ab1") is False
+    assert ns["find_char_index"]("héllo", "llo").unwrap() == 2
+    assert ns["rfind_char_index"]("abcabc", "bc").unwrap() == 4
+    assert ns["find_char_index"]("abc", "z").is_none()
+    assert ns["truncate_chars"]("héllo", 2) == "hé"
+    assert ns["truncate_chars"]("ab", 5) == "ab"
+    assert ns["words"](" a  b\tc ") == ["a", "b", "c"]
+    assert ns["count_words"]("a b c") == 3
+    assert ns["pad_center"]("ab", 6, "-") == "--ab--"
+    assert ns["pad_center"]("ab", 1, "-") == "ab"
+    assert ns["remove_prefix"]("foobar", "foo") == "bar"
+    assert ns["remove_prefix"]("bar", "foo") == "bar"
+    assert ns["starts_with_any"]("hello", ["x", "he"]) is True
+    assert ns["starts_with_any"]("hello", ["x", "yo"]) is False
+
+
+def test_algo_more_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "algo")
+
+    assert ns["merge_sorted"]([1, 3, 5], [2, 4]) == [1, 2, 3, 4, 5]
+    assert ns["merge_sorted"]([], [1]) == [1]
+    assert ns["lower_bound"]([1, 2, 2, 3], 2) == 1
+    assert ns["upper_bound"]([1, 2, 2, 3], 2) == 3
+    assert ns["rotate_right"]([1, 2, 3, 4], 1) == [4, 1, 2, 3]
+    assert ns["rotate_right"]([1, 2, 3, 4], 7) == [2, 3, 4, 1]
+    assert ns["take_values"]([1, 2, 3], 2) == [1, 2]
+    assert ns["take_values"]([1], 5) == [1]
+    assert ns["drop_values"]([1, 2, 3], 2) == [3]
+    assert ns["drop_values"]([1], 5) == []
+    assert ns["mean_f64"]([1, 2, 3]).unwrap() == 2.0
+    assert ns["mean_f64"]([]).is_none()
+    assert ns["count_even"]([1, 2, 4]) == 2
+    assert ns["sum_squares"]([1, 2, 3]) == 14
+    below, at_or_above = ns["partition"]([5, 1, 4, 2], 3)
+    assert below == [1, 2]
+    assert at_or_above == [5, 4]
+    assert ns["dedup_preserve"]([3, 1, 3, 2, 1]) == [3, 1, 2]
+    assert ns["index_of_max"]([1, 9, 3]).unwrap() == 1
+    assert ns["index_of_min"]([4, 2, 9]).unwrap() == 1
+    assert ns["index_of_max"]([]).is_none()
+
+
+def test_collections_map_and_counter_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "collections")
+
+    mapping = ns["MapI64"].new()
+    assert mapping.len() == 0
+    assert mapping.is_empty() is True
+    assert mapping.insert(1, 10).is_none()
+    assert mapping.insert(2, 20).is_none()
+    assert mapping.insert(1, 11).unwrap() == 10
+    assert mapping.get(1).unwrap() == 11
+    assert mapping.get_or(9, -1) == -1
+    assert mapping.contains_key(2) is True
+    assert mapping.keys() == [1, 2]
+    assert mapping.values() == [11, 20]
+    assert mapping.to_pairs() == [(1, 11), (2, 20)]
+    assert mapping.remove(1).unwrap() == 11
+    assert mapping.remove(1).is_none()
+    assert mapping.len() == 1
+
+    built = ns["map_from_pairs"]([(1, 2), (3, 4)])
+    assert built.get(3).unwrap() == 4
+    assert built.len() == 2
+
+    counter = ns["counter_from_names"](["x", "y", "x"])
+    assert counter.get("x") == 2
+    assert counter.len() == 2
+    counter.add_many("y", 3)
+    assert counter.get("y") == 4
+    assert counter.total() == 6
+    counter.remove("x")
+    assert counter.keys() == ["y"]
+
+    other = ns["Counter"].new()
+    other.add("y")
+    counter.merge(other)
+    assert counter.get("y") == 5
+    assert counter.values() == [5]
+
+
+CONTAINER_SEMANTICS = """\
+include!("std:collections");
+
+fn main() -> i64 {
+    // `add` is `add_many(key, 1)`, so the two paths must agree.
+    let mut short = Counter::new();
+    let mut long = Counter::new();
+    short.add("a".to_string());
+    long.add_many("a".to_string(), 1);
+    short.add("a".to_string());
+    long.add_many("a".to_string(), 1);
+    println!("{} {}", short.get("a".to_string()), long.get("a".to_string()));
+
+    // A negative amount subtracts; the multiset may hold a negative count and
+    // `top_key` still answers with the largest one.
+    let mut signed = Counter::new();
+    signed.add_many("kept".to_string(), 2);
+    signed.add_many("owed".to_string(), -5);
+    println!("{} {} {}", signed.total(), signed.get("owed".to_string()), signed.top_key().unwrap_or("none".to_string()));
+
+    // keys() and values() stay parallel across a removal.
+    signed.remove("owed".to_string());
+    println!("{} {} {}", signed.keys().len(), signed.values().len(), signed.values()[0]);
+
+    // Queue is FIFO; dequeue on empty is None.
+    let mut queue = Queue::new();
+    queue.enqueue(1);
+    queue.enqueue(2);
+    println!("{} {} {}", queue.dequeue().unwrap_or(0), queue.dequeue().unwrap_or(0), queue.dequeue().unwrap_or(-1));
+
+    // The two `insert` contracts are deliberately different.
+    let mut set = SetI64::new();
+    let mut map = MapI64::new();
+    println!("{} {}", set.insert(4), set.insert(4));
+    map.insert(4, 1);
+    println!("{}", map.insert(4, 2).unwrap_or(-1));
+
+    // `to_vec` hands back a copy, so writing to it cannot reach the stack.
+    let mut stack = Stack::new();
+    stack.push(9);
+    let mut copy = stack.to_vec();
+    copy.push(10);
+    println!("{} {}", stack.len(), copy.len());
+
+    // A dict comprehension lowers onto `dict_from_pairs`, so that function has
+    // to keep returning a usable map even though `HashMap` is built in.
+    let squared = {n => n * 2 for n in vec![1, 2, 3]};
+    println!("{} {}", squared.len(), squared.get(2).unwrap_or(-1));
+    0
+}
+"""
+
+
+def test_collections_container_semantics(tmp_path: Path) -> None:
+    result = _run_python(tmp_path, CONTAINER_SEMANTICS)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().split("\n") == [
+        "2 2",
+        "-3 -5 kept",
+        "1 1 2",
+        "1 2 -1",
+        "true false",
+        "1",
+        "1 2",
+        "3 4",
+        # `run` echoes main's return value.
+        "0",
+    ]
+
+
+def test_every_container_method_is_pub() -> None:
+    """The module is included, so this is hygiene, not a hard requirement yet.
+
+    A method without `pub` is still reachable through `include!` because the
+    expansion is textual; `docs/stdlib.md` advertises these as the module's
+    surface all the same, and the module path (`use polyglot::collections::…`)
+    is the direction the compiler is heading.
+    """
+    text = (STDLIB / "collections.poly").read_text(encoding="utf-8")
+    offenders = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("fn ") and not stripped.startswith("fn main"):
+            offenders.append(stripped)
+    assert offenders == []
+
+
+YAML_DOC = r"""include!("std:yaml");
+
+fn main() -> i64 {
+    let text = "# comment\nname: polyglot\nport: +007\nstrict: true\nempty: ~\nnote: \"a\\tb\"\nname: last\n";
+    let entries = parse_map(text.to_string()).unwrap();
+    println!("len {}", entries.len());
+    println!("port {}", lookup(entries.clone(), "port".to_string()).unwrap_or("?".to_string()));
+    println!("empty {}", lookup(entries.clone(), "empty".to_string()).unwrap_or("?".to_string()));
+    println!("name {}", lookup(entries.clone(), "name".to_string()).unwrap_or("?".to_string()));
+    println!("note {}", lookup(entries.clone(), "note".to_string()).unwrap_or("?".to_string()).chars().len());
+    println!("has {}", has_key(entries.clone(), "strict".to_string()));
+    println!("first {}", entries[0].key());
+
+    let items = parse_seq("- alpha\n- 42\n-\n- \"x y\"\n".to_string()).unwrap();
+    let mut joined = "".to_string();
+    let mut i = 0;
+    while i < items.len() {
+        if i > 0 {
+            joined = format!("{}|{}", joined, items[i]);
+        } else {
+            joined = items[i].clone();
+        }
+        i = i + 1;
+    }
+    println!("seq {}", joined);
+
+    let one = parse_map("k: 1\n".to_string()).unwrap();
+    println!("rt {}", stringify_entries(one));
+
+    println!("min {}", parse_scalar("-9223372036854775808".to_string()).unwrap_or("?".to_string()));
+    println!("zero {}", parse_scalar("-0".to_string()).unwrap_or("?".to_string()));
+    println!("float {}", parse_scalar("1.5".to_string()).unwrap_or("?".to_string()));
+
+    for bad in ["\tkey: 1", "  key: 1", "outer:\n  inner: 1", "a: &anchor", "a: \"\\q\"", "a: 99999999999999999999", "a: 1\n---\nb: 2"] {
+        match parse(bad.to_string()) {
+            Ok(out) => println!("ACCEPTED [{}]", out),
+            Err(error) => println!("REJECT {}", error),
+        }
+    }
+    0
+}
+"""
+
+
+def test_yaml_parses_flat_documents(tmp_path: Path) -> None:
+    result = _run_python(tmp_path, YAML_DOC)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.strip().split("\n")
+    assert lines[:10] == [
+        "len 6",
+        "port 7",
+        "empty null",
+        "name last",
+        "note 3",
+        "has true",
+        "first name",
+        "seq alpha|42|null|x y",
+        "rt k: 1",
+        "min -9223372036854775808",
+    ]
+    assert lines[10] == "zero 0"
+    assert lines[11] == "float 1.5"
+
+    rejected = lines[12:-1]
+    assert len(rejected) == 7, rejected
+    assert all(line.startswith("REJECT ") for line in rejected), rejected
+    assert "tab indentation" in rejected[0]
+    assert "indented content" in rejected[1]
+    assert "nested blocks" in rejected[2]
+    assert "anchors" in rejected[3]
+    assert "unknown escape sequence" in rejected[4]
+    assert "does not fit in i64" in rejected[5]
+    assert "document boundary" in rejected[6]
+
+
+def test_yaml_scalars_are_normalised(tmp_path: Path) -> None:
+    ns = _extra_module_ns(tmp_path, "yaml")
+    scalar = ns["parse_scalar"]
+    assert scalar("+007").unwrap() == "7"
+    assert scalar("007").unwrap() == "7"
+    assert scalar("-0").unwrap() == "0"
+    assert scalar("TRUE").unwrap() == "true"
+    assert scalar("NULL").unwrap() == "null"
+    assert scalar('"a\\tb"').unwrap() == "a\tb"
+    assert scalar("'it''s'").unwrap() == "it's"
+    assert scalar("1.5").unwrap() == "1.5"
+    assert scalar("a: b").unwrap() == "a: b"
+    assert scalar("&anchor").is_err()
+    assert scalar("9223372036854775808").is_err()
+
+
+@pytest.mark.native
+def test_stdlib_growth_native_backend(native_ns):
+    assert native_ns["min_f64"](-1.5, 2.0) == -1.5
+    assert native_ns["clamp_f64"](5.0, 0.0, 3.0) == 3.0
+    assert native_ns["sign_i64"](-9) == -1
+    assert native_ns["is_even"](4) is True
+    assert native_ns["factorial"](5) == 120
+    assert native_ns["factorial"](21) is None
+    assert native_ns["fibonacci"](10) == 55
+    assert native_ns["is_power_of_two"](16) is True
+    assert native_ns["next_power_of_two"](17) == 32
+    assert native_ns["log2_floor"](17) == 4
+    assert native_ns["div_floor"](-7, 2) == -4
+    assert native_ns["mod_floor"](-7, 2) == 1
+    assert native_ns["isqrt"](26) == 5
+
+    assert native_ns["char_count"]("héllo") == 5
+    assert native_ns["is_digit_text"]("123") is True
+    assert native_ns["is_digit_text"]("12a") is False
+    assert native_ns["is_alpha_text"]("Abc") is True
+    assert native_ns["find_char_index"]("héllo", "llo") == 2
+    assert native_ns["rfind_char_index"]("abcabc", "bc") == 4
+    assert native_ns["truncate_chars"]("héllo", 2) == "hé"
+    assert native_ns["words"](" a  b\tc ") == ["a", "b", "c"]
+    assert native_ns["pad_center"]("ab", 6, "-") == "--ab--"
+    assert native_ns["remove_prefix"]("foobar", "foo") == "bar"
+    assert native_ns["starts_with_any"]("hello", ["x", "he"]) is True
+
+    assert native_ns["merge_sorted"]([1, 3, 5], [2, 4]) == [1, 2, 3, 4, 5]
+    assert native_ns["lower_bound"]([1, 2, 2, 3], 2) == 1
+    assert native_ns["upper_bound"]([1, 2, 2, 3], 2) == 3
+    assert native_ns["rotate_right"]([1, 2, 3, 4], 7) == [2, 3, 4, 1]
+    assert native_ns["take_values"]([1, 2, 3], 2) == [1, 2]
+    assert native_ns["drop_values"]([1, 2, 3], 2) == [3]
+    assert native_ns["mean_f64"]([1, 2, 3]) == 2.0
+    assert native_ns["count_even"]([1, 2, 4]) == 2
+    assert native_ns["sum_squares"]([1, 2, 3]) == 14
+    below, at_or_above = native_ns["partition"]([5, 1, 4, 2], 3)
+    assert below == [1, 2]
+    assert at_or_above == [5, 4]
+    assert native_ns["dedup_preserve"]([3, 1, 3, 2, 1]) == [3, 1, 2]
+    assert native_ns["index_of_max"]([1, 9, 3]) == 1
+
+    mapping = native_ns["MapI64"]()
+    assert mapping.is_empty() is True
+    assert mapping.insert(1, 10) is None
+    assert mapping.insert(1, 11) == 10
+    assert mapping.get(1) == 11
+    assert mapping.get_or(9, -1) == -1
+    assert mapping.keys() == [1]
+    assert mapping.remove(1) == 11
+    assert mapping.remove(1) is None
+    assert native_ns["map_from_pairs"]([(1, 2), (3, 4)]).get(3) == 4
+
+    counter = native_ns["counter_from_names"](["x", "y", "x"])
+    assert counter.get("x") == 2
+    counter.add_many("y", 3)
+    assert counter.get("y") == 4
+    other = native_ns["Counter"]()
+    other.add("y")
+    counter.merge(other)
+    assert counter.get("y") == 5
+    counter.remove("x")
+    assert counter.keys() == ["y"]

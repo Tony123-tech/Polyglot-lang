@@ -122,12 +122,18 @@ def pytest_configure(config):
         # wired yet when this hook runs, so the worker is identified by the
         # environment variable xdist sets before it starts.
         worker = os.environ.get("PYTEST_XDIST_WORKER")
-        if directory.is_dir() and not worker:
-            for child in directory.iterdir():
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=True)
-                else:
-                    child.unlink(missing_ok=True)
+        cache_root = directory.parent / f"{directory.name}-cache"
+        if not worker:
+            if directory.is_dir():
+                for child in directory.iterdir():
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+            # Worker caches are content-addressed too, but a run interrupted
+            # mid-build can leave a stale manifest/object pair behind. Clear
+            # the whole sibling cache tree once in the controller.
+            shutil.rmtree(cache_root, ignore_errors=True)
 
     # The native backend keeps built extensions under $POLYGLOT_CACHE_DIR,
     # which `make` points at build/cache so `make clean-all` clears it. Every
@@ -143,9 +149,13 @@ def pytest_configure(config):
         # that name makes the worker's first `tmp_path` request fail with
         # FileExistsError. Keeping the cache beside it removes the race.
         directory = Path(basetemp)
-        cache_root = directory.parent / f"{directory.name}-cache"
         if worker:
-            os.environ["POLYGLOT_CACHE_DIR"] = str(cache_root / worker)
+            # A worker's basetemp is <session-basetemp>/<worker-id>. Keep every
+            # worker cache beside the session basetemp, never inside it, so a
+            # later cleanup of the session tree cannot tear down a live build.
+            session_base = directory.parent
+            cache_base = session_base.parent / f"{session_base.name}-cache"
+            os.environ["POLYGLOT_CACHE_DIR"] = str(cache_base / worker)
 
     config.addinivalue_line("markers", "native: requires cargo on PATH")
     config.addinivalue_line(
@@ -224,11 +234,20 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(pytest.mark.skip(reason="cargo not found"))
         return
 
-    # Collect unique modules (items may share a module).
+    # Collect unique modules (items may share a module) that can still select
+    # the `native_ns` fixture. Compiling the merged sources costs seconds per
+    # xdist worker; in the default fast lane those tests are all `slow` and
+    # already deselected, so there is no namespace to build.
+    markexpr = str(config.getoption("markexpr") or "")
+    fast_lane = "not slow" in markexpr
     seen_modules: dict[str, Any] = {}
     for item in items:
         module = getattr(item, "module", None)
         if module is None:
+            continue
+        if "native_ns" not in getattr(item, "fixturenames", ()):
+            continue
+        if fast_lane and "slow" in item.keywords:
             continue
         seen_modules[module.__name__] = module
 

@@ -132,7 +132,9 @@ def test_the_zig_lane_scales_a_unit_cast() -> None:
 
 
 def test_the_python_lane_prints_floats_shortest_first() -> None:
-    assert _run_python(FLOATS) == "5.0\n0.30000000000000004\n1e+20 1.5e-05 -1e-07\n-0.0\n"
+    assert (
+        _run_python(FLOATS) == "5.0\n0.30000000000000004\n1e+20 1.5e-05 -1e-07\n-0.0\n"
+    )
 
 
 def test_the_c99_lane_prints_floats_like_the_reference() -> None:
@@ -215,3 +217,18 @@ fn main() {
 }
 """
     assert driver.lower_text(source) is not None
+
+
+def test_a_bool_prints_as_a_word_on_the_c_lane() -> None:
+    """`{}` on a bool is `true`/`false` in every lane, not `1`/`0` in C.
+
+    The C lane passed `%d` to `printf` for a bool, so `println!("{}", true)`
+    printed `1` while the reference printed `true`. A fuzz run in deep mode
+    found it as a `c99_mismatch`; the type is known at the print site, so the
+    conversion can say the word instead of the number.
+    """
+    source = """fn main() {
+    println!("{} {}", true, false);
+}
+"""
+    assert _run_c99(source) == "true false\n"

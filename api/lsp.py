@@ -20,6 +20,7 @@ from urllib.request import url2pathname
 
 from api.symbols import Symbol, hover_markdown, index_program, resolve
 from api.visualizer import diagnostic, lsp_position_to_offset, span_to_lsp_range
+from compiler.core import ast_nodes as ast
 from compiler.core.ast_nodes import (
     ConstDecl,
     EnumDecl,
@@ -372,6 +373,52 @@ def _declaration_location(uri: str, symbol: Symbol) -> dict[str, Any]:
     return {"uri": uri, "range": _declaration_range(symbol)}
 
 
+def _binding_of(text: str, position: dict[str, Any]) -> Any:
+    """The scope-aware binding under the cursor, or `None`.
+
+    `Symbol` knows module-level declarations only, so a local `let` had no
+    definition to jump to and a rename had to be lexical across the whole file.
+    `compiler.analysis.scope` answers which binding a use means; this is the one
+    place the LSP asks it, so definition, references and rename agree.
+
+    The question is asked by character offset, not by column: an editor position
+    is UTF-16 and a column here is a character count, so a line holding a
+    non-BMP character would put the two out of step. `spans.binding_at_offset()`
+    converts once, in one place.
+    """
+    found = _token_at(text, position)
+    if found is None:
+        return None
+    try:
+        program = _parse_document(text)
+        from compiler.analysis.spans import binding_at_offset
+
+        return binding_at_offset(program, text, _position_to_offset(text, position))
+    except Exception:
+        return None
+
+
+def _name_range(name: str, line: int, col: int) -> dict[str, Any]:
+    return {
+        "start": {"line": line - 1, "character": col - 1},
+        "end": {"line": line - 1, "character": col - 1 + len(name)},
+    }
+
+
+def _binding_ranges(
+    binding: Any, include_declaration: bool = True
+) -> list[dict[str, Any]]:
+    """Every position that spells this binding, declaration first by source order."""
+    ranges: list[dict[str, Any]] = []
+    position = binding.position()
+    if include_declaration and position is not None:
+        ranges.append(_name_range(binding.name, position[0], position[1]))
+    for use in binding.uses:
+        ranges.append(_name_range(binding.name, use.line, use.col))
+    ranges.sort(key=lambda item: (item["start"]["line"], item["start"]["character"]))
+    return ranges
+
+
 def _token_at(text: str, position: dict[str, Any]) -> tuple[str, int, int] | None:
     """The word under the cursor plus its 1-based line and 0-based column."""
     offset = _position_to_offset(text, position)
@@ -475,7 +522,87 @@ def _imported_definition(
     return None
 
 
+def _type_text(text: str, ty: Any) -> str:
+    """The source spelling of a type node, falling back to a reconstruction.
+
+    The parser attaches a span to most type nodes, so slicing the document is
+    exact and costs nothing; the reconstruction is for the ones it does not, and
+    it only ever describes shapes the AST names outright.
+    """
+    span = getattr(ty, "span", None)
+    if isinstance(span, tuple) and len(span) == 2:
+        start, end = span
+        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end:
+            slice_ = text[start:end].strip()
+            if slice_:
+                return slice_
+    if isinstance(ty, ast.TypeName):
+        if ty.args:
+            inner = ", ".join(_type_text(text, arg) for arg in ty.args)
+            return f"{ty.name}<{inner}>"
+        return ty.name
+    if isinstance(ty, ast.TypeRef):
+        return (
+            f"&mut {_type_text(text, ty.inner)}"
+            if ty.mutable
+            else (f"&{_type_text(text, ty.inner)}")
+        )
+    if isinstance(ty, ast.TypeSlice):
+        return f"[{_type_text(text, ty.inner)}]"
+    if isinstance(ty, ast.TypeTuple):
+        return "(" + ", ".join(_type_text(text, item) for item in ty.elems) + ")"
+    if isinstance(ty, ast.TypeUnit):
+        return "()"
+    return "?"
+
+
+def _binding_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
+    """Hover for a name a scope binds: its kind, its type, where it came from.
+
+    A module-level name already has a `Symbol` card, which states the whole
+    declaration. A local has no symbol at all — it is not a program-level
+    declaration — so without this the hover on `x` in `x + 1` said nothing, and
+    the one question worth asking there (what type is `x`?) had no answer in the
+    editor even though the declaration one line up spells it.
+    """
+    binding = _binding_of(text, position)
+    if binding is None or binding.kind == "item":
+        return None
+    line = getattr(binding.node, "line", None)
+    col = getattr(binding.node, "col", None)
+    if line is None or col is None:
+        return None
+    annotation = getattr(binding, "annotation", None)
+    if annotation is not None:
+        declared = f"let {binding.name}: {_type_text(text, annotation)}"
+        shown = _type_text(text, annotation)
+    else:
+        declared = f"let {binding.name}"
+        shown = None
+    where = binding.scope
+    while where is not None and where.owner is None:
+        where = where.parent
+    owner = getattr(where, "owner", None)
+    body = f"```polyglot\n{declared}\n```\n`{binding.name}` ({binding.kind})"
+    if owner:
+        body += f" in `{owner}`"
+    body += f", declared at line {line}, column {col}"
+    if shown is None:
+        body += "\n\nno type annotation; the type is whatever codegen infers"
+    word_range = None
+    found = _token_at(text, position)
+    if found is not None and found[0] == binding.name:
+        word_range = _name_range(found[0], found[1], found[2])
+    return {
+        "contents": {"kind": "markdown", "value": body},
+        "range": word_range or _name_range(binding.name, line, col),
+    }
+
+
 def _symbol_hover(text: str, position: dict[str, Any]) -> dict[str, Any] | None:
+    local = _binding_hover(text, position)
+    if local is not None:
+        return local
     resolved = _resolve_at(text, position)
     if resolved is None:
         return None
@@ -674,6 +801,89 @@ def _semantic_tokens(text: str) -> dict[str, Any]:
         data.extend([delta_line, delta_col, length, type_index, modifiers])
         previous_line, previous_col = line, col
     return {"data": data}
+
+
+COMPLETION_VARIABLE = 6
+
+
+def _enclosing_function(
+    program: Program, text: str, position: dict[str, Any]
+) -> str | None:
+    """The name of the function whose body holds the cursor, if any."""
+    from compiler.analysis import spans as span_map
+
+    offset = _position_to_offset(text, position)
+    for node in span_map.chain_at(program, offset):
+        if isinstance(node, FnDecl):
+            return node.name
+    return None
+
+
+def _scope_owner(scope: Any) -> str | None:
+    """The function a scope belongs to, walking out until one names it."""
+    while scope is not None and scope.owner is None:
+        scope = scope.parent
+    return getattr(scope, "owner", None)
+
+
+def _scoped_completion_items(
+    text: str, position: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Names the cursor can actually mean: locals, parameters, generics, catches.
+
+    `_item_symbols()` lists what the file declares at module level; a local is
+    not a declaration the program has, so `total` never appeared in completion
+    even though hover and definition already knew it. The filter is the
+    enclosing function plus "declared before the cursor" — a binding from a
+    sibling function or from a later line cannot be what the user is typing.
+
+    It can over-offer one thing: a `let` inside a block that has already closed
+    is still listed, because the walk records scopes but not their line extents.
+    An extra suggestion is a nuisance; a missing one is a bug in the list, so
+    the error is made in the harmless direction.
+    """
+    from compiler.analysis.scope import bindings
+
+    try:
+        program = _parse_document(text)
+    except Exception:
+        return []
+    owner = _enclosing_function(program, text, position)
+    line = int(position.get("line", 0)) + 1
+    column = int(position.get("character", 0)) + 1
+    items: list[dict[str, Any]] = []
+    for binding in bindings(program):
+        if binding.kind == "item":
+            continue
+        if _scope_owner(binding.scope) != owner:
+            continue
+        declared = binding.position()
+        if declared is not None and declared >= (line, column):
+            continue
+        annotation = getattr(binding, "annotation", None)
+        detail = "local"
+        if binding.kind == "param":
+            detail = "parameter"
+        elif binding.kind == "generic":
+            detail = "type parameter"
+        elif binding.kind == "catch":
+            detail = "catch name"
+        if annotation is not None:
+            detail += f": {_type_text(text, annotation)}"
+        kind = (
+            COMPLETION_TYPE_PARAMETER
+            if binding.kind == "generic"
+            else COMPLETION_VARIABLE
+        )
+        items.append(
+            {
+                "label": binding.name,
+                "kind": kind,
+                "detail": detail,
+                "sortText": f"0{binding.name}",
+            }
+        )
+    return items
 
 
 def _word_prefix(text: str, position: dict[str, Any]) -> str:
@@ -1196,6 +1406,7 @@ def handle_request(
             "capabilities": {
                 "textDocumentSync": 1,
                 "definitionProvider": True,
+                "referencesProvider": True,
                 "hoverProvider": True,
                 "documentSymbolProvider": True,
                 "codeLensProvider": {"resolveProvider": True},
@@ -1284,10 +1495,27 @@ def handle_request(
         uri = _text_document_uri(params)
         text = state.documents.get(uri, "")
         position = params.get("position", {})
+        # A local binding is invisible to the module symbol table, and it also
+        # shadows it, so the scope answer has to be asked first.
+        binding = _binding_of(text, position)
+        if binding is not None and binding.kind != "item" and binding.position():
+            line, col = binding.position()
+            return {"uri": uri, "range": _name_range(binding.name, line, col)}
         resolved = _resolve_at(text, position)
         if resolved:
             return _declaration_location(uri, resolved[0])
         return _imported_definition(uri, text, position)
+
+    if method == "textDocument/references":
+        uri = _text_document_uri(params)
+        text = state.documents.get(uri, "")
+        binding = _binding_of(text, params.get("position", {}))
+        if binding is None:
+            return []
+        include = bool((params.get("context") or {}).get("includeDeclaration", True))
+        return [
+            {"uri": uri, "range": span} for span in _binding_ranges(binding, include)
+        ]
 
     if method == "textDocument/hover":
         uri = _text_document_uri(params)
@@ -1336,10 +1564,23 @@ def handle_request(
     if method == "textDocument/rename":
         uri = _text_document_uri(params)
         text = state.documents.get(uri, "")
-        name = _symbol_name_at(text, params.get("position", {}))
+        position = params.get("position", {})
+        name = _symbol_name_at(text, position)
         new_name = str(params.get("newName", ""))
         if not name or not new_name or not re.fullmatch(r"[A-Za-z_][\w]*", new_name):
             return None
+        binding = _binding_of(text, position)
+        if binding is not None and binding.kind != "item":
+            # The use list is the rename: a shadowed name in a sibling scope is
+            # a different binding, so it must not be rewritten.
+            return {
+                "changes": {
+                    uri: [
+                        {"range": span, "newText": new_name}
+                        for span in _binding_ranges(binding, True)
+                    ]
+                }
+            }
         ranges = _identifier_positions(text, name)
         if not ranges:
             return None
@@ -1426,6 +1667,7 @@ def handle_request(
             items.append({"label": name, "kind": kind})
         position = params.get("position")
         if isinstance(position, dict):
+            items.extend(_scoped_completion_items(text, position))
             prefix = _word_prefix(text, position)
             for snippet in snippets(_parse_document(text), prefix):
                 items.append(snippet.as_lsp())
@@ -1543,6 +1785,33 @@ _KEYWORDS = frozenset(
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# Call forms the language itself provides.  An extract-function block that
+# prints or builds a vector uses these names without declaring them, so the
+# self-containment check must know them, or a legal extraction is refused.
+_BUILTIN_CALLS = frozenset(
+    {
+        "print",
+        "println",
+        "eprint",
+        "eprintln",
+        "print_debug",
+        "try_print",
+        "try_eprint",
+        "format",
+        "vec",
+        "panic",
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "dbg",
+        "sleep_ms",
+        "spawn",
+        "timeout",
+        "block_on",
+        "yield_now",
+    }
+)
+
 
 def _range_offsets(text: str, text_range: dict[str, Any]) -> tuple[int, int]:
     return (
@@ -1598,18 +1867,25 @@ def _block_declares_everything_it_uses(text: str, block: str) -> bool:
     would not compile; refusing the action is better than shipping a broken
     edit.
     """
+    # Text inside a string literal is not a name.  Scanning it as one made
+    # `print("same")` look like a free variable `same`, which refused a legal
+    # extraction; comments are stripped for the same reason.
+    scanned = re.sub(r'"(?:\\.|[^"\\])*"', '""', block)
+    scanned = re.sub(r"'(?:\\.|[^'\\])*'", "''", scanned)
+    scanned = re.sub(r"//[^\n]*", "", scanned)
     known = set(_KEYWORDS)
+    known.update(_BUILTIN_CALLS)
     known.update(re.findall(r"(?m)^\s*(?:fn|struct|enum|const)\s+([A-Za-z_]\w*)", text))
-    for match in re.finditer(r"(?m)^\s*let\s+(?:mut\s+)?([A-Za-z_]\w*)", block):
+    for match in re.finditer(r"(?m)^\s*let\s+(?:mut\s+)?([A-Za-z_]\w*)", scanned):
         known.add(match.group(1))
-    for match in _IDENTIFIER.finditer(block):
+    for match in _IDENTIFIER.finditer(scanned):
         word = match.group(0)
         if word in known:
             continue
         end = match.end()
-        if end < len(block) and block[end] == "!":
+        if end < len(scanned) and scanned[end] == "!":
             continue  # a macro invocation
-        before = block[max(0, match.start() - 2) : match.start()]
+        before = scanned[max(0, match.start() - 2) : match.start()]
         if before.endswith("::"):
             continue  # a path segment
         return False

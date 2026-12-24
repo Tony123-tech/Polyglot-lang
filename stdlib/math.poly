@@ -114,3 +114,118 @@ pub fn exp_f64(x: f64) -> f64 {
     }
     total
 }
+
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+pub fn clamp_f64(x: f64, low: f64, high: f64) -> f64 {
+    if x < low { return low; }
+    if x > high { return high; }
+    x
+}
+
+// -1, 0 or 1: the sign of an integer, with zero keeping its own sign.
+pub fn sign_i64(x: i64) -> i64 {
+    if x < 0 { return -1; }
+    if x > 0 { return 1; }
+    0
+}
+
+pub fn is_even(x: i64) -> bool {
+    x % 2 == 0
+}
+
+pub fn is_odd(x: i64) -> bool {
+    x % 2 != 0
+}
+
+// None for a negative input or a result that would not fit in i64.
+pub fn factorial(n: i64) -> Option<i64> {
+    if n < 0 || n > 20 { return None; }
+    let mut total: i64 = 1;
+    let mut i: i64 = 2;
+    while i <= n {
+        total = total * i;
+        i = i + 1;
+    }
+    Some(total)
+}
+
+// Iterative Fibonacci; None for a negative index or i64 overflow.
+pub fn fibonacci(n: i64) -> Option<i64> {
+    if n < 0 || n > 92 { return None; }
+    let mut a: i64 = 0;
+    let mut b: i64 = 1;
+    let mut i: i64 = 0;
+    while i < n {
+        let next = a + b;
+        a = b;
+        b = next;
+        i = i + 1;
+    }
+    Some(a)
+}
+
+pub fn is_power_of_two(n: i64) -> bool {
+    n > 0 && (n & (n - 1)) == 0
+}
+
+// The smallest power of two at or above `n`; None below 1 or on overflow.
+pub fn next_power_of_two(n: i64) -> Option<i64> {
+    if n < 1 { return None; }
+    let mut value: i64 = 1;
+    while value < n {
+        if value > 2305843009213693952 { return None; }
+        value = value * 2;
+    }
+    Some(value)
+}
+
+// Floor of the base-2 logarithm; None below 1.
+pub fn log2_floor(n: i64) -> Option<i64> {
+    if n < 1 { return None; }
+    let mut value = n;
+    let mut result: i64 = 0;
+    while value > 1 {
+        value = value / 2;
+        result = result + 1;
+    }
+    Some(result)
+}
+
+pub fn abs_diff(a: i64, b: i64) -> i64 {
+    if a >= b { a - b } else { b - a }
+}
+
+// Floor division and its matching remainder; None when the divisor is zero.
+pub fn div_floor(a: i64, b: i64) -> Option<i64> {
+    if b == 0 { return None; }
+    let mut quotient = a / b;
+    if a % b != 0 && sign_i64(a) != sign_i64(b) { quotient = quotient - 1; }
+    Some(quotient)
+}
+
+pub fn mod_floor(a: i64, b: i64) -> Option<i64> {
+    if b == 0 { return None; }
+    let mut remainder = a % b;
+    if remainder != 0 && sign_i64(remainder) != sign_i64(b) { remainder = remainder + b; }
+    Some(remainder)
+}
+
+// Integer square root by Newton's method; None below zero.
+pub fn isqrt(n: i64) -> Option<i64> {
+    if n < 0 { return None; }
+    if n < 2 { return Some(n); }
+    let mut guess = n;
+    let mut next = (guess + n / guess) / 2;
+    while next < guess {
+        guess = next;
+        next = (guess + n / guess) / 2;
+    }
+    Some(guess)
+}

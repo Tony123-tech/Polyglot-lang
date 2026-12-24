@@ -1328,6 +1328,82 @@ This section is normative. Each entry MUST reference the requirement or platform
   the calls with `E003`; Zig is outside the claimed subset and fails at build
   time without a language-level diagnostic. See 8.23.44, 7.2.
 
+- **10.316** `{}` on a `bool` prints `true` or `false` in every lane. The c99 lane
+  used `%d` for a bool, so `println!("{}", true)` printed `1` where the reference
+  printed `true` — a divergence the deep fuzz mode found as `c99_mismatch`, not
+  a design decision. The type is known at the print site, so the conversion is
+  `%s` over `((value) ? "true" : "false")`; `{:?}` on a bool is the same text, and
+  a bool inside a struct's `{:?}` was already spelled the same way. See 10.307,
+  10.296.
+- **10.315** `polyglot refactor --rename OLD=NEW --at LINE:COLUMN` renames exactly
+  one binding, and only keeps the result if a second walk agrees. The edits are
+  the declaration's name extent plus every `Ident` the walk gave that binding
+  (`compiler/analysis/rename.py`), applied right to left so earlier offsets stay
+  valid; comments and string contents are unreachable because an edit is never a
+  text search. After splicing, the new text is parsed and walked again and its
+  binding signature — `(name, kind, use count)` for every binding — must equal
+  the old signature with exactly one name replaced, or nothing is written. Four
+  refusals are stated rather than worked around: an `item` (its `Path` uses are
+  outside the walk), a name already bound in that scope (the rename would
+  shadow), a position the walk does not bind, and a non-identifier. `--apply`
+  writes; without it the command prints `line: old -> new`. The project-wide
+  lexical `rename` command is unchanged and still the right tool for an `item`.
+  See 10.306, 10.308, 10.314.
+- **10.314** Completion answers with the names the cursor can mean, not just the
+  ones the file declares. `_scoped_completion_items()` takes the enclosing
+  `FnDecl` from the span chain, then lists the bindings whose owning scope is
+  that function and whose declaration precedes the cursor, each carrying
+  `local: i64` (or `parameter`/`catch name`/`type parameter`) detail; module
+  symbols and snippets follow. One limit is stated: scopes record their parent
+  and owner but not their line extent, so a `let` whose block has closed can
+  still be offered. An extra suggestion costs a keystroke; dropping a live name
+  would be a wrong answer, so the approximation leans outward. See 10.306,
+  10.309, 11.82.
+- **10.309** Hover on a name the scope walk binds answers three things and
+  admits when it cannot answer the second: the declaration it would be written
+  as (`let x: i64`), the kind of binder (`local`, `param`, `catch`, …), and the
+  function the binder lives in, plus the declaration's line and column. The type
+  comes from the `let` or parameter annotation the `Binding` now carries, not
+  from inference, so an unannotated `let x = 1;` says `no type annotation; the
+  type is whatever codegen infers` rather than guessing `i64`. A pattern that
+  binds more than one name drops the annotation (`let (a, b): (i64, i64) = p;`
+  states the tuple's type, not `a`'s), and an `item` still uses its `Symbol`
+  card — hover does not grow a second, weaker description of a function. See
+  10.306, 10.308, 11.81.
+- **10.308** `compiler/analysis/spans.py` maps a text offset to the node, and the
+  binding, it lands on. `offset_of()`/`position_of()` convert between a one-based
+  `(line, column)` and a character offset — characters, not bytes and not UTF-16
+  units, so a line holding CJK text keeps its columns; `spans()` lists every node
+  the parser gave a span to, and `innermost_at()`/`chain_at()` answer the
+  smallest containing node and the enclosing chain. `binding_at_offset()` matches
+  the *name's* extent, not the declaration node's span: a function's span runs
+  from `fn` to its closing brace, so span containment would answer the function
+  for a cursor sitting on a local. Two limits are stated: a node the parser left
+  without a span is reachable only through its `(line, col)`, and a name spelled
+  inside a `Path` or a macro payload is not a binding of this walk (10.305).
+  Absolute spans stay in the AST; only `Located.start`/`end` cross this seam, so
+  an edit must still be spliced and re-checked by its caller.
+- **10.307** A loop used as a value (`let x = for i in 0..3 { i };`, the same
+  for `while`, `while let` and `loop`) is refused by the c99 lane with
+  `a loop used as a value`, naming the binding. The reference types a loop as
+  `()`, so such a program is already `E003` there; the c99 lane used to take that
+  `()` into the C declaration and print `void x = ({ ... })`, which no C compiler
+  accepts. The refusal is the lane's own (there is no unit value to store), not a
+  claim that the program is well typed.
+- **10.306** The same walk answers which binding a resolving identifier means.
+  `compiler/analysis/scope.py` records one `Binding` per binder — module
+  declaration (`item`), parameter (`param`), type parameter (`generic`), `catch`
+  handler name (`catch`), and every `let`/`for`/`match` arm/`if let`/`while let`/
+  `guard let` binder (`local`) — and appends to it every `Ident` the walk resolves
+  to it, so a shadowed name is two bindings with disjoint use lists rather than
+  one name. `bindings()` returns them and `binding_at(line, column)` answers a
+  1-based position, which is what the language server asks: `definition` on a
+  local goes to its binder, `references` lists exactly that binding's uses, and
+  `rename` rewrites only the binding under the cursor. Two limits are stated
+  rather than hidden: an `item` binding's uses exclude `Path` segments, so an
+  item rename keeps the lexical, whole-file behaviour; and a `mod` member is not
+  a binding of this walk, because namespacing owns that resolution. See 10.305,
+  11.80.
 - **10.305** The scope walk behind the python lane's identifier check reads the
   parsed tree, so three surfaces are outside it by construction: a braced
   macro's payload, which `MacroCall.args` carries as token text (`select!` arms,
@@ -1335,8 +1411,50 @@ This section is normative. Each entry MUST reference the requirement or platform
   which the namespace pass answers and the scope chain does not; and a type
   position, which is a separate namespace and is not read at all. A name a later
   pass rewrites keeps the older, program-wide answer, so the check can only
+  refuse more than before. The walk also says which binding a resolving `Ident`
+  refers to (10.306); the two answers come from one traversal, so a refusal and a
+  rename cannot disagree about which scope they mean.
   refuse more than before. Nothing here is a rename: the walk says which `Ident`
   resolves to nothing, not which binding a resolving one refers to.
+- **10.310** `lint --fix` MUST rewrite only the findings it can prove: an
+  unused `let` whose initialiser is built from literals only is deleted, and an
+  `inline-hint` gains `#[inline]` above its function. An initialiser that names
+  a binding or calls a function MUST be refused by name, because deleting it
+  could change drop order, ownership or a side effect. Shadowing, an unhygienic
+  capture and an uncalled function have no rewrite and MUST be refused rather
+  than guessed. The edited file MUST parse and check before it is written; a
+  refused file MUST stay byte-identical.
+- **10.311** `refactor --apply` MUST rewrite an extract-function candidate and
+  nothing else. The repeated block MUST declare every name it uses (after
+  string literals and comments are removed from the scan, so a string is never
+  read as a free name), MUST not contain `return`, `break` or `continue`, MUST
+  be one statement per line, and MUST hold the same text at every occurrence.
+  Every occurrence becomes a call and one function is appended. The edited file
+  MUST pass the language server's own document check before it is written. A
+  loop-to-for suggestion stays read-only because the rewrite needs the loop's
+  entry value and a proof that the counter is not read afterwards.
+- **10.312** `visualizer --export svg FILE --out PATH` MUST write a static tree
+  drawing: one column per leaf, one row per depth, a cap of 240 drawn nodes,
+  and a footer that says when the tree was cut and that no program ran. A
+  source that does not parse MUST be refused with exit 1 and MUST write no
+  file. `visualizer --diff BEFORE AFTER --out PATH` MUST write the AST diff
+  page for the two programs in one page. `visualizer --explain FILE --out PATH`
+  MUST pair each diagnostic with the nodes on its line and MUST say so when the
+  program has no diagnostic. These exports are static: they need no
+  JavaScript, no server and no PNG rasteriser.
+- **10.313** `debug` MUST expose the hooks a recorded session needs:
+  `--break-on-panic` stops on the frame that raised a runtime failure,
+  `--watch-locals` renders a local when a line changes it, `--trace-calls` logs
+  entry and return with depth, `--profile` reports cProfile timings, and
+  `--record FILE` writes a JSONL trace that `--replay FILE` renders without
+  running the program again. The python backend MUST stamp each generated
+  declaration with the `.poly` line it came from and expose the mapping as
+  `last_source_map` (`api/source_map.py`), so a stop and a runtime failure name
+  the line the writer typed; a backend without a map MUST say so in the banner
+  rather than show a wrong source line. `repl --backend native` MUST accept
+  declarations and statements, rebuild one translation unit after each line,
+  and print a bare expression's value; its diagnostics MUST name the line the
+  user typed.
 - **10.304** Method lookup on the python lane follows `impl Deref` one step at
   a time, up to four: a call whose receiver type does not declare the name is
   resolved on the `Target` the program wrote, and a name the receiver type does
@@ -1607,9 +1725,14 @@ This section is normative. Each entry MUST reference the requirement or platform
   MUST refuse to run when no loop exists, and `select! { name = future =>
   handler, ... }` MUST run the handler of the first arm that settles and cancel
   the rest. An `async fn -> Result<T, E>` MUST transfer its `Result` out of the
-  awaitable, so `?` works on an awaited call. These MUST hold on the python
-  lane; the native lane keeps its own reactor and does NOT expose these names
-  yet, and the skip table says so rather than claiming parity (See 10.267).
+  awaitable, so `?` works on an awaited call. `timeout(ms, future)` MUST bound
+  a wait: it answers `Result<T, String>`, `Ok(value)` when the future settles
+  inside the budget and `Err("timed out after N ms")` otherwise, cancels the
+  losing future, and refuses a settled value by name. These MUST hold on the
+  python lane; the native lane maps `sleep_ms` to its own reactor timer, so an
+  exported async fn can await one, but it does NOT expose `block_on`, `spawn`
+  or `select!` yet, and the skip table says so rather than claiming parity
+  (See 10.267).
 - **8.23.23** An `async fn` MUST produce a frame that can suspend, and `await`
   MUST be spelled where Rust spells it: `expr.await` is a postfix operator and
   MUST parse, binding to the value on its left (`work().await`, not only
@@ -2208,6 +2331,37 @@ SeqCst}` is accepted by every backend and carried to the native atomic; with
   name: `FrozenSet`, `BitSet` and `freeze()` are `E007` on native, the
   exception declaration, `raise` and `catch` are `E007` on native, named on zig
   and wasm, and the c99 lane names the item. See 10.271-10.277.
+- **11.82** The scope walk reaches the two places that had been guessing. The
+  language server's completion now offers the enclosing function's locals,
+  parameters and type parameters with their declared types (10.314) instead of
+  only module symbols; and `polyglot refactor --rename --at` renames one binding
+  and proves the edit by re-walking the result (10.315), which is the first
+  `--apply` in this project that cannot silently rename the wrong `x`. The
+  lexical, project-wide `rename` command keeps its job — an `item`'s uses
+  include `Path` segments the scope walk does not read — so the two commands
+  state different capabilities rather than one growing into the other. See
+  10.306, 10.315.
+- **11.81** The language server answers hover for a local, and asks by offset.
+  A local has no `Symbol`, so hover on `x` in `x + 1` used to say nothing; it now
+  states the declaration, the binder kind, the enclosing function and the
+  declaration position, and it declines the type question instead of inventing
+  one when the `let` carries no annotation (10.309). `definition`,
+  `references`, `rename` and hover all locate their binding through
+  `spans.binding_at_offset()` (10.308) rather than by passing a column: an editor
+  position is UTF-16 and a column here is a character count, so a line with a
+  character outside the BMP would have put the two out of step. The
+  public surface is unchanged — this closes the gap between what `definition`
+  already knew and what hover was willing to say. See 10.306, 11.80.
+- **11.80** The scope walk now answers *which* binding a use means, and the
+  language server uses that answer. `definition` on a local variable used to
+  return nothing — `Symbol` knows module declarations only — and `rename` had to
+  rewrite every identifier of that spelling in the file, which is wrong the
+  moment two functions each declare `x`. `bindings()` gives each binder its own
+  use list, so `definition` jumps to the `let`, `references` lists exactly the
+  uses of the clicked binding, and `rename` rewrites only those; a function or
+  type still renames lexically, because its uses include `Path` segments the walk
+  does not read. `referencesProvider` is advertised for the first time. See
+  10.306, 11.79.
 - **11.79** The python lane's identifier check is scope-aware. The program-wide
   name set could not tell that `w` is bound in one function and used in another,
   so `fn width() { let w = 4; }` and `fn main() { println!("{}", w); }` passed
@@ -2349,8 +2503,10 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5484 passed, 0 skipped, 850 deselected, 6334 collected (about
-  nineteen minutes on an 8-core VM with `cargo` found on `PATH` or under
+- `pytest -q`: 5630 passed, 0 skipped, 854 deselected, 6484 collected, one full
+  run on 2026-12-24 at `e8f7288` (twenty-seven minutes at
+  `-n 2` on a 2-core VM; about ten minutes on an 8-core VM with `cargo`
+  found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
@@ -2360,10 +2516,12 @@ As recorded in this session, under Python 3.14.8:
   landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
-- `pytest -q -m "slow and not jit and not integration"`: 746 selected on this
-  tree; the VM run with cargo on `PATH` reported 721 passed, 4526 deselected,
-  and three cases failing on environment rather than code — rustc 1.97 rewords
-  one message, and two cases need a wasm runtime that VM does not install.
+- `pytest -q -m "slow and not jit and not integration"`: 750 selected on this
+  tree; the run at `e8f7288` reported 742 passed, 5734 deselected, with 5
+  skipped and 3 failed. The three are native (cargo + pyo3) gaps, recorded open
+  in NOTES: a `&mut i64` parameter at the pyo3 boundary, a generator's bare
+  `Iterator<i64>` return type, and an unannotated block whose two `Result` arms
+  never unify.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary

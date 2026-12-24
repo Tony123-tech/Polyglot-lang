@@ -112,6 +112,48 @@ fn main() {
 }
 """
 
+TIMEOUT_WINS = """
+async fn quick() -> i64 {
+    sleep_ms(5).await;
+    7
+}
+
+async fn main_async() -> i64 {
+    let r = timeout(200, quick()).await;
+    match r { Ok(v) => v, Err(_) => -1 }
+}
+
+fn main() {
+    print(block_on(main_async()));
+}
+"""
+
+TIMEOUT_EXPIRES = """
+async fn slow() -> i64 {
+    sleep_ms(200).await;
+    9
+}
+
+async fn main_async() -> Result<i64, String> {
+    timeout(10, slow()).await
+}
+
+fn main() {
+    print(block_on(main_async()));
+}
+"""
+
+TIMEOUT_ON_A_VALUE = """
+async fn main_async() -> i64 {
+    let r = timeout(10, 5).await;
+    0
+}
+
+fn main() {
+    print(block_on(main_async()));
+}
+"""
+
 
 def test_spawn_starts_later_and_its_handle_awaits(capsys):
     _run(SPAWN_AND_AWAIT)
@@ -159,6 +201,37 @@ def test_spawn_outside_a_loop_is_refused_by_name():
 
     assert "spawn" in str(caught.value)
     assert "block_on" in str(caught.value)
+
+
+def test_timeout_returns_ok_when_the_future_wins(capsys):
+    _run(TIMEOUT_WINS)
+
+    assert capsys.readouterr().out.splitlines() == ["7"]
+
+
+def test_timeout_returns_err_when_the_timer_wins(capsys):
+    started = time.monotonic()
+    _run(TIMEOUT_EXPIRES)
+    elapsed = time.monotonic() - started
+
+    lines = capsys.readouterr().out.splitlines()
+
+    assert len(lines) == 1
+    assert lines[0].startswith("Err(") and lines[0].endswith(")")
+    assert "timed out after 10 ms" in lines[0]
+    assert elapsed < 0.15, f"timeout(10) waited {elapsed:.3f}s"
+
+
+def test_timeout_refuses_a_settled_value_by_name():
+    namespace = get_backend("python", trusted=True).compile(
+        parse(lex(TIMEOUT_ON_A_VALUE))
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        namespace["main"]()
+
+    assert "timeout" in str(caught.value)
+    assert "future" in str(caught.value)
 
 
 def test_spawn_returns_a_handle_not_the_value():

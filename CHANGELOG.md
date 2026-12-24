@@ -1,5 +1,143 @@
 # Changelog
 
+The fuzzer measures and reaches more, and costs less per case:
+
+- Coverage can credit `zig:*` labels: they join the denominator only when zig
+  is asked for, and the hit snapshot is taken after the differential pass.
+  A zig link that fails on the host's `stdout`/`stderr` spelling is a status
+  (`runtime seam not linked`), not a `zig_build` bug.
+- `--differential-every N` samples the zig build on its own cadence, cheaper
+  than `--diff-every`, which still runs zig and C at `-O2`.
+- `--target @uncovered` and `--target @pending` spend a run on labels the
+  store has never reached, or on labels the compiler moved under.
+- `--audit-allow` reports stale excuses: unknown kinds, features no seed has,
+  dead fingerprints, missing reasons, overbroad entries and expired dates.
+- Deep C builds are cached under `build/fuzz/ccache`, keyed by emitted C and
+  flags, so replays, minimization and resumed runs skip `cc`.
+- The minimizer removes line chunks (largest first, then halve), splits a
+  line that holds several statements, and replaces an expression with a
+  literal, instead of only deleting whole lines and shrinking numbers.
+- The mutation table gains `add_impl`, `add_while_let`, `add_iterator` and
+  `add_enum_match`, and the template window also draws on `examples/` and
+  `stdlib/` programs the front end accepts.
+
+
+The C lane prints a bool as a word:
+
+- `println!("{}", true)` emitted `printf("%d\n", true)` and printed `1`, while
+  the reference printed `true`. The deep fuzz mode found it (`c99_mismatch`,
+  seed `display-normalises-a-bool`); the fix is `%s` over a ternary, so both
+  lanes agree on what a program prints. Pinned by
+  `test_a_bool_prints_as_a_word_on_the_c_lane`.
+
+A rename that proves itself, and completion that knows the locals:
+
+- `polyglot refactor --rename OLD=NEW --at LINE:COLUMN` renames one binding —
+  a local, parameter, catch name or type parameter — from the scope walk's use
+  list, so a same-spelling local in another function is untouched and a string
+  literal is never a candidate. After splicing it re-parses and re-walks the
+  result, and writes only if the binding signature is the old one with exactly
+  one name replaced; four cases are refused by name (an `item`, a name already
+  bound in that scope, a position the walk does not bind, a non-identifier).
+  `--apply` writes; without it the edits are printed and nothing changes.
+- language-server completion now offers the enclosing function's locals,
+  parameters and type parameters first, with `local: i64`-style detail and
+  filtered to declarations above the cursor, before module symbols and
+  snippets. One stated limit: scopes do not record line extents, so a `let`
+  whose block has closed can still be offered.
+
+The bundled standard library grew by about fifty helpers:
+
+- `std:math` adds float min/max/clamp, sign and parity checks, `factorial`,
+  `fibonacci`, power-of-two helpers, floor division and remainder, and
+  `isqrt`. Fallible cases return `Option`.
+- `std:str_utils` adds character counts, ASCII/digit/letter tests,
+  character-indexed search, truncation, word splitting, centring and prefix
+  removal. Search counts characters, not bytes.
+- `std:algo` adds merging of sorted vectors, lower/upper bounds, right
+  rotation, take/drop, mean, even counts, sum of squares, partitioning,
+  order-preserving dedup and index-of-extreme.
+- `std:collections` adds `MapI64`, an insertion-ordered i64 map, and extends
+  `Counter` with `add_many`, `remove`, `values` and `merge`.
+- `docs/stdlib.md` lists the modules and the new names. Both backends run the
+  new helpers; `tests/test_stdlib.py` checks them.
+
+Hover answers "what type is this, and where did it come from":
+
+- `compiler/analysis/spans.py` is the one place an offset becomes a position and
+  a node: `offset_of()`/`position_of()` (characters, not bytes), `spans()`,
+  `innermost_at()`, `chain_at()`, and `binding_at_offset()`. The last one matches
+  the *name's* extent, not the declaration node's span — a function's span runs
+  to its closing brace, so span containment alone answered the function for a
+  cursor on a local.
+- `Binding` now carries the declared type (`let x: i64`, a parameter's `ty`) and
+  the scope it belongs to carries the enclosing function's name. Hover on a local
+  states `let x: i64`, the binder kind, the function and the declaration line; an
+  unannotated `let x = 1;` says `no type annotation; the type is whatever codegen
+  infers` instead of guessing. A multi-name pattern drops the annotation, because
+  `let (a, b): (i64, i64)` types the tuple, not `a`.
+- `definition`, `references`, `rename` and hover all locate their binding by
+  character offset now, so a line holding a character outside the BMP no longer
+  risks a column/UTF-16 mismatch.
+
+The C lane refuses a loop used as a value:
+
+- `let x = for i in 0..3 { i };` (and `while`/`while let`/`loop` in that
+  position) used to emit `void x = ({ ... })`, which no C compiler accepts. The
+  reference types a loop as `()`, so the program is already `E003` there; the c99
+  lane now refuses with `a loop used as a value` and names the binding, instead
+  of handing invalid C to `cc`.
+
+Navigation answers "which `x`" instead of "some `x`":
+
+- `compiler/analysis/scope.py` keeps one `Binding` per binder and, for each, the
+  identifiers that resolve to it. A shadowed name is two bindings with disjoint
+  use lists, not one name used twice. `bindings()` returns them and
+  `binding_at(line, column)` answers a 1-based position.
+- the language server uses it: `definition` on a local variable now finds its
+  `let` (it used to work for module declarations only), `references` lists the
+  clicked binding's uses, and `rename` rewrites only that binding instead of
+  every identifier of the same spelling in the file. `referencesProvider` is
+  advertised. A function or type still renames lexically, because a `Path`
+  segment (`pkg::name`) is not a use the scope walk reads.
+
+Nine skipped rows landed, and three were narrowed to the half that is open:
+
+- `polyglot lint --fix` deletes an unused `let` whose initialiser is literals
+  only and inserts `#[inline]` for a hint. It refuses an initialiser that names
+  a value or calls a function, refuses shadowing and uncalled functions, and
+  writes only after the edited file checks.
+- `polyglot refactor --apply` extracts a repeated block into one function and
+  replaces every occurrence with a call. The block must declare every name it
+  uses (strings and comments are stripped before the scan), must not jump out,
+  must be one statement per line, and must be the same text at every
+  occurrence. The language server's own document check gates the write, and
+  loop-to-for stays a suggestion.
+- the extract check no longer reads text inside a string literal as a name, and
+  it knows the builtin call forms, so `print("same")` no longer counts as a
+  free variable `same`.
+- `polyglot visualizer --export svg FILE` writes a static tree drawing with a
+  240-node cap; `--diff BEFORE AFTER` writes the AST diff page for two programs;
+  `--explain FILE` pairs each diagnostic with the nodes on its line. All three
+  are dependency-free files and name the program they did not run.
+- `timeout(ms, future)` joins the async drivers on the python lane: `Ok(value)`
+  inside the budget, `Err("timed out after N ms")` on expiry, the losing future
+  cancelled, and a settled value refused by name.
+- `debug` gains `--break-on-panic`, `--watch-locals`, `--trace-calls`,
+  `--profile`, `--record FILE` and `--replay FILE`; a session can be recorded
+  as JSONL and rendered later without running the program.
+- `repl --backend native` rebuilds one Rust translation unit per line and
+  prints a bare expression's value.
+- the native lane maps `sleep_ms` to `polyglot_sleep_ms`, so an exported async
+  function can await a timer instead of calling an undefined name. The rest of
+  the driver surface (`block_on`, `spawn`, `select!`) still needs an internal
+  plain-Rust future and is not claimed.
+- the python backend stamps each generated declaration with the `.poly` line
+  it came from and exposes the mapping as `last_source_map`. A debugger stop, a
+  traced line and a runtime failure now name the source line, not the generated
+  module's line 1. `debug --attach` still stays in the skip table, because a
+  process protocol is what it lacks now.
+
 A replay can now change a bug's row, and a seed is one line however often it is
 harvested:
 

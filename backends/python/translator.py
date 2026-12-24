@@ -50,7 +50,7 @@ import struct
 import sys
 from collections.abc import Iterable
 from functools import cmp_to_key, reduce
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import quote as _urllib_quote
 from urllib.parse import unquote as _urllib_unquote
 
@@ -228,6 +228,9 @@ from compiler.core.ast_nodes import (
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 from runtime.feature_gates import validate_program_features
+
+if TYPE_CHECKING:
+    from api.source_map import SourceMap
 
 _SAFE_BUILTINS = frozenset(
     {
@@ -1537,6 +1540,27 @@ async def _runtime_select(arms):
         if index != winner:
             task.cancel()
     return arms[winner][1](tasks[winner].result())
+
+
+async def _runtime_timeout(ms, future):
+    """`timeout(ms, future)` bounds how long a frame waits for a future.
+
+    The value is a `Result<T, String>`: `Ok(value)` when the future settles
+    inside the budget, and `Err("timed out after N ms")` otherwise.  A losing
+    future is cancelled (that is what `asyncio.wait_for` does), so a timeout
+    does not leave work running whose result nobody reads.  A settled value is
+    refused by name instead of being wrapped, because a timeout around a value
+    would suggest a wait that never happened.
+    """
+
+    if not inspect.isawaitable(future):
+        raise RuntimeError("`timeout` needs a future, not a settled value")
+    budget = max(0, ms) / 1000
+    try:
+        value = await asyncio.wait_for(future, budget)
+    except TimeoutError:
+        return _Result.from_err(f"timed out after {max(0, ms)} ms")
+    return _Result.from_ok(value)
 
 
 async def _runtime_yield_now():
@@ -5130,6 +5154,7 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_join"] = _runtime_join
     ns["_yield_now"] = _runtime_yield_now
     ns["_sleep_ms"] = _runtime_sleep_ms
+    ns["_timeout"] = _runtime_timeout
     ns["_spawn"] = _runtime_spawn
     ns["_select"] = _runtime_select
     ns["_vec_flat_map"] = _runtime_vec_flat_map
@@ -5887,6 +5912,7 @@ class Translator:
             raise ValueError(f"target width must be 32 or 64, got {target_width}")
         self.target_width = HOST_TARGET_WIDTH if target_width is None else target_width
         module = self.translate_program(program)
+        self.source_map = _apply_source_lines(module, program)
         code = compile(module, "<polyglot>", "exec")
         module_name = f"_polyglot_generated_{next(_MODULE_COUNTER)}"
         ns = _runtime_namespace(target_width)
@@ -14765,6 +14791,19 @@ class Translator:
                     args=[self.translate_expr(e.args[0])],
                     keywords=[],
                 )
+            if (
+                len(e.args) == 2
+                and isinstance(e.func, Ident)
+                and e.func.name == "timeout"
+            ):
+                return ast.Call(
+                    func=ast.Name(id="_timeout", ctx=ast.Load()),
+                    args=[
+                        self.translate_expr(e.args[0]),
+                        self.translate_expr(e.args[1]),
+                    ],
+                    keywords=[],
+                )
             if len(e.args) == 1 and (
                 isinstance(e.func, Ident) and e.func.name == "spawn"
             ):
@@ -16433,16 +16472,90 @@ class PythonBackend(BackendBase):
 
     def compile(self, program: Program) -> dict:
         self._check_trust()
-        return self.translator.compile_rust(
+        namespace = self.translator.compile_rust(
             program,
             sandbox=self.sandbox,
             target_width=self.target_width,
         )
+        # Debuggers and build sidecars read this after a compile.  It is the
+        # translator's map, not a second measurement of the same thing.
+        self.last_source_map = getattr(self.translator, "source_map", None)
+        return namespace
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def _source_declaration_lines(program: Program) -> dict[str, int]:
+    """Map a declaration name to the `.poly` line it was written on."""
+
+    lines: dict[str, int] = {}
+    for item in program.items:
+        name = getattr(item, "name", None)
+        line = getattr(item, "line", None)
+        if isinstance(name, str) and isinstance(line, int) and line > 0:
+            lines.setdefault(name, line)
+        for method in getattr(item, "methods", ()) or ():
+            method_name = getattr(method, "name", None)
+            method_line = getattr(method, "line", None)
+            if (
+                isinstance(method_name, str)
+                and isinstance(method_line, int)
+                and method_line > 0
+            ):
+                lines.setdefault(method_name, method_line)
+    return lines
+
+
+def _set_generated_lines(node, line: int, known: dict[str, int]) -> None:
+    """Stamp ``line`` on a generated node and its descendants.
+
+    A nested definition with its own source line keeps that line; every other
+    node inherits the enclosing declaration's, so a traceback and a debugger
+    stop cannot name a line the writer did not write.  Python's compiler only
+    needs a positive line and column, not a line that exists in the file.
+    """
+
+    node.lineno = line
+    node.col_offset = 0
+    # The translator may have stamped an end position on the node already;
+    # a start past its end is rejected by compile(), so move both ends.
+    if getattr(node, "end_lineno", None) is not None:
+        node.end_lineno = line
+        node.end_col_offset = 0
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            own = known.get(child.name)
+            if own is not None:
+                _set_generated_lines(child, own, known)
+                continue
+        _set_generated_lines(child, line, known)
+
+
+def _apply_source_lines(module: ast.Module, program: Program) -> SourceMap:
+    """Stamp `.poly` lines on the generated module and return the map."""
+
+    from api.source_map import SourceMap
+
+    known = _source_declaration_lines(program)
+    source_map = SourceMap(source="<polyglot>")
+
+    def visit(node) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            line = known.get(node.name)
+            if line is not None:
+                _set_generated_lines(node, line, known)
+                source_map.add(line, line, node=node.name)
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+    visit(module)
+    return source_map
 
 
 def compile_rust(program: Program) -> dict:

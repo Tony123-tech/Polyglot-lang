@@ -1,4 +1,4 @@
-"""Which identifier, at which point, never resolves — a scope-aware answer.
+"""Which identifier, at which point, resolves to which binding — a scope tree.
 
 `compiler/analysis/names.py` answers a coarser question: the set of names *any*
 declaration or binding in the program could have introduced. That is enough to
@@ -15,11 +15,14 @@ program passes `check` and dies at run time with `NameError`. The same coarsenes
 is why the LSP's rename has to be lexical: nothing in the compiler knows which
 binding a use refers to.
 
-This module builds the answer: a lexical scope tree over the parsed program, and
-`unresolved()` — every `Ident` in value position that no enclosing scope, no
-module-level declaration, and no prelude name answers. It is the model the
-translator's identifier check can consult node by node, and the model a
-scope-aware rename needs.
+This module builds the answer twice over, from one walk:
+
+* `unresolved()` — every `Ident` in value position that no enclosing scope, no
+  module-level declaration, and no prelude name answers. It is the model the
+  translator's identifier check consults node by node.
+* `bindings()` — one `Binding` per declaration or binder, each carrying every
+  `Ident` that resolves to it. That is the model a scope-aware definition,
+  reference list and rename need, because it says *which* `w` a use means.
 
 What it deliberately does not do, because the answer would be a guess:
 
@@ -35,7 +38,7 @@ from __future__ import annotations
 import builtins
 import dataclasses
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from compiler.core import ast_nodes as ast
 
@@ -85,48 +88,131 @@ class Unresolved:
     node: object | None = None
 
 
+@dataclass
+class Binding:
+    """One name a scope introduces, and every identifier that resolves to it.
+
+    `kind` is `"item"` for a module-level declaration, `"param"` for a function
+    parameter or a closure parameter, `"generic"` for a type parameter, `"catch"`
+    for a `catch e` handler name, and `"local"` for a `let`, `for`, `match` arm,
+    `if let`/`while let` or `guard let` binder. The distinction is what lets a
+    caller treat an item differently: an item's name is also reachable as a
+    `Path` segment, which this walk never visits, so renaming one cannot rely on
+    the reference list alone.
+    """
+
+    name: str
+    scope: Scope
+    node: object | None = None
+    kind: str = "local"
+    uses: list[ast.Ident] = field(default_factory=list)
+    #: The declared type node, when the binding site carried one: a `let`'s
+    #: `ty`, a parameter's `ty`. `None` is the honest answer for `let x = 1;`,
+    #: whose type no declaration states.
+    annotation: object | None = None
+
+    @property
+    def line(self) -> int | None:
+        return getattr(self.node, "line", None)
+
+    @property
+    def col(self) -> int | None:
+        return getattr(self.node, "col", None)
+
+    def position(self) -> tuple[int, int] | None:
+        """The 1-based `(line, column)` of the declaration name, when known."""
+        line = self.line
+        col = self.col
+        if line is None or col is None:
+            return None
+        return line, col
+
+
 class Scope:
-    """One lexical scope: a set of names and the scope that encloses it."""
+    """One lexical scope: the bindings it introduces and the scope enclosing it."""
 
-    __slots__ = ("names", "parent")
+    __slots__ = ("bindings", "owner", "parent", "registry")
 
-    def __init__(self, parent: Scope | None = None) -> None:
+    def __init__(
+        self, parent: Scope | None = None, registry: list[Binding] | None = None
+    ) -> None:
         self.parent = parent
-        self.names: set[str] = set()
+        #: The function this scope belongs to, for hover text like "in `main`".
+        self.owner: str | None = None
+        self.bindings: dict[str, Binding] = {}
+        # Every `Scope` under one resolver appends to the same list, which is how
+        # `bindings()` returns one flat, in-walk-order answer without a second
+        # traversal. A rebound name keeps both bindings: each has its own uses.
+        self.registry: list[Binding] = registry if registry is not None else []
 
-    def bind(self, name: str) -> None:
-        if name and name != "_":
-            self.names.add(name)
+    @property
+    def names(self) -> set[str]:
+        return set(self.bindings)
 
-    def resolves(self, name: str) -> bool:
+    def bind(
+        self,
+        name: str,
+        node: object | None = None,
+        kind: str = "local",
+        annotation: object | None = None,
+    ) -> Binding | None:
+        if not name or name == "_":
+            return None
+        binding = Binding(
+            name=name, scope=self, node=node, kind=kind, annotation=annotation
+        )
+        self.bindings[name] = binding
+        self.registry.append(binding)
+        return binding
+
+    def lookup(self, name: str) -> Binding | None:
         scope: Scope | None = self
         while scope is not None:
-            if name in scope.names:
-                return True
+            binding = scope.bindings.get(name)
+            if binding is not None:
+                return binding
             scope = scope.parent
-        return False
+        return None
+
+    def resolves(self, name: str) -> bool:
+        return self.lookup(name) is not None
 
     def child(self) -> Scope:
-        return Scope(self)
+        return Scope(self, self.registry)
 
 
 def _is_type(value: object) -> bool:
     return isinstance(value, ast.Type)
 
 
-def _pattern_names(pattern: object, names: set[str]) -> None:
-    """Every name a pattern binds, including `x @ inner` and nested patterns."""
+def _bind_pattern(
+    pattern: object, scope: Scope, kind: str = "local", annotation: object = None
+) -> None:
+    """Bind every name a pattern introduces, including `x @ inner` and nesting.
+
+    `annotation` travels down unchanged: `let (a, b): (i64, i64) = p;` states the
+    tuple's type, not each name's, so attaching it to `a` and `b` would be a
+    guess. It rides along for a single-name pattern, where it is exact.
+    """
     if isinstance(pattern, ast.PatIdent):
-        names.add(pattern.name)
+        scope.bind(pattern.name, pattern, kind, annotation)
     elif isinstance(pattern, ast.PatBinding):
-        names.add(pattern.name)
-        _pattern_names(pattern.inner, names)
+        scope.bind(pattern.name, pattern, kind, annotation)
+        _bind_pattern(pattern.inner, scope, kind)
     elif isinstance(pattern, ast.Node):
+        single = len(_children(pattern)) == 1
         for item in _children(pattern):
-            _pattern_names(item, names)
+            _bind_pattern(item, scope, kind, annotation if single else None)
     elif isinstance(pattern, (list, tuple)):
         for item in pattern:
-            _pattern_names(item, names)
+            _bind_pattern(item, scope, kind, annotation if len(pattern) == 1 else None)
+
+
+def _pattern_names(pattern: object, names: set[str]) -> None:
+    """Every name a pattern binds, for callers that only need the name set."""
+    holder = Scope()
+    _bind_pattern(pattern, holder)
+    names.update(holder.names)
 
 
 def _children(node: object) -> list[object]:
@@ -134,10 +220,10 @@ def _children(node: object) -> list[object]:
     values: list[object] = []
     if not isinstance(node, ast.Node):
         return values
-    for field in dataclasses.fields(node):
-        if field.name == "span":
+    for item in dataclasses.fields(node):
+        if item.name == "span":
             continue
-        value = getattr(node, field.name)
+        value = getattr(node, item.name)
         if (
             _is_type(value)
             or isinstance(value, (str, int, float, bool))
@@ -149,20 +235,19 @@ def _children(node: object) -> list[object]:
 
 
 class Resolver:
-    """A scope tree over one program, and the identifiers it cannot answer."""
+    """A scope tree over one program, its findings, and its bindings."""
 
     def __init__(self, program: ast.Program, allow: Iterable[str] = ()) -> None:
         self.program = program
         self.allow = frozenset(allow)
         self.module = Scope()
         self.findings: list[Unresolved] = []
-        for name in self._module_names():
-            self.module.bind(name)
+        self._bind_module()
 
     # -- module level ----------------------------------------------------
-    def _module_names(self) -> set[str]:
+    def _bind_module(self) -> None:
         """Everything a top-level declaration puts in the module scope."""
-        names: set[str] = set(PRELUDE_NAMES)
+        scope = self.module
         for item in self.program.items:
             if isinstance(
                 item,
@@ -179,22 +264,23 @@ class Resolver:
                     ast.UnitDecl,
                 ),
             ):
-                names.add(item.name)
+                scope.bind(item.name, item, "item")
             if isinstance(item, ast.EnumDecl):
-                names.update(variant.name for variant in item.variants)
+                for variant in item.variants:
+                    scope.bind(variant.name, variant, "item")
             if isinstance(item, ast.UseDecl):
-                names.add(item.alias or item.path.rsplit("::", 1)[-1])
+                scope.bind(item.alias or item.path.rsplit("::", 1)[-1], item, "item")
             if isinstance(item, ast.ImportDecl):
-                names.update(self._import_names(item))
-        return names
+                for name in self._import_names(item):
+                    scope.bind(name, item, "item")
 
     @staticmethod
     def _import_names(item: ast.ImportDecl) -> set[str]:
         names: set[str] = set()
-        for field in dataclasses.fields(item):
-            if field.name == "span":
+        for field_ in dataclasses.fields(item):
+            if field_.name == "span":
                 continue
-            value = getattr(item, field.name)
+            value = getattr(item, field_.name)
             if isinstance(value, str) and value:
                 names.add(value.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
             elif isinstance(value, (list, tuple)):
@@ -209,20 +295,26 @@ class Resolver:
             self._item(item, self.module)
         return self.findings
 
+    @property
+    def bindings(self) -> list[Binding]:
+        """Every binding the walk created, in the order the walk created them."""
+        return self.module.registry
+
     def _item(self, item: object, scope: Scope) -> None:
         if isinstance(item, ast.FnDecl):
             inner = scope.child()
+            inner.owner = item.name
             for parameter in item.params:
-                _pattern_names(parameter.pattern, inner.names)
+                _bind_pattern(parameter.pattern, inner, "param", parameter.ty)
             for generic in item.generics:
-                inner.bind(generic.name)
+                inner.bind(generic.name, generic, "generic")
             if item.body is not None:
                 self._block(item.body, inner)
             return
         if isinstance(item, ast.ImplBlock):
             inner = scope.child()
             for generic in item.generics:
-                inner.bind(generic.name)
+                inner.bind(generic.name, generic, "generic")
             for member in item.items:
                 self._item(member, inner)
             return
@@ -252,7 +344,7 @@ class Resolver:
             # `let x = x;` is the shadowing Rust refuses, not a silent alias.
             if statement.value is not None:
                 self._walk(statement.value, scope)
-            _pattern_names(statement.pattern, scope.names)
+            _bind_pattern(statement.pattern, scope, "local", statement.ty)
             if statement.else_branch is not None:
                 self._block(statement.else_branch, scope)
             return
@@ -261,7 +353,7 @@ class Resolver:
             # the enclosing scope, not for a child scope: that is the point of
             # the form, and it is why the else block cannot see `v`.
             self._walk(statement.value, scope)
-            _pattern_names(statement.pattern, scope.names)
+            _bind_pattern(statement.pattern, scope, "local")
             self._block(statement.else_block, scope)
             return
         if isinstance(statement, ast.GuardCond):
@@ -296,19 +388,19 @@ class Resolver:
             return
         if isinstance(node, ast.Closure):
             inner = scope.child()
-            for pattern, _annotation in node.params:
-                _pattern_names(pattern, inner.names)
+            for pattern, annotation in node.params:
+                _bind_pattern(pattern, inner, "param", annotation)
             self._walk(node.body, inner)
             return
         if isinstance(node, ast.For):
             self._walk(node.iter, scope)
             inner = scope.child()
-            _pattern_names(node.pattern, inner.names)
+            _bind_pattern(node.pattern, inner, "local")
             self._block(node.body, inner)
             return
         if isinstance(node, ast.MatchArm):
             inner = scope.child()
-            _pattern_names(node.pattern, inner.names)
+            _bind_pattern(node.pattern, inner, "local")
             if node.guard is not None:
                 self._walk(node.guard, inner)
             self._walk(node.body, inner)
@@ -316,20 +408,20 @@ class Resolver:
         if isinstance(node, ast.IfLet):
             self._walk(node.value, scope)
             inner = scope.child()
-            _pattern_names(node.pattern, inner.names)
+            _bind_pattern(node.pattern, inner, "local")
             self._block(node.then_block, inner)
             self._walk(node.else_branch, scope)
             return
         if isinstance(node, ast.WhileLet):
             self._walk(node.value, scope)
             inner = scope.child()
-            _pattern_names(node.pattern, inner.names)
+            _bind_pattern(node.pattern, inner, "local")
             self._block(node.body, inner)
             return
         if isinstance(node, ast.CatchBlock):
             self._block(node.body, scope)
             inner = scope.child()
-            inner.bind(node.name)
+            inner.bind(node.name, node, "catch")
             self._block(node.handler, inner)
             return
         if isinstance(node, ast.MacroCall):
@@ -344,9 +436,13 @@ class Resolver:
         name = node.name
         if name.startswith(_SYNTHETIC_PREFIXES):
             return
+        binding = scope.lookup(name)
+        if binding is not None:
+            binding.uses.append(node)
+            return
         if (
-            scope.resolves(name)
-            or name in self.allow
+            name in self.allow
+            or name in PRELUDE_NAMES
             or name in PRIMITIVE_NAMES
             or hasattr(builtins, name)
         ):
@@ -371,3 +467,39 @@ def unresolved(program: ast.Program, allow: Iterable[str] = ()) -> list[Unresolv
     namespace passes its keys; a caller that does not gets the strict answer.
     """
     return Resolver(program, allow).run()
+
+
+def bindings(program: ast.Program, allow: Iterable[str] = ()) -> list[Binding]:
+    """Every binding in `program`, with the identifiers each one answers."""
+    resolver = Resolver(program, allow)
+    resolver.run()
+    return list(resolver.bindings)
+
+
+def binding_at(
+    program: ast.Program,
+    line: int,
+    col: int,
+    allow: Iterable[str] = (),
+) -> Binding | None:
+    """The binding whose declaration or use covers the 1-based `(line, col)`.
+
+    A column inside the identifier counts, so an editor cursor anywhere in the
+    word finds it; a use is preferred over a declaration at the same position
+    only when no declaration covers it, which cannot happen for a well-formed
+    tree. `None` means the identifier resolves to nothing this module models —
+    a prelude name, a host name, or a `Path` segment.
+    """
+    for binding in bindings(program, allow):
+        node = binding.node
+        start = getattr(node, "col", None)
+        if (
+            getattr(node, "line", None) == line
+            and start is not None
+            and start <= col < start + len(binding.name)
+        ):
+            return binding
+        for use in binding.uses:
+            if use.line == line and use.col <= col < use.col + len(binding.name):
+                return binding
+    return None
