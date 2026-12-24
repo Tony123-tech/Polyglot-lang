@@ -9080,3 +9080,16 @@ only divisor (`x / 0` panics, and two lanes panicking with different messages
 is a false divergence), and `NUMBER` without leading zeros. It is used as a
 seed factory, not an oracle: output is parsed, kept only if it parses, and
 written into `build/fuzz/harvested/` where the campaign already looks.
+
+## A field and a method with the same name collide on the Python lane
+
+`std:http_core` keeps its parser phase in a field named `phase` and needs to
+report it, so the first version had both `phase: i64` and `fn phase(&self)`.
+`check` accepted it; `run` failed with `non-default argument 'remaining' follows
+default argument 'phase'`, a `TypeError` raised while the generated Python class
+was being defined, with no source location. The method becomes an attribute of
+the same name, so the field's dataclass entry inherits the method as its default
+and every later field is left with a default following it. Renaming the method
+(`current_phase`, `last_problem`) fixed it. The diagnostic is the real finding:
+a name collision between a field and a method should be refused at `check` time
+with a location, not surface later as a Python `TypeError` naming neither.
