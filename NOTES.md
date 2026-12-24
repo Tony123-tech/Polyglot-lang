@@ -8799,3 +8799,63 @@ wrong cannot pass: omitted fields stay omitted, `temperature` is rendered at
 milli precision (including `1.005`, which a float formatter would print as
 `1.0049999999999999`), quotes and newlines survive a round trip, and a reply with
 `finish_reason: "length"` is the only one reported as truncated.
+
+## An HTTP layer with no socket, and three name-resolution surprises
+
+`std:http` is the request/response shape a caller builds and classifies, with the
+transport as a parameter for the same reason `std:llm` has one: the lanes share
+`__fs_*` and `__time_*` and nothing else. What is new is the error contract and
+the retry policy, because those are the two things a hand-written request gets
+wrong every time.
+
+The contract splits along the line between "the caller can fix this" and "the
+network can". `InvalidUrl` and `InvalidRequest` are decided by `validate` before
+a transport is called, so a malformed request never spends an attempt;
+`Transport` and `Timeout` are the two failures a second attempt may outlive;
+`BadResponse` covers a status no server may send (outside 100..=599);
+`UnsupportedBackend` says the lane has no transport rather than pretending the
+request failed. `is_retryable_status` is 429 and 5xx and nothing else — 408 is a
+client error whose retry is the client's decision, not this module's.
+
+Credentials were a design constraint rather than an afterthought: `redacted_url`
+strips the query string (`?api_key=…` is the usual accident), and
+`describe_request` prints method, redacted url, timeout, header count and body
+size — no header value at all, so a new sensitive header cannot leak by not
+being on a list.
+
+`std:llm` now sits on top of it: `chat_request` builds the POST, `chat_over_http`
+sends it and maps `HttpError` onto `LlmError` with the split above, and the old
+`chat(config, messages, send)` with a bare String transport stays for callers who
+already have one.
+
+Three surprises, all in name resolution:
+
+<!-- BUG: parameter-loses-to-included-function -->
+- Area: Type checker, name resolution for a parameter that shares a name with a function from `include!`
+- Symptom: `fn run(send: fn(String) -> String)` plus `include!("std:http")` (which declares `pub fn send`) reports `expected HttpRequest, found String` at the call `send(body)` — the module function wins over the parameter
+- Root: included items are merged into the program scope before the function body is resolved, and the parameter binding is not allowed to shadow them; two same-file functions do shadow correctly (`fn send(x: i64)` plus a `send` parameter resolves to the parameter), so the merge is what changes the outcome
+- Fixed: false
+- Note-section: An HTTP layer with no socket, and three name-resolution surprises
+- Gen-template: none
+- Template-note: `stdlib/llm.poly` named its transport parameter `transport` rather than `send`; a caller's own parameter named after an included function would hit the same wall
+<!-- END BUG -->
+
+<!-- BUG: included-name-collision-silent -->
+- Area: Include expansion, two modules exporting the same top-level name
+- Symptom: with `std:llm` and `std:http` both included, both declare `pub fn describe`, and one silently wins — a call still type-checks against the surviving signature and the other becomes unreachable, with no duplicate-definition error
+- Root: the expander merges items by name; nothing compares signatures or refuses a redefinition across modules
+- Fixed: false
+- Note-section: An HTTP layer with no socket, and three name-resolution surprises
+- Gen-template: none
+- Template-note: `std:http` calls its own rendering `describe_error` so the two modules can be included together; `tests/test_stdlib_http.py` and `tests/test_stdlib_llm.py` each pin their own name
+<!-- END BUG -->
+
+<!-- BUG: closure-body-with-statements -->
+- Area: Python backend, closure bodies longer than one expression
+- Symptom: a closure whose body holds `let` or `if` is refused at run time with "a closure body with statements is not supported on the Python backend; name the body as a function"
+- Root: the closure lowering emits a single Python expression, so any statement in the body has nowhere to go
+- Fixed: false
+- Note-section: An HTTP layer with no socket, and three name-resolution surprises
+- Gen-template: none
+- Template-note: both new test files put a branching transport in a top-level `fn` and pass it by name; the refusal is clean (no partial output) but it does mean a transport that inspects the request cannot be written inline
+<!-- END BUG -->

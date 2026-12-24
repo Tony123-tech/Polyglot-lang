@@ -32,14 +32,22 @@ PUBLIC_FUNCTIONS = (
     "complete",
     "chat_with_system",
     "describe",
+    "chat_request",
+    "chat_over_http",
+    "complete_over_http",
 )
 
 
-def _run(tmp_path: Path, body: str) -> list[str]:
-    """Run ``body`` as a program that includes std:llm; return stdout lines."""
+def _run(tmp_path: Path, body: str, prelude: str = "") -> list[str]:
+    """Run ``body`` as a program that includes std:llm; return stdout lines.
+
+    ``prelude`` holds top-level functions: a closure body may not carry
+    statements on the reference lane, so a transport that branches is named and
+    passed by name.
+    """
     path = tmp_path / "llm_probe.poly"
     path.write_text(
-        f'include!("std:llm");\n\nfn main() -> i64 {{\n{body}\n    0\n}}\n',
+        f'include!("std:llm");\n\n{prelude}\nfn main() -> i64 {{\n{body}\n    0\n}}\n',
         encoding="utf-8",
     )
     env = os.environ.copy()
@@ -80,7 +88,7 @@ def _program(tmp_path: Path, body: str):
 def test_source_states_the_transport_contract():
     text = LLM_SOURCE.read_text(encoding="utf-8")
     assert text.startswith("// std:llm — chat-completion protocol layer")
-    assert "send: fn(String) -> Result<String, String>" in text
+    assert "transport: fn(String) -> Result<String, String>" in text
     # The two seams this module must never reach for.
     assert "__http" not in text
     assert "std::net" not in text
@@ -344,3 +352,166 @@ def test_chat_with_system_sends_the_system_turn_first(tmp_path: Path):
     sent = json.loads(lines[0])
     assert [m["role"] for m in sent["messages"]] == ["system", "user"]
     assert lines[1] == "done"
+
+
+# ---------------------------------------------------------------------------
+# Over std:http
+# ---------------------------------------------------------------------------
+#
+# These tests exercise the bridge, not std:http itself: the request shape comes
+# from `LlmConfig`, and the reply still goes through `parse_chat_response`.
+
+
+LLM_CONFIG = """
+    let config = LlmConfig::new(
+        "https://api.test/v1/chat".to_string(),
+        "gpt-x".to_string(),
+    );
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user("hi".to_string()));
+"""
+
+
+def test_chat_request_targets_the_configured_endpoint(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let built = chat_request(config, messages);
+    println!("{} {}", built.method, built.url);
+    println!("{}", request_header(built, "content-type".to_string()).unwrap());
+""",
+    )
+    assert lines == ["POST https://api.test/v1/chat", "application/json"]
+
+
+def test_chat_request_carries_the_key_only_when_one_is_set(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let plain = chat_request(config.clone(), messages.clone());
+    println!("{}", has_header(plain, "authorization".to_string()));
+    let keyed = chat_request(config.with_key("sk-1".to_string()), messages);
+    println!("{}", request_header(keyed, "Authorization".to_string()).unwrap());
+""",
+    )
+    assert lines == ["false", "Bearer sk-1"]
+
+
+def test_chat_request_body_is_the_one_build_chat_request_renders(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let built = chat_request(config.clone(), messages.clone());
+    println!("{}", built.body.unwrap());
+    println!("{}", build_chat_request(config, messages));
+""",
+    )
+    assert lines[0] == lines[1]
+    assert '"role":"user"' in lines[0]
+
+
+def test_chat_over_http_parses_a_reply(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let canned = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: "{\\"model\\":\\"gpt-x\\",\\"choices\\":[{\\"message\\":{\\"content\\":\\"hello\\"}}]}".to_string(),
+        })
+    };
+    match chat_over_http(config, messages, canned) {
+        Ok(response) => println!("{} {}", response.text(), response.model()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+    )
+    assert lines == ["hello gpt-x"]
+
+
+def test_chat_over_http_reports_a_non_2xx_status(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let refused = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Ok(HttpResponse { status: 401, headers: Vec::new(), body: "no".to_string() })
+    };
+    match chat_over_http(config, messages, refused) {
+        Ok(response) => println!("{}", response.text()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+    )
+    assert lines == ["bad response: the endpoint answered 401"]
+
+
+def test_chat_over_http_reports_a_timeout_as_a_transport_failure(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let slow = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Err(HttpError::Timeout)
+    };
+    match chat_over_http(config, messages, slow) {
+        Ok(response) => println!("{}", response.text()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+    )
+    assert lines == ["transport: the request timed out"]
+
+
+def test_chat_over_http_refuses_an_endpoint_that_is_not_a_url(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """
+    let config = LlmConfig::new("not-a-url".to_string(), "gpt-x".to_string());
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user("hi".to_string()));
+    let unused = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Ok(HttpResponse { status: 200, headers: Vec::new(), body: "{}".to_string() })
+    };
+    match chat_over_http(config, messages, unused) {
+        Ok(response) => println!("{}", response.text()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+    )
+    assert lines == ["bad request: only http and https urls are supported: not-a-url"]
+
+
+def test_complete_over_http_sends_one_user_message(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """
+    let config = LlmConfig::new(
+        "https://api.test/v1/chat".to_string(),
+        "gpt-x".to_string(),
+    );
+    match complete_over_http(config, "hi".to_string(), echo_transport) {
+        Ok(response) => println!("{}", response.text()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+        prelude="""
+fn echo_transport(request_value: HttpRequest) -> Result<HttpResponse, HttpError> {
+    let request_body = request_value.body.unwrap();
+    if request_body.contains("\\"role\\":\\"user\\"") {
+        return Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: "{\\"choices\\":[{\\"message\\":{\\"content\\":\\"ok\\"}}]}".to_string(),
+        });
+    }
+    Err(HttpError::BadResponse("no user turn".to_string()))
+}
+""",
+    )
+    assert lines == ["ok"]

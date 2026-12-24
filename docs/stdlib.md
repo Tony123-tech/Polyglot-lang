@@ -19,6 +19,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `fmt` | `Display` and `Debug` traits |
 | `yaml` | flat YAML mappings and sequences of scalars |
 | `llm` | chat-completion request/response protocol, transport left to the caller |
+| `http` | HTTP request/response shape, status classes and retry policy |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -106,11 +107,60 @@ instance, so a caller cannot spend a request the endpoint would reject.
 `LlmResponse::truncated()` reports `finish_reason` of `length`, so a reply cut off
 at the token limit is not read as complete.
 
+`chat_over_http` and `complete_over_http` are the same calls one level up: the
+transport speaks `HttpRequest`/`HttpResponse`, so the endpoint, the bearer token
+and the content type come from `LlmConfig`, and `chat_request` is available on
+its own for a caller that wants to log or rewrite the request before sending it.
+A non-2xx status is a `LlmError::BadResponse` naming the status; a url `std:http`
+refuses is a `LlmError::BadRequest`.
+
 Lane status: this module runs on the reference (Python) lane today. The Zig lane
 has no lowering for `text.chars()` and fails to compile it — recorded as `zig-1`
 in `docs/skipped-items.md`. Because the transport is a parameter and not a seam,
 nothing in this module assumes a network: the gap above is the only thing between
 `llm` and the Zig lane.
+
+## `http`
+
+`http` is the request you build and the response you classify, plus the error
+contract between them. Like `llm`, it opens no socket: every IO entry point takes
+
+```poly
+transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>
+```
+
+so a caller with a real client passes a closure over it, a test passes a literal
+response, and a lane with no network passes one that returns
+`HttpError::UnsupportedBackend`. Nothing here knows which it got.
+
+`get`/`post`/`put`/`delete` and `request(method, url)` build a request with a
+30-second timeout and a `user-agent`; `with_header` appends,
+`set_header` replaces, `with_json_body` sets the body and the content type,
+`with_bearer` sets `Authorization`. Header lookup (`request_header`, `header`) is
+case-insensitive, because HTTP header names are.
+
+`validate` decides everything that can be decided without a network, and `send`
+calls it first and again on every retry: only `http` and `https` urls with a
+host, a known method, a positive timeout, and header names without spaces or
+colons. A refusal never reaches the transport, so it never spends a retry.
+
+Status classification is the five classes plus the one exception that matters:
+`is_retryable_status` is true for 429 and for 5xx, false for everything else.
+`should_retry(HttpError)` is true for `Transport` and `Timeout` only — an
+`InvalidUrl` will still be invalid on the second attempt. `send_with_retry`
+takes the attempt count (the first call counts as one) and returns the last
+outcome, so a deterministic transport terminates instead of spinning.
+
+Credentials: `redacted_url` drops the query string, `is_sensitive_header` names
+the headers whose values are never rendered, and `describe_request` prints the
+method, the redacted url, the timeout, the header count and the body size —
+never a header value at all, sensitive or not.
+
+Lane status: pure Polyglot, so it builds wherever `text.chars()` lowers — the
+reference lane today. The Zig lane's missing `.chars()` lowering (`zig-1` in
+`docs/skipped-items.md`) applies here exactly as it does to `std:llm`. What is
+absent on every lane is a socket: no lane can send this request by itself yet,
+which is `http-1` in the same file.
 
 ## Notes
 

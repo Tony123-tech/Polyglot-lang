@@ -11,7 +11,7 @@
 // one seam per lane and would then be untestable without a live endpoint. Every
 // function here that performs IO takes
 //
-//     send: fn(String) -> Result<String, String>
+//     transport: fn(String) -> Result<String, String>
 //
 // which receives the request body and returns the response body. A caller that
 // already has an HTTP client passes a closure over it; a test passes a literal;
@@ -54,6 +54,11 @@ pub enum LlmError {
     BadRequest(String),
     BadResponse(String),
 }
+
+// The HTTP layer this module builds on. `std:http` owns the request/response
+// shape and the transport contract; `chat_over_http` below is the only place
+// the two modules meet.
+include!("std:http");
 
 // One turn of a conversation. `role` is not validated: endpoints differ on
 // which role names they accept, and refusing one here would silently forbid a
@@ -636,9 +641,9 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
 
 // -- calls ----------------------------------------------------------------
 
-// Send `messages` to the endpoint behind `send` and read the reply.
+// Send `messages` to the endpoint behind `transport` and read the reply.
 //
-// The transport contract, stated exactly: `send` receives one string (the
+// The transport contract, stated exactly: `transport` receives one string (the
 // request body) and returns `Ok(body)` for any HTTP status the caller considers
 // a reply, or `Err(reason)` for a failure it wants surfaced as
 // `LlmError::Transport`. This module does not know about status codes; a caller
@@ -646,17 +651,17 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
 // let `parse_chat_response` do the work, which is why that path is separate.
 //
 // Boundary behaviour: an empty message list is refused with
-// `LlmError::BadRequest` before `send` is called.
+// `LlmError::BadRequest` before `transport` is called.
 pub fn chat(
     config: LlmConfig,
     messages: Vec<Message>,
-    send: fn(String) -> Result<String, String>,
+    transport: fn(String) -> Result<String, String>,
 ) -> Result<LlmResponse, LlmError> {
     if messages.is_empty() {
         return Err(LlmError::BadRequest("no messages to send".to_string()));
     }
     let body = build_chat_request(config, messages);
-    match send(body) {
+    match transport(body) {
         Ok(raw) => parse_chat_response(raw),
         Err(reason) => Err(LlmError::Transport(reason)),
     }
@@ -666,11 +671,11 @@ pub fn chat(
 pub fn complete(
     config: LlmConfig,
     prompt: String,
-    send: fn(String) -> Result<String, String>,
+    transport: fn(String) -> Result<String, String>,
 ) -> Result<LlmResponse, LlmError> {
     let mut messages: Vec<Message> = Vec::new();
     messages.push(Message::user(prompt));
-    chat(config, messages, send)
+    chat(config, messages, transport)
 }
 
 // `chat` over a system prompt and a user prompt, in that order. Provided
@@ -679,12 +684,12 @@ pub fn chat_with_system(
     config: LlmConfig,
     system: String,
     user: String,
-    send: fn(String) -> Result<String, String>,
+    transport: fn(String) -> Result<String, String>,
 ) -> Result<LlmResponse, LlmError> {
     let mut messages: Vec<Message> = Vec::new();
     messages.push(Message::system(system));
     messages.push(Message::user(user));
-    chat(config, messages, send)
+    chat(config, messages, transport)
 }
 
 // A one-line rendering of an error, for a caller that only has println!.
@@ -694,4 +699,80 @@ pub fn describe(problem: LlmError) -> String {
         LlmError::BadRequest(reason) => format!("bad request: {}", reason),
         LlmError::BadResponse(reason) => format!("bad response: {}", reason),
     }
+}
+
+// -- over http ------------------------------------------------------------
+
+// `chat` with the transport lifted one level up: the caller's transport speaks
+// `HttpRequest`/`HttpResponse` instead of a bare body string, so the endpoint,
+// the bearer token and the content type come from `LlmConfig` rather than from
+// a hand-written request.
+//
+// The mapping is one-way and stated: a transport failure is a
+// `LlmError::Transport`; a refusal `std:http` proves before sending
+// (bad url, unknown method, empty timeout) is a `LlmError::BadRequest`, because
+// it is the configuration that is wrong, not the network; an unusable response
+// is a `LlmError::BadResponse`. `UnsupportedBackend` becomes `Transport` with a
+// message that names it, since from the caller's point of view the call could
+// not be made.
+fn http_problem(problem: HttpError) -> LlmError {
+    match problem {
+        HttpError::InvalidUrl(reason) => LlmError::BadRequest(reason),
+        HttpError::InvalidRequest(reason) => LlmError::BadRequest(reason),
+        HttpError::BadResponse(reason) => LlmError::BadResponse(reason),
+        HttpError::Transport(reason) => LlmError::Transport(reason),
+        HttpError::Timeout => LlmError::Transport("the request timed out".to_string()),
+        HttpError::UnsupportedBackend => {
+            LlmError::Transport("this backend has no http transport".to_string())
+        }
+    }
+}
+
+// Build the POST `std:http` should send for this config and these messages.
+// Separated out so a caller can inspect or log it without sending.
+pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest {
+    let body = build_chat_request(config.clone(), messages);
+    let posted = with_json_body(post(config.endpoint(), body.clone()), body);
+    let key = config.key();
+    if key.is_none() {
+        return posted;
+    }
+    let token = key.unwrap();
+    if token.is_empty() {
+        return posted;
+    }
+    with_bearer(posted, token)
+}
+
+pub fn chat_over_http(
+    config: LlmConfig,
+    messages: Vec<Message>,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<LlmResponse, LlmError> {
+    if messages.is_empty() {
+        return Err(LlmError::BadRequest("no messages to send".to_string()));
+    }
+    let built = chat_request(config, messages);
+    let sent = send(built, transport);
+    if sent.is_err() {
+        return Err(http_problem(sent.unwrap_err()));
+    }
+    let response = sent.unwrap();
+    if response.status < 200 || response.status > 299 {
+        return Err(LlmError::BadResponse(format!(
+            "the endpoint answered {}",
+            response.status
+        )));
+    }
+    parse_chat_response(response.body)
+}
+
+pub fn complete_over_http(
+    config: LlmConfig,
+    prompt: String,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<LlmResponse, LlmError> {
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user(prompt));
+    chat_over_http(config, messages, transport)
 }
