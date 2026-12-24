@@ -52,27 +52,6 @@ pub struct Connection {
     closed: bool,
 }
 
-// Host seams are reached through module-level wrappers, never from a method
-// body: a `__name` written inside a class body is mangled by the Python lane
-// (`_Connection__tcp_send`), and the call then names something that does not
-// exist. The wrapper lives at module scope, where `__tcp_send` is ordinary, and
-// the method calls the wrapper. Recorded in NOTES.md.
-fn tcp_connect_raw(host: String, port: i64, timeout_ms: i64) -> Result<i64, String> {
-    return __tcp_connect(host, port, timeout_ms);
-}
-
-fn tcp_send_raw(socket: i64, text: String) -> Result<i64, String> {
-    return __tcp_send(socket, text);
-}
-
-fn tcp_recv_raw(socket: i64, max_bytes: i64, timeout_ms: i64) -> Result<String, String> {
-    return __tcp_recv(socket, max_bytes, timeout_ms);
-}
-
-fn tcp_close_raw(socket: i64) -> Result<i64, String> {
-    return __tcp_close(socket);
-}
-
 // Open a connection. The timeout is for connect and for each recv, not for the
 // whole exchange: a slow body is not a failed request.
 pub fn open(host: String, port: i64, timeout_ms: i64) -> Result<Connection, String> {
@@ -80,7 +59,7 @@ pub fn open(host: String, port: i64, timeout_ms: i64) -> Result<Connection, Stri
     if budget <= 0 {
         return Err("timeout_ms must be positive".to_string());
     }
-    let raw_socket = tcp_connect_raw(host, port, budget)?;
+    let raw_socket = __tcp_connect(host, port, budget)?;
     return Ok(Connection {
         socket: raw_socket,
         parser: new_parser_with_limits(8192, DEFAULT_BODY_LIMIT),
@@ -118,7 +97,7 @@ impl Connection {
             return 0;
         }
         self.closed = true;
-        let code = match tcp_close_raw(self.socket) {
+        let code = match __tcp_close(self.socket) {
             Ok(value) => value,
             Err(_detail) => 0,
         };
@@ -132,7 +111,7 @@ impl Connection {
             return Err("connection is closed".to_string());
         }
         let size = text.chars().len() as i64;
-        let written = tcp_send_raw(self.socket, text)?;
+        let written = __tcp_send(self.socket, text)?;
         if written != size {
             return Err(format!("short write: {} of {} bytes", written, size));
         }
@@ -153,7 +132,7 @@ impl Connection {
         if self.closed {
             return Ok(0);
         }
-        let chunk = tcp_recv_raw(self.socket, self.max_bytes, self.timeout_ms)?;
+        let chunk = __tcp_recv(self.socket, self.max_bytes, self.timeout_ms)?;
         let size = chunk.chars().len() as i64;
         if size == 0 {
             return Ok(0);

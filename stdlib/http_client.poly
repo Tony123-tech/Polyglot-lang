@@ -143,20 +143,60 @@ pub fn error_kind(detail: String) -> String {
     if hc_starts_with(detail.clone(), "transport: ".to_string()) {
         return "transport".to_string();
     }
+    if hc_starts_with(detail.clone(), "request: ".to_string()) {
+        return "request".to_string();
+    }
     if hc_starts_with(detail.clone(), "protocol: ".to_string()) {
         return "protocol".to_string();
     }
     return "protocol".to_string();
 }
 
-// The head of a GET. `Host` carries the port when it is not 80, which is the one
-// place the url's authority has to be reconstructed.
-pub fn get_head(endpoint: Endpoint) -> String {
+
+// A header a caller supplied, checked. Empty answer means it is usable.
+pub fn header_problem(name: String, value: String) -> String {
+    if !hc_is_token(name.clone()) {
+        return "header name is not a token".to_string();
+    }
+    if hc_contains(value.clone(), "\r".to_string()) {
+        return "header value contains a carriage return".to_string();
+    }
+    if hc_contains(value.clone(), "\n".to_string()) {
+        return "header value contains a line feed".to_string();
+    }
+    let lower = hc_lower(name.clone());
+    if lower == "host".to_string() {
+        return "Host is set by the client from the url".to_string();
+    }
+    if lower == "content-length".to_string() {
+        return "Content-Length is set by the client from the body".to_string();
+    }
+    if lower == "transfer-encoding".to_string() {
+        return "Transfer-Encoding is not supported by this client".to_string();
+    }
+    if lower == "connection".to_string() {
+        return "Connection is set by the client".to_string();
+    }
+    return "".to_string();
+}
+
+// The head of any request. `body_len` is the number of bytes that will follow;
+// zero means no body and no Content-Length, which is what a GET and a POST with
+// an empty body both want.
+pub fn request_head(
+    method: String,
+    endpoint: Endpoint,
+    body_len: i64,
+    extra: Vec<HeaderPair>,
+) -> Result<String, String> {
+    if body_len < 0 {
+        return Err("request: a body cannot be negative".to_string());
+    }
+    let mut headers: Vec<HeaderPair> = Vec::new();
     let mut host_header = endpoint.host.clone();
     if endpoint.port != 80 {
         host_header = format!("{}:{}", endpoint.host, endpoint.port);
     }
-    let mut headers: Vec<HeaderPair> = Vec::new();
     headers.push(HeaderPair {
         name: "Host".to_string(),
         value: host_header,
@@ -173,7 +213,34 @@ pub fn get_head(endpoint: Endpoint) -> String {
         name: "Connection".to_string(),
         value: "close".to_string(),
     });
-    return encode_request_head("GET".to_string(), endpoint.target.clone(), headers);
+    if body_len > 0 {
+        headers.push(HeaderPair {
+            name: "Content-Length".to_string(),
+            value: format!("{}", body_len),
+        });
+    }
+    let mut index = 0;
+    while index < (extra.len() as i64) {
+        let pair = extra[index as usize].clone();
+        let problem = header_problem(pair.name.clone(), pair.value.clone());
+        if problem != "".to_string() {
+            return Err(format!("request: {}", problem));
+        }
+        headers.push(pair);
+        index = index + 1;
+    }
+    return Ok(encode_request_head(hc_upper(method), endpoint.target.clone(), headers));
+}
+
+// The head of a GET. `Host` carries the port when it is not 80, which is the one
+// place the url's authority has to be reconstructed.
+pub fn get_head(endpoint: Endpoint) -> String {
+    let mut empty: Vec<HeaderPair> = Vec::new();
+    let head = request_head("GET".to_string(), endpoint.clone(), 0, empty.clone());
+    if head.is_ok() {
+        return head.unwrap();
+    }
+    return encode_request_head("GET".to_string(), endpoint.target.clone(), empty);
 }
 
 // Give a raw failure its category. A framing failure from the parser already
@@ -232,4 +299,45 @@ pub fn get_with_timeout(url: String, timeout_ms: i64) -> Result<Reply, String> {
 
 pub fn get(url: String) -> Result<Reply, String> {
     return get_with_timeout(url, DEFAULT_TIMEOUT_MS);
+}
+
+fn post_once(url: String, body: String, timeout_ms: i64) -> Result<Reply, String> {
+    let endpoint = parse_url(url.clone());
+    if endpoint.problem != "".to_string() {
+        if hc_contains(endpoint.problem.clone(), "TLS".to_string()) {
+            return Err(format!("tls: {}", endpoint.problem));
+        }
+        return Err(format!("url: {}", endpoint.problem));
+    }
+    let mut none: Vec<HeaderPair> = Vec::new();
+    let size = body.chars().len() as i64;
+    let mut head = request_head("POST".to_string(), endpoint.clone(), size, none.clone())?;
+    if size > 0 {
+        head = format!("{}{}", head, body);
+    }
+    let mut connection = http_connection::open(endpoint.host.clone(), endpoint.port, timeout_ms)?;
+    let reply = connection.exchange(head);
+    connection.close();
+    let value = reply?;
+    return Ok(value);
+}
+
+// POST a text body. The body length is the one the request announced, so a
+// server that reads exactly Content-Length bytes and no more is the test that
+// the framing is right on the request side too.
+pub fn post_text_with_timeout(
+    url: String,
+    body: String,
+    timeout_ms: i64,
+) -> Result<Reply, String> {
+    let outcome = post_once(url, body, timeout_ms);
+    let wrapped = match outcome {
+        Ok(value) => Ok(value),
+        Err(detail) => Err(client_wrap(detail)),
+    };
+    return wrapped;
+}
+
+pub fn post_text(url: String, body: String) -> Result<Reply, String> {
+    return post_text_with_timeout(url, body, DEFAULT_TIMEOUT_MS);
 }

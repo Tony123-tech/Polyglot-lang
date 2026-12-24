@@ -104,6 +104,29 @@ class _Server:
                 request += piece
             self.requests.append(request)
             path = request.split(b" ")[1].decode("ascii", "replace")
+            if path == "/echo":
+                head, _, rest = request.partition(b"\r\n\r\n")
+                length = 0
+                for line in head.split(b"\r\n"):
+                    if line.lower().startswith(b"content-length:"):
+                        length = int(line.split(b":")[1])
+                body = rest
+                while len(body) < length:
+                    more = conn.recv(4096)
+                    if not more:
+                        break
+                    body += more
+                body = body[:length]
+                reply = (
+                    b"HTTP/1.1 200 OK\r\nContent-Length: "
+                    + str(len(body)).encode()
+                    + b"\r\n\r\n"
+                    + body
+                )
+                conn.sendall(reply)
+                with contextlib.suppress(OSError):
+                    conn.shutdown(socket.SHUT_WR)
+                return
             if path.startswith("/slow"):
                 time.sleep(0.8)
                 conn.sendall(ROUTES["/ok"])
@@ -318,3 +341,66 @@ def test_connection_refused_names_transport(server: _Server, tmp_path: Path):
         "    }",
     )
     assert lines == ["transport"]
+
+
+def test_request_head_carries_content_length(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        '    let ep = http_client::parse_url("http://example.com:8080/x".to_string());\n'
+        "    let mut none: Vec<HeaderPair> = Vec::new();\n"
+        '    println!("{}", http_client::request_head("post".to_string(), ep.clone(), 4, none.clone()).unwrap().replace("\\r\\n".to_string(), "|".to_string()));\n'
+        '    println!("{}", http_client::request_head("get".to_string(), ep.clone(), 0, none).unwrap().split("\\r\\n".to_string()).len());',
+    )
+    assert lines[0] == (
+        "POST /x HTTP/1.1|Host: example.com:8080|User-Agent: polyglot-http/0.1|"
+        "Accept: */*|Connection: close|Content-Length: 4||"
+    )
+    # Six header lines plus the request line equals seven splits of five fields.
+    assert "Content-Length" not in lines[1]
+
+
+@pytest.mark.parametrize(
+    "name, value, fragment",
+    [
+        ("X-Test", "a\\r\\nInjected: 1", "carriage return"),
+        ("X-Test", "a\\nInjected: 1", "line feed"),
+        ("Host", "elsewhere", "Host is set by the client"),
+        ("Content-Length", "9", "Content-Length is set by the client"),
+        ("Bad Name", "1", "not a token"),
+    ],
+)
+def test_bad_caller_headers_are_refused(
+    tmp_path: Path, name: str, value: str, fragment: str
+):
+    lines = _run(
+        tmp_path,
+        '    let ep = http_client::parse_url("http://example.com/".to_string());\n'
+        "    let mut extra: Vec<HeaderPair> = Vec::new();\n"
+        f'    extra.push(HeaderPair {{ name: "{name}".to_string(), value: "{value}".to_string() }});\n'
+        '    match http_client::request_head("GET".to_string(), ep, 0, extra) {\n'
+        '        Ok(_) => { println!("accepted"); }\n'
+        '        Err(detail) => { println!("{}|{}", detail, http_client::error_kind(detail)); }\n'
+        "    }",
+    )
+    assert fragment in lines[0]
+    assert lines[0].endswith("|request")
+
+
+def test_post_sends_the_body_it_announced(server: _Server, tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        f'    let reply = http_client::post_text("{server.url("/echo")}".to_string(), "hello body".to_string()).unwrap();\n'
+        '    println!("{} [{}]", reply.status, reply.body);',
+    )
+    assert lines == ["200 [hello body]"]
+    assert b"Content-Length: 10" in server.requests[0]
+
+
+def test_post_with_empty_body_sends_no_length(server: _Server, tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        f'    let reply = http_client::post_text("{server.url("/echo")}".to_string(), "".to_string()).unwrap();\n'
+        '    println!("{} [{}]", reply.status, reply.body);',
+    )
+    assert lines == ["200 []"]
+    assert b"Content-Length" not in server.requests[0]
