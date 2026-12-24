@@ -1,0 +1,1173 @@
+// std:http_core — the HTTP/1.1 framing machine, with no socket in it.
+//
+// What this module is: a parser you push bytes into, and a request head you pull
+// bytes out of. It knows nothing about DNS, TCP, TLS or the filesystem, so it
+// runs the same way in a test that feeds one byte at a time and in a client that
+// feeds whatever `recv` returned.
+//
+// The shape is deliberate. `std:http_socket` sends a request, waits for the
+// whole reply to finish, and then splits a string; that works only because the
+// transport has already decided where the reply ends. Here the parser decides:
+// it is told nothing about the connection, and it reports `MessageEnd` at the
+// one byte where the message ends, leaving any following bytes in its buffer for
+// the next message on the same keep-alive connection.
+//
+//     let mut parser = new_parser();
+//     let mut events = parser.feed("HTTP/1.1 200 OK\r\n".to_string());
+//     // events: Status(200, "OK"), NeedMoreInput
+//     events = parser.feed("Content-Length: 2\r\n\r\nhi".to_string());
+//     // events: Header, HeadersEnd, Body("hi"), MessageEnd
+//
+// Framing rules, and what is refused:
+//
+//   * `Content-Length` frames the body. Two `Content-Length` headers with
+//     different values are a `framing-conflict` failure, not a guess.
+//   * `Transfer-Encoding: chunked` frames the body, with chunk extensions
+//     ignored and trailers reported as `Trailer` events.
+//   * Both at once is a `framing-conflict` failure. RFC 9112 lets a proxy
+//     choose; a parser that is about to be trusted should instead refuse, since
+//     this is the classic request-smuggling shape.
+//   * Neither, on a response, means the body runs until the peer closes; the
+//     caller signals that with `finish`.
+//   * A status line that is not `HTTP/1.x` with a three-digit code, a header
+//     line with no colon or with whitespace before the colon, an obsolete line
+//     fold, a chunk size that is not hex, or a chunk not followed by CRLF are
+//     all `protocol-error` failures.
+//   * A header block, a single header line, or a body longer than the configured
+//     limit fails with `too-large` instead of allocating without bound.
+//
+// Event order is fixed: `Status`, then one `Header` per header line, then
+// `HeadersEnd`, then zero or more `Body` chunks, optionally `Trailer` events,
+// then `MessageEnd`. A `Failed` event, once emitted, is what every later `feed`
+// returns; the parser never recovers, because a caller that keeps reading after
+// a framing error is the bug this module exists to prevent.
+//
+// Lane status: reference lane. `text.chars()` is the same gap as `std:http`,
+// `std:json_text` and `std:llm` (see `zig-1` in docs/skipped-items.md).
+
+// -- types ----------------------------------------------------------------
+
+// One header, or one trailer. `name` keeps the case it arrived with; compare it
+// through `header_name_is` rather than by hand.
+pub struct HeaderPair {
+    name: String,
+    value: String,
+}
+
+// The status line, split. `reason` is empty when the server sent none, which is
+// legal.
+pub struct StatusInfo {
+    status: i64,
+    reason: String,
+}
+
+// A framing failure. `code` is a stable machine name (`framing-conflict`,
+// `protocol-error`, `too-large`); `detail` is for a human reading a log.
+pub struct Problem {
+    code: String,
+    detail: String,
+}
+
+// What `feed` can report. `NeedMoreInput` means the bytes so far are a valid
+// prefix and the parser wants more; it is not an error.
+pub enum HttpEvent {
+    NeedMoreInput,
+    Status(StatusInfo),
+    Header(HeaderPair),
+    HeadersEnd,
+    Body(String),
+    Trailer(HeaderPair),
+    MessageEnd,
+    Failed(Problem),
+}
+
+// -- limits ---------------------------------------------------------------
+
+// A single header line longer than this is not a header, it is an attack.
+const DEFAULT_MAX_HEADER_BYTES: i64 = 8192;
+
+// A body longer than this is refused rather than buffered. A caller that wants a
+// bigger one passes its own limit to `new_parser_with_limits`.
+const DEFAULT_MAX_BODY_BYTES: i64 = 8388608;
+
+// Header lines per message, before the block becomes a denial of service.
+const MAX_HEADERS: i64 = 200;
+
+// Phases. Numbers rather than an enum so the struct stays copyable and a phase
+// can be compared without a match.
+const PH_STATUS: i64 = 0;
+const PH_HEADERS: i64 = 1;
+const PH_BODY_LEN: i64 = 2;
+const PH_CHUNK_SIZE: i64 = 3;
+const PH_CHUNK_DATA: i64 = 4;
+const PH_CHUNK_CRLF: i64 = 5;
+const PH_TRAILER: i64 = 6;
+const PH_TILL_CLOSE: i64 = 7;
+const PH_DONE: i64 = 8;
+const PH_FAILED: i64 = 9;
+
+const CR: String = "\r";
+const LF: String = "\n";
+
+// -- character helpers ----------------------------------------------------
+
+fn hc_chars(text: String) -> Vec<String> {
+    return text.chars();
+}
+
+fn hc_len(text: String) -> i64 {
+    return text.chars().len() as i64;
+}
+
+// `text` between `start` and `end`, character-wise.
+fn hc_slice(text: String, start: i64, end: i64) -> String {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    let mut out = "".to_string();
+    let mut i = start;
+    while i < end && i < total {
+        out = format!("{}{}", out, chars[i as usize]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hc_from(text: String, start: i64) -> String {
+    let total = hc_len(text.clone());
+    return hc_slice(text, start, total);
+}
+
+// First index of `needle` at or after `from`, or -1.
+fn hc_index_from(text: String, needle: String, from: i64) -> i64 {
+    let hay = text.chars();
+    let pin = needle.chars();
+    let hay_len = hay.len() as i64;
+    let pin_len = pin.len() as i64;
+    if pin_len == 0 {
+        return from;
+    }
+    let mut start = from;
+    while start + pin_len <= hay_len {
+        let mut offset = 0;
+        let mut same = true;
+        while offset < pin_len && same {
+            if hay[(start + offset) as usize] != pin[offset as usize] {
+                same = false;
+            }
+            offset = offset + 1;
+        }
+        if same {
+            return start;
+        }
+        start = start + 1;
+    }
+    return -1;
+}
+
+fn hc_index(text: String, needle: String) -> i64 {
+    return hc_index_from(text, needle, 0);
+}
+
+fn hc_contains(text: String, needle: String) -> bool {
+    return hc_index(text, needle) >= 0;
+}
+
+fn hc_starts_with(text: String, prefix: String) -> bool {
+    let total = hc_len(text.clone());
+    if hc_len(prefix.clone()) > total {
+        return false;
+    }
+    return hc_slice(text, 0, hc_len(prefix.clone())) == prefix;
+}
+
+fn hc_is_space(c: String) -> bool {
+    if c == " " || c == "\t" {
+        return true;
+    }
+    return false;
+}
+
+// Leading and trailing space and tab removed.
+fn hc_trim(text: String) -> String {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    let mut start = 0;
+    while start < total && hc_is_space(chars[start as usize].clone()) {
+        start = start + 1;
+    }
+    let mut end = total;
+    while end > start && hc_is_space(chars[(end - 1) as usize].clone()) {
+        end = end - 1;
+    }
+    return hc_slice(text, start, end);
+}
+
+fn hc_lower(text: String) -> String {
+    return text.to_lowercase();
+}
+
+fn hc_upper(text: String) -> String {
+    return text.to_uppercase();
+}
+
+fn hc_is_digit(c: String) -> bool {
+    if hc_len(c.clone()) != 1 {
+        return false;
+    }
+    return c >= "0".to_string() && c <= "9".to_string();
+}
+
+fn hc_digit_value(c: String) -> i64 {
+    let table = "0123456789".chars();
+    let mut i = 0;
+    while i < (table.len() as i64) {
+        if table[i as usize] == c {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// The value of one hex digit, or -1.
+fn hc_hex_value(c: String) -> i64 {
+    if hc_is_digit(c.clone()) {
+        return hc_digit_value(c.clone());
+    }
+    let lower = "abcdef".chars();
+    let upper = "ABCDEF".chars();
+    let mut i = 0;
+    while i < (lower.len() as i64) {
+        if lower[i as usize] == c || upper[i as usize] == c {
+            return i + 10;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// `value` as lower-case hex, for a chunk header.
+fn hc_hex_text(value: i64) -> String {
+    let table = "0123456789abcdef".chars();
+    if value <= 0 {
+        return "0".to_string();
+    }
+    let mut digits = "".to_string();
+    let mut left = value;
+    while left > 0 {
+        let digit = left % 16;
+        digits = format!("{}{}", table[digit as usize], digits);
+        left = left / 16;
+    }
+    return digits;
+}
+
+// A whole string of hex digits, or -1 when any of them is not one.
+fn hc_parse_hex(text: String) -> i64 {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    if total == 0 {
+        return -1;
+    }
+    let mut value = 0;
+    let mut i = 0;
+    while i < total {
+        let digit = hc_hex_value(chars[i as usize].clone());
+        if digit < 0 {
+            return -1;
+        }
+        value = value * 16 + digit;
+        i = i + 1;
+    }
+    return value;
+}
+
+// `0123456789` into an i64, or -1. Used only for `Content-Length`, where a sign
+// would be a frame of a different length than the sender thinks.
+fn hc_parse_count(text: String) -> i64 {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    if total == 0 {
+        return -1;
+    }
+    let mut value = 0;
+    let mut i = 0;
+    while i < total {
+        if !hc_is_digit(chars[i as usize].clone()) {
+            return -1;
+        }
+        value = value * 10 + hc_digit_value(chars[i as usize].clone());
+        i = i + 1;
+    }
+    return value;
+}
+
+// RFC 9110 `tchar`: what may appear in a header name.
+fn hc_is_token_char(c: String) -> bool {
+    if hc_len(c.clone()) != 1 {
+        return false;
+    }
+    if hc_is_digit(c.clone()) {
+        return true;
+    }
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".chars();
+    let mut i = 0;
+    while i < (letters.len() as i64) {
+        if letters[i as usize] == c {
+            return true;
+        }
+        i = i + 1;
+    }
+    let symbols = "!#$%&'*+-.^_`|~".chars();
+    let mut j = 0;
+    while j < (symbols.len() as i64) {
+        if symbols[j as usize] == c {
+            return true;
+        }
+        j = j + 1;
+    }
+    return false;
+}
+
+fn hc_is_token(text: String) -> bool {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    if total == 0 {
+        return false;
+    }
+    let mut i = 0;
+    while i < total {
+        if !hc_is_token_char(chars[i as usize].clone()) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// -- the parser -----------------------------------------------------------
+
+// Bytes in, events out. `buf` holds everything not yet consumed; `pos` is the
+// first unconsumed character, so a partially arrived line costs nothing to
+// re-scan until its CRLF turns up.
+pub struct Parser {
+    buf: Vec<String>,
+    pos: i64,
+    phase: i64,
+    remaining: i64,
+    chunk_left: i64,
+    total_body: i64,
+    header_count: i64,
+    max_header_bytes: i64,
+    max_body_bytes: i64,
+    saw_chunked: bool,
+    saw_length: bool,
+    last_status: i64,
+    problem: Problem,
+}
+
+fn hc_no_problem() -> Problem {
+    return Problem {
+        code: "".to_string(),
+        detail: "".to_string(),
+    };
+}
+
+pub fn new_parser() -> Parser {
+    return new_parser_with_limits(DEFAULT_MAX_HEADER_BYTES, DEFAULT_MAX_BODY_BYTES);
+}
+
+pub fn new_parser_with_limits(max_header_bytes: i64, max_body_bytes: i64) -> Parser {
+    let mut header_limit = max_header_bytes;
+    if header_limit <= 0 {
+        header_limit = DEFAULT_MAX_HEADER_BYTES;
+    }
+    let mut body_limit = max_body_bytes;
+    if body_limit <= 0 {
+        body_limit = DEFAULT_MAX_BODY_BYTES;
+    }
+    return Parser {
+        buf: Vec::new(),
+        pos: 0,
+        phase: PH_STATUS,
+        remaining: 0,
+        chunk_left: 0,
+        total_body: 0,
+        header_count: 0,
+        max_header_bytes: header_limit,
+        max_body_bytes: body_limit,
+        saw_chunked: false,
+        saw_length: false,
+        last_status: 0,
+        problem: hc_no_problem(),
+    };
+}
+
+impl Parser {
+    // -- buffer plumbing --------------------------------------------------
+
+    fn buffered(&self) -> i64 {
+        return (self.buf.len() as i64) - self.pos;
+    }
+
+    fn char_at(&self, index: i64) -> String {
+        return self.buf[index as usize].clone();
+    }
+
+    fn append(&mut self, chunk: String) {
+        let chars = chunk.chars();
+        let total = chars.len() as i64;
+        let mut i = 0;
+        while i < total {
+            self.buf.push(chars[i as usize].clone());
+            i = i + 1;
+        }
+    }
+
+    fn slice_buf(&self, start: i64, end: i64) -> String {
+        let mut out = "".to_string();
+        let mut i = start;
+        while i < end && i < (self.buf.len() as i64) {
+            out = format!("{}{}", out, self.buf[i as usize]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Drop what has been consumed, so a long-lived connection does not grow a
+    // buffer for bytes already reported.
+    fn compact(&mut self) {
+        if self.pos <= 0 {
+            return;
+        }
+        let total = self.buf.len() as i64;
+        if self.pos >= total {
+            self.buf = Vec::new();
+            self.pos = 0;
+            return;
+        }
+        let rest = self.slice_buf(self.pos, total);
+        let chars = rest.chars();
+        let mut kept: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < (chars.len() as i64) {
+            kept.push(chars[i as usize].clone());
+            i = i + 1;
+        }
+        self.buf = kept;
+        self.pos = 0;
+    }
+
+    // Index of the next CRLF at or after `from`, or -1.
+    fn find_crlf(&self, from: i64) -> i64 {
+        let total = self.buf.len() as i64;
+        let mut i = from;
+        while i + 1 < total {
+            if self.char_at(i) == CR && self.char_at(i + 1) == LF {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // One complete line without its CRLF, or None while it is still arriving.
+    // A line longer than the header limit fails the parser instead of waiting
+    // for a CRLF that a hostile peer may never send.
+    fn take_line(&mut self) -> Option<String> {
+        let idx = self.find_crlf(self.pos);
+        if idx < 0 {
+            if self.buffered() > self.max_header_bytes {
+                self.fail(
+                    "too-large".to_string(),
+                    format!("line exceeds {} bytes without a CRLF", self.max_header_bytes),
+                );
+            }
+            return None;
+        }
+        if idx - self.pos > self.max_header_bytes {
+            self.fail(
+                "too-large".to_string(),
+                format!("line of {} bytes exceeds the limit", idx - self.pos),
+            );
+            return None;
+        }
+        let line = self.slice_buf(self.pos, idx);
+        self.pos = idx + 2;
+        return Some(line);
+    }
+
+    fn fail(&mut self, code: String, detail: String) {
+        if self.phase == PH_FAILED {
+            return;
+        }
+        self.phase = PH_FAILED;
+        self.problem = Problem {
+            code: code,
+            detail: detail,
+        };
+    }
+
+    fn failed_events(&self) -> Vec<HttpEvent> {
+        let mut out: Vec<HttpEvent> = Vec::new();
+        out.push(HttpEvent::Failed(self.problem.clone()));
+        return out;
+    }
+
+    fn empty(&self) -> Vec<HttpEvent> {
+        return Vec::new();
+    }
+
+    // One message is over; frame the next one on the same connection.
+    fn reset_message(&mut self) {
+        self.phase = PH_STATUS;
+        self.remaining = 0;
+        self.chunk_left = 0;
+        self.total_body = 0;
+        self.header_count = 0;
+        self.saw_chunked = false;
+        self.saw_length = false;
+        self.last_status = 0;
+    }
+
+    // -- body accounting --------------------------------------------------
+
+    fn account(&mut self, size: i64) -> bool {
+        self.total_body = self.total_body + size;
+        if self.total_body > self.max_body_bytes {
+            self.fail(
+                "too-large".to_string(),
+                format!("body exceeds {} bytes", self.max_body_bytes),
+            );
+            return false;
+        }
+        return true;
+    }
+
+    // -- phases -----------------------------------------------------------
+
+    fn step_status(&mut self) -> Vec<HttpEvent> {
+        let line = self.take_line();
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if line.is_none() {
+            return self.empty();
+        }
+        let text = line.unwrap();
+        if !hc_starts_with(text.clone(), "HTTP/".to_string()) {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("status line does not start with HTTP/: {}", text),
+            );
+            return self.failed_events();
+        }
+        let first_space = hc_index(text.clone(), " ".to_string());
+        if first_space < 0 {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("status line has no code: {}", text),
+            );
+            return self.failed_events();
+        }
+        let version = hc_slice(text.clone(), 5, first_space);
+        if version != "1.0".to_string() && version != "1.1".to_string() {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("unsupported HTTP version: {}", version),
+            );
+            return self.failed_events();
+        }
+        let rest = hc_from(text.clone(), first_space + 1);
+        let after_code_start = hc_index(rest.clone(), " ".to_string());
+        let mut code_text = rest.clone();
+        let mut reason = "".to_string();
+        if after_code_start >= 0 {
+            code_text = hc_slice(rest.clone(), 0, after_code_start);
+            reason = hc_trim(hc_from(rest.clone(), after_code_start + 1));
+        }
+        if hc_len(code_text.clone()) != 3 {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("status code is not three digits: {}", code_text),
+            );
+            return self.failed_events();
+        }
+        let status = hc_parse_count(code_text.clone());
+        if status < 100 || status > 599 {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("status code out of range: {}", code_text),
+            );
+            return self.failed_events();
+        }
+        self.last_status = status;
+        self.phase = PH_HEADERS;
+        self.header_count = 0;
+        let mut out: Vec<HttpEvent> = Vec::new();
+        out.push(HttpEvent::Status(StatusInfo {
+            status: status,
+            reason: reason,
+        }));
+        return out;
+    }
+
+    // One header line into a pair, or None when it is malformed.
+    fn parse_header(&mut self, line: String) -> Option<HeaderPair> {
+        let colon = hc_index(line.clone(), ":".to_string());
+        if colon < 0 {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("header line has no colon: {}", line),
+            );
+            return None;
+        }
+        let name = hc_slice(line.clone(), 0, colon);
+        if !hc_is_token(name.clone()) {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("header name is not a token: {}", name),
+            );
+            return None;
+        }
+        let value = hc_trim(hc_from(line.clone(), colon + 1));
+        return Some(HeaderPair {
+            name: name,
+            value: value,
+        });
+    }
+
+    // What the headers said the body looks like. Called once, on the empty line.
+    fn choose_framing(&mut self) -> Vec<HttpEvent> {
+        let mut out: Vec<HttpEvent> = Vec::new();
+        out.push(HttpEvent::HeadersEnd);
+        // A 1xx, 204 or 304 carries no body whatever its framing headers say,
+        // so a body announced there is a framing error, not a body to read.
+        let bodiless = self.last_status < 200 || self.last_status == 204 || self.last_status == 304;
+        if bodiless {
+            if self.saw_chunked {
+                self.fail(
+                    "framing-conflict".to_string(),
+                    format!("chunked body on status {}", self.last_status),
+                );
+                return self.failed_events();
+            }
+            if self.saw_length && self.remaining > 0 {
+                self.fail(
+                    "framing-conflict".to_string(),
+                    format!("Content-Length {} on status {}", self.remaining, self.last_status),
+                );
+                return self.failed_events();
+            }
+            self.reset_message();
+            out.push(HttpEvent::MessageEnd);
+            return out;
+        }
+        if self.saw_chunked && self.saw_length {
+            self.fail(
+                "framing-conflict".to_string(),
+                "both Content-Length and Transfer-Encoding: chunked".to_string(),
+            );
+            return self.failed_events();
+        }
+        if self.saw_chunked {
+            self.phase = PH_CHUNK_SIZE;
+            self.chunk_left = 0;
+            return out;
+        }
+        if self.saw_length {
+            if self.remaining == 0 {
+                self.reset_message();
+                out.push(HttpEvent::MessageEnd);
+                return out;
+            }
+            self.phase = PH_BODY_LEN;
+            return out;
+        }
+        // No length and no chunking: the body ends when the peer closes.
+        self.phase = PH_TILL_CLOSE;
+        return out;
+    }
+
+    fn note_header(&mut self, pair: HeaderPair) {
+        let name = hc_lower(pair.name.clone());
+        let value = pair.value.clone();
+        if name == "transfer-encoding".to_string() {
+            if hc_contains(hc_lower(value.clone()), "chunked".to_string()) {
+                if self.saw_chunked {
+                    self.fail(
+                        "protocol-error".to_string(),
+                        "chunked transfer encoding announced twice".to_string(),
+                    );
+                    return;
+                }
+                self.saw_chunked = true;
+            }
+            return;
+        }
+        if name == "content-length".to_string() {
+            let parsed = hc_parse_count(hc_trim(value.clone()));
+            if parsed < 0 {
+                self.fail(
+                    "protocol-error".to_string(),
+                    format!("Content-Length is not a number: {}", value),
+                );
+                return;
+            }
+            if self.saw_length && parsed != self.remaining {
+                self.fail(
+                    "framing-conflict".to_string(),
+                    "two Content-Length headers disagree".to_string(),
+                );
+                return;
+            }
+            self.saw_length = true;
+            self.remaining = parsed;
+            return;
+        }
+    }
+
+    fn step_headers(&mut self) -> Vec<HttpEvent> {
+        let line = self.take_line();
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if line.is_none() {
+            return self.empty();
+        }
+        let text = line.unwrap();
+        let mut out: Vec<HttpEvent> = Vec::new();
+        if hc_len(text.clone()) == 0 {
+            out = self.choose_framing();
+            return out;
+        }
+        if hc_starts_with(text.clone(), " ".to_string()) || hc_starts_with(text.clone(), "\t".to_string()) {
+            self.fail(
+                "protocol-error".to_string(),
+                "obsolete line folding is not accepted".to_string(),
+            );
+            return self.failed_events();
+        }
+        self.header_count = self.header_count + 1;
+        if self.header_count > MAX_HEADERS {
+            self.fail(
+                "too-large".to_string(),
+                format!("more than {} header lines", MAX_HEADERS),
+            );
+            return self.failed_events();
+        }
+        let pair = self.parse_header(text);
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if pair.is_none() {
+            return self.empty();
+        }
+        let header = pair.unwrap();
+        self.note_header(header.clone());
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        out.push(HttpEvent::Header(header));
+        return out;
+    }
+
+    fn step_body_len(&mut self) -> Vec<HttpEvent> {
+        let available = self.buffered();
+        if available <= 0 {
+            return self.empty();
+        }
+        let mut take = available;
+        if take > self.remaining {
+            take = self.remaining;
+        }
+        if !self.account(take) {
+            return self.failed_events();
+        }
+        let text = self.slice_buf(self.pos, self.pos + take);
+        self.pos = self.pos + take;
+        self.remaining = self.remaining - take;
+        let mut out: Vec<HttpEvent> = Vec::new();
+        if hc_len(text.clone()) > 0 {
+            out.push(HttpEvent::Body(text));
+        }
+        if self.remaining == 0 {
+            self.reset_message();
+            out.push(HttpEvent::MessageEnd);
+        }
+        return out;
+    }
+
+    fn step_chunk_size(&mut self) -> Vec<HttpEvent> {
+        let line = self.take_line();
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if line.is_none() {
+            return self.empty();
+        }
+        let text = hc_trim(line.unwrap());
+        let semi = hc_index(text.clone(), ";".to_string());
+        let mut size_text = text.clone();
+        if semi >= 0 {
+            size_text = hc_slice(text.clone(), 0, semi);
+            size_text = hc_trim(size_text);
+        }
+        let size = hc_parse_hex(size_text.clone());
+        if size < 0 {
+            self.fail(
+                "protocol-error".to_string(),
+                format!("chunk size is not hex: {}", size_text),
+            );
+            return self.failed_events();
+        }
+        if size == 0 {
+            self.phase = PH_TRAILER;
+            self.header_count = 0;
+            return self.empty();
+        }
+        if !self.account(size) {
+            return self.failed_events();
+        }
+        self.chunk_left = size;
+        self.phase = PH_CHUNK_DATA;
+        return self.empty();
+    }
+
+    fn step_chunk_data(&mut self) -> Vec<HttpEvent> {
+        let available = self.buffered();
+        if available <= 0 {
+            return self.empty();
+        }
+        let mut take = available;
+        if take > self.chunk_left {
+            take = self.chunk_left;
+        }
+        let text = self.slice_buf(self.pos, self.pos + take);
+        self.pos = self.pos + take;
+        self.chunk_left = self.chunk_left - take;
+        let mut out: Vec<HttpEvent> = Vec::new();
+        if hc_len(text.clone()) > 0 {
+            out.push(HttpEvent::Body(text));
+        }
+        if self.chunk_left == 0 {
+            self.phase = PH_CHUNK_CRLF;
+        }
+        return out;
+    }
+
+    fn step_chunk_crlf(&mut self) -> Vec<HttpEvent> {
+        if self.buffered() < 2 {
+            return self.empty();
+        }
+        let first = self.char_at(self.pos);
+        let second = self.char_at(self.pos + 1);
+        if first != CR || second != LF {
+            self.fail(
+                "protocol-error".to_string(),
+                "chunk data is not followed by CRLF".to_string(),
+            );
+            return self.failed_events();
+        }
+        self.pos = self.pos + 2;
+        self.phase = PH_CHUNK_SIZE;
+        return self.empty();
+    }
+
+    fn step_trailer(&mut self) -> Vec<HttpEvent> {
+        let line = self.take_line();
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if line.is_none() {
+            return self.empty();
+        }
+        let text = line.unwrap();
+        let mut out: Vec<HttpEvent> = Vec::new();
+        if hc_len(text.clone()) == 0 {
+            self.reset_message();
+            out.push(HttpEvent::MessageEnd);
+            return out;
+        }
+        self.header_count = self.header_count + 1;
+        if self.header_count > MAX_HEADERS {
+            self.fail(
+                "too-large".to_string(),
+                format!("more than {} trailer lines", MAX_HEADERS),
+            );
+            return self.failed_events();
+        }
+        let pair = self.parse_header(text);
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if pair.is_none() {
+            return self.empty();
+        }
+        out.push(HttpEvent::Trailer(pair.unwrap()));
+        return out;
+    }
+
+    fn step_till_close(&mut self) -> Vec<HttpEvent> {
+        let available = self.buffered();
+        if available <= 0 {
+            return self.empty();
+        }
+        if !self.account(available) {
+            return self.failed_events();
+        }
+        let text = self.slice_buf(self.pos, self.pos + available);
+        self.pos = self.pos + available;
+        let mut out: Vec<HttpEvent> = Vec::new();
+        out.push(HttpEvent::Body(text));
+        return out;
+    }
+
+    fn step(&mut self) -> Vec<HttpEvent> {
+        if self.phase == PH_STATUS {
+            return self.step_status();
+        }
+        if self.phase == PH_HEADERS {
+            return self.step_headers();
+        }
+        if self.phase == PH_BODY_LEN {
+            return self.step_body_len();
+        }
+        if self.phase == PH_CHUNK_SIZE {
+            return self.step_chunk_size();
+        }
+        if self.phase == PH_CHUNK_DATA {
+            return self.step_chunk_data();
+        }
+        if self.phase == PH_CHUNK_CRLF {
+            return self.step_chunk_crlf();
+        }
+        if self.phase == PH_TRAILER {
+            return self.step_trailer();
+        }
+        if self.phase == PH_TILL_CLOSE {
+            return self.step_till_close();
+        }
+        return self.empty();
+    }
+
+    // -- public surface ---------------------------------------------------
+
+    // Push bytes. The return is every event that became decidable, in order,
+    // and `NeedMoreInput` as the last one when the parser wants more before it
+    // can decide anything else.
+    pub fn feed(&mut self, chunk: String) -> Vec<HttpEvent> {
+        let mut out: Vec<HttpEvent> = Vec::new();
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if hc_len(chunk.clone()) > 0 {
+            self.append(chunk);
+        }
+        let mut running = true;
+        while running {
+            let pos_before = self.pos;
+            let phase_before = self.phase;
+            let events = self.step();
+            let mut i = 0;
+            while i < (events.len() as i64) {
+                out.push(events[i as usize].clone());
+                i = i + 1;
+            }
+            if self.phase == PH_FAILED {
+                running = false;
+            } else if events.len() == 0 && self.pos == pos_before && self.phase == phase_before {
+                // Nothing was consumed and nothing was decided: the parser needs
+                // more bytes. A consumed chunk-size line decides nothing yet and
+                // must not end the loop, or a whole body would need one feed per
+                // state transition.
+                running = false;
+            }
+        }
+        self.compact();
+        if out.len() == 0 {
+            out.push(HttpEvent::NeedMoreInput);
+            return out;
+        }
+        let last = out[(out.len() as i64 - 1) as usize].clone();
+        if !is_failure(last.clone()) && !is_end(last.clone()) {
+            out.push(HttpEvent::NeedMoreInput);
+        }
+        return out;
+    }
+
+    // The peer closed. A body that ran until close becomes `MessageEnd` here; a
+    // message that was still mid-header stays incomplete, because a truncated
+    // header block is not a message.
+    pub fn finish(&mut self) -> Vec<HttpEvent> {
+        let mut out: Vec<HttpEvent> = Vec::new();
+        if self.phase == PH_FAILED {
+            return self.failed_events();
+        }
+        if self.phase == PH_TILL_CLOSE {
+            self.reset_message();
+            out.push(HttpEvent::MessageEnd);
+            return out;
+        }
+        if self.phase == PH_STATUS && self.buffered() == 0 {
+            return out;
+        }
+        self.fail(
+            "truncated".to_string(),
+            "connection closed before the message ended".to_string(),
+        );
+        return self.failed_events();
+    }
+
+    pub fn current_phase(&self) -> i64 {
+        return self.phase;
+    }
+
+    pub fn is_failed(&self) -> bool {
+        return self.phase == PH_FAILED;
+    }
+
+    // True when no partial message is buffered: a connection in this state can
+    // be reused without losing a byte.
+    pub fn is_idle(&self) -> bool {
+        if self.phase != PH_STATUS {
+            return false;
+        }
+        return self.buffered() == 0;
+    }
+
+    pub fn body_bytes(&self) -> i64 {
+        return self.total_body;
+    }
+
+    pub fn status_code(&self) -> i64 {
+        return self.last_status;
+    }
+
+    pub fn last_problem(&self) -> Problem {
+        return self.problem.clone();
+    }
+}
+
+// -- queries on events ----------------------------------------------------
+
+pub fn is_failure(event: HttpEvent) -> bool {
+    let name = event_name(event);
+    return name == "failed".to_string();
+}
+
+pub fn is_end(event: HttpEvent) -> bool {
+    let name = event_name(event);
+    return name == "message-end".to_string();
+}
+
+pub fn event_name(event: HttpEvent) -> String {
+    let name = match event {
+        HttpEvent::NeedMoreInput => "need-more-input".to_string(),
+        HttpEvent::Status(_) => "status".to_string(),
+        HttpEvent::Header(_) => "header".to_string(),
+        HttpEvent::HeadersEnd => "headers-end".to_string(),
+        HttpEvent::Body(_) => "body".to_string(),
+        HttpEvent::Trailer(_) => "trailer".to_string(),
+        HttpEvent::MessageEnd => "message-end".to_string(),
+        HttpEvent::Failed(_) => "failed".to_string(),
+    };
+    return name;
+}
+
+pub fn phase_name(parser: Parser) -> String {
+    let phase = parser.current_phase();
+    if phase == PH_STATUS {
+        return "status".to_string();
+    }
+    if phase == PH_HEADERS {
+        return "headers".to_string();
+    }
+    if phase == PH_BODY_LEN {
+        return "body".to_string();
+    }
+    if phase == PH_CHUNK_SIZE {
+        return "chunk-size".to_string();
+    }
+    if phase == PH_CHUNK_DATA {
+        return "chunk-data".to_string();
+    }
+    if phase == PH_CHUNK_CRLF {
+        return "chunk-crlf".to_string();
+    }
+    if phase == PH_TRAILER {
+        return "trailer".to_string();
+    }
+    if phase == PH_TILL_CLOSE {
+        return "till-close".to_string();
+    }
+    if phase == PH_DONE {
+        return "done".to_string();
+    }
+    return "failed".to_string();
+}
+
+// Compare a header name without caring about case.
+pub fn header_name_is(pair: HeaderPair, name: String) -> bool {
+    return hc_lower(pair.name.clone()) == hc_lower(name);
+}
+
+// The value of the first header called `name`, or None.
+pub fn header_value(headers: Vec<HeaderPair>, name: String) -> Option<String> {
+    let wanted = hc_lower(name.clone());
+    let mut i = 0;
+    while i < (headers.len() as i64) {
+        let pair = headers[i as usize].clone();
+        if hc_lower(pair.name.clone()) == wanted {
+            return Some(pair.value.clone());
+        }
+        i = i + 1;
+    }
+    return None;
+}
+
+// -- request side ---------------------------------------------------------
+
+// The head of a request, CRLF terminated, without a body. `Host` is the caller's
+// job: this layer does not resolve names, so it cannot fill it in.
+pub fn encode_request_head(method: String, target: String, headers: Vec<HeaderPair>) -> String {
+    let mut out = format!("{} {} HTTP/1.1\r\n", hc_upper(method), target);
+    let mut i = 0;
+    while i < (headers.len() as i64) {
+        let pair = headers[i as usize].clone();
+        out = format!("{}: {}\r\n", format!("{}{}", out, pair.name), pair.value);
+        i = i + 1;
+    }
+    out = format!("{}\r\n", out);
+    return out;
+}
+
+// One chunk of a chunked body. `data` must not be empty; a zero-length chunk is
+// the terminator, not a chunk.
+pub fn encode_chunk(data: String) -> String {
+    let size = hc_hex_text(hc_len(data.clone()));
+    return format!("{}\r\n{}\r\n", size, data);
+}
+
+pub fn encode_last_chunk() -> String {
+    return "0\r\n\r\n".to_string();
+}
+
+// A complete chunked body for callers that already hold all of it.
+pub fn encode_chunked_body(data: String) -> String {
+    if hc_len(data.clone()) == 0 {
+        return encode_last_chunk();
+    }
+    return format!("{}{}", encode_chunk(data), encode_last_chunk());
+}
+
+// `Content-Length` value accepted by this parser, or -1 when it is not one.
+pub fn parse_content_length(value: String) -> i64 {
+    return hc_parse_count(hc_trim(value));
+}
+
+// True when `value` announces chunked, case-insensitively and regardless of any
+// other coding listed before it.
+pub fn states_chunked(value: String) -> bool {
+    return hc_contains(hc_lower(value), "chunked".to_string());
+}
