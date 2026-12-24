@@ -8730,3 +8730,72 @@ single-quoted string, over a sequence, and over seven refusal cases.
 - Gen-template: none
 - Template-note: `stdlib/yaml.poly` avoids the problem by returning `Vec<Entry>` and using free functions (`lookup`, `has_key`, `stringify_entries`); `tests/test_stdlib.py::test_yaml_parses_flat_documents` would start failing if the wrapper came back, which is the signal that the lane was fixed
 <!-- END BUG -->
+
+## An LLM client the language can call, and the four things that blocked it
+
+`std:llm` is the chat-completion protocol layer: it renders an
+OpenAI-compatible request body, reads the reply, and reports a typed failure. It
+opens no socket. The transport is a parameter —
+`send: fn(String) -> Result<String, String>` — because the four lanes share only
+`__fs_*` and `__time_*` as host seams, and a module that called a network
+primitive directly would need one new seam per lane and could not be tested
+without a live endpoint. A caller with an HTTP client passes a closure over it, a
+test passes a literal, a lane with no network passes one that returns `Err`. The
+module cannot tell the difference, so the lanes agree by construction rather than
+by four parallel implementations that drift.
+
+`LlmError` has three variants and they mean three different things:
+`Transport(String)` when `send` itself failed, `BadResponse(String)` when the
+body arrived but did not parse or carried an error object, `BadRequest(String)`
+when the request was refused before `send` was called — an empty message list,
+for instance, so a caller cannot spend a request the endpoint would reject.
+
+`LlmResponse::truncated()` is the reason `finish_reason` is kept rather than
+dropped at parse time: a reply that stopped at the token limit is
+indistinguishable from a complete one if the caller only reads `text()`.
+
+Writing it surfaced four defects, three of them in the compiler:
+
+<!-- BUG: zig-char-literal-not-escaped -->
+- Area: Zig backend (`zig/backend.py`), `LitChar` emission
+- Symptom: any character literal reaching Zig was written as `'<value>'`, so `'\\'` came out as `'\'` and Zig rejected the unit with "character literal contains invalid byte"
+- Root: the emitter spliced the literal's value into quotes without applying Zig's escape table, while the string-literal path already escaped
+- Fixed: true
+- Fix: `_CHAR_ESCAPES` plus `_quote_char()` mirror the string escaper for the five characters Zig spells differently (`\\`, `'`, `\n`, `\r`, `\t`) and emit `\xNN` for other bytes; `tests/test_zig_char_literal.py` pins each case without needing a Zig toolchain
+- Note-section: An LLM client the language can call, and the four things that blocked it
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: zig-has-no-chars-lowering -->
+- Area: Zig backend (`zig/backend.py`), `String::chars()`
+- Symptom: `text.chars()` is emitted verbatim into the generated Zig, so the unit fails with "no field or member function named 'chars' in '[]const u8'" — `std:llm` cannot build on this lane, although it runs on the reference lane
+- Root: the Zig string is `[]const u8` and the backend has no char-view lowering (neither a struct that indexes codepoints nor a rewrite of the consuming loop); `str_utils.poly` avoids the method, so nothing caught it
+- Fixed: false
+- Note-section: An LLM client the language can call, and the four things that blocked it
+- Gen-template: none
+- Template-note: recorded as `zig-1` in `docs/skipped-items.md`; the module header states the lane status instead of implying parity, and `stdlib/llm.poly` starts building on Zig the moment `.chars()` lowers
+<!-- END BUG -->
+
+<!-- BUG: string-push-char-unknown-method -->
+- Area: Python lane (`backends/python/translator.py`), `String::push`
+- Symptom: `let mut s = String::new(); s.push('x');` fails at run time with `unknown method or field on this value`, with or without an explicit `: String` annotation, whether the argument is a literal or an indexed character, and whether the result is printed or returned
+- Root: `String` is Python `str`, which has no `push`; the method table lists `push` for `Vec` only and method resolution does not redirect it for `String`
+- Fixed: false
+- Note-section: An LLM client the language can call, and the four things that blocked it
+- Gen-template: none
+- Template-note: `stdlib/llm.poly` accumulates with `format!("{}{}", out, ch)` instead, which every lane lowers; `stdlib/yaml.poly` reaches the same shape from the other side — its `unquote` no longer pushes characters, which is why a quoted scalar parses even though `String::push` is broken
+<!-- END BUG -->
+
+The fourth was a design rule rather than a defect: a struct field and a method of
+the same name share one namespace on the Python lane (see
+`field-shadows-method`), so `LlmResponse` carries `body_text`, `model_name`,
+`reason_text`, `prompt_count`, `completion_count` and `raw_body` behind the
+getters `text()`, `model()`, `finish_reason()`, `prompt_tokens()`,
+`completion_tokens()` and `raw()`.
+
+`tests/test_stdlib_llm.py` runs real Polyglot programs and checks the request
+body with `json.loads` rather than by substring, so a field that is rendered
+wrong cannot pass: omitted fields stay omitted, `temperature` is rendered at
+milli precision (including `1.005`, which a float formatter would print as
+`1.0049999999999999`), quotes and newlines survive a round trip, and a reply with
+`finish_reason: "length"` is the only one reported as truncated.

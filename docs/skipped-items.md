@@ -28,6 +28,7 @@ not belong here.
 | 243 | `.await` inside closures | The closure body has no suspended frame, and async closures (242) would have to exist before an `.await` inside one means anything. | Precondition: 242. |
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
 | fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). | Precondition: width-aware arithmetic in the shared IR — the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
+| zig-1 | `String::chars()` in the Zig lane | The Zig string is `[]const u8`, and the backend emits `text.chars()` verbatim, so a unit that walks characters fails to compile there with "no field or member function named 'chars'". The reference lane lowers the same call. | Precondition: a char-view lowering in `zig/backend.py` — an indexable codepoint view over the byte slice, or a rewrite of the consuming loop into byte iteration. `stdlib/llm.poly` is the first module that needs it. |
 
 ## Audit, 2026-12-06
 

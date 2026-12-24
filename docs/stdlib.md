@@ -18,6 +18,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `path` | lexical path helpers |
 | `fmt` | `Display` and `Debug` traits |
 | `yaml` | flat YAML mappings and sequences of scalars |
+| `llm` | chat-completion request/response protocol, transport left to the caller |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -75,6 +76,41 @@ block scalars, `---`/`...` document markers, unknown escapes, and integers
 outside `i64` (`-9223372036854775808` is accepted; `9223372036854775808` is
 not). Comments are whole-line `#` only; there is no inline comment stripping,
 so `a: b # c` keeps `# c` as part of the value.
+
+## `llm`
+
+`llm` is the request/response shape of an OpenAI-compatible chat endpoint, with
+the transport left outside the language. Every function that performs IO takes
+
+```poly
+send: fn(String) -> Result<String, String>
+```
+
+which receives the request body and returns the response body — a caller with an
+HTTP client passes a closure over it, a test passes a literal, a lane with no
+network passes one that returns `Err`. The module opens no socket, reads no
+environment variable and holds no key of its own.
+
+`Message::system`/`user`/`assistant` build the roles; `LlmConfig::new` then
+`with_key`, `with_temperature(milli)` (thousandths of a unit, so `1000` is `1.0`
+and no float formatter can round `1.005` down) and `with_max_tokens` describe the
+call. `build_chat_request` and `build_completion_request` render the body and
+never fail; `parse_chat_response` is total — every input, including `""` and
+`"{}"`, returns a value or an `LlmError`, never a half-filled response.
+
+`LlmError` separates three failures a caller handles differently:
+`Transport(String)` when `send` itself failed, `BadResponse(String)` when the
+body arrived but did not parse or carried an error object, and `BadRequest(String)`
+when the request was refused before `send` was called — an empty message list, for
+instance, so a caller cannot spend a request the endpoint would reject.
+`LlmResponse::truncated()` reports `finish_reason` of `length`, so a reply cut off
+at the token limit is not read as complete.
+
+Lane status: this module runs on the reference (Python) lane today. The Zig lane
+has no lowering for `text.chars()` and fails to compile it — recorded as `zig-1`
+in `docs/skipped-items.md`. Because the transport is a parameter and not a seam,
+nothing in this module assumes a network: the gap above is the only thing between
+`llm` and the Zig lane.
 
 ## Notes
 

@@ -1,0 +1,697 @@
+// std:llm — chat-completion protocol layer, with the transport left to the caller.
+//
+// What this module is: the request/response shape of an OpenAI-compatible chat
+// endpoint. It builds the request body, and it reads the reply the endpoint
+// sends back. That is all. It opens no socket, reads no environment variable and
+// holds no key of its own.
+//
+// Why the transport is a parameter: the four lanes (reference/Python,
+// Rust/PyO3, C99, Zig) share the host seams `__fs_*` and `__time_*` and nothing
+// else, so a module that called a network primitive directly would have to add
+// one seam per lane and would then be untestable without a live endpoint. Every
+// function here that performs IO takes
+//
+//     send: fn(String) -> Result<String, String>
+//
+// which receives the request body and returns the response body. A caller that
+// already has an HTTP client passes a closure over it; a test passes a literal;
+// a lane with no network passes a closure that returns `Err`. Nothing in this
+// file knows the difference, so all four lanes agree by construction.
+//
+// Implementation note, so the next reader does not "simplify" it back:
+// `String::push(char)` does not lower on the Python lane today (it reports
+// "unknown method or field" at run time), and a `Vec<char>` parameter does not
+// round-trip either. Text is therefore accumulated with `format!("{}{}", …)`
+// and characters are reached through the `text.chars()` view.
+//
+// Lane status, stated rather than implied. `text.chars()` is proved by
+// `str_utils.poly` on the reference lane. The Zig lane has no lowering for it
+// and emits `text.chars()` verbatim, which Zig rejects with "no field or member
+// function named 'chars'", so this module runs on the reference Python lane
+// today and does not yet build on Zig. That is a backend gap, not a semantic
+// difference between lanes; it is recorded in docs/skipped-items.md.
+//
+// Safety tiers, stated once so the names are not read as synonyms:
+//
+//   * `build_chat_request` never fails. It renders whatever it is given; a
+//     message list that is empty is rendered as an empty array, because that is
+//     what the wire format says and refusing here would move a request-shape
+//     decision into a string builder.
+//   * `parse_chat_response` is total: every input, including `""` and `"{}"`,
+//     returns a value or an `LlmError`. It never panics and never returns a
+//     half-filled response.
+//   * `chat` and `complete` refuse an empty message list with
+//     `LlmError::BadRequest` before any transport call is made, so a caller
+//     cannot spend a request that the endpoint would reject.
+//   * There is no `*_unchecked` variant in this module. A parse that would have
+//     to guess is an error, and the error names what was missing.
+
+// The three ways a call can fail. A transport failure keeps the reason string
+// the caller's transport produced, unchanged; a shape failure keeps a sentence
+// that names what was missing.
+pub enum LlmError {
+    Transport(String),
+    BadRequest(String),
+    BadResponse(String),
+}
+
+// One turn of a conversation. `role` is not validated: endpoints differ on
+// which role names they accept, and refusing one here would silently forbid a
+// model this module has never heard of.
+pub struct Message {
+    role_text: String,
+    content_text: String,
+}
+
+impl Message {
+    pub fn new(role: String, content: String) -> Message {
+        Message { role_text: role, content_text: content }
+    }
+
+    // The three roles every OpenAI-compatible endpoint accepts.
+    pub fn system(content: String) -> Message {
+        Message { role_text: "system".to_string(), content_text: content }
+    }
+
+    pub fn user(content: String) -> Message {
+        Message { role_text: "user".to_string(), content_text: content }
+    }
+
+    pub fn assistant(content: String) -> Message {
+        Message { role_text: "assistant".to_string(), content_text: content }
+    }
+
+    pub fn role(&self) -> String {
+        self.role_text.clone()
+    }
+
+    pub fn content(&self) -> String {
+        self.content_text.clone()
+    }
+}
+
+// Everything a request needs, and nothing a request does not need.
+//
+// `temperature_milli` is thousandths of a degree (700 is 0.7) and `max_tokens`
+// is a count; both are integers because the lanes disagree on float formatting
+// today. `max_tokens == 0` means "omit the field", which is the only way to say
+// "use the server default". `temperature_milli == 0` likewise omits the field.
+pub struct LlmConfig {
+    endpoint_text: String,
+    model_text: String,
+    key_text: Option<String>,
+    temperature_milli: i64,
+    max_tokens: i64,
+}
+
+impl LlmConfig {
+    pub fn new(endpoint: String, model: String) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: endpoint,
+            model_text: model,
+            key_text: None,
+            temperature_milli: 0,
+            max_tokens: 0,
+        }
+    }
+
+    pub fn with_key(&self, key: String) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: Some(key),
+            temperature_milli: self.temperature_milli,
+            max_tokens: self.max_tokens,
+        }
+    }
+
+    // `milli` is thousandths of a degree: 700 is 0.7. Negatives and values
+    // above 2000 are kept as given; an endpoint that dislikes them refuses the
+    // request, and that refusal is the caller's to read.
+    pub fn with_temperature(&self, milli: i64) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: milli,
+            max_tokens: self.max_tokens,
+        }
+    }
+
+    pub fn with_max_tokens(&self, tokens: i64) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            max_tokens: tokens,
+        }
+    }
+
+    pub fn endpoint(&self) -> String {
+        self.endpoint_text.clone()
+    }
+
+    pub fn model(&self) -> String {
+        self.model_text.clone()
+    }
+
+    // The key, when one was set. `None` is not an error: a local endpoint has
+    // no key, and `build_chat_request` simply omits the field.
+    pub fn key(&self) -> Option<String> {
+        self.key_text.clone()
+    }
+
+    // Read by `build_chat_request`; a getter, not a public field, so the
+    // module keeps one place that knows the sentinel value.
+    pub fn temperature(&self) -> i64 {
+        self.temperature_milli
+    }
+
+    pub fn token_limit(&self) -> i64 {
+        self.max_tokens
+    }
+}
+
+// One assistant reply that was read successfully.
+//
+// `raw` is the body the transport returned, kept so a caller can audit a parse
+// without a second request. The token counters are 0 when the endpoint did not
+// send a `usage` block, which is not an error: some servers omit it.
+pub struct LlmResponse {
+    body_text: String,
+    model_name: String,
+    reason_text: Option<String>,
+    prompt_count: i64,
+    completion_count: i64,
+    raw_body: String,
+}
+
+impl LlmResponse {
+    pub fn text(&self) -> String {
+        self.body_text.clone()
+    }
+
+    pub fn model(&self) -> String {
+        self.model_name.clone()
+    }
+
+    // `None` when the reply carried no `finish_reason`, which happens on
+    // streamed and on truncated replies.
+    pub fn finish_reason(&self) -> Option<String> {
+        self.reason_text.clone()
+    }
+
+    pub fn prompt_tokens(&self) -> i64 {
+        self.prompt_count
+    }
+
+    pub fn completion_tokens(&self) -> i64 {
+        self.completion_count
+    }
+
+    pub fn raw(&self) -> String {
+        self.raw_body.clone()
+    }
+
+    // True when the endpoint said the reply was cut off by the token budget.
+    // An absent reason is not a truncation.
+    pub fn truncated(&self) -> bool {
+        match self.reason_text.clone() {
+            Some(reason) => reason == "length".to_string(),
+            None => false,
+        }
+    }
+}
+
+// -- text helpers ---------------------------------------------------------
+
+// The characters of `text` between `start` (inclusive) and `end` (exclusive),
+// as a character range rather than a byte range. Out-of-range bounds clamp.
+fn slice_text(text: String, start: i64, end: i64) -> String {
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut index = 0;
+    while index < chars.len() {
+        if index >= start {
+            if index < end {
+                out = format!("{}{}", out, chars[index]);
+            }
+        }
+        index = index + 1;
+    }
+    out
+}
+
+// Escape only what JSON requires. The replacements run backslash-first so a
+// backslash introduced by a later step is never escaped twice.
+fn escape_json(text: String) -> String {
+    let mut out = text.replace("\\".to_string(), "\\\\".to_string());
+    out = out.replace("\"".to_string(), "\\\"".to_string());
+    out = out.replace("\n".to_string(), "\\n".to_string());
+    out = out.replace("\r".to_string(), "\\r".to_string());
+    out = out.replace("\t".to_string(), "\\t".to_string());
+    out
+}
+
+fn quote(text: String) -> String {
+    format!("\"{}\"", escape_json(text))
+}
+
+// Unescape the subset `escape_json` produces. An unknown escape keeps its
+// backslash, so a round trip never invents a character.
+fn unescape_json(text: String) -> String {
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' {
+            if index + 1 < chars.len() {
+                let next = chars[index + 1];
+                if next == '"' {
+                    out = format!("{}{}", out, '"');
+                } else if next == '\\' {
+                    out = format!("{}{}", out, '\\');
+                } else if next == 'n' {
+                    out = format!("{}{}", out, '\n');
+                } else if next == 'r' {
+                    out = format!("{}{}", out, '\r');
+                } else if next == 't' {
+                    out = format!("{}{}", out, '\t');
+                } else if next == '/' {
+                    out = format!("{}{}", out, '/');
+                } else {
+                    out = format!("{}{}", out, '\\');
+                    out = format!("{}{}", out, next);
+                }
+                index = index + 2;
+            } else {
+                out = format!("{}{}", out, '\\');
+                index = index + 1;
+            }
+        } else {
+            out = format!("{}{}", out, ch);
+            index = index + 1;
+        }
+    }
+    out
+}
+
+// A number rendered for JSON. `milli` thousandths become a decimal with at most
+// three places and no trailing zeros, so 700 is `0.7`, 1000 is `1`, and 0 is
+// `0`. This is done by hand because the lanes format floats differently.
+fn render_milli(milli: i64) -> String {
+    if milli == 0 {
+        return "0".to_string();
+    }
+    let negative = milli < 0;
+    let mut value = milli;
+    if negative {
+        value = 0 - value;
+    }
+    let whole = value / 1000;
+    let fraction = value % 1000;
+    let sign = if negative { "-".to_string() } else { "".to_string() };
+    if fraction == 0 {
+        return format!("{}{}", sign, whole);
+    }
+    let mut digits = format!("{}", fraction);
+    if fraction < 10 {
+        digits = format!("00{}", fraction);
+    } else if fraction < 100 {
+        digits = format!("0{}", fraction);
+    }
+    let chars = digits.chars();
+    let mut end: i64 = chars.len() as i64;
+    while end > 1 {
+        if chars[(end - 1) as usize] == '0' {
+            end = end - 1;
+        } else {
+            break;
+        }
+    }
+    format!("{}{}.{}", sign, whole, slice_text(digits, 0, end))
+}
+
+// Join without `Vec::join`, which the Zig backend does not lower today.
+fn join_text(parts: Vec<String>, separator: String) -> String {
+    let mut out = "".to_string();
+    let mut index = 0;
+    for part in parts {
+        if index > 0 {
+            out = format!("{}{}", out, separator);
+        }
+        out = format!("{}{}", out, part);
+        index = index + 1;
+    }
+    out
+}
+
+// -- request --------------------------------------------------------------
+
+// Render one message as a JSON object. Field order is fixed so two runs
+// produce byte-identical bodies, which is what makes a request snapshot
+// testable.
+fn render_message(message: Message) -> String {
+    format!(
+        "{{\"role\":{},\"content\":{}}}",
+        quote(message.role()),
+        quote(message.content())
+    )
+}
+
+// The request body for `POST /v1/chat/completions`.
+//
+// Boundary behaviour: an empty message list renders `"messages":[]` rather than
+// failing; the endpoint is the authority on whether that is acceptable.
+// `max_tokens` and `temperature` are omitted when they were never set, so the
+// body carries no field the caller did not ask for.
+pub fn build_chat_request(config: LlmConfig, messages: Vec<Message>) -> String {
+    let mut rendered: Vec<String> = Vec::new();
+    for message in messages {
+        rendered.push(render_message(message));
+    }
+    let joined = join_text(rendered, ",".to_string());
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(format!("{{\"model\":{}", quote(config.model())));
+    parts.push(format!("\"messages\":[{}]", joined));
+    if config.temperature() != 0 {
+        parts.push(format!("\"temperature\":{}", render_milli(config.temperature())));
+    }
+    if config.token_limit() > 0 {
+        parts.push(format!("\"max_tokens\":{}", config.token_limit()));
+    }
+    parts.push("\"stream\":false".to_string());
+    format!("{}}}", join_text(parts, ",".to_string()))
+}
+
+// The same body for a single prompt, as one user message.
+pub fn build_completion_request(config: LlmConfig, prompt: String) -> String {
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user(prompt));
+    build_chat_request(config, messages)
+}
+
+// -- response -------------------------------------------------------------
+
+// Where a scan stopped: the text it captured and the index just past it.
+struct Scan {
+    value: String,
+    next: i64,
+    found: bool,
+}
+
+fn skip_ws(text: String, from: i64) -> i64 {
+    let chars = text.chars();
+    let limit: i64 = chars.len() as i64;
+    let mut index = from;
+    while index < limit {
+        let ch = chars[index as usize];
+        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+            index = index + 1;
+        } else {
+            break;
+        }
+    }
+    index
+}
+
+// Read a JSON string starting at the opening quote.
+fn scan_string(text: String, from: i64) -> Scan {
+    let chars = text.chars();
+    let limit: i64 = chars.len() as i64;
+    let mut index = from + 1;
+    let mut body = "".to_string();
+    while index < limit {
+        let ch = chars[index as usize];
+        if ch == '\\' && index + 1 < limit {
+            body = format!("{}{}", body, ch);
+            body = format!("{}{}", body, chars[(index + 1) as usize]);
+            index = index + 2;
+            continue;
+        }
+        if ch == '"' {
+            return Scan { value: unescape_json(body), next: index + 1, found: true };
+        }
+        body = format!("{}{}", body, ch);
+        index = index + 1;
+    }
+    Scan { value: "".to_string(), next: from, found: false }
+}
+
+// Read a bare token (number, `true`, `false`, `null`) up to the next delimiter.
+fn scan_token(text: String, from: i64) -> Scan {
+    let chars = text.chars();
+    let limit: i64 = chars.len() as i64;
+    let mut index = from;
+    let mut body = "".to_string();
+    while index < limit {
+        let ch = chars[index as usize];
+        if ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
+            break;
+        }
+        body = format!("{}{}", body, ch);
+        index = index + 1;
+    }
+    if index == from {
+        return Scan { value: "".to_string(), next: from, found: false };
+    }
+    Scan { value: body, next: index, found: true }
+}
+
+// True when `needle` sits at `at`. Compared character by character because the
+// lanes have no common substring primitive.
+fn matches_at(text: String, at: i64, needle: String) -> bool {
+    let chars = text.chars();
+    let target = needle.chars();
+    let limit: i64 = chars.len() as i64;
+    let width: i64 = target.len() as i64;
+    if at < 0 {
+        return false;
+    }
+    if at + width > limit {
+        return false;
+    }
+    let mut offset = 0;
+    while offset < width {
+        if chars[(at + offset) as usize] != target[offset as usize] {
+            return false;
+        }
+        offset = offset + 1;
+    }
+    true
+}
+
+// Find `"key"` and return the value that follows it.
+//
+// The scan is deliberately literal: it looks for the quoted key, then a colon,
+// then either a string (returned unescaped) or a bare token. An object or array
+// value returns `"{"` or `"["`, which is enough for presence tests and is what
+// a caller checking `error` needs. A key that appears twice yields the first,
+// which is the same rule every JSON parser uses.
+fn find_field(body: String, key: String) -> Option<String> {
+    let chars = body.chars();
+    let limit: i64 = chars.len() as i64;
+    let needle = format!("\"{}\"", key);
+    let width: i64 = needle.chars().len() as i64;
+    let mut index = 0;
+    while index < limit {
+        if matches_at(body.clone(), index, needle.clone()) {
+            let mut cursor = skip_ws(body.clone(), index + width);
+            if cursor < limit {
+                if chars[cursor as usize] == ':' {
+                    cursor = skip_ws(body.clone(), cursor + 1);
+                    if cursor < limit {
+                        if chars[cursor as usize] == '"' {
+                            let scan = scan_string(body.clone(), cursor);
+                            if scan.found {
+                                return Some(scan.value);
+                            }
+                            return None;
+                        }
+                        let scan = scan_token(body.clone(), cursor);
+                        if scan.found {
+                            return Some(scan.value);
+                        }
+                        return None;
+                    }
+                    return None;
+                }
+            }
+        }
+        index = index + 1;
+    }
+    None
+}
+
+// Parse a decimal integer, or `None`. Only `-`/`+` and digits are accepted; a
+// token like `1e3` is refused rather than rounded, because a token count is
+// never exponential in practice and guessing would hide a changed protocol.
+pub fn parse_count(text: String) -> Option<i64> {
+    let chars = text.chars();
+    if chars.len() == 0 {
+        return None;
+    }
+    let mut index = 0;
+    let mut negative = false;
+    if chars[0] == '-' || chars[0] == '+' {
+        negative = chars[0] == '-';
+        index = 1;
+    }
+    if index >= chars.len() {
+        return None;
+    }
+    let mut total: i64 = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        let mut digit: i64 = 0 - 1;
+        if ch == '0' {
+            digit = 0;
+        } else if ch == '1' {
+            digit = 1;
+        } else if ch == '2' {
+            digit = 2;
+        } else if ch == '3' {
+            digit = 3;
+        } else if ch == '4' {
+            digit = 4;
+        } else if ch == '5' {
+            digit = 5;
+        } else if ch == '6' {
+            digit = 6;
+        } else if ch == '7' {
+            digit = 7;
+        } else if ch == '8' {
+            digit = 8;
+        } else if ch == '9' {
+            digit = 9;
+        }
+        if digit < 0 {
+            return None;
+        }
+        total = total * 10 + digit;
+        index = index + 1;
+    }
+    if negative {
+        return Some(0 - total);
+    }
+    Some(total)
+}
+
+// Read a chat-completion reply.
+//
+// What it accepts: the OpenAI shape, `{"model":…,"choices":[{"message":
+// {"content":…},"finish_reason":…}],"usage":{…}}`, with fields in any order and
+// unknown fields ignored.
+//
+// What it refuses, naming the reason: an empty body, a body that reports an
+// error object (carrying that object's `message`, or the body when there is no
+// message field), and a body with no `content`.
+pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
+    if body.is_empty() {
+        return Err(LlmError::BadResponse("empty response body".to_string()));
+    }
+    let failure = find_field(body.clone(), "error".to_string());
+    if failure.is_some() {
+        let detail = match find_field(body.clone(), "message".to_string()) {
+            Some(message) => message,
+            None => body.clone(),
+        };
+        return Err(LlmError::BadResponse(detail));
+    }
+    let content = find_field(body.clone(), "content".to_string());
+    if content.is_none() {
+        return Err(LlmError::BadResponse("response carries no content".to_string()));
+    }
+    let text = content.unwrap();
+    let model = match find_field(body.clone(), "model".to_string()) {
+        Some(value) => value,
+        None => "".to_string(),
+    };
+    let finish_reason = find_field(body.clone(), "finish_reason".to_string());
+    let prompt_tokens = match find_field(body.clone(), "prompt_tokens".to_string()) {
+        Some(value) => match parse_count(value) {
+            Some(count) => count,
+            None => 0,
+        },
+        None => 0,
+    };
+    let completion_tokens = match find_field(body.clone(), "completion_tokens".to_string()) {
+        Some(value) => match parse_count(value) {
+            Some(count) => count,
+            None => 0,
+        },
+        None => 0,
+    };
+    Ok(LlmResponse {
+        body_text: text,
+        model_name: model,
+        reason_text: finish_reason,
+        prompt_count: prompt_tokens,
+        completion_count: completion_tokens,
+        raw_body: body,
+    })
+}
+
+// -- calls ----------------------------------------------------------------
+
+// Send `messages` to the endpoint behind `send` and read the reply.
+//
+// The transport contract, stated exactly: `send` receives one string (the
+// request body) and returns `Ok(body)` for any HTTP status the caller considers
+// a reply, or `Err(reason)` for a failure it wants surfaced as
+// `LlmError::Transport`. This module does not know about status codes; a caller
+// that wants a 4xx body parsed into `BadResponse` should return it as `Ok` and
+// let `parse_chat_response` do the work, which is why that path is separate.
+//
+// Boundary behaviour: an empty message list is refused with
+// `LlmError::BadRequest` before `send` is called.
+pub fn chat(
+    config: LlmConfig,
+    messages: Vec<Message>,
+    send: fn(String) -> Result<String, String>,
+) -> Result<LlmResponse, LlmError> {
+    if messages.is_empty() {
+        return Err(LlmError::BadRequest("no messages to send".to_string()));
+    }
+    let body = build_chat_request(config, messages);
+    match send(body) {
+        Ok(raw) => parse_chat_response(raw),
+        Err(reason) => Err(LlmError::Transport(reason)),
+    }
+}
+
+// The one-shot form: a single user prompt.
+pub fn complete(
+    config: LlmConfig,
+    prompt: String,
+    send: fn(String) -> Result<String, String>,
+) -> Result<LlmResponse, LlmError> {
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user(prompt));
+    chat(config, messages, send)
+}
+
+// `chat` over a system prompt and a user prompt, in that order. Provided
+// because the two-message shape is the one every caller writes by hand.
+pub fn chat_with_system(
+    config: LlmConfig,
+    system: String,
+    user: String,
+    send: fn(String) -> Result<String, String>,
+) -> Result<LlmResponse, LlmError> {
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::system(system));
+    messages.push(Message::user(user));
+    chat(config, messages, send)
+}
+
+// A one-line rendering of an error, for a caller that only has println!.
+pub fn describe(problem: LlmError) -> String {
+    match problem {
+        LlmError::Transport(reason) => format!("transport: {}", reason),
+        LlmError::BadRequest(reason) => format!("bad request: {}", reason),
+        LlmError::BadResponse(reason) => format!("bad response: {}", reason),
+    }
+}
