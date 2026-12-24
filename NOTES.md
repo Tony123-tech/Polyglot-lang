@@ -9117,3 +9117,41 @@ know the word is reserved; the message would be better if it said so.
 callable bare, but `http_connection::reply_header(…)` from that program fails
 with `unknown name`. The prefix is registered for the module the program
 includes, not for its transitive includes.
+
+## JSON text, the host bridge and the match-arm return that is still refused in a nested expression
+
+`stdlib/json_text.poly` is a strict RFC 8259 reader and writer in the language,
+kept beside the `stdlib/json.poly` stub rather than replacing it. Three things
+had to be fixed before its tests passed. The `__chr` host seam was called inside
+`Parser` methods, where Python mangles `__chr` to `_Parser__chr`; a top-level
+`jt_chr` wrapper (the same rule `std:io` follows) keeps the seam out of the
+class body. `as_i64` refused `-9223372036854775808` because the overflow check
+used the positive bound for both signs; the negative bound is one larger and is
+now reachable only as the last digit of a negative number. And `MAX_DEPTH` was
+128, but the reference lane's recursive object parser uses several Python frames
+per level and hit the host recursion limit before the refusal could run at 128
+nested objects; it is now 64, so the refusal beats a stack overflow on both
+nested arrays and nested objects.
+
+Two limitations remain and are recorded in `docs/skipped-items.md` as `json-1`
+and `ret-1`:
+
+<!-- BUG: return-in-nested-value-match-arm -->
+- Area: `compiler/types/framework.py`, `backends/python/translator.py` (`_translate_match_expr`, `_block_valued`)
+- Symptom: `return` inside a `match` arm works in a tail `match`, a `let` initialiser, a `return` value and a statement, but a `match` in a nested value expression such as `g(match n { 0 => { return 1; } _ => { return 0; } })` is refused with `error[E003]: return cannot appear in a block expression`
+- Root: `translate_expr` lowers a value-position `match` to a Python lambda, and `_translate_block_expr` cannot put a `return` inside an expression; only the `let`, tail and `return` paths hoist the `match` to statements
+- Fixed: false
+- Note-section: JSON text, the host bridge and the match-arm return that is still refused in a nested expression
+- Gen-template: none
+- Template-note: the reference-lane regression tests in `tests/test_block_valued_branches.py` pin the hoisted forms; a generated case cannot cover the remaining nested-expression shape until the translator hoists every value-position match
+<!-- END BUG -->
+
+<!-- BUG: json-host-bridge-shadows-stdlib -->
+- Area: `backends/python/translator.py` call lowering and `stdlib/json.poly`
+- Symptom: `json::parse(..)` and `json::stringify(..)` run Python's `json` module, so edits to `stdlib/json.poly` are never used by `json::` calls
+- Root: call lowering rewrites `json::parse`/`json::stringify` (and `JSON::`) directly to `_json_parse`/`_json_encode` before any bundled module is resolved; `stdlib/json.poly` remains a stub that `json::` never reaches
+- Fixed: false
+- Note-section: JSON text, the host bridge and the match-arm return that is still refused in a nested expression
+- Gen-template: none
+- Template-note: `tests/test_tier3_batch_d.py` pins the host bridge's own accessor behaviour; proving which implementation a call resolved to needs an inspection of the lowering path, not a generated program
+<!-- END BUG -->
