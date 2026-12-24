@@ -8581,3 +8581,152 @@ recorded below rather than worked around silently.
 - Gen-template: none
 - Template-note: `test_insetting_past_the_edge_gives_an_empty_rect` binds the constructor to a local with a comment-free `let`, so it covers the clamp and not this
 <!-- END BUG -->
+
+## What a collections audit got right and wrong
+
+`stdlib/collections.poly` is the smallest of the stdlib modules and the one most
+likely to be audited by a model, because five containers in 340 lines look
+tractable. An audit arrived with one "compilation-level problem" and a list of
+nits. The compilation-level problem did not exist, and two of the nits could not
+be applied as written. What follows is the item-by-item result, because a
+plausible audit is more dangerous than an obviously wrong one.
+
+**The `HashMap` finding was wrong, and acting on it would have broken the
+parser.** The audit said `dict_from_pairs` referenced an undefined type and
+should be deleted or rewritten to return `Vec<(K, V)>`. `HashMap` is built in:
+`_CONTAINER_ALIASES` in `compiler/core/parser.py` maps `Map` onto it, and
+`docs/backends.md` lists it as supported on python and native. Worse, the parser
+lowers `{k => v for … in …}` directly onto a call to `dict_from_pairs`, and
+`compiler/analysis/monomorph.py` uses it as a generic seeding example. Deleting
+the function deletes dictionary comprehensions. It stays, with a comment saying
+what it is and pointing at `map_from_pairs` as the ordered, `Vec`-backed
+counterpart.
+
+That also corrected a belief of mine: the module does *not* need a dict literal.
+`{"a" => 1}` is a parse error in this language — `_dict_comprehension_ahead`
+sees the top-level `=>` and then demands `for`. Only the comprehension form
+exists, and it always lands on `dict_from_pairs`.
+
+**`pub` was the opposite case: not urgent, but right.** The audit said every
+method lacked `pub` and was therefore unusable outside the module. Through
+`include!("std:collections")` that is false, because the expansion is textual
+and lands in one scope; a private method is callable. Through the module path
+(`use polyglot::collections::Stack;`) the failure is `NotLowered`, from the
+backend, before `pub` is consulted. So `pub` gates nothing observable today. It
+is still correct to add: the other stdlib modules spell their surface `pub fn`,
+and the module path is where the compiler is heading. Every method now has it,
+and `test_every_container_method_is_pub` keeps it that way.
+
+**Renaming `SetI64`/`MapI64` to `Set`/`Map` is impossible.** The audit read the
+`I64` suffix as an inconsistency with `Stack` and `Queue`. Both names are
+already taken: the parser's container aliases turn `Set` into `HashSet` and `Map`
+into `HashMap` before the name ever resolves. The suffix is the reason those two
+containers exist under a distinct name at all, so it stays, and the module
+header now says so.
+
+**The field names needed changing, but not to what the audit proposed.** It
+called `map_keys`/`map_values` redundant and asked for `keys`/`values`. Those
+collide with the accessor methods of the same name. The field wins in the Python
+lane and the call becomes `TypeError: 'list' object is not callable` — at
+runtime, with `check` silent, which is recorded as a bug below. `key_order` and
+`value_order` say what the fields actually are (insertion order) and do not
+collide.
+
+**Two `insert`s that return different things are intentional.** `SetI64::insert`
+returns whether the value was absent; `MapI64::insert` returns the previous
+value. Both match their standard-library counterparts elsewhere, and each now
+cross-references the other in a comment so the next reader does not "fix" one
+into the other.
+
+**`Counter` did have a real duplicate.** `add` and `add_many` were implemented
+twice, in two separate `impl` blocks, and the two copies had to be kept in step
+by hand. They are now one block, `add` delegates to `add_many(key, 1)`, and the
+parallel-array invariant (`names` and `counts` are the same length, no duplicate
+names, every write goes through `add_many` or `remove`) is stated once at the top.
+`add_many` documented the case it had been silently permitting: a negative
+amount, which makes the counter a multiset with possibly negative counts, and
+`top_key` then returns the largest of them whatever its sign. `merge` takes its
+argument by value and consumes it; changing the signature to `&Counter` works,
+but is a breaking change to a published module for no behavioural gain, so the
+comment says "consumed — clone first if you need it after".
+
+**Complexity was undocumented and is now on every method.** Everything here is a
+`Vec` scan: `O(n)` for `insert`/`get`/`contains`/`remove` on all four containers,
+`O(1)` push for `Stack`, `O(n)` for `Queue::dequeue` because it shifts rather
+than keeping a head index, `O(n)` copies for every `to_vec`. The module is for
+short collections, and the header now says that instead of leaving the next
+caller to measure it.
+
+**Not done, and said instead of faked:** there is no iterator protocol for these
+structs. The language has no way to implement `IntoIterator` for a user type
+yet, so `for x in counter` cannot be spelled; `to_vec` returns a copy because
+there is no way to lend out a `&Vec` from behind `&self`. Both are in comments
+where a caller will look.
+
+<!-- BUG: field-shadows-method -->
+- Area: Python lane (`backends/python/translator.py`), member access; `check` accepts it
+- Symptom: a struct with a field `keys` and a method `keys()` compiles and then `b.keys()` raises `TypeError: 'list' object is not callable`, because the field access wins over the method
+- Root: member lookup is attribute lookup on the translated object; a field and a method share one namespace, and nothing rejects the collision at check time
+- Fixed: false
+- Note-section: What a collections audit got right and wrong
+- Gen-template: none
+- Template-note: `stdlib/collections.poly` avoids the collision by naming the fields `key_order`/`value_order`; a fix should diagnose it instead of leaving it to a runtime `TypeError`
+<!-- END BUG -->
+
+## A YAML module that did not lex, and the second rewrite
+
+`stdlib/yaml.poly` arrived in `b4dde44` as "minimal YAML API surface (reference
+lane, parser pending)". It never lexed: `Ok("\"\".to_string();` is a string
+literal with no closing quote, so `polyglot check stdlib/yaml.poly` failed at
+line 94 before any backend was reached. Nothing noticed, because nothing
+referenced it — not `tests/test_stdlib.py`'s `MODULES`, not `docs/stdlib.md`,
+not `prelude`, not one test. An unreferenced module is not covered by the suite
+even when the suite is green.
+
+A rewrite was drafted against that version and audited before merging. The audit
+found the class of defect that only shows up when the draft is actually compiled:
+
+- `bytes.pos()` — a method that does not exist in this language.
+- `fn reject unsupported(what: &str) -> !` — an identifier with a space in it.
+- `match chars.next() { ... }` nested inside another `match` arm, re-binding the
+  outer variable, so the "unknown escape" message printed the wrong character.
+- `Some(c) => ...` matched against an already-unwrapped `char`.
+- `parse::<i64>()` and `map_err`, neither of which the language has.
+- A dead `trimmed == ""` branch, and a `check_tab_indent` that no caller ever
+  invoked — tab indentation was documented as refused and never checked.
+- `&str` parameters, while every other stdlib module passes `String` by value.
+
+The draft also deleted the mapping and sequence branches while its header still
+promised them, which is a regression dressed as a fix. So the rewrite here is
+not that draft: the module was written again from the documented contract, and
+everything in the header is something the code does.
+
+What the module is now: `parse_map` returns `Vec<Entry>`, `parse_seq` returns
+`Vec<String>`, `parse` returns canonical text, `lookup`/`has_key` answer per key,
+`parse_scalar` normalises one value, `stringify_entries`/`stringify_seq` write it
+back. It refuses, with the line number, everything it does not read: indentation,
+tabs, nested blocks, flow collections, anchors, tags, block scalars, document
+markers, unknown escapes, and integers outside `i64`. Integer canonicalisation is
+done on the digit string rather than by arithmetic, so `-9223372036854775808`
+reads and `9223372036854775808` is rejected without any overflow path.
+
+Two things about the shape are compiler constraints, not taste. There is no
+`Document` wrapper: `parse_map` returns a `Vec` because a method call on a struct
+that came back through `Result` does not lower on the Python lane — `doc.len()`
+became Python's `len(doc)` and `doc.is_empty()` died inside on `self.items.len()`.
+And `Entry`'s fields are `key_text`/`value_text`, not `key`/`value`, because a
+field and a method of the same name collide (see the bug below).
+
+`tests/test_stdlib.py` now lists `yaml` in `MODULES` and runs a probe over a
+document with comments, a duplicate key, `+007`, `~`, an escaped string and a
+single-quoted string, over a sequence, and over seven refusal cases.
+
+<!-- BUG: struct-method-on-result-payload -->
+- Area: Python lane (`backends/python/translator.py`), method dispatch on a struct value that came out of `Result`/`Option`
+- Symptom: `let doc = parse_map(text)?; doc.len()` raises `TypeError: object of type 'Document' has no len()` — the call is emitted as Python's `len(doc)`; `doc.is_empty()`, whose body is `self.items.len() == 0`, fails the same way inside the method
+- Root: the receiver's struct type is not tracked through `?`/`unwrap`/`match`-binding, so a method named like a builtin (`len`) is lowered to the builtin, and `self` inside the method is not typed either
+- Fixed: false
+- Note-section: A YAML module that did not lex, and the second rewrite
+- Gen-template: none
+- Template-note: `stdlib/yaml.poly` avoids the problem by returning `Vec<Entry>` and using free functions (`lookup`, `has_key`, `stringify_entries`); `tests/test_stdlib.py::test_yaml_parses_flat_documents` would start failing if the wrapper came back, which is the signal that the lane was fixed
+<!-- END BUG -->
