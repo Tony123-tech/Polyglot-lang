@@ -45,8 +45,10 @@ pub enum Json {
 }
 
 // Deeper than this is a document nobody asked for; a refusal beats a stack
-// overflow.
-const MAX_DEPTH: i64 = 128;
+// overflow. Kept at 64 because the reference lane's recursive object parser
+// uses several Python frames per level and 128 levels reached the host's
+// recursion limit before this refusal could run.
+const MAX_DEPTH: i64 = 64;
 
 fn jt_is_digit(c: String) -> bool {
     if c == "" {
@@ -92,13 +94,19 @@ fn jt_hex_digit(value: i64) -> String {
     return table[value as usize].clone();
 }
 
+// Top-level wrapper keeps the double-underscore seam out of methods: Python
+// mangles a `__name` attribute inside a class body.
+fn jt_chr(code: i64) -> String {
+    return __chr(code);
+}
+
 // The code point of a one-character string, for the control characters
 // `stringify` has to escape. Everything above U+0020 is copied through, so the
 // walk is short; the language has no `as u32` on a character.
 fn jt_code_of(c: String) -> i64 {
     let mut i = 0;
     while i < 33 {
-        if __chr(i) == c {
+        if jt_chr(i) == c {
             return i;
         }
         i = i + 1;
@@ -305,23 +313,23 @@ impl Parser {
                     continue;
                 }
                 if escape == "b" {
-                    out = format!("{}{}", out, __chr(8));
+                    out = format!("{}{}", out, jt_chr(8));
                     continue;
                 }
                 if escape == "f" {
-                    out = format!("{}{}", out, __chr(12));
+                    out = format!("{}{}", out, jt_chr(12));
                     continue;
                 }
                 if escape == "n" {
-                    out = format!("{}{}", out, __chr(10));
+                    out = format!("{}{}", out, jt_chr(10));
                     continue;
                 }
                 if escape == "r" {
-                    out = format!("{}{}", out, __chr(13));
+                    out = format!("{}{}", out, jt_chr(13));
                     continue;
                 }
                 if escape == "t" {
-                    out = format!("{}{}", out, __chr(9));
+                    out = format!("{}{}", out, jt_chr(9));
                     continue;
                 }
                 if escape != "u" {
@@ -354,7 +362,7 @@ impl Parser {
                         );
                     }
                 }
-                let decoded = __chr(code);
+                let decoded = jt_chr(code);
                 if decoded == "" {
                     return Err(self.fail(format!("U+{:04X} is not a character", code)));
                 }
@@ -473,23 +481,23 @@ fn jt_escape(text: String) -> String {
             out = format!("{}{}", out, "\\\\");
             continue;
         }
-        if c == __chr(8) {
+        if c == jt_chr(8) {
             out = format!("{}{}", out, "\\b");
             continue;
         }
-        if c == __chr(12) {
+        if c == jt_chr(12) {
             out = format!("{}{}", out, "\\f");
             continue;
         }
-        if c == __chr(10) {
+        if c == jt_chr(10) {
             out = format!("{}{}", out, "\\n");
             continue;
         }
-        if c == __chr(13) {
+        if c == jt_chr(13) {
             out = format!("{}{}", out, "\\r");
             continue;
         }
-        if c == __chr(9) {
+        if c == jt_chr(9) {
             out = format!("{}{}", out, "\\t");
             continue;
         }
@@ -721,10 +729,15 @@ fn parse_i64(raw: String) -> Option<i64> {
         }
         let digit = jt_digit_value(c);
         // `acc * 10 + digit <= i64::MAX`, written so the check cannot overflow.
+        // The negative bound is one larger, so i64::MIN is reachable only as
+        // the final digit of a negative number.
         if acc > 922337203685477580 {
             return None;
         }
         if acc == 922337203685477580 && digit > 7 {
+            if negative && digit == 8 && i == total - 1 {
+                return Some(0 - 9223372036854775807 - 1);
+            }
             return None;
         }
         acc = acc * 10 + digit;
