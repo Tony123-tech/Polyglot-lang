@@ -59,6 +59,7 @@ from runtime.diagnostics import PillarError
 from tools import (
     fuzz_artifacts,
     fuzz_cache,
+    fuzz_engines,
     fuzz_history,
     fuzz_state,
     fuzz_targets,
@@ -1392,7 +1393,36 @@ def _main(argv: Sequence[str] | None = None) -> int:
         metavar="FILE",
         help="the campaign page to update (default: build/fuzz/history.json)",
     )
+    parser.add_argument(
+        "--backend",
+        choices=("inhouse", *fuzz_engines.BACKENDS),
+        default="inhouse",
+        help="which fuzzer to run; the default is this module's own generator",
+    )
+    parser.add_argument(
+        "--harvest",
+        type=int,
+        default=100,
+        metavar="N",
+        help="programs to generate for the grammarinator backend",
+    )
+    parser.add_argument(
+        "--schema",
+        type=Path,
+        metavar="FILE",
+        help="OpenAPI/GraphQL schema for the schemathesis backend",
+    )
     args = parser.parse_args(argv)
+    if args.backend != "inhouse":
+        return fuzz_engines.run(
+            args.backend,
+            seconds=args.seconds,
+            seed=args.seed,
+            artifacts=args.artifacts,
+            harvest=args.harvest,
+            schema=args.schema,
+            max_examples=args.cases,
+        )
     if args.replay is not None:
         return replay(
             args.replay, update_report=args.update_report, report_path=args.report

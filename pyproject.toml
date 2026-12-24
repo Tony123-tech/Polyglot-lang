@@ -89,6 +89,7 @@ markers = [
     "generated_heavy: marks optional generated grids that are too slow by default",
     "jit: needs the macOS Apple Silicon JIT backend",
     "integration: needs checkouts outside this repository",
+    "fuzz_property: a Hypothesis property asserting two lanes agree",
 ]
 # Tests are independent, so the default run fans out across all cores
 # (pytest-xdist is a dev dependency). `--dist worksteal` hands idle workers

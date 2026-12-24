@@ -9024,3 +9024,59 @@ a named variant; a program that wrote `__tcp_exchange(..)?` inside a function
 returning `Result<_, HttpError>` would be refused with that message rather than
 silently flattened. That refusal is the honest position until the language has a
 conversion rule.
+
+## Five fuzzers behind one oracle, and three things that went wrong first
+
+The campaign had one generator and one mutation set, so the set of programs it
+can ever see is fixed. Five established fuzzers were added on top of the same
+oracle — reference lane against Python lane — rather than as five new oracles,
+because the oracle is the part that took months and is the part worth keeping.
+Each writes through `fuzz_artifacts.write_case`, so a case found by libFuzzer
+replays through `tools/fast_fuzz.py --replay` like one found in-house.
+
+Three things went wrong before any of them worked, and all three are the same
+kind of mistake: a harness that looks fine and quietly measures nothing.
+
+**Atheris over program text measures the lexer.** libFuzzer mutates bytes; fed
+as source, almost every input is a parse error, a parse error reaches no lane,
+and the coverage signal that guides it is entirely inside the lexer. The first
+run found nothing in twenty seconds and could not have found anything. The fix
+is `decode_decisions`: the bytes pick a seed and then a sequence of mutations,
+so every input that is generated at all parses and the signal is about
+lowering. The cost is that it is no longer a fuzzer over the language's syntax
+— Grammarinator covers that — and the benefit is that its corpus means
+something.
+
+**A second fuzzer re-reports the campaign's known drifts.** The first useful
+Atheris input was the `defer` program, and it came back as a new bug:
+`false_diag`/`exception`, which `tools/fuzz_allow.json` has carried since the
+`defer` decision was made. Five backends that each ignore the allowlist is five
+ways to train people to ignore the output. `allowed()` now implements the file
+properly, including the shape that had never been exercised: `false_diag` maps
+to a *list* of rules — one for `defer`, one for an `E014` the Python lane does
+not check — and a rule may narrow itself by `codes` or `fingerprints`. A rule
+with no constraint means the whole kind.
+
+**An out-of-budget case hung the property suite for fifteen minutes.** A
+mutated seed whose `while` never moves its counter is legal Polyglot, and the
+suite had no bound, so pytest sat on it until an outer `timeout` killed the run
+with an empty log — the worst possible failure: no output at all. `evaluate()`
+now arms a five-second `SIGALRM` and returns a `hang`. It is deliberately *not*
+a bug: `tools/fast_fuzz.py` already owns that verdict, with a verification
+re-run on a quiet machine, and a second weaker verdict would be noise.
+
+Two smaller ones. `hypofuzz` needed three separate corrections: `python -m
+hypothesis` does not exist (the package has no `__main__`, so the failure reads
+like a missing tool), pytest flags must go after `--`, and it refuses to start
+unless the *loaded* profile has a database — so it runs with
+`POLYGLOT_HYPOTHESIS_PROFILE=fuzz`. And it never exits on its own, which is the
+point of a fuzzer, so `_run_bounded` kills the process group at the budget; the
+first version waited on a pipe inherited by xdist workers and overran its
+budget by three minutes.
+
+Grammarinator needed a grammar that is honest about what it is: `program :
+statement+`, no `while` (a generated loop is a hang per case), `NONZERO` as the
+only divisor (`x / 0` panics, and two lanes panicking with different messages
+is a false divergence), and `NUMBER` without leading zeros. It is used as a
+seed factory, not an oracle: output is parsed, kept only if it parses, and
+written into `build/fuzz/harvested/` where the campaign already looks.

@@ -32,6 +32,7 @@ ARTIFACTS ?= .artifacts
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
         smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-diff fuzz-campaign \
         fuzz-explore fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
+        fuzz-backends fuzz-backends-list \
         bugfix-lint
 
 help:
@@ -63,6 +64,8 @@ help:
 	@echo "make fuzz-baseline every seed once, with a parity table"
 	@echo "make fuzz-state    what the store remembers: states, coverage, hot labels"
 	@echo "make fuzz-triage   re-prove and reduce a run's candidates after the fact"
+	@echo "make fuzz-backends the five optional fuzz backends, each within its budget"
+	@echo "make fuzz-backends-list  which of them can run on this machine"
 	@echo "make ffi-check     every pub fn in examples/ffi against the FFI contract"
 	@echo "make ffi-export    write math.py / math.c / math.h / math.zig into build/ffi"
 	@echo "make finish       the gate plus a verdict line and head commit"
@@ -335,3 +338,28 @@ clean-all:
 # Adds the virtualenv and the editable-install metadata. `uv sync` rebuilds.
 distclean: clean-all
 	rm -rf .venv *.egg-info
+
+# ---------------------------------------------------------------------------
+# The optional backends.  Each is a different search over the same oracle, and
+# each is optional: `make fuzz-backends-list` says which of them this machine
+# can run, and `make fuzz-backends` runs the ones it can and skips the rest with
+# a reason.  A backend that is not installed is never an error.
+# ---------------------------------------------------------------------------
+FUZZ_BACKEND_SECONDS ?= 120
+FUZZ_HARVEST ?= 100
+
+fuzz-backends-list:
+	$(FUZZ_PY) tools/fuzz_engines.py --list
+
+fuzz-backends:
+	@for backend in hypothesis atheris grammarinator schemathesis; do \
+		echo "--- $$backend"; \
+		$(FUZZ_PY) tools/fuzz_engines.py $$backend --seconds $(FUZZ_BACKEND_SECONDS) \
+			--harvest $(FUZZ_HARVEST) || exit $$?; \
+	done
+	@echo "--- hypofuzz (long run, off by default; make fuzz-hypofuzz)"
+
+# HypoFuzz never returns on its own, so it is a separate target with its own
+# budget rather than part of the loop above.
+fuzz-hypofuzz:
+	$(FUZZ_PY) tools/fuzz_engines.py hypofuzz --seconds $(FUZZ_BACKEND_SECONDS)

@@ -380,6 +380,75 @@ rejects dead code as an error, not a warning), and a local that shadows an outer
 one, which Zig forbids outright — the lane now refuses that with a reason
 instead of emitting a program that will not build.
 
+## The five optional backends
+
+Everything above is one fuzzer with one generator. It has a blind spot: a
+program that neither a seed nor a mutation reaches is never seen. Five
+established fuzzers fill different parts of that gap, and all of them sit on the
+*same* oracle — `tools/fuzz_oracles.py`, the reference lane against the Python
+lane — and write their findings through the *same* writer, so
+`tools/fast_fuzz.py --replay` reruns any of them.
+
+```sh
+.venv/bin/python tools/fuzz_engines.py --list          # what can run here
+.venv/bin/python tools/fuzz_engines.py hypothesis --max-examples 500
+.venv/bin/python tools/fuzz_engines.py hypofuzz --seconds 1800
+.venv/bin/python tools/fuzz_engines.py atheris --seconds 600
+.venv/bin/python tools/fuzz_engines.py grammarinator --harvest 200
+.venv/bin/python tools/fuzz_engines.py schemathesis --schema openapi.yaml
+```
+
+The same dispatch is reachable from the campaign's own entry point:
+
+```sh
+.venv/bin/python tools/fast_fuzz.py --backend grammarinator --harvest 200
+make fuzz-backends-list
+make fuzz-backends          # the four that terminate; hypofuzz is separate
+make fuzz-hypofuzz
+```
+
+| backend | the search it does | what it is good for |
+|---|---|---|
+| `hypothesis` | draws from a strategy, then shrinks the failure | a program nobody wrote: arithmetic over `i64`, format strings, generator draws |
+| `hypofuzz` | the same properties, scheduled by coverage | long unattended runs; it decides which property to spend the next minute on |
+| `atheris` | libFuzzer over *decisions*, coverage-guided | reaching combinations of mutations the campaign samples in a fixed order |
+| `grammarinator` | an ANTLR grammar, generated structurally | statement shapes, harvested into the campaign's own corpus |
+| `schemathesis` | OpenAPI/GraphQL schemas | an HTTP surface, if one exists; refused otherwise |
+
+Three design decisions are worth stating, because each of them was a bug first.
+
+**Atheris's bytes are decisions, not program text.** A random byte string is a
+parse error, a parse error reaches no lane, and the coverage signal then sits
+entirely inside the lexer — the first 20-second run found nothing and could not
+have found anything. `decode_decisions` now reads the bytes as *which seed, and
+which mutations in which order*, so every input that is generated at all parses
+and exercises lowering.
+
+**Every backend filters through `tools/fuzz_allow.json`.** The first Atheris run
+reported the `defer` case — a drift that file has carried since the decision was
+made — as a new bug. A second fuzzer that skips the allowlist just re-reports
+the campaign's documented disagreements on every run, which trains people to
+ignore the output. The rule is the same as the in-house one: kind plus feature,
+with `codes` and `fingerprints` narrowing an entry, and deleting an entry brings
+the drift back.
+
+**A case that outruns its budget is a `hang`, not a bug.** `evaluate` arms a
+five-second `SIGALRM`: without it a generated `while` that never moves its
+counter hangs the whole property suite, which is exactly what happened. A hang
+is not recorded as a disagreement — `tools/fast_fuzz.py` already owns that
+verdict with a re-run on a quiet machine, and a second, weaker verdict would
+produce noise nobody can defend.
+
+The property suite is `tests/fuzz_properties/`, marked `fuzz_property`, and is
+cheap enough to run on every `pytest` (25 examples per property). The `fuzz`
+profile raises that to 500 and turns on the example database under
+`build/fuzz/hypothesis-examples/`. Each property records its own case directory
+when it fails, so the failure Hypothesis shrinks is the program that replays.
+
+Nothing here is a dependency. A missing tool is a `skipped: <reason>` line and
+exit status 0, `pytest` skips the property module when `hypothesis` is absent,
+and `make fuzz-backends` runs whatever the machine has.
+
 ## Long runs, watching and triage
 
 A run that is meant to outlive a terminal publishes progress itself:
