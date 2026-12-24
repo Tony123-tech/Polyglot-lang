@@ -1,0 +1,604 @@
+// std:http — the request/response shape of an HTTP call, with the transport left
+// to the caller.
+//
+// What this module is: a request you can build, validate and describe, and a
+// response you can classify and read, plus the error contract between them. It
+// opens no socket, resolves no name and holds no credential. That is deliberate:
+// the four lanes (reference/Python, Rust/PyO3, C99, Zig) share exactly the host
+// seams `__fs_*` and `__time_*`, so a module that called a system HTTP client
+// directly would need one new seam per lane and would then be untestable without
+// a live server.
+//
+// Every function that performs IO therefore takes
+//
+//     transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>
+//
+// A caller with a real client passes a closure over it; a test passes a literal
+// response; a lane with no network passes one that returns
+// `HttpError::UnsupportedBackend`. This module cannot tell the difference, so
+// every lane agrees by construction instead of by four implementations that
+// drift.
+//
+// The error contract, stated once:
+//
+//   * `InvalidUrl`    — the url is not `http://` or `https://`, or names no host.
+//     Detected by `validate`, before the transport is called.
+//   * `InvalidRequest`— the method is not a known token, a header has an empty or
+//     malformed name, or the timeout is not positive. Also detected before the
+//     transport is called.
+//   * `Transport`     — the transport itself failed. Its message is passed
+//     through unchanged, so a transport must not put credentials in it.
+//   * `Timeout`       — the transport reports that the request timed out. Kept
+//     separate from `Transport` because it is the one failure worth retrying.
+//   * `BadResponse`   — a response arrived but is not usable: a status outside
+//     100..=599, which no HTTP server may send.
+//   * `UnsupportedBackend` — this lane has no transport. Not a failure of the
+//     request; the caller has to supply one or pick another lane.
+//
+// Credentials: `describe_request` and `redacted_url` exist so a log line cannot
+// leak a key. `redacted_url` drops the query string, because `?api_key=…` is a
+// common shape, and `is_sensitive_header` names the headers whose values are
+// never rendered. Nothing in this file prints a header value at all.
+//
+// Lane status: this module is pure Polyglot and builds wherever `text.chars()`
+// lowers — the reference Python lane today. The Zig lane has no lowering for
+// `.chars()` (see `zig-1` in docs/skipped-items.md), the same gap that keeps
+// `std:llm` off that lane.
+
+// -- types ----------------------------------------------------------------
+
+struct Header {
+    name: String,
+    value: String,
+}
+
+struct HttpRequest {
+    method: String,
+    url: String,
+    headers: Vec<Header>,
+    body: Option<String>,
+    timeout_ms: i64,
+}
+
+struct HttpResponse {
+    status: i64,
+    headers: Vec<Header>,
+    body: String,
+}
+
+enum HttpError {
+    InvalidUrl(String),
+    InvalidRequest(String),
+    Transport(String),
+    Timeout,
+    BadResponse(String),
+    UnsupportedBackend,
+}
+
+// -- string helpers -------------------------------------------------------
+//
+// The subset every lane lowers today: `chars()` for length and indexing,
+// `format!` for accumulation. `String::push` is not used because it reports
+// "unknown method" on the reference lane (see NOTES.md).
+
+fn text_len(text: String) -> i64 {
+    text.chars().len() as i64
+}
+
+fn slice_text(text: String, start: i64, end: i64) -> String {
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut index = 0;
+    while index < chars.len() {
+        if index >= start {
+            if index < end {
+                out = format!("{}{}", out, chars[index]);
+            }
+        }
+        index = index + 1;
+    }
+    out
+}
+
+fn slice_from(text: String, start: i64) -> String {
+    let total = text_len(text.clone());
+    slice_text(text, start, total)
+}
+
+// First index of `needle` in `text`, or `None`. Character-wise, not byte-wise,
+// so a multi-byte character before the match still reports the index a caller
+// can slice at.
+fn index_of(text: String, needle: String) -> Option<i64> {
+    let hay = text.chars();
+    let pin = needle.chars();
+    if pin.len() == 0 {
+        return Some(0);
+    }
+    if pin.len() > hay.len() {
+        return None;
+    }
+    let mut start = 0;
+    while start + pin.len() <= hay.len() {
+        let mut offset = 0;
+        let mut same = true;
+        while offset < pin.len() && same {
+            if hay[(start + offset) as usize] != pin[offset as usize] {
+                same = false;
+            }
+            offset = offset + 1;
+        }
+        if same {
+            return Some(start as i64);
+        }
+        start = start + 1;
+    }
+    None
+}
+
+fn smaller(left: i64, right: i64) -> i64 {
+    if left < right {
+        return left;
+    }
+    right
+}
+
+fn lower(text: String) -> String {
+    text.to_lowercase()
+}
+
+// -- defaults -------------------------------------------------------------
+
+// Thirty seconds is long enough for a slow API and short enough that a hung
+// socket is noticed inside a test run.
+pub fn default_timeout_ms() -> i64 {
+    30000
+}
+
+pub fn default_user_agent() -> String {
+    "polyglot-http/0.1".to_string()
+}
+
+// -- request construction -------------------------------------------------
+
+// The general constructor. Method is normalised to upper case here so a caller
+// writing `get(...)` and a caller writing `request("GET", ...)` produce the same
+// request, and so `validate` has one spelling to check.
+pub fn request(method: String, url: String) -> HttpRequest {
+    let mut headers: Vec<Header> = Vec::new();
+    headers.push(Header {
+        name: "user-agent".to_string(),
+        value: default_user_agent(),
+    });
+    HttpRequest {
+        method: method.to_uppercase(),
+        url: url,
+        headers: headers,
+        body: None,
+        timeout_ms: default_timeout_ms(),
+    }
+}
+
+pub fn get(url: String) -> HttpRequest {
+    request("GET".to_string(), url)
+}
+
+pub fn post(url: String, body: String) -> HttpRequest {
+    with_body(request("POST".to_string(), url), body)
+}
+
+pub fn put(url: String, body: String) -> HttpRequest {
+    with_body(request("PUT".to_string(), url), body)
+}
+
+pub fn delete(url: String) -> HttpRequest {
+    request("DELETE".to_string(), url)
+}
+
+pub fn with_body(request_value: HttpRequest, body: String) -> HttpRequest {
+    let mut next = request_value;
+    next.body = Some(body);
+    next
+}
+
+// Set a header, replacing any existing header of the same name. Appending twice
+// would be a different request (HTTP allows repeated headers), so the replacing
+// form is the one builders use; `with_header` is the one that appends.
+pub fn set_header(request_value: HttpRequest, name: String, value: String) -> HttpRequest {
+    let mut next = request_value;
+    let target = lower(name.clone());
+    let mut built: Vec<Header> = Vec::new();
+    let mut replaced = false;
+    for header in next.headers.clone() {
+        if lower(header.name.clone()) == target {
+            built.push(Header {
+                name: header.name,
+                value: value.clone(),
+            });
+            replaced = true;
+        } else {
+            built.push(header);
+        }
+    }
+    if replaced == false {
+        built.push(Header {
+            name: name,
+            value: value,
+        });
+    }
+    next.headers = built;
+    next
+}
+
+// Append a header without touching a same-named one, which is what a caller who
+// wants repeated headers (or knows the builder already set one) is asking for.
+pub fn with_header(request_value: HttpRequest, name: String, value: String) -> HttpRequest {
+    let mut next = request_value;
+    next.headers.push(Header {
+        name: name,
+        value: value,
+    });
+    next
+}
+
+pub fn with_json_body(request_value: HttpRequest, json: String) -> HttpRequest {
+    let with_type = set_header(
+        request_value,
+        "content-type".to_string(),
+        "application/json".to_string(),
+    );
+    with_body(with_type, json)
+}
+
+// `Authorization: Bearer <token>`. The token is stored, never rendered: see
+// `is_sensitive_header` and `describe_request`.
+pub fn with_bearer(request_value: HttpRequest, token: String) -> HttpRequest {
+    set_header(
+        request_value,
+        "authorization".to_string(),
+        format!("Bearer {}", token),
+    )
+}
+
+pub fn with_timeout(request_value: HttpRequest, milliseconds: i64) -> HttpRequest {
+    let mut next = request_value;
+    next.timeout_ms = milliseconds;
+    next
+}
+
+// -- request introspection ------------------------------------------------
+
+// Header lookup is case-insensitive because HTTP header names are.
+pub fn request_header(request_value: HttpRequest, name: String) -> Option<String> {
+    let target = lower(name);
+    for header in request_value.headers {
+        if lower(header.name.clone()) == target {
+            return Some(header.value);
+        }
+    }
+    None
+}
+
+pub fn has_header(request_value: HttpRequest, name: String) -> bool {
+    let found = request_header(request_value, name);
+    found.is_some()
+}
+
+pub fn header_count(request_value: HttpRequest) -> i64 {
+    request_value.headers.len() as i64
+}
+
+pub fn body_len(request_value: HttpRequest) -> i64 {
+    match request_value.body {
+        Some(text) => text_len(text),
+        None => 0,
+    }
+}
+
+// -- validation -----------------------------------------------------------
+
+fn has_bad_header_name(name: String) -> bool {
+    if text_len(name.clone()) == 0 {
+        return true;
+    }
+    let colon = index_of(name.clone(), ":".to_string());
+    let space = index_of(name, " ".to_string());
+    colon.is_some() || space.is_some()
+}
+
+fn known_method(method: String) -> bool {
+    if method == "GET".to_string() {
+        return true;
+    }
+    if method == "POST".to_string() {
+        return true;
+    }
+    if method == "PUT".to_string() {
+        return true;
+    }
+    if method == "PATCH".to_string() {
+        return true;
+    }
+    if method == "DELETE".to_string() {
+        return true;
+    }
+    if method == "HEAD".to_string() {
+        return true;
+    }
+    if method == "OPTIONS".to_string() {
+        return true;
+    }
+    false
+}
+
+// Everything that can be decided without a network. `send` calls this before it
+// hands the request to the transport, so a malformed request never leaves the
+// process and never spends a retry.
+pub fn validate(request_value: HttpRequest) -> Result<HttpRequest, HttpError> {
+    if known_method(request_value.method.clone()) == false {
+        return Err(HttpError::InvalidRequest(format!(
+            "unknown method: {}",
+            request_value.method
+        )));
+    }
+    if request_value.timeout_ms <= 0 {
+        return Err(HttpError::InvalidRequest(
+            "the timeout must be positive".to_string(),
+        ));
+    }
+    let url = request_value.url.clone().trim().to_string();
+    if text_len(url.clone()) == 0 {
+        return Err(HttpError::InvalidUrl("the url is empty".to_string()));
+    }
+    let mut scheme_len = 0;
+    if url.clone().starts_with("https://".to_string()) {
+        scheme_len = 8;
+    } else if url.clone().starts_with("http://".to_string()) {
+        scheme_len = 7;
+    }
+    if scheme_len == 0 {
+        return Err(HttpError::InvalidUrl(format!(
+            "only http and https urls are supported: {}",
+            redacted_url(url.clone())
+        )));
+    }
+    let rest = slice_from(url.clone(), scheme_len as i64);
+    let mut cut = text_len(rest.clone());
+    let slash = index_of(rest.clone(), "/".to_string());
+    let query = index_of(rest.clone(), "?".to_string());
+    let hash = index_of(rest.clone(), "#".to_string());
+    if slash.is_some() {
+        cut = smaller(cut, slash.unwrap());
+    }
+    if query.is_some() {
+        cut = smaller(cut, query.unwrap());
+    }
+    if hash.is_some() {
+        cut = smaller(cut, hash.unwrap());
+    }
+    let host = slice_text(rest.clone(), 0, cut);
+    if text_len(host.clone()) == 0 {
+        return Err(HttpError::InvalidUrl(
+            "the url names no host".to_string(),
+        ));
+    }
+    let space = index_of(host.clone(), " ".to_string());
+    if space.is_some() {
+        return Err(HttpError::InvalidUrl(
+            "the host contains a space".to_string(),
+        ));
+    }
+    for header in request_value.headers.clone() {
+        if has_bad_header_name(header.name.clone()) {
+            return Err(HttpError::InvalidRequest(format!(
+                "malformed header name: {}",
+                header.name
+            )));
+        }
+    }
+    Ok(request_value)
+}
+
+// -- status classification ------------------------------------------------
+
+pub fn is_success(status: i64) -> bool {
+    status >= 200 && status < 300
+}
+
+pub fn is_redirect(status: i64) -> bool {
+    status >= 300 && status < 400
+}
+
+pub fn is_client_error(status: i64) -> bool {
+    status >= 400 && status < 500
+}
+
+pub fn is_server_error(status: i64) -> bool {
+    status >= 500 && status < 600
+}
+
+// 429 is a client error that is worth retrying; 5xx is a server problem that a
+// later attempt may not see. Both are named here so a retry loop asks one
+// question instead of three.
+pub fn is_retryable_status(status: i64) -> bool {
+    if status == 429 {
+        return true;
+    }
+    is_server_error(status)
+}
+
+pub fn status_class(status: i64) -> String {
+    if status < 100 {
+        return "invalid".to_string();
+    }
+    if status < 200 {
+        return "1xx".to_string();
+    }
+    if status < 300 {
+        return "2xx".to_string();
+    }
+    if status < 400 {
+        return "3xx".to_string();
+    }
+    if status < 500 {
+        return "4xx".to_string();
+    }
+    if status < 600 {
+        return "5xx".to_string();
+    }
+    "invalid".to_string()
+}
+
+// -- response introspection -----------------------------------------------
+
+pub fn header(response: HttpResponse, name: String) -> Option<String> {
+    let target = lower(name);
+    for entry in response.headers {
+        if lower(entry.name.clone()) == target {
+            return Some(entry.value);
+        }
+    }
+    None
+}
+
+pub fn body_text(response: HttpResponse) -> String {
+    response.body
+}
+
+pub fn content_type(response: HttpResponse) -> Option<String> {
+    header(response, "content-type".to_string())
+}
+
+// -- retry policy ---------------------------------------------------------
+
+// A request that was never sent cannot have failed in a way a retry fixes; a
+// refused request never will be. Only the two transport failures are retried.
+pub fn should_retry(problem: HttpError) -> bool {
+    match problem {
+        HttpError::Timeout => true,
+        HttpError::Transport(_) => true,
+        HttpError::InvalidUrl(_) => false,
+        HttpError::InvalidRequest(_) => false,
+        HttpError::BadResponse(_) => false,
+        HttpError::UnsupportedBackend => false,
+    }
+}
+
+// -- sending --------------------------------------------------------------
+
+// Validate, then hand the request to the transport, then check that what came
+// back could have come from an HTTP server. `transport` receives the request by
+// value, so a retry loop may clone it as often as it likes.
+pub fn send(
+    request_value: HttpRequest,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<HttpResponse, HttpError> {
+    let checked = validate(request_value);
+    if checked.is_err() {
+        return Err(checked.unwrap_err());
+    }
+    let sent = transport(checked.unwrap());
+    if sent.is_err() {
+        return sent;
+    }
+    let response = sent.unwrap();
+    if response.status < 100 || response.status > 599 {
+        return Err(HttpError::BadResponse(format!(
+            "status {} is outside 100..=599",
+            response.status
+        )));
+    }
+    Ok(response)
+}
+
+// `attempts` counts the first call, so `attempts = 2` means one retry. A
+// transport that is deterministic returns the same answer every time; the retry
+// exists for the ones that are not, and the loop is here so callers do not each
+// invent their own.
+pub fn send_with_retry(
+    request_value: HttpRequest,
+    attempts: i64,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<HttpResponse, HttpError> {
+    let total = if attempts < 1 { 1 } else { attempts };
+    let mut attempt = 1;
+    let mut outcome = send(request_value.clone(), transport.clone());
+    while attempt < total {
+        let mut again = false;
+        match outcome.clone() {
+            Ok(response) => {
+                again = is_retryable_status(response.status);
+            }
+            Err(problem) => {
+                again = should_retry(problem);
+            }
+        }
+        if again == false {
+            return outcome;
+        }
+        attempt = attempt + 1;
+        outcome = send(request_value.clone(), transport);
+    }
+    outcome
+}
+
+// -- describing, without leaking a credential -----------------------------
+
+// Drop the query string. A url is the one place a key most often ends up by
+// accident (`?api_key=…`), and the query is never needed to identify a call.
+pub fn redacted_url(url: String) -> String {
+    let question = index_of(url.clone(), "?".to_string());
+    if question.is_none() {
+        return url;
+    }
+    slice_text(url, 0, question.unwrap())
+}
+
+pub fn is_sensitive_header(name: String) -> bool {
+    let target = lower(name);
+    if target == "authorization".to_string() {
+        return true;
+    }
+    if target == "proxy-authorization".to_string() {
+        return true;
+    }
+    if target == "api-key".to_string() {
+        return true;
+    }
+    if target == "x-api-key".to_string() {
+        return true;
+    }
+    if target == "cookie".to_string() {
+        return true;
+    }
+    if target == "set-cookie".to_string() {
+        return true;
+    }
+    false
+}
+
+// One line a log may keep: method, redacted url, timeout and how much was sent.
+// No header value appears, sensitive or not, so this cannot leak by omission of
+// a name from the list above.
+pub fn describe_request(request_value: HttpRequest) -> String {
+    let headers = header_count(request_value.clone());
+    let body = body_len(request_value.clone());
+    format!(
+        "{} {} (timeout {} ms, {} headers, body {} chars)",
+        request_value.method,
+        redacted_url(request_value.url),
+        request_value.timeout_ms,
+        headers,
+        body
+    )
+}
+
+pub fn describe_error(problem: HttpError) -> String {
+    match problem {
+        HttpError::InvalidUrl(reason) => format!("invalid url: {}", reason),
+        HttpError::InvalidRequest(reason) => format!("invalid request: {}", reason),
+        HttpError::Transport(reason) => format!("transport: {}", reason),
+        HttpError::Timeout => "the request timed out".to_string(),
+        HttpError::BadResponse(reason) => format!("bad response: {}", reason),
+        HttpError::UnsupportedBackend => "this backend has no http transport".to_string(),
+    }
+}

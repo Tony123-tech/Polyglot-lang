@@ -303,6 +303,24 @@ def _quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+#: A character literal has to survive Zig's lexer, so the five characters that
+#: end or escape a literal are written as escapes. A bare `'\'` is not a
+#: character literal in Zig; it opens an escape the lexer never closes.
+_CHAR_ESCAPES = {
+    "\\": "\\\\",
+    "'": "\\'",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+    "\0": "\\x00",
+}
+
+
+def _quote_char(value: str) -> str:
+    """Render one character as a Zig character literal."""
+    return "'" + _CHAR_ESCAPES.get(value, value) + "'"
+
+
 #: The Zig specifier that prints each lane type the way the language does:
 #: `{}` is `{d}` for a number and `{s}` for a string, because Zig's own `{}`
 #: prints a slice as a pointer pair unless the specifier says otherwise.
@@ -2839,7 +2857,7 @@ fn PolyVec(comptime T: type) type {
         if isinstance(expr, LitStr):
             return _quote(expr.value)
         if isinstance(expr, LitChar):
-            return f"'{expr.value}'"
+            return _quote_char(expr.value)
         if isinstance(expr, LitBool):
             return "true" if expr.value else "false"
         if isinstance(expr, Ident):
