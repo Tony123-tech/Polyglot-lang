@@ -26,6 +26,12 @@ impl Stack {
         Stack { items: [].to_vec() }
     }
 
+    // Empty the stack.
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+
     pub fn push(&mut self, value: i64) {
         self.items.push(value);
     }
@@ -65,6 +71,12 @@ impl Queue {
     pub fn new() -> Queue {
         Queue { items: [].to_vec() }
     }
+
+    // Empty the queue.
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
 
     // O(1) amortised.
     pub fn enqueue(&mut self, value: i64) {
@@ -108,6 +120,12 @@ impl SetI64 {
         SetI64 { items: [].to_vec() }
     }
 
+    // Empty the set.
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+
     // `true` when the value was absent and is now in the set, `false` when it
     // was already there. That is the opposite return contract to
     // `MapI64::insert`, which hands back the value it replaced.
@@ -129,6 +147,9 @@ impl SetI64 {
     }
 
     // O(n) for the scan plus the shift `Vec::remove` does.
+    // Order preservation: this uses `Vec::remove(i)` which shifts remaining
+    // elements down, preserving insertion order. Use `swap_remove` (not
+    // implemented) only when order is explicitly non-guaranteed.
     pub fn remove(&mut self, value: i64) -> bool {
         let mut i = 0;
         while i < self.items.len() {
@@ -172,6 +193,13 @@ impl Counter {
         Counter { names: [].to_vec(), counts: [].to_vec() }
     }
 
+    // Empty the counter.
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.counts.clear();
+    }
+
+
     // Count one occurrence. Same as `add_many(key, 1)`.
     pub fn add(&mut self, key: String) {
         self.add_many(key, 1);
@@ -182,6 +210,8 @@ impl Counter {
     // "count is never negative" rule, and `remove` exists for dropping a key
     // outright. A key may therefore end up with a negative count, and
     // `top_key` still returns the largest count, whatever its sign.
+    // Overflow: `counts[i] + amount` wraps on i64 overflow (consistent with
+    // the language's wrapping contract for i64 arithmetic).
     // O(n) for the lookup.
     pub fn add_many(&mut self, key: String, amount: i64) {
         let mut i = 0;
@@ -252,6 +282,7 @@ impl Counter {
     }
 
     // The sum of every count; negative counts subtract.
+    // Overflow: wraps on i64 overflow (consistent with the language's wrapping contract).
     pub fn total(&self) -> i64 {
         let mut total = 0;
         let mut i = 0;
@@ -320,6 +351,13 @@ impl MapI64 {
     pub fn new() -> MapI64 {
         MapI64 { key_order: [].to_vec(), value_order: [].to_vec() }
     }
+
+    // Empty the map.
+    pub fn clear(&mut self) {
+        self.key_order.clear();
+        self.value_order.clear();
+    }
+
 
     // Returns the previous value for the key, if any. Note the difference from
     // `SetI64::insert`, which answers "was it absent" instead.
