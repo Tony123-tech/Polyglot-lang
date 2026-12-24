@@ -1503,6 +1503,13 @@ class _ExpressionInferrer:
         if isinstance(expr, ast.Block):
             tail_ty = self._walk_block(expr, env, expected)
             if expr.tail is None and expr.label_id is None:
+                # A block that never falls through has no normal value, so it
+                # must not answer unit: `match n { 0 => { return Some(1); } ... }`
+                # compared `Option<i64>` with `()`.
+                from compiler.core.divergence import block_diverges
+
+                if block_diverges(expr):
+                    return None
                 # A block with no tail expression answers unit. Answering the
                 # last statement's type instead made `let c = { 1; };` a `bool`
                 # binding, so `if c` passed `check` and the lane refused it.

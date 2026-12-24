@@ -7,6 +7,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from backends.python.translator import compile_rust
+from backends.rust.codegen import RustCodegen
+from compiler.core.lexer import lex
+from compiler.core.parser import parse
+from compiler.types.framework import typecheck_assignment_diagnostics
 from tests._native_parity import parity_backends
 from tests.test_interpolation import ROOT
 
@@ -76,6 +83,26 @@ fn main() -> i64 {
     0
 }
 """
+
+MATCH_ARM_RETURN = """
+fn blockval_match_return(n: i64) -> Option<i64> {
+    match n {
+        0 => { return Some(1); }
+        _ => { return None; }
+    }
+}
+
+fn blockval_match_return_plain(n: i64) -> Option<i64> {
+    match n {
+        1 => return Some(2),
+        _ => return None,
+    }
+}
+"""
+
+SOURCES = {
+    "blockval_match_return": MATCH_ARM_RETURN,
+}
 
 UNIT_BRANCH = """
 fn touch(flag: bool) {
@@ -149,3 +176,28 @@ def test_backends_agree(tmp_path: Path) -> None:
     for body in (IF_VALUE, MATCH_VALUE, NEXT_VALUE, UNIT_BRANCH):
         seen = _outputs(body, tmp_path)
         assert seen["python"] == seen["native"], body
+
+
+def test_match_arm_return_reference_lane() -> None:
+    program = parse(lex(MATCH_ARM_RETURN))
+    assert typecheck_assignment_diagnostics(program) == ()
+    namespace = compile_rust(program)
+    option = namespace["_Option"]
+    assert namespace["blockval_match_return"](0) == option.some(1)
+    assert namespace["blockval_match_return"](5) == option.none()
+    assert namespace["blockval_match_return_plain"](1) == option.some(2)
+    assert namespace["blockval_match_return_plain"](5) == option.none()
+
+
+@pytest.mark.native
+def test_match_arm_return_native_lane(native_ns) -> None:
+    assert native_ns["blockval_match_return"](0) == 1
+    assert native_ns["blockval_match_return"](5) is None
+    assert native_ns["blockval_match_return_plain"](1) == 2
+    assert native_ns["blockval_match_return_plain"](5) is None
+
+
+def test_match_arm_return_codegen_keeps_return() -> None:
+    rust = RustCodegen().generate(parse(lex(MATCH_ARM_RETURN)))
+    assert "0 => { return Some(1); }" in rust
+    assert "1 => return Some(2)," in rust

@@ -6546,13 +6546,20 @@ class Translator:
                 block.tail.col,
                 getattr(block.tail, "span", None),
             )
-            body.append(
-                ast.Return(
-                    value=self._coerce_return_value(
-                        self.translate_expr(block.tail),
-                    ),
+            if self._block_valued(block.tail):
+                # A tail `match` whose arms run statements cannot become a
+                # lambda expression: `return` inside an arm must leave the
+                # function, not the lambda. Lower it as statements that yield
+                # the function result.
+                body.extend(self._value_result_stmts(block.tail, None))
+            else:
+                body.append(
+                    ast.Return(
+                        value=self._coerce_return_value(
+                            self.translate_expr(block.tail),
+                        ),
+                    )
                 )
-            )
         return body
 
     # ---- struct ------------------------------------------------------------
@@ -10018,6 +10025,8 @@ class Translator:
             return self.translate_match_stmt(
                 e, target=target, value_position=target is None
             )
+        if isinstance(e, (Break, Continue, Return)):
+            return self._control_flow_stmts(e)
         value = self.translate_expr(e)
         if target is None:
             return [ast.Return(value=self._coerce_return_value(value))]
@@ -10094,7 +10103,9 @@ class Translator:
             return False
         if isinstance(e, MatchExpr):
             return any(
-                isinstance(arm.body, Block) and bool(arm.body.stmts) for arm in e.arms
+                (isinstance(arm.body, Block) and bool(arm.body.stmts))
+                or isinstance(arm.body, (Break, Continue, Return))
+                for arm in e.arms
             )
         return False
 
