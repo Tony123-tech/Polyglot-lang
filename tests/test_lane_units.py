@@ -132,7 +132,9 @@ def test_the_zig_lane_scales_a_unit_cast() -> None:
 
 
 def test_the_python_lane_prints_floats_shortest_first() -> None:
-    assert _run_python(FLOATS) == "5.0\n0.30000000000000004\n1e+20 1.5e-05 -1e-07\n-0.0\n"
+    assert (
+        _run_python(FLOATS) == "5.0\n0.30000000000000004\n1e+20 1.5e-05 -1e-07\n-0.0\n"
+    )
 
 
 def test_the_c99_lane_prints_floats_like_the_reference() -> None:

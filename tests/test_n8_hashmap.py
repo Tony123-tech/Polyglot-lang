@@ -241,6 +241,7 @@ def test_native_hashmap_supported_key_value_types(
     assert native_ns[function_name](values) == values
 
 
+@pytest.mark.native
 def test_hashmap_operations_match_across_backends(native_ns):
     python_ns = _run_python()
     values = {"a": 2, "b": 3}

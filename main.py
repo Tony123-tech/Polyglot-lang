@@ -5,6 +5,7 @@ Run:
     python3 main.py
     python3 main.py --version
 """
+
 import sys
 
 from backends.python.translator import compile_rust

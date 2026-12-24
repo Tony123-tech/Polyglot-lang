@@ -96,6 +96,7 @@ fn spec_dynamic_parse(value: String) -> i64 {
         namespace["spec_dynamic_parse"]("not an integer")
 
 
+@pytest.mark.native
 def test_parse_success_matches_both_backends(native_ns):
     python_ns = _run_python(
         """

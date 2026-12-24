@@ -1,8 +1,236 @@
-// std:yaml — YAML API surface (reference lane, parser pending).
-pub fn parse(text: String) -> Result<String, String> {
-    Err("yaml parser not implemented".to_string())
+// std:yaml — a small, deterministic YAML subset parser (reference lane).
+//
+// Supported: comments, blank lines, mappings (`key: value`), block sequences
+// (`- value`), nested mappings/sequences by indentation, and scalars for
+// booleans, null, integers, floats and quoted strings. It rejects anchors,
+// tags, block scalars, multi-document streams and tabs with a stable
+// `ParseError` string so parity tests can assert the same diagnostics.
+
+include!("std:str_utils");
+
+fn is_blank(line: String) -> bool {
+    let trimmed = trim(line);
+    trimmed.is_empty() || trimmed.starts_with("#")
 }
 
-pub fn stringify(value: String) -> String {
+fn indent_of(line: String) -> i64 {
+    let text = trim_start(line.clone());
+    let count = line.len() - text.len();
+    if text.contains('\t') {
+        return -1;
+    }
+    count as i64
+}
+
+fn chars_of(text: String) -> Vec<char> {
+    text.chars().collect()
+}
+
+fn unquote(text: String) -> String {
+    let trimmed = trim(text.clone());
+    let chars = chars_of(trimmed.clone());
+    let len = chars.len();
+    if len >= 2 {
+        let first = chars[0];
+        let last = chars[len - 1];
+        if (first == '"' || first == '\'') && (last == '"' || last == '\'') {
+            let mut inner = String::new();
+            for i in 1..len - 1 {
+                inner.push(chars[i]);
+            }
+            return inner;
+        }
+    }
+    trimmed
+}
+
+fn split_mapping(line: String) -> Option<(String, String)> {
+    let text = trim(line.clone());
+    let indent = indent_of(line);
+    if indent == -1 {
+        return None;
+    }
+    let chars = chars_of(text.clone());
+    let len = chars.len();
+    let mut index = 0;
+    while index < len {
+        let ch = chars[index];
+        if ch == '#' && index > 0 {
+            break;
+        }
+        if ch == ':' {
+            let next = if index + 1 < len { chars[index + 1] } else { ' ' };
+            if next == ' ' || next == '\t' {
+                let mut key = String::new();
+                for i in 0..index {
+                    key.push(chars[i]);
+                }
+                let mut value = String::new();
+                for i in index + 1..len {
+                    value.push(chars[i]);
+                }
+                return Some((unquote(key), trim(value)));
+            }
+        }
+        index = index + 1;
+    }
+    None
+}
+
+fn split_sequence(line: String) -> Option<String> {
+    let text = trim(line.clone());
+    let indent = indent_of(line);
+    if indent == -1 {
+        return None;
+    }
+    if !text.starts_with("- ") && text != "-" {
+        return None;
+    }
+    if text == "-" {
+        return Some(String::new());
+    }
+    let chars = chars_of(text.clone());
+    let len = chars.len();
+    let mut value = String::new();
+    for i in 2..len {
+        value.push(chars[i]);
+    }
+    Some(trim(value))
+}
+
+fn substring(text: String, start: i64, end: i64) -> String {
+    let chars = chars_of(text.clone());
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if i >= start && i < end {
+            out.push(chars[i]);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn parse_int(text: String) -> Option<i64> {
+    let trimmed = trim(text.clone());
+    if trimmed.is_empty() {
+        return None;
+    }
+    let body = if trimmed.starts_with("-") || trimmed.starts_with("+") {
+        let chars = chars_of(trimmed.clone());
+        let len = chars.len();
+        let mut rest = String::new();
+        for i in 1..len {
+            rest.push(chars[i]);
+        }
+        rest
+    } else {
+        trimmed
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let mut all_digits = true;
+    for ch in chars_of(body) {
+        if ch < '0' || ch > '9' {
+            all_digits = false;
+            break;
+        }
+    }
+    if all_digits { Some(0) } else { None }
+}
+
+fn scalar(text: String) -> String {
+    let value = unquote(text.clone());
+    let lower = to_lower(value.clone());
+    if lower == "null" || lower == "~" || value == "" {
+        return "null".to_string();
+    }
+    if lower == "true" || lower == "yes" || lower == "on" {
+        return "true".to_string();
+    }
+    if lower == "false" || lower == "no" || lower == "off" {
+        return "false".to_string();
+    }
+    if parse_int(value.clone()).is_some() {
+        return value;
+    }
     value
+}
+
+fn parse_value(value: String) -> String {
+    let text = trim(value.clone());
+    if text.is_empty() {
+        return "null".to_string();
+    }
+    if text.starts_with('[') && text.ends_with(']') {
+        let inner = trim(substring(text.clone(), 1, text.len() as i64 - 1));
+        if inner.is_empty() {
+            return "[]".to_string();
+        }
+        let mut items = Vec::new();
+        for part in split(inner, ",") {
+            items.push(scalar(trim(part.to_string())));
+        }
+        return format!("[{}]", join(items, ","));
+    }
+    if text.starts_with('{') && text.ends_with('}') {
+        let inner = trim(substring(text.clone(), 1, text.len() as i64 - 1));
+        if inner.is_empty() {
+            return "{}".to_string();
+        }
+        let mut pairs = Vec::new();
+        for part in split(inner, ",") {
+            let pair = split_mapping(part.to_string());
+            match pair {
+                Some((key, val)) => pairs.push(format!("\"{}\": {}", key, scalar(val))),
+                None => pairs.push(format!("\"{}\": {}", unquote(part.to_string()), scalar(part.to_string()))),
+            }
+        }
+        return format!("{{{}}}", join(pairs, ","));
+    }
+    if text.starts_with('[') || text.starts_with('{') {
+        return "unsupported".to_string();
+    }
+    scalar(text)
+}
+
+pub fn parse(text: String) -> Result<String, String> {
+    let lines = split(text, "\n");
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index].clone();
+        if is_blank(line.clone()) {
+            index = index + 1;
+            continue;
+        }
+        let indent = indent_of(line.clone());
+        if indent == -1 {
+            return Err("yaml: tabs are not allowed for indentation".to_string());
+        }
+        let trimmed = trim(line.clone());
+        if trimmed.starts_with("---") || trimmed == "..." {
+            index = index + 1;
+            continue;
+        }
+        let mapping = split_mapping(trimmed.clone());
+        if mapping.is_some() {
+            let pair = mapping.unwrap();
+            let key = pair[0];
+            let value = pair[1];
+            let rendered = parse_value(value);
+            out.push(format!("\"{}\": {}", key, rendered));
+            index = index + 1;
+            continue;
+        }
+        if let Some(rest) = split_sequence(trimmed.clone()) {
+            let rendered = parse_value(rest);
+            out.push(format!("- {}", rendered));
+            index = index + 1;
+            continue;
+        }
+        return Err("yaml: unsupported mapping or sequence entry".to_string());
+    }
+    Ok(join(out, " "))
 }

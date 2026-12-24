@@ -1056,6 +1056,15 @@ def cmd_parity(args: argparse.Namespace) -> int:
 def cmd_debug(args: argparse.Namespace) -> int:
     from api.debugger import Debugger
 
+    replay = getattr(args, "replay", None)
+    if replay:
+        from api.debugger import replay_trace
+
+        replay_trace(replay, sys.stdout)
+        return 0
+    if not getattr(args, "file", None):
+        print("error: debug needs a file (or --replay TRACE)", file=sys.stderr)
+        return 2
     if getattr(args, "watch", False):
         from api.watch import watch
 
@@ -1072,8 +1081,20 @@ def cmd_debug(args: argparse.Namespace) -> int:
         commands = Path(args.commands).read_text(encoding="utf-8").splitlines()
     else:
         commands = sys.stdin.read().splitlines()
+    source_map = getattr(backend, "last_source_map", None)
+    if source_map is None:
+        source_map = getattr(backend, "source_map", None)
     debugger = Debugger(
-        namespace, commands, sys.stdout, breakpoints=args.breakpoint or []
+        namespace,
+        commands,
+        sys.stdout,
+        breakpoints=args.breakpoint or [],
+        break_on_panic=getattr(args, "break_on_panic", False),
+        watch_locals=getattr(args, "watch_locals", False),
+        trace_calls=getattr(args, "trace_calls", False),
+        profile=getattr(args, "profile", False),
+        record=getattr(args, "record", None),
+        source_map=source_map,
     )
     return debugger.run()
 
@@ -1333,6 +1354,7 @@ def cmd_repl(args: argparse.Namespace) -> int:
     return repl_loop(
         load=list(getattr(args, "load", []) or []),
         history=history or None,
+        backend=getattr(args, "backend", "python"),
     )
 
 
@@ -3443,18 +3465,54 @@ def build_parser() -> argparse.ArgumentParser:
         "debug",
         help="Start a REPL debugger with function-level breakpoints",
         description=(
-            "Breakpoints are function-level because generated code carries no source "
-            "lines. Inspection is by name: `locals` and `print <name>`; arbitrary "
-            "expressions are not evaluated."
+            "Trace and inspect a program with mapped .poly source lines when a "
+            "source map is available. Breakpoints are function-level. Inspection "
+            "is by name: `locals` and `print <name>`; arbitrary expressions are "
+            "not evaluated."
         ),
     )
-    debug_p.add_argument("file")
+    debug_p.add_argument("file", nargs="?")
     debug_p.add_argument("--break", dest="breakpoint", action="append", metavar="FN")
     debug_p.add_argument("--commands", default=None, metavar="FILE")
     debug_p.add_argument(
         "--watch",
         action="store_true",
         help="Re-run the debugger whenever the file changes (use with --commands)",
+    )
+    debug_p.add_argument(
+        "--break-on-panic",
+        dest="break_on_panic",
+        action="store_true",
+        help="Stop in the debugger on the frame that raises a runtime failure",
+    )
+    debug_p.add_argument(
+        "--watch-locals",
+        dest="watch_locals",
+        action="store_true",
+        help="Print locals whenever a source line changes them",
+    )
+    debug_p.add_argument(
+        "--trace-calls",
+        dest="trace_calls",
+        action="store_true",
+        help="Log function entry and return with call depth",
+    )
+    debug_p.add_argument(
+        "--profile",
+        action="store_true",
+        help="Collect cProfile timings while debugging and report them at exit",
+    )
+    debug_p.add_argument(
+        "--record",
+        default=None,
+        metavar="FILE",
+        help="Write the session's call/line/stop trace as JSONL to FILE",
+    )
+    debug_p.add_argument(
+        "--replay",
+        default=None,
+        metavar="FILE",
+        help="Render a trace previously written by --record without running the program",
     )
     debug_p.set_defaults(func=cmd_debug)
 
@@ -3615,6 +3673,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="FILE",
         help="Compile a file into the session namespace before reading input",
+    )
+    repl_p.add_argument(
+        "--backend",
+        choices=("python", "native"),
+        default="python",
+        help="Evaluation backend: python (default) or native (incremental Rust rebuilds)",
     )
     repl_p.set_defaults(func=cmd_repl)
 
