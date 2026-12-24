@@ -3953,6 +3953,7 @@ _FS_HELPERS = frozenset(
         "__fs_is_dir",
         "__http_send",
         "__tcp_exchange",
+        "__chr",
     }
 )
 
@@ -3987,6 +3988,30 @@ _FS_HELPERS = frozenset(
 # is decoded as UTF-8 with replacement: HTTP header syntax is ASCII and the
 # bodies this transport is used for are text.
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Host seam for one string operation the language has no way to express: turn a
+# code point into the character it names.
+#
+#     __chr(code) -> String
+#
+# A JSON string may carry `\u00e9`, and no combination of Polyglot's string
+# methods can build that character from the integer 233 — `as char` is not a
+# cast the language has, and a table of every code point is not a program
+# anybody wants to compile. So the reference lane asks the host for the
+# character and every other lane refuses the module that needs it, exactly as
+# they refuse `__tcp_exchange`. An invalid scalar (negative, above U+10FFFF, or
+# a surrogate) answers the empty string rather than a replacement character: the
+# caller is a parser that will reject the escape it could not decode, and a
+# silent U+FFFD would turn a malformed document into a plausible one.
+# ---------------------------------------------------------------------------
+
+
+def _host_chr(code: int) -> str:
+    if code < 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+        return ""
+    return chr(code)
+
 
 _TCP_RESPONSE_LIMIT = 8 * 1024 * 1024
 
@@ -4210,6 +4235,7 @@ _FS_HOST_FUNCTIONS = {
     "__time_sleep_ms": _host_time_sleep_ms,
     "__http_send": _host_http_send,
     "__tcp_exchange": _host_tcp_exchange,
+    "__chr": _host_chr,
 }
 
 
