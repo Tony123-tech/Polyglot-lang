@@ -578,3 +578,4 @@ fn needs_quotes(value: String) -> bool {
         i = i + 1;
     }
     false
+}
