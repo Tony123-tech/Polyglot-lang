@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from backends.python.translator import compile_rust
 from compiler.core.ast_nodes import FnDecl
 from compiler.core.include_expander import load_program
@@ -724,3 +726,77 @@ def test_describe_covers_every_error_variant(tmp_path: Path):
         "bad response: x",
         "this backend has no http transport",
     ]
+
+
+# ---- the native lane -------------------------------------------------------
+
+
+def test_native_codegen_keeps_the_enum_error(tmp_path: Path):
+    """`Result<_, HttpError>` stays typed on the native lane.
+
+    Collapsing it to `PyResult` would throw the variant away, and `std:http`
+    dispatches on the variant (`describe_error`, `should_retry`). So the inner
+    function keeps `std::result::Result<.., HttpError>`, the exported name is a
+    wrapper, and the enum carries the `PyErr` conversion.
+    """
+    from backends.rust.codegen import RustCodegen
+
+    path = tmp_path / "http_native.poly"
+    path.write_text(
+        'include!("std:http");\n\nfn main() -> i64 {\n    0\n}\n',
+        encoding="utf-8",
+    )
+    source = RustCodegen("http_native").generate(load_program(str(path)))
+    assert "std::result::Result<HttpRequest, HttpError>" in source
+    assert "impl From<HttpError> for pyo3::PyErr {" in source
+    assert "fn __poly_HttpError_text(" in source
+    # The exported name is the wrapper, the typed one is the body.
+    assert "fn __polyglot_result_validate(" in source
+    assert "fn validate(" in source
+    assert ".map_err(pyo3::PyErr::from)" in source
+
+
+@pytest.mark.native
+def test_native_lane_validates_and_describes(native_backend):
+    """The same calls, compiled by cargo: variant dispatch and messages match."""
+    source = """
+include!("std:http");
+
+fn nv_accept() -> String {
+    match validate(get("http://example.com/a?b=1")) {
+        Ok(good) => good.url,
+        Err(error) => describe_error(error),
+    }
+}
+
+fn nv_reject() -> String {
+    match validate(get("ftp://example.com/")) {
+        Ok(good) => good.url,
+        Err(error) => describe_error(error),
+    }
+}
+
+fn nv_retry() -> bool {
+    match validate(get("http://example.com/")) {
+        Ok(_good) => false,
+        Err(error) => should_retry(error),
+    }
+}
+
+fn main() -> i64 {
+    0
+}
+"""
+    path = ROOT / "http_native_probe.poly"
+    namespace = native_backend.compile(load_program(_write(path, source)))
+    try:
+        assert namespace["nv_accept"]() == "http://example.com/a?b=1"
+        assert namespace["nv_reject"]().startswith("invalid url:")
+        assert namespace["nv_retry"]() is False
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _write(path: Path, source: str) -> str:
+    path.write_text(source, encoding="utf-8")
+    return str(path)

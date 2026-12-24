@@ -159,10 +159,12 @@ method, the redacted url, the timeout, the header count and the body size —
 never a header value at all, sensitive or not.
 
 Lane status: pure Polyglot, so it builds wherever `text.chars()` lowers — the
-reference lane today. The Zig lane's missing `.chars()` lowering (`zig-1` in
-`docs/skipped-items.md`) applies here exactly as it does to `std:llm`. The socket
-it does not have lives one module over, in `http_urllib`; every other lane is
-still `http-1` in the same file.
+reference lane and the native lane. The native build keeps `Result<_, HttpError>`
+typed, so the module's own variant dispatch survives lowering (NOTES.md, "An
+enum the program declared, as the error of `Result`"); the socket it does not have lives one module over, in
+`http_urllib`. The Zig lane's missing `.chars()` lowering (`zig-1` in
+`docs/skipped-items.md`) applies here exactly as it does to `std:llm`, and the
+C99 backend refuses the module's `Vec<Header>` (`http-1` in the same file).
 
 ## `http_urllib`
 
@@ -204,11 +206,13 @@ starts after the first blank line, so a body containing blank lines survives
 unchanged — `parse_envelope` is public so that grammar can be tested without a
 socket.
 
-Lane status: reference lane only, and honestly so. `__http_send` is implemented in
-`backends/python/translator.py`; the native lane has a stub that returns an error;
-the C99 backend refuses `std:http` itself (`Vec<Header>`), and the Zig lane cannot
-lower `String::chars()`, so neither can build this module at all. That is `http-1`
-in `docs/skipped-items.md`, now narrowed to the lanes that still lack a socket.
+Lane status: the transport is the reference lane's. `__http_send` is implemented
+in `backends/python/translator.py`; the native lane builds this module and its
+stub refuses at the call with `the native lane has no http transport`, which is
+the honest answer rather than a fake reply. The C99 backend refuses `std:http`
+itself (`Vec<Header>`), and the Zig lane cannot lower `String::chars()`, so neither
+can build this module at all. That is `http-1` in `docs/skipped-items.md`, now
+narrowed to the lanes that still lack a socket.
 
 ## `http_socket`
 
@@ -252,13 +256,12 @@ What is deliberately absent, each for a stated reason:
 - redirects are returned, not followed, exactly as in `http_urllib`;
 - no cookies, proxies, HTTP/2, or IPv6 literals in the authority.
 
-Lane status: reference lane only. `__tcp_exchange` is implemented in
-`backends/python/translator.py` and the native lane has a stub that fails
-honestly, but the native lane cannot compile the module yet for a reason that has
-nothing to do with sockets: `HttpError` is a language enum used as a `Result`
-error, and the pyfunction boundary wants `PyErrArguments` (`native-2` in
-`docs/skipped-items.md`). The C99 and Zig lanes are blocked earlier and cannot
-build `std:http` at all (`http-1`).
+Lane status: the transport is the reference lane's. `__tcp_exchange` is
+implemented in `backends/python/translator.py`; the native lane builds this module
+too, and its stub refuses with `the native lane has no tcp seam`, so `exchange`
+returns `HttpError::Transport` carrying that sentence — a failure a caller can
+print, not a fabricated reply. The C99 and Zig lanes are blocked earlier and
+cannot build `std:http` at all (`http-1`).
 
 ## Notes
 

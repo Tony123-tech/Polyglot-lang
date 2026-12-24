@@ -186,6 +186,7 @@ from compiler.core.ast_nodes import (
     TypeAlias,
     TypeArray,
     TypeBoundFn,
+    TypeFn,
     TypeHigherRanked,
     TypeMask,
     TypeName,
@@ -2058,6 +2059,24 @@ class RustCodegen:
         self._current_return_type: str | None = None
         self._self_field_aliases: dict[str, str] | None = None
         self._payload_enum_names: set[str] = set()
+        #: Every enum name, payload or not. A `Result<T, E>` whose `E` is one of
+        #: these needs an explicit `PyErr` conversion, because pyo3 has no
+        #: `PyErrArguments` impl for a generated enum.
+        self._enum_names: set[str] = set()
+        #: Functions whose `Result<T, E>` keeps its enum `E` in Rust instead of
+        #: collapsing to `PyResult<T>`. Name -> emitted inner name.
+        self._typed_result_names: dict[str, str] = {}
+        #: Function name -> the enum it reports as its `Result` error.
+        self._typed_result_errors: dict[str, str] = {}
+        #: Set while emitting the arms of a `match` whose subject is a typed
+        #: `Result`: the enum the `Err` arm binds, or None when the subject
+        #: collapsed to `PyResult` and the error is already a message.
+        self._match_error_type: str | None = None
+        #: Binding name -> enum error of the typed `Result` it holds.
+        self._typed_result_vars: dict[str, str] = {}
+        #: "pyerr" while emitting a function whose Result is `PyResult<T>`,
+        #: "enum" while the error type is a generated enum and stays one.
+        self._result_mode = "pyerr"
         self.borrow_state_types: set[str] = set()
         self.copy_struct_names: set[str] = set()
         # Content-addressed top-level fragments. ``fragments`` maps a stable
@@ -2200,6 +2219,12 @@ class RustCodegen:
         self._current_return_type = None
         self._self_field_aliases = None
         self._payload_enum_names = set()
+        self._enum_names = set()
+        self._typed_result_names = {}
+        self._typed_result_errors = {}
+        self._result_mode = "pyerr"
+        self._match_error_type = None
+        self._typed_result_vars = {}
         self.borrow_state_types = set()
 
         from compiler.analysis.termination import check_program
@@ -2308,14 +2333,16 @@ class RustCodegen:
                                 and self._async_receiver_kind(method) == "mut"
                             ):
                                 self.borrow_state_types.add(target)
-            elif isinstance(item, EnumDecl) and all(
-                variant.fields is None for variant in item.variants
-            ):
-                self.pyclass_names.add(item.name)
             elif isinstance(item, EnumDecl):
-                # Payload enums are generated without a Clone derive, so an
-                # async &self method cannot clone such a field.
-                self._payload_enum_names.add(item.name)
+                self._enum_names.add(item.name)
+                if all(variant.fields is None for variant in item.variants):
+                    self.pyclass_names.add(item.name)
+                else:
+                    # Payload enums are generated without a Clone derive, so an
+                    # async &self method cannot clone such a field.
+                    self._payload_enum_names.add(item.name)
+
+        self._collect_typed_result_names(program)
 
         # Suppress warnings from aggressive `mut` / stub bodies.
         self.emit("#![allow(unused_mut, unused_variables, dead_code, unused_imports)]")
@@ -2566,6 +2593,54 @@ class RustCodegen:
         args = ", ".join(self.expr_to_rust(a) for a in e.args)
         return f"{helper}({args})"
 
+    def _typed_result_error(self, fn: FnDecl) -> str | None:
+        """The enum error type this function keeps as a Rust type, if any.
+
+        A `Result<T, E>` normally collapses to `PyResult<T>`, because a Python
+        caller can only receive an exception. When `E` is an enum the program
+        declared, that collapse throws away the variant and its payload, and a
+        caller that matches on the error has nothing left to match on — the
+        error arrives as a message string. Such a function therefore keeps
+        `std::result::Result<T, E>` internally, and only the exported wrapper
+        converts to `PyErr` (see `_generate_result_wrapper`).
+
+        A function is left in the collapsed form when its signature would not
+        survive the two-name wrapper: a method, an async fn, a C-ABI export, or
+        a by-reference parameter.
+        """
+        if fn.ret is None or not isinstance(fn.ret, TypeName):
+            return None
+        if fn.ret.name != "Result" or len(fn.ret.args) != 2:
+            return None
+        if fn.is_async or fn.abi is not None:
+            return None
+        error = fn.ret.args[1]
+        if not isinstance(error, TypeName) or error.args:
+            return None
+        if error.name not in self._enum_names:
+            return None
+        for param in fn.params:
+            if isinstance(param.ty, (TypeRef, TypeSlice)):
+                return None
+        return error.name
+
+    def _collect_typed_result_names(self, program: object) -> None:
+        """Record every function that keeps a typed enum `Result` error."""
+
+        def walk(items: list[object]) -> None:
+            for item in items:
+                if isinstance(item, FnDecl):
+                    error = self._typed_result_error(item)
+                    if error is not None:
+                        self._typed_result_names[item.name] = (
+                            f"__polyglot_result_{item.name}"
+                        )
+                        self._typed_result_errors[item.name] = error
+                elif isinstance(item, ModDecl) and item.items is not None:
+                    walk(item.items)
+
+        walk(getattr(program, "items", []) or [])
+
     def generate_fn(self, fn: FnDecl, *, as_method: bool) -> None:
         from compiler.analysis.termination import check_function
 
@@ -2661,6 +2736,8 @@ class RustCodegen:
         self._current_return_type = (
             self._binding_type_name(fn.ret) if fn.ret is not None else None
         )
+        previous_result_mode = self._result_mode
+        self._result_mode = "pyerr"
         if (
             fn.ret is not None
             and isinstance(fn.ret, TypeName)
@@ -2671,6 +2748,8 @@ class RustCodegen:
                 self.type_to_rust(fn.ret.args[0]),
                 self.type_to_rust(fn.ret.args[1]),
             )
+            if not as_method and self._typed_result_error(fn) is not None:
+                self._result_mode = "enum"
         else:
             self._result_types = None
 
@@ -2697,6 +2776,8 @@ class RustCodegen:
             and bool(slice_params)
         )
         impl_name = f"__polyglot_slice_{fn.name}" if exported_slice_wrapper else fn.name
+        if self._result_mode == "enum" and not as_method:
+            impl_name = self._typed_result_names.get(fn.name, fn.name)
 
         params = [self.param_to_rust(p, as_method=as_method) for p in fn.params]
         param_str = ", ".join(params)
@@ -2710,7 +2791,11 @@ class RustCodegen:
                 and len(fn.ret.args) == 2
             ):
                 ok_ty = self.type_to_rust(fn.ret.args[0])
-                ret = f" -> PyResult<{ok_ty}>"
+                if self._result_mode == "enum":
+                    err_ty = self.type_to_rust(fn.ret.args[1])
+                    ret = f" -> std::result::Result<{ok_ty}, {err_ty}>"
+                else:
+                    ret = f" -> PyResult<{ok_ty}>"
             else:
                 ret = f" -> {self.type_to_rust(fn.ret)}"
         elif is_ctor:
@@ -2741,15 +2826,16 @@ class RustCodegen:
                         self.param_to_rust(param, as_method=as_method)
                     )
                     call_args.append(name)
-            self.emit("#[pyfunction]")
-            self.exported_fns.append(fn.name)
-            self.emit(f"fn {fn.name}({', '.join(wrapper_params)}){ret} {{")
-            self.indent()
-            call = f"{impl_name}({', '.join(call_args)})"
-            self.emit(f"unsafe {{ {call} }}" if fn.is_unsafe else call)
-            self.dedent()
-            self.emit("}")
-            self.emit()
+            if self._exportable(fn):
+                self.emit("#[pyfunction]")
+                self.exported_fns.append(fn.name)
+                self.emit(f"fn {fn.name}({', '.join(wrapper_params)}){ret} {{")
+                self.indent()
+                call = f"{impl_name}({', '.join(call_args)})"
+                self.emit(f"unsafe {{ {call} }}" if fn.is_unsafe else call)
+                self.dedent()
+                self.emit("}")
+                self.emit()
 
         for attr in fn.attributes:
             if (
@@ -2761,9 +2847,14 @@ class RustCodegen:
 
         if not exported_slice_wrapper:
             if not as_method:
-                if self._module_depth == 0 and not generic_sig:
-                    self.emit("#[pyfunction]")
-                    self.exported_fns.append(fn.name)
+                if self._module_depth == 0 and not generic_sig and self._exportable(fn):
+                    if self._result_mode == "enum":
+                        # The exported name belongs to the wrapper emitted after
+                        # the body; this function keeps the typed `Result`.
+                        pass
+                    else:
+                        self.emit("#[pyfunction]")
+                        self.exported_fns.append(fn.name)
             elif is_ctor:
                 self.emit("#[new]")
             elif not any(self._is_self_param(p) for p in fn.params):
@@ -2935,12 +3026,50 @@ class RustCodegen:
             self.dedent()
             self.emit("}")
             self.emit()
+        if (
+            self._result_mode == "enum"
+            and not as_method
+            and self._module_depth == 0
+            and not exported_slice_wrapper
+            and not generic_sig
+            and fn.abi is None
+            and self._exportable(fn)
+        ):
+            self._generate_result_wrapper(fn)
         self.string_bindings = previous_string_bindings
         self.vec_bindings = previous_vec_bindings
         self.slice_bindings = previous_slice_bindings
         self.binding_types = previous_binding_types
         self._result_types = previous_result_types
+        self._result_mode = previous_result_mode
         self._current_return_type = previous_return_type
+
+    def _generate_result_wrapper(self, fn: FnDecl) -> None:
+        """Export a typed-`Result` function as a `PyResult` one.
+
+        The inner function keeps `Result<T, E>` so a caller inside the program
+        still sees the variant; the Python-visible name returns `PyResult<T>`
+        through the `From<E> for PyErr` impl, which is the same text the
+        collapsed form would have produced.
+        """
+        inner = self._typed_result_names[fn.name]
+        ok_ty = self._result_types[0] if self._result_types else "i64"
+        params = ", ".join(
+            self.param_to_rust(param, as_method=False) for param in fn.params
+        )
+        args = ", ".join(
+            param.pattern.name
+            for param in fn.params
+            if isinstance(param.pattern, PatIdent)
+        )
+        self.emit("#[pyfunction]")
+        self.exported_fns.append(fn.name)
+        self.emit(f"fn {fn.name}({params}) -> PyResult<{ok_ty}> {{")
+        self.indent()
+        self.emit(f"{inner}({args}).map_err(pyo3::PyErr::from)")
+        self.dedent()
+        self.emit("}")
+        self.emit()
 
     def generate_union(self, u: UnionDecl) -> None:
         """Emit a C-layout union.
@@ -3124,10 +3253,17 @@ class RustCodegen:
         ):
             self.emit("#[repr(C)]")
         is_unit_enum = all(variant.fields is None for variant in e.variants)
+        written = self._written_traits.get(e.name, set())
         if is_unit_enum:
             self.exported_classes.append(e.name)
             self.emit("#[pyclass(eq, eq_int)]")
             self.emit("#[derive(Debug, PartialEq, Eq, Clone)]")
+        elif "Clone" not in written:
+            # A payload enum travels through `Result` values now, and copying a
+            # `Result<_, E>` is ordinary code (`match outcome.clone()`). The
+            # payloads are owned values whose types derive `Clone` themselves,
+            # so the derive reaches them; a written `impl Clone` wins.
+            self.emit("#[derive(Clone)]")
         self.emit(f"enum {e.name} {{")
         self.indent()
         for v in e.variants:
@@ -3136,6 +3272,109 @@ class RustCodegen:
             else:
                 fields = ", ".join(self.type_to_rust(t) for t in v.fields)
                 self.emit(f"{v.name}({fields}),")
+        self.dedent()
+        self.emit("}")
+        self.emit()
+        self._generate_error_conversion(e)
+
+    # Scalar payload types whose `Display` output is the value itself. Anything
+    # else (a struct, a `Vec`, another enum) has no `Display`, and its variant
+    # renders as its name alone rather than as a wrong string.
+    _DISPLAY_PAYLOAD_TYPES = frozenset(
+        {
+            "String",
+            "i8",
+            "i16",
+            "i32",
+            "i64",
+            "i128",
+            "isize",
+            "u8",
+            "u16",
+            "u32",
+            "u64",
+            "u128",
+            "usize",
+            "f32",
+            "f64",
+            "bool",
+            "char",
+        }
+    )
+
+    def _payload_renders(self, ty: object) -> bool:
+        if isinstance(ty, TypeName):
+            return ty.name in self._DISPLAY_PAYLOAD_TYPES
+        return False
+
+    def _generate_error_conversion(self, e: EnumDecl) -> None:
+        """Make a generated enum usable as a `Result` error on this lane.
+
+        pyo3's function boundary is `PyResult<T>`, and `?` on a
+        `Result<T, E>` needs `From<E> for PyErr`. A generated enum has neither
+        that impl nor `PyErrArguments`, so before this a program whose error
+        type was its own enum did not compile: `the trait bound E:
+        PyErrArguments is not satisfied`.
+
+        The text is `Variant` or `Variant(payload)`, matching how the reference
+        lane prints the value, and it goes through `PyRuntimeError` because the
+        language has no exception hierarchy of its own. A payload whose type has
+        no `Display` renders as the bare variant name: dropping information is
+        better than printing a debug representation nobody can rely on.
+        """
+        text_fn = f"__poly_{e.name}_text"
+        self.emit(f"fn {text_fn}(value: &{e.name}) -> String {{")
+        self.indent()
+        self.emit("match value {")
+        self.indent()
+        for variant in e.variants:
+            if variant.fields is None:
+                self.emit(
+                    f'{e.name}::{variant.name} => "{e.name}::{variant.name}".to_string(),'
+                )
+                continue
+            if all(self._payload_renders(ty) for ty in variant.fields):
+                bindings = [f"field{index}" for index in range(len(variant.fields))]
+                holes = ", ".join("{}" for _ in bindings)
+                self.emit(
+                    f"{e.name}::{variant.name}({', '.join(bindings)}) => "
+                    f'format!("{e.name}::{variant.name}({holes})", {", ".join(bindings)}),'
+                )
+                continue
+            self.emit(
+                f'{e.name}::{variant.name}(..) => "{e.name}::{variant.name}".to_string(),'
+            )
+        self.dedent()
+        self.emit("}")
+        self.dedent()
+        self.emit("}")
+        self.emit()
+        written = self._written_traits.get(e.name, set())
+        has_payload = any(v.fields is not None for v in e.variants)
+        if has_payload and "Debug" not in written:
+            # A `Result<_, E>` keeps `E` on this lane, so `unwrap`/`expect`
+            # ask for `Debug`. Deriving it would need every payload to be
+            # `Debug`; the text the error already renders is the honest answer.
+            self.emit(f"impl std::fmt::Debug for {e.name} {{")
+            self.indent()
+            self.emit(
+                "fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {"
+            )
+            self.indent()
+            self.emit(f"f.write_str(&{text_fn}(self))")
+            self.dedent()
+            self.emit("}")
+            self.dedent()
+            self.emit("}")
+            self.emit()
+
+        self.emit(f"impl From<{e.name}> for pyo3::PyErr {{")
+        self.indent()
+        self.emit(f"fn from(value: {e.name}) -> pyo3::PyErr {{")
+        self.indent()
+        self.emit(f"pyo3::exceptions::PyRuntimeError::new_err({text_fn}(&value))")
+        self.dedent()
+        self.emit("}")
         self.dedent()
         self.emit("}")
         self.emit()
@@ -3490,6 +3729,17 @@ class RustCodegen:
             and isinstance(expr.func, Ident)
             and expr.func.name in HOST_CALL_ARITIES
         ):
+            if self._result_mode == "enum":
+                err_ty = self._result_types[1] if self._result_types else "the error"
+                raise TranslateError(
+                    f"'{expr.func.name}' fails with a message, but this function "
+                    f"declares '{err_ty}' as its error type; the native lane has "
+                    "no implicit message-to-enum conversion. Match on the result "
+                    "and build the variant you mean",
+                    expr.line,
+                    expr.col,
+                    getattr(expr, "span", None),
+                )
             return (
                 f"({emitted}).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e))"
             )
@@ -3926,6 +4176,11 @@ class RustCodegen:
                 )
                 if binding_type is not None:
                     self.binding_types[stmt.pattern.name] = binding_type
+                held = self._expr_result_error(stmt.value)
+                if held is not None:
+                    self._typed_result_vars[stmt.pattern.name] = held
+                else:
+                    self._typed_result_vars.pop(stmt.pattern.name, None)
                 if isinstance(stmt.ty, TypeName) and stmt.ty.name in {
                     "Vec",
                     "VecDeque",
@@ -4120,12 +4375,44 @@ class RustCodegen:
             self.emit(nested)
             return
         scrutinee = self._match_scrutinee(m.scrutinee, m.arms)
+        previous_match_error = self._match_error_type
+        self._match_error_type = self._scrutinee_error_type(m.scrutinee)
         self.emit(f"match {scrutinee} {{")
         self.indent()
-        for arm in m.arms:
-            self._emit_match_arm(arm)
+        try:
+            for arm in m.arms:
+                self._emit_match_arm(arm)
+        finally:
+            self._match_error_type = previous_match_error
         self.dedent()
         self.emit("}")
+
+    def _expr_result_error(self, expr: Expr | None) -> str | None:
+        """The enum a `Result` value carries as its error, if it keeps one.
+
+        This is a small, syntax-directed oracle: a call to a function whose
+        `Result` stayed typed, a variable bound from one, or `.clone()` of
+        either. Everywhere else the `Result` collapsed to `PyResult` and its
+        error is already a message.
+        """
+        if expr is None:
+            return None
+        if isinstance(expr, Call):
+            name = self._call_name(expr)
+            if name is not None:
+                return self._typed_result_errors.get(name)
+            return None
+        if isinstance(expr, Ident):
+            return self._typed_result_vars.get(expr.name)
+        if isinstance(expr, MethodCall) and expr.method in {"clone", "to_owned"}:
+            return self._expr_result_error(expr.receiver)
+        if isinstance(expr, Paren):
+            return self._expr_result_error(expr.inner)
+        return None
+
+    def _scrutinee_error_type(self, expr: Expr) -> str | None:
+        """The enum a matched `Result` carries as its error, if it keeps one."""
+        return self._expr_result_error(expr)
 
     def _emit_match_arm(self, arm: MatchArm) -> None:
         pat = self.pattern_to_rust(arm.pattern)
@@ -4134,6 +4421,25 @@ class RustCodegen:
             guard = f" if {self.expr_to_rust(arm.guard)}"
         body = arm.body
         err_name = self._err_binding_name(arm.pattern)
+        if err_name is not None and self._match_error_type is not None:
+            err_ty = self._match_error_type
+            self.emit(f"Err({err_name}){guard} => {{")
+            self.indent()
+            previous_type = self.binding_types.get(err_name)
+            self.binding_types[err_name] = err_ty
+            try:
+                if isinstance(body, Block):
+                    self.generate_block_body(body)
+                else:
+                    self.emit(f"{self.expr_to_rust(body)};")
+            finally:
+                if previous_type is None:
+                    self.binding_types.pop(err_name, None)
+                else:
+                    self.binding_types[err_name] = previous_type
+            self.dedent()
+            self.emit("}")
+            return
         if err_name is not None:
             # The native Result carries a PyErr, but the language error value
             # is its message. Bind the message, not the exception object.
@@ -4381,6 +4687,59 @@ class RustCodegen:
             + "__poly_error.to_string())), } }"
         )
 
+    def _mentions_payload_enum(self, ty: object) -> bool:
+        """True when `ty` names a generated enum with payload variants.
+
+        Such an enum has no Python representation on this lane: it is not a
+        `#[pyclass]`, and nothing converts it to or from a Python object. A
+        `#[pyfunction]` whose signature mentions one cannot compile, so the
+        function stays Rust-only instead of being exported.
+        """
+        if isinstance(ty, TypeName):
+            if ty.name in self._payload_enum_names:
+                return True
+            return any(self._mentions_payload_enum(arg) for arg in ty.args)
+        if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
+            return self._mentions_payload_enum(ty.inner)
+        if isinstance(ty, TypeTuple):
+            return any(self._mentions_payload_enum(elem) for elem in ty.elems)
+        if isinstance(ty, TypeFn):
+            return any(self._mentions_payload_enum(param) for param in ty.params) or (
+                ty.ret is not None and self._mentions_payload_enum(ty.ret)
+            )
+        return False
+
+    def _exportable(self, fn: FnDecl) -> bool:
+        """Whether this function can carry `#[pyfunction]`.
+
+        A `Result<T, E>` only exposes `T`: `E` becomes a `PyErr` at the
+        boundary, so a payload enum in error position does not block export.
+        """
+        if any(
+            self._mentions_payload_enum(param.ty)
+            for param in fn.params
+            if param.ty is not None
+        ):
+            return False
+        ret = fn.ret
+        if isinstance(ret, TypeName) and ret.name == "Result" and len(ret.args) == 2:
+            ret = ret.args[0]
+        return not (ret is not None and self._mentions_payload_enum(ret))
+
+    def _error_argument(self, value: object, err_ty: str | None) -> str:
+        """Render the argument for `PyRuntimeError::new_err`.
+
+        A string error is already a message. An enum error is not: it has no
+        `PyErrArguments`, so the per-enum `__poly_<Enum>_text` helper renders it
+        first (see `_generate_error_conversion`).
+        """
+        rendered = self.expr_to_rust(value)
+        if err_ty is not None:
+            base = err_ty.split("<")[0].strip()
+            if base in self._enum_names:
+                return f"__poly_{base}_text(&({rendered}))"
+        return rendered
+
     def expr_to_rust(self, e: Expr) -> str:
         if isinstance(e, OptChain):
             return self._opt_chain_to_rust(e)
@@ -4407,6 +4766,11 @@ class RustCodegen:
         if isinstance(e, Ident):
             if e.name in getattr(self, "static_mut_names", set()):
                 return f"__poly_static_read(&{e.name})"
+            if e.name in self._typed_result_names and e.name not in self.binding_types:
+                # The function used as a value (not called): the wrapper takes
+                # `PyResult`, the typed `Result` is what a fn-typed parameter
+                # in this program declares.
+                return self._typed_result_names[e.name]
             return e.name
         if isinstance(e, Path):
             if tuple(e.segments) in PYTHON_LANE_ONLY_PATHS:
@@ -4488,20 +4852,24 @@ class RustCodegen:
             return "None"
         if isinstance(e, ResultOk):
             if self._result_types is not None:
-                ok_ty, _err_ty = self._result_types
+                ok_ty, err_ty = self._result_types
+                if self._result_mode == "enum":
+                    return f"Ok::<{ok_ty}, {err_ty}>({self.expr_to_rust(e.value)})"
                 return f"Ok::<{ok_ty}, PyErr>({self.expr_to_rust(e.value)})"
             return f"Ok::<_, PyErr>({self.expr_to_rust(e.value)})"
         if isinstance(e, ResultErr):
             if self._result_types is not None:
-                ok_ty, _err_ty = self._result_types
+                ok_ty, err_ty = self._result_types
+                if self._result_mode == "enum":
+                    return f"Err::<{ok_ty}, {err_ty}>({self.expr_to_rust(e.value)})"
                 return (
                     f"Err::<{ok_ty}, PyErr>("
                     f"pyo3::exceptions::PyRuntimeError::new_err("
-                    f"{self.expr_to_rust(e.value)}))"
+                    f"{self._error_argument(e.value, err_ty)}))"
                 )
             return (
                 f"Err::<i64, PyErr>(pyo3::exceptions::PyRuntimeError::new_err("
-                f"{self.expr_to_rust(e.value)}))"
+                f"{self._error_argument(e.value, None)}))"
             )
         if isinstance(e, Unary):
             if (
@@ -4673,7 +5041,13 @@ class RustCodegen:
                 # A foreign call is an unsafe operation in Rust, exactly as it
                 # is in C: the compiler cannot see the callee's contract.
                 return f"unsafe {{ {e.func.name}({args}) }}"
-            return f"{self.expr_to_rust(e.func)}({args})"
+            callee = self.expr_to_rust(e.func)
+            if isinstance(e.func, Ident) and e.func.name not in self.binding_types:
+                # A call to a function whose `Result` stayed typed goes to the
+                # inner name, not to the exported wrapper. A local binding of
+                # the same name is left alone: it shadows the function.
+                callee = self._typed_result_names.get(e.func.name, callee)
+            return f"{callee}({args})"
         if isinstance(e, MethodCall):
             if e.method in ROUND1_PYTHON_ONLY_METHODS:
                 raise UnsupportedNativePatternError(
@@ -5599,6 +5973,7 @@ class RustCodegen:
                 scrutinee_type=self._match_scrutinee_type(e),
             )
             arms = []
+            matched_error = self._scrutinee_error_type(e.scrutinee)
             previous_result_types = self._push_result_types(
                 self._infer_result_ok_type(e)
             )
@@ -5609,6 +5984,22 @@ class RustCodegen:
                     if arm.guard is not None:
                         guard = f" if {self.expr_to_rust(arm.guard)}"
                     err_name = self._err_binding_name(arm.pattern)
+                    if err_name is not None and matched_error is not None:
+                        previous = self.binding_types.get(err_name)
+                        self.binding_types[err_name] = matched_error
+                        try:
+                            inner = (
+                                self._block_as_expr(arm.body)
+                                if isinstance(arm.body, Block)
+                                else self.expr_to_rust(arm.body)
+                            )
+                        finally:
+                            if previous is None:
+                                self.binding_types.pop(err_name, None)
+                            else:
+                                self.binding_types[err_name] = previous
+                        arms.append(f"Err({err_name}){guard} => {{ {inner} }}")
+                        continue
                     if err_name is not None:
                         previous = self.binding_types.get(err_name)
                         self.binding_types[err_name] = "String"
@@ -6353,7 +6744,17 @@ class RustCodegen:
                 if name == "Result" and len(ty.args) == 2:
                     # Language Result<T, String> is represented as
                     # Result<T, PyErr> in generated Rust; the exposed function
-                    # boundary uses PyResult<T>.
+                    # boundary uses PyResult<T>. A generated enum error is the
+                    # exception: the value keeps its variant inside the program
+                    # and only turns into a PyErr at the exported wrapper.
+                    error = ty.args[1]
+                    if (
+                        isinstance(error, TypeName)
+                        and not error.args
+                        and error.name in self._enum_names
+                    ):
+                        ok_ty = self.type_to_rust(ty.args[0])
+                        return f"std::result::Result<{ok_ty}, {error.name}>"
                     return f"Result<{self.type_to_rust(ty.args[0])}, pyo3::PyErr>"
                 return f"{name}<{args}>"
             return name
@@ -6385,6 +6786,10 @@ class RustCodegen:
             if len(ty.elems) == 1:
                 elems += ","
             return f"({elems})"
+        if isinstance(ty, TypeFn):
+            params = ", ".join(self.type_to_rust(param) for param in ty.params)
+            ret = self.type_to_rust(ty.ret) if ty.ret is not None else "()"
+            return f"fn({params}) -> {ret}"
         if isinstance(ty, TypeBoundFn):
             params = ", ".join(self.type_to_rust(param) for param in ty.params)
             return f"{ty.name}({params}) -> {self.type_to_rust(ty.ret)}"

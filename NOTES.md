@@ -8949,3 +8949,78 @@ support. Writing the module also made one gap plain: the standard library has no
 own `hs_upper` (via the alphabet, not a 26-arm chain) and its own digit table.
 That is the price of doing the protocol in the language rather than in the host,
 and it is the point.
+
+## An enum the program declared, as the error of `Result`
+
+The three HTTP modules all return `Result<T, HttpError>`, and `HttpError` is an
+enum the module declares. That is ordinary on the reference lane, where a
+fallible call is a Python call that raises. On the native lane it did not
+compile at all, and the error was not about sockets: `the trait bound
+HttpError: PyErrArguments is not satisfied`.
+
+The cause was a single design decision, made early and never revisited: a
+fallible function boundary is `PyResult<T>`, so `Err(value)` became
+`PyRuntimeError::new_err(value)`. `new_err` wants `PyErrArguments`, which a
+`String` satisfies and a generated enum does not — not even `Debug`, since a
+payload enum is emitted as a bare `enum Name { .. }` with no derives at all.
+
+The first half of the fix is the obvious one: render the value. Each enum now
+gets `__poly_<Name>_text(&E) -> String` — one arm per variant, `Variant` or
+`Variant(payload)` — plus `impl From<E> for PyErr` and a `Debug` that forwards to
+the same text, so `unwrap()` works and `{:?}` cannot disagree with the
+diagnostic. A payload whose type has no `Display` renders as the bare variant
+name: dropping information is better than printing a debug form nobody can rely
+on.
+
+Rendering alone was not enough, and the second half is the part worth recording.
+`match transport(req) { Ok(r) => .., Err(e) => describe_error(e) }` is the shape
+the module is built around, and the native lane lowered an `Err` arm to
+`let e = __polyglot_err_text(&err)` — the error *as a message string*. That is a
+real design choice, not an oversight: if `Result` always collapses to `PyErr`,
+nothing but the message survives, so matching on a variant is impossible and
+`describe_error(e)` cannot type-check. Rendering the enum would have made the
+message nicer and left the module still uncompilable.
+
+So a `Result<T, E>` whose `E` is a declared enum now stays a Rust
+`std::result::Result<T, E>` inside the program:
+
+- the body is emitted under `__polyglot_result_<name>`, and the exported name is
+  a thin `#[pyfunction]` wrapper that calls it and applies `map_err(Into::into)`
+  — the boundary is still `PyResult`, because a Python caller can only receive an
+  exception;
+- every call site is rewritten to the inner name, including a function used as a
+  *value*, because `send(request, socket_transport)` passes a `fn` and the
+  wrapper's `PyResult` return would not meet a `Result<.., HttpError>` parameter;
+- an `Err` arm binds the variant itself, at the enum's type, whenever the matched
+  expression is known to carry a typed error (a call to such a function, a
+  binding from one, or `.clone()` of either). Everywhere else the old
+  collapsed text form is kept unchanged;
+- a function whose signature names a payload enum (by value, or inside a
+  parameter) is not exported at all: that enum has no Python representation on
+  this lane, so `describe_error(HttpError)` stays callable from Polyglot and
+  unreachable from Python rather than being a `#[pyfunction]` that cannot
+  compile;
+- `?` on a host seam inside such a function is refused with a message rather than
+  guessed: a seam fails with a `String`, and there is no implicit
+  message-to-variant rule. The modules already match on the seam explicitly, so
+  nothing had to move.
+
+Two supporting changes came out of making the modules compile. A payload enum
+now derives `Clone`, because `match outcome.clone()` is ordinary code and the
+clone needs `Result<_, E>: Clone`. And `fn(A) -> B` in a type position lowers to
+`fn(A) -> B` instead of `()`, which had been silently turning `transport`
+parameters into unit.
+
+The stdlib then had three latent type errors that no lane had ever caught,
+because no lane had ever compiled it: `chars.len()` is a `usize`, and the
+counters around it are `i64`. They are now counted once per function in the
+counter's type. `http_urllib.send_request` also had a partial move — the body was
+taken out of the request before `request_value.clone()` was read — which the
+reference lane hides because a copy of a field is not a move there.
+
+What this does not solve is `?` across two different error types. In
+`stdlib/http_socket.poly` the seam is matched explicitly and each failure becomes
+a named variant; a program that wrote `__tcp_exchange(..)?` inside a function
+returning `Result<_, HttpError>` would be refused with that message rather than
+silently flattened. That refusal is the honest position until the language has a
+conversion rule.
