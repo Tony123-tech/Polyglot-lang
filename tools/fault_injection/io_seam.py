@@ -1,11 +1,14 @@
-"""Fault-injectable chunked host seam for ``std:io``.
+"""Fault-injectable host seam for ``std:io`` and the TCP transport.
 
 The seam can raise any of the E001-E008 ``IoError`` kinds.  A write can be
 truncated to ``after_bytes`` before the error is reported (a partial write),
 and a read or write fault can skip a number of calls first so a buffered
 reader or writer can fail mid-stream.  The buffered types themselves live in
 ``stdlib/io.poly``; this module only supplies the host bytes and installs the
-seam into a compiled namespace.
+seam into a compiled namespace.  ``tcp_exchange`` is the fake
+``__tcp_exchange`` seam for ``std:http_socket``: it returns ``tcp_reply`` and
+maps a queued ``tcp`` fault to a transport error or the exact ``timeout``
+string, without opening a socket.
 """
 
 from __future__ import annotations
@@ -21,8 +24,13 @@ __all__ = [
     "IO_KIND_TO_CODE",
     "HostSeam",
     "IoError",
+    "TcpError",
     "install_into_namespace",
 ]
+
+
+class TcpError(Exception):
+    """A failure reported by the fake TCP seam."""
 
 
 class IoError(Exception):
@@ -66,6 +74,8 @@ class HostSeam:
     calls: list[tuple[str, str]] = field(default_factory=list)
     write_sizes: list[int] = field(default_factory=list)
     raw_files: dict[str, bytes] = field(default_factory=dict)
+    tcp_reply: str = ""
+    tcp_calls: list[tuple[str, int, str, int]] = field(default_factory=list)
 
     def queue_fault(
         self,
@@ -75,10 +85,13 @@ class HostSeam:
         after_bytes: int | None = None,
         skip: int = 0,
     ) -> None:
-        if operation not in {"read", "write"}:
+        if operation not in {"read", "write", "tcp"}:
             raise ValueError(f"unsupported seam operation {operation!r}")
         # Validate the kind eagerly so a typo cannot hide until a call site.
-        IoError.from_kind(kind, "validation")
+        if operation == "tcp" and kind == "Timeout":
+            pass
+        else:
+            IoError.from_kind(kind, "validation")
         if after_bytes is not None and after_bytes < 0:
             raise ValueError("after_bytes must be >= 0")
         if isinstance(skip, bool) or not isinstance(skip, int) or skip < 0:
@@ -205,6 +218,19 @@ class HostSeam:
         self._store_at(path, offset, payload)
         self.write_sizes.append(len(payload))
 
+    def tcp_exchange(self, host: str, port: int, request: str, timeout_ms: int) -> str:
+        """Return ``tcp_reply``; a queued ``tcp`` fault reports the failure."""
+        self.calls.append(("tcp", host))
+        self.tcp_calls.append((host, int(port), request, int(timeout_ms)))
+        fault = self._peek_fault("tcp")
+        if fault is not None:
+            self._consume(fault)
+            if fault.kind == "Timeout":
+                raise TcpError("timeout")
+            code = IO_KIND_TO_CODE[fault.kind]
+            raise TcpError(f"{code}: {fault.kind}: tcp {host}:{port}")
+        return self.tcp_reply
+
 
 def install_into_namespace(namespace: dict[str, Any], seam: HostSeam) -> None:
     """Wire the text and chunked byte seams into a compiled ``std:io`` namespace."""
@@ -236,7 +262,15 @@ def install_into_namespace(namespace: dict[str, Any], seam: HostSeam) -> None:
         except IoError as error:
             return result.from_err(str(error))
 
+    def tcp_exchange(host: str, port: int, request: str, timeout_ms: int):
+        try:
+            reply = seam.tcp_exchange(host, port, request, timeout_ms)
+            return result.from_ok(reply)
+        except TcpError as error:
+            return result.from_err(str(error))
+
     namespace["__fs_read_text"] = read_text
     namespace["__fs_write_text"] = write_text
     namespace["__fs_read_bytes"] = read_bytes
     namespace["__fs_write_bytes"] = write_bytes
+    namespace["__tcp_exchange"] = tcp_exchange

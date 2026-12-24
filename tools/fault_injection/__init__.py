@@ -13,6 +13,7 @@ from .io_seam import (
     IO_KIND_TO_CODE,
     HostSeam,
     IoError,
+    TcpError,
     install_into_namespace,
 )
 
@@ -24,6 +25,7 @@ __all__ = [
     "HostSeam",
     "InjectedOOM",
     "IoError",
+    "TcpError",
     "install_into_namespace",
     "make_stress_schedules",
 ]

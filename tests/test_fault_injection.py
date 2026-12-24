@@ -173,6 +173,40 @@ def test_bufreader_propagates_injected_error_code(tmp_path):
         assert "E004" in result.unwrap_err()
 
 
+def test_host_seam_tcp_exchange_is_installed_and_can_fail(tmp_path):
+    program = tmp_path / "http_probe.poly"
+    program.write_text(
+        'include!("std:http_socket");\nfn main() -> i64 { 0 }\n', encoding="utf-8"
+    )
+    ns = compile_rust(load_program(program))
+    seam = HostSeam()
+    seam.tcp_reply = (
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+    )
+    install_into_namespace(ns, seam)
+
+    reply = ns["fetch"]("http://example.com/x?y=1")
+    assert reply.is_ok()
+    response = reply.unwrap()
+    assert (response.status, response.body) == (200, "hi")
+    host, port, request, timeout_ms = seam.tcp_calls[0]
+    assert (host, port, timeout_ms) == ("example.com", 80, 30000)
+    assert "GET /x?y=1 HTTP/1.1\r\n" in request
+    assert "Connection: close\r\n" in request
+
+    seam.queue_fault("tcp", "Timeout")
+    timed_out = ns["fetch"]("http://example.com/x")
+    assert timed_out.is_err()
+    assert timed_out.unwrap_err() == ns["HttpError"].Timeout
+
+    seam.queue_fault("tcp", "WouldBlock")
+    failed = ns["fetch"]("http://example.com/x")
+    assert failed.is_err()
+    assert failed.unwrap_err() == ns["HttpError"].Transport(
+        "E007: WouldBlock: tcp example.com:80"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Stdlib fault suite.
 # ---------------------------------------------------------------------------
