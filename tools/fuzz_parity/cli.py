@@ -26,28 +26,12 @@ _SMOKE_SECONDS = 60
 
 
 def _is_finding_refusal(text: str) -> bool:
-    """Simulated is_finding: True when the program still has E003 in detail.
+    """Check if the minimized source still triggers a front-end refusal.
 
     In a real run this would call the compiler/lane and check the verdict.
-    Here we just check for the diagnostic code in the source as a placeholder.
+    Here we just check for E003 as a placeholder.
     """
     return "E003" in text
-
-
-def _run_oracle(source: str) -> dict[str, Any]:
-    """Run the oracle on *source* and return a result dict.
-
-    In a real implementation this would lower the program, run the Python
-    and reference lanes, and compare the results.  Here we just classify
-    a hard-coded finding based on the source text.
-    """
-    # Placeholder: treat programs containing E003 as a refusal finding
-    if "E003" in source:
-        return {"status": "refused_by_front_end", "detail": "E003 type mismatch"}
-    # Treat programs with division by zero as a divergence
-    if "/ 0" in source or "// 0" in source:
-        return {"status": "reference_divergence", "detail": "value_mismatch"}
-    return {"status": "agree", "detail": "both agree"}
 
 
 def _smoke_test(seed: int | None = None) -> None:
@@ -69,8 +53,8 @@ def _smoke_test(seed: int | None = None) -> None:
         if time.time() - start >= _SMOKE_SECONDS:
             break
         prog = generate(s, max_lines=30)
-        oracle = _run_oracle(prog)
-        status = oracle["status"]
+        verdict = classify(prog, feature="control_flow", deep=False, sanitize=False)
+        status = verdict["status"]
         if status == "agree":
             agreements += 1
         else:
@@ -119,6 +103,18 @@ def _main(argv: list[str] | None = None) -> int:
         nargs="+",
         default=["python"],
         help="which lanes to check (python, c99, zig; default: python)",
+    )
+    parser.add_argument(
+        "--diff-every",
+        type=int,
+        default=0,
+        help="run a cheap zig diff every N generated programs (0 disables)",
+    )
+    parser.add_argument(
+        "--differential-every",
+        type=int,
+        default=0,
+        help="run differential (python vs zig) every N generated programs (0 disables)",
     )
     args = parser.parse_args(argv)
 
