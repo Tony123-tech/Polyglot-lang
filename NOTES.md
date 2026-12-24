@@ -8762,8 +8762,10 @@ Writing it surfaced four defects, three of them in the compiler:
 - Root: the emitter spliced the literal's value into quotes without applying Zig's escape table, while the string-literal path already escaped
 - Fixed: true
 - Fix: `_CHAR_ESCAPES` plus `_quote_char()` mirror the string escaper for the five characters Zig spells differently (`\\`, `'`, `\n`, `\r`, `\t`) and emit `\xNN` for other bytes; `tests/test_zig_char_literal.py` pins each case without needing a Zig toolchain
+- Fix-commit: 95bc5c2
 - Note-section: An LLM client the language can call, and the four things that blocked it
 - Gen-template: none
+- Template-note: the five escaped characters and one non-printable byte are pinned by `tests/test_zig_char_literal.py`; a generated case would need a Zig toolchain, which the gate does not assume
 <!-- END BUG -->
 
 <!-- BUG: zig-has-no-chars-lowering -->

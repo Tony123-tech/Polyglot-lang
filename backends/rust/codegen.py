@@ -5687,7 +5687,11 @@ class RustCodegen:
                     else "i64"
                 )
                 return f"{recv}.parse::<{target}>()?"
-            return f"{self.expr_to_rust(e.expr)}?"
+            inner = self.expr_to_rust(e.expr)
+            # A bare host call in `let x = __fs_read_text(p)?;` returns the
+            # language-level `Result<_, String>`, which `?` cannot turn into a
+            # `PyErr` on its own; adapt it exactly as a `return` does.
+            return f"{self._adapt_host_result(e.expr, inner)}?"
         if isinstance(e, Return):
             if e.label_id is not None:
                 if e.value is None:
