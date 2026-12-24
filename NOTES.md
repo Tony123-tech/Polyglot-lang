@@ -8730,3 +8730,132 @@ single-quoted string, over a sequence, and over seven refusal cases.
 - Gen-template: none
 - Template-note: `stdlib/yaml.poly` avoids the problem by returning `Vec<Entry>` and using free functions (`lookup`, `has_key`, `stringify_entries`); `tests/test_stdlib.py::test_yaml_parses_flat_documents` would start failing if the wrapper came back, which is the signal that the lane was fixed
 <!-- END BUG -->
+
+## An LLM client the language can call, and the four things that blocked it
+
+`std:llm` is the chat-completion protocol layer: it renders an
+OpenAI-compatible request body, reads the reply, and reports a typed failure. It
+opens no socket. The transport is a parameter —
+`send: fn(String) -> Result<String, String>` — because the four lanes share only
+`__fs_*` and `__time_*` as host seams, and a module that called a network
+primitive directly would need one new seam per lane and could not be tested
+without a live endpoint. A caller with an HTTP client passes a closure over it, a
+test passes a literal, a lane with no network passes one that returns `Err`. The
+module cannot tell the difference, so the lanes agree by construction rather than
+by four parallel implementations that drift.
+
+`LlmError` has three variants and they mean three different things:
+`Transport(String)` when `send` itself failed, `BadResponse(String)` when the
+body arrived but did not parse or carried an error object, `BadRequest(String)`
+when the request was refused before `send` was called — an empty message list,
+for instance, so a caller cannot spend a request the endpoint would reject.
+
+`LlmResponse::truncated()` is the reason `finish_reason` is kept rather than
+dropped at parse time: a reply that stopped at the token limit is
+indistinguishable from a complete one if the caller only reads `text()`.
+
+Writing it surfaced four defects, three of them in the compiler:
+
+<!-- BUG: zig-char-literal-not-escaped -->
+- Area: Zig backend (`zig/backend.py`), `LitChar` emission
+- Symptom: any character literal reaching Zig was written as `'<value>'`, so `'\\'` came out as `'\'` and Zig rejected the unit with "character literal contains invalid byte"
+- Root: the emitter spliced the literal's value into quotes without applying Zig's escape table, while the string-literal path already escaped
+- Fixed: true
+- Fix: `_CHAR_ESCAPES` plus `_quote_char()` mirror the string escaper for the five characters Zig spells differently (`\\`, `'`, `\n`, `\r`, `\t`) and emit `\xNN` for other bytes; `tests/test_zig_char_literal.py` pins each case without needing a Zig toolchain
+- Note-section: An LLM client the language can call, and the four things that blocked it
+- Gen-template: none
+<!-- END BUG -->
+
+<!-- BUG: zig-has-no-chars-lowering -->
+- Area: Zig backend (`zig/backend.py`), `String::chars()`
+- Symptom: `text.chars()` is emitted verbatim into the generated Zig, so the unit fails with "no field or member function named 'chars' in '[]const u8'" — `std:llm` cannot build on this lane, although it runs on the reference lane
+- Root: the Zig string is `[]const u8` and the backend has no char-view lowering (neither a struct that indexes codepoints nor a rewrite of the consuming loop); `str_utils.poly` avoids the method, so nothing caught it
+- Fixed: false
+- Note-section: An LLM client the language can call, and the four things that blocked it
+- Gen-template: none
+- Template-note: recorded as `zig-1` in `docs/skipped-items.md`; the module header states the lane status instead of implying parity, and `stdlib/llm.poly` starts building on Zig the moment `.chars()` lowers
+<!-- END BUG -->
+
+<!-- BUG: string-push-char-unknown-method -->
+- Area: Python lane (`backends/python/translator.py`), `String::push`
+- Symptom: `let mut s = String::new(); s.push('x');` fails at run time with `unknown method or field on this value`, with or without an explicit `: String` annotation, whether the argument is a literal or an indexed character, and whether the result is printed or returned
+- Root: `String` is Python `str`, which has no `push`; the method table lists `push` for `Vec` only and method resolution does not redirect it for `String`
+- Fixed: false
+- Note-section: An LLM client the language can call, and the four things that blocked it
+- Gen-template: none
+- Template-note: `stdlib/llm.poly` accumulates with `format!("{}{}", out, ch)` instead, which every lane lowers; `stdlib/yaml.poly` reaches the same shape from the other side — its `unquote` no longer pushes characters, which is why a quoted scalar parses even though `String::push` is broken
+<!-- END BUG -->
+
+The fourth was a design rule rather than a defect: a struct field and a method of
+the same name share one namespace on the Python lane (see
+`field-shadows-method`), so `LlmResponse` carries `body_text`, `model_name`,
+`reason_text`, `prompt_count`, `completion_count` and `raw_body` behind the
+getters `text()`, `model()`, `finish_reason()`, `prompt_tokens()`,
+`completion_tokens()` and `raw()`.
+
+`tests/test_stdlib_llm.py` runs real Polyglot programs and checks the request
+body with `json.loads` rather than by substring, so a field that is rendered
+wrong cannot pass: omitted fields stay omitted, `temperature` is rendered at
+milli precision (including `1.005`, which a float formatter would print as
+`1.0049999999999999`), quotes and newlines survive a round trip, and a reply with
+`finish_reason: "length"` is the only one reported as truncated.
+
+## An HTTP layer with no socket, and three name-resolution surprises
+
+`std:http` is the request/response shape a caller builds and classifies, with the
+transport as a parameter for the same reason `std:llm` has one: the lanes share
+`__fs_*` and `__time_*` and nothing else. What is new is the error contract and
+the retry policy, because those are the two things a hand-written request gets
+wrong every time.
+
+The contract splits along the line between "the caller can fix this" and "the
+network can". `InvalidUrl` and `InvalidRequest` are decided by `validate` before
+a transport is called, so a malformed request never spends an attempt;
+`Transport` and `Timeout` are the two failures a second attempt may outlive;
+`BadResponse` covers a status no server may send (outside 100..=599);
+`UnsupportedBackend` says the lane has no transport rather than pretending the
+request failed. `is_retryable_status` is 429 and 5xx and nothing else — 408 is a
+client error whose retry is the client's decision, not this module's.
+
+Credentials were a design constraint rather than an afterthought: `redacted_url`
+strips the query string (`?api_key=…` is the usual accident), and
+`describe_request` prints method, redacted url, timeout, header count and body
+size — no header value at all, so a new sensitive header cannot leak by not
+being on a list.
+
+`std:llm` now sits on top of it: `chat_request` builds the POST, `chat_over_http`
+sends it and maps `HttpError` onto `LlmError` with the split above, and the old
+`chat(config, messages, send)` with a bare String transport stays for callers who
+already have one.
+
+Three surprises, all in name resolution:
+
+<!-- BUG: parameter-loses-to-included-function -->
+- Area: Type checker, name resolution for a parameter that shares a name with a function from `include!`
+- Symptom: `fn run(send: fn(String) -> String)` plus `include!("std:http")` (which declares `pub fn send`) reports `expected HttpRequest, found String` at the call `send(body)` — the module function wins over the parameter
+- Root: included items are merged into the program scope before the function body is resolved, and the parameter binding is not allowed to shadow them; two same-file functions do shadow correctly (`fn send(x: i64)` plus a `send` parameter resolves to the parameter), so the merge is what changes the outcome
+- Fixed: false
+- Note-section: An HTTP layer with no socket, and three name-resolution surprises
+- Gen-template: none
+- Template-note: `stdlib/llm.poly` named its transport parameter `transport` rather than `send`; a caller's own parameter named after an included function would hit the same wall
+<!-- END BUG -->
+
+<!-- BUG: included-name-collision-silent -->
+- Area: Include expansion, two modules exporting the same top-level name
+- Symptom: with `std:llm` and `std:http` both included, both declare `pub fn describe`, and one silently wins — a call still type-checks against the surviving signature and the other becomes unreachable, with no duplicate-definition error
+- Root: the expander merges items by name; nothing compares signatures or refuses a redefinition across modules
+- Fixed: false
+- Note-section: An HTTP layer with no socket, and three name-resolution surprises
+- Gen-template: none
+- Template-note: `std:http` calls its own rendering `describe_error` so the two modules can be included together; `tests/test_stdlib_http.py` and `tests/test_stdlib_llm.py` each pin their own name
+<!-- END BUG -->
+
+<!-- BUG: closure-body-with-statements -->
+- Area: Python backend, closure bodies longer than one expression
+- Symptom: a closure whose body holds `let` or `if` is refused at run time with "a closure body with statements is not supported on the Python backend; name the body as a function"
+- Root: the closure lowering emits a single Python expression, so any statement in the body has nowhere to go
+- Fixed: false
+- Note-section: An HTTP layer with no socket, and three name-resolution surprises
+- Gen-template: none
+- Template-note: both new test files put a branching transport in a top-level `fn` and pass it by name; the refusal is clean (no partial output) but it does mean a transport that inspects the request cannot be written inline
+<!-- END BUG -->
