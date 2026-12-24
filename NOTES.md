@@ -8519,3 +8519,65 @@ tests into three green ones without making a single program run.
 - Gen-template: none
 - Template-note: the three named tests are the cases; a fix should turn exactly those green and leave the rest of the slow lane untouched
 <!-- END BUG -->
+
+## What a 30-item audit of `std:gui` turned up
+
+`stdlib/gui.poly` is 2 400 lines of raster, bitmap-font and widget code with no
+dependencies, which makes it a good place for an audit to find real defects
+rather than style: it has its own arithmetic, its own string handling and its
+own geometry, and nothing upstream catches a mistake in any of them.
+
+Four of the thirty items were bugs. Three of them are arithmetic:
+
+- A glyph row is one `i64`, drawn from bit `stride - 1` with
+  `stride = gui_ceil8(width)`. Width 57 already pads to 64, so the leftmost
+  pixel lands on bit 63 and `gui_pow2(63)` overflows. The loaders capped width
+  at 63 — every width from 57 to 63 walked straight into it. The real limit is
+  56, and the reason is now in `gui_glyph_width_limit()`.
+- `backspace` counted bytes with `text.len()` and stripped characters with
+  `chars()`, so the two disagreed the moment the box held anything above
+  U+007F. The box is ASCII-only by construction (`insert_char` takes 32..126),
+  so the fix was to hold that invariant at the other entrance —
+  `set_text_value` — and drop the last *byte*.
+- `Rect::inset`/`pad` built the struct directly and skipped the clamp in
+  `Rect::new`, so insetting past the edge gave a negative width and a `right()`
+  to the left of `x`. Anything that then intersected it got a rect that looked
+  non-empty to `intersection`'s max/min pair.
+
+The fourth was a metric: `Image::draw_text` advanced `8 * s + 2 * s` per line
+while `Image::text_height` reserved `10 * s`, two literals that happened to
+agree. They now share `gui_builtin_line_height()`.
+
+Two things surfaced while fixing it that are *not* gui problems, and are
+recorded below rather than worked around silently.
+
+<!-- BUG: gui-glyph-row-overflow -->
+- Area: `stdlib/gui.poly` (`gui_fnt_from_text`, `gui_xbm_from_map`, `gui_bdf_from_text`, `Font::draw_line`)
+- Symptom: a font with a glyph 57–63 px wide loaded happily and then drew garbage or panicked; `gui_pow2(63)` is one past `i64::MAX`
+- Root: the width cap was `63`, but the cap that matters is the *stride*: `ceil8(57) == 64`, and the draw loop starts at bit `stride - 1`
+- Fixed: true
+- Fix-commit: c4a8bbf
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: `test_a_glyph_row_wider_than_56_pixels_is_refused` walks 55, 56, 57 and 64 through all three loaders and asserts the message says 56
+<!-- END BUG -->
+
+<!-- BUG: numeric-to-char-only-in-methods -->
+- Area: `compiler/types/inference.py` (`infer_cast_type`) and wherever method bodies are checked
+- Symptom: `let ch = (code as u8) as char;` is accepted inside an `impl` method and rejected as `error[E003]: cannot cast u8 to char` in a free function; `self.s as i64` where `s: String` passes `polyglot check` inside a method
+- Root: `infer_cast_type` has a `char -> numeric` branch and no `numeric -> char` one, and method bodies are not run through cast validation at all, so the two paths disagree about the same expression
+- Fixed: false
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: the gui module spells the cast out inside each method, which is the form that works today; a fix should make the free-function helper compile and should reject the `String as i64` method cast
+<!-- END BUG -->
+
+<!-- BUG: method-call-on-struct-temporary -->
+- Area: Python lane (`backends/python/translator.py`), call receiver lowering
+- Symptom: `Rect::new(4, 4, 2, 2).inset(8)` raises `TypeError: object of type 'Rect' has no len()` at runtime; binding the constructor to a local first works
+- Root: a method call whose receiver is a struct constructor is lowered as if the constructor's arguments were a collection
+- Fixed: false
+- Note-section: What a 30-item audit of `std:gui` turned up
+- Gen-template: none
+- Template-note: `test_insetting_past_the_edge_gives_an_empty_rect` binds the constructor to a local with a comment-free `let`, so it covers the clamp and not this
+<!-- END BUG -->
