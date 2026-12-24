@@ -21,6 +21,7 @@ MODULES = (
     "algo",
     "str_utils",
     "collections",
+    "yaml",
     "numpy",
     "linalg",
     "random",
@@ -751,6 +752,184 @@ def test_collections_map_and_counter_python_backend(tmp_path: Path):
     counter.merge(other)
     assert counter.get("y") == 5
     assert counter.values() == [5]
+
+
+CONTAINER_SEMANTICS = """\
+include!("std:collections");
+
+fn main() -> i64 {
+    // `add` is `add_many(key, 1)`, so the two paths must agree.
+    let mut short = Counter::new();
+    let mut long = Counter::new();
+    short.add("a".to_string());
+    long.add_many("a".to_string(), 1);
+    short.add("a".to_string());
+    long.add_many("a".to_string(), 1);
+    println!("{} {}", short.get("a".to_string()), long.get("a".to_string()));
+
+    // A negative amount subtracts; the multiset may hold a negative count and
+    // `top_key` still answers with the largest one.
+    let mut signed = Counter::new();
+    signed.add_many("kept".to_string(), 2);
+    signed.add_many("owed".to_string(), -5);
+    println!("{} {} {}", signed.total(), signed.get("owed".to_string()), signed.top_key().unwrap_or("none".to_string()));
+
+    // keys() and values() stay parallel across a removal.
+    signed.remove("owed".to_string());
+    println!("{} {} {}", signed.keys().len(), signed.values().len(), signed.values()[0]);
+
+    // Queue is FIFO; dequeue on empty is None.
+    let mut queue = Queue::new();
+    queue.enqueue(1);
+    queue.enqueue(2);
+    println!("{} {} {}", queue.dequeue().unwrap_or(0), queue.dequeue().unwrap_or(0), queue.dequeue().unwrap_or(-1));
+
+    // The two `insert` contracts are deliberately different.
+    let mut set = SetI64::new();
+    let mut map = MapI64::new();
+    println!("{} {}", set.insert(4), set.insert(4));
+    map.insert(4, 1);
+    println!("{}", map.insert(4, 2).unwrap_or(-1));
+
+    // `to_vec` hands back a copy, so writing to it cannot reach the stack.
+    let mut stack = Stack::new();
+    stack.push(9);
+    let mut copy = stack.to_vec();
+    copy.push(10);
+    println!("{} {}", stack.len(), copy.len());
+
+    // A dict comprehension lowers onto `dict_from_pairs`, so that function has
+    // to keep returning a usable map even though `HashMap` is built in.
+    let squared = {n => n * 2 for n in vec![1, 2, 3]};
+    println!("{} {}", squared.len(), squared.get(2).unwrap_or(-1));
+    0
+}
+"""
+
+
+def test_collections_container_semantics(tmp_path: Path) -> None:
+    result = _run_python(tmp_path, CONTAINER_SEMANTICS)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().split("\n") == [
+        "2 2",
+        "-3 -5 kept",
+        "1 1 2",
+        "1 2 -1",
+        "true false",
+        "1",
+        "1 2",
+        "3 4",
+        # `run` echoes main's return value.
+        "0",
+    ]
+
+
+def test_every_container_method_is_pub() -> None:
+    """The module is included, so this is hygiene, not a hard requirement yet.
+
+    A method without `pub` is still reachable through `include!` because the
+    expansion is textual; `docs/stdlib.md` advertises these as the module's
+    surface all the same, and the module path (`use polyglot::collections::…`)
+    is the direction the compiler is heading.
+    """
+    text = (STDLIB / "collections.poly").read_text(encoding="utf-8")
+    offenders = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("fn ") and not stripped.startswith("fn main"):
+            offenders.append(stripped)
+    assert offenders == []
+
+
+YAML_DOC = r"""include!("std:yaml");
+
+fn main() -> i64 {
+    let text = "# comment\nname: polyglot\nport: +007\nstrict: true\nempty: ~\nnote: \"a\\tb\"\nname: last\n";
+    let entries = parse_map(text.to_string()).unwrap();
+    println!("len {}", entries.len());
+    println!("port {}", lookup(entries.clone(), "port".to_string()).unwrap_or("?".to_string()));
+    println!("empty {}", lookup(entries.clone(), "empty".to_string()).unwrap_or("?".to_string()));
+    println!("name {}", lookup(entries.clone(), "name".to_string()).unwrap_or("?".to_string()));
+    println!("note {}", lookup(entries.clone(), "note".to_string()).unwrap_or("?".to_string()).chars().len());
+    println!("has {}", has_key(entries.clone(), "strict".to_string()));
+    println!("first {}", entries[0].key());
+
+    let items = parse_seq("- alpha\n- 42\n-\n- \"x y\"\n".to_string()).unwrap();
+    let mut joined = "".to_string();
+    let mut i = 0;
+    while i < items.len() {
+        if i > 0 {
+            joined = format!("{}|{}", joined, items[i]);
+        } else {
+            joined = items[i].clone();
+        }
+        i = i + 1;
+    }
+    println!("seq {}", joined);
+
+    let one = parse_map("k: 1\n".to_string()).unwrap();
+    println!("rt {}", stringify_entries(one));
+
+    println!("min {}", parse_scalar("-9223372036854775808".to_string()).unwrap_or("?".to_string()));
+    println!("zero {}", parse_scalar("-0".to_string()).unwrap_or("?".to_string()));
+    println!("float {}", parse_scalar("1.5".to_string()).unwrap_or("?".to_string()));
+
+    for bad in ["\tkey: 1", "  key: 1", "outer:\n  inner: 1", "a: &anchor", "a: \"\\q\"", "a: 99999999999999999999", "a: 1\n---\nb: 2"] {
+        match parse(bad.to_string()) {
+            Ok(out) => println!("ACCEPTED [{}]", out),
+            Err(error) => println!("REJECT {}", error),
+        }
+    }
+    0
+}
+"""
+
+
+def test_yaml_parses_flat_documents(tmp_path: Path) -> None:
+    result = _run_python(tmp_path, YAML_DOC)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.strip().split("\n")
+    assert lines[:10] == [
+        "len 6",
+        "port 7",
+        "empty null",
+        "name last",
+        "note 3",
+        "has true",
+        "first name",
+        "seq alpha|42|null|x y",
+        "rt k: 1",
+        "min -9223372036854775808",
+    ]
+    assert lines[10] == "zero 0"
+    assert lines[11] == "float 1.5"
+
+    rejected = lines[12:-1]
+    assert len(rejected) == 7, rejected
+    assert all(line.startswith("REJECT ") for line in rejected), rejected
+    assert "tab indentation" in rejected[0]
+    assert "indented content" in rejected[1]
+    assert "nested blocks" in rejected[2]
+    assert "anchors" in rejected[3]
+    assert "unknown escape sequence" in rejected[4]
+    assert "does not fit in i64" in rejected[5]
+    assert "document boundary" in rejected[6]
+
+
+def test_yaml_scalars_are_normalised(tmp_path: Path) -> None:
+    ns = _extra_module_ns(tmp_path, "yaml")
+    scalar = ns["parse_scalar"]
+    assert scalar("+007").unwrap() == "7"
+    assert scalar("007").unwrap() == "7"
+    assert scalar("-0").unwrap() == "0"
+    assert scalar("TRUE").unwrap() == "true"
+    assert scalar("NULL").unwrap() == "null"
+    assert scalar('"a\\tb"').unwrap() == "a\tb"
+    assert scalar("'it''s'").unwrap() == "it's"
+    assert scalar("1.5").unwrap() == "1.5"
+    assert scalar("a: b").unwrap() == "a: b"
+    assert scalar("&anchor").is_err()
+    assert scalar("9223372036854775808").is_err()
 
 
 @pytest.mark.native

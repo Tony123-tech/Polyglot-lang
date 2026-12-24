@@ -2503,8 +2503,8 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5604 passed, 0 skipped, 854 deselected, 6458 collected, one full
-  run on 2026-12-23 at `cde5e28` (twenty-seven minutes at
+- `pytest -q`: 5630 passed, 0 skipped, 854 deselected, 6484 collected, one full
+  run on 2026-12-24 at `e8f7288` (twenty-seven minutes at
   `-n 2` on a 2-core VM; about ten minutes on an 8-core VM with `cargo`
   found on `PATH` or under
   `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
@@ -2516,8 +2516,8 @@ As recorded in this session, under Python 3.14.8:
   landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
-- `pytest -q -m "slow and not jit and not integration"`: 753 selected on this
-  tree; the run at `cde5e28` reported 742 passed, 5705 deselected, with 8
+- `pytest -q -m "slow and not jit and not integration"`: 750 selected on this
+  tree; the run at `e8f7288` reported 742 passed, 5734 deselected, with 5
   skipped and 3 failed. The three are native (cargo + pyo3) gaps, recorded open
   in NOTES: a `&mut i64` parameter at the pyo3 boundary, a generator's bare
   `Iterator<i64>` return type, and an unannotated block whose two `Result` arms

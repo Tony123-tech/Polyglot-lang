@@ -7,8 +7,6 @@ Deterministic by seed, bounded by AST depth/size.
 from __future__ import annotations
 
 import random
-import re
-from dataclasses import dataclass
 from pathlib import Path
 
 #: Fixture directories (relative to repo root)
@@ -28,14 +26,14 @@ _MUTATIONS = (
 #: Operators from the existing fuzz_targets module
 from tools.fuzz_targets import (
     _apply_outside_strings,
-    _mutate_method,
-    _mutate_numbers,
-    _mutate_strings,
-    _mutate_optional,
-    _mutate_try,
+    _has_wrapper,
     _mutate_compare,
     _mutate_conditions,
-    _has_wrapper,
+    _mutate_method,
+    _mutate_numbers,
+    _mutate_optional,
+    _mutate_strings,
+    _mutate_try,
 )
 
 
@@ -137,5 +135,6 @@ def generate(seed: int = 0, max_lines: int = 40) -> str:
 
 if __name__ == "__main__":
     import sys
+
     s = int(sys.argv[1]) if sys.argv[1:] else 0
     print(generate(s))

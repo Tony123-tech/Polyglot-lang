@@ -9,10 +9,8 @@ minimized case is still a valid reproducer.
 
 from __future__ import annotations
 
-import random
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 
@@ -114,7 +112,11 @@ def reduce(
                 for j, token in enumerate(line.split()):
                     if token.isdigit() and token not in ("0", "1"):
                         # Replace with 0
-                        new_line = line[: line.index(token)] + "0" + line[line.index(token) + len(token) :]
+                        new_line = (
+                            line[: line.index(token)]
+                            + "0"
+                            + line[line.index(token) + len(token) :]
+                        )
                         candidate_lines = lines[:i] + [new_line] + lines[i + 1 :]
                         candidate = "\n".join(candidate_lines) + "\n"
                         spent += 1
@@ -125,7 +127,11 @@ def reduce(
                             changed = True
                             break
                         # Replace with 1
-                        new_line = line[: line.index(token)] + "1" + line[line.index(token) + len(token) :]
+                        new_line = (
+                            line[: line.index(token)]
+                            + "1"
+                            + line[line.index(token) + len(token) :]
+                        )
                         candidate_lines = lines[:i] + [new_line] + lines[i + 1 :]
                         candidate = "\n".join(candidate_lines) + "\n"
                         spent += 1

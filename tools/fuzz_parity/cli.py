@@ -12,14 +12,11 @@ is produced, minimizes it to a reproducer.
 from __future__ import annotations
 
 import argparse
-import sys
 import time
-from pathlib import Path
 
 from tools.fuzz_parity.generator import generate
 from tools.fuzz_parity.oracle import classify
 from tools.fuzz_parity.reducer import reduce
-
 
 #: How many seconds a --smoke run spends
 _SMOKE_SECONDS = 60
@@ -42,7 +39,6 @@ def _smoke_test(seed: int | None = None) -> None:
     seen.  The budget is wall-clock time, not a case count.
     """
     start = time.time()
-    agenda = 0
     agreements = 0
     findings = 0
 
@@ -71,9 +67,7 @@ def _smoke_test(seed: int | None = None) -> None:
             )
 
     elapsed = time.time() - start
-    print(
-        f"\nsmoke: {agreements} agree, {findings} findings in {elapsed:.1f}s"
-    )
+    print(f"\nsmoke: {agreements} agree, {findings} findings in {elapsed:.1f}s")
 
 
 def _main(argv: list[str] | None = None) -> int:

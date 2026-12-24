@@ -175,8 +175,8 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 5604 passed, 0 skipped, 854 deselected
-(`pytest -q`, 5604 of 6458 collected, one full run on 2026-12-23 at `cde5e28`
+**Current test status:** 5630 passed, 0 skipped, 854 deselected
+(`pytest -q`, 5630 of 6484 collected, one full run on 2026-12-24 at `e8f7288`
 that took twenty-seven minutes at `-n 2` on a 2-core VM — about ten on an 8-core
 VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
@@ -184,8 +184,8 @@ with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips th
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.
-The slow lane selects 753 cases; the run at
-`cde5e28` reported 742 passed, 5705 deselected, with 8 skipped and 3 failed — the
+The slow lane selects 750 cases; the run at
+`e8f7288` reported 742 passed, 5734 deselected, with 5 skipped and 3 failed — the
 three are native (cargo + pyo3) gaps recorded open in NOTES: a `&mut i64`
 parameter at the pyo3 boundary (`language_edges`), a generator's bare
 `Iterator<i64>` return type (`yield_demo`), and an unannotated block whose two
