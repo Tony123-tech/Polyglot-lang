@@ -29,6 +29,7 @@ PUBLIC_FUNCTIONS = (
     "parse_chat_response",
     "parse_count",
     "chat",
+    "chat_json",
     "complete",
     "chat_with_system",
     "describe",
@@ -36,6 +37,38 @@ PUBLIC_FUNCTIONS = (
     "chat_over_http",
     "complete_over_http",
 )
+
+
+def _poly_string(text: str) -> str:
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
+def _chat_reply(content: str) -> str:
+    return json.dumps(
+        {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+    )
+
+
+def _fake_transport(reply: str | None = None, error: str | None = None) -> str:
+    if error is not None:
+        return (
+            "fn fake(body: String) -> Result<String, String> {\n"
+            f"    Err({_poly_string(error)}.to_string())\n"
+            "}\n"
+        )
+    assert reply is not None
+    return (
+        "fn fake(body: String) -> Result<String, String> {\n"
+        f"    Ok({_poly_string(reply)}.to_string())\n"
+        "}\n"
+    )
 
 
 def _run(tmp_path: Path, body: str, prelude: str = "") -> list[str]:
@@ -352,6 +385,144 @@ def test_chat_with_system_sends_the_system_turn_first(tmp_path: Path):
     sent = json.loads(lines[0])
     assert [m["role"] for m in sent["messages"]] == ["system", "user"]
     assert lines[1] == "done"
+
+
+# ---------------------------------------------------------------------------
+# chat_json: model text to a JSON object, through a fake transport
+# ---------------------------------------------------------------------------
+
+CHAT_JSON_CALL = """
+    let cfg = LlmConfig::new("http://example.test/v1".to_string(), "m".to_string());
+    let mut msgs: Vec<Message> = Vec::new();
+    msgs.push(Message::user("return json".to_string()));
+"""
+
+
+def test_chat_json_reads_a_plain_object_reply(tmp_path: Path):
+    reply = _chat_reply('{"answer":42,"ok":true,"outer":{"inner":7}}')
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => {
+            println!("{}", value_name(value.clone()));
+            println!("{}", as_i64(get(value.clone(), "answer".to_string()).unwrap()).unwrap());
+            println!("{}", as_bool(get(value.clone(), "ok".to_string()).unwrap()).unwrap());
+            println!("{}", stringify(value));
+        }
+        Err(problem) => println!("err {}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(reply),
+    )
+    assert lines == [
+        "object",
+        "42",
+        "true",
+        '{"answer":42,"ok":true,"outer":{"inner":7}}',
+    ]
+
+
+def test_chat_json_extracts_object_from_markdown_fence(tmp_path: Path):
+    content = (
+        "Here is the object you asked for:\n"
+        "```json\n"
+        '{"items":[1,2],"note":"a } b","outer":{"inner":3}}\n'
+        "```\n"
+        "Done."
+    )
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("{}", stringify(value)),
+        Err(problem) => println!("err {}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(_chat_reply(content)),
+    )
+    assert lines == ['{"items":[1,2],"note":"a } b","outer":{"inner":3}}']
+
+
+def test_chat_json_uses_the_first_object_when_more_follow(tmp_path: Path):
+    content = 'first {"first":1} then {"second":2}'
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("{}", stringify(value)),
+        Err(problem) => println!("err {}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(_chat_reply(content)),
+    )
+    assert lines == ['{"first":1}']
+
+
+def test_chat_json_reports_invalid_json_as_a_bad_response(tmp_path: Path):
+    content = '```json\n{"a": }\n```'
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("unexpected {}", stringify(value)),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(_chat_reply(content)),
+    )
+    assert lines[0].startswith("bad response: the reply's JSON object is invalid: ")
+    assert "json: offset" in lines[0]
+
+
+def test_chat_json_reports_a_reply_with_no_object(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("unexpected {}", stringify(value)),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(_chat_reply("no json in this answer")),
+    )
+    assert lines == ["bad response: the reply contains no JSON object"]
+
+
+def test_chat_json_reports_a_transport_failure_verbatim(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("unexpected {}", stringify(value)),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(error="connection refused"),
+    )
+    assert lines == ["transport: connection refused"]
+
+
+def test_chat_json_refuses_empty_messages_before_the_transport(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """
+    let cfg = LlmConfig::new("http://example.test/v1".to_string(), "m".to_string());
+    let msgs: Vec<Message> = Vec::new();
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("unexpected {}", stringify(value)),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(_chat_reply('{"leaked":true}')),
+    )
+    assert lines == ["bad request: no messages to send"]
 
 
 # ---------------------------------------------------------------------------

@@ -57,8 +57,10 @@ pub enum LlmError {
 
 // The HTTP layer this module builds on. `std:http` owns the request/response
 // shape and the transport contract; `chat_over_http` below is the only place
-// the two modules meet.
+// the two modules meet. `std:json_text` is the strict reader `chat_json` uses
+// to parse a JSON object out of the model's text.
 include!("std:http");
+include!("std:json_text");
 
 // One turn of a conversation. `role` is not validated: endpoints differ on
 // which role names they accept, and refusing one here would silently forbid a
@@ -665,6 +667,87 @@ pub fn chat(
         Ok(raw) => parse_chat_response(raw),
         Err(reason) => Err(LlmError::Transport(reason)),
     }
+}
+
+// The first complete `{...}` object in `text`, or `None`. Braces inside a
+// quoted string do not count, so `{"note":"a } b"}` stays one object. This is
+// what lets a model wrap its answer in markdown fences or a sentence of prose.
+fn first_json_object(text: String) -> Option<String> {
+    let chars = text.chars();
+    let limit: i64 = chars.len() as i64;
+    let mut start: i64 = 0 - 1;
+    let mut depth: i64 = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index: i64 = 0;
+    while index < limit {
+        let ch = chars[index as usize];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else {
+            if ch == '"' {
+                in_string = true;
+            } else if ch == '{' {
+                if depth == 0 {
+                    start = index;
+                }
+                depth = depth + 1;
+            } else if ch == '}' {
+                if depth > 0 {
+                    depth = depth - 1;
+                    if depth == 0 {
+                        return Some(slice_text(text.clone(), start, index + 1));
+                    }
+                }
+            }
+        }
+        index = index + 1;
+    }
+    None
+}
+
+// `chat` whose model reply is a JSON object. The object is taken from the
+// first complete `{...}` block, so markdown fences and surrounding prose are
+// ignored. Every failure is a typed `LlmError`: a transport failure stays
+// `Transport`, a reply with no object or bad JSON is `BadResponse`.
+pub fn chat_json(
+    config: LlmConfig,
+    messages: Vec<Message>,
+    transport: fn(String) -> Result<String, String>,
+) -> Result<Json, LlmError> {
+    if messages.is_empty() {
+        return Err(LlmError::BadRequest("no messages to send".to_string()));
+    }
+    let body = build_chat_request(config, messages);
+    let sent = transport(body);
+    if sent.is_err() {
+        return Err(LlmError::Transport(sent.unwrap_err()));
+    }
+    let reply = parse_chat_response(sent.unwrap());
+    if reply.is_err() {
+        return Err(reply.unwrap_err());
+    }
+    let text = reply.unwrap().text();
+    let candidate = first_json_object(text);
+    if candidate.is_none() {
+        return Err(LlmError::BadResponse(
+            "the reply contains no JSON object".to_string(),
+        ));
+    }
+    let parsed = json_text::parse(candidate.unwrap());
+    if parsed.is_err() {
+        return Err(LlmError::BadResponse(format!(
+            "the reply's JSON object is invalid: {}",
+            parsed.unwrap_err()
+        )));
+    }
+    Ok(parsed.unwrap())
 }
 
 // The one-shot form: a single user prompt.
