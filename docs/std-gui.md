@@ -98,9 +98,13 @@ button remains visible but is skipped by pointer and keyboard activation.
 64-character default limit. The callback receives only the node id, so read the
 current value with `text_of(id)`. `set_on_submit(id, callback)` installs the
 Enter callback; `set_max_len`, `set_placeholder`, `set_text_value`,
-`insert_char` and `backspace` are public. The cursor is always at the end of the
-string and blinks every 500 ms using the app clock. There is no selection,
-caret motion, clipboard or IME.
+`insert_char` and `backspace` are public. The box is ASCII-only: `insert_char`
+accepts codes 32–126, `set_text_value` drops every byte outside that range, and
+`backspace` removes one byte. A byte is therefore a character, so `len()`,
+`max_len` and the caret position cannot disagree. The caret is drawn at
+`node.cursor` — the field is public, so a caller that moves it gets a caret that
+moves with it — and blinks every 500 ms using the app clock. There is no
+selection, keyboard caret motion, clipboard or IME.
 
 ## External bitmap fonts
 
@@ -122,6 +126,12 @@ row bit masks. `Font::text_width`, `Font::text_height` and
 and height, so proportional bitmap fonts keep correct spacing. A code with no
 glyph falls back to `?`; if the font has no `?`, that code draws nothing.
 Bytes, not Unicode scalar values, are looked up.
+
+A font whose glyph rows are too wide is refused, not trimmed: one row is packed
+into an `i64`, so a width of 57 or more pads the stride to 64 and the leftmost
+pixel would land on bit 63. `load_fnt_font`, `load_xbm_font` and
+`load_bdf_font` all reject a width above 56 with a message that says so; BDF
+refuses the glyph rather than silently dropping it.
 
 `App::set_font(font)` switches every label, button, text box and titlebar
 caption; `get_font()` returns a clone of the current font. The titlebar stays
@@ -266,6 +276,12 @@ The windowed path presents `render_content()` and lets the OS supply the frame.
 `render()` keeps the drawn 34-pixel titlebar for headless captures. This is
 why `examples/gui/window.png` shows only the client area.
 
+`render()` paints a close disc in the title bar and `mouse_down` inside it sets
+`App.closed`; poll it with `is_closed()`. The module never calls `exit`, so the
+host decides what closing means. A host with its own window decorations calls
+`request_close()` instead and may skip the builtin disc; `close_button_rect()`
+returns the geometry both the painter and the hit test use.
+
 ```sh
 polyglot window examples/gui/window.poly
 polyglot window examples/gui/window.poly --frames 1 --capture build/window.ppm
@@ -293,9 +309,10 @@ not a silent fallback to a screenshot.
   WOFF, color bitmap, SDF or glyph-composition format is supported.
 - **BDF offsets are ignored.** `BBX` x/y offsets and `ATTRIBUTES` do not move or
   style a glyph; only the bounding-box size, bitmap rows and `DWIDTH` are used.
-- **Single-line ASCII text only.** No selection, caret motion, clipboard, IME,
-  shaping, kerning, subpixel positioning or wrapping. External bitmap fonts may
-  be proportional; their advances are integer pixels.
+- **Single-line ASCII text only.** Text boxes filter to codes 32–126. No
+  selection, keyboard caret motion, clipboard, IME, shaping, kerning, subpixel
+  positioning or wrapping. External bitmap fonts may be proportional; their
+  advances are integer pixels.
 - **No background clock thread.** `advance` must be driven; `polyglot window`
   does it, a custom presenter must do the same.
 - **Whole-node drag only.** No resize handles, constraints, drop targets or
