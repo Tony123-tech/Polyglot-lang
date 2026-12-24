@@ -17,6 +17,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `fs` | file helpers |
 | `path` | lexical path helpers |
 | `fmt` | `Display` and `Debug` traits |
+| `yaml` | flat YAML mappings and sequences of scalars |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -35,8 +36,45 @@ re-exports the common modules; `std:gui` stays opt-in.
 
 `collections`: `MapI64` keeps insertion order and offers `insert`, `get`,
 `get_or`, `contains_key`, `remove`, `len`, `is_empty`, `keys`, `values` and
-`to_pairs`. `Counter` gains `add_many`, `remove`, `values` and `merge`.
+`to_pairs`. `Counter` has `add`, `add_many` (negative amounts subtract),
+`remove`, `total`, `top_key`, `keys`, `values` and `merge`.
 `map_from_pairs` and `counter_from_names` build the two types from input.
+
+All five containers wrap a `Vec` and every lookup is a linear scan, so
+`insert`, `get`, `contains` and `remove` are `O(n)`; `len`, `is_empty` and
+`to_vec` are `O(1)`/`O(n)` copies. `Queue::dequeue` is `O(n)` because it shifts
+the remaining elements rather than keeping a head index — fine for the short
+queues this module is for, not for a long-lived work queue.
+
+`dict_from_pairs` returns the built-in `HashMap`, not a type from this module.
+The parser lowers `{k => v for … in …}` onto it, so it has to exist even though
+`HashMap` is built in; `map_from_pairs` is the ordered, `Vec`-backed
+counterpart for `MapI64`.
+
+`SetI64` and `MapI64` carry the `I64` suffix because `Set` and `Map` are
+already parser aliases for the built-in `HashSet` and `HashMap`; `Stack` and
+`Queue` hold `i64` too but their names were free.
+
+## `yaml`
+
+`yaml` reads the shape of YAML that config files use — a mapping, or a block
+sequence of scalars, one entry per line — and returns canonical text.
+`parse_map` gives `Vec<Entry>` in file order, `parse_seq` gives `Vec<String>`,
+`lookup`/`has_key` answer for a key (last occurrence wins), and
+`stringify_entries`/`stringify_seq` write the canonical form back.
+`parse_scalar` normalises one value: `+007` and `007` become `7`, `-0` becomes
+`0`, `TRUE` becomes `true`, `~`/`null`/`NULL` become `null`, quoted strings are
+unescaped (`\\`, `\"`, `\/`, `\n`, `\t`, `\r`; `''` for a quote in a
+single-quoted scalar), and anything that is not all digits with an optional sign
+stays a string — floats are not parsed.
+
+It refuses rather than guesses, and names the line: indentation of any kind,
+tab indentation, a key with no value (nested mappings), a sequence inside a
+mapping, `{}`/`[]` flow collections, `&`/`*` anchors, `!!` tags, `|`/`>`
+block scalars, `---`/`...` document markers, unknown escapes, and integers
+outside `i64` (`-9223372036854775808` is accepted; `9223372036854775808` is
+not). Comments are whole-line `#` only; there is no inline comment stripping,
+so `a: b # c` keeps `# c` as part of the value.
 
 ## Notes
 

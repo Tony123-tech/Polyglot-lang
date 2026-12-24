@@ -1,7 +1,20 @@
 // std:collections — small vector-backed containers.
 //
 // Every container stores plain `Vec` values so the same code runs on the
-// Python and native backends without extra runtime support.
+// Python and native backends without extra runtime support. A `Vec` is also
+// the only backing store here on purpose: a real hash table would need a
+// hasher, buckets and growth policy, and the point of this module is the
+// smallest correct container for a few hundred elements.
+//
+// What that costs is stated per operation, because it is not uniform:
+// `push`/`enqueue`/`insert`-append are O(1) amortised, every lookup and every
+// removal is a linear scan, and `Queue::dequeue` shifts the whole vector
+// because `Vec` has no deque. Reach for the builtin `HashMap`/`HashSet` when
+// the collection is large; reach for these when order matters and it is small.
+//
+// Naming: `Stack` and `Queue` hold `i64` and say so nowhere, `SetI64` and
+// `MapI64` name their payload because their names cannot be `Set` and `Map` —
+// the parser normalises those two to the builtin `HashSet`/`HashMap`.
 
 #[derive(Clone)]
 pub struct Stack {
@@ -9,26 +22,36 @@ pub struct Stack {
 }
 
 impl Stack {
-    fn new() -> Stack {
+    pub fn new() -> Stack {
         Stack { items: [].to_vec() }
     }
-    fn push(&mut self, value: i64) {
+
+    pub fn push(&mut self, value: i64) {
         self.items.push(value);
     }
-    fn pop(&mut self) -> Option<i64> {
+
+    // O(1).
+    pub fn pop(&mut self) -> Option<i64> {
         self.items.pop()
     }
-    fn peek(&self) -> Option<i64> {
+
+    // O(1).
+    pub fn peek(&self) -> Option<i64> {
         if self.items.is_empty() { return None; }
         Some(self.items[self.items.len() - 1])
     }
-    fn len(&self) -> usize {
+
+    pub fn len(&self) -> usize {
         self.items.len()
     }
-    fn is_empty(&self) -> bool {
+
+    pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-    fn to_vec(&self) -> Vec<i64> {
+
+    // A copy, bottom first. There is no borrow-returning accessor: the
+    // language has no way to lend a `&Vec` out of `&self` yet.
+    pub fn to_vec(&self) -> Vec<i64> {
         self.items.clone()
     }
 }
@@ -39,27 +62,38 @@ pub struct Queue {
 }
 
 impl Queue {
-    fn new() -> Queue {
+    pub fn new() -> Queue {
         Queue { items: [].to_vec() }
     }
-    fn enqueue(&mut self, value: i64) {
+
+    // O(1) amortised.
+    pub fn enqueue(&mut self, value: i64) {
         self.items.push(value);
     }
-    fn dequeue(&mut self) -> Option<i64> {
+
+    // O(n): `Vec` has no `pop_front`, so this shifts every remaining element
+    // down by one. Fine for a queue that stays short; a long-lived queue wants
+    // a `Stack` read from the end or a head index.
+    pub fn dequeue(&mut self) -> Option<i64> {
         if self.items.is_empty() { return None; }
         Some(self.items.remove(0))
     }
-    fn peek(&self) -> Option<i64> {
+
+    pub fn peek(&self) -> Option<i64> {
         if self.items.is_empty() { return None; }
         Some(self.items[0])
     }
-    fn len(&self) -> usize {
+
+    pub fn len(&self) -> usize {
         self.items.len()
     }
-    fn is_empty(&self) -> bool {
+
+    pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-    fn to_vec(&self) -> Vec<i64> {
+
+    // A copy, front first.
+    pub fn to_vec(&self) -> Vec<i64> {
         self.items.clone()
     }
 }
@@ -70,15 +104,22 @@ pub struct SetI64 {
 }
 
 impl SetI64 {
-    fn new() -> SetI64 {
+    pub fn new() -> SetI64 {
         SetI64 { items: [].to_vec() }
     }
-    fn insert(&mut self, value: i64) -> bool {
+
+    // `true` when the value was absent and is now in the set, `false` when it
+    // was already there. That is the opposite return contract to
+    // `MapI64::insert`, which hands back the value it replaced.
+    // O(n) for the lookup, O(1) for the append.
+    pub fn insert(&mut self, value: i64) -> bool {
         if self.contains(value) { return false; }
         self.items.push(value);
         true
     }
-    fn contains(&self, value: i64) -> bool {
+
+    // O(n).
+    pub fn contains(&self, value: i64) -> bool {
         let mut i = 0;
         while i < self.items.len() {
             if self.items[i] == value { return true; }
@@ -86,7 +127,9 @@ impl SetI64 {
         }
         false
     }
-    fn remove(&mut self, value: i64) -> bool {
+
+    // O(n) for the scan plus the shift `Vec::remove` does.
+    pub fn remove(&mut self, value: i64) -> bool {
         let mut i = 0;
         while i < self.items.len() {
             if self.items[i] == value {
@@ -97,17 +140,27 @@ impl SetI64 {
         }
         false
     }
-    fn len(&self) -> usize {
+
+    pub fn len(&self) -> usize {
         self.items.len()
     }
-    fn is_empty(&self) -> bool {
+
+    pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-    fn to_vec(&self) -> Vec<i64> {
+
+    // Insertion order, as a copy.
+    pub fn to_vec(&self) -> Vec<i64> {
         self.items.clone()
     }
 }
 
+// A multiset over `String` keys: how many times each name was seen.
+//
+// Invariant: `names` and `counts` are parallel and always the same length, and
+// `names` holds no duplicate. Every mutation goes through `add_many` or
+// `remove`, which keep both halves in step; `top_key` walks `counts` and
+// indexes `names`, so a torn pair would read out of bounds.
 #[derive(Clone)]
 pub struct Counter {
     names: Vec<String>,
@@ -115,170 +168,22 @@ pub struct Counter {
 }
 
 impl Counter {
-    fn new() -> Counter {
+    pub fn new() -> Counter {
         Counter { names: [].to_vec(), counts: [].to_vec() }
     }
-    fn add(&mut self, key: String) {
-        let mut i = 0;
-        while i < self.names.len() {
-            if self.names[i] == key {
-                self.counts[i] = self.counts[i] + 1;
-                return;
-            }
-            i = i + 1;
-        }
-        self.names.push(key);
-        self.counts.push(1);
-    }
-    fn get(&self, key: String) -> i64 {
-        let mut i = 0;
-        while i < self.names.len() {
-            if self.names[i] == key { return self.counts[i]; }
-            i = i + 1;
-        }
-        0
-    }
-    fn contains(&self, key: String) -> bool {
-        let mut i = 0;
-        while i < self.names.len() {
-            if self.names[i] == key { return true; }
-            i = i + 1;
-        }
-        false
-    }
-    fn len(&self) -> usize {
-        self.names.len()
-    }
-    fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
-    fn keys(&self) -> Vec<String> {
-        self.names.clone()
-    }
-    fn total(&self) -> i64 {
-        let mut total = 0;
-        let mut i = 0;
-        while i < self.counts.len() {
-            total = total + self.counts[i];
-            i = i + 1;
-        }
-        total
-    }
-    // The key with the highest count; None when the counter is empty.
-    // Ties keep the key that was added first.
-    fn top_key(&self) -> Option<String> {
-        if self.names.is_empty() { return None; }
-        let mut best = 0;
-        let mut i = 1;
-        while i < self.counts.len() {
-            if self.counts[i] > self.counts[best] { best = i; }
-            i = i + 1;
-        }
-        Some(self.names[best].clone())
-    }
-}
 
-pub fn dict_from_pairs<K, V>(pairs: Vec<(K, V)>) -> HashMap<K, V> {
-    let mut out: HashMap<K, V> = HashMap::new();
-    for pair in pairs {
-        out.insert(pair.0, pair.1);
-    }
-    out
-}
-
-// An insertion-ordered map from i64 keys to i64 values. Storing keys and
-// values in two vectors keeps the same code valid on every backend.
-#[derive(Clone)]
-pub struct MapI64 {
-    map_keys: Vec<i64>,
-    map_values: Vec<i64>,
-}
-
-impl MapI64 {
-    fn new() -> MapI64 {
-        MapI64 { map_keys: [].to_vec(), map_values: [].to_vec() }
+    // Count one occurrence. Same as `add_many(key, 1)`.
+    pub fn add(&mut self, key: String) {
+        self.add_many(key, 1);
     }
 
-    // Returns the previous value for the key, if any.
-    fn insert(&mut self, key: i64, value: i64) -> Option<i64> {
-        let mut i = 0;
-        while i < self.map_keys.len() {
-            if self.map_keys[i] == key {
-                let old = self.map_values[i];
-                self.map_values[i] = value;
-                return Some(old);
-            }
-            i = i + 1;
-        }
-        self.map_keys.push(key);
-        self.map_values.push(value);
-        None
-    }
-
-    fn get(&self, key: i64) -> Option<i64> {
-        let mut i = 0;
-        while i < self.map_keys.len() {
-            if self.map_keys[i] == key { return Some(self.map_values[i]); }
-            i = i + 1;
-        }
-        None
-    }
-
-    fn get_or(&self, key: i64, fallback: i64) -> i64 {
-        match self.get(key) {
-            Some(value) => value,
-            None => fallback,
-        }
-    }
-
-    fn contains_key(&self, key: i64) -> bool {
-        self.get(key).is_some()
-    }
-
-    fn remove(&mut self, key: i64) -> Option<i64> {
-        let mut i = 0;
-        while i < self.map_keys.len() {
-            if self.map_keys[i] == key {
-                let old = self.map_values[i];
-                self.map_keys.remove(i);
-                self.map_values.remove(i);
-                return Some(old);
-            }
-            i = i + 1;
-        }
-        None
-    }
-
-    fn len(&self) -> usize {
-        self.map_keys.len()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.map_keys.is_empty()
-    }
-
-    fn keys(&self) -> Vec<i64> {
-        self.map_keys.clone()
-    }
-
-    fn values(&self) -> Vec<i64> {
-        self.map_values.clone()
-    }
-
-    fn to_pairs(&self) -> Vec<(i64, i64)> {
-        let mut out: Vec<(i64, i64)> = [].to_vec();
-        let mut i = 0;
-        while i < self.map_keys.len() {
-            out.push((self.map_keys[i], self.map_values[i]));
-            i = i + 1;
-        }
-        out
-    }
-}
-
-impl Counter {
-    // Add `amount` to a key, creating it when absent.
-    fn add_many(&mut self, key: String, amount: i64) {
+    // Add `amount` to a key, creating it at `amount` when absent. A negative
+    // `amount` is allowed and subtracts: this is a multiset, not a map with a
+    // "count is never negative" rule, and `remove` exists for dropping a key
+    // outright. A key may therefore end up with a negative count, and
+    // `top_key` still returns the largest count, whatever its sign.
+    // O(n) for the lookup.
+    pub fn add_many(&mut self, key: String, amount: i64) {
         let mut i = 0;
         while i < self.names.len() {
             if self.names[i] == key {
@@ -291,7 +196,30 @@ impl Counter {
         self.counts.push(amount);
     }
 
-    fn remove(&mut self, key: String) -> bool {
+    // 0 when the key was never added.
+    // O(n).
+    pub fn get(&self, key: String) -> i64 {
+        let mut i = 0;
+        while i < self.names.len() {
+            if self.names[i] == key { return self.counts[i]; }
+            i = i + 1;
+        }
+        0
+    }
+
+    // O(n).
+    pub fn contains(&self, key: String) -> bool {
+        let mut i = 0;
+        while i < self.names.len() {
+            if self.names[i] == key { return true; }
+            i = i + 1;
+        }
+        false
+    }
+
+    // Drops the key entirely, whatever its count. `false` when absent.
+    // O(n).
+    pub fn remove(&mut self, key: String) -> bool {
         let mut i = 0;
         while i < self.names.len() {
             if self.names[i] == key {
@@ -304,12 +232,56 @@ impl Counter {
         false
     }
 
-    fn values(&self) -> Vec<i64> {
+    // The number of distinct keys, not the sum of the counts.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    // A copy, in insertion order.
+    pub fn keys(&self) -> Vec<String> {
+        self.names.clone()
+    }
+
+    // A copy, paralleling `keys()`.
+    pub fn values(&self) -> Vec<i64> {
         self.counts.clone()
     }
 
+    // The sum of every count; negative counts subtract.
+    pub fn total(&self) -> i64 {
+        let mut total = 0;
+        let mut i = 0;
+        while i < self.counts.len() {
+            total = total + self.counts[i];
+            i = i + 1;
+        }
+        total
+    }
+
+    // The key with the highest count; None when the counter is empty.
+    // Ties keep the key that was added first.
+    pub fn top_key(&self) -> Option<String> {
+        if self.names.is_empty() { return None; }
+        let mut best = 0;
+        let mut i = 1;
+        while i < self.counts.len() {
+            if self.counts[i] > self.counts[best] { best = i; }
+            i = i + 1;
+        }
+        Some(self.names[best].clone())
+    }
+
     // Fold every key and count of `other` into this counter.
-    fn merge(&mut self, other: Counter) {
+    //
+    // `other` is taken by value, so it is consumed: clone it first if it is
+    // still needed afterwards. Keys already present have their counts added,
+    // and new keys keep the order they arrive in.
+    // O(other.len() * self.len()).
+    pub fn merge(&mut self, other: Counter) {
         let keys = other.keys();
         let counts = other.values();
         let mut i = 0;
@@ -320,6 +292,124 @@ impl Counter {
     }
 }
 
+// The builtin `HashMap`, from a pair list; a later pair wins. This is what the
+// parser lowers `{key => value, ...}` and `{k => v for ...}` onto, so it is the
+// one function here that is not vector-backed — it hands back the language's
+// own map. `map_from_pairs` is the vector-backed counterpart, kept for the
+// backends and for programs that need insertion order.
+pub fn dict_from_pairs<K, V>(pairs: Vec<(K, V)>) -> HashMap<K, V> {
+    let mut out: HashMap<K, V> = HashMap::new();
+    for pair in pairs {
+        out.insert(pair.0, pair.1);
+    }
+    out
+}
+
+// An insertion-ordered map from i64 keys to i64 values. Storing keys and
+// values in two vectors keeps the same code valid on every backend.
+//
+// `key_order`/`value_order` rather than `keys`/`values`: the methods of those
+// names would be shadowed by the fields on the Python backend.
+#[derive(Clone)]
+pub struct MapI64 {
+    key_order: Vec<i64>,
+    value_order: Vec<i64>,
+}
+
+impl MapI64 {
+    pub fn new() -> MapI64 {
+        MapI64 { key_order: [].to_vec(), value_order: [].to_vec() }
+    }
+
+    // Returns the previous value for the key, if any. Note the difference from
+    // `SetI64::insert`, which answers "was it absent" instead.
+    // O(n).
+    pub fn insert(&mut self, key: i64, value: i64) -> Option<i64> {
+        let mut i = 0;
+        while i < self.key_order.len() {
+            if self.key_order[i] == key {
+                let old = self.value_order[i];
+                self.value_order[i] = value;
+                return Some(old);
+            }
+            i = i + 1;
+        }
+        self.key_order.push(key);
+        self.value_order.push(value);
+        None
+    }
+
+    // O(n).
+    pub fn get(&self, key: i64) -> Option<i64> {
+        let mut i = 0;
+        while i < self.key_order.len() {
+            if self.key_order[i] == key { return Some(self.value_order[i]); }
+            i = i + 1;
+        }
+        None
+    }
+
+    // O(n).
+    pub fn get_or(&self, key: i64, fallback: i64) -> i64 {
+        match self.get(key) {
+            Some(value) => value,
+            None => fallback,
+        }
+    }
+
+    // O(n).
+    pub fn contains_key(&self, key: i64) -> bool {
+        self.get(key).is_some()
+    }
+
+    // Drops the key and its value; the pairs after it shift down.
+    // O(n).
+    pub fn remove(&mut self, key: i64) -> Option<i64> {
+        let mut i = 0;
+        while i < self.key_order.len() {
+            if self.key_order[i] == key {
+                let old = self.value_order[i];
+                self.key_order.remove(i);
+                self.value_order.remove(i);
+                return Some(old);
+            }
+            i = i + 1;
+        }
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        self.key_order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.key_order.is_empty()
+    }
+
+    // A copy of the keys, in insertion order.
+    pub fn keys(&self) -> Vec<i64> {
+        self.key_order.clone()
+    }
+
+    // A copy of the values, paralleling `keys()`.
+    pub fn values(&self) -> Vec<i64> {
+        self.value_order.clone()
+    }
+
+    // A copy of the pairs, in insertion order.
+    pub fn to_pairs(&self) -> Vec<(i64, i64)> {
+        let mut out: Vec<(i64, i64)> = [].to_vec();
+        let mut i = 0;
+        while i < self.key_order.len() {
+            out.push((self.key_order[i], self.value_order[i]));
+            i = i + 1;
+        }
+        out
+    }
+}
+
+// The vector-backed pair list; a later pair wins and keeps its first position,
+// exactly like `MapI64::insert`.
 pub fn map_from_pairs(pairs: Vec<(i64, i64)>) -> MapI64 {
     let mut out = MapI64::new();
     for pair in pairs {
@@ -328,6 +418,7 @@ pub fn map_from_pairs(pairs: Vec<(i64, i64)>) -> MapI64 {
     out
 }
 
+// A counter with each name seen once; equivalent to calling `add` in order.
 pub fn counter_from_names(names: Vec<String>) -> Counter {
     let mut out = Counter::new();
     for name in names {
