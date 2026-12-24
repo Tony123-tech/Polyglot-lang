@@ -8,7 +8,7 @@ Separates:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -59,7 +59,8 @@ def classify(
         return Verdict(
             status="refused_by_front_end",
             kind=_extract_diagnostic_code(lane_result.get("detail", "")),
-            detail="lane refused with front-end diagnostic " + lane_result.get("detail", ""),
+            detail="lane refused with front-end diagnostic "
+            + lane_result.get("detail", ""),
         )
 
     # Reference refused first with a diagnostic code E001–E008
@@ -67,7 +68,8 @@ def classify(
         return Verdict(
             status="reference_divergence",
             kind=_extract_diagnostic_code(reference_result.get("detail", "")),
-            detail="reference refused with front-end diagnostic " + reference_result.get("detail", ""),
+            detail="reference refused with front-end diagnostic "
+            + reference_result.get("detail", ""),
         )
 
     # One side raised, the other returned → divergence
@@ -96,7 +98,10 @@ def classify(
             return Verdict(
                 status="reference_divergence",
                 kind="panic_mismatch",
-                detail="exception classes differ: lane=" + lane_class + " ref=" + ref_class,
+                detail="exception classes differ: lane="
+                + lane_class
+                + " ref="
+                + ref_class,
             )
         # Same class but different messages → still a mismatch
         lane_msg = lane_result.get("detail", "")
@@ -129,11 +134,13 @@ def _has_diagnostic_code(detail: str) -> bool:
     """True when *detail* contains an E-nnn diagnostic code."""
     # Look for ``E"" followed by exactly 3 digits
     import re
+
     return bool(re.search(r"E\d{3}", detail))
 
 
 def _extract_diagnostic_code(detail: str) -> str | None:
-    """Return the first ``E""\d{3}`` found in *detail*, or None."""
+    r"""Return the first ``E""\d{3}`` found in *detail*, or None."""
     import re
+
     m = re.search(r"E\d{3}", detail)
     return m.group(0) if m else None
