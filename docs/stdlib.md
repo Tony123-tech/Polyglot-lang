@@ -21,6 +21,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `llm` | chat-completion request/response protocol, transport left to the caller |
 | `http` | HTTP request/response shape, status classes and retry policy |
 | `http_urllib` | the reference lane's real transport for `http` |
+| `http_socket` | HTTP/1.1 written out by hand over a bare TCP seam |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -208,6 +209,56 @@ Lane status: reference lane only, and honestly so. `__http_send` is implemented 
 the C99 backend refuses `std:http` itself (`Vec<Header>`), and the Zig lane cannot
 lower `String::chars()`, so neither can build this module at all. That is `http-1`
 in `docs/skipped-items.md`, now narrowed to the lanes that still lack a socket.
+
+## `http_socket`
+
+`http_socket` is the same idea as `http_urllib` with nothing borrowed: the url
+split, the request line, the headers and the reply parsing are Polyglot, and the
+host seam underneath knows nothing about HTTP.
+
+```poly
+match fetch("http://example.com/health") {
+    Ok(response) => { println!("{}", response.status); }
+    Err(problem) => { println!("{}", describe_error(problem)); }
+}
+```
+
+`parse_url` splits `scheme://host:port/target`, `build_request` writes the wire
+format, `parse_reply` reads it back, and `exchange` is the whole trip. `fetch`
+is `exchange(get(url))` for the common case, and `socket_transport` is the same
+function in the shape `http.send` takes.
+
+The seam is one primitive:
+
+```text
+__tcp_exchange(host, port, request, timeout_ms) -> Result<String, String>
+```
+
+open, write, read until the peer closes. That last clause is the framing rule,
+and it is why every request carries `Connection: close`: EOF marks the end of
+the message, so no length bookkeeping is needed and a body may contain anything,
+including a line that looks like a header. It is also why one encoding is
+refused rather than guessed at — `Transfer-Encoding: chunked` cannot be framed
+by EOF, so a chunked reply comes back as `BadResponse` with a message that says
+so.
+
+What is deliberately absent, each for a stated reason:
+
+- `https` needs TLS — handshake, certificate verification, record framing. That
+  is a seam of its own, so a https url is refused as an invalid request rather
+  than quietly downgraded to plaintext;
+- `POST` and friends need a body and `Content-Length` framing plus a different
+  read loop, so they are refused by name;
+- redirects are returned, not followed, exactly as in `http_urllib`;
+- no cookies, proxies, HTTP/2, or IPv6 literals in the authority.
+
+Lane status: reference lane only. `__tcp_exchange` is implemented in
+`backends/python/translator.py` and the native lane has a stub that fails
+honestly, but the native lane cannot compile the module yet for a reason that has
+nothing to do with sockets: `HttpError` is a language enum used as a `Result`
+error, and the pyfunction boundary wants `PyErrArguments` (`native-2` in
+`docs/skipped-items.md`). The C99 and Zig lanes are blocked earlier and cannot
+build `std:http` at all (`http-1`).
 
 ## Notes
 

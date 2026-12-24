@@ -90,8 +90,10 @@ fn slice_text(text: String, start: i64, end: i64) -> String {
     let mut out = "".to_string();
     let mut index = 0;
     while index < chars.len() {
-        if index >= start {
-            if index < end {
+        // The counter is a `usize` on the native lane while the bounds are
+        // `i64`, so compare in `i64` rather than relying on the counter's type.
+        if (index as i64) >= start {
+            if (index as i64) < end {
                 out = format!("{}{}", out, chars[index]);
             }
         }

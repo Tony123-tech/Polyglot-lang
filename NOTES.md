@@ -8914,3 +8914,38 @@ The pattern in both is the same as the chapter before it: the language's
 composition rules — include merging, and what makes a block a value — are older
 and stronger than any single module's naming or formatting preference, so the
 module bends first and the rule gets written down.
+
+## The same request, with nothing borrowed
+
+`http_urllib` hands the url to a client the host already has. `http_socket` does
+not: it splits the url, writes the request line, writes the headers, reads the
+reply and parses the status line and headers itself, and the host is asked for
+one thing — open a connection, write these bytes, read until the peer hangs up.
+
+The seam is therefore `__tcp_exchange(host, port, request, timeout_ms)`, which
+knows nothing about HTTP. The interesting consequence is not the seam, it is
+that `Connection: close` becomes a correctness requirement rather than a
+politeness: if EOF is the end of the message, the server has to close, and if it
+does not, the read never finishes. That single decision then forces the one
+refusal in the module — `Transfer-Encoding: chunked` cannot be framed by EOF, so
+it comes back as a `BadResponse` whose message says so, rather than as a body
+with chunk sizes left in it. A loud refusal is cheap; a silently wrong body is
+not.
+
+Two smaller decisions worth writing down. An explicit default port is dropped
+from `Host:` (`example.com`, not `example.com:80`), because that is what every
+client does and a server that compares the header byte-for-byte would reject the
+longer form. And `Host`/`Connection`/`Content-Length` are the module's to write,
+so a caller header with one of those names is filtered out instead of producing
+a duplicate `Host` — a duplicate is a protocol error, and filtering is what
+keeps the caller from being able to create one.
+
+The scope is small on purpose, and every edge is named rather than half-done:
+`https` is refused instead of downgraded, `POST` is refused by name instead of
+sent without `Content-Length`, redirects come back as responses instead of being
+followed, and the authority is split on the last colon with no IPv6 bracket
+support. Writing the module also made one gap plain: the standard library has no
+`contains`, no case-conversion and no `char` to `int`, so the module carries its
+own `hs_upper` (via the alphabet, not a 26-arm chain) and its own digit table.
+That is the price of doing the protocol in the language rather than in the host,
+and it is the point.

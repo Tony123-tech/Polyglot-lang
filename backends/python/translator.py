@@ -3950,6 +3950,7 @@ _FS_HELPERS = frozenset(
         "__fs_is_file",
         "__fs_is_dir",
         "__http_send",
+        "__tcp_exchange",
     }
 )
 
@@ -3967,6 +3968,51 @@ _FS_HELPERS = frozenset(
 # name or value, so the line format cannot be ambiguous. A timeout is reported
 # as exactly "timeout" so the module can map it to `HttpError::Timeout`.
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Host seam for std:http_socket. This one is deliberately HTTP-blind: it opens
+# a TCP connection, writes the bytes it was handed, and reads until the peer
+# closes. Url splitting, the request line, the headers, the status line and the
+# body framing all happen in `stdlib/http_socket.poly`.
+#
+#     __tcp_exchange(host, port, request, timeout_ms) -> Result<String, String>
+#
+# "Read until EOF" is the whole framing rule, which is why the module sends
+# `Connection: close` on every request and refuses chunked replies instead of
+# guessing. A timeout is reported as exactly "timeout", the same string
+# `__http_send` uses, so both modules map it to `HttpError::Timeout`. The reply
+# is decoded as UTF-8 with replacement: HTTP header syntax is ASCII and the
+# bodies this transport is used for are text.
+# ---------------------------------------------------------------------------
+
+_TCP_RESPONSE_LIMIT = 8 * 1024 * 1024
+
+
+def _host_tcp_exchange(host: str, port: int, request: str, timeout_ms: int) -> _Result:
+    import socket
+
+    seconds = max(timeout_ms, 1) / 1000.0
+    payload = request.encode("utf-8")
+    received = bytearray()
+    try:
+        with socket.create_connection((host, int(port)), timeout=seconds) as sock:
+            sock.settimeout(seconds)
+            sock.sendall(payload)
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                received.extend(chunk)
+                if len(received) > _TCP_RESPONSE_LIMIT:
+                    return _Result.from_err(
+                        f"the reply exceeded {_TCP_RESPONSE_LIMIT} bytes"
+                    )
+    except TimeoutError:
+        return _Result.from_err("timeout")
+    except (OSError, UnicodeError, ValueError) as error:
+        return _Result.from_err(str(error))
+    return _Result.from_ok(bytes(received).decode("utf-8", "replace"))
 
 
 def _http_status_text(status: int, reason: str) -> str:
@@ -4124,6 +4170,7 @@ _FS_HOST_FUNCTIONS = {
     "__time_now_ns": _host_time_now_ns,
     "__time_sleep_ms": _host_time_sleep_ms,
     "__http_send": _host_http_send,
+    "__tcp_exchange": _host_tcp_exchange,
 }
 
 

@@ -475,6 +475,17 @@ fn __http_send(
 }
 
 #[allow(dead_code)]
+fn __tcp_exchange(
+    host: String,
+    port: i64,
+    request: String,
+    timeout_ms: i64,
+) -> Result<String, String> {
+    let _ = (host, port, request, timeout_ms);
+    Err("the native lane has no tcp seam".to_string())
+}
+
+#[allow(dead_code)]
 fn __fs_metadata_size(path: String) -> Result<i64, String> {
     fs::metadata(&path)
         .map(|meta| meta.len() as i64)

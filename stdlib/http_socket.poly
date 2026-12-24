@@ -1,0 +1,488 @@
+// std:http_socket — HTTP/1.1 written out by hand, over a bare TCP seam.
+//
+// `http_urllib` borrows a HTTP client from the host. This module does not: it
+// splits the url itself, writes the request line and headers itself, and parses
+// the status line and headers itself. The host is asked for one thing only —
+// open a TCP connection, write these bytes, read until the peer closes — and it
+// knows nothing about HTTP.
+//
+// That is why the seam is `__tcp_exchange(host, port, request, timeout_ms)`
+// rather than anything named after HTTP: the protocol lives on this side.
+//
+// The message boundary is EOF. Every request this module sends carries
+// `Connection: close`, so a compliant server closes the socket when the message
+// is complete, and "read until the peer hangs up" is the whole framing rule.
+// Because of that, one transfer encoding is refused explicitly rather than
+// mis-parsed: `Transfer-Encoding: chunked` cannot be framed by EOF alone, so it
+// comes back as `HttpError::BadResponse` with a message that says so. A silent
+// wrong body would be worse than a loud refusal.
+//
+// Scope, stated so nothing here is mistaken for more than it is:
+//
+//   * `http://` only. `https://` needs TLS — handshake, certificate
+//     verification, record framing — which is a seam of its own, not a line of
+//     Polyglot. Asking this transport for https fails as an invalid request
+//     instead of quietly downgrading to plaintext.
+//   * `GET` only. A request with a body needs `Content-Length` framing and a
+//     different read loop; that is a separate change, and `POST` is refused by
+//     name rather than half-supported.
+//   * No redirects. A 3xx comes back as a response with its `Location` header,
+//     exactly as `http_urllib` returns it, so the caller decides.
+//   * No cookies, no authentication beyond whatever header the caller set, no
+//     proxies, no HTTP/2, no IPv6 literals in the authority.
+//
+// Lane status: reference lane only, for the same reason as `http_urllib` — the
+// `__tcp_exchange` seam exists in `backends/python/translator.py` and nowhere
+// else. The C99 backend refuses `std:http` itself and the Zig lane cannot lower
+// `String::chars()`, so neither builds this module at all.
+
+include!("std:http");
+
+// The authority split into what the request needs. A separate struct rather
+// than four return values because the request builder and the seam call both
+// want all of it.
+pub struct UrlParts {
+    scheme: String,
+    host: String,
+    port: i64,
+    target: String,
+}
+
+// The two halves of a reply, kept apart until the status line and headers have
+// been parsed out of the head.
+pub struct HeadAndBody {
+    head: String,
+    body: String,
+}
+
+// -- string helpers -------------------------------------------------------
+//
+// Prefixed because an include merges top-level names: `http.poly` already owns
+// `index_of`, `slice_text` and friends, and `llm.poly` owns others.
+
+fn hs_len(text: String) -> i64 {
+    text.chars().len() as i64
+}
+
+fn hs_slice(text: String, start: i64, end: i64) -> String {
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut index: i64 = 0;
+    while index < chars.len() {
+        if (index as i64) >= start {
+            if (index as i64) < end {
+                out = format!("{}{}", out, chars[index as usize]);
+            }
+        }
+        index = index + 1;
+    }
+    out
+}
+
+fn hs_index_from(text: String, needle: String, from: i64) -> Option<i64> {
+    let hay = text.chars();
+    let pin = needle.chars();
+    if pin.len() == 0 {
+        return Some(from);
+    }
+    if pin.len() > hay.len() {
+        return None;
+    }
+    let mut start: i64 = from;
+    if start < 0 {
+        start = 0;
+    }
+    while start + pin.len() <= hay.len() {
+        let mut offset: i64 = 0;
+        let mut same = true;
+        while offset < pin.len() && same {
+            if hay[(start + offset) as usize] != pin[offset as usize] {
+                same = false;
+            }
+            offset = offset + 1;
+        }
+        if same {
+            return Some(start);
+        }
+        start = start + 1;
+    }
+    None
+}
+
+fn hs_index_of(text: String, needle: String) -> Option<i64> {
+    hs_index_from(text, needle, 0)
+}
+
+fn hs_last_index_of(text: String, needle: String) -> Option<i64> {
+    let total = hs_len(text.clone());
+    let width = hs_len(needle.clone());
+    if width == 0 {
+        return Some(total);
+    }
+    if width > total {
+        return None;
+    }
+    let mut cursor: i64 = total - width;
+    while cursor >= 0 {
+        let window = hs_slice(text.clone(), cursor, cursor + width);
+        if window == needle {
+            return Some(cursor);
+        }
+        cursor = cursor - 1;
+    }
+    None
+}
+
+// Upper-case via the alphabet rather than a 26-arm chain: index 0..25 maps to
+// the same index in the upper-case row.
+fn hs_upper(text: String) -> String {
+    let chars = text.chars();
+    let lower = "abcdefghijklmnopqrstuvwxyz".chars();
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars();
+    let mut out = "".to_string();
+    let mut index: i64 = 0;
+    while index < chars.len() {
+        let ch = chars[index as usize];
+        let mut mapped = format!("{}", ch);
+        let mut swap: i64 = 0;
+        while swap < lower.len() {
+            if ch == lower[swap as usize] {
+                mapped = format!("{}", upper[swap as usize]);
+            }
+            swap = swap + 1;
+        }
+        out = format!("{}{}", out, mapped);
+        index = index + 1;
+    }
+    out
+}
+
+fn hs_digit(character: String) -> i64 {
+    let digits = "0123456789".chars();
+    let target = character.chars();
+    let mut index: i64 = 0;
+    let mut found: i64 = 0 - 1;
+    while index < digits.len() {
+        if found < 0 {
+            if digits[index as usize] == target[0] {
+                found = index as i64;
+            }
+        }
+        index = index + 1;
+    }
+    found
+}
+
+// Parse the leading decimal integer of `text`, or `None`. A leading sign is not
+// accepted: a port and a status are never negative, and accepting `-1` would
+// only disguise a malformed reply.
+fn hs_parse_int(text: String) -> Option<i64> {
+    let chars = text.chars();
+    if chars.len() == 0 {
+        return None;
+    }
+    let mut index: i64 = 0;
+    let mut value: i64 = 0;
+    let mut digits: i64 = 0;
+    while index < chars.len() {
+        let digit = hs_digit(format!("{}", chars[index as usize]));
+        if digit < 0 {
+            index = chars.len();
+        } else {
+            value = value * 10 + digit;
+            digits = digits + 1;
+            index = index + 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    Some(value)
+}
+
+// -- the url --------------------------------------------------------------
+
+pub fn default_port(scheme: String) -> i64 {
+    if scheme == "http".to_string() {
+        return 80;
+    }
+    if scheme == "https".to_string() {
+        return 443;
+    }
+    0
+}
+
+// `http://host:port/path?query` into its four pieces. Deliberately narrow: no
+// userinfo, no IPv6 brackets, no percent-decoding — a url that needs any of
+// those is refused rather than silently mis-split.
+pub fn parse_url(url: String) -> Result<UrlParts, HttpError> {
+    let marker = hs_index_of(url.clone(), "://".to_string());
+    if marker.is_none() {
+        return Err(HttpError::InvalidUrl(format!(
+            "the url has no scheme: {}",
+            url
+        )));
+    }
+    let at = marker.unwrap();
+    let scheme = hs_slice(url.clone(), 0, at);
+    let rest = hs_slice(url.clone(), at + 3, hs_len(url.clone()));
+    let slash = hs_index_of(rest.clone(), "/".to_string());
+    let authority = if slash.is_none() {
+        rest.clone()
+    } else {
+        hs_slice(rest.clone(), 0, slash.unwrap())
+    };
+    let target = if slash.is_none() {
+        "/".to_string()
+    } else {
+        hs_slice(rest.clone(), slash.unwrap(), hs_len(rest.clone()))
+    };
+    if hs_len(authority.clone()) == 0 {
+        return Err(HttpError::InvalidUrl(
+            "the url names no host".to_string(),
+        ));
+    }
+    let colon = hs_last_index_of(authority.clone(), ":".to_string());
+    let mut host = authority.clone();
+    let mut explicit_port = 0;
+    if colon.is_some() {
+        let cut = colon.unwrap();
+        host = hs_slice(authority.clone(), 0, cut);
+        let digits = hs_slice(authority.clone(), cut + 1, hs_len(authority.clone()));
+        let parsed = hs_parse_int(digits.clone());
+        if parsed.is_none() {
+            return Err(HttpError::InvalidUrl(format!(
+                "the port is not a number: {}",
+                digits
+            )));
+        }
+        explicit_port = parsed.unwrap();
+        if explicit_port < 1 || explicit_port > 65535 {
+            return Err(HttpError::InvalidUrl(format!(
+                "the port is out of range: {}",
+                digits
+            )));
+        }
+    }
+    if hs_len(host.clone()) == 0 {
+        return Err(HttpError::InvalidUrl(
+            "the url names no host".to_string(),
+        ));
+    }
+    let mut port = explicit_port;
+    if port == 0 {
+        port = default_port(scheme.clone());
+    }
+    Ok(UrlParts {
+        scheme: scheme,
+        host: host,
+        port: port,
+        target: target,
+    })
+}
+
+// An explicit default port is dropped, which is what every client does: `Host:
+// example.com`, not `Host: example.com:80`.
+pub fn host_header(parts: UrlParts) -> String {
+    let fallback = default_port(parts.scheme.clone());
+    if parts.port == fallback {
+        return parts.host;
+    }
+    format!("{}:{}", parts.host, parts.port)
+}
+
+// -- the request ----------------------------------------------------------
+
+fn hs_is_managed(name: String) -> bool {
+    let upper = hs_upper(name);
+    if upper == "HOST".to_string() {
+        return true;
+    }
+    if upper == "CONNECTION".to_string() {
+        return true;
+    }
+    if upper == "CONTENT-LENGTH".to_string() {
+        return true;
+    }
+    false
+}
+
+// The request text, ending in the blank line that terminates the header block.
+// Header order is the caller's, except that Host and Connection are this
+// module's to set: a duplicate Host is a protocol error and `Connection: close`
+// is what makes the EOF framing rule true.
+pub fn build_request(request_value: HttpRequest, parts: UrlParts) -> String {
+    let mut out = format!("{} {} HTTP/1.1\r\n", request_value.method, parts.target);
+    out = format!("{}Host: {}\r\n", out, host_header(parts.clone()));
+    out = format!("{}Connection: close\r\n", out);
+    for item in request_value.headers {
+        if hs_is_managed(item.name.clone()) == false {
+            out = format!("{}{}: {}\r\n", out, item.name, item.value);
+        }
+    }
+    format!("{}\r\n", out)
+}
+
+// -- the reply ------------------------------------------------------------
+
+pub fn split_head_body(payload: String) -> Option<HeadAndBody> {
+    let marker = hs_index_of(payload.clone(), "\r\n\r\n".to_string());
+    if marker.is_none() {
+        return None;
+    }
+    let at = marker.unwrap();
+    Some(HeadAndBody {
+        head: hs_slice(payload.clone(), 0, at),
+        body: hs_slice(payload.clone(), at + 4, hs_len(payload.clone())),
+    })
+}
+
+// `HTTP/1.1 200 OK` -> 200. The version is not inspected: this transport only
+// cares which status it was given, and a status is the first number after the
+// first space.
+pub fn parse_status_line(line: String) -> Option<i64> {
+    let space = hs_index_of(line.clone(), " ".to_string());
+    if space.is_none() {
+        return None;
+    }
+    let at = space.unwrap();
+    hs_parse_int(hs_slice(line.clone(), at + 1, hs_len(line.clone())))
+}
+
+pub fn parse_header_block(block: String) -> Vec<Header> {
+    let mut headers: Vec<Header> = Vec::new();
+    let mut position = 0;
+    while position < hs_len(block.clone()) {
+        let newline = hs_index_from(block.clone(), "\r\n".to_string(), position);
+        let end = if newline.is_none() {
+            hs_len(block.clone())
+        } else {
+            newline.unwrap()
+        };
+        let line = hs_slice(block.clone(), position, end);
+        let colon = hs_index_of(line.clone(), ":".to_string());
+        if colon.is_some() {
+            let at = colon.unwrap();
+            headers.push(Header {
+                name: hs_slice(line.clone(), 0, at).trim().to_string(),
+                value: hs_slice(line.clone(), at + 1, hs_len(line)).trim().to_string(),
+            });
+        }
+        position = end + 2;
+    }
+    headers
+}
+
+fn hs_header_value(headers: Vec<Header>, wanted: String) -> Option<String> {
+    let target = hs_upper(wanted);
+    for item in headers {
+        if hs_upper(item.name.clone()) == target {
+            return Some(item.value);
+        }
+    }
+    None
+}
+
+pub fn parse_reply(payload: String) -> Result<HttpResponse, HttpError> {
+    let split = split_head_body(payload);
+    if split.is_none() {
+        return Err(HttpError::BadResponse(
+            "the reply has no header block".to_string(),
+        ));
+    }
+    let halves = split.unwrap();
+    let first = hs_index_of(halves.head.clone(), "\r\n".to_string());
+    let status_line = if first.is_none() {
+        halves.head.clone()
+    } else {
+        hs_slice(halves.head.clone(), 0, first.unwrap())
+    };
+    let status = parse_status_line(status_line.clone());
+    if status.is_none() {
+        return Err(HttpError::BadResponse(format!(
+            "the status line carries no status: {}",
+            status_line
+        )));
+    }
+    let header_text = if first.is_none() {
+        "".to_string()
+    } else {
+        hs_slice(
+            halves.head.clone(),
+            first.unwrap() + 2,
+            hs_len(halves.head.clone()),
+        )
+    };
+    let headers = parse_header_block(header_text);
+    let encoding = hs_header_value(headers.clone(), "transfer-encoding".to_string());
+    if encoding.is_some() {
+        let value = encoding.unwrap();
+        if hs_index_of(hs_upper(value), "CHUNKED".to_string()).is_some() {
+            return Err(HttpError::BadResponse(
+                "chunked transfer encoding is not supported by the socket transport".to_string(),
+            ));
+        }
+    }
+    Ok(HttpResponse {
+        status: status.unwrap(),
+        headers: headers,
+        body: halves.body,
+    })
+}
+
+// -- the transport --------------------------------------------------------
+
+pub fn exchange(request_value: HttpRequest) -> Result<HttpResponse, HttpError> {
+    let checked = validate(request_value.clone());
+    if checked.is_err() {
+        return Err(checked.unwrap_err());
+    }
+    let located = parse_url(request_value.url.clone());
+    if located.is_err() {
+        return Err(located.unwrap_err());
+    }
+    let parts = located.unwrap();
+    if parts.scheme == "https".to_string() {
+        return Err(HttpError::InvalidRequest(
+            "the socket transport speaks plain http only: https needs a tls seam".to_string(),
+        ));
+    }
+    if parts.scheme != "http".to_string() {
+        return Err(HttpError::InvalidUrl(format!(
+            "unknown scheme: {}",
+            parts.scheme
+        )));
+    }
+    if request_value.method != "GET".to_string() {
+        return Err(HttpError::InvalidRequest(format!(
+            "the socket transport only speaks GET, not {}",
+            request_value.method
+        )));
+    }
+    let text = build_request(request_value.clone(), parts.clone());
+    let raw = __tcp_exchange(
+        parts.host.clone(),
+        parts.port,
+        text,
+        request_value.timeout_ms,
+    );
+    if raw.is_err() {
+        let reason = raw.unwrap_err();
+        if reason == "timeout" {
+            return Err(HttpError::Timeout);
+        }
+        return Err(HttpError::Transport(reason));
+    }
+    parse_reply(raw.unwrap())
+}
+
+// One line for the common case.
+pub fn fetch(url: String) -> Result<HttpResponse, HttpError> {
+    exchange(get(url))
+}
+
+// The shape `http.send` takes, so `send(request, socket_transport)` and
+// `exchange(request)` are the same call.
+pub fn socket_transport(request_value: HttpRequest) -> Result<HttpResponse, HttpError> {
+    exchange(request_value)
+}
