@@ -9108,15 +9108,16 @@ The real fix is in the emitter: a host-helper call should be emitted as
 `globals()["__tcp_send"](…)`, which no class body can mangle, and a `__`-prefixed
 name should never be emitted verbatim into a class body.
 
-**`handle` is a keyword.** `let handle = …` is refused with
-`expected pattern, got HANDLE`, at the binding, which is a good error once you
-know the word is reserved; the message would be better if it said so.
+**`handle` is a keyword.** `let handle = …` is refused, and since this note was
+first written the refusal names the reason: `` `handle` is a reserved word and
+cannot name a binding ``, with the line and column of the `let`.
 
 **A qualified std module name only resolves for a directly-included module.**
 `include!("std:http_client")` pulls in `std:http_connection`, whose functions are
 callable bare, but `http_connection::reply_header(…)` from that program fails
 with `unknown name`. The prefix is registered for the module the program
-includes, not for its transitive includes.
+includes, not for its transitive includes. Fixed: the expander no longer
+relabels a nested module's items with the includer's origin (see below).
 
 ## JSON text, the host bridge and the match-arm return that is still refused in a nested expression
 
@@ -9155,3 +9156,27 @@ and `ret-1`:
 - Gen-template: none
 - Template-note: `tests/test_tier3_batch_d.py` pins the host bridge's own accessor behaviour; proving which implementation a call resolved to needs an inspection of the lowering path, not a generated program
 <!-- END BUG -->
+## The mangling fix, and two smaller ones it uncovered
+
+The transport's seams are now looked up by name: a call to a helper in
+`_FS_HELPERS` is emitted as `globals()["__tcp_send"](…)` rather than
+`__tcp_send(…)`. Python mangles an identifier with two leading underscores when
+it is written inside a class body, so the previous emission became
+`self._Connection__tcp_send` inside a generated method and failed with a
+`NameError` at run time — after `check` had passed. `stdlib/http_connection.poly`
+now calls its seams straight from `impl Connection` methods, which is the
+regression test that the fix holds.
+
+`include!` no longer relabels a nested module's items. Loading
+`std:http_client` pulls in `std:http_connection`; the expander used to overwrite
+every spliced item's origin with the includer's, so `http_connection::reply_header`
+resolved to nothing for a program that only included the client. Direct items
+still take the includer's origin — that is what textual splicing means — but an
+item whose recorded origin is the included file's *own* path keeps its own.
+
+A reserved word used as a binding is now refused where it is written:
+`let handle = 1;` reports `` `handle` is a reserved word and cannot name a binding ``
+with a line and a column. It previously parsed as a pattern-less `let`, bound
+nothing, and failed much later as an unknown name with no location. The pattern
+reader checks the token's text against `KEYWORDS` before treating it as a
+binding, so the failure lands at the `let` and not at the first use.

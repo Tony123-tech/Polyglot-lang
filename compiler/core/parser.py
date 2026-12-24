@@ -2,7 +2,7 @@
 Recursive-descent + Pratt parser for Polyglot.
 
 Imports the lexer from compiler/core/lexer.py:
-    from compiler.core.lexer import Token, TokenType, lex as lex_source
+    from compiler.core.lexer import KEYWORDS, Token, TokenType, lex as lex_source
 
 Covers roadmap layer 2:
 
@@ -152,7 +152,7 @@ from compiler.core.ast_nodes import (
     Yield,
     YieldFrom,
 )
-from compiler.core.lexer import Token, TokenType
+from compiler.core.lexer import KEYWORDS, Token, TokenType
 from compiler.core.lexer import lex as lex_source
 
 #: Primitive types that may carry a unit of measure (R1-4).
@@ -1504,6 +1504,12 @@ class Parser:
             self.expect(TokenType.RBRACKET)
             return PatSlice(tok.line, tok.col, elems)
 
+        if isinstance(tok.value, str) and tok.value in KEYWORDS:
+            raise ParseError(
+                f"`{tok.value}` is a reserved word and cannot name a binding",
+                tok.line,
+                tok.col,
+            )
         self.error(f"expected pattern, got {tok.type.name}")
         raise AssertionError("unreachable")
 

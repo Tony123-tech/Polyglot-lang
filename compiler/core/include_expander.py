@@ -306,9 +306,17 @@ def _expand_items(
                 std_included.add(include_path)
             expanded.extend(included.items)
             modules.update(included.modules)
-            # include! is textual splicing: its items keep the includer's origin.
+            # include! is textual splicing: the included file's own items take the
+            # includer's origin, so `a.poly` including `b.poly` is one module.
+            # Items that came from a module `b.poly` itself included keep theirs:
+            # `include!("std:http_client")` must not relabel `http_connection`'s
+            # functions as `http_client`'s, or `http_connection::name` stops
+            # resolving for a program that only included the client.
+            own_origin = _module_origin(Path(include_path).resolve())
+            includer_origin = _module_origin(abs_path)
             for spliced in included.items:
-                modules[id(spliced)] = _module_origin(abs_path)
+                if modules.get(id(spliced)) == own_origin:
+                    modules[id(spliced)] = includer_origin
             merged_lines.update(included.source_lines)
             continue
         if isinstance(item, ModDecl) and item.items is None:

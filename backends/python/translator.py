@@ -3938,6 +3938,25 @@ class _Result:
 # five operations through its runtime prefix.
 # ---------------------------------------------------------------------------
 
+
+def _host_lookup(name: str) -> ast.expr:
+    """`globals()["__tcp_send"]`, for a host seam called by name.
+
+    Python mangles an identifier that starts with two underscores and is written
+    inside a class body: a call to `__tcp_send` emitted into a generated method
+    becomes `self._Connection__tcp_send`, which does not exist. Looking the name
+    up in `globals()` sidesteps the mangling rule, because the name is a string
+    constant rather than an identifier.
+    """
+    return ast.Subscript(
+        value=ast.Call(
+            func=ast.Name(id="globals", ctx=ast.Load()), args=[], keywords=[]
+        ),
+        slice=ast.Constant(value=name),
+        ctx=ast.Load(),
+    )
+
+
 _FS_HELPERS = frozenset(
     {
         "__fs_read_text",
@@ -7164,8 +7183,21 @@ class Translator:
             or hasattr(builtins, name)
         ):
             return
+        from compiler.core.lexer import KEYWORDS
         from compiler.core.suggest import did_you_mean
 
+        if name in KEYWORDS:
+            # A keyword reached the binding pass as if it were a name. Saying so
+            # is the whole point: "never declared" sends the reader looking for a
+            # declaration that was never allowed.
+            raise TranslateError(
+                f"`{name}` is a reserved word and cannot be used as a name",
+                node.line,
+                node.col,
+                getattr(node, "span", None),
+                suggestions=[],
+                name=name,
+            )
         guesses = did_you_mean(name, self._call_candidates)
         raise TranslateError(
             f"unknown name `{name}`: the identifier was never declared",
@@ -15186,6 +15218,10 @@ class Translator:
                 self._skip_ident_check = False
             self._require_resolvable_callee(func, e)
             callee_name = self._direct_callee_name(e.func)
+            if callee_name is not None and callee_name in _FS_HELPERS:
+                # A seam is reached by name, never by identifier: inside a class
+                # body Python would mangle it.
+                func = _host_lookup(callee_name)
             call_args = (
                 self._order_call_arguments(e, callee_name)
                 if callee_name and callee_name in self._function_param_names
