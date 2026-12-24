@@ -6,8 +6,9 @@ says which hash and which mutation produced it, a `reproduce.sh` that runs the
 same program through the same lanes, and — when the driver was asked to — a
 `minimized.poly` produced by shrinking the program while the fingerprint holds.
 
-The minimizer is a plain line/literal delta debugger: it knows nothing about
-the language, it only asks the oracle "does this still fail the same way".
+The minimizer is a plain line, statement and literal delta debugger: it knows
+nothing about the language, it only asks the oracle "does this still fail the
+same way".
 That is enough to turn a 20-line mutation into the three lines that matter, and
 it avoids the git-history archaeology that a smarter reducer would need.
 """
@@ -147,29 +148,89 @@ def minimize(
 ) -> str:
     """Shrink *source* while ``predicate`` keeps answering true.
 
-    Two moves only: delete a line, or shrink a number literal. Both keep the
-    shape of the program, so a reduced case still reads as the bug it is.
+    Three passes share one budget: delete contiguous line chunks (largest
+    first, then halve), delete one line, and rewrite a single statement or
+    expression. Every move keeps the program's shape, so a reduced case still
+    reads as the bug it is.
     """
     best = source
     spent = 0
+
+    def still(candidate: str) -> bool:
+        nonlocal spent
+        if candidate.strip() == best.strip():
+            return False
+        spent += 1
+        try:
+            return bool(predicate(candidate))
+        except Exception:
+            return False
+
+    # Coarse pass: a chunk of lines is the cheapest way to drop a block, and
+    # halving it is what finds the one line that mattered without asking about
+    # every line twice.
+    lines = best.splitlines()
+    size = max(1, len(lines) // 2)
+    while size >= 1 and spent < attempts:
+        index = 0
+        while index < len(lines) and spent < attempts:
+            candidate_lines = lines[:index] + lines[index + size :]
+            if len(candidate_lines) == len(lines):
+                break
+            candidate = "\n".join(candidate_lines) + "\n"
+            if still(candidate):
+                best = candidate
+                lines = best.splitlines()
+                index = 0
+                continue
+            index += size
+        size //= 2
+
+    # Local pass: one line, one statement, one expression, one literal.
     changed = True
     while changed and spent < attempts:
         changed = False
         for candidate in _candidates(best):
             if spent >= attempts:
                 break
-            spent += 1
-            if candidate.strip() == best.strip():
-                continue
-            try:
-                ok = predicate(candidate)
-            except Exception:
-                ok = False
-            if ok:
+            if still(candidate):
                 best = candidate
                 changed = True
                 break
     return best
+
+
+def _statements(line: str) -> list[tuple[str, int, int]]:
+    """Split a line on ``;`` outside strings, keeping each piece's offsets."""
+    pieces: list[tuple[str, int, int]] = []
+    start = 0
+    index = 0
+    quoted = False
+    escaped = False
+    while index < len(line):
+        char = line[index]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == ";":
+            pieces.append((line[start : index + 1], start, index + 1))
+            start = index + 1
+        index += 1
+    return pieces
+
+
+_RHS_LET = re.compile(
+    r"^(\s*)(let\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=]+)?=\s*)(.+);(\s*)$"
+)
+_RHS_ASSIGN = re.compile(r"^(\s*)([A-Za-z_][\w.\[\]\"]*\s*=\s*)(.+);(\s*)$")
+_RHS_RETURN = re.compile(r"^(\s*)(return\s+)(.+);(\s*)$")
+_LITERALS = ("0", "1", "true", "false", '""')
 
 
 def _candidates(source: str) -> Iterable[str]:
@@ -180,6 +241,32 @@ def _candidates(source: str) -> Iterable[str]:
             continue
         yield "\n".join(lines[:index] + lines[index + 1 :]) + "\n"
     for index, line in enumerate(lines):
+        # One statement from a line that holds several: `a = 1; b = 2;` can
+        # keep only half of itself.
+        pieces = _statements(line)
+        if len(pieces) > 1:
+            for piece, start, end in pieces:
+                shortened = (line[:start] + line[end:]).rstrip()
+                if shortened.strip():
+                    yield (
+                        "\n".join(lines[:index] + [shortened] + lines[index + 1 :])
+                        + "\n"
+                    )
+        # Replace a whole expression with a literal. The predicate decides
+        # whether the type still holds, so a wrong guess costs one attempt.
+        for pattern in (_RHS_LET, _RHS_ASSIGN, _RHS_RETURN):
+            match = pattern.match(line)
+            if match is None:
+                continue
+            for value in _LITERALS:
+                if match.group(3).strip() == value:
+                    continue
+                rewritten = (
+                    match.group(1) + match.group(2) + value + ";" + match.group(4)
+                )
+                yield (
+                    "\n".join(lines[:index] + [rewritten] + lines[index + 1 :]) + "\n"
+                )
         code, _, comment = line.partition("//")
         for match in _NUMBER.finditer(code):
             for value in ("0", "1"):
