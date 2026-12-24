@@ -147,6 +147,8 @@ class TranslateError(Exception):
 HOST_CALL_ARITIES = {
     "__fs_read_text": 1,
     "__fs_write_text": 2,
+    "__fs_read_bytes": 3,
+    "__fs_write_bytes": 3,
     "__fs_append_text": 2,
     "__fs_exists": 1,
     "__fs_remove": 1,

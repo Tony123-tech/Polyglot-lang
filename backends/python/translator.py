@@ -3942,6 +3942,8 @@ _FS_HELPERS = frozenset(
     {
         "__fs_read_text",
         "__fs_write_text",
+        "__fs_read_bytes",
+        "__fs_write_bytes",
         "__fs_append_text",
         "__fs_exists",
         "__fs_remove",
@@ -4089,6 +4091,41 @@ def _host_fs_write_text(path: str, contents: str) -> _Result:
     return _fs_result("write", path, write)
 
 
+def _host_fs_read_bytes(path: str, offset: int, size: int) -> _Result:
+    def read() -> list[int]:
+        from pathlib import Path
+
+        data = Path(path).read_bytes()
+        start = max(0, int(offset))
+        if int(size) < 0:
+            return list(data[start:])
+        return list(data[start : start + int(size)])
+
+    return _fs_result("read", path, read)
+
+
+def _host_fs_write_bytes(path: str, offset: int, data: list[int]) -> _Result:
+    def write() -> None:
+        from pathlib import Path
+
+        payload = bytes(int(byte) & 0xFF for byte in data)
+        target = Path(path)
+        start = max(0, int(offset))
+        if start == 0:
+            target.write_bytes(payload)
+            return
+        try:
+            current = bytearray(target.read_bytes())
+        except FileNotFoundError:
+            current = bytearray()
+        if len(current) < start:
+            current.extend(b"\x00" * (start - len(current)))
+        current[start : start + len(payload)] = payload
+        target.write_bytes(bytes(current))
+
+    return _fs_result("write", path, write)
+
+
 def _host_fs_append_text(path: str, contents: str) -> _Result:
     def append() -> None:
         from pathlib import Path
@@ -4159,6 +4196,8 @@ def _host_time_sleep_ms(millis: int) -> None:
 _FS_HOST_FUNCTIONS = {
     "__fs_read_text": _host_fs_read_text,
     "__fs_write_text": _host_fs_write_text,
+    "__fs_read_bytes": _host_fs_read_bytes,
+    "__fs_write_bytes": _host_fs_write_bytes,
     "__fs_append_text": _host_fs_append_text,
     "__fs_exists": _host_fs_exists,
     "__fs_remove": _host_fs_remove,

@@ -29,6 +29,8 @@ not belong here.
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
 | fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). | Precondition: width-aware arithmetic in the shared IR — the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
 | zig-1 | `String::chars()` in the Zig lane | The Zig string is `[]const u8`, and the backend emits `text.chars()` verbatim, so a unit that walks characters fails to compile there with "no field or member function named 'chars'". The reference lane lowers the same call. | Precondition: a char-view lowering in `zig/backend.py` — an indexable codepoint view over the byte slice, or a rewrite of the consuming loop into byte iteration. `stdlib/llm.poly` and `stdlib/http.poly` are the modules that need it. |
+| abi-1 | `#[repr(C)]` enum tag width on the Zig lane | Zig emits a plain `enum` whose default tag is `u8` (size 1), while C99 and Rust `#[repr(C)]` fieldless enums use C `int` (size 4). FFI export v1 refuses enums outright (docs/ffi.md), so enum layout parity is suppressed for Zig in `tools/abi_parity/suppressions.json` while variant order is still checked. | Precondition: an explicit `#[repr(C)]` enum tag mapping that emits `enum(c_int)` on Zig and one shared C-enum width rule. |
+| abi-2 | Fixed C layout on the Python reference lane | The Python lane executes dynamic dataclass objects, so it has no fixed `sizeof`/`alignof`/field offset. `tools/abi_parity` checks field names, types, enum variant order and error tables on Python and suppresses only the fixed-layout checks. | Precondition: the Python lane would need a C-layout mirror object; it is a dynamic reference lane, so no C ABI exists until then. |
 | http-1 | A socket a `std:http` request can be handed to, on every lane | The reference lane has two, and neither is shared. `stdlib/http_urllib.poly` borrows a client from the host (`__http_send`); `stdlib/http_socket.poly` writes HTTP/1.1 itself and asks the host only to open a connection, write bytes and read until EOF (`__tcp_exchange`). Both live in `backends/python/translator.py`. No other lane does. The native lane builds all three modules and its stubs fail honestly at the call, and the C99 backend refuses `stdlib/http.poly` itself (`Vec<Header>` is unsupported there) while the Zig lane cannot lower `String::chars()`, so neither can even build the module that would need the transport. The from-scratch transport adds its own stated gaps: TLS (so `https` is refused instead of downgraded), chunked transfer encoding (refused, since EOF cannot frame it), request bodies (`POST` refused by name) and redirects (returned, never followed). | Precondition: one host seam per remaining lane, with the same stated timeout and redirect policy; `HttpError::UnsupportedBackend` is what a lane returns until then. A TLS seam is a separate precondition for `https` on any lane. |
 
 ## Audit, 2026-12-06
@@ -190,6 +192,28 @@ by re-wording: a landed row does not belong in a table of skipped work.
   stop, a trace line and a runtime failure name the source line. Pinned by
   `tests/test_source_lines.py`. A live-process protocol is what is still
   missing.
+
+## Audit, 2026-12-24
+
+Added `tools/check_abi_parity.py` (with lane harnesses in `tools/abi_parity/`)
+and the deterministic allocator/OOM fault harness in `tools/fault_injection/`.
+The ABI checker compared struct size/align/field offsets/padding/tail bytes,
+enum tags/discriminants and the `IoError` E001-E008 table across C99 (compiled
+probe), Rust/PyO3, Zig and the Python reference schema. Two intentional
+divergences are versioned in `tools/abi_parity/suppressions.json` (abi-1, abi-2).
+
+The std:io gap (former abi-3) is closed: `stdlib/io.poly` now declares typed
+`Cursor`, chunked `BufReader` and `BufWriter` types, and `copy` streams through
+them. The Python lane's host seam provides chunked byte reads/writes
+(`__fs_read_bytes`, `__fs_write_bytes`) and the fault harness injects I/O and
+OOM faults into those real declarations instead of Python buffer models.
+
+The fault harness found one real OOM recovery defect: `Counter::add_many` and
+`MapI64::insert` pushed to their parallel `names`/`counts` and
+`key_order`/`value_order` vectors one at a time, so a failed second allocation
+left a torn pair and `get`/`top_key` could read out of bounds. Both now clone
+the vectors, grow the copies, then publish both fields, so an injected OOM
+leaves the object unchanged. Pinned by `tests/test_fault_injection.py`.
 
 The remaining fourteen rows are the rows that need a representation the tree
 does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175

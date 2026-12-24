@@ -438,6 +438,48 @@ fn __fs_write_text(path: String, contents: String) -> Result<(), String> {
 }
 
 #[allow(dead_code)]
+fn __fs_read_bytes(path: String, offset: i64, size: i64) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if offset < 0 || size < 0 {
+        return Err("E003 InvalidInput: negative byte range".to_string());
+    }
+    let mut file = fs::File::open(&path).map_err(|e| __fs_error("read", &path, &e))?;
+    file.seek(SeekFrom::Start(offset as u64))
+        .map_err(|e| __fs_error("read", &path, &e))?;
+    let mut buffer = vec![0u8; size as usize];
+    let mut read = 0usize;
+    while read < buffer.len() {
+        let count = file
+            .read(&mut buffer[read..])
+            .map_err(|e| __fs_error("read", &path, &e))?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    buffer.truncate(read);
+    Ok(buffer)
+}
+
+#[allow(dead_code)]
+fn __fs_write_bytes(path: String, offset: i64, contents: Vec<u8>) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    if offset < 0 {
+        return Err("E003 InvalidInput: negative byte offset".to_string());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true);
+    if offset == 0 {
+        options.truncate(true);
+    }
+    let mut file = options.open(&path).map_err(|e| __fs_error("write", &path, &e))?;
+    file.seek(SeekFrom::Start(offset as u64))
+        .map_err(|e| __fs_error("write", &path, &e))?;
+    file.write_all(&contents)
+        .map_err(|e| __fs_error("write", &path, &e))
+}
+
+#[allow(dead_code)]
 fn __fs_append_text(path: String, contents: String) -> Result<(), String> {
     use std::io::Write;
     fs::OpenOptions::new()

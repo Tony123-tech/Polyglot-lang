@@ -222,8 +222,14 @@ impl Counter {
             }
             i = i + 1;
         }
-        self.names.push(key);
-        self.counts.push(amount);
+        // Keep the parallel `names`/`counts` pair consistent when an
+        // allocation fails: build the grown copies first, then publish both.
+        let mut next_names = self.names.clone();
+        let mut next_counts = self.counts.clone();
+        next_names.push(key);
+        next_counts.push(amount);
+        self.names = next_names;
+        self.counts = next_counts;
     }
 
     // 0 when the key was never added.
@@ -372,8 +378,14 @@ impl MapI64 {
             }
             i = i + 1;
         }
-        self.key_order.push(key);
-        self.value_order.push(value);
+        // Publish both parallel vectors only after both grew, so an OOM
+        // cannot leave a key without its value or a value without its key.
+        let mut next_keys = self.key_order.clone();
+        let mut next_values = self.value_order.clone();
+        next_keys.push(key);
+        next_values.push(value);
+        self.key_order = next_keys;
+        self.value_order = next_values;
         None
     }
 

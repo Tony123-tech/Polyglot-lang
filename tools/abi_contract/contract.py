@@ -281,6 +281,7 @@ _DEFAULT_STRUCTS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "Pair": (("first", "i64"), ("second", "i64")),
     "TaggedValue": (("tag", "u8"), ("value", "i64")),
     "WidePoint": (("x", "i128"), ("y", "i128")),
+    "Mixed": (("tag", "u8"), ("value", "i64"), ("flag", "u8")),
 }
 
 # Tagged enums every backend must represent identically.

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "abi-c99-i128-1",
+      "version": 1,
+      "backend": "c99",
+      "check": "struct.WidePoint",
+      "reason": "C99 FFI v1 refuses i128/u128, so the WidePoint i128 probe struct cannot be emitted on that lane",
+      "reference": "docs/ffi.md#roadmap-in-order"
+    },
+    {
+      "id": "abi-zig-enum-tag-1",
+      "version": 1,
+      "backend": "zig",
+      "check": "enum.*.tag_type",
+      "reason": "Zig emits a plain enum whose default tag is u8, while C/Rust #[repr(C)] enums use C int; FFI export v1 refuses enums",
+      "reference": "docs/skipped-items.md#abi-1"
+    },
+    {
+      "id": "abi-zig-enum-size-1",
+      "version": 1,
+      "backend": "zig",
+      "check": "enum.*.size",
+      "reason": "follows from the Zig enum default u8 tag width documented under abi-1",
+      "reference": "docs/skipped-items.md#abi-1"
+    },
+    {
+      "id": "abi-zig-enum-align-1",
+      "version": 1,
+      "backend": "zig",
+      "check": "enum.*.align",
+      "reason": "follows from the Zig enum default u8 tag width documented under abi-1",
+      "reference": "docs/skipped-items.md#abi-1"
+    },
+    {
+      "id": "abi-python-struct-layout-1",
+      "version": 1,
+      "backend": "python",
+      "check": "struct.*.layout",
+      "reason": "the Python reference lane executes dynamic objects and has no fixed C layout; field names and types are still checked",
+      "reference": "docs/skipped-items.md#abi-2"
+    },
+    {
+      "id": "abi-python-enum-layout-1",
+      "version": 1,
+      "backend": "python",
+      "check": "enum.*.layout",
+      "reason": "the Python reference lane has dynamic enum layout; variant names and discriminants are still checked",
+      "reference": "docs/skipped-items.md#abi-2"
+    }
+  ]
+}

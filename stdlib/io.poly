@@ -4,6 +4,12 @@
 //   E001 NotFound, E002 PermissionDenied, E003 InvalidInput,
 //   E004 UnexpectedEof, E005 Interrupted, E006 AlreadyExists,
 //   E007 WouldBlock, E008 Other.
+//
+// The byte seam is chunked:
+//   __fs_read_bytes(path, offset, count) -> Result<Vec<u8>, String>
+//   __fs_write_bytes(path, offset, data) -> Result<(), String>
+// so `BufReader` and `BufWriter` stream in `buf_size` pieces instead of
+// loading a whole file into memory.
 
 pub fn read_to_string(path: String) -> Result<String, String> {
     __fs_read_text(path)
@@ -13,14 +19,318 @@ pub fn write_all(path: String, contents: String) -> Result<(), String> {
     __fs_write_text(path, contents)
 }
 
-pub fn copy(src: String, dst: String, buf_size: i64) -> Result<i64, String> {
-    let data = __fs_read_text(src)?;
-    __fs_write_text(dst, data.clone())?;
-    Ok(data.len() as i64)
+// Top-level wrappers keep the double-underscore host seam out of methods:
+// Python mangles a `__name` attribute inside a class body.
+fn io_read_chunk(path: String, offset: i64, count: i64) -> Result<Vec<u8>, String> {
+    __fs_read_bytes(path, offset, count)
 }
 
-pub fn cursor_new(data: Vec<u8>) -> Vec<u8> {
-    data
+fn io_write_chunk(path: String, offset: i64, data: Vec<u8>) -> Result<(), String> {
+    __fs_write_bytes(path, offset, data)
+}
+
+pub fn copy(src: String, dst: String, buf_size: i64) -> Result<i64, String> {
+    let mut reader = BufReader::new(src, buf_size)?;
+    let mut writer = BufWriter::new(dst, buf_size)?;
+    let mut total: i64 = 0;
+    let mut done = false;
+    while !done {
+        let chunk = reader.read(buf_size)?;
+        if chunk.is_empty() {
+            done = true;
+        } else {
+            let amount = chunk.len() as i64;
+            writer.write(chunk)?;
+            total = total + amount;
+        }
+    }
+    writer.flush()?;
+    Ok(total)
+}
+
+// A typed byte cursor over an immutable buffer. `position` is always in
+// `0..data.len()`; `seek` rejects out-of-range positions, `read_u8` reports
+// UnexpectedEof at the end, and `read` clamps at the end of the buffer.
+#[derive(Clone)]
+pub struct Cursor {
+    data: Vec<u8>,
+    position: i64,
+}
+
+impl Cursor {
+    pub fn new(data: Vec<u8>) -> Cursor {
+        Cursor { data: data, position: 0 }
+    }
+
+    pub fn pos(&self) -> i64 {
+        self.position
+    }
+
+    pub fn remaining(&self) -> i64 {
+        (self.data.len() as i64) - self.position
+    }
+
+    pub fn seek(&mut self, position: i64) -> Result<(), String> {
+        if position < 0 || position > self.data.len() as i64 {
+            return Err("E003 InvalidInput: cursor position out of range".to_string());
+        }
+        self.position = position;
+        Ok(())
+    }
+
+    // Negative `size` reads the rest of the buffer; zero reads nothing.
+    // On allocation failure the cursor keeps its position.
+    pub fn read(&mut self, size: i64) -> Vec<u8> {
+        let read_all = size < 0;
+        let mut wanted = size;
+        if read_all {
+            wanted = self.remaining();
+        }
+        let mut out: Vec<u8> = Vec::new();
+        let mut index = self.position;
+        let limit = self.data.len() as i64;
+        let mut count: i64 = 0;
+        while count < wanted && index < limit {
+            out.push(self.data[index as usize]);
+            index = index + 1;
+            count = count + 1;
+        }
+        self.position = index;
+        out
+    }
+
+    pub fn read_u8(&mut self) -> Result<u8, String> {
+        if self.position >= self.data.len() as i64 {
+            return Err("E004 UnexpectedEof: read_u8 at end of cursor".to_string());
+        }
+        let value = self.data[self.position as usize];
+        self.position = self.position + 1;
+        Ok(value)
+    }
+}
+
+pub fn cursor_new(data: Vec<u8>) -> Cursor {
+    Cursor::new(data)
+}
+
+// A chunked byte reader over a path. Each fill asks the host seam for at most
+// `buf_size` bytes at the current file offset. State is published only after
+// a fill and the returned bytes are built, so an injected OOM leaves the
+// reader unchanged; an injected I/O error is returned before state changes.
+#[derive(Clone)]
+pub struct BufReader {
+    path: String,
+    buf_size: i64,
+    offset: i64,
+    loaded: i64,
+    buffer: Vec<u8>,
+    eof: bool,
+    fills: i64,
+}
+
+impl BufReader {
+    pub fn new(path: String, buf_size: i64) -> Result<BufReader, String> {
+        if buf_size < 1 {
+            return Err("E003 InvalidInput: buf_size must be >= 1".to_string());
+        }
+        Ok(BufReader {
+            path: path,
+            buf_size: buf_size,
+            offset: 0,
+            loaded: 0,
+            buffer: Vec::new(),
+            eof: false,
+            fills: 0,
+        })
+    }
+
+    pub fn capacity(&self) -> i64 {
+        self.buf_size
+    }
+
+    pub fn position(&self) -> i64 {
+        self.offset
+    }
+
+    pub fn fill_count(&self) -> i64 {
+        self.fills
+    }
+
+    // Negative `size` reads to end of file; zero reads nothing.
+    pub fn read(&mut self, size: i64) -> Result<Vec<u8>, String> {
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        let read_all = size < 0;
+        let mut out: Vec<u8> = Vec::new();
+        let mut buffer = self.buffer.clone();
+        let mut loaded = self.loaded;
+        let mut eof = self.eof;
+        let mut fills = self.fills;
+        let mut consumed: i64 = 0;
+        let mut done = false;
+        while !done {
+            if buffer.is_empty() {
+                if eof {
+                    done = true;
+                } else {
+                    let chunk = io_read_chunk(self.path.clone(), loaded, self.buf_size)?;
+                    fills = fills + 1;
+                    if chunk.is_empty() {
+                        eof = true;
+                        done = true;
+                    } else {
+                        let mut i = 0;
+                        while i < chunk.len() {
+                            buffer.push(chunk[i]);
+                            i = i + 1;
+                        }
+                        loaded = loaded + (chunk.len() as i64);
+                    }
+                }
+            }
+            if !done {
+                while !buffer.is_empty() && (read_all || consumed < size) {
+                    let byte = buffer[0];
+                    out.push(byte);
+                    buffer.remove(0);
+                    consumed = consumed + 1;
+                }
+                if !read_all && consumed >= size {
+                    done = true;
+                }
+                if read_all && buffer.is_empty() && eof {
+                    done = true;
+                }
+            }
+        }
+        self.buffer = buffer;
+        self.loaded = loaded;
+        self.eof = eof;
+        self.fills = fills;
+        self.offset = self.offset + consumed;
+        Ok(out)
+    }
+
+    pub fn read_all(&mut self) -> Result<Vec<u8>, String> {
+        self.read(-1)
+    }
+
+    pub fn read_u8(&mut self) -> Result<u8, String> {
+        let chunk = self.read(1)?;
+        if chunk.is_empty() {
+            return Err("E004 UnexpectedEof: read_u8 at end of reader".to_string());
+        }
+        Ok(chunk[0])
+    }
+}
+
+// A chunked byte writer over a path. Full `buf_size` pieces are flushed while
+// `write` runs, and `flush`/`close` flush the tail. On an injected OOM the
+// writer keeps its old buffer and offset; a partial I/O error returns Err and
+// leaves the unflushed bytes in the buffer so a retry overwrites the partial
+// prefix from the same offset.
+#[derive(Clone)]
+pub struct BufWriter {
+    path: String,
+    buf_size: i64,
+    offset: i64,
+    buffer: Vec<u8>,
+    flushes: i64,
+    closed: bool,
+}
+
+impl BufWriter {
+    pub fn new(path: String, buf_size: i64) -> Result<BufWriter, String> {
+        if buf_size < 1 {
+            return Err("E003 InvalidInput: buf_size must be >= 1".to_string());
+        }
+        Ok(BufWriter {
+            path: path,
+            buf_size: buf_size,
+            offset: 0,
+            buffer: Vec::new(),
+            flushes: 0,
+            closed: false,
+        })
+    }
+
+    pub fn capacity(&self) -> i64 {
+        self.buf_size
+    }
+
+    pub fn position(&self) -> i64 {
+        self.offset
+    }
+
+    pub fn flush_count(&self) -> i64 {
+        self.flushes
+    }
+
+    pub fn buffered(&self) -> i64 {
+        self.buffer.len() as i64
+    }
+
+    pub fn write(&mut self, data: Vec<u8>) -> Result<(), String> {
+        if self.closed {
+            return Err("E003 InvalidInput: writer is closed".to_string());
+        }
+        let mut pending = self.buffer.clone();
+        let mut i = 0;
+        while i < data.len() {
+            pending.push(data[i]);
+            i = i + 1;
+        }
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        let mut chunk: Vec<u8> = Vec::new();
+        i = 0;
+        while i < pending.len() {
+            chunk.push(pending[i]);
+            i = i + 1;
+            if (chunk.len() as i64) == self.buf_size {
+                chunks.push(chunk);
+                chunk = Vec::new();
+            }
+        }
+        let remaining = chunk;
+        let mut position = self.offset;
+        let mut flushes = self.flushes;
+        for payload in chunks {
+            let amount = payload.len() as i64;
+            io_write_chunk(self.path.clone(), position, payload)?;
+            position = position + amount;
+            flushes = flushes + 1;
+        }
+        self.buffer = remaining;
+        self.offset = position;
+        self.flushes = flushes;
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if self.closed {
+            return Err("E003 InvalidInput: writer is closed".to_string());
+        }
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        let payload = self.buffer.clone();
+        let amount = payload.len() as i64;
+        io_write_chunk(self.path.clone(), self.offset, payload)?;
+        self.buffer.clear();
+        self.offset = self.offset + amount;
+        self.flushes = self.flushes + 1;
+        Ok(())
+    }
+
+    pub fn close(&mut self) -> Result<(), String> {
+        if self.closed {
+            return Ok(());
+        }
+        self.flush()?;
+        self.closed = true;
+        Ok(())
+    }
 }
 
 pub fn empty_read() -> Vec<u8> {
