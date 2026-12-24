@@ -463,6 +463,18 @@ fn __fs_create_dir(path: String) -> Result<(), String> {
 }
 
 #[allow(dead_code)]
+fn __http_send(
+    method: String,
+    url: String,
+    headers: String,
+    body: String,
+    timeout_ms: i64,
+) -> Result<String, String> {
+    let _ = (method, url, headers, body, timeout_ms);
+    Err("the native lane has no http transport".to_string())
+}
+
+#[allow(dead_code)]
 fn __fs_metadata_size(path: String) -> Result<i64, String> {
     fs::metadata(&path)
         .map(|meta| meta.len() as i64)

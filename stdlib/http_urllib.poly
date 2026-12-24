@@ -1,0 +1,292 @@
+// std:http_urllib — the reference lane's transport for `std:http`.
+//
+// `std:http` deliberately has no socket: it takes a transport as a parameter so
+// the four lanes can agree without four implementations. This module is the one
+// implementation there is today, for the reference (Python) lane, and it is the
+// only file in the standard library that reaches for a host seam to talk to the
+// network.
+//
+// What it adds on top of the seam:
+//
+//   * validation, so a malformed request never leaves the process (`std:http`
+//     owns the rules; this module just asks them first);
+//   * the envelope, decoded back into a real `HttpResponse` — status, headers
+//     and a body that may contain anything, including blank lines;
+//   * the error mapping the seam cannot do alone: the seam reports exactly
+//     "timeout" for a timeout, and every other failure becomes
+//     `HttpError::Transport`.
+//
+// Non-2xx is not an error here. A 404 or a 500 is a response the caller asked
+// for and may want to read, so it comes back as `Ok` with that status; only a
+// failure to get a reply at all is an `Err`.
+//
+// Redirects are returned, not followed: a 3xx is a response. That is a policy
+// decision made once, in the transport, rather than left to each caller.
+//
+// Lane status: reference lane only. The seam `__http_send` exists in
+// `backends/python/translator.py`; the native lane has a stub that returns an
+// error, and the C99 and Zig lanes do not have the seam at all, so they do not
+// build this module. `docs/skipped-items.md` records it as `http-1`.
+
+include!("std:http");
+
+// -- helpers --------------------------------------------------------------
+//
+// Named with a `hu_` prefix because an include merges top-level names: a plain
+// `slice_text` here would silently collide with the one in `std:llm` when a
+// program includes both.
+
+fn hu_len(text: String) -> i64 {
+    text.chars().len() as i64
+}
+
+fn hu_slice(text: String, start: i64, end: i64) -> String {
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut index = 0;
+    while index < chars.len() {
+        if index >= start {
+            if index < end {
+                out = format!("{}{}", out, chars[index]);
+            }
+        }
+        index = index + 1;
+    }
+    out
+}
+
+fn hu_index_from(text: String, needle: String, from: i64) -> Option<i64> {
+    let hay = text.chars();
+    let pin = needle.chars();
+    if pin.len() == 0 {
+        return Some(from);
+    }
+    if pin.len() > hay.len() {
+        return None;
+    }
+    let mut start = from;
+    if start < 0 {
+        start = 0;
+    }
+    while start + pin.len() <= hay.len() {
+        let mut offset = 0;
+        let mut same = true;
+        while offset < pin.len() && same {
+            if hay[(start + offset) as usize] != pin[offset as usize] {
+                same = false;
+            }
+            offset = offset + 1;
+        }
+        if same {
+            return Some(start);
+        }
+        start = start + 1;
+    }
+    None
+}
+
+fn hu_index_of(text: String, needle: String) -> Option<i64> {
+    hu_index_from(text, needle, 0)
+}
+
+fn hu_digit(character: String) -> i64 {
+    if character == "0" {
+        return 0;
+    }
+    if character == "1" {
+        return 1;
+    }
+    if character == "2" {
+        return 2;
+    }
+    if character == "3" {
+        return 3;
+    }
+    if character == "4" {
+        return 4;
+    }
+    if character == "5" {
+        return 5;
+    }
+    if character == "6" {
+        return 6;
+    }
+    if character == "7" {
+        return 7;
+    }
+    if character == "8" {
+        return 8;
+    }
+    if character == "9" {
+        return 9;
+    }
+    0 - 1
+}
+
+// The status is the leading integer of the status line. Anything that does not
+// start with a digit means the transport handed back something that is not a
+// response, which is a `BadResponse` rather than a zero.
+fn hu_parse_status(line: String) -> Option<i64> {
+    let chars = line.chars();
+    if chars.len() == 0 {
+        return None;
+    }
+    let mut index = 0;
+    let mut value = 0;
+    let mut digits = 0;
+    while index < chars.len() {
+        let digit = hu_digit(format!("{}", chars[index]));
+        if digit < 0 {
+            break;
+        }
+        value = value * 10 + digit;
+        digits = digits + 1;
+        index = index + 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    Some(value)
+}
+
+// Turn the request into the `name: value` lines the seam expects. A newline
+// cannot occur inside a header name or value, so the format is unambiguous.
+fn hu_header_block(request_value: HttpRequest) -> String {
+    let mut out = "".to_string();
+    for header in request_value.headers {
+        out = format!("{}{}: {}\n", out, header.name, header.value);
+    }
+    out
+}
+
+// Decode `status line \n headers \n\n body`. The body is everything after the
+// first blank line and is not inspected, so a JSON body, a blank line inside a
+// plain-text body, or an empty body all survive unchanged.
+pub fn parse_envelope(payload: String) -> Result<HttpResponse, HttpError> {
+    let total = hu_len(payload.clone());
+    if total == 0 {
+        return Err(HttpError::BadResponse(
+            "the transport returned nothing".to_string(),
+        ));
+    }
+    let split = hu_index_of(payload.clone(), "\n\n".to_string());
+    if split.is_none() {
+        return Err(HttpError::BadResponse(
+            "the transport payload has no header block".to_string(),
+        ));
+    }
+    let cut = split.unwrap();
+    let head = hu_slice(payload.clone(), 0, cut);
+    let body = hu_slice(payload, cut + 2, total);
+    let first_newline = hu_index_of(head.clone(), "\n".to_string());
+    let status_line = if first_newline.is_none() {
+        head.clone()
+    } else {
+        hu_slice(head.clone(), 0, first_newline.unwrap())
+    };
+    let status = hu_parse_status(status_line.clone());
+    if status.is_none() {
+        return Err(HttpError::BadResponse(format!(
+            "the status line carries no status: {}",
+            status_line
+        )));
+    }
+    let mut headers: Vec<Header> = Vec::new();
+    if first_newline.is_some() {
+        let rest = hu_slice(head.clone(), first_newline.unwrap() + 1, hu_len(head));
+        let mut position = 0;
+        while position < hu_len(rest.clone()) {
+            let newline = hu_index_from(rest.clone(), "\n".to_string(), position);
+            let end = if newline.is_none() {
+                hu_len(rest.clone())
+            } else {
+                newline.unwrap()
+            };
+            let line = hu_slice(rest.clone(), position, end);
+            let colon = hu_index_of(line.clone(), ":".to_string());
+            if colon.is_some() {
+                let at = colon.unwrap();
+                headers.push(Header {
+                    name: hu_slice(line.clone(), 0, at).trim().to_string(),
+                    value: hu_slice(line.clone(), at + 1, hu_len(line))
+                        .trim()
+                        .to_string(),
+                });
+            }
+            position = end + 1;
+        }
+    }
+    Ok(HttpResponse {
+        status: status.unwrap(),
+        headers: headers,
+        body: body,
+    })
+}
+
+// -- the transport --------------------------------------------------------
+
+// Validate, then hand the request to the seam. The seam is the only place a
+// socket is opened, and this function is the only caller of it.
+pub fn send_request(request_value: HttpRequest) -> Result<HttpResponse, HttpError> {
+    let checked = validate(request_value.clone());
+    if checked.is_err() {
+        return Err(checked.unwrap_err());
+    }
+    let body = match request_value.body {
+        Some(text) => text,
+        None => "".to_string(),
+    };
+    let raw = __http_send(
+        request_value.method,
+        request_value.url,
+        hu_header_block(request_value.clone()),
+        body,
+        request_value.timeout_ms,
+    );
+    if raw.is_err() {
+        let reason = raw.unwrap_err();
+        if reason == "timeout" {
+            return Err(HttpError::Timeout);
+        }
+        return Err(HttpError::Transport(reason));
+    }
+    parse_envelope(raw.unwrap())
+}
+
+// A transport value, so `http.send(request, http_urllib.transport)` type-checks
+// as the parameter `std:http` asks for. Named `send_request` rather than `send`
+// because an include merges top-level names: a `send` here would shadow the
+// three-argument `send` in `std:http` and break its own body.
+pub fn transport(
+    request_value: HttpRequest,
+) -> Result<HttpResponse, HttpError> {
+    send_request(request_value)
+}
+
+// `send` with the retry policy `std:http` defines, for the caller who wants a
+// one-liner rather than the plumbing.
+pub fn send_request_with_retry(
+    request_value: HttpRequest,
+    attempts: i64,
+) -> Result<HttpResponse, HttpError> {
+    let total = if attempts < 1 { 1 } else { attempts };
+    let mut attempt = 1;
+    let mut outcome = send_request(request_value.clone());
+    while attempt < total {
+        let mut again = false;
+        match outcome.clone() {
+            Ok(response) => {
+                again = is_retryable_status(response.status);
+            }
+            Err(problem) => {
+                again = should_retry(problem);
+            }
+        }
+        if again == false {
+            return outcome;
+        }
+        attempt = attempt + 1;
+        outcome = send_request(request_value.clone());
+    }
+    outcome
+}

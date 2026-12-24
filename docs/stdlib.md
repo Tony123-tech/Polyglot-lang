@@ -20,6 +20,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `yaml` | flat YAML mappings and sequences of scalars |
 | `llm` | chat-completion request/response protocol, transport left to the caller |
 | `http` | HTTP request/response shape, status classes and retry policy |
+| `http_urllib` | the reference lane's real transport for `http` |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -158,9 +159,55 @@ never a header value at all, sensitive or not.
 
 Lane status: pure Polyglot, so it builds wherever `text.chars()` lowers — the
 reference lane today. The Zig lane's missing `.chars()` lowering (`zig-1` in
-`docs/skipped-items.md`) applies here exactly as it does to `std:llm`. What is
-absent on every lane is a socket: no lane can send this request by itself yet,
-which is `http-1` in the same file.
+`docs/skipped-items.md`) applies here exactly as it does to `std:llm`. The socket
+it does not have lives one module over, in `http_urllib`; every other lane is
+still `http-1` in the same file.
+
+## `http_urllib`
+
+`http_urllib` is the transport `http` deliberately does not have: the reference
+lane's real socket. It is the smallest module in the library, and the only one
+that reaches outside the process.
+
+```poly
+match send_request(get("https://example.com/")) {
+    Ok(response) => { println!("{}", response.status); }
+    Err(problem) => { println!("{}", describe_error(problem)); }
+}
+```
+
+`send_request` validates the request first — a malformed one never reaches the
+network, so it never spends a retry — then hands it to the `__http_send` host
+seam and decodes the reply back into `HttpResponse`. `transport` is the same
+function shaped as the parameter `http.send` takes, so `send(request, transport)`
+and `send_request(request)` are the two entry points, and
+`send_request_with_retry` applies `http`'s retry policy with this transport under
+it.
+
+Three behaviours are worth stating because callers depend on them:
+
+- a non-2xx status is a response, not an error: a 404 comes back as `Ok` with
+  status 404 and its body intact, because that is what the server said;
+- a redirect is returned, not followed: a 302 comes back with its `Location`
+  header and the caller decides, so a redirect chain can never loop inside the
+  library;
+- only a failure to get any reply is an `Err`, and a timeout is its own variant
+  (`HttpError::Timeout`) rather than a `Transport` whose message happens to
+  mention time. Connection refused, DNS failure and a broken TLS handshake are
+  `Transport`, with the reason as the message.
+
+The envelope between the seam and this module is text, not JSON, because
+`stdlib/json.poly` is still a stub: a status line, `name: value` lines, one blank
+line, then the body verbatim. A header cannot contain a newline and the body
+starts after the first blank line, so a body containing blank lines survives
+unchanged — `parse_envelope` is public so that grammar can be tested without a
+socket.
+
+Lane status: reference lane only, and honestly so. `__http_send` is implemented in
+`backends/python/translator.py`; the native lane has a stub that returns an error;
+the C99 backend refuses `std:http` itself (`Vec<Header>`), and the Zig lane cannot
+lower `String::chars()`, so neither can build this module at all. That is `http-1`
+in `docs/skipped-items.md`, now narrowed to the lanes that still lack a socket.
 
 ## Notes
 

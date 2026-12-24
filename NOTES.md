@@ -8859,3 +8859,56 @@ Three surprises, all in name resolution:
 - Gen-template: none
 - Template-note: both new test files put a branching transport in a top-level `fn` and pass it by name; the refusal is clean (no partial output) but it does mean a transport that inspects the request cannot be written inline
 <!-- END BUG -->
+
+## The transport under HTTP, and two rules the language would not bend
+
+`std:http` had a contract and no socket; `stdlib/http_urllib.poly` is the socket,
+on the reference lane only. It is deliberately the smallest module in the library
+— validate, call one seam, decode a reply — because everything that can be
+decided without a network already lives in `std:http`.
+
+The seam is `__http_send(method, url, headers, body, timeout_ms)` and its payload
+is text, not JSON, which is the one design decision worth defending. JSON was the
+obvious envelope until `stdlib/json.poly` turned out to be a stub whose `parse`
+returns `Err("json parser not implemented")`; a transport that cannot decode its
+own reply is not a transport. The text envelope — a status line, `name: value`
+lines, one blank line, then the body verbatim — costs about sixty lines of
+scanning and has one property JSON would not give for free: the body is not
+inspected, so a blank line inside a plain-text body, an empty body and a body
+that happens to look like a status line all survive unchanged.
+
+Two policy decisions sit in the transport rather than the caller, because a
+caller that gets them wrong gets them wrong silently: a redirect is returned, not
+followed (a 3xx comes back with its `Location`, so no chain can loop inside the
+library), and a non-2xx status is a response, not an error (a 404 is `Ok` with
+status 404 and its body). Only the failure to get any reply is an `Err`, and
+`timeout` is the one reason string the seam spells exactly, so it can become
+`HttpError::Timeout` instead of a `Transport` whose message happens to mention
+time.
+
+Two rules of the language refused to bend on the way:
+
+<!-- BUG: included-module-shadows-call-site-arity -->
+- Area: Include expansion, a module that redefines a function `include!` already brought in
+- Symptom: `stdlib/http_urllib.poly` first exported `pub fn send(request)`, and `include!("std:http_urllib")` then failed inside `http.poly`'s own body with `error[E003]: send expects 1 argument, got 2` — the nine hundred lines below the include compiled against the shadowing one-argument `send`
+- Root: the expander merges top-level names, so the last definition of a name wins for the whole program, including for the module that defined it first; there is no duplicate-definition diagnostic, so the failure surfaces as an arity error in a file the author did not touch
+- Fixed: false
+- Note-section: The transport under HTTP, and two rules the language would not bend
+- Gen-template: none
+- Template-note: the public names in `http_urllib` are `send_request`, `transport` and `send_request_with_retry` rather than `send` and `send_with_retry`, purely so they cannot collide with `std:http`; `tests/test_stdlib_http_urllib.py::test_no_top_level_name_shadows_std_http` fails if a future name brings the collision back
+<!-- END BUG -->
+
+<!-- BUG: unary-tail-disables-return -->
+- Area: Parser, function body whose final expression is a unary-minus literal
+- Symptom: `fn d(c: String) -> i64 { if c == "7" { return 7; } -1 }` is refused with `error[E003]: return cannot appear in a block expression`; the same body with `0 - 1` as the tail compiles and returns `-1`
+- Root: a trailing `-1` is parsed as a unary expression statement, which makes the block a value block, and a value block rejects `return`; `0 - 1` is a binary expression and takes the ordinary statement path, so the body stays a statement block
+- Fixed: false
+- Note-section: The transport under HTTP, and two rules the language would not bend
+- Gen-template: none
+- Template-note: `hu_digit` in `stdlib/http_urllib.poly` ends with `0 - 1`; any stdlib function that returns early and ends in a negative literal needs the same spelling
+<!-- END BUG -->
+
+The pattern in both is the same as the chapter before it: the language's
+composition rules — include merging, and what makes a block a value — are older
+and stronger than any single module's naming or formatting preference, so the
+module bends first and the rule gets written down.

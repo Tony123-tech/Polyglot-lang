@@ -3949,8 +3949,76 @@ _FS_HELPERS = frozenset(
         "__fs_metadata_size",
         "__fs_is_file",
         "__fs_is_dir",
+        "__http_send",
     }
 )
+
+
+# ---------------------------------------------------------------------------
+# Host seam for std:http_urllib. The reference lane is the only one with a
+# transport today; the other lanes either stub it (native returns an error) or
+# do not build the module at all, so the contract here is deliberately narrow:
+#
+#     __http_send(method, url, headers, body, timeout_ms) -> Result<String, String>
+#
+# `headers` arrives as `name: value` lines, and the Ok payload is the same
+# shape: a status line, the response header lines, a blank line, then the body
+# verbatim. Neither side needs JSON, and HTTP forbids a newline inside a header
+# name or value, so the line format cannot be ambiguous. A timeout is reported
+# as exactly "timeout" so the module can map it to `HttpError::Timeout`.
+# ---------------------------------------------------------------------------
+
+
+def _http_status_text(status: int, reason: str) -> str:
+    return f"{status} {reason}"
+
+
+def _host_http_send(
+    method: str, url: str, headers: str, body: str, timeout_ms: int
+) -> _Result:
+    import socket
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        """Return the 3xx instead of following it: a redirect is a response."""
+
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            return None
+
+    lines = [line for line in headers.splitlines() if line.strip()]
+    pairs: list[tuple[str, str]] = []
+    for line in lines:
+        name, _, value = line.partition(":")
+        pairs.append((name.strip(), value.strip()))
+    data = body.encode("utf-8") if body else None
+    request = urllib.request.Request(url, data=data, method=method)
+    for name, value in pairs:
+        request.add_header(name, value)
+    opener = urllib.request.build_opener(_NoRedirect)
+    seconds = max(timeout_ms, 1) / 1000.0
+    try:
+        with opener.open(request, timeout=seconds) as response:
+            payload = response.read().decode("utf-8", "replace")
+            head = _http_status_text(response.status, response.reason or "")
+            for name, value in response.headers.items():
+                head = f"{head}\n{name}: {value}"
+            return _Result.from_ok(f"{head}\n\n{payload}")
+    except urllib.error.HTTPError as error:
+        payload = error.read().decode("utf-8", "replace")
+        head = _http_status_text(error.code, error.reason or "")
+        for name, value in (error.headers or {}).items():
+            head = f"{head}\n{name}: {value}"
+        return _Result.from_ok(f"{head}\n\n{payload}")
+    except urllib.error.URLError as error:
+        reason = getattr(error, "reason", error)
+        if isinstance(reason, socket.timeout) or "timed out" in str(reason):
+            return _Result.from_err("timeout")
+        return _Result.from_err(str(reason))
+    except TimeoutError:
+        return _Result.from_err("timeout")
+    except (OSError, UnicodeError, ValueError) as error:
+        return _Result.from_err(str(error))
 
 
 def _fs_result(operation: str, path: str, action) -> _Result:
@@ -4055,6 +4123,7 @@ _FS_HOST_FUNCTIONS = {
     "__time_now_ms": _host_time_now_ms,
     "__time_now_ns": _host_time_now_ns,
     "__time_sleep_ms": _host_time_sleep_ms,
+    "__http_send": _host_http_send,
 }
 
 
