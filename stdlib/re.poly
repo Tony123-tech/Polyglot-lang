@@ -781,20 +781,23 @@ impl Match {
     }
 }
 
+// The pieces are collected and joined once: appending one character at a time
+// would copy the whole prefix on every step, which is what made a long subject
+// quadratic.
 fn slice_chars(chars: &Vec<char>, from_pos: i64, to_pos: i64) -> String {
     if from_pos < 0 {
         return "".to_string();
     }
     let count = chars.len() as i64;
-    let mut out = "".to_string();
+    let mut pieces: Vec<String> = Vec::new();
     let mut i = from_pos;
     while i < to_pos {
         if i < count {
-            out = out + &chars[i as usize].to_string();
+            pieces.push(chars[i as usize].to_string());
         }
         i = i + 1;
     }
-    return out;
+    return pieces.join("".to_string());
 }
 
 fn re_in_range(value: char, lo: String, hi: String) -> bool {
@@ -865,12 +868,12 @@ fn expand_replacement(
 ) -> String {
     let chars = repl.chars();
     let count = chars.len() as i64;
-    let mut out = "".to_string();
+    let mut pieces: Vec<String> = Vec::new();
     let mut i: i64 = 0;
     while i < count {
         let value = chars[i as usize];
         if value != '$' {
-            out = out + &value.to_string();
+            pieces.push(value.to_string());
             i = i + 1;
         } else {
             if i + 1 < count {
@@ -881,25 +884,25 @@ fn expand_replacement(
                         let to_pos = bounds[(index * 2 + 1) as usize];
                         if from_pos >= 0 {
                             if to_pos >= 0 {
-                                out = out + &slice_chars(source, from_pos, to_pos);
+                                pieces.push(slice_chars(source, from_pos, to_pos));
                             }
                         }
                     } else {
-                        out = out + "$";
-                        out = out + &chars[(i + 1) as usize].to_string();
+                        pieces.push("$".to_string());
+                        pieces.push(chars[(i + 1) as usize].to_string());
                     }
                     i = i + 2;
                 } else {
-                    out = out + "$";
+                    pieces.push("$".to_string());
                     i = i + 1;
                 }
             } else {
-                out = out + "$";
+                pieces.push("$".to_string());
                 i = i + 1;
             }
         }
     }
-    return out;
+    return pieces.join("".to_string());
 }
 
 // -- the virtual machine --------------------------------------------------
@@ -1274,7 +1277,9 @@ impl Regex {
         let chars = text.chars();
         let count = chars.len() as i64;
         let mut machine = self.vm(chars.clone());
-        let mut out = "".to_string();
+        // One piece per segment, joined once: appending to a String per match
+        // recopies everything written so far and turns a long text quadratic.
+        let mut pieces: Vec<String> = Vec::new();
         let mut tail: i64 = 0;
         let mut probe: i64 = 0;
         let mut done: i64 = 0;
@@ -1287,8 +1292,13 @@ impl Regex {
             let found = machine.run_at(probe)?;
             match found {
                 Some(hit) => {
-                    out = out + &slice_chars(&chars, tail, hit.from_pos);
-                    out = out + &expand_replacement(&chars, &hit.bounds, hit.group_total, repl.clone());
+                    pieces.push(slice_chars(&chars, tail, hit.from_pos));
+                    pieces.push(expand_replacement(
+                        &chars,
+                        &hit.bounds,
+                        hit.group_total,
+                        repl.clone(),
+                    ));
                     tail = hit.to_pos;
                     if hit.to_pos > probe {
                         probe = hit.to_pos;
@@ -1302,8 +1312,8 @@ impl Regex {
                 }
             }
         }
-        out = out + &slice_chars(&chars, tail, count);
-        return Ok(out);
+        pieces.push(slice_chars(&chars, tail, count));
+        return Ok(pieces.join("".to_string()));
     }
 
     pub fn sub_first(&self, text: String, repl: String) -> Result<String, String> {

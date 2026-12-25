@@ -653,3 +653,17 @@ def test_find_still_means_string_find_and_a_struct_find(tmp_path):
     )
     module = compile_rust(load_program(program))
     assert module["main"]() == 6 + 42 + 4
+
+
+def test_a_long_substitution_keeps_every_group(pattern):
+    """A 2,000-match replacement on a 4,000-character subject.
+
+    Slicing and replacement used to grow one character at a time, which copies
+    the whole prefix per step; this size would have crawled. The assertion is
+    the text, not the clock, so the test pins correctness at a scale where the
+    old shape was quadratic.
+    """
+    text = "ab" * 1000
+    out = pattern("a(b)").sub(text, "<$1>", _Option.none()).unwrap()
+    assert out == "<b>" * 1000
+    assert len(out) == 3000

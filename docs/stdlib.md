@@ -401,6 +401,9 @@ take part), and `describe(source)`, one line naming the span and the groups.
   a group's text. `$` before a non-digit, and a number past the last group, stay
   literal rather than expanding to nothing — a mistake in a replacement should
   be visible.
+- Slicing and replacement build their text once (`Vec<String>` then `join`),
+  so a long subject or a replacement that expands many groups is linear in the
+  output rather than quadratic in it.
 - The engine guards against a pattern that can match the empty string forever:
   `(a*)*` on a subject with no `a` would loop, so a step budget (2,000,000 by
   default) turns it into `runtime:`. The budget is per operation, not per start

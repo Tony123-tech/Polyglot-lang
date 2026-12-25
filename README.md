@@ -182,8 +182,9 @@ on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
 62 `native` cases instead; the single skip here is
 `test_native_payload_enum_is_exposed`, payload enums not exposed as PyO3
-classes; the `std:selenium` expansion merged afterwards (48 new cases,
-two of them failing on this host) is measured separately in SPEC 12.1). The 63 cases generated from the bug records are
+classes; later commits (the `std:selenium` expansion, and a
+`std:re` performance follow-up) add cases on top of it and are measured
+separately in SPEC 12.1). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.

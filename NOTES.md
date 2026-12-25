@@ -9495,8 +9495,10 @@ the second one changed an answer, not just a constant:
   `runtime:`, and a 400-character subject still scans inside one budget;
 - `compile_with_budget` cloned the whole program per attempt, and `slice_chars`
   rebuilt the tail of the subject one character at a time. Both are now one
-  clone per operation and one pass, with `&Vec<char>` passed down instead of a
-  fresh `Vec<char>` per call. The `&Vec<char>` parameter that v0.1 could not
+  clone per operation, with `&Vec<char>` passed down instead of a fresh
+  `Vec<char>` per call; `slice_chars` and `expand_replacement` also collect
+  their pieces and `join` once, because appending one character at a time
+  recopies the whole prefix on every step and made a long subject quadratic. The `&Vec<char>` parameter that v0.1 could not
   index (see the section above) indexes today, so the workaround that shaped
   v0.1 is no longer needed at the leaf;
 - `kind == 8` (the empty group) emitted a `jump` to the next instruction. It

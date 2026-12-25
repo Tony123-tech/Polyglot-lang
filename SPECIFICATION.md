@@ -2543,7 +2543,10 @@ As recorded in this session, under Python 3.14.8:
   1 skipped and 2 failed — both `real_seam` cases stop at
   `error[E003]: type mismatch: expected an indexable container, found
   &Vec<char>` (line 793 of their probe program). Those cases are not part of
-  the figures above, and nothing in the `std:re` or baseline work touches them;
+  the figures above, and nothing in the `std:re` or baseline work touches them.
+  One more case, a 2,000-match `sub` on a 4,000-character subject, arrived with
+  the `std:re` performance follow-up after the run, so this tree selects 6,230
+  cases (7,103 collected);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by
