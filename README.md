@@ -175,12 +175,15 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 5630 passed, 0 skipped, 854 deselected
-(`pytest -q`, 5630 of 6484 collected, one full run on 2026-12-24 at `e8f7288`
-that took twenty-seven minutes at `-n 2` on a 2-core VM — about ten on an 8-core
-VM
+**Current test status:** 6175 passed, 1 skipped, 873 deselected
+(`pytest -q`, 6175 of 7052 collected plus 3 `xfail`, one full run on 2026-12-25
+at `33f9806` that took fifty-three minutes at `-n 2` on a 2-core VM — about ten
+on an 8-core VM
 with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
-62 `native` cases instead). The 63 cases generated from the bug records are
+62 `native` cases instead; the single skip here is
+`test_native_payload_enum_is_exposed`, payload enums not exposed as PyO3
+classes; the `std:selenium` expansion merged afterwards (48 new cases,
+two of them failing on this host) is measured separately in SPEC 12.1). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.

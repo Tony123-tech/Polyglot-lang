@@ -2529,11 +2529,21 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 5630 passed, 0 skipped, 854 deselected, 6484 collected, one full
-  run on 2026-12-24 at `e8f7288` (twenty-seven minutes at
+- `pytest -q`: 6175 passed, 1 skipped, 873 deselected, 7052 collected, 3
+  `xfail`, one full
+  run on 2026-12-25 at `33f9806` (fifty-three minutes at
   `-n 2` on a 2-core VM; about ten minutes on an 8-core VM with `cargo`
   found on `PATH` or under
-  `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead);
+  `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead;
+  the one skip on this host is `test_native_payload_enum_is_exposed`, payload
+  enums not exposed as PyO3 classes). The run predates the `std:selenium`
+  expansion merged at `961c4c3`: a collect-only recount there selects 6229
+  cases (50 more than the run above), and `tests/test_stdlib_selenium.py` on
+  this host reports 145 passed,
+  1 skipped and 2 failed — both `real_seam` cases stop at
+  `error[E003]: type mismatch: expected an indexable container, found
+  &Vec<char>` (line 793 of their probe program). Those cases are not part of
+  the figures above, and nothing in the `std:re` or baseline work touches them;
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by

@@ -153,10 +153,12 @@ c99 --run` 做同一件事。C99 头文件带纯量、`String`、`Vec<i64>`、`O
 
 第一次来？先看[五分钟导览](docs/tour.md)，再读 [GUIDE.md](GUIDE.md) 走更长的路。
 
-**当前测试状态：** 5630 passed, 0 skipped, 854 deselected
-（`pytest -q`，收集 6484 个之中跑 5630 个；2026-12-24 在 `e8f7288` 一次全量跑过，
-2 核 VM 上 `-n 2` 用时二十七分钟，8 核 VM 上约十分钟，`cargo`
-能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例）。由 bug 记录
+**当前测试状态：** 6175 passed, 1 skipped, 873 deselected
+（`pytest -q`，收集 7052 个之中跑 6175 个，另有 3 个 `xfail`；2026-12-25 在
+`33f9806` 一次全量跑过，
+2 核 VM 上 `-n 2` 用时五十三分钟，8 核 VM 上约十分钟，`cargo`
+能在 `PATH` 或 `~/.cargo/bin` 找到；没有工具链的宿主会跳过 62 个 `native` 案例；本机唯一
+的跳过是 `test_native_payload_enum_is_exposed`，payload enum 尚未以 PyO3 类暴露）。由 bug 记录
 生成的 63 个案例已计入：bug 开着时它们跑成 `xfail`，修好后即通过；探测 R1/R2
 面时找到的六条记录，规则落地后在 `tests/test_probe_regressions.py` 跑成普通
 测试。Slow lane 选 750 个案例；VM 上 `PATH` 里有 cargo 的那次报告
