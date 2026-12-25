@@ -2545,8 +2545,10 @@ As recorded in this session, under Python 3.14.8:
   &Vec<char>` (line 793 of their probe program). Those cases are not part of
   the figures above, and nothing in the `std:re` or baseline work touches them.
   One more case, a 2,000-match `sub` on a 4,000-character subject, arrived with
-  the `std:re` performance follow-up after the run, so this tree selects 6,230
-  cases (7,103 collected);
+  the `std:re` performance follow-up after the run, and the 35 cases of `std:re`
+  v0.3 (named groups, `(?:…)`, the shorthand classes, the `x` flag, `sub_n`,
+  `split_keep`, `ReCache`, `trace` and the literal prefix) came after that, so
+  this tree selects 6,265 cases (7,138 collected);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by
