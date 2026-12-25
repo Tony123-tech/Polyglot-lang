@@ -646,6 +646,13 @@ class ZigCodegen:
 
     def _infer_type(self, expr: Any) -> str:
         if isinstance(expr, Ident):
+            # Inside a generator every local lives in the frame, so the frame
+            # field's declared type is the only place the type still exists.
+            field = self._sm_field(expr.name)
+            if field is not None and self._sm_machine is not None:
+                ztype = self._sm_machine._field_type(field)
+                if ztype is not None:
+                    return ztype
             return self._locals.get(expr.name, "i64")
         if isinstance(expr, Paren):
             return self._infer_type(expr.inner)
