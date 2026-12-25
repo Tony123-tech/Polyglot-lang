@@ -4051,6 +4051,24 @@ _FS_HELPERS = frozenset(
         "__selenium_get_property",
         "__selenium_element_screenshot",
         "__selenium_add_cookie_full",
+        "__selenium_wait_css_condition",
+        "__selenium_wait_any_css",
+        "__selenium_wait_count",
+        "__selenium_wait_text",
+        "__selenium_wait_url_equals",
+        "__selenium_wait_title_equals",
+        "__selenium_set_timeout",
+        "__selenium_execute_async_js",
+        "__selenium_get_attributes",
+        "__selenium_find_by_text",
+        "__selenium_find_all_by_text",
+        "__selenium_drag_and_drop_offset",
+        "__selenium_screenshot_to_file",
+        "__selenium_print_pdf",
+        "__selenium_set_download_dir",
+        "__selenium_element_is_stale",
+        "__selenium_alert_present",
+        "__selenium_capabilities_detailed",
         "__selenium_quit",
     }
 )
@@ -18854,7 +18872,459 @@ def _host_selenium_element_screenshot(element_handle):
         return _selenium_error("element", f"screenshot: {error}")
 
 
+def _host_selenium_wait_css_condition(handle, selector, condition, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(selector).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the css selector is empty")
+    if int(timeout_ms) <= 0:
+        return _selenium_error("invalid", "timeout must be positive milliseconds")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    locator = (By.CSS_SELECTOR, cleaned)
+    which = str(condition).strip().lower()
+    try:
+        if which == "visible":
+            element = WebDriverWait(record["driver"], seconds).until(
+                EC.visibility_of_element_located(locator)
+            )
+        elif which == "clickable":
+            element = WebDriverWait(record["driver"], seconds).until(
+                EC.element_to_be_clickable(locator)
+            )
+        else:
+            return _selenium_error("invalid", f"unknown wait condition {condition!r}")
+    except Exception as error:
+        return _selenium_find_error(imports, error, cleaned, timeout_ms)
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = element
+    return _Result.from_ok(element_handle)
+
+
+def _host_selenium_wait_any_css(handle, selectors, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    wanted = [item.strip() for item in str(selectors).split("\n") if item.strip()]
+    if not wanted:
+        return _selenium_error("invalid", "no css selector was given")
+    if int(timeout_ms) <= 0:
+        return _selenium_error("invalid", "timeout must be positive milliseconds")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, _EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+
+    def probe(_driver):
+        for item in wanted:
+            try:
+                found = record["driver"].find_elements(By.CSS_SELECTOR, item)
+            except Exception:
+                found = []
+            if found:
+                return (item, found[0])
+        return False
+
+    try:
+        matched, element = WebDriverWait(record["driver"], seconds).until(probe)
+    except Exception as error:
+        return _selenium_find_error(imports, error, ", ".join(wanted), timeout_ms)
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = element
+    return _Result.from_ok(f"{matched}\n{element_handle}")
+
+
+def _host_selenium_wait_count(handle, selector, expected_count, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(selector).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the css selector is empty")
+    if int(expected_count) <= 0:
+        return _selenium_error("invalid", "the expected count must be positive")
+    if int(timeout_ms) <= 0:
+        return _selenium_error("invalid", "timeout must be positive milliseconds")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, _EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+
+    def probe(_driver):
+        found = record["driver"].find_elements(By.CSS_SELECTOR, cleaned)
+        return found if len(found) >= int(expected_count) else False
+
+    try:
+        found = WebDriverWait(record["driver"], seconds).until(probe)
+    except Exception as error:
+        return _selenium_find_error(imports, error, cleaned, timeout_ms)
+    return _Result.from_ok(_selenium_store_elements(record, found))
+
+
+def _host_selenium_wait_text(element_handle, fragment, timeout_ms):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    wanted = str(fragment).strip()
+    if not wanted:
+        return _selenium_error("invalid", "the text fragment is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    (
+        _Invalid,
+        TimeoutException,
+        StaleElementReferenceException,
+        _By,
+        _EC,
+        WebDriverWait,
+    ) = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(driver, seconds).until(
+            lambda _driver: wanted in (element.text or "")
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout",
+            f"the element text did not contain {fragment!r} within {int(timeout_ms)} ms",
+        )
+    except Exception as error:
+        if isinstance(error, StaleElementReferenceException) or _selenium_is_stale(
+            error
+        ):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"text wait: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_url_equals(handle, url, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    wanted = str(url).strip()
+    if not wanted:
+        return _selenium_error("invalid", "the url is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, _Stale, _By, _EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(record["driver"], seconds).until(
+            lambda _driver: record["driver"].current_url == wanted
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"the url was not {url!r} within {int(timeout_ms)} ms"
+        )
+    except Exception as error:
+        return _selenium_error("navigation", f"url wait: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_title_equals(handle, title, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    wanted = str(title).strip()
+    if not wanted:
+        return _selenium_error("invalid", "the title is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, _Stale, _By, _EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(record["driver"], seconds).until(
+            lambda _driver: record["driver"].title == wanted
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"the title was not {title!r} within {int(timeout_ms)} ms"
+        )
+    except Exception as error:
+        return _selenium_error("navigation", f"title wait: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_set_timeout(handle, which, milliseconds):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    kind = str(which).strip().lower()
+    value = int(milliseconds)
+    try:
+        if kind == "page_load":
+            if value <= 0:
+                return _selenium_error(
+                    "invalid", "the page load timeout must be positive milliseconds"
+                )
+            driver.set_page_load_timeout(value / 1000.0)
+        elif kind == "script":
+            if value <= 0:
+                return _selenium_error(
+                    "invalid", "the script timeout must be positive milliseconds"
+                )
+            driver.set_script_timeout(value / 1000.0)
+        elif kind == "implicit":
+            if value < 0:
+                return _selenium_error(
+                    "invalid", "the implicit wait cannot be negative"
+                )
+            driver.implicitly_wait(value / 1000.0)
+        else:
+            return _selenium_error("invalid", f"unknown timeout {which!r}")
+    except Exception as error:
+        return _selenium_error("element", f"set timeout: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_execute_async_js(handle, script, args, timeout_ms):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(script).strip():
+        return _selenium_error("invalid", "the script is empty")
+    if int(timeout_ms) <= 0:
+        return _selenium_error("invalid", "timeout must be positive milliseconds")
+    try:
+        with contextlib.suppress(Exception):
+            driver.set_script_timeout(max(int(timeout_ms), 1) / 1000.0)
+        value = driver.execute_async_script(str(script), *[str(item) for item in args])
+    except Exception as error:
+        return _selenium_error("element", f"script: {error}")
+    return _Result.from_ok(_selenium_text_of(value))
+
+
+def _host_selenium_get_attributes(element_handle):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        lines = driver.execute_script(
+            "var out = []; for (var item of arguments[0].attributes) {"
+            " out.push(item.name + '\\t' + item.value); } return out;",
+            element,
+        )
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"attributes: {error}")
+    if lines is None:
+        lines = []
+    return _Result.from_ok("\n".join(str(line) for line in lines))
+
+
+def _selenium_xpath_literal(text):
+    value = str(text)
+    if "'" not in value:
+        return f"'{value}'"
+    if '"' not in value:
+        return f'"{value}"'
+    parts = value.split("'")
+    joined = ', "\'", '.join(f"'{part}'" for part in parts)
+    return f"concat({joined})"
+
+
+def _host_selenium_find_by_text(handle, text, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(text).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the text to find is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
+    xpath = f"//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)})]"
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        element = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_element_located((By.XPATH, xpath))
+        )
+    except Exception as error:
+        return _selenium_find_error(imports, error, cleaned, timeout_ms)
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = element
+    return _Result.from_ok(element_handle)
+
+
+def _host_selenium_find_all_by_text(handle, text, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(text).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the text to find is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
+    xpath = f"//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)})]"
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        elements = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_all_elements_located((By.XPATH, xpath))
+        )
+    except Exception as error:
+        return _selenium_find_error(imports, error, cleaned, timeout_ms)
+    return _Result.from_ok(_selenium_store_elements(record, elements))
+
+
+def _host_selenium_drag_and_drop_offset(source_handle, x, y):
+    driver, source = _selenium_element(source_handle)
+    if source is None:
+        return _selenium_element_error(source_handle)
+    try:
+        _selenium_action_chain(driver).drag_and_drop_by_offset(
+            source, int(x), int(y)
+        ).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"drag and drop: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_screenshot_to_file(handle, path):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(path).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the screenshot path is empty")
+    try:
+        saved = driver.save_screenshot(cleaned)
+    except Exception as error:
+        return _selenium_error("element", f"screenshot: {error}")
+    if not saved:
+        return _selenium_error(
+            "element", f"the screenshot was not written to {cleaned!r}"
+        )
+    return _Result.from_ok(None)
+
+
+def _host_selenium_print_pdf(handle, path):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(path).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the pdf path is empty")
+    try:
+        encoded = driver.print_page()
+    except Exception as error:
+        return _selenium_error("unsupported", f"print to pdf: {error}")
+    if not isinstance(encoded, str):
+        return _selenium_error("unsupported", "this browser cannot print a page to pdf")
+    try:
+        import base64
+        from pathlib import Path as _SeleniumPath
+
+        _SeleniumPath(cleaned).write_bytes(base64.b64decode(encoded))
+    except Exception as error:
+        return _selenium_error("element", f"write pdf: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_set_download_dir(handle, path):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(path).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the download directory is empty")
+    if record.get("kind") not in {"chrome", "edge"}:
+        return _selenium_error(
+            "unsupported",
+            f"changing the download directory at runtime is not supported for {record.get('kind')!r}",
+        )
+    try:
+        record["driver"].execute_cdp_cmd(
+            "Page.setDownloadBehavior",
+            {"behavior": "allow", "downloadPath": cleaned},
+        )
+    except Exception as error:
+        return _selenium_error("unsupported", f"set download dir: {error}")
+    record["download_dir"] = cleaned
+    return _Result.from_ok(None)
+
+
+def _host_selenium_element_is_stale(element_handle):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        _ = element.tag_name
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _Result.from_ok(True)
+        return _selenium_error("element", f"stale check: {error}")
+    return _Result.from_ok(False)
+
+
+def _host_selenium_alert_present(handle):
+    driver, error = _selenium_alert(handle)
+    if error is not None:
+        return error
+    try:
+        from selenium.common.exceptions import NoAlertPresentException
+    except Exception:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    try:
+        _ = driver.switch_to.alert
+    except NoAlertPresentException:
+        return _Result.from_ok(False)
+    except Exception as failure:
+        return _selenium_error("element", f"alert: {failure}")
+    return _Result.from_ok(True)
+
+
+def _host_selenium_capabilities_detailed(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        caps = driver.capabilities or {}
+    except Exception as error:
+        return _selenium_error("element", f"capabilities: {error}")
+    lines = []
+    for key in sorted(caps.keys()):
+        lines.append(f"{key}\t{caps[key]}")
+    return _Result.from_ok("\n".join(lines))
+
+
 _selenium_expansion = {
+    "__selenium_wait_css_condition": _host_selenium_wait_css_condition,
+    "__selenium_wait_any_css": _host_selenium_wait_any_css,
+    "__selenium_wait_count": _host_selenium_wait_count,
+    "__selenium_wait_text": _host_selenium_wait_text,
+    "__selenium_wait_url_equals": _host_selenium_wait_url_equals,
+    "__selenium_wait_title_equals": _host_selenium_wait_title_equals,
+    "__selenium_set_timeout": _host_selenium_set_timeout,
+    "__selenium_execute_async_js": _host_selenium_execute_async_js,
+    "__selenium_get_attributes": _host_selenium_get_attributes,
+    "__selenium_find_by_text": _host_selenium_find_by_text,
+    "__selenium_find_all_by_text": _host_selenium_find_all_by_text,
+    "__selenium_drag_and_drop_offset": _host_selenium_drag_and_drop_offset,
+    "__selenium_screenshot_to_file": _host_selenium_screenshot_to_file,
+    "__selenium_print_pdf": _host_selenium_print_pdf,
+    "__selenium_set_download_dir": _host_selenium_set_download_dir,
+    "__selenium_element_is_stale": _host_selenium_element_is_stale,
+    "__selenium_alert_present": _host_selenium_alert_present,
+    "__selenium_capabilities_detailed": _host_selenium_capabilities_detailed,
     "__selenium_select": _host_selenium_select_action,
     "__selenium_select_options": _host_selenium_select_options,
     "__selenium_select_is_multiple": _host_selenium_select_is_multiple,

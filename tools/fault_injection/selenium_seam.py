@@ -138,6 +138,32 @@ class FakeBrowser:
     element_png: bytes = b"\x89PNG\r\n\x1a\nfake-element"
     #: Extra cookie fields set by `add_cookie_full`.
     cookie_details: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Condition waits (`handle, selector, condition, timeout_ms`).
+    wait_conditions: list[tuple[int, str, str, int]] = field(default_factory=list)
+    #: `wait_any_css` calls (`selectors, timeout_ms`).
+    wait_any: list[tuple[list[str], int]] = field(default_factory=list)
+    #: `wait_for_count` calls (`selector, expected_count, timeout_ms`).
+    wait_counts: list[tuple[str, int, int]] = field(default_factory=list)
+    #: Element text waits (`handle, fragment, timeout_ms`).
+    wait_texts: list[tuple[int, str, int]] = field(default_factory=list)
+    #: Exact URL and title waits (`wanted, timeout_ms`).
+    wait_url_equals: list[tuple[str, int]] = field(default_factory=list)
+    wait_title_equals: list[tuple[str, int]] = field(default_factory=list)
+    #: Runtime timeout changes (`which, milliseconds`).
+    timeouts: list[tuple[str, int]] = field(default_factory=list)
+    #: Async script calls (`script, args, timeout_ms`) and their results.
+    async_scripts: list[tuple[str, list[str], int]] = field(default_factory=list)
+    async_results: dict[str, str] = field(default_factory=dict)
+    #: Element handles for which `is_stale` answers true.
+    stale_handles: set[int] = field(default_factory=set)
+    #: Whether `alert_is_present` answers true.
+    alert_present: bool = True
+    #: Paths passed to the file-writing seams.
+    screenshot_files: list[str] = field(default_factory=list)
+    pdf_files: list[str] = field(default_factory=list)
+    download_dirs: list[str] = field(default_factory=list)
+    #: `drag_and_drop_by_offset` calls (`source, x, y`).
+    drags_by_offset: list[tuple[int, int, int]] = field(default_factory=list)
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -219,6 +245,24 @@ class FakeBrowser:
             "get_property",
             "element_screenshot",
             "add_cookie_full",
+            "wait_css_condition",
+            "wait_any_css",
+            "wait_count",
+            "wait_text",
+            "wait_url_equals",
+            "wait_title_equals",
+            "set_timeout",
+            "execute_async_js",
+            "get_attributes",
+            "find_by_text",
+            "find_all_by_text",
+            "drag_and_drop_offset",
+            "screenshot_to_file",
+            "print_pdf",
+            "set_download_dir",
+            "element_is_stale",
+            "alert_present",
+            "capabilities_detailed",
         }:
             raise ValueError(f"unsupported seam operation {operation!r}")
         self.faults.append((operation, kind))
@@ -1046,6 +1090,242 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err("detached", f"no open element for handle {element}")
         return ok(list(fake.element_png))
 
+    def _handle_text(element):
+        if element in fake.group_texts:
+            return fake.group_texts[element]
+        index = element - 100
+        for position, value in enumerate(fake.elements.values()):
+            if position == index:
+                return value
+        return None
+
+    def wait_css_condition(handle, selector, condition, timeout_ms):
+        fake.calls.append(
+            ("wait_css_condition", handle, selector, condition, timeout_ms)
+        )
+        fault = fake._take_fault("wait_css_condition")
+        if fault is not None:
+            return err(fault, f"no {condition} element matched {selector!r}")
+        if selector not in fake.elements:
+            return err("timeout", f"no element matched {selector!r}")
+        element_handle = 100 + list(fake.elements).index(selector)
+        fake.handle_selectors[element_handle] = selector
+        fake.wait_conditions.append((element_handle, selector, condition, timeout_ms))
+        return ok(element_handle)
+
+    def wait_any_css(handle, selectors, timeout_ms):
+        wanted = [item for item in str(selectors).split("\n") if item]
+        fake.calls.append(("wait_any_css", handle, wanted, timeout_ms))
+        fault = fake._take_fault("wait_any_css")
+        if fault is not None:
+            return err(fault, "none of the selectors appeared")
+        matched = None
+        for item in wanted:
+            if item in fake.elements:
+                matched = item
+                break
+        if matched is None:
+            return err("timeout", "none of the selectors appeared")
+        element_handle = 100 + list(fake.elements).index(matched)
+        fake.handle_selectors[element_handle] = matched
+        fake.wait_any.append((wanted, timeout_ms))
+        return ok(f"{matched}\n{element_handle}")
+
+    def wait_count(handle, selector, expected_count, timeout_ms):
+        fake.calls.append(("wait_count", handle, selector, expected_count, timeout_ms))
+        fault = fake._take_fault("wait_count")
+        if fault is not None:
+            return err(fault, f"fewer than {expected_count} matched {selector!r}")
+        texts = fake.groups.get(selector, [])
+        if len(texts) < int(expected_count):
+            return err("timeout", f"fewer than {expected_count} matched {selector!r}")
+        handles = []
+        for text in texts:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = text
+            fake.handle_selectors[element_handle] = selector
+            handles.append(element_handle)
+        fake.wait_counts.append((selector, int(expected_count), timeout_ms))
+        return ok(handles)
+
+    def wait_text(element, fragment, timeout_ms):
+        fake.calls.append(("wait_text", element, fragment, timeout_ms))
+        fault = fake._take_fault("wait_text")
+        if fault is not None:
+            return err(fault, f"text never contained {fragment!r}")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        current = _handle_text(element)
+        if current is None or fragment not in current:
+            return err("timeout", f"text never contained {fragment!r}")
+        fake.wait_texts.append((element, fragment, timeout_ms))
+        return ok(None)
+
+    def wait_url_equals(handle, url, timeout_ms):
+        fake.calls.append(("wait_url_equals", handle, url, timeout_ms))
+        fault = fake._take_fault("wait_url_equals")
+        if fault is not None:
+            return err(fault, f"the url was not {url!r}")
+        current = fake.visited[-1] if fake.visited else ""
+        if current != url:
+            return err("timeout", f"the url was not {url!r}")
+        fake.wait_url_equals.append((url, timeout_ms))
+        return ok(None)
+
+    def wait_title_equals(handle, title, timeout_ms):
+        fake.calls.append(("wait_title_equals", handle, title, timeout_ms))
+        fault = fake._take_fault("wait_title_equals")
+        if fault is not None:
+            return err(fault, f"the title was not {title!r}")
+        if fake.title != title:
+            return err("timeout", f"the title was not {title!r}")
+        fake.wait_title_equals.append((title, timeout_ms))
+        return ok(None)
+
+    def set_timeout(handle, which, milliseconds):
+        fake.calls.append(("set_timeout", handle, which, milliseconds))
+        fault = fake._take_fault("set_timeout")
+        if fault is not None:
+            return err(fault, f"could not set the {which} timeout")
+        fake.timeouts.append((str(which), int(milliseconds)))
+        return ok(None)
+
+    def execute_async_js(handle, script, args, timeout_ms):
+        fake.calls.append(("execute_async_js", handle, script, list(args), timeout_ms))
+        fault = fake._take_fault("execute_async_js")
+        if fault is not None:
+            return err(fault, "the async script failed")
+        fake.async_scripts.append((script, list(args), timeout_ms))
+        if script in fake.async_results:
+            return ok(fake.async_results[script])
+        return ok("")
+
+    def get_attributes(element):
+        fake.calls.append(("get_attributes", element))
+        fault = fake._take_fault("get_attributes")
+        if fault is not None:
+            return err(fault, "attributes refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        table = fake.attrs.get(fake.handle_selectors[element], {})
+        lines = [f"{name}\t{value}" for name, value in table.items()]
+        return ok("\n".join(lines))
+
+    def find_by_text(handle, text, timeout_ms):
+        fake.calls.append(("find_by_text", handle, text, timeout_ms))
+        fault = fake._take_fault("find_by_text")
+        if fault is not None:
+            return err(fault, f"no element text contained {text!r}")
+        matches = [
+            (selector, body) for selector, body in fake.elements.items() if text in body
+        ]
+        if not matches:
+            return err("timeout", f"no element text contained {text!r}")
+        selector, _body = matches[0]
+        element_handle = 100 + list(fake.elements).index(selector)
+        fake.handle_selectors[element_handle] = selector
+        return ok(element_handle)
+
+    def find_all_by_text(handle, text, timeout_ms):
+        fake.calls.append(("find_all_by_text", handle, text, timeout_ms))
+        fault = fake._take_fault("find_all_by_text")
+        if fault is not None:
+            return err(fault, f"no element text contained {text!r}")
+        matches = [
+            (selector, body) for selector, body in fake.elements.items() if text in body
+        ]
+        if not matches:
+            return err("timeout", f"no element text contained {text!r}")
+        handles = []
+        for selector, body in matches:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = body
+            fake.handle_selectors[element_handle] = selector
+            handles.append(element_handle)
+        return ok(handles)
+
+    def drag_and_drop_offset(source, x, y):
+        fake.calls.append(("drag_and_drop_offset", source, x, y))
+        fault = fake._take_fault("drag_and_drop_offset")
+        if fault is not None:
+            return err(fault, "drag by offset refused")
+        if source not in fake.handle_selectors:
+            return err("detached", "no open element for drag and drop")
+        fake.drags_by_offset.append((source, int(x), int(y)))
+        return ok(None)
+
+    def screenshot_to_file(handle, path):
+        fake.calls.append(("screenshot_to_file", handle, path))
+        fault = fake._take_fault("screenshot_to_file")
+        if fault is not None:
+            return err(fault, f"could not write {path!r}")
+        fake.screenshot_files.append(str(path))
+        return ok(None)
+
+    def print_pdf(handle, path):
+        fake.calls.append(("print_pdf", handle, path))
+        fault = fake._take_fault("print_pdf")
+        if fault is not None:
+            return err(fault, f"could not print {path!r}")
+        fake.pdf_files.append(str(path))
+        return ok(None)
+
+    def set_download_dir(handle, path):
+        fake.calls.append(("set_download_dir", handle, path))
+        fault = fake._take_fault("set_download_dir")
+        if fault is not None:
+            return err(fault, "set download dir refused")
+        fake.download_dirs.append(str(path))
+        return ok(None)
+
+    def element_is_stale(element):
+        fake.calls.append(("element_is_stale", element))
+        fault = fake._take_fault("element_is_stale")
+        if fault is not None:
+            return err(fault, "stale check refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(element in fake.stale_handles)
+
+    def alert_present(handle):
+        fake.calls.append(("alert_present", handle))
+        fault = fake._take_fault("alert_present")
+        if fault is not None:
+            return err(fault, "alert state refused")
+        return ok(fake.alert_present)
+
+    def capabilities_detailed(handle):
+        fake.calls.append(("capabilities_detailed", handle))
+        fault = fake._take_fault("capabilities_detailed")
+        if fault is not None:
+            return err(fault, "capabilities refused")
+        lines = [
+            f"{item.strip()}\ttrue"
+            for item in fake.capabilities.split(",")
+            if item.strip()
+        ]
+        return ok("\n".join(lines))
+
+    namespace["__selenium_wait_css_condition"] = wait_css_condition
+    namespace["__selenium_wait_any_css"] = wait_any_css
+    namespace["__selenium_wait_count"] = wait_count
+    namespace["__selenium_wait_text"] = wait_text
+    namespace["__selenium_wait_url_equals"] = wait_url_equals
+    namespace["__selenium_wait_title_equals"] = wait_title_equals
+    namespace["__selenium_set_timeout"] = set_timeout
+    namespace["__selenium_execute_async_js"] = execute_async_js
+    namespace["__selenium_get_attributes"] = get_attributes
+    namespace["__selenium_find_by_text"] = find_by_text
+    namespace["__selenium_find_all_by_text"] = find_all_by_text
+    namespace["__selenium_drag_and_drop_offset"] = drag_and_drop_offset
+    namespace["__selenium_screenshot_to_file"] = screenshot_to_file
+    namespace["__selenium_print_pdf"] = print_pdf
+    namespace["__selenium_set_download_dir"] = set_download_dir
+    namespace["__selenium_element_is_stale"] = element_is_stale
+    namespace["__selenium_alert_present"] = alert_present
+    namespace["__selenium_capabilities_detailed"] = capabilities_detailed
     namespace["__selenium_select"] = select_action
     namespace["__selenium_select_options"] = select_options
     namespace["__selenium_select_is_multiple"] = select_is_multiple

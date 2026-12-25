@@ -981,7 +981,7 @@ def test_config_extra_getters_and_builders(namespace) -> None:
     assert config.get_user_agent().unwrap() == "poly/1"
     assert config.get_download_dir().unwrap() == "/tmp/downloads"
     assert config.get_args() == ["a", "b"]
-    assert config.get_page_load_strategy() == "Eager"
+    assert config.get_page_load_strategy() == "eager"
     assert config.get_implicit_wait_ms() == 250
     assert config.is_strict_file_interactability() is True
 
@@ -1326,6 +1326,292 @@ def test_add_cookie_full_checks_name_and_expiry(namespace, fake) -> None:
     assert _error(
         browser.add_cookie_full("n", "v", "", "", False, False, 0)
     ).startswith("element: ")
+
+
+# ---------------------------------------------------------------------------
+# Bug fixes and consistency
+# ---------------------------------------------------------------------------
+
+
+def test_page_load_strategy_is_normalized(namespace) -> None:
+    config = namespace["config"]("chrome").with_page_load_strategy("  Eager ")
+    assert config.get_page_load_strategy() == "eager"
+    # Unknown values are kept so `Browser::open` can refuse them with `invalid`.
+    assert (
+        namespace["config"]("chrome")
+        .with_page_load_strategy("bogus")
+        .get_page_load_strategy()
+        == "bogus"
+    )
+
+
+def test_config_alias_getters_and_proxy(namespace) -> None:
+    config = namespace["config"]("Edge").with_proxy("127.0.0.1:8080")
+    assert config.get_kind() == "Edge"
+    assert config.get_timeout() == 15
+    assert config.get_proxy().unwrap() == "127.0.0.1:8080"
+    assert namespace["config"]("chrome").get_proxy().is_none() is True
+
+
+def test_timeout_upper_bound_is_refused(namespace, fake) -> None:
+    message = _error(
+        namespace["open_with_config"](namespace["config"]("chrome").with_timeout(86401))
+    )
+    assert message.startswith("invalid: "), message
+    assert [call for call in fake.calls if call[0] == "open"] == []
+
+
+def test_splits_drop_a_trailing_empty_field(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.capabilities = "select, waits, "
+    assert browser.capabilities().unwrap() == ["select", "waits"]
+
+
+def test_cookie_expiry_overflow_saturates(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.cookies["big"] = "v"
+    fake.cookie_details["big"] = {"expiry": 10**30}
+    assert browser.cookies().unwrap()[0].expiry_sec() == 9223372036854775807
+
+
+def test_about_blank_is_allowed_but_data_is_not(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.navigate_to("about:blank").is_ok()
+    assert _error(browser.navigate_to("data:text/html,hi")).startswith("unsupported: ")
+    handle = browser.new_tab("about:blank").unwrap()
+    assert handle.handle_id() == "win-2"
+    assert fake.new_tabs == ["about:blank"]
+
+
+def test_supports_is_case_insensitive_and_false_on_failure(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.supports("Select") is True
+    fake.queue_fault("capabilities", "element")
+    assert browser.supports("select") is False
+
+
+def test_by_from_name_and_errors(namespace) -> None:
+    By = namespace["By"]
+    by = By.from_name(" CSS ", ".item").unwrap()
+    assert by.strategy_name() == "css"
+    assert by.selector_value() == ".item"
+    assert _error(By.from_name("bogus", "x")).startswith("invalid: ")
+
+
+# ---------------------------------------------------------------------------
+# New wait helpers
+# ---------------------------------------------------------------------------
+
+
+def test_wait_for_css_visible_and_clickable(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.wait_for_css_visible("#search").unwrap()
+    assert element.css_selector() == "#search"
+    assert fake.wait_conditions == [(100, "#search", "visible", 15000)]
+    browser.wait_for_css_clickable_within("#go", 3).unwrap()
+    assert fake.wait_conditions[-1] == (101, "#go", "clickable", 3000)
+    assert _error(browser.wait_for_css_visible("  ")).startswith("invalid: ")
+    assert _error(browser.wait_for_css_visible_within("#go", 0)).startswith("invalid: ")
+    assert _error(browser.wait_for_css_visible(".absent")).startswith("timeout: ")
+    fake.queue_fault("wait_css_condition", "detached")
+    assert _error(browser.wait_for_css_clickable("#go")).startswith("detached: ")
+
+
+def test_wait_for_any_css_names_the_match(namespace, fake) -> None:
+    browser = _open(namespace)
+    found = browser.wait_for_any_css([".missing", "#search"]).unwrap()
+    assert found.matched_selector() == "#search"
+    assert found.element().get_text().unwrap() == "search box"
+    assert fake.wait_any == [([".missing", "#search"], 15000)]
+    assert _error(browser.wait_for_any_css([".absent"])).startswith("timeout: ")
+    assert _error(browser.wait_for_any_css([])).startswith("invalid: ")
+    assert _error(browser.wait_for_any_css(["  "])).startswith("invalid: ")
+
+
+def test_wait_for_count_returns_all_matches(namespace, fake) -> None:
+    browser = _open(namespace)
+    items = browser.wait_for_count(".item", 2).unwrap()
+    assert len(items) == 3
+    assert fake.wait_counts == [(".item", 2, 15000)]
+    assert _error(browser.wait_for_count(".item", 5)).startswith("timeout: ")
+    assert _error(browser.wait_for_count(".item", 0)).startswith("invalid: ")
+    assert _error(browser.wait_for_count("  ", 1)).startswith("invalid: ")
+
+
+def test_wait_until_text_contains(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    box.wait_until_text_contains("search").unwrap()
+    assert fake.wait_texts == [(100, "search", 15000)]
+    assert _error(box.wait_until_text_contains("missing")).startswith("timeout: ")
+    assert _error(box.wait_until_text_contains("  ")).startswith("invalid: ")
+
+
+def test_wait_for_url_and_title_equals(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    browser.wait_for_url_equals("http://example.test/").unwrap()
+    assert fake.wait_url_equals == [("http://example.test/", 15000)]
+    assert _error(browser.wait_for_url_equals("http://example.test")).startswith(
+        "timeout: "
+    )
+    browser.wait_for_title_equals("Example Domain").unwrap()
+    assert fake.wait_title_equals == [("Example Domain", 15000)]
+    assert _error(browser.wait_for_title_equals("Other")).startswith("timeout: ")
+    assert _error(browser.wait_for_url_equals("  ")).startswith("invalid: ")
+    assert _error(browser.wait_for_title_equals_within("Example Domain", 0)).startswith(
+        "invalid: "
+    )
+
+
+# ---------------------------------------------------------------------------
+# New element and browser helpers
+# ---------------------------------------------------------------------------
+
+
+def test_get_text_trimmed(namespace, fake) -> None:
+    fake.elements["#pad"] = "  hello  \n"
+    browser = _open(namespace)
+    element = browser.wait_for_css("#pad").unwrap()
+    assert element.get_text().unwrap() == "  hello  \n"
+    assert element.get_text_trimmed().unwrap() == "hello"
+
+
+def test_set_timeouts_and_execute_async_js(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.set_page_load_timeout(30000).unwrap()
+    browser.set_script_timeout(1000).unwrap()
+    browser.set_implicit_wait(500).unwrap()
+    assert fake.timeouts == [
+        ("page_load", 30000),
+        ("script", 1000),
+        ("implicit", 500),
+    ]
+    assert _error(browser.set_page_load_timeout(0)).startswith("invalid: ")
+    assert _error(browser.set_script_timeout(-1)).startswith("invalid: ")
+    assert _error(browser.set_implicit_wait(-1)).startswith("invalid: ")
+    fake.async_results["return 42;"] = "42"
+    result = browser.execute_async_js("return 42;", _Option.some(["a"]), 5000).unwrap()
+    assert result == "42"
+    assert fake.async_scripts == [("return 42;", ["a"], 5000)]
+    browser.execute_async_js("return 42;", _Option.none(), 5000).unwrap()
+    assert fake.async_scripts[-1] == ("return 42;", [], 5000)
+    assert _error(browser.execute_async_js("  ", _Option.none(), 5000)).startswith(
+        "invalid: "
+    )
+    assert _error(browser.execute_async_js("x", _Option.none(), 0)).startswith(
+        "invalid: "
+    )
+
+
+def test_window_size_and_position_named_values(namespace, fake) -> None:
+    browser = _open(namespace)
+    size = browser.window_size().unwrap()
+    assert (size.width(), size.height()) == (1280, 720)
+    position = browser.window_position().unwrap()
+    assert (position.x(), position.y()) == (0, 0)
+    browser.set_window_rect(-100, -50, 800, 600).unwrap()
+    position = browser.window_position().unwrap()
+    assert (position.x(), position.y()) == (-100, -50)
+    size = browser.window_size().unwrap()
+    assert (size.width(), size.height()) == (800, 600)
+
+
+def test_element_rect_and_attributes(namespace, fake) -> None:
+    fake.rects[100] = [1, 2, 30, 40]
+    fake.attrs["#search"]["data-empty"] = ""
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    rect = box.get_rect().unwrap()
+    assert (rect.x(), rect.y(), rect.width(), rect.height()) == (1, 2, 30, 40)
+    pairs = box.get_attributes().unwrap()
+    assert pairs == [("name", "q"), ("placeholder", "Search"), ("data-empty", "")]
+
+
+def test_get_cookie_and_alias(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.add_cookie_full(
+        "session", "abc", "example.test", "/app", True, True, 1700000000
+    ).unwrap()
+    assert len(browser.get_all_cookies().unwrap()) == 1
+    found = browser.get_cookie("session").unwrap()
+    assert found.is_some() is True
+    assert found.unwrap().value() == "abc"
+    assert browser.get_cookie("missing").unwrap().is_none() is True
+    assert _error(browser.get_cookie("  ")).startswith("invalid: ")
+
+
+def test_find_by_text(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.find_by_text("search").unwrap()
+    assert element.strategy_name() == "text"
+    assert element.selector_value() == "search"
+    assert element.get_text().unwrap() == "search box"
+    assert fake.handle_selectors[100] == "#search"
+    matches = browser.find_all_by_text("o").unwrap()
+    assert [item.get_text().unwrap() for item in matches] == ["search box", "go"]
+    assert _error(browser.find_by_text("  ")).startswith("invalid: ")
+    assert _error(browser.find_by_text("nothing")).startswith("timeout: ")
+
+
+def test_debug_state_and_describe(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    lines = browser.debug_state().split("\n")
+    assert lines == [
+        "url: http://example.test/",
+        "title: Example Domain",
+        "windows: 1",
+        "frames: 0",
+        "alert: yes",
+    ]
+    fake.alert_present = False
+    assert browser.debug_state().split("\n")[-1] == "alert: no"
+    box = browser.wait_for_css("#search").unwrap()
+    assert box.describe() == "<div css=#search>"
+
+
+def test_file_seams_and_download_dir(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.screenshot_to_file("/tmp/shot.png").unwrap()
+    browser.print_to_pdf("/tmp/page.pdf").unwrap()
+    browser.set_download_dir("/tmp/downloads").unwrap()
+    assert fake.screenshot_files == ["/tmp/shot.png"]
+    assert fake.pdf_files == ["/tmp/page.pdf"]
+    assert fake.download_dirs == ["/tmp/downloads"]
+    assert _error(browser.screenshot_to_file("  ")).startswith("invalid: ")
+    assert _error(browser.print_to_pdf("  ")).startswith("invalid: ")
+    assert _error(browser.set_download_dir("  ")).startswith("invalid: ")
+    fake.queue_fault("screenshot_to_file", "element")
+    assert _error(browser.screenshot_to_file("/tmp/x.png")).startswith("element: ")
+    fake.queue_fault("print_pdf", "unsupported")
+    assert _error(browser.print_to_pdf("/tmp/x.pdf")).startswith("unsupported: ")
+    fake.queue_fault("set_download_dir", "unsupported")
+    assert _error(browser.set_download_dir("/tmp/d")).startswith("unsupported: ")
+
+
+def test_is_stale_alert_present_and_handle_count(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    assert box.is_stale().unwrap() is False
+    fake.stale_handles.add(100)
+    assert box.is_stale().unwrap() is True
+    assert browser.alert_is_present().unwrap() is True
+    fake.alert_present = False
+    assert browser.alert_is_present().unwrap() is False
+    assert browser.window_handles_count().unwrap() == 1
+    browser.new_tab("http://example.test/").unwrap()
+    assert browser.window_handles_count().unwrap() == 2
+
+
+def test_drag_and_drop_by_offset_and_capabilities_detailed(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    browser.drag_and_drop_by_offset(box, 12, -4).unwrap()
+    assert fake.drags_by_offset == [(100, 12, -4)]
+    detailed = browser.capabilities_detailed().unwrap()
+    assert ("select", "true") in detailed
+    assert ("cookies", "true") in detailed
 
 
 # ---------------------------------------------------------------------------

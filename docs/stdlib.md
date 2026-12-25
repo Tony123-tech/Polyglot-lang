@@ -35,7 +35,8 @@ re-exports the common modules; `std:gui` stays opt-in.
 
 `str_utils`: `char_count`, `is_ascii_text`, `is_digit_text`, `is_alpha_text`,
 `find_char_index`, `rfind_char_index`, `truncate_chars`, `words`,
-`count_words`, `pad_center`, `remove_prefix`, `starts_with_any`.
+`count_words`, `pad_center`, `remove_prefix`, `starts_with_any`, `parse_i64`
+(saturates at the i64 bounds instead of wrapping), `char_slice`.
 
 `algo`: `merge_sorted`, `lower_bound`, `upper_bound`, `rotate_right`,
 `take_values`, `drop_values`, `mean_f64`, `count_even`, `sum_squares`,
@@ -403,15 +404,27 @@ settings a CI run changes; `config(kind)` starts a full `BrowserConfig` for
 `.with_window`, `.with_proxy`, `.with_user_agent`, `.with_download_dir`,
 `.with_arg`/`.with_args`, `.with_page_load_strategy`, `.with_implicit_wait_ms`
 and `.with_strict_file_interactability`, and `open_with_config` opens it. Every
-field is sent to the seam and applied to the browser options. A page-load
-strategy other than `normal`, `eager` or `none`, or a negative implicit wait, is
-refused with `invalid` before the seam is asked. `navigate_to` accepts `http://`, `https://` and
-`file://` (the browser terminates TLS itself, so this module needs no TLS seam),
+field is sent to the seam and applied to the browser options. `kind`, `timeout`,
+`is_headless` keep their short names and `get_kind`, `get_timeout` match the
+rest of the getters; `with_page_load_strategy` normalizes its value to lowercase
+before it is stored. A page-load strategy other than `normal`, `eager` or `none`,
+a negative implicit wait, or a timeout above 86400 seconds (the seam takes
+milliseconds, so the bound keeps the multiplication inside i64) is refused with
+`invalid` before the seam is asked. `navigate_to` accepts `http://`, `https://`,
+`file://` and `about:blank` (the browser terminates TLS itself, so this module
+needs no TLS seam); `data:` and `javascript:` stay refused.
 `wait_for_css` uses the browser's default timeout and `wait_for_css_within` takes
 one of its own. `query_all_css(selector)` returns every match as a
 `Vec<Element>`, in document order, and `query_all_css_within` takes a timeout of
 its own; `query_all_css_or_empty` is the same lookup with "none" spelled as an
-empty vector. An element also stores the timeout it was found under, so
+empty vector. `wait_for_css_visible` waits for the element to exist and be
+visible, and `wait_for_css_clickable` for it to be visible and enabled, each in
+one wait; `wait_for_any_css(selectors)` waits for the first selector in a list
+to appear and returns a `Found` with `element()` and `matched_selector()`, and
+`wait_for_count(selector, count)` waits until at least `count` elements match
+and returns them; every one has a `_within` form taking its own timeout.
+`wait_for_url_equals` and `wait_for_title_equals` are the exact-match waits next
+to the `_contains` pair. An element also stores the timeout it was found under, so
 `element.query_all_css(".cell")` searches **inside** that element and inherits
 the browser's timeout — the same selector on a page with two tables answers with
 the rows of the one element the call was made on. `element` also remembers the
@@ -421,6 +434,11 @@ compatibility). `element` exposes `click`, `type_text`, `get_text`,
 `get_attribute` (DOM attribute), `get_property` (DOM property as text),
 `get_css_value`, `clear`, `scroll_into_view`, `hover`, `double_click`, `submit`,
 `right_click`, `click_and_hold`, `upload_file`, `screenshot_png`,
+`get_text_trimmed` (the text with surrounding whitespace removed), `get_rect`
+(an `ElementRect` with `x`, `y`, `width`, `height`), `get_attributes` (every
+DOM attribute as `(name, value)` pairs; an empty value keeps its pair),
+`describe` (a short `<tag strategy=value>` line for a log), `is_stale` (the
+immediate check next to `wait_until_stale`), `wait_until_text_contains`,
 `query_all_css`, `find`, `find_all`, the state checks, the element-level waits,
 and `select()`. `browser` exposes `get_title`, `execute_js`, `scroll_to`,
 `wait_page_ready`, `get_html`, `screenshot_png`, navigation helpers, `find`,
@@ -448,13 +466,38 @@ index are refused with `invalid` before the seam is asked.
 `browser.drag_and_drop(source, target)` use Selenium action chains.
 `browser.key_down(key)` and `browser.key_up(key)` hold and release a key; common
 names such as `SHIFT` or `CONTROL` map to Selenium's `Keys` constants and any
-other string is sent as-is. `wait_for_url_contains`, `wait_for_title_contains`,
-`element.wait_until_clickable` and `element.wait_until_stale` each have a
+other string is sent as-is. `browser.drag_and_drop_by_offset(source, x, y)` drags
+by an offset instead of onto another element.
+`wait_for_url_contains`, `wait_for_title_contains`, `element.wait_until_clickable`,
+`element.wait_until_stale` and `element.wait_until_text_contains` each have a
 `_within` form that takes its own timeout in seconds. `element.screenshot_png()`
 returns the element image as PNG bytes.
 
-`capabilities()` returns a `Vec<String>` of feature names, and `supports(name)`
-checks that list. `cookies()` returns a `Vec<Cookie>`, where a `Cookie` reports
+Timeouts can also change while a browser is open: `set_page_load_timeout(ms)`,
+`set_script_timeout(ms)` and `set_implicit_wait(ms)` take milliseconds and reach
+the driver. `execute_async_js(script, args, timeout_ms)` runs an asynchronous
+script that calls its last argument when done and returns text the same way
+`execute_js` does. `window_size()` and `window_position()` return `WindowSize`
+(`width`, `height`) and `WindowPosition` (`x`, `y`) instead of a four-item
+vector, and window positions may be negative on a multi-monitor desktop.
+`window_handles_count()` and `alert_is_present()` are the convenience checks next
+to `window_handles()` and `alert()`. `find_by_text(text)` and
+`find_all_by_text(text)` look for an element whose visible text contains the
+text (an XPath `contains(normalize-space(.), ...)` lookup; the element's
+strategy reads `text`), with `_within` forms. `debug_state()` returns a short
+multi-line snapshot (url, title, window count, frame count, alert state) where
+an unreadable part is named by its error kind instead of failing the call.
+`screenshot_to_file(path)` and `print_to_pdf(path)` write through the seam, and
+`set_download_dir(path)` changes the download directory at runtime on
+Chromium-based browsers (Firefox reports `unsupported`). `By::from_name(name,
+value)` builds a lookup from a strategy name and refuses an unknown name with
+`invalid`.
+
+`capabilities()` returns a `Vec<String>` of feature names, `supports(name)`
+checks that list (case-insensitively; a seam failure reads as `false`), and
+`capabilities_detailed()` returns the raw name/value pairs.
+`cookies()` returns a `Vec<Cookie>` (also spelled `get_all_cookies()`, and
+`get_cookie(name)` finds one or `None`), where a `Cookie` reports
 `name`, `value`, `domain`, `path`, `is_secure`, `is_http_only` and `expiry_sec`
 (0 when it has no expiry). `add_cookie(name, value)` adds a plain cookie and
 `add_cookie_full(name, value, domain, path, secure, http_only, expiry_sec)` sets
@@ -512,6 +555,17 @@ __selenium_get_title(handle)                       -> Result<String, String>
 __selenium_wait_ready(handle, timeout_ms)          -> Result<(), String>
 __selenium_wait_url(handle, fragment, timeout_ms)  -> Result<(), String>
 __selenium_wait_title(handle, fragment, timeout_ms) -> Result<(), String>
+__selenium_wait_url_equals(handle, url, timeout_ms) -> Result<(), String>
+__selenium_wait_title_equals(handle, title, timeout_ms)
+                                                   -> Result<(), String>
+__selenium_wait_css_condition(handle, selector, condition, timeout_ms)
+                                                   -> Result<i64, String>
+__selenium_wait_any_css(handle, selectors, timeout_ms)
+                                                   -> Result<String, String>
+__selenium_wait_count(handle, selector, expected_count, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+__selenium_wait_text(element, fragment, timeout_ms) -> Result<(), String>
+__selenium_set_timeout(handle, which, ms)          -> Result<(), String>
 
 __selenium_wait_css(handle, selector, timeout_ms)  -> Result<i64, String>
 __selenium_query_all_css(handle, selector, timeout_ms)
@@ -526,13 +580,18 @@ __selenium_find_in(element, strategy, value, timeout_ms)
                                                    -> Result<i64, String>
 __selenium_find_all_in(element, strategy, value, timeout_ms)
                                                    -> Result<Vec<i64>, String>
+__selenium_find_by_text(handle, text, timeout_ms)  -> Result<i64, String>
+__selenium_find_all_by_text(handle, text, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
 
 __selenium_click(element)                          -> Result<(), String>
 __selenium_send_keys(element, text)                -> Result<(), String>
 __selenium_text(element)                           -> Result<String, String>
 __selenium_get_attr(element, name)                 -> Result<String, String>
 __selenium_get_property(element, name)             -> Result<String, String>
+__selenium_get_attributes(element)                 -> Result<String, String>
 __selenium_css_value(element, name)                -> Result<String, String>
+__selenium_element_is_stale(element)               -> Result<bool, String>
 __selenium_clear(element)                          -> Result<(), String>
 __selenium_scroll_into_view(element)               -> Result<(), String>
 __selenium_hover(element)                          -> Result<(), String>
@@ -557,9 +616,17 @@ __selenium_select_is_multiple(element)             -> Result<bool, String>
 __selenium_html(handle)                            -> Result<String, String>
 __selenium_screenshot(handle)                      -> Result<Vec<u8>, String>
 __selenium_execute_js(handle, script, args)        -> Result<String, String>
+__selenium_execute_async_js(handle, script, args, timeout_ms)
+                                                   -> Result<String, String>
+__selenium_drag_and_drop_offset(source, x, y)      -> Result<(), String>
+__selenium_screenshot_to_file(handle, path)        -> Result<(), String>
+__selenium_print_pdf(handle, path)                 -> Result<(), String>
+__selenium_set_download_dir(handle, path)          -> Result<(), String>
 __selenium_scroll_to(handle, x, y)                 -> Result<(), String>
 __selenium_quit(handle)                            -> Result<(), String>
 __selenium_capabilities(handle)                    -> Result<String, String>
+__selenium_capabilities_detailed(handle)           -> Result<String, String>
+__selenium_alert_present(handle)                   -> Result<bool, String>
 __selenium_get_cookies(handle)                     -> Result<String, String>
 __selenium_add_cookie(handle, name, value)         -> Result<(), String>
 __selenium_add_cookie_full(handle, name, value, domain, path, secure,

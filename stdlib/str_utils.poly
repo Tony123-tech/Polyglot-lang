@@ -263,3 +263,70 @@ pub fn starts_with_any(text: String, prefixes: Vec<String>) -> bool {
     }
     false
 }
+
+fn digit_value(ch: char) -> i64 {
+    if ch == '0' { return 0; }
+    if ch == '1' { return 1; }
+    if ch == '2' { return 2; }
+    if ch == '3' { return 3; }
+    if ch == '4' { return 4; }
+    if ch == '5' { return 5; }
+    if ch == '6' { return 6; }
+    if ch == '7' { return 7; }
+    if ch == '8' { return 8; }
+    if ch == '9' { return 9; }
+    return -1;
+}
+
+// Parse a decimal integer. Leading and trailing space is ignored, a leading
+// `-` is honoured, and parsing stops at the first non-digit. Values outside the
+// i64 range saturate at the bound instead of wrapping around, so a very long
+// digit string is still an answer and never a corrupt number.
+pub fn parse_i64(text: String) -> i64 {
+    let trimmed = text.trim().to_string();
+    let chars = trimmed.chars();
+    let mut index = 0;
+    let mut negative = false;
+    if index < chars.len() && chars[index] == '-' {
+        negative = true;
+        index = index + 1;
+    }
+    let mut value: i64 = 0;
+    let mut overflow = false;
+    while index < chars.len() {
+        let digit = digit_value(chars[index]);
+        if digit < 0 { break; }
+        if !overflow {
+            if value > (9223372036854775807 - digit) / 10 {
+                overflow = true;
+            } else {
+                value = value * 10 + digit;
+            }
+        }
+        index = index + 1;
+    }
+    if overflow {
+        if negative { return 0 - 9223372036854775807 - 1; }
+        return 9223372036854775807;
+    }
+    if negative { return 0 - value; }
+    return value;
+}
+
+// Characters from `start` (inclusive) to `stop` (exclusive), clamped to the
+// text. Counting is by character, not byte, so a multi-byte character before
+// the range does not shorten it.
+pub fn char_slice(text: String, start: i64, stop: i64) -> String {
+    let chars = text.chars();
+    let length = chars.len() as i64;
+    let mut from = start;
+    if from < 0 { from = 0; }
+    let mut to = stop;
+    if to > length { to = length; }
+    let mut out = String::new();
+    while from < to {
+        out = out + chars[from as usize].to_string();
+        from = from + 1;
+    }
+    out
+}
