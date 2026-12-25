@@ -98,9 +98,106 @@ pub fn error_kind(message: String) -> String {
     return "other".to_string();
 }
 
+// Structured form of a seam error, for callers that branch on kind and
+// retryability instead of parsing text.
+pub struct ErrorInfo {
+    info_kind: String,
+    info_detail: String,
+    info_retryable: bool,
+}
+
+impl ErrorInfo {
+    pub fn kind(&self) -> String {
+        return self.info_kind.clone();
+    }
+
+    pub fn detail(&self) -> String {
+        return self.info_detail.clone();
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        return self.info_retryable;
+    }
+
+    pub fn message(&self) -> String {
+        return self.info_kind.clone() + ": " + self.info_detail.clone();
+    }
+}
+
+// The message after the first `: `, with no kind prefix.
+pub fn error_detail(message: String) -> String {
+    let text = message.clone();
+    let chars = text.chars();
+    let mut index: i64 = 0;
+    while index < chars.len() as i64 {
+        if chars[index as usize] == ':' && index + 1 < chars.len() as i64 {
+            if chars[(index + 1) as usize] == ' ' {
+                return str_utils::char_slice(text, index + 2, chars.len() as i64);
+            }
+        }
+        index = index + 1;
+    }
+    return message;
+}
+
+pub fn error_info(message: String) -> ErrorInfo {
+    let kind = error_kind(message.clone());
+    return ErrorInfo {
+        info_kind: kind.clone(),
+        info_detail: error_detail(message.clone()),
+        info_retryable: is_retryable_error(kind),
+    };
+}
+
 pub fn is_retryable_error(kind: String) -> bool {
     let k = kind.trim().to_string();
-    return k == "timeout" || k == "detached" || k == "navigation" || k == "launch";
+    return k == "timeout" || k == "detached" || k == "navigation"
+        || k == "launch" || k == "intercepted";
+}
+
+// Undo `sl_json_escape`-style field escaping used by the cookie seam for
+// backslash, tab, newline and carriage return.
+fn sl_unescape_field(text: String) -> String {
+    let chars = text.chars();
+    let mut out = String::new();
+    let mut index: i64 = 0;
+    while index < chars.len() as i64 {
+        let piece = chars[index as usize];
+        if piece == '\\' && index + 1 < chars.len() as i64 {
+            let next = chars[(index + 1) as usize];
+            if next == 't' {
+                out = out + "\t".to_string();
+                index = index + 2;
+                continue;
+            }
+            if next == 'n' {
+                out = out + "\n".to_string();
+                index = index + 2;
+                continue;
+            }
+            if next == 'r' {
+                out = out + "\r".to_string();
+                index = index + 2;
+                continue;
+            }
+            if next == '\\' {
+                out = out + "\\".to_string();
+                index = index + 2;
+                continue;
+            }
+        }
+        out = out + piece.to_string();
+        index = index + 1;
+    }
+    return out;
+}
+
+// JSON string escape for text placed inside a generated script.
+fn sl_js_string(text: String) -> String {
+    let escaped = text.replace("\\".to_string(), "\\\\".to_string());
+    let quoted = escaped.replace("\"".to_string(), "\\\"".to_string());
+    let lines = quoted.replace("\n".to_string(), "\\n".to_string());
+    return "\"".to_string() + lines.replace("\r".to_string(), "\\r".to_string()) + "\"".to_string();
 }
 
 fn sl_lower(text: String) -> String {
@@ -505,6 +602,19 @@ impl By {
         return By { strategy: "shadow".to_string(), value: value };
     }
 
+    // Exact visible text, trimmed and compared against the element's own text.
+    pub fn text(value: String) -> By {
+        return By { strategy: "text_exact".to_string(), value: value };
+    }
+
+    // Accessible role plus accessible name, separated by a tab in the value.
+    pub fn role_name(role: String, name: String) -> By {
+        return By {
+            strategy: "role_name".to_string(),
+            value: role.clone() + "\t" + name.clone(),
+        };
+    }
+
     pub fn strategy_name(&self) -> String {
         return self.strategy.clone();
     }
@@ -557,8 +667,22 @@ impl By {
         if key == "shadow" || key == "shadow_css" {
             return Ok(By::shadow(value.clone()));
         }
+        if key == "text" || key == "text_exact" {
+            return Ok(By::text(value.clone()));
+        }
+        if key == "role_name" {
+            let tab = str_utils::find_char_index(value.clone(), "\t".to_string());
+            if tab.is_none() {
+                return Err("invalid: role_name needs a role and a name separated by a tab".to_string());
+            }
+            let at = tab.unwrap();
+            return Ok(By::role_name(
+                str_utils::char_slice(value.clone(), 0, at),
+                str_utils::char_slice(value.clone(), at + 1, value.chars().len() as i64),
+            ));
+        }
         return Err(format!(
-            "invalid: unknown selector strategy `{}`; use css, xpath, link_text, partial_link_text, tag_name, name, class_name, id, role, label, placeholder, test_id or shadow",
+            "invalid: unknown selector strategy `{}`; use css, xpath, link_text, partial_link_text, tag_name, name, class_name, id, role, role_name, label, placeholder, test_id, text or shadow",
             key
         ));
     }
@@ -624,6 +748,7 @@ pub struct BrowserConfig {
     disable_images: bool,
     profile: Option<String>,
     mobile_device: Option<String>,
+    unhandled_prompt: String,
 }
 
 impl BrowserConfig {
@@ -649,6 +774,7 @@ impl BrowserConfig {
             disable_images: false,
             profile: None,
             mobile_device: None,
+            unhandled_prompt: "".to_string(),
         }
     }
 
@@ -674,6 +800,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -699,6 +826,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -724,6 +852,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -749,6 +878,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -774,6 +904,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -799,6 +930,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -830,6 +962,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -856,6 +989,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -881,6 +1015,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -906,6 +1041,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -931,6 +1067,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -956,6 +1093,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -981,6 +1119,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -1006,6 +1145,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -1031,6 +1171,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -1056,6 +1197,7 @@ impl BrowserConfig {
             disable_images: value,
             profile: self.profile.clone(),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -1081,6 +1223,7 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: Some(value),
             mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
         }
     }
 
@@ -1106,6 +1249,36 @@ impl BrowserConfig {
             disable_images: self.disable_images,
             profile: self.profile.clone(),
             mobile_device: Some(value),
+            unhandled_prompt: self.unhandled_prompt.clone(),
+        }
+    }
+
+    // What the browser does with an alert when the page asks for a new
+    // command: "dismiss", "accept" or "ignore". An empty value keeps the
+    // driver default.
+    pub fn with_unhandled_prompt(&self, value: String) -> BrowserConfig {
+        return BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: value,
         }
     }
 
@@ -1190,6 +1363,14 @@ impl BrowserConfig {
     pub fn get_mobile_device(&self) -> Option<String> {
         return self.mobile_device.clone();
     }
+
+    pub fn get_unhandled_prompt(&self) -> Option<String> {
+        if self.unhandled_prompt.trim().len() == 0 {
+            let missing: Option<String> = None;
+            return missing;
+        }
+        return Some(self.unhandled_prompt.clone());
+    }
 }
 
 // -- browser --------------------------------------------------------------
@@ -1254,6 +1435,15 @@ impl Browser {
         if config.implicit_wait_ms < 0 {
             return Err("invalid: the implicit wait cannot be negative".to_string());
         }
+        let prompt_behavior = sl_lower(config.unhandled_prompt.trim().to_string());
+        if !(prompt_behavior == "" || prompt_behavior == "dismiss"
+            || prompt_behavior == "accept" || prompt_behavior == "ignore")
+        {
+            return Err(format!(
+                "invalid: unknown unhandled prompt behavior `{}`; use dismiss, accept or ignore",
+                config.unhandled_prompt
+            ));
+        }
         let proxy = match config.proxy.clone() {
             Some(text) => text,
             None => String::new(),
@@ -1287,6 +1477,7 @@ impl Browser {
             config.disable_images,
             config.profile.clone().unwrap_or("".to_string()),
             config.mobile_device.clone().unwrap_or("".to_string()),
+            prompt_behavior,
         )?;
         Ok(Browser {
             slot: slot,
@@ -1514,6 +1705,62 @@ impl Browser {
             Err(e) => return Err(e),
         };
         return json_text::parse(text);
+    }
+
+    // Run a script with real JSON values as arguments: numbers stay numbers,
+    // booleans stay booleans, objects and arrays arrive as objects and arrays.
+    // `args_json` must be a JSON array, for example `[1, true, {"a": 2}]`.
+    pub fn execute_js_typed(&self, script: String, args_json: String) -> Result<String, String> {
+        if script.trim().len() == 0 {
+            return Err("invalid: the script is empty".to_string());
+        }
+        return __selenium_execute_js_typed(self.slot, script, args_json);
+    }
+
+    pub fn execute_js_json_typed(&self, script: String, args_json: String) -> Result<Json, String> {
+        let text = self.execute_js_typed(script, args_json)?;
+        return json_text::parse(text);
+    }
+
+    // Block requests whose url matches a Chrome DevTools pattern, such as
+    // `*://ads.example/*`. Chromium only: Firefox returns `unsupported`.
+    pub fn block_urls(&self, patterns: Vec<String>) -> Result<(), String> {
+        if patterns.len() == 0 {
+            return Err("invalid: the url pattern list is empty".to_string());
+        }
+        let mut cleaned: Vec<String> = Vec::new();
+        for item in patterns {
+            let trimmed = item.trim().to_string();
+            if trimmed.len() == 0 {
+                return Err("invalid: a url pattern is empty".to_string());
+            }
+            cleaned.push(trimmed);
+        }
+        return __selenium_block_urls(self.slot, cleaned);
+    }
+
+    // The last few module actions (navigation, lookups, clicks, scripts), as
+    // short text lines, for error reports. A non-positive limit returns all
+    // kept lines.
+    pub fn recent_actions(&self, limit: i64) -> Result<Vec<String>, String> {
+        return __selenium_recent_actions(self.slot, limit);
+    }
+
+    // Accessibility tree as simple `- role "name"` lines for the current page.
+    pub fn aria_snapshot(&self) -> Result<Vec<String>, String> {
+        let text = __selenium_aria_snapshot(self.slot)?;
+        let document = json_text::parse(text)?;
+        let mut out: Vec<String> = Vec::new();
+        let mut index: i64 = 0;
+        while json_text::at(document.clone(), index).is_some() {
+            let item = json_text::at(document.clone(), index).unwrap();
+            match json_text::as_text(item) {
+                Some(line) => out.push(line),
+                None => {}
+            }
+            index = index + 1;
+        }
+        return Ok(out);
     }
 
     pub fn execute_cdp(&self, command: String, params_json: String) -> Result<String, String> {
@@ -1764,8 +2011,11 @@ impl Browser {
     // is case-insensitive, so `"Select"` and `"select"` agree.
     pub fn supports(&self, feature: String) -> bool {
         let wanted = sl_lower(feature.trim().to_string());
-        if wanted == "cdp" {
+        if wanted == "cdp" || wanted == "performance_logs" || wanted == "url_blocking" {
             return self.browser_kind == "chrome" || self.browser_kind == "edge";
+        }
+        if wanted == "console_logs" || wanted == "downloads" {
+            return sl_is_supported(self.browser_kind.clone());
         }
         match self.capabilities() {
             Ok(caps) => {
@@ -1783,25 +2033,31 @@ impl Browser {
     }
 
     // -- cookies ------------------------------------------------------------
-    // One `Cookie` per cookie the browser reports. The seam sends one cookie
-    // per line with tab-separated fields; a value that contains a tab or a
-    // newline cannot come back intact.
+    // One `Cookie` per cookie the browser reports. Fields are escaped for tab
+    // and newline, so those characters survive in values; the eighth field is
+    // the SameSite policy when the driver provides it.
     pub fn cookies(&self) -> Result<Vec<Cookie>, String> {
         let text = __selenium_get_cookies(self.slot)?;
         let mut out: Vec<Cookie> = Vec::new();
         for line in sl_split_lines(text) {
-            let fields = sl_split_tabs(line);
+            let fields = sl_split_tabs_keep(line);
             if fields.len() < 7 {
                 continue;
             }
+            let same_site = if fields.len() > 7 {
+                sl_unescape_field(fields[7].clone())
+            } else {
+                String::new()
+            };
             out.push(Cookie {
-                cookie_name: fields[0].clone(),
-                cookie_value: fields[1].clone(),
-                cookie_domain: fields[2].clone(),
-                cookie_path: fields[3].clone(),
+                cookie_name: sl_unescape_field(fields[0].clone()),
+                cookie_value: sl_unescape_field(fields[1].clone()),
+                cookie_domain: sl_unescape_field(fields[2].clone()),
+                cookie_path: sl_unescape_field(fields[3].clone()),
                 cookie_secure: fields[4].trim() == "true",
                 cookie_http_only: fields[5].trim() == "true",
                 cookie_expiry_sec: sl_parse_i64(fields[6].trim().to_string()),
+                cookie_same_site: same_site,
             });
         }
         return Ok(out);
@@ -1854,6 +2110,57 @@ impl Browser {
         return __selenium_add_cookie_full(
             self.slot, name, value, domain, path, secure, http_only, expiry_sec,
         );
+    }
+
+    // Add a cookie with a SameSite policy: `Strict`, `Lax`, `None` or empty.
+    pub fn add_cookie_same_site(
+        &self,
+        name: String,
+        value: String,
+        domain: String,
+        path: String,
+        secure: bool,
+        http_only: bool,
+        expiry_sec: i64,
+        same_site: String,
+    ) -> Result<(), String> {
+        if name.trim().len() == 0 {
+            return Err("invalid: the cookie name is empty".to_string());
+        }
+        if expiry_sec < 0 {
+            return Err("invalid: the cookie expiry cannot be negative".to_string());
+        }
+        let key = sl_lower(same_site.trim().to_string());
+        let mut canonical = String::new();
+        if key == "strict" {
+            canonical = "Strict".to_string();
+        } else if key == "lax" {
+            canonical = "Lax".to_string();
+        } else if key == "none" {
+            canonical = "None".to_string();
+        } else if key.len() > 0 {
+            return Err("invalid: same_site must be Strict, Lax, None or empty".to_string());
+        }
+        return __selenium_add_cookie_same_site(
+            self.slot,
+            name,
+            value,
+            domain,
+            path,
+            secure,
+            http_only,
+            expiry_sec,
+            canonical,
+        );
+    }
+
+    // Cookie copy with its value hidden, for logs and error reports.
+    pub fn cookies_redacted(&self) -> Result<Vec<Cookie>, String> {
+        let mut out: Vec<Cookie> = Vec::new();
+        for cookie in self.cookies()? {
+            out.push(cookie.redacted());
+        }
+        return Ok(out);
     }
 
     pub fn delete_cookie(&self, name: String) -> Result<(), String> {
@@ -1967,37 +2274,55 @@ impl Browser {
             return Err("invalid: the frame index cannot be negative".to_string());
         }
         let frame_handle = __selenium_switch_frame(self.slot, index)?;
+        let path = __selenium_frame_path(self.slot).unwrap_or("".to_string());
         return Ok(Frame {
             browser_slot: self.slot,
             index: frame_handle,
             timeout_sec: self.default_timeout_sec,
+            path: path,
         });
     }
 
+    // Switch by the frame's name or id attribute, using the driver directly.
     pub fn switch_to_frame_by_name(&self, name: String) -> Result<Frame, String> {
         let cleaned = name.trim().to_string();
         if cleaned.len() == 0 {
             return Err("invalid: the frame name is empty".to_string());
         }
-        let script = format!(
-            "var f = window.frames['{}']; if(!f) return '-1'; for(var i=0;i<window.frames.length;i++){ if(window.frames[i]===f) return String(i); } return '-1';",
-            cleaned
-        );
-        let result = self.execute_js(script, None)?;
-        let index = sl_parse_i64(result);
-        if index < 0 {
-            return Err("invalid: no frame with that name".to_string());
-        }
-        return self.switch_to_frame(index);
+        let _depth = __selenium_switch_frame_name(self.slot, cleaned)?;
+        let path = __selenium_frame_path(self.slot).unwrap_or("".to_string());
+        return Ok(Frame {
+            browser_slot: self.slot,
+            index: 0,
+            timeout_sec: self.default_timeout_sec,
+            path: path,
+        });
     }
 
     pub fn switch_to_frame_by_element(&self, element: Element) -> Result<Frame, String> {
         let index = __selenium_switch_frame_by_element(self.slot, element.slot)?;
+        let path = __selenium_frame_path(self.slot).unwrap_or("".to_string());
         return Ok(Frame {
             browser_slot: self.slot,
             index: index,
             timeout_sec: self.default_timeout_sec,
+            path: path,
         });
+    }
+
+    // Number of frames currently entered, from the top document.
+    pub fn frame_depth(&self) -> Result<i64, String> {
+        return __selenium_frame_depth(self.slot);
+    }
+
+    // The current frame path as saved context lines (`i:0`, `n:name`).
+    pub fn frame_path(&self) -> Result<String, String> {
+        return __selenium_frame_path(self.slot);
+    }
+
+    // Return to the top document, then enter each frame in the path again.
+    pub fn restore_frame_path(&self, path: String) -> Result<i64, String> {
+        return __selenium_restore_frame_path(self.slot, path);
     }
 
     pub fn switch_to_default_content(&self) -> Result<(), String> {
@@ -2121,9 +2446,17 @@ impl Browser {
         index: i64,
         op: fn() -> Result<(), String>,
     ) -> Result<(), String> {
+        let previous = __selenium_frame_path(self.slot).unwrap_or("".to_string());
         self.switch_to_frame(index)?;
         let outcome = op();
-        let restored = self.switch_to_default_content();
+        let restored = if previous.trim().len() > 0 {
+            match __selenium_restore_frame_path(self.slot, previous) {
+                Ok(_value) => Ok(()),
+                Err(problem) => Err(problem),
+            }
+        } else {
+            self.switch_to_default_content()
+        };
         match outcome {
             Ok(_) => return restored,
             Err(error) => return Err(error),
@@ -2488,6 +2821,87 @@ impl Browser {
         });
     }
 
+    // Exact visible text, trimmed. Unlike `find_by_text`, "Save" does not
+    // match "Save changes".
+    pub fn find_by_text_exact(&self, text: String) -> Result<Element, String> {
+        return self.find_by_text_exact_within(text, self.default_timeout_sec);
+    }
+
+    pub fn find_by_text_exact_within(&self, text: String, timeout_sec: i64) -> Result<Element, String> {
+        let cleaned = text.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the text to find is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let element_handle = __selenium_find_by_text_exact(self.slot, cleaned.clone(), timeout_sec * 1000)?;
+        return Ok(Element {
+            slot: element_handle,
+            selector: cleaned,
+            strategy: "text_exact".to_string(),
+            timeout_sec: timeout_sec,
+        });
+    }
+
+    pub fn find_all_by_text_exact(&self, text: String) -> Result<Vec<Element>, String> {
+        return self.find_all_by_text_exact_within(text, self.default_timeout_sec);
+    }
+
+    pub fn find_all_by_text_exact_within(&self, text: String, timeout_sec: i64) -> Result<Vec<Element>, String> {
+        let cleaned = text.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the text to find is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let handles = __selenium_find_all_by_text_exact(self.slot, cleaned.clone(), timeout_sec * 1000)?;
+        return Ok(sl_elements_from_handles(handles, "text_exact".to_string(), cleaned, timeout_sec));
+    }
+
+    // Regular-expression text lookup: `[0-9]+ items` matches "12 items".
+    pub fn find_by_text_matches_within(&self, pattern: String, timeout_sec: i64) -> Result<Element, String> {
+        let cleaned = pattern.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the text pattern is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let element_handle = __selenium_find_by_text_matches(self.slot, cleaned.clone(), timeout_sec * 1000)?;
+        return Ok(Element {
+            slot: element_handle,
+            selector: cleaned,
+            strategy: "text_matches".to_string(),
+            timeout_sec: timeout_sec,
+        });
+    }
+
+    pub fn find_all_by_text_matches(&self, pattern: String) -> Result<Vec<Element>, String> {
+        return self.find_all_by_text_matches_within(pattern, self.default_timeout_sec);
+    }
+
+    pub fn find_all_by_text_matches_within(&self, pattern: String, timeout_sec: i64) -> Result<Vec<Element>, String> {
+        let cleaned = pattern.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the text pattern is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let handles = __selenium_find_all_by_text_matches(self.slot, cleaned.clone(), timeout_sec * 1000)?;
+        return Ok(sl_elements_from_handles(handles, "text_matches".to_string(), cleaned, timeout_sec));
+    }
+
+    pub fn find_by_role_name(&self, role: String, name: String) -> Result<Element, String> {
+        return self.find(By::role_name(role, name));
+    }
+
+    pub fn find_all_by_role_name(&self, role: String, name: String) -> Result<Vec<Element>, String> {
+        return self.find_all(By::role_name(role, name));
+    }
+
     pub fn find_all_by_text(&self, text: String) -> Result<Vec<Element>, String> {
         return self.find_all_by_text_within(text, self.default_timeout_sec);
     }
@@ -2593,15 +3007,28 @@ impl Browser {
         let mut index: i64 = 0;
         while index < cookies.len() as i64 {
             let cookie = cookies[index as usize].clone();
-            let ignored = self.add_cookie_full(
-                cookie.name(),
-                cookie.value(),
-                cookie.domain(),
-                cookie.path(),
-                cookie.is_secure(),
-                cookie.is_http_only(),
-                cookie.expiry_sec(),
-            );
+            let ignored = if cookie.same_site().len() > 0 {
+                self.add_cookie_same_site(
+                    cookie.name(),
+                    cookie.value(),
+                    cookie.domain(),
+                    cookie.path(),
+                    cookie.is_secure(),
+                    cookie.is_http_only(),
+                    cookie.expiry_sec(),
+                    cookie.same_site(),
+                )
+            } else {
+                self.add_cookie_full(
+                    cookie.name(),
+                    cookie.value(),
+                    cookie.domain(),
+                    cookie.path(),
+                    cookie.is_secure(),
+                    cookie.is_http_only(),
+                    cookie.expiry_sec(),
+                )
+            };
             index = index + 1;
         }
         return Ok(());
@@ -2629,6 +3056,51 @@ impl Browser {
 
     pub fn wait_for_css_count(&self, selector: String, count: i64, timeout_sec: i64) -> Result<Vec<Element>, String> {
         return self.wait_for_count_within(selector, count, timeout_sec);
+    }
+
+    // Wait until the selector exists and its box stops moving: two reads of the
+    // box 100 ms apart agree, the document is complete and no tracked request
+    // is in flight. Good before clicking an element that animates into place.
+    pub fn wait_for_css_settled(&self, selector: String) -> Result<Element, String> {
+        return self.wait_for_css_settled_within(selector, self.default_timeout_sec);
+    }
+
+    pub fn wait_for_css_settled_within(&self, selector: String, timeout_sec: i64) -> Result<Element, String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the css selector is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        let mut previous = "MISSING".to_string();
+        let mut stable = 0;
+        let script = "if(document.readyState!=='complete') return 'BUSY'; if(typeof window.__polyglot_inflight==='number' && window.__polyglot_inflight>0) return 'BUSY'; var e=document.querySelector(arguments[0]); if(!e) return 'MISSING'; var r=e.getBoundingClientRect(); return [r.x,r.y,r.width,r.height].join(',');".to_string();
+        while elapsed < deadline {
+            match self.execute_js(script.clone(), Some(vec![cleaned.clone()])) {
+                Ok(value) => {
+                    let text = value.trim().to_string();
+                    if text != "" && text != "MISSING" && text != "BUSY" && text == previous {
+                        stable = stable + 1;
+                        if stable >= 1 {
+                            return self.wait_for_css_within(cleaned.clone(), timeout_sec);
+                        }
+                    } else {
+                        stable = 0;
+                    }
+                    previous = text;
+                }
+                Err(_) => { previous = "MISSING".to_string(); stable = 0; }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err(format!("timeout: the css selector did not settle within {} seconds", timeout_sec));
     }
 
     pub fn wait_for_text(&self, text: String, timeout_sec: i64) -> Result<(), String> {
@@ -2802,6 +3274,26 @@ impl Browser {
         return Err("timeout: css value did not match".to_string());
     }
 
+    // Wait until the input at `selector` has the expected value.
+    pub fn wait_for_value(&self, selector: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC { return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC)); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "var e=document.querySelector(arguments[0]); if(!e) return 'MISSING'; if(e.value===undefined) return 'MISSING'; return String(e.value);".to_string();
+            match self.execute_js(script, Some(vec![cleaned.clone()])) {
+                Ok(actual) => { if actual == value { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: the value did not match".to_string());
+    }
+
     pub fn wait_for_clickable(&self, selector: String, timeout_sec: i64) -> Result<Element, String> {
         return self.wait_for_css_clickable_within(selector, timeout_sec);
     }
@@ -2906,6 +3398,38 @@ impl Browser {
         return Err("timeout: url did not change".to_string());
     }
 
+    // Wait until the url leaves `old_url` and the new document reports
+    // complete, sharing one timeout for both steps.
+    pub fn wait_for_navigation(&self, old_url: String, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC { return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC)); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        let mut changed = false;
+        while elapsed < deadline {
+            match self.current_url() {
+                Ok(url) => { if url != old_url { changed = true; break; } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        if !changed {
+            return Err(format!("timeout: the url did not change from {} within {} seconds", old_url, timeout_sec));
+        }
+        let remaining_ms = deadline - elapsed;
+        let remaining_sec = if remaining_ms <= 0 { 1 } else { (remaining_ms + 999) / 1000 };
+        return self.wait_page_ready_within(remaining_sec);
+    }
+
+    // Click an element that starts a navigation, then wait for the new url and
+    // a complete document. One timeout covers click, url change and load.
+    pub fn click_and_wait_navigation(&self, element: Element, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC { return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC)); }
+        return __selenium_click_and_wait_navigation(element.slot, timeout_sec * 1000);
+    }
+
     pub fn wait_for_load_complete(&self, timeout_sec: i64) -> Result<(), String> {
         return self.wait_for_ready_state("complete".to_string(), timeout_sec);
     }
@@ -2935,7 +3459,7 @@ impl Browser {
     pub fn wait_for_network_idle(&self, timeout_sec: i64) -> Result<(), String> {
         if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
         if timeout_sec > SL_MAX_TIMEOUT_SEC { return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC)); }
-        let script = "if(document.readyState!=='complete') return 'busy'; var n=0; try { n = performance.getEntriesByType('resource').length; } catch(e) { n = 0; } return String(n);".to_string();
+        let script = "if(document.readyState!=='complete') return 'busy'; if(typeof window.__polyglot_inflight==='number' && window.__polyglot_inflight>0) return 'busy'; var n=0; try { n = performance.getEntriesByType('resource').length; } catch(e) { n = 0; } return String(n);".to_string();
         let deadline = timeout_sec * 1000;
         let mut elapsed: i64 = 0;
         let mut last_count: i64 = -1;
@@ -3184,16 +3708,16 @@ impl Browser {
         return Ok(sl_elements_from_handles(handles, "shadow".to_string(), "shadow".to_string(), self.default_timeout_sec));
     }
     pub fn get_aria_role(&self, element: Element) -> Result<String, String> {
-        return element.get_attribute("role".to_string());
+        return element.get_aria_role();
     }
     pub fn get_accessible_name(&self, element: Element) -> Result<String, String> {
-        let script = "var e=arguments[0]===null?null:arguments[0];".to_string();
-        // best effort: aria-label or text
-        match element.get_attribute("aria-label".to_string()) {
-            Ok(value) => { if value.trim().len() > 0 { return Ok(value); } }
-            Err(_) => {}
-        }
-        return element.get_text_trimmed();
+        return element.get_accessible_name();
+    }
+
+    // Drop every element handle kept for this browser. Existing Element values
+    // become detached; use it after a large scrape to free memory.
+    pub fn release_all_elements(&self) -> Result<(), String> {
+        return __selenium_release_all(self.slot);
     }
 
     // ---- F: regex integration --------------------------------------------
@@ -3255,8 +3779,7 @@ impl Browser {
         return Err("timeout: title did not match".to_string());
     }
     pub fn find_by_text_matches(&self, pattern: String) -> Result<Element, String> {
-        // best-effort: treat pattern as text
-        return self.find_by_text(pattern);
+        return self.find_by_text_matches_within(pattern, self.default_timeout_sec);
     }
 
     // ---- Element-level convenience (D) passthroughs on Browser? keep Element separate ----
@@ -3286,9 +3809,16 @@ impl Browser {
         }
         let deadline = timeout_sec * 1000;
         let mut elapsed: i64 = 0;
+        let mut last_size: i64 = -1;
         while elapsed < deadline {
             if fs::is_file(cleaned.clone()) {
-                return Ok(());
+                let size = fs::metadata_size(cleaned.clone()).unwrap_or(0);
+                if last_size >= 0 && size == last_size {
+                    return Ok(());
+                }
+                last_size = size;
+            } else {
+                last_size = -1;
             }
             time::sleep_blocking_ms(100);
             elapsed = elapsed + 100;
@@ -3299,42 +3829,54 @@ impl Browser {
         return Err("timeout: the download did not appear".to_string());
     }
 
-    // Save every cookie through the real cookie list, so HttpOnly cookies and
-    // their domain, path, secure flag and expiry survive. Web storage and the
-    // page origin go in the same JSON file.
+    // Save every cookie through the real cookie list, so HttpOnly cookies,
+    // SameSite and their domain, path, secure flag and expiry survive. Web
+    // storage and the page origin go in the same JSON file. The file is written
+    // with private permissions because it holds live session secrets.
     pub fn save_session(&self, path: String) -> Result<(), String> {
         let cleaned = path.trim().to_string();
         if cleaned.len() == 0 {
             return Err("invalid: the session path is empty".to_string());
         }
-        let cookies = self.cookies()?;
-        let mut args: Vec<String> = Vec::new();
-        for cookie in cookies {
-            args.push(cookie.name());
-            args.push(cookie.value());
-            args.push(cookie.domain());
-            args.push(cookie.path());
-            if cookie.is_secure() {
-                args.push("true".to_string());
-            } else {
-                args.push("false".to_string());
-            }
-            if cookie.is_http_only() {
-                args.push("true".to_string());
-            } else {
-                args.push("false".to_string());
-            }
-            args.push(cookie.expiry_sec().to_string());
-        }
-        let script = "var out={origin:location.origin,cookies:[],localStorage:{},sessionStorage:{}};for(var i=0;i+6<arguments.length;i+=7){out.cookies.push({name:arguments[i],value:arguments[i+1],domain:arguments[i+2],path:arguments[i+3],secure:arguments[i+4]==='true',httpOnly:arguments[i+5]==='true',expiry:Number(arguments[i+6])});}for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
-        let text = self.execute_js(script, Some(args))?;
-        fs::write_text(cleaned, text)?;
-        return Ok(());
+        let text = sl_session_snapshot(self)?;
+        return __selenium_write_private(cleaned, text);
     }
 
-    // Restore cookies and web storage from a file written by `save_session`.
-    // Refuses a file from another origin, and refuses the old string-cookie
-    // format instead of guessing what it meant.
+    // Save several origins in one file. Each url is opened in turn, so its
+    // cookies and web storage are captured under that origin. Prefer this when
+    // a login spans a main site and an auth or API origin.
+    pub fn save_session_multi(&self, path: String, urls: Vec<String>) -> Result<(), String> {
+        let cleaned = path.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the session path is empty".to_string());
+        }
+        if urls.len() == 0 {
+            return Err("invalid: the url list is empty".to_string());
+        }
+        let mut entries = String::new();
+        for item in urls {
+            let target = item.trim().to_string();
+            if target.len() == 0 {
+                return Err("invalid: a session url is empty".to_string());
+            }
+            if !sl_url_allowed(target.clone()) {
+                return Err("unsupported: only http://, https://, file:// and about:blank urls are navigated to".to_string());
+            }
+            self.navigate_to(target.clone())?;
+            let _ready = self.wait_page_ready();
+            let snapshot = sl_session_snapshot(self)?;
+            if entries.len() > 0 {
+                entries = entries + ",";
+            }
+            entries = entries + "{\"url\":" + sl_json_escape(target.clone()) + ",\"snapshot\":" + sl_json_escape(snapshot) + "}";
+        }
+        let body = "{\"format\":\"polyglot-session-multi\",\"pages\":[" + entries + "]}";
+        return __selenium_write_private(cleaned, body);
+    }
+
+    // Restore cookies and web storage from a file written by `save_session`
+    // or `save_session_multi`. Refuses a file from another origin, and refuses
+    // the old string-cookie format instead of guessing what it meant.
     pub fn load_session(&self, path: String) -> Result<(), String> {
         let cleaned = path.trim().to_string();
         if cleaned.len() == 0 {
@@ -3342,48 +3884,29 @@ impl Browser {
         }
         let text = fs::read_text(cleaned)?;
         let document = json_text::parse(text.clone())?;
-        let origin_value = match json_text::get(document.clone(), "origin".to_string()) {
-            Some(value) => match json_text::as_text(value) {
-                Some(found) => found,
-                None => String::new(),
-            },
-            None => String::new(),
-        };
-        if origin_value.trim().len() > 0 {
-            let current_origin = sl_origin(self.current_url()?);
-            if current_origin.len() > 0 && current_origin != origin_value {
-                return Err(format!(
-                    "invalid: session was saved for origin {} but the current origin is {}",
-                    origin_value, current_origin
-                ));
+        let pages = json_text::get(document.clone(), "pages".to_string());
+        match pages {
+            Some(value) => {
+                if json_text::value_name(value.clone()) == "array" {
+                    let mut index: i64 = 0;
+                    while json_text::at(value.clone(), index).is_some() {
+                        let page = json_text::at(value.clone(), index).unwrap();
+                        let url = sl_json_opt_text(Some(page.clone()), "url".to_string());
+                        let snapshot = sl_json_opt_text(Some(page), "snapshot".to_string());
+                        if url.trim().len() == 0 || snapshot.trim().len() == 0 {
+                            return Err("invalid: a session page entry is incomplete".to_string());
+                        }
+                        self.navigate_to(url)?;
+                        let inner = json_text::parse(snapshot)?;
+                        let _applied = sl_apply_session_snapshot(self, inner)?;
+                        index = index + 1;
+                    }
+                    return Ok(());
+                }
             }
+            None => {}
         }
-        let items = sl_cookie_items(json_text::get(document.clone(), "cookies".to_string()))?;
-        for item in items {
-            let name = sl_json_opt_text(Some(item.clone()), "name".to_string());
-            if name.len() == 0 {
-                return Err("invalid: session file has a cookie with no name".to_string());
-            }
-            let cookie_value = sl_json_opt_text(Some(item.clone()), "value".to_string());
-            let domain = sl_json_opt_text(Some(item.clone()), "domain".to_string());
-            let cookie_path = sl_json_opt_text(Some(item.clone()), "path".to_string());
-            let secure = sl_json_opt_bool(Some(item.clone()), "secure".to_string());
-            let http_only = sl_json_opt_bool(Some(item.clone()), "httpOnly".to_string());
-            let expiry = sl_json_opt_i64(Some(item), "expiry".to_string());
-            self.add_cookie_full(
-                name, cookie_value, domain, cookie_path, secure, http_only, expiry,
-            )?;
-        }
-        let local_script = "var d=JSON.parse(arguments[0]);for(var k in d){localStorage.setItem(k,d[k]);}return '';".to_string();
-        let local_payload = sl_storage_payload(json_text::get(document.clone(), "localStorage".to_string()));
-        if local_payload.len() > 0 {
-            let ignored = self.execute_js(local_script, Some(vec![local_payload]))?;
-        }
-        let session_script = "var d=JSON.parse(arguments[0]);for(var k in d){sessionStorage.setItem(k,d[k]);}return '';".to_string();
-        let session_payload = sl_storage_payload(json_text::get(document.clone(), "sessionStorage".to_string()));
-        if session_payload.len() > 0 {
-            let ignored = self.execute_js(session_script, Some(vec![session_payload]))?;
-        }
+        let _applied = sl_apply_session_snapshot(self, document)?;
         return Ok(());
     }
 
@@ -3482,6 +4005,43 @@ impl Element {
 
     pub fn click(&self) -> Result<(), String> {
         return sl_click(self.slot);
+    }
+
+    // Click an element that starts a navigation and wait for the new page.
+    pub fn click_and_wait_navigation(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        return __selenium_click_and_wait_navigation(self.slot, timeout_sec * 1000);
+    }
+
+    // Run a script with this element as `arguments[0]`; string args follow.
+    pub fn execute_js(&self, script: String, args: Option<Vec<String>>) -> Result<String, String> {
+        if script.trim().len() == 0 {
+            return Err("invalid: the script is empty".to_string());
+        }
+        let passed: Vec<String> = match args {
+            Some(values) => values,
+            None => Vec::new(),
+        };
+        return __selenium_execute_js_element(self.slot, script, passed);
+    }
+
+    // Same, with JSON values as the following arguments.
+    pub fn execute_js_typed(&self, script: String, args_json: String) -> Result<String, String> {
+        if script.trim().len() == 0 {
+            return Err("invalid: the script is empty".to_string());
+        }
+        return __selenium_execute_js_element_typed(self.slot, script, args_json);
+    }
+
+    // Release this handle from the browser registry when it is no longer
+    // needed. The handle becomes detached; the caller keeps using the index.
+    pub fn release(&self) -> Result<(), String> {
+        return __selenium_release(self.slot);
     }
 
     pub fn type_text(&self, text: String) -> Result<(), String> {
@@ -3610,6 +4170,22 @@ impl Element {
         return __selenium_upload(self.slot, cleaned);
     }
 
+    // Upload several files to a multiple file input in one go.
+    pub fn upload_files(&self, paths: Vec<String>) -> Result<(), String> {
+        if paths.len() == 0 {
+            return Err("invalid: the upload path list is empty".to_string());
+        }
+        let mut cleaned: Vec<String> = Vec::new();
+        for item in paths {
+            let trimmed = item.trim().to_string();
+            if trimmed.len() == 0 {
+                return Err("invalid: the upload path is empty".to_string());
+            }
+            cleaned.push(trimmed);
+        }
+        return __selenium_upload_files(self.slot, cleaned);
+    }
+
     pub fn right_click(&self) -> Result<(), String> {
         return __selenium_right_click(self.slot);
     }
@@ -3667,6 +4243,76 @@ impl Element {
             return Err("invalid: the timeout must be a positive number of seconds".to_string());
         }
         return __selenium_wait_text(self.slot, cleaned, timeout_sec * 1000);
+    }
+
+    // Element-scoped attribute waits: the attribute must equal (or contain)
+    // the wanted text. A missing element or attribute keeps polling.
+    pub fn wait_until_attribute(&self, name: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = name.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the attribute name is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_attribute(cleaned.clone()) {
+                Ok(actual) => { if actual == value { return Ok(()); } }
+                Err(problem) => { let kind = error_kind(problem); if kind == "detached" { return Err("detached: the element left the document".to_string()); } }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: attribute did not match".to_string());
+    }
+
+    pub fn wait_until_attribute_contains(&self, name: String, fragment: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = name.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the attribute name is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_attribute(cleaned.clone()) {
+                Ok(actual) => { if sl_contains(actual, fragment.clone()) { return Ok(()); } }
+                Err(problem) => { let kind = error_kind(problem); if kind == "detached" { return Err("detached: the element left the document".to_string()); } }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: attribute did not contain the text".to_string());
+    }
+
+    pub fn wait_until_property(&self, name: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = name.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the property name is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_property(cleaned.clone()) {
+                Ok(actual) => { if actual == value { return Ok(()); } }
+                Err(problem) => { let kind = error_kind(problem); if kind == "detached" { return Err("detached: the element left the document".to_string()); } }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: property did not match".to_string());
+    }
+
+    pub fn wait_until_css_value(&self, name: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = name.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css property name is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_css_value(cleaned.clone()) {
+                Ok(actual) => { if actual.trim() == value.trim() { return Ok(()); } }
+                Err(problem) => { let kind = error_kind(problem); if kind == "detached" { return Err("detached: the element left the document".to_string()); } }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: css value did not match".to_string());
     }
 
     // Immediate check of the same condition `wait_until_stale` waits for.
@@ -3727,13 +4373,13 @@ impl Element {
     // ---- A: aliases -------------------------------------------------------
     pub fn get_tag_name(&self) -> Result<String, String> { return self.tag_name(); }
     pub fn get_dom_attribute(&self, name: String) -> Result<String, String> { return self.get_attribute(name); }
-    pub fn get_aria_role(&self) -> Result<String, String> { return self.get_attribute("role".to_string()); }
+    // Accessible role and name as a browser would compute them: explicit role,
+    // implicit tag role, aria-labelledby, aria-label, associated labels, alt.
+    pub fn get_aria_role(&self) -> Result<String, String> {
+        return __selenium_aria_role(self.slot);
+    }
     pub fn get_accessible_name(&self) -> Result<String, String> {
-        match self.get_attribute("aria-label".to_string()) {
-            Ok(value) => { if value.trim().len() > 0 { return Ok(value); } }
-            Err(_) => {}
-        }
-        return self.get_text_trimmed();
+        return __selenium_accessible_name(self.slot);
     }
 
     // ---- B: element waits -------------------------------------------------
@@ -3937,11 +4583,34 @@ pub struct Frame {
     browser_slot: i64,
     index: i64,
     timeout_sec: i64,
+    path: String,
 }
 
 impl Frame {
     pub fn frame_index(&self) -> i64 {
         return self.index;
+    }
+
+    // The saved path of this frame, for a later `restore()` or
+    // `Browser::restore_frame_path`.
+    pub fn saved_path(&self) -> String {
+        return self.path.clone();
+    }
+
+    // Re-enter this frame after another switch or a page change.
+    pub fn restore(&self) -> Result<(), String> {
+        let _depth = __selenium_restore_frame_path(self.browser_slot, self.path.clone())?;
+        return Ok(());
+    }
+
+    pub fn depth(&self) -> i64 {
+        let mut count: i64 = 0;
+        for line in sl_split_lines(self.path.clone()) {
+            if line.trim().len() > 0 {
+                count = count + 1;
+            }
+        }
+        return count;
     }
 
     pub fn find(&self, by: By) -> Result<Element, String> {
@@ -4089,6 +4758,7 @@ pub struct Cookie {
     cookie_secure: bool,
     cookie_http_only: bool,
     cookie_expiry_sec: i64,
+    cookie_same_site: String,
 }
 
 impl Cookie {
@@ -4119,6 +4789,110 @@ impl Cookie {
     pub fn expiry_sec(&self) -> i64 {
         return self.cookie_expiry_sec;
     }
+
+    pub fn same_site(&self) -> String {
+        return self.cookie_same_site.clone();
+    }
+
+    // Copy with the value hidden, for logs and error reports.
+    pub fn redacted(&self) -> Cookie {
+        let mut copy = self.clone();
+        copy.cookie_value = "<redacted>".to_string();
+        return copy;
+    }
+}
+
+pub fn redact_cookie(cookie: Cookie) -> Cookie {
+    return cookie.redacted();
+}
+
+// Snapshot one page for a session file: cookies with every field, the origin,
+// localStorage and sessionStorage, as JSON text.
+fn sl_session_snapshot(browser: &Browser) -> Result<String, String> {
+    let cookies = browser.cookies()?;
+    let mut args: Vec<String> = Vec::new();
+    for cookie in cookies {
+        args.push(cookie.name());
+        args.push(cookie.value());
+        args.push(cookie.domain());
+        args.push(cookie.path());
+        if cookie.is_secure() {
+            args.push("true".to_string());
+        } else {
+            args.push("false".to_string());
+        }
+        if cookie.is_http_only() {
+            args.push("true".to_string());
+        } else {
+            args.push("false".to_string());
+        }
+        args.push(cookie.expiry_sec().to_string());
+        args.push(cookie.same_site());
+    }
+    let script = "var out={origin:location.origin,cookies:[],localStorage:{},sessionStorage:{}};for(var i=0;i+7<arguments.length;i+=8){out.cookies.push({name:arguments[i],value:arguments[i+1],domain:arguments[i+2],path:arguments[i+3],secure:arguments[i+4]==='true',httpOnly:arguments[i+5]==='true',expiry:Number(arguments[i+6]),sameSite:arguments[i+7]});}for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
+    return browser.execute_js(script, Some(args));
+}
+
+// Apply one page snapshot. Origin mismatches and malformed cookie lists are
+// refused before anything is changed on the page.
+fn sl_apply_session_snapshot(browser: &Browser, document: Json) -> Result<bool, String> {
+    let origin_value = match json_text::get(document.clone(), "origin".to_string()) {
+        Some(value) => match json_text::as_text(value) {
+            Some(found) => found,
+            None => String::new(),
+        },
+        None => String::new(),
+    };
+    if origin_value.trim().len() > 0 {
+        let current_origin = sl_origin(browser.current_url()?);
+        if current_origin.len() > 0 && current_origin != origin_value {
+            return Err(format!(
+                "invalid: session was saved for origin {} but the current origin is {}",
+                origin_value, current_origin
+            ));
+        }
+    }
+    let items = sl_cookie_items(json_text::get(document.clone(), "cookies".to_string()))?;
+    for item in items {
+        let name = sl_json_opt_text(Some(item.clone()), "name".to_string());
+        if name.len() == 0 {
+            return Err("invalid: session file has a cookie with no name".to_string());
+        }
+        let cookie_value = sl_json_opt_text(Some(item.clone()), "value".to_string());
+        let domain = sl_json_opt_text(Some(item.clone()), "domain".to_string());
+        let cookie_path = sl_json_opt_text(Some(item.clone()), "path".to_string());
+        let secure = sl_json_opt_bool(Some(item.clone()), "secure".to_string());
+        let http_only = sl_json_opt_bool(Some(item.clone()), "httpOnly".to_string());
+        let same_site = sl_json_opt_text(Some(item.clone()), "sameSite".to_string());
+        let expiry = sl_json_opt_i64(Some(item), "expiry".to_string());
+        if same_site.trim().len() > 0 {
+            browser.add_cookie_same_site(
+                name,
+                cookie_value,
+                domain,
+                cookie_path,
+                secure,
+                http_only,
+                expiry,
+                same_site,
+            )?;
+        } else {
+            browser.add_cookie_full(
+                name, cookie_value, domain, cookie_path, secure, http_only, expiry,
+            )?;
+        }
+    }
+    let local_script = "var d=JSON.parse(arguments[0]);for(var k in d){localStorage.setItem(k,d[k]);}return '';".to_string();
+    let local_payload = sl_storage_payload(json_text::get(document.clone(), "localStorage".to_string()));
+    if local_payload.len() > 0 {
+        let ignored = browser.execute_js(local_script, Some(vec![local_payload]))?;
+    }
+    let session_script = "var d=JSON.parse(arguments[0]);for(var k in d){sessionStorage.setItem(k,d[k]);}return '';".to_string();
+    let session_payload = sl_storage_payload(json_text::get(document.clone(), "sessionStorage".to_string()));
+    if session_payload.len() > 0 {
+        let ignored = browser.execute_js(session_script, Some(vec![session_payload]))?;
+    }
+    return Ok(true);
 }
 
 // -- convenience ----------------------------------------------------------
@@ -4132,6 +4906,22 @@ pub fn by_css(value: String) -> By {
 
 pub fn by_shadow(value: String) -> By {
     return By::shadow(value);
+}
+
+pub fn by_text(value: String) -> By {
+    return By::text(value);
+}
+
+pub fn by_role(value: String) -> By {
+    return By::role(value);
+}
+
+pub fn by_role_name(role: String, name: String) -> By {
+    return By::role_name(role, name);
+}
+
+pub fn by_label(value: String) -> By {
+    return By::label(value);
 }
 
 // The one-liner: chrome with the defaults. Everything else is one `with_*` away.
@@ -4323,6 +5113,27 @@ fn sl_close(slot: i64) -> Result<(), String> {
 
 // Walk `A >>> B >>> C` through open shadow roots. `base` is an element handle
 // for an element-scoped lookup, or -1 to start at the current document.
+// XPath literal for a text value. Both quote characters use concat().
+fn sl_xpath_literal_text(value: String) -> String {
+    if !sl_contains(value.clone(), "'".to_string()) {
+        return "'".to_string() + value + "'";
+    }
+    if !sl_contains(value.clone(), "\"".to_string()) {
+        return "\"".to_string() + value + "\"";
+    }
+    let parts = str_utils::split(value, "'".to_string());
+    let mut joined = String::new();
+    let mut index: i64 = 0;
+    while index < parts.len() as i64 {
+        if index > 0 {
+            joined = joined + ", \"'\", ";
+        }
+        joined = joined + "'" + parts[index as usize].clone() + "'";
+        index = index + 1;
+    }
+    return "concat(".to_string() + joined + ")";
+}
+
 fn sl_find_shadow(
     slot: i64,
     base: i64,
@@ -4383,6 +5194,24 @@ fn sl_find(slot: i64, by: By, timeout_sec: i64) -> Result<Element, String> {
         }
         return Err("timeout: no element matched the shadow locator".to_string());
     }
+    if strategy == "text_exact" {
+        let element_handle = __selenium_find_by_text_exact(slot, value.clone(), timeout_sec * 1000)?;
+        return Ok(Element {
+            slot: element_handle,
+            selector: value.clone(),
+            strategy: "text_exact".to_string(),
+            timeout_sec: timeout_sec,
+        });
+    }
+    if strategy == "text_matches" {
+        let element_handle = __selenium_find_by_text_matches(slot, value.clone(), timeout_sec * 1000)?;
+        return Ok(Element {
+            slot: element_handle,
+            selector: value.clone(),
+            strategy: "text_matches".to_string(),
+            timeout_sec: timeout_sec,
+        });
+    }
     let element_handle = __selenium_find(slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(Element {
         slot: element_handle,
@@ -4401,6 +5230,14 @@ fn sl_find_all(slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Element>, Stri
     if strategy == "shadow" {
         return sl_find_shadow(slot, -1, value.clone(), timeout_sec, true);
     }
+    if strategy == "text_exact" {
+        let handles = __selenium_find_all_by_text_exact(slot, value.clone(), timeout_sec * 1000)?;
+        return Ok(sl_elements_from_handles(handles, "text_exact".to_string(), value.clone(), timeout_sec));
+    }
+    if strategy == "text_matches" {
+        let handles = __selenium_find_all_by_text_matches(slot, value.clone(), timeout_sec * 1000)?;
+        return Ok(sl_elements_from_handles(handles, "text_matches".to_string(), value.clone(), timeout_sec));
+    }
     let handles = __selenium_find_all(slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(sl_elements_from_handles(handles, strategy, value, timeout_sec));
 }
@@ -4417,6 +5254,23 @@ fn sl_find_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Element, St
             return Ok(item);
         }
         return Err("timeout: no element matched the shadow locator".to_string());
+    }
+    if strategy == "text_matches" {
+        return Err("unsupported: text_matches is not available inside an element; use find_by_text_matches on the browser".to_string());
+    }
+    if strategy == "text_exact" {
+        let literal = sl_xpath_literal_text(value.clone());
+        let xpath = format!(
+            ".//*[normalize-space(.) = {} and not(.//*[normalize-space(.) = {}])]",
+            literal.clone(), literal
+        );
+        let element_handle = __selenium_find_in(element_slot, "xpath".to_string(), xpath, timeout_sec * 1000)?;
+        return Ok(Element {
+            slot: element_handle,
+            selector: value.clone(),
+            strategy: "text_exact".to_string(),
+            timeout_sec: timeout_sec,
+        });
     }
     let element_handle = __selenium_find_in(element_slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(Element {
@@ -4435,6 +5289,18 @@ fn sl_find_all_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Ele
     }
     if strategy == "shadow" {
         return sl_find_shadow(element_slot, element_slot, value.clone(), timeout_sec, true);
+    }
+    if strategy == "text_matches" {
+        return Err("unsupported: text_matches is not available inside an element; use find_all_by_text_matches on the browser".to_string());
+    }
+    if strategy == "text_exact" {
+        let literal = sl_xpath_literal_text(value.clone());
+        let xpath = format!(
+            ".//*[normalize-space(.) = {} and not(.//*[normalize-space(.) = {}])]",
+            literal.clone(), literal
+        );
+        let handles = __selenium_find_all_in(element_slot, "xpath".to_string(), xpath, timeout_sec * 1000)?;
+        return Ok(sl_elements_from_handles(handles, "text_exact".to_string(), value.clone(), timeout_sec));
     }
     let handles = __selenium_find_all_in(element_slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(sl_elements_from_handles(handles, strategy, value, timeout_sec));

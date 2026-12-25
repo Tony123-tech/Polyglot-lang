@@ -4104,6 +4104,28 @@ _FS_HELPERS = frozenset(
         "__selenium_quit_all",
         "__selenium_element_screenshot_to_file",
         "__selenium_execute_cdp",
+        "__selenium_execute_js_element",
+        "__selenium_execute_js_typed",
+        "__selenium_execute_js_element_typed",
+        "__selenium_find_by_text_exact",
+        "__selenium_find_all_by_text_exact",
+        "__selenium_find_by_text_matches",
+        "__selenium_find_all_by_text_matches",
+        "__selenium_accessible_name",
+        "__selenium_aria_role",
+        "__selenium_aria_snapshot",
+        "__selenium_release",
+        "__selenium_release_all",
+        "__selenium_click_and_wait_navigation",
+        "__selenium_add_cookie_same_site",
+        "__selenium_write_private",
+        "__selenium_upload_files",
+        "__selenium_frame_depth",
+        "__selenium_frame_path",
+        "__selenium_restore_frame_path",
+        "__selenium_switch_frame_name",
+        "__selenium_recent_actions",
+        "__selenium_block_urls",
     }
 )
 
@@ -4485,6 +4507,45 @@ def _host_time_sleep_ms(millis: int) -> None:
 _SELENIUM_BROWSERS: dict[int, dict] = {}
 _SELENIUM_NEXT_HANDLE = [0]
 _SELENIUM_EXIT_CLEANUP_REGISTERED = [False]
+_SELENIUM_NETWORK_SCRIPT = (
+    "(function(){ if(window.__polyglot_inflight!==undefined) return;"
+    " window.__polyglot_inflight=0;"
+    " var f=window.fetch; if(f){ window.fetch=function(){"
+    " window.__polyglot_inflight++; var p=f.apply(this,arguments);"
+    " var done=function(){ window.__polyglot_inflight=Math.max(0,window.__polyglot_inflight-1); };"
+    " if(p&&p.then){ p.then(done,done); } else { done(); } return p; }; }"
+    " var x=window.XMLHttpRequest&&XMLHttpRequest.prototype;"
+    " if(x&&x.send){ var s=x.send; x.send=function(){"
+    " window.__polyglot_inflight++; this.addEventListener('loadend',done,{once:true});"
+    " function done(){ window.__polyglot_inflight=Math.max(0,window.__polyglot_inflight-1); }"
+    " return s.apply(this,arguments); }; } })();"
+)
+
+
+def _selenium_trace(record, label: str) -> None:
+    if record is None:
+        return
+    trace = record.setdefault("trace", [])
+    trace.append(str(label)[:300])
+    if len(trace) > 200:
+        del trace[: len(trace) - 200]
+
+
+def _selenium_after_navigation(record) -> None:
+    if record is None:
+        return
+    record["elements"] = {}
+    record["frame_path"] = []
+
+
+def _selenium_escape_field(text) -> str:
+    return (
+        str(text)
+        .replace("\\", "\\\\")
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
 
 
 def _selenium_close_remaining_browsers() -> None:
@@ -4572,6 +4633,8 @@ def _selenium_options(
         options = webdriver.FirefoxOptions()
         if headless:
             options.add_argument("-headless")
+        with contextlib.suppress(Exception):
+            options.set_preference("devtools.console.stdout.content", True)
         options.add_argument(f"--width={int(width)}")
         options.add_argument(f"--height={int(height)}")
         if proxy:
@@ -4647,6 +4710,7 @@ def _host_selenium_open(
     disable_images: bool = False,
     profile: str = "",
     mobile_device: str = "",
+    unhandled_prompt: str = "",
 ) -> _Result:
     name = " ".join(kind.split()).lower()
     if name not in {"chrome", "firefox", "edge"}:
@@ -4717,6 +4781,14 @@ def _host_selenium_open(
             options.add_experimental_option(
                 "mobileEmulation", {"deviceName": str(mobile_device)}
             )
+    prompt_behavior = str(unhandled_prompt or "").strip().lower()
+    if prompt_behavior not in {"", "dismiss", "accept", "ignore"}:
+        return _selenium_error(
+            "invalid", f"unknown unhandled prompt behavior {unhandled_prompt!r}"
+        )
+    if prompt_behavior:
+        with contextlib.suppress(Exception):
+            options.set_capability("unhandledPromptBehavior", prompt_behavior)
     factory = {
         "chrome": webdriver.Chrome,
         "firefox": webdriver.Firefox,
@@ -4734,21 +4806,43 @@ def _host_selenium_open(
         with contextlib.suppress(Exception):
             driver.implicitly_wait(int(implicit_wait_ms) / 1000.0)
 
+    if name in {"chrome", "edge"}:
+        # Track in-flight fetch/XHR calls so network idle does not return while
+        # a request has no performance entry yet.
+        with contextlib.suppress(Exception):
+            driver.execute_cdp_cmd("Page.enable", {})
+            driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": _SELENIUM_NETWORK_SCRIPT},
+            )
+            driver.execute_script(_SELENIUM_NETWORK_SCRIPT)
     _selenium_register_exit_cleanup()
     _SELENIUM_NEXT_HANDLE[0] += 1
     handle = _SELENIUM_NEXT_HANDLE[0]
-    _SELENIUM_BROWSERS[handle] = {"driver": driver, "kind": name, "elements": {}}
+    _SELENIUM_BROWSERS[handle] = {
+        "driver": driver,
+        "kind": name,
+        "elements": {},
+        "frame_path": [],
+        "trace": [],
+        "blocked_urls": [],
+    }
+    _selenium_trace(_SELENIUM_BROWSERS[handle], f"open {name}")
     return _Result.from_ok(handle)
 
 
 def _host_selenium_goto(handle: int, url: str) -> _Result:
-    driver = _selenium_driver(handle)
-    if driver is None:
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    driver = record["driver"]
+    _selenium_trace(record, f"goto {url}")
+    record["elements"] = {}
     try:
         driver.get(url)
     except Exception as error:
         return _selenium_error("navigation", f"{url}: {error}")
+    _selenium_after_navigation(record)
     return _Result.from_ok(None)
 
 
@@ -4930,6 +5024,20 @@ def _selenium_is_stale(error: Exception) -> bool:
     return type(error).__name__ == "StaleElementReferenceException"
 
 
+def _selenium_action_error(error: Exception, action: str, intercepted=False) -> _Result:
+    if _selenium_is_stale(error):
+        return _selenium_error("detached", "the element left the document")
+    text = str(error).lower()
+    if intercepted and (
+        type(error).__name__
+        in {"ElementClickInterceptedException", "ElementNotInteractableException"}
+        or "click intercepted" in text
+        or "not interactable" in text
+    ):
+        return _selenium_error("intercepted", f"{action}: {error}")
+    return _selenium_error("element", f"{action}: {error}")
+
+
 def _selenium_text_of(value) -> str:
     """A JS result as text: strings as-is, null as "", anything else as JSON."""
     if value is None:
@@ -4973,6 +5081,7 @@ def _host_selenium_execute_js(handle: int, script: str, args: list) -> _Result:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
     if not script.strip():
         return _selenium_error("invalid", "the script is empty")
+    _selenium_trace(record, f"js {script[:60]}")
     try:
         result = record["driver"].execute_script(script, *[str(arg) for arg in args])
     except Exception as error:
@@ -5075,28 +5184,30 @@ def _selenium_element_error(element_handle: int) -> _Result:
 
 
 def _host_selenium_click(element_handle: int) -> _Result:
-    _driver, element = _selenium_element(element_handle)
-    if element is None:
-        return _selenium_element_error(element_handle)
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    _selenium_trace(owner, "click")
     try:
         element.click()
-    except Exception as error:
-        return _selenium_error("element", f"click: {error}")
+    except Exception as failure:
+        return _selenium_action_error(failure, "click", intercepted=True)
     return _Result.from_ok(None)
 
 
 def _host_selenium_send_keys(element_handle: int, text: str) -> _Result:
-    _driver, element = _selenium_element(element_handle)
-    if element is None:
-        return _selenium_element_error(element_handle)
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    _selenium_trace(owner, f"send_keys {len(str(text))} chars")
     # Not every node is clearable (a file input, a read-only field). A failed
     # clear is not the failure the caller asked about; the send_keys below is.
     with contextlib.suppress(Exception):
         element.clear()
     try:
         element.send_keys(text)
-    except Exception as error:
-        return _selenium_error("element", f"send_keys: {error}")
+    except Exception as failure:
+        return _selenium_action_error(failure, "send_keys")
     return _Result.from_ok(None)
 
 
@@ -18040,10 +18151,12 @@ def _host_selenium_back(handle):
     record = _SELENIUM_BROWSERS.get(int(handle))
     if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    _selenium_trace(record, "back")
     try:
         record["driver"].back()
     except Exception as error:
         return _selenium_error("navigation", f"back: {error}")
+    _selenium_after_navigation(record)
     return _Result.from_ok(None)
 
 
@@ -18051,10 +18164,12 @@ def _host_selenium_forward(handle):
     record = _SELENIUM_BROWSERS.get(int(handle))
     if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    _selenium_trace(record, "forward")
     try:
         record["driver"].forward()
     except Exception as error:
         return _selenium_error("navigation", f"forward: {error}")
+    _selenium_after_navigation(record)
     return _Result.from_ok(None)
 
 
@@ -18062,10 +18177,12 @@ def _host_selenium_refresh(handle):
     record = _SELENIUM_BROWSERS.get(int(handle))
     if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    _selenium_trace(record, "refresh")
     try:
         record["driver"].refresh()
     except Exception as error:
         return _selenium_error("navigation", f"refresh: {error}")
+    _selenium_after_navigation(record)
     return _Result.from_ok(None)
 
 
@@ -18121,6 +18238,128 @@ def _selenium_css_attr_literal(value):
     return f'"{text}"'
 
 
+_SELENIUM_A11Y_SCRIPT = r"""
+function polyNorm(s){ return String(s||'').replace(/\s+/g,' ').trim(); }
+function polyRole(el){
+  var attr = el.getAttribute && el.getAttribute('role');
+  if(attr && polyNorm(attr)) return polyNorm(attr).split(/\s+/)[0].toLowerCase();
+  var tag = (el.tagName||'').toLowerCase();
+  if(tag==='a') return el.hasAttribute('href') ? 'link' : '';
+  if(tag==='input'){
+    var type=(el.getAttribute('type')||'text').toLowerCase();
+    if(type==='hidden') return '';
+    if(type==='button'||type==='submit'||type==='reset'||type==='image') return 'button';
+    if(type==='checkbox') return 'checkbox';
+    if(type==='radio') return 'radio';
+    if(type==='range') return 'slider';
+    if(type==='number') return 'spinbutton';
+    if(type==='search') return 'searchbox';
+    return 'textbox';
+  }
+  if(tag==='select') return el.multiple ? 'listbox' : 'combobox';
+  var map={button:'button',textarea:'textbox',img:'img',nav:'navigation',main:'main',header:'banner',footer:'contentinfo',form:'form',table:'table',ul:'list',ol:'list',li:'listitem',dialog:'dialog',option:'option',progress:'progressbar',output:'status',summary:'button',article:'article',section:'region',aside:'complementary',h1:'heading',h2:'heading',h3:'heading',h4:'heading',h5:'heading',h6:'heading'};
+  return map[tag] || '';
+}
+function polyName(el){
+  var labelled = el.getAttribute && el.getAttribute('aria-labelledby');
+  if(labelled){
+    var parts=[], ids=labelled.split(/\s+/);
+    for(var j=0;j<ids.length;j++){ var n=document.getElementById(ids[j]); if(n) parts.push(polyNorm(n.textContent)); }
+    var joined=polyNorm(parts.join(' '));
+    if(joined) return joined;
+  }
+  var label = el.getAttribute && el.getAttribute('aria-label');
+  if(label && polyNorm(label)) return polyNorm(label);
+  var tag=(el.tagName||'').toLowerCase();
+  if(tag==='img'){ var alt=el.getAttribute('alt'); if(alt) return polyNorm(alt); }
+  if(tag==='input' || tag==='select' || tag==='textarea'){
+    if(el.labels && el.labels.length){ var ls=[]; for(var i=0;i<el.labels.length;i++) ls.push(polyNorm(el.labels[i].textContent)); var ln=polyNorm(ls.join(' ')); if(ln) return ln; }
+    var id=el.getAttribute('id');
+    if(id){
+      var labels=document.querySelectorAll('label[for="'+id.replace(/"/g,'\\"')+'"]');
+      if(labels.length){ var ls2=[]; for(var k=0;k<labels.length;k++) ls2.push(polyNorm(labels[k].textContent)); var ln2=polyNorm(ls2.join(' ')); if(ln2) return ln2; }
+    }
+    var type=(el.getAttribute('type')||'').toLowerCase();
+    if(type==='button'||type==='submit'||type==='reset'){ var v=el.getAttribute('value'); if(v) return polyNorm(v); }
+    return '';
+  }
+  var title=el.getAttribute && el.getAttribute('title');
+  if(title && polyNorm(title) && (tag==='button'||tag==='a')) return polyNorm(title);
+  return polyNorm(el.innerText || el.textContent || '');
+}
+function polyElements(root){
+  var out=[];
+  function walk(node){
+    var els=node.querySelectorAll ? node.querySelectorAll('*') : [];
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      out.push(el);
+      if(el.shadowRoot) walk(el.shadowRoot);
+      if((el.tagName||'').toLowerCase()==='iframe'){ try{ if(el.contentDocument) walk(el.contentDocument); }catch(e){} }
+    }
+  }
+  walk(root);
+  return out;
+}
+"""
+
+
+def _selenium_a11y_find(record, key, value, timeout_ms, all_elements, base=None):
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, Stale, _By, _EC, WebDriverWait = imports
+    script = (
+        _SELENIUM_A11Y_SCRIPT
+        + r"""
+var key=arguments[0], value=arguments[1], all=arguments[2], base=arguments[3]||document;
+var want=String(value).toLowerCase();
+var els=polyElements(base);
+var out=[];
+for(var i=0;i<els.length;i++){
+  var el=els[i];
+  var role=polyRole(el);
+  var name=polyName(el);
+  var ok=false;
+  if(key==='role'){ ok = role===want; }
+  else if(key==='role_name'){
+    var tab=String(value).indexOf('\t');
+    var r=(tab>=0 ? String(value).slice(0,tab) : String(value)).toLowerCase();
+    var n=(tab>=0 ? String(value).slice(tab+1) : '').toLowerCase();
+    ok = role===r && name.toLowerCase()===n;
+  }
+  else { ok = name.toLowerCase()===want; }
+  if(ok) out.push(el);
+}
+return all ? out : (out[0]||null);
+"""
+    )
+    seconds = max(int(timeout_ms), 1) / 1000.0
+
+    def probe(driver):
+        result = driver.execute_script(script, key, value, bool(all_elements), base)
+        if all_elements:
+            return result or False
+        return result if result else False
+
+    try:
+        found = WebDriverWait(record["driver"], seconds).until(probe)
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"no element matched {value!r} within {int(timeout_ms)} ms"
+        )
+    except Exception as error:
+        if isinstance(error, Stale) or _selenium_is_stale(error):
+            return _selenium_error("detached", "the container was replaced by the page")
+        return _selenium_error("element", f"{value}: {error}")
+    if all_elements:
+        return _Result.from_ok(_selenium_store_elements(record, found))
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = found
+    return _Result.from_ok(element_handle)
+
+
 def _host_selenium_find(handle, strategy, value, timeout_ms):
     record = _SELENIUM_BROWSERS.get(int(handle))
     if record is None:
@@ -18130,12 +18369,16 @@ def _host_selenium_find(handle, strategy, value, timeout_ms):
     key = str(strategy).strip().lower()
     if key not in _SELENIUM_BY_NAMES and key not in {
         "role",
+        "role_name",
         "label",
         "placeholder",
         "test_id",
         "testid",
     }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    _selenium_trace(record, f"find {key} {value}")
+    if key in {"role", "role_name", "label"}:
+        return _selenium_a11y_find(record, key, value, timeout_ms, False)
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
@@ -18178,12 +18421,16 @@ def _host_selenium_find_all(handle, strategy, value, timeout_ms):
     key = str(strategy).strip().lower()
     if key not in _SELENIUM_BY_NAMES and key not in {
         "role",
+        "role_name",
         "label",
         "placeholder",
         "test_id",
         "testid",
     }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    _selenium_trace(record, f"find_all {key} {value}")
+    if key in {"role", "role_name", "label"}:
+        return _selenium_a11y_find(record, key, value, timeout_ms, True)
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
@@ -18225,12 +18472,16 @@ def _host_selenium_find_in(element_handle, strategy, value, timeout_ms):
     key = str(strategy).strip().lower()
     if key not in _SELENIUM_BY_NAMES and key not in {
         "role",
+        "role_name",
         "label",
         "placeholder",
         "test_id",
         "testid",
     }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    element = owner["elements"][int(element_handle)]
+    if key in {"role", "role_name", "label"}:
+        return _selenium_a11y_find(owner, key, value, timeout_ms, False, element)
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
@@ -18273,12 +18524,16 @@ def _host_selenium_find_all_in(element_handle, strategy, value, timeout_ms):
     key = str(strategy).strip().lower()
     if key not in _SELENIUM_BY_NAMES and key not in {
         "role",
+        "role_name",
         "label",
         "placeholder",
         "test_id",
         "testid",
     }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    element = owner["elements"][int(element_handle)]
+    if key in {"role", "role_name", "label"}:
+        return _selenium_a11y_find(owner, key, value, timeout_ms, True, element)
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
@@ -18337,6 +18592,11 @@ def _host_selenium_capabilities(handle):
     ]
     if record.get("kind") in {"chrome", "firefox", "edge"}:
         caps.append("downloads")
+        caps.append("console_logs")
+    if record.get("kind") in {"chrome", "edge"}:
+        caps.append("performance_logs")
+        caps.append("cdp")
+        caps.append("url_blocking")
     return _Result.from_ok(",".join(caps))
 
 
@@ -18357,7 +18617,8 @@ def _host_selenium_get_cookies(handle):
             expiry_seconds = 0
         lines.append(
             "\t".join(
-                [
+                _selenium_escape_field(field)
+                for field in [
                     str(cookie.get("name", "")),
                     str(cookie.get("value", "")),
                     str(cookie.get("domain", "")),
@@ -18365,6 +18626,7 @@ def _host_selenium_get_cookies(handle):
                     "true" if cookie.get("secure") else "false",
                     "true" if cookie.get("httpOnly") else "false",
                     str(expiry_seconds),
+                    str(cookie.get("sameSite", "") or ""),
                 ]
             )
         )
@@ -18390,6 +18652,34 @@ def _host_selenium_add_cookie_full(
     cookie["httpOnly"] = bool(http_only)
     if int(expiry_sec) > 0:
         cookie["expiry"] = int(expiry_sec)
+    try:
+        driver.add_cookie(cookie)
+    except Exception as error:
+        return _selenium_error("element", f"add cookie: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_add_cookie_same_site(
+    handle, name, value, domain, path, secure, http_only, expiry_sec, same_site
+):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(name):
+        return _selenium_error("invalid", "the cookie name is empty")
+    if int(expiry_sec) < 0:
+        return _selenium_error("invalid", "the cookie expiry cannot be negative")
+    cookie = {"name": str(name), "value": str(value)}
+    if str(domain):
+        cookie["domain"] = str(domain)
+    if str(path):
+        cookie["path"] = str(path)
+    cookie["secure"] = bool(secure)
+    cookie["httpOnly"] = bool(http_only)
+    if int(expiry_sec) > 0:
+        cookie["expiry"] = int(expiry_sec)
+    if str(same_site):
+        cookie["sameSite"] = str(same_site)
     try:
         driver.add_cookie(cookie)
     except Exception as error:
@@ -18679,15 +18969,17 @@ def _host_selenium_frame_count(handle):
 
 
 def _host_selenium_switch_frame(handle, index):
-    driver = _selenium_driver(handle)
-    if driver is None:
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
     if int(index) < 0:
         return _selenium_error("invalid", "the frame index cannot be negative")
     try:
-        driver.switch_to.frame(int(index))
+        record["driver"].switch_to.frame(int(index))
     except Exception as failure:
         return _selenium_error("element", f"switch frame: {failure}")
+    record.setdefault("frame_path", []).append(f"i:{int(index)}")
+    _selenium_trace(record, f"switch_frame {int(index)}")
     return _Result.from_ok(int(index))
 
 
@@ -18702,7 +18994,16 @@ def _host_selenium_switch_frame_by_element(handle, element_handle):
         return _selenium_error("detached", f"no open browser for handle {int(owner)}")
     try:
         element = owner["elements"][int(element_handle)]
+        index = -1
+        with contextlib.suppress(Exception):
+            index = int(
+                driver.execute_script(
+                    "return Array.prototype.indexOf.call(document.querySelectorAll('iframe,frame'), arguments[0]);",
+                    element,
+                )
+            )
         driver.switch_to.frame(element)
+        owner.setdefault("frame_path", []).append(f"i:{index}" if index >= 0 else "e:0")
     except Exception as failure:
         return _selenium_error("element", f"switch frame: {failure}")
     return _Result.from_ok(0)
@@ -18716,6 +19017,9 @@ def _host_selenium_default_content(handle):
         driver.switch_to.default_content()
     except Exception as failure:
         return _selenium_error("element", f"default content: {failure}")
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is not None:
+        record["frame_path"] = []
     return _Result.from_ok(None)
 
 
@@ -18727,6 +19031,9 @@ def _host_selenium_parent_frame(handle):
         driver.switch_to.parent_frame()
     except Exception as failure:
         return _selenium_error("element", f"parent frame: {failure}")
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is not None and record.get("frame_path"):
+        record["frame_path"].pop()
     return _Result.from_ok(None)
 
 
@@ -18767,10 +19074,14 @@ def _host_selenium_new_tab(handle, url):
     driver = _selenium_driver(handle)
     if driver is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    record = _SELENIUM_BROWSERS.get(int(handle))
     try:
         driver.switch_to.new_window("tab")
         if str(url):
             driver.get(str(url))
+        if record is not None:
+            _selenium_after_navigation(record)
+            _selenium_trace(record, f"new_tab {url}")
         return _Result.from_ok(str(driver.current_window_handle))
     except Exception as failure:
         return _selenium_error("element", f"new tab: {failure}")
@@ -18907,6 +19218,28 @@ def _host_selenium_upload(element_handle, path):
         if _selenium_is_stale(error):
             return _selenium_error("detached", "the element left the document")
         return _selenium_error("element", f"upload: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_upload_files(element_handle, paths):
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    cleaned = []
+    for item in paths or []:
+        text = str(item).strip()
+        if not text:
+            return _selenium_error("invalid", "an upload path is empty")
+        cleaned.append(text)
+    if not cleaned:
+        return _selenium_error("invalid", "the upload path list is empty")
+    try:
+        element.send_keys("\n".join(cleaned))
+    except Exception as failure:
+        if _selenium_is_stale(failure):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"upload: {failure}")
+    _selenium_trace(owner, f"upload_files {len(cleaned)}")
     return _Result.from_ok(None)
 
 
@@ -19478,7 +19811,7 @@ def _host_selenium_find_by_text(handle, text, timeout_ms):
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
     _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
-    xpath = f"//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)})]"
+    xpath = f"//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)}) and not(.//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)})])]"
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         element = WebDriverWait(record["driver"], seconds).until(
@@ -19486,6 +19819,7 @@ def _host_selenium_find_by_text(handle, text, timeout_ms):
         )
     except Exception as error:
         return _selenium_find_error(imports, error, cleaned, timeout_ms)
+    _selenium_trace(record, f"find_text {cleaned}")
     _SELENIUM_NEXT_HANDLE[0] += 1
     element_handle = _SELENIUM_NEXT_HANDLE[0]
     record["elements"][element_handle] = element
@@ -19503,7 +19837,7 @@ def _host_selenium_find_all_by_text(handle, text, timeout_ms):
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
     _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
-    xpath = f"//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)})]"
+    xpath = f"//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)}) and not(.//*[contains(normalize-space(.), {_selenium_xpath_literal(cleaned)})])]"
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         elements = WebDriverWait(record["driver"], seconds).until(
@@ -19710,6 +20044,18 @@ def _host_selenium_get_log(handle, log_type):
                 lines.append(str(entry))
         return _Result.from_ok(lines)
     except Exception as error:
+        text = str(error).lower()
+        if (
+            "unknown log type" in text
+            or "not supported" in text
+            or "unsupported" in text
+            or "invalid argument" in text
+            or "no such log" in text
+        ):
+            return _selenium_error(
+                "unsupported",
+                f"log type {log_type!r} is not available on this browser: {error}",
+            )
         return _selenium_error("element", f"log: {error}")
 
 
@@ -19889,6 +20235,444 @@ def _host_selenium_shadow_root_all(handle, element_handle):
         return _selenium_error("element", f"shadow root: {error}")
 
 
+def _selenium_typed_args(args_json):
+    import json
+
+    raw = str(args_json or "").strip()
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except Exception:
+        raise ValueError("the script arguments are not valid JSON")
+    if not isinstance(value, list):
+        raise TypeError("the script arguments must be a JSON array")
+    return value
+
+
+def _host_selenium_execute_js_element(element_handle, script, args):
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    if not str(script).strip():
+        return _selenium_error("invalid", "the script is empty")
+    _selenium_trace(owner, f"js_element {str(script)[:60]}")
+    try:
+        result = owner["driver"].execute_script(
+            str(script), element, *[str(arg) for arg in args]
+        )
+    except Exception as failure:
+        return _selenium_action_error(failure, "the script failed")
+    return _Result.from_ok(_selenium_text_of(result))
+
+
+def _host_selenium_execute_js_typed(handle, script, args_json):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(script).strip():
+        return _selenium_error("invalid", "the script is empty")
+    try:
+        typed = _selenium_typed_args(args_json)
+    except (ValueError, TypeError) as failure:
+        return _selenium_error("invalid", str(failure))
+    _selenium_trace(record, f"js_typed {str(script)[:60]}")
+    try:
+        result = record["driver"].execute_script(str(script), *typed)
+    except Exception as failure:
+        return _selenium_action_error(failure, "the script failed")
+    return _Result.from_ok(_selenium_text_of(result))
+
+
+def _host_selenium_execute_js_element_typed(element_handle, script, args_json):
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    if not str(script).strip():
+        return _selenium_error("invalid", "the script is empty")
+    try:
+        typed = _selenium_typed_args(args_json)
+    except (ValueError, TypeError) as failure:
+        return _selenium_error("invalid", str(failure))
+    _selenium_trace(owner, f"js_element_typed {str(script)[:60]}")
+    try:
+        result = owner["driver"].execute_script(str(script), element, *typed)
+    except Exception as failure:
+        return _selenium_action_error(failure, "the script failed")
+    return _Result.from_ok(_selenium_text_of(result))
+
+
+def _selenium_find_text_mode(handle, text, timeout_ms, all_elements, exact):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(text).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the text to find is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
+    literal = _selenium_xpath_literal(cleaned)
+    if exact:
+        condition = f"normalize-space(.) = {literal}"
+    else:
+        condition = f"contains(normalize-space(.), {literal})"
+    if exact:
+        xpath = f"//*[{condition} and not(.//*[normalize-space(.) = {literal}])]"
+    else:
+        xpath = (
+            f"//*[{condition} and not(.//*[contains(normalize-space(.), {literal})])]"
+        )
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        if all_elements:
+            elements = WebDriverWait(record["driver"], seconds).until(
+                EC.presence_of_all_elements_located((By.XPATH, xpath))
+            )
+        else:
+            element = WebDriverWait(record["driver"], seconds).until(
+                EC.presence_of_element_located((By.XPATH, xpath))
+            )
+    except Exception as error:
+        return _selenium_find_error(imports, error, cleaned, timeout_ms)
+    if all_elements:
+        return _Result.from_ok(_selenium_store_elements(record, elements))
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = element
+    _selenium_trace(record, f"find_text_exact {cleaned}")
+    return _Result.from_ok(element_handle)
+
+
+def _host_selenium_find_by_text_exact(handle, text, timeout_ms):
+    return _selenium_find_text_mode(handle, text, timeout_ms, False, True)
+
+
+def _host_selenium_find_all_by_text_exact(handle, text, timeout_ms):
+    return _selenium_find_text_mode(handle, text, timeout_ms, True, True)
+
+
+_SELENIUM_TEXT_REGEX_SCRIPT = r"""
+var re = new RegExp(arguments[0]);
+var all = arguments[1];
+var nodes = document.querySelectorAll('*');
+var out = [];
+for (var i=0;i<nodes.length;i++){
+  var el=nodes[i];
+  var tag=(el.tagName||'').toLowerCase();
+  if(tag==='script'||tag==='style'||tag==='noscript') continue;
+  var text=(el.innerText||el.textContent||'').replace(/\s+/g,' ').trim();
+  if(!text || !re.test(text)) continue;
+  var child=false;
+  for(var c=0;c<el.children.length;c++){
+    var ce=el.children[c];
+    var ct=(ce.innerText||ce.textContent||'').replace(/\s+/g,' ').trim();
+    if(ct && re.test(ct)){ child=true; break; }
+  }
+  if(!child) out.push(el);
+}
+return all ? out : (out[0]||null);
+"""
+
+
+def _selenium_find_text_regex(handle, pattern, timeout_ms, all_elements):
+    import re as _re
+
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(pattern).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the text pattern is empty")
+    try:
+        _re.compile(cleaned)
+    except _re.error as failure:
+        return _selenium_error(
+            "invalid", f"{pattern!r} is not a valid regular expression: {failure}"
+        )
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, _Stale, _By, _EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+
+    def probe(driver):
+        result = driver.execute_script(
+            _SELENIUM_TEXT_REGEX_SCRIPT, cleaned, bool(all_elements)
+        )
+        if all_elements:
+            return result or False
+        return result if result else False
+
+    try:
+        found = WebDriverWait(record["driver"], seconds).until(probe)
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"no element matched {pattern!r} within {int(timeout_ms)} ms"
+        )
+    except Exception as error:
+        return _selenium_error("element", f"{pattern}: {error}")
+    if all_elements:
+        return _Result.from_ok(_selenium_store_elements(record, found))
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = found
+    _selenium_trace(record, f"find_text_matches {cleaned}")
+    return _Result.from_ok(element_handle)
+
+
+def _host_selenium_find_by_text_matches(handle, pattern, timeout_ms):
+    return _selenium_find_text_regex(handle, pattern, timeout_ms, False)
+
+
+def _host_selenium_find_all_by_text_matches(handle, pattern, timeout_ms):
+    return _selenium_find_text_regex(handle, pattern, timeout_ms, True)
+
+
+def _host_selenium_a11y_value(element_handle, which):
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    script = (
+        _SELENIUM_A11Y_SCRIPT
+        + "\nreturn arguments[1]==='role' ? polyRole(arguments[0]) : polyName(arguments[0]);"
+    )
+    try:
+        value = owner["driver"].execute_script(script, element, str(which))
+    except Exception as failure:
+        return _selenium_action_error(failure, "accessibility")
+    return _Result.from_ok(str(value or ""))
+
+
+def _host_selenium_accessible_name(element_handle):
+    return _host_selenium_a11y_value(element_handle, "name")
+
+
+def _host_selenium_aria_role(element_handle):
+    return _host_selenium_a11y_value(element_handle, "role")
+
+
+_SELENIUM_ARIA_SNAPSHOT_SCRIPT = (
+    _SELENIUM_A11Y_SCRIPT
+    + r"""
+var out = [];
+function walk(root, depth){
+  var els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+  for (var i=0;i<els.length;i++){
+    var el = els[i];
+    var tag = (el.tagName||'').toLowerCase();
+    if(tag==='script'||tag==='style'||tag==='noscript') continue;
+    var role = polyRole(el);
+    var name = polyName(el);
+    var text = el.children.length ? '' : polyNorm(el.textContent);
+    if(text.length > 120) text = text.slice(0,120);
+    if(role || name || text){
+      var line = '- ' + (role || 'generic');
+      if(name) line += ' "' + name + '"';
+      else if(text) line += ' ' + text;
+      out.push(line);
+    }
+    if(el.shadowRoot) walk(el.shadowRoot, depth+1);
+    if(tag==='iframe'){ try{ if(el.contentDocument) walk(el.contentDocument, depth+1); }catch(e){} }
+  }
+}
+walk(document, 0);
+return JSON.stringify(out);
+"""
+)
+
+
+def _host_selenium_aria_snapshot(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        text = record["driver"].execute_script(_SELENIUM_ARIA_SNAPSHOT_SCRIPT)
+        if isinstance(text, str):
+            return _Result.from_ok(text)
+        import json
+
+        return _Result.from_ok(json.dumps(text))
+    except Exception as failure:
+        return _selenium_error("element", f"aria snapshot: {failure}")
+
+
+def _host_selenium_release(element_handle):
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None or int(element_handle) not in owner.get("elements", {}):
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    owner["elements"].pop(int(element_handle), None)
+    return _Result.from_ok(None)
+
+
+def _host_selenium_release_all(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    record["elements"] = {}
+    _selenium_trace(record, "release_all")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_click_and_wait_navigation(element_handle, timeout_ms):
+    import time as _time
+
+    if int(timeout_ms) <= 0:
+        return _selenium_error("invalid", "the timeout must be positive")
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    driver = owner["driver"]
+    try:
+        old_url = str(driver.current_url)
+    except Exception:
+        old_url = ""
+    _selenium_trace(owner, "click_and_wait_navigation")
+    try:
+        element.click()
+    except Exception as failure:
+        return _selenium_action_error(failure, "click", intercepted=True)
+    deadline = _time.monotonic() + int(timeout_ms) / 1000.0
+    while _time.monotonic() < deadline:
+        try:
+            url = str(driver.current_url)
+        except Exception:
+            url = old_url
+        if url != old_url:
+            with contextlib.suppress(Exception):
+                if driver.execute_script("return document.readyState") == "complete":
+                    _selenium_after_navigation(owner)
+                    return _Result.from_ok(None)
+        _time.sleep(0.05)
+    return _selenium_error(
+        "timeout",
+        f"the url did not change from {old_url!r} within {int(timeout_ms)} ms",
+    )
+
+
+def _host_selenium_write_private(path, text):
+    import os
+    from pathlib import Path
+
+    cleaned = str(path).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the path is empty")
+    try:
+        target = Path(cleaned)
+        target.write_text(str(text), encoding="utf-8")
+        with contextlib.suppress(Exception):
+            os.chmod(cleaned, 0o600)
+    except Exception as failure:
+        return _selenium_error("element", f"write private file: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_frame_depth(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    return _Result.from_ok(len(record.get("frame_path", [])))
+
+
+def _host_selenium_frame_path(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    return _Result.from_ok("\n".join(record.get("frame_path", [])))
+
+
+def _host_selenium_switch_frame_name(handle, name):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(name).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the frame name is empty")
+    try:
+        record["driver"].switch_to.frame(cleaned)
+    except Exception as failure:
+        return _selenium_error("element", f"switch frame: {failure}")
+    record.setdefault("frame_path", []).append("n:" + cleaned)
+    _selenium_trace(record, f"switch_frame_name {cleaned}")
+    return _Result.from_ok(len(record.get("frame_path", [])))
+
+
+def _host_selenium_restore_frame_path(handle, path):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    segments = [part.strip() for part in str(path).split("\n") if part.strip()]
+    for part in segments:
+        if part.startswith("i:"):
+            try:
+                if int(part[2:]) < 0:
+                    raise ValueError
+            except ValueError:
+                return _selenium_error(
+                    "invalid", f"the frame path is invalid: {part!r}"
+                )
+        elif part.startswith("n:"):
+            if not part[2:]:
+                return _selenium_error(
+                    "invalid", f"the frame path is invalid: {part!r}"
+                )
+        else:
+            return _selenium_error("invalid", f"the frame path is invalid: {part!r}")
+    driver = record["driver"]
+    try:
+        driver.switch_to.default_content()
+    except Exception as failure:
+        return _selenium_error("element", f"restore frame path: {failure}")
+    record["frame_path"] = []
+    for part in segments:
+        try:
+            if part.startswith("i:"):
+                driver.switch_to.frame(int(part[2:]))
+            else:
+                driver.switch_to.frame(part[2:])
+        except Exception as failure:
+            return _selenium_error("element", f"restore frame path: {failure}")
+        record["frame_path"].append(part)
+    _selenium_trace(record, "restore_frame_path " + str(len(segments)))
+    return _Result.from_ok(len(record["frame_path"]))
+
+
+def _host_selenium_recent_actions(handle, limit):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    lines = list(record.get("trace", []))
+    if int(limit) > 0:
+        lines = lines[-int(limit) :]
+    return _Result.from_ok(lines)
+
+
+def _host_selenium_block_urls(handle, patterns):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = [str(item).strip() for item in patterns or [] if str(item).strip()]
+    if not cleaned:
+        return _selenium_error("invalid", "the url pattern list is empty")
+    if record.get("kind") not in {"chrome", "edge"}:
+        return _selenium_error(
+            "unsupported",
+            f"blocking urls is not supported for {record.get('kind')!r}",
+        )
+    try:
+        driver = record["driver"]
+        driver.execute_cdp_cmd("Network.enable", {})
+        driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": cleaned})
+    except Exception as failure:
+        return _selenium_error("unsupported", f"block urls: {failure}")
+    record["blocked_urls"] = list(cleaned)
+    _selenium_trace(record, f"block_urls {len(cleaned)}")
+    return _Result.from_ok(None)
+
+
 _selenium_expansion = {
     "__selenium_wait_css_condition": _host_selenium_wait_css_condition,
     "__selenium_wait_any_css": _host_selenium_wait_any_css,
@@ -19985,5 +20769,27 @@ _selenium_expansion = {
     "__selenium_quit_all": _host_selenium_quit_all,
     "__selenium_element_screenshot_to_file": _host_selenium_element_screenshot_to_file,
     "__selenium_execute_cdp": _host_selenium_execute_cdp,
+    "__selenium_execute_js_element": _host_selenium_execute_js_element,
+    "__selenium_execute_js_typed": _host_selenium_execute_js_typed,
+    "__selenium_execute_js_element_typed": _host_selenium_execute_js_element_typed,
+    "__selenium_find_by_text_exact": _host_selenium_find_by_text_exact,
+    "__selenium_find_all_by_text_exact": _host_selenium_find_all_by_text_exact,
+    "__selenium_find_by_text_matches": _host_selenium_find_by_text_matches,
+    "__selenium_find_all_by_text_matches": _host_selenium_find_all_by_text_matches,
+    "__selenium_accessible_name": _host_selenium_accessible_name,
+    "__selenium_aria_role": _host_selenium_aria_role,
+    "__selenium_aria_snapshot": _host_selenium_aria_snapshot,
+    "__selenium_release": _host_selenium_release,
+    "__selenium_release_all": _host_selenium_release_all,
+    "__selenium_click_and_wait_navigation": _host_selenium_click_and_wait_navigation,
+    "__selenium_add_cookie_same_site": _host_selenium_add_cookie_same_site,
+    "__selenium_write_private": _host_selenium_write_private,
+    "__selenium_upload_files": _host_selenium_upload_files,
+    "__selenium_frame_depth": _host_selenium_frame_depth,
+    "__selenium_frame_path": _host_selenium_frame_path,
+    "__selenium_restore_frame_path": _host_selenium_restore_frame_path,
+    "__selenium_switch_frame_name": _host_selenium_switch_frame_name,
+    "__selenium_recent_actions": _host_selenium_recent_actions,
+    "__selenium_block_urls": _host_selenium_block_urls,
 }
 _FS_HOST_FUNCTIONS.update(_selenium_expansion)

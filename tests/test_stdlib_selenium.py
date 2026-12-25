@@ -48,6 +48,13 @@ PUBLIC_FUNCTIONS = (
     "open_with_config",
     "by_css",
     "by_shadow",
+    "by_text",
+    "by_role",
+    "by_role_name",
+    "by_label",
+    "redact_cookie",
+    "error_info",
+    "error_detail",
 )
 
 
@@ -1864,6 +1871,7 @@ def test_save_and_load_session_uses_cookie_api_and_origin(
         "true",
         "true",
         "1700000000",
+        "",
     ]
     assert "document.cookie" not in script
     assert "location.origin" in script
@@ -1871,7 +1879,7 @@ def test_save_and_load_session_uses_cookie_api_and_origin(
     saved = (
         '{"origin":"http://example.test","cookies":[{"name":"sid",'
         '"value":"s3cret","domain":"example.test","path":"/app",'
-        '"secure":true,"httpOnly":true,"expiry":1700000000}],'
+        '"secure":true,"httpOnly":true,"expiry":1700000000,"sameSite":""}],'
         '"localStorage":{"k":"v"},"sessionStorage":{"s":"w"}}'
     )
     fake.scripts[script] = saved
@@ -2275,6 +2283,280 @@ def test_switch_frame_by_element_and_shadow_roots(namespace, fake) -> None:
 
 
 # ---------------------------------------------------------------------------
+# New text, accessibility, script bridge, cookie and context helpers
+# ---------------------------------------------------------------------------
+
+
+def test_text_and_a11y_locators_and_helpers(namespace, fake) -> None:
+    browser = _open(namespace)
+    By = namespace["By"]
+    fake.elements["#save"] = "Save"
+    by = By.text("  Save  ")
+    assert by.strategy_name() == "text_exact"
+    assert by.selector_value() == "  Save  "
+    assert browser.find(By.text("Save")).unwrap().get_text().unwrap() == "Save"
+    assert browser.find(By.text("Save")).unwrap().selector_value() == "Save"
+    assert browser.find_by_text_exact("Save").unwrap().selector_value() == "Save"
+    assert _error(browser.find_by_text_exact("Sav")).startswith("timeout: ")
+    assert browser.find_by_text_matches("Sa.e").unwrap().selector_value() == "Sa.e"
+    assert _error(browser.find_by_text_matches("[")).startswith("invalid: ")
+    assert len(browser.find_all_by_text_exact("Save").unwrap()) == 1
+    assert len(browser.find_all_by_text_matches("^S.ve$").unwrap()) == 1
+    assert namespace["by_text"]("Save").strategy_name() == "text_exact"
+    assert namespace["by_role_name"]("button", "Go").selector_value() == "button\tGo"
+    assert (
+        By.from_name("role_name", "button\tGo").unwrap().strategy_name() == "role_name"
+    )
+    assert _error(By.from_name("role_name", "button")).startswith("invalid: ")
+    fake.a11y_roles["#search"] = "searchbox"
+    fake.a11y_names["#search"] = "Search box"
+    found = browser.find_by_role_name("searchbox", "Search box").unwrap()
+    assert found.get_text().unwrap() == "search box"
+    assert found.get_aria_role().unwrap() == "searchbox"
+    assert found.get_accessible_name().unwrap() == "Search box"
+    assert found.get_attribute("role").is_err()
+    role_names = browser.find_all_by_role_name("searchbox", "Search box").unwrap()
+    assert len(role_names) == 1
+    assert browser.find_by_role_name("searchbox", "Other").is_err()
+    fake.aria_lines = ['- button "Go"', '- textbox "Search"']
+    assert browser.aria_snapshot().unwrap() == fake.aria_lines
+
+
+def test_script_bridge_element_and_typed_args(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.wait_for_css("#search").unwrap()
+    assert (
+        element.execute_js("return arguments[0].id;", _Option.some(["x"])).unwrap()
+        == ""
+    )
+    assert fake.js_element_calls[-1] == (element.slot, "return arguments[0].id;", ["x"])
+    fake.scripts["return JSON.stringify(arguments);"] = '[1,true,{"a":2}]'
+    assert (
+        browser.execute_js_typed(
+            "return JSON.stringify(arguments);", '[1, true, {"a": 2}]'
+        ).unwrap()
+        == '[1,true,{"a":2}]'
+    )
+    assert fake.js_typed_calls[-1][2] == [1, True, {"a": 2}]
+    assert element.execute_js_typed(
+        "return JSON.stringify(arguments);", '["x", 2]'
+    ).is_ok()
+    assert fake.js_element_typed_calls[-1][2] == ["x", 2]
+    assert _error(browser.execute_js_typed("return 1;", "not json")).startswith(
+        "invalid: "
+    )
+    assert _error(browser.execute_js_typed("return 1;", "{}")).startswith("invalid: ")
+    assert _error(browser.execute_js_typed("   ", "[]")).startswith("invalid: ")
+    assert _error(element.execute_js("   ", _Option.none())).startswith("invalid: ")
+    fake.queue_fault("execute_js_element", "detached")
+    assert _error(element.execute_js("return 1;", _Option.none())).startswith(
+        "detached: "
+    )
+
+
+def test_cookie_same_site_escaping_redaction_and_multi_session(
+    namespace, fake, tmp_path
+) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    browser.add_cookie_same_site(
+        "sid", "a\tb\nc", "example.test", "/", True, False, 0, "lax"
+    ).unwrap()
+    assert fake.cookie_details["sid"]["same_site"] == "Lax"
+    cookies = browser.cookies().unwrap()
+    assert cookies[0].value() == "a\tb\nc"
+    assert cookies[0].same_site() == "Lax"
+    hidden = cookies[0].redacted()
+    assert hidden.value() == "<redacted>"
+    assert cookies[0].value() == "a\tb\nc"
+    assert namespace["redact_cookie"](cookies[0]).value() == "<redacted>"
+    assert browser.cookies_redacted().unwrap()[0].value() == "<redacted>"
+    assert _error(
+        browser.add_cookie_same_site("bad", "v", "", "", False, False, 0, "sometimes")
+    ).startswith("invalid: ")
+    assert _error(
+        browser.add_cookie_same_site("", "v", "", "", False, False, 0, "Lax")
+    ).startswith("invalid: ")
+    # Session round trip keeps SameSite and writes with private permissions.
+    single = tmp_path / "single.json"
+    saved_doc = json.dumps(
+        {
+            "origin": "http://example.test",
+            "cookies": [
+                {
+                    "name": "sid",
+                    "value": "a\tb\nc",
+                    "domain": "example.test",
+                    "path": "/",
+                    "secure": True,
+                    "httpOnly": False,
+                    "expiry": 0,
+                    "sameSite": "Lax",
+                }
+            ],
+            "localStorage": {"k": "v"},
+            "sessionStorage": {},
+        }
+    )
+    browser.save_session(str(single)).unwrap()
+    snapshot_script = fake.ran_scripts[-1][0]
+    fake.scripts[snapshot_script] = saved_doc
+    browser.save_session(str(single)).unwrap()
+    assert (tmp_path / "single.json").read_text(encoding="utf-8") == saved_doc
+    assert str(single) in fake.private_files
+    fake.cookies.clear()
+    fake.cookie_details.clear()
+    browser.load_session(str(single)).unwrap()
+    assert fake.cookies["sid"] == "a\tb\nc"
+    assert fake.cookie_details["sid"]["same_site"] == "Lax"
+    # Multi-origin session stores one snapshot per url and restores each page.
+    multi = tmp_path / "multi.json"
+    fake.scripts[snapshot_script] = json.dumps(
+        {
+            "origin": "http://example.test",
+            "cookies": [],
+            "localStorage": {"k": "v"},
+            "sessionStorage": {},
+        }
+    )
+    browser.save_session_multi(
+        str(multi), ["http://example.test/a", "http://example.test/b"]
+    ).unwrap()
+    saved = multi.read_text(encoding="utf-8")
+    assert "polyglot-session-multi" in saved
+    assert saved.count("http://example.test/") >= 2
+    fake.visited.clear()
+    browser.load_session(str(multi)).unwrap()
+    assert fake.visited == ["http://example.test/a", "http://example.test/b"]
+    assert _error(browser.save_session_multi("   ", ["http://x.test"])).startswith(
+        "invalid: "
+    )
+    assert _error(browser.save_session_multi(str(multi), [])).startswith("invalid: ")
+
+
+def test_release_trace_block_urls_prompt_and_error_info(namespace, fake) -> None:
+    config = namespace["config"]("chrome").with_unhandled_prompt("dismiss")
+    assert config.get_unhandled_prompt().unwrap() == "dismiss"
+    browser = namespace["open_with_config"](config).unwrap()
+    assert fake.unhandled_prompt == "dismiss"
+    assert _error(
+        namespace["open_with_config"](
+            namespace["config"]("chrome").with_unhandled_prompt("explode")
+        )
+    ).startswith("invalid: ")
+    element = browser.wait_for_css("#search").unwrap()
+    browser.navigate_to("http://example.test/").unwrap()
+    element = browser.wait_for_css("#search").unwrap()
+    element.click().unwrap()
+    actions = browser.recent_actions(20).unwrap()
+    assert any("goto http://example.test/" in item for item in actions)
+    assert any("click" in item for item in actions)
+    element.release().unwrap()
+    assert fake.released[-1] == element.slot
+    assert _error(element.execute_js("return 1;", _Option.none())).startswith(
+        "detached: "
+    )
+    browser.release_all_elements().unwrap()
+    assert fake.released_all[-1] == 1
+    browser.block_urls(["*://ads.example/*"]).unwrap()
+    assert fake.blocked_urls[-1] == ["*://ads.example/*"]
+    assert _error(browser.block_urls([])).startswith("invalid: ")
+    assert browser.supports("url_blocking") is True
+    assert browser.supports("console_logs") is True
+    fake.queue_fault("block_urls", "unsupported")
+    assert _error(browser.block_urls(["*://x/*"])).startswith("unsupported: ")
+    info = namespace["error_info"]("timeout: no element matched")
+    assert info.kind() == "timeout"
+    assert info.detail() == "no element matched"
+    assert info.is_retryable() is True
+    assert namespace["error_detail"]("element: bad: worse") == "bad: worse"
+    assert namespace["is_retryable_error"]("intercepted") is True
+    assert namespace["error_info"]("element: no: x").is_retryable() is False
+
+
+def test_frames_path_restore_named_and_click_navigation(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    frame = browser.switch_to_frame(1).unwrap()
+    assert frame.saved_path() == "i:1"
+    assert frame.depth() == 1
+    assert browser.frame_depth().unwrap() == 1
+    assert browser.frame_path().unwrap() == "i:1"
+    browser.switch_to_frame(2).unwrap()
+    assert browser.frame_path().unwrap() == "i:1\ni:2"
+    frame.restore().unwrap()
+    assert browser.frame_path().unwrap() == "i:1"
+    named = browser.switch_to_frame_by_name("inner").unwrap()
+    assert named.saved_path() == "i:1\nn:inner"
+    assert fake.named_frames_switched[-1] == "inner"
+    assert browser.restore_frame_path("i:1\nn:inner").unwrap() == 2
+    assert _error(browser.restore_frame_path("bogus")).startswith("invalid: ")
+    before = browser.frame_path().unwrap()
+    result = namespace["_Result"]
+    browser.with_frame(3, lambda: result.from_ok(None)).unwrap()
+    assert browser.frame_path().unwrap() == before
+    by_element = browser.switch_to_frame_by_element(
+        browser.wait_for_css("#search").unwrap()
+    ).unwrap()
+    assert by_element.frame_index() == 0
+    assert browser.frame_path().unwrap().endswith("i:0")
+    # Navigation-aware click and wait.
+    element = browser.wait_for_css("#go").unwrap()
+    element.click_and_wait_navigation(1).unwrap()
+    assert fake.nav_clicks[-1] == element.slot
+    assert fake.visited[-1] == "http://fake/navigated"
+    fake.navigate_on_click = False
+    element = browser.wait_for_css("#go").unwrap()
+    assert _error(element.click_and_wait_navigation(1)).startswith("timeout: ")
+    assert _error(element.click_and_wait_navigation(0)).startswith("invalid: ")
+    assert browser.wait_for_navigation("http://other.test/", 1).is_ok()
+    assert _error(browser.wait_for_navigation(fake.visited[-1], 1)).startswith(
+        "timeout: "
+    )
+
+
+def test_value_settled_element_waits_and_multi_upload(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.wait_for_css("#search").unwrap()
+    fake.attrs["#search"]["data-state"] = "done"
+    element.wait_until_attribute("data-state", "done", 1).unwrap()
+    element.wait_until_attribute_contains("data-state", "on", 1).unwrap()
+    assert _error(element.wait_until_attribute("data-state", "no", 1)).startswith(
+        "timeout: "
+    )
+    fake.properties["#search"] = {"checked": "true"}
+    element.wait_until_property("checked", "true", 1).unwrap()
+    assert _error(element.wait_until_property("checked", "false", 1)).startswith(
+        "timeout: "
+    )
+    fake.styles["#search"] = {"color": "red"}
+    element.wait_until_css_value("color", "red", 1).unwrap()
+    assert _error(element.wait_until_css_value("color", "blue", 1)).startswith(
+        "timeout: "
+    )
+    # Capture generated scripts from a first timed-out call, then seed results.
+    assert _error(browser.wait_for_value("#search", "v", 1)).startswith("timeout: ")
+    value_script = fake.ran_scripts[-1][0]
+    fake.scripts[value_script] = "v"
+    browser.wait_for_value("#search", "v", 1).unwrap()
+    assert _error(browser.wait_for_css_settled_within("#search", 1)).startswith(
+        "timeout: "
+    )
+    settled_script = fake.ran_scripts[-1][0]
+    fake.scripts[settled_script] = "0,0,10,10"
+    settled = browser.wait_for_css_settled_within("#search", 2).unwrap()
+    assert settled.get_text().unwrap() == "search box"
+    assert _error(browser.wait_for_css_settled_within("#missing", 2)).startswith(
+        "timeout: "
+    )
+    element.upload_files(["a.txt", "b.txt"]).unwrap()
+    assert fake.upload_groups[-1][1] == ["a.txt", "b.txt"]
+    assert fake.uploaded[-2:] == [(element.slot, "a.txt"), (element.slot, "b.txt")]
+    assert _error(element.upload_files([])).startswith("invalid: ")
+    assert _error(element.upload_files(["a.txt", "   "])).startswith("invalid: ")
+
+
+# ---------------------------------------------------------------------------
 # Real browser round trip, when selenium and a browser are present
 # ---------------------------------------------------------------------------
 
@@ -2318,6 +2600,33 @@ def test_real_browser_round_trip_when_available(tmp_path) -> None:
     if lines and lines[0].startswith("unavailable:"):
         pytest.skip(f"real browser unavailable: {lines[0]}")
     assert lines == ["title=Probe", "clicked=true"], lines
+
+
+def test_real_browser_round_trip_firefox_when_available(tmp_path) -> None:
+    try:
+        import selenium  # noqa: F401
+    except Exception:
+        pytest.skip("selenium is not installed")
+    lines = _run_program(
+        tmp_path,
+        '    match selenium::open_browser_with("firefox".to_string(), true, 10) {\n'
+        "        Ok(br) => {\n"
+        '            let moved = br.navigate_to("about:blank".to_string());\n'
+        "            match moved {\n"
+        "                Ok(_done) => {\n"
+        '                    println!("title={}", br.get_title().unwrap());\n'
+        '                    println!("js={}", br.execute_js("return 2 + 3;".to_string(), None).unwrap());\n'
+        "                    br.close_browser().unwrap();\n"
+        "                }\n"
+        '                Err(problem) => { println!("navigation:{}", selenium::error_kind(problem)); }\n'
+        "            }\n"
+        "        }\n"
+        '        Err(problem) => { println!("unavailable:{}", selenium::error_kind(problem)); }\n'
+        "    }",
+    )
+    if lines and lines[0].startswith("unavailable:"):
+        pytest.skip(f"real firefox unavailable: {lines[0]}")
+    assert lines == ["title=blank", "js=5"], lines
 
 
 def test_real_browser_round_trip_new_helpers_when_available(tmp_path) -> None:

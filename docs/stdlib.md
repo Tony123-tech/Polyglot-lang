@@ -578,7 +578,12 @@ fn main() -> i64 {
 settings a CI run changes; `config(kind)` starts a full `BrowserConfig` for
 `.with_window`, `.with_proxy`, `.with_user_agent`, `.with_download_dir`,
 `.with_arg`/`.with_args`, `.with_page_load_strategy`, `.with_implicit_wait_ms`
-and `.with_strict_file_interactability`, and `open_with_config` opens it. Every
+and `.with_strict_file_interactability`, `.with_accept_insecure_certs`,
+`.with_incognito`, `.with_language`, `.with_binary_path`,
+`.with_debugger_address`, `.with_disable_images`, `.with_profile`,
+`.with_mobile_device` and `.with_unhandled_prompt` (driver policy for an alert
+that opens while a command runs: `dismiss`, `accept`, `ignore` or empty),
+and `open_with_config` opens it. Every
 field is sent to the seam and applied to the browser options. `kind`, `timeout`,
 `is_headless` keep their short names and `get_kind`, `get_timeout` match the
 rest of the getters; `with_page_load_strategy` normalizes its value to lowercase
@@ -666,20 +671,45 @@ an unreadable part is named by its error kind instead of failing the call.
 `set_download_dir(path)` changes the download directory at runtime on
 Chromium-based browsers (Firefox reports `unsupported`). `By::from_name(name,
 value)` builds a lookup from a strategy name and refuses an unknown name with
-`invalid`.
+`invalid`. `By::text` / `find_by_text_exact` match trimmed visible text exactly
+(so `"Save"` does not match `"Save changes"`), and `find_by_text_matches` /
+`find_all_by_text_matches` take a regular expression; an invalid pattern is
+`invalid` before the browser is asked. Text lookups choose the deepest matching
+element. `By::role_name`, `find_by_role_name` and `find_all_by_role_name` match
+accessible role plus accessible name; `find_by_role` and `find_by_label` use
+computed roles and names too (explicit role, implicit tag role, `aria-labelledby`,
+`aria-label`, associated label, `alt`). `element.get_aria_role()`,
+`get_accessible_name()` and `browser.aria_snapshot()` expose that information.
+`execute_js_typed` passes JSON values as real script arguments, and
+`element.execute_js` / `execute_js_typed` pass the element itself as
+`arguments[0]`. `block_urls(patterns)` blocks matching requests on Chromium
+(Firefox reports `unsupported`), `recent_actions(limit)` returns the last module
+actions for an error report, and `release_all_elements()` / `element.release()`
+free handles before the browser closes (a released handle is `detached`;
+handles are also cleared by navigation).
 
 `capabilities()` returns a `Vec<String>` of feature names, `supports(name)`
 checks that list (case-insensitively; a seam failure reads as `false`), and
 `capabilities_detailed()` returns the raw name/value pairs.
 `cookies()` returns a `Vec<Cookie>` (also spelled `get_all_cookies()`, and
 `get_cookie(name)` finds one or `None`), where a `Cookie` reports
-`name`, `value`, `domain`, `path`, `is_secure`, `is_http_only` and `expiry_sec`
-(0 when it has no expiry). `add_cookie(name, value)` adds a plain cookie and
-`add_cookie_full(name, value, domain, path, secure, http_only, expiry_sec)` sets
-the extra fields. A cookie value that itself contains a tab or a newline cannot
-come back intact, because the seam sends one cookie per line with tab-separated
-fields. A `Frame` is a view of the current frame, not a saved context: a later
-`switch_to_*` call changes what an existing `Frame` sees.
+`name`, `value`, `domain`, `path`, `is_secure`, `is_http_only`, `same_site`
+and `expiry_sec` (0 when it has no expiry). `add_cookie(name, value)` adds a
+plain cookie, `add_cookie_full(name, value, domain, path, secure, http_only,
+expiry_sec)` sets the extra fields, and `add_cookie_same_site` also sets
+`Strict`, `Lax` or `None`. Cookie fields are escaped on the seam boundary, so a
+value with a tab or a newline survives a round trip. `cookie.redacted()` and
+`browser.cookies_redacted()` hide values for logs, and `selenium::redact_cookie`
+is the same helper from outside the module.
+
+`save_session` writes cookies, origin and web storage to a private file
+(permissions 0600 on POSIX); `save_session_multi(path, urls)` stores one
+snapshot per url, and `load_session` restores both formats, restoring each
+origin in turn for the multi format. `load_session` refuses a file from another
+origin and refuses the old string-cookie format. A `Frame` carries its saved
+path (`saved_path()`), can `restore()` itself later, and `browser.frame_path()`,
+`frame_depth()` and `restore_frame_path(path)` save and restore nested frame
+context; `with_frame` restores the previous path, even when nested.
 
 The real seam is exercised only when `selenium` and a browser are installed. One
 test opens headless chrome on a local `file://` page and checks the title, a
@@ -691,7 +721,11 @@ the kind back out so a caller branches on behaviour instead of on prose:
 `unsupported` (this module will not drive that browser, or that url scheme),
 `invalid` (an argument refused here before the seam is asked), `not-installed`
 (the `selenium` package or its driver is missing), `launch`, `navigation`,
-`timeout`, `element`, `detached`.
+`timeout`, `element`, `detached`, `intercepted` (a click was covered or the
+element was not interactable). `intercepted` is retryable like `timeout`,
+`detached`, `navigation` and `launch`. `error_info(message)` returns an
+`ErrorInfo` with `kind()`, `detail()`, `is_retryable()` and `message()`, and
+`error_detail(message)` returns the text after the first `: `.
 
 A batch lookup is a snapshot, not a live view: the wait ends when the *first*
 element appears, so a page that appends rows while the call runs yields the rows
@@ -859,6 +893,38 @@ __selenium_close_window(handle)                    -> Result<(), String>
 __selenium_drag_and_drop(source, target)           -> Result<(), String>
 __selenium_key_down(handle, key)                   -> Result<(), String>
 __selenium_key_up(handle, key)                     -> Result<(), String>
+
+__selenium_execute_js_element(element, script, args) -> Result<String, String>
+__selenium_execute_js_typed(handle, script, args_json)
+                                                   -> Result<String, String>
+__selenium_execute_js_element_typed(element, script, args_json)
+                                                   -> Result<String, String>
+__selenium_find_by_text_exact(handle, text, timeout_ms)
+                                                   -> Result<i64, String>
+__selenium_find_all_by_text_exact(handle, text, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+__selenium_find_by_text_matches(handle, pattern, timeout_ms)
+                                                   -> Result<i64, String>
+__selenium_find_all_by_text_matches(handle, pattern, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+__selenium_accessible_name(element)                -> Result<String, String>
+__selenium_aria_role(element)                      -> Result<String, String>
+__selenium_aria_snapshot(handle)                   -> Result<String, String>
+__selenium_release(element)                        -> Result<(), String>
+__selenium_release_all(handle)                     -> Result<(), String>
+__selenium_click_and_wait_navigation(element, timeout_ms)
+                                                   -> Result<(), String>
+__selenium_add_cookie_same_site(handle, name, value, domain, path, secure,
+                                http_only, expiry_sec, same_site)
+                                                   -> Result<(), String>
+__selenium_write_private(path, text)               -> Result<(), String>
+__selenium_upload_files(element, paths)            -> Result<(), String>
+__selenium_frame_depth(handle)                     -> Result<i64, String>
+__selenium_frame_path(handle)                      -> Result<String, String>
+__selenium_restore_frame_path(handle, path)        -> Result<i64, String>
+__selenium_switch_frame_name(handle, name)         -> Result<i64, String>
+__selenium_recent_actions(handle, limit)           -> Result<Vec<String>, String>
+__selenium_block_urls(handle, patterns)            -> Result<(), String>
 ```
 
 A missing `selenium` package is a failed *call*, not an import error: the module
@@ -870,18 +936,26 @@ milliseconds, which element handle) and on every failure path, none of which a
 live browser can be made to produce on demand.
 
 Lookups use a `By` value (`css`, `xpath`, `link_text`, `partial_link_text`,
-`tag_name`, `name`, `class_name`, `id`, `role`, `label`, `placeholder`,
-`test_id`, and `shadow`) so one code path handles every strategy. `By::shadow`
-crosses open shadow roots with `>>>`: `my-card >>> button`. From another
-module, `selenium::by_css` and `selenium::by_shadow` build a `By` to pass to
+`tag_name`, `name`, `class_name`, `id`, `role`, `role_name`, `label`,
+`placeholder`, `test_id`, `text_exact`, and `shadow`) so one code path handles
+every strategy. `By::shadow` crosses open shadow roots with `>>>`:
+`my-card >>> button`. From another module, `selenium::by_css`,
+`selenium::by_shadow`, `selenium::by_text`, `selenium::by_role`,
+`selenium::by_role_name` and `selenium::by_label` build a `By` to pass to
 `find`, `find_retry` or `retry_action`.
 
-`save_session` reads cookies through the real cookie list, so HttpOnly cookies
-and their attributes survive, and it stores the page origin. `load_session`
-refuses a file from another origin and refuses the old string-cookie format.
 `wait_for_js_true` polls any script for a true result.
 `wait_for_network_idle` waits for a complete document and a stable resource
-count; a request with no entry yet is not visible to it. `find_retry`,
+count; on Chromium the module also counts in-flight `fetch` and XHR calls, so a
+request that has no performance entry yet keeps the wait busy. `wait_for_value`
+waits for an input value, `wait_for_css_settled` waits until an element's box
+stops moving and no tracked request is in flight, and `element` has
+`wait_until_attribute`, `wait_until_attribute_contains`, `wait_until_property`
+and `wait_until_css_value`. `element.click_and_wait_navigation` and
+`browser.wait_for_navigation` wait for a url change and a complete document
+under one timeout. `element.upload_files(paths)` uploads several files at once.
+`wait_for_download` waits for the file size to stop changing before it reports
+success. `find_retry`,
 `refind` and `retry_action` re-find elements with growing delays and a total
 deadline. `with_frame` always returns to the top-level document and
 `with_window` restores the previous window, even on failure. `console_errors`,

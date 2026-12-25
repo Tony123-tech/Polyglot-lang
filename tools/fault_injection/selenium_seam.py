@@ -19,7 +19,11 @@ a machine where the package is absent.
 
 from __future__ import annotations
 
+import contextlib
+import json
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 __all__ = ["FakeBrowser", "install_into_namespace"]
@@ -31,6 +35,8 @@ class FakeBrowser:
 
     #: `selector -> element text`, in the order they were inserted.
     elements: dict[str, str] = field(default_factory=dict)
+    #: Whether `open` was asked for with an unhandled prompt policy.
+    unhandled_prompt: str = ""
     #: `selector -> texts`, one handle per entry, for the batch lookup.
     groups: dict[str, list[str]] = field(default_factory=dict)
     #: Text per handle allocated by the batch lookup.
@@ -170,6 +176,34 @@ class FakeBrowser:
     cdp_calls: list[tuple[str, str]] = field(default_factory=list)
     #: Log lines returned by `get_log`, as `level<TAB>message` text.
     logs: list[str] = field(default_factory=lambda: ["INFO\tbrowser"])
+    #: Action trace for `recent_actions`.
+    trace: list[str] = field(default_factory=list)
+    #: Script bridge calls and element-scoped script calls.
+    js_element_calls: list[tuple[int, str, list[str]]] = field(default_factory=list)
+    js_typed_calls: list[tuple[int, str, list[Any]]] = field(default_factory=list)
+    js_element_typed_calls: list[tuple[int, str, list[Any]]] = field(
+        default_factory=list
+    )
+    #: Accessibility data keyed by selector.
+    a11y_roles: dict[str, str] = field(default_factory=dict)
+    a11y_names: dict[str, str] = field(default_factory=dict)
+    aria_lines: list[str] = field(default_factory=list)
+    #: Element handles released, singly and in bulk.
+    released: list[int] = field(default_factory=list)
+    released_all: list[int] = field(default_factory=list)
+    #: Navigation-aware clicks and the url they land on.
+    nav_clicks: list[int] = field(default_factory=list)
+    next_click_url: str = "http://fake/navigated"
+    navigate_on_click: bool = True
+    #: Private file writes (`write_private`).
+    private_files: list[str] = field(default_factory=list)
+    #: Multi-file uploads (`upload_files`).
+    upload_groups: list[tuple[int, list[str]]] = field(default_factory=list)
+    #: Frame path segments and named switches.
+    frame_path: list[str] = field(default_factory=list)
+    named_frames_switched: list[str] = field(default_factory=list)
+    #: Blocked url pattern lists.
+    blocked_urls: list[list[str]] = field(default_factory=list)
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -283,10 +317,28 @@ class FakeBrowser:
             "clear_console_log",
             "screenshot_base64",
             "get_pdf",
-            "element_screenshot_to_file",
-            "switch_frame_by_element",
-            "shadow_root",
-            "shadow_root_all",
+            "execute_js_element",
+            "execute_js_typed",
+            "execute_js_element_typed",
+            "find_by_text_exact",
+            "find_all_by_text_exact",
+            "find_by_text_matches",
+            "find_all_by_text_matches",
+            "accessible_name",
+            "aria_role",
+            "aria_snapshot",
+            "release",
+            "release_all",
+            "click_and_wait_navigation",
+            "add_cookie_same_site",
+            "write_private",
+            "upload_files",
+            "frame_depth",
+            "frame_path",
+            "restore_frame_path",
+            "switch_frame_name",
+            "recent_actions",
+            "block_urls",
         }:
             raise ValueError(f"unsupported seam operation {operation!r}")
         self.faults.append((operation, kind))
@@ -321,6 +373,9 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     def err(kind: str, detail: str):
         return result.from_err(f"{kind}: {detail}")
 
+    def note(label: str):
+        fake.trace.append(str(label)[:300])
+
     def open_browser(
         kind,
         headless,
@@ -342,7 +397,9 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         disable_images=False,
         profile="",
         mobile_device="",
+        unhandled_prompt="",
     ):
+        fake.unhandled_prompt = str(unhandled_prompt or "")
         fake.calls.append(
             (
                 "open",
@@ -363,6 +420,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("open")
         if fault is not None:
             return err(fault, f"{kind} refused to start")
+        note(f"open {kind}")
         return ok(1)
 
     def goto(handle, url):
@@ -373,6 +431,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if url in fake.unreachable:
             return err("navigation", f"{url} is unreachable")
         fake.visited.append(url)
+        note(f"goto {url}")
         return ok(None)
 
     def wait_css(handle, selector, timeout_ms):
@@ -438,6 +497,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "the script failed")
         fake.ran_scripts.append((script, list(args)))
+        note(f"js {str(script)[:60]}")
         if script in fake.scripts:
             return ok(fake.scripts[script])
         return ok("")
@@ -487,6 +547,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "click refused")
         fake.clicked.append(element)
+        note("click")
         return ok(None)
 
     def send_keys(element, text):
@@ -495,6 +556,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "send_keys refused")
         fake.typed.append(text)
+        note(f"send_keys {len(str(text))} chars")
         return ok(None)
 
     def text(element):
@@ -562,15 +624,40 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err(fault, "current url refused")
         return ok(fake.visited[-1] if fake.visited else "")
 
+    def _a11y_match(selector, strategy, value):
+        key = str(strategy).strip().lower()
+        if key == "role":
+            return fake.a11y_roles.get(selector, "") == str(value)
+        if key == "label":
+            return fake.a11y_names.get(selector, "") == str(value)
+        if key == "role_name":
+            parts = str(value).split("\t", 1)
+            role = parts[0]
+            name = parts[1] if len(parts) > 1 else ""
+            return (
+                fake.a11y_roles.get(selector, "") == role
+                and fake.a11y_names.get(selector, "") == name
+            )
+        return False
+
     def find(handle, strategy, value, timeout_ms):
         fake.calls.append(("find", handle, strategy, value, timeout_ms))
         fault = fake._take_fault("find")
         if fault is not None:
             return err(fault, f"no element matched {value!r}")
+        if str(strategy).strip().lower() in {"role", "role_name", "label"}:
+            matches = [
+                selector
+                for selector in fake.elements
+                if _a11y_match(selector, strategy, value)
+            ]
+            if matches:
+                value = matches[0]
         if value not in fake.elements:
             return err("timeout", f"no element matched {value!r}")
         element_handle = 100 + list(fake.elements).index(value)
         fake.handle_selectors[element_handle] = value
+        note(f"find {strategy} {value}")
         return ok(element_handle)
 
     def find_all(handle, strategy, value, timeout_ms):
@@ -578,6 +665,21 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("find_all")
         if fault is not None:
             return err(fault, f"no element matched {value!r}")
+        if str(strategy).strip().lower() in {"role", "role_name", "label"}:
+            matches = [
+                selector
+                for selector in fake.elements
+                if _a11y_match(selector, strategy, value)
+            ]
+            if matches:
+                handles = []
+                for selector in matches:
+                    fake.group_next += 1
+                    element_handle = 1000 + fake.group_next
+                    fake.group_texts[element_handle] = fake.elements[selector]
+                    fake.handle_selectors[element_handle] = selector
+                    handles.append(element_handle)
+                return ok(handles)
         texts = fake.groups.get(value)
         if not texts:
             return err("timeout", f"no element matched {value!r}")
@@ -628,6 +730,15 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err(fault, "capabilities refused")
         return ok(fake.capabilities)
 
+    def _esc(text):
+        return (
+            str(text)
+            .replace("\\", "\\\\")
+            .replace("\t", "\\t")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+        )
+
     def get_cookies(handle):
         fake.calls.append(("get_cookies", handle))
         fault = fake._take_fault("get_cookies")
@@ -638,7 +749,8 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             meta = fake.cookie_details.get(name, {})
             lines.append(
                 "\t".join(
-                    [
+                    _esc(field)
+                    for field in [
                         name,
                         value,
                         str(meta.get("domain", "")),
@@ -646,6 +758,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
                         "true" if meta.get("secure", False) else "false",
                         "true" if meta.get("http_only", False) else "false",
                         str(int(meta.get("expiry", 0))),
+                        str(meta.get("same_site", "")),
                     ]
                 )
             )
@@ -692,6 +805,37 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             "secure": secure,
             "http_only": http_only,
             "expiry": expiry_sec,
+        }
+        return ok(None)
+
+    def add_cookie_same_site(
+        handle, name, value, domain, path, secure, http_only, expiry_sec, same_site
+    ):
+        fake.calls.append(
+            (
+                "add_cookie_same_site",
+                handle,
+                name,
+                value,
+                domain,
+                path,
+                secure,
+                http_only,
+                expiry_sec,
+                same_site,
+            )
+        )
+        fault = fake._take_fault("add_cookie_same_site")
+        if fault is not None:
+            return err(fault, "add cookie refused")
+        fake.cookies[name] = value
+        fake.cookie_details[name] = {
+            "domain": domain,
+            "path": path,
+            "secure": secure,
+            "http_only": http_only,
+            "expiry": expiry_sec,
+            "same_site": same_site,
         }
         return ok(None)
 
@@ -868,6 +1012,8 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "switch frame refused")
         fake.frames_switched.append(index)
+        fake.frame_path.append(f"i:{int(index)}")
+        note(f"switch_frame {int(index)}")
         return ok(index)
 
     def switch_frame_by_element(handle, element):
@@ -875,7 +1021,63 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("switch_frame_by_element")
         if fault is not None:
             return err(fault, "switch frame refused")
+        fake.frame_path.append("i:0")
         return ok(0)
+
+    def switch_frame_name(handle, name):
+        fake.calls.append(("switch_frame_name", handle, name))
+        fault = fake._take_fault("switch_frame_name")
+        if fault is not None:
+            return err(fault, "switch frame refused")
+        if not str(name).strip():
+            return err("invalid", "the frame name is empty")
+        fake.named_frames_switched.append(str(name))
+        fake.frame_path.append(f"n:{name}")
+        note(f"switch_frame_name {name}")
+        return ok(len(fake.frame_path))
+
+    def frame_depth(handle):
+        fake.calls.append(("frame_depth", handle))
+        fault = fake._take_fault("frame_depth")
+        if fault is not None:
+            return err(fault, "frame depth refused")
+        return ok(len(fake.frame_path))
+
+    def frame_path(handle):
+        fake.calls.append(("frame_path", handle))
+        fault = fake._take_fault("frame_path")
+        if fault is not None:
+            return err(fault, "frame path refused")
+        return ok("\n".join(fake.frame_path))
+
+    def restore_frame_path(handle, path):
+        fake.calls.append(("restore_frame_path", handle, path))
+        fault = fake._take_fault("restore_frame_path")
+        if fault is not None:
+            return err(fault, "restore frame path refused")
+        segments = [part.strip() for part in str(path).split("\n") if part.strip()]
+        for part in segments:
+            if part.startswith("i:"):
+                try:
+                    if int(part[2:]) < 0:
+                        raise ValueError
+                except ValueError:
+                    return err("invalid", f"the frame path is invalid: {part!r}")
+            elif part.startswith("n:"):
+                if not part[2:]:
+                    return err("invalid", f"the frame path is invalid: {part!r}")
+            else:
+                return err("invalid", f"the frame path is invalid: {part!r}")
+        fake.frame_path = list(segments)
+        fake.default_content_calls += 1
+        fake.frames_switched.extend(
+            int(part[2:]) for part in segments if part.startswith("i:")
+        )
+        fake.named_frames_switched.extend(
+            part[2:] for part in segments if part.startswith("n:")
+        )
+        note(f"restore_frame_path {len(segments)}")
+        return ok(len(fake.frame_path))
 
     def default_content(handle):
         fake.calls.append(("default_content", handle))
@@ -883,6 +1085,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "default content refused")
         fake.default_content_calls += 1
+        fake.frame_path = []
         return ok(None)
 
     def parent_frame(handle):
@@ -891,6 +1094,8 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "parent frame refused")
         fake.parent_frame_calls += 1
+        if fake.frame_path:
+            fake.frame_path.pop()
         return ok(None)
 
     def window_handles(handle):
@@ -928,8 +1133,10 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.window_ids.append(window_id)
         fake.current_window_id = window_id
         fake.new_tabs.append(url)
+        fake.frame_path = []
         if url:
             fake.visited.append(url)
+        note(f"new_tab {url}")
         return ok(window_id)
 
     def close_window(handle):
@@ -1550,7 +1757,261 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.handle_selectors[eh] = f"shadow:{host}"
         return ok([eh])
 
+    def execute_js_element(element, script, args):
+        args = list(args or [])
+        fake.calls.append(("execute_js_element", element, script, list(args)))
+        fault = fake._take_fault("execute_js_element")
+        if fault is not None:
+            return err(fault, "the script failed")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        if not str(script).strip():
+            return err("invalid", "the script is empty")
+        cleaned = [str(item) for item in (args or [])]
+        fake.js_element_calls.append((element, str(script), cleaned))
+        note(f"js_element {str(script)[:60]}")
+        return ok(fake.scripts.get(script, ""))
+
+    def execute_js_typed(handle, script, args_json):
+        fake.calls.append(("execute_js_typed", handle, script, args_json))
+        fault = fake._take_fault("execute_js_typed")
+        if fault is not None:
+            return err(fault, "the script failed")
+        if not str(script).strip():
+            return err("invalid", "the script is empty")
+        try:
+            typed = json.loads(str(args_json)) if str(args_json).strip() else []
+        except Exception:
+            return err("invalid", "the script arguments are not valid JSON")
+        if not isinstance(typed, list):
+            return err("invalid", "the script arguments must be a JSON array")
+        fake.js_typed_calls.append((handle, str(script), typed))
+        note(f"js_typed {str(script)[:60]}")
+        return ok(fake.scripts.get(script, ""))
+
+    def execute_js_element_typed(element, script, args_json):
+        fake.calls.append(("execute_js_element_typed", element, script, args_json))
+        fault = fake._take_fault("execute_js_element_typed")
+        if fault is not None:
+            return err(fault, "the script failed")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        if not str(script).strip():
+            return err("invalid", "the script is empty")
+        try:
+            typed = json.loads(str(args_json)) if str(args_json).strip() else []
+        except Exception:
+            return err("invalid", "the script arguments are not valid JSON")
+        if not isinstance(typed, list):
+            return err("invalid", "the script arguments must be a JSON array")
+        fake.js_element_typed_calls.append((element, str(script), typed))
+        note(f"js_element_typed {str(script)[:60]}")
+        return ok(fake.scripts.get(script, ""))
+
+    def _find_text(handle, text, timeout_ms, all_elements, exact, pattern):
+        fault = fake._take_fault(
+            ("find_by_text_matches" if pattern else "find_by_text_exact")
+            if not all_elements
+            else ("find_all_by_text_matches" if pattern else "find_all_by_text_exact")
+        )
+        if fault is not None:
+            return err(fault, f"no element matched {text!r}")
+        if pattern:
+            try:
+                matcher = re.compile(str(text))
+            except re.error as failure:
+                return err(
+                    "invalid", f"{text!r} is not a valid regular expression: {failure}"
+                )
+            matches = [
+                (sel, body)
+                for sel, body in fake.elements.items()
+                if matcher.search(body)
+            ]
+        elif exact:
+            matches = [
+                (sel, body)
+                for sel, body in fake.elements.items()
+                if body.strip() == str(text).strip()
+            ]
+        else:
+            matches = [
+                (sel, body) for sel, body in fake.elements.items() if str(text) in body
+            ]
+        if not matches:
+            return err("timeout", f"no element matched {text!r}")
+        if all_elements:
+            handles = []
+            for sel, body in matches:
+                fake.group_next += 1
+                element_handle = 1000 + fake.group_next
+                fake.group_texts[element_handle] = body
+                fake.handle_selectors[element_handle] = sel
+                handles.append(element_handle)
+            return ok(handles)
+        sel, _body = matches[0]
+        element_handle = 100 + list(fake.elements).index(sel)
+        fake.handle_selectors[element_handle] = sel
+        return ok(element_handle)
+
+    def find_by_text_exact(handle, text, timeout_ms):
+        fake.calls.append(("find_by_text_exact", handle, text, timeout_ms))
+        return _find_text(handle, text, timeout_ms, False, True, False)
+
+    def find_all_by_text_exact(handle, text, timeout_ms):
+        fake.calls.append(("find_all_by_text_exact", handle, text, timeout_ms))
+        return _find_text(handle, text, timeout_ms, True, True, False)
+
+    def find_by_text_matches(handle, pattern, timeout_ms):
+        fake.calls.append(("find_by_text_matches", handle, pattern, timeout_ms))
+        return _find_text(handle, pattern, timeout_ms, False, False, True)
+
+    def find_all_by_text_matches(handle, pattern, timeout_ms):
+        fake.calls.append(("find_all_by_text_matches", handle, pattern, timeout_ms))
+        return _find_text(handle, pattern, timeout_ms, True, False, True)
+
+    def accessible_name(element):
+        fake.calls.append(("accessible_name", element))
+        fault = fake._take_fault("accessible_name")
+        if fault is not None:
+            return err(fault, "accessibility refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(fake.a11y_names.get(fake.handle_selectors[element], ""))
+
+    def aria_role(element):
+        fake.calls.append(("aria_role", element))
+        fault = fake._take_fault("aria_role")
+        if fault is not None:
+            return err(fault, "accessibility refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(fake.a11y_roles.get(fake.handle_selectors[element], ""))
+
+    def aria_snapshot(handle):
+        fake.calls.append(("aria_snapshot", handle))
+        fault = fake._take_fault("aria_snapshot")
+        if fault is not None:
+            return err(fault, "aria snapshot refused")
+        return ok(json.dumps(list(fake.aria_lines)))
+
+    def release(element):
+        fake.calls.append(("release", element))
+        fault = fake._take_fault("release")
+        if fault is not None:
+            return err(fault, "release refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.handle_selectors.pop(element, None)
+        fake.group_texts.pop(element, None)
+        fake.released.append(element)
+        return ok(None)
+
+    def release_all(handle):
+        fake.calls.append(("release_all", handle))
+        fault = fake._take_fault("release_all")
+        if fault is not None:
+            return err(fault, "release refused")
+        fake.handle_selectors.clear()
+        fake.group_texts.clear()
+        fake.released_all.append(handle)
+        note("release_all")
+        return ok(None)
+
+    def click_and_wait_navigation(element, timeout_ms):
+        fake.calls.append(("click_and_wait_navigation", element, timeout_ms))
+        fault = fake._take_fault("click_and_wait_navigation")
+        if fault is not None:
+            return err(fault, "click refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        if int(timeout_ms) <= 0:
+            return err("invalid", "the timeout must be positive")
+        fake.clicked.append(element)
+        fake.nav_clicks.append(element)
+        if not fake.navigate_on_click:
+            return err("timeout", "the url did not change")
+        fake.visited.append(fake.next_click_url)
+        note("click_and_wait_navigation")
+        return ok(None)
+
+    def write_private(path, text):
+        fake.calls.append(("write_private", path, text))
+        fault = fake._take_fault("write_private")
+        if fault is not None:
+            return err(fault, "write private file refused")
+        cleaned = str(path).strip()
+        if not cleaned:
+            return err("invalid", "the path is empty")
+        target = Path(cleaned)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(text), encoding="utf-8")
+        with contextlib.suppress(OSError):
+            target.chmod(0o600)
+        fake.private_files.append(cleaned)
+        return ok(None)
+
+    def upload_files(element, paths):
+        fake.calls.append(("upload_files", element, list(paths)))
+        fault = fake._take_fault("upload_files")
+        if fault is not None:
+            return err(fault, "upload refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        cleaned = [str(item).strip() for item in (paths or [])]
+        if not cleaned or any(not item for item in cleaned):
+            return err("invalid", "the upload path list is empty")
+        for item in cleaned:
+            fake.uploaded.append((element, item))
+        fake.upload_groups.append((element, cleaned))
+        note(f"upload_files {len(cleaned)}")
+        return ok(None)
+
+    def recent_actions(handle, limit):
+        fake.calls.append(("recent_actions", handle, limit))
+        fault = fake._take_fault("recent_actions")
+        if fault is not None:
+            return err(fault, "recent actions refused")
+        lines = list(fake.trace)
+        if int(limit) > 0:
+            lines = lines[-int(limit) :]
+        return ok(lines)
+
+    def block_urls(handle, patterns):
+        fake.calls.append(("block_urls", handle, patterns))
+        fault = fake._take_fault("block_urls")
+        if fault is not None:
+            return err(fault, "block urls refused")
+        cleaned = [str(item).strip() for item in (patterns or []) if str(item).strip()]
+        if not cleaned:
+            return err("invalid", "the url pattern list is empty")
+        fake.blocked_urls.append(list(cleaned))
+        note(f"block_urls {len(cleaned)}")
+        return ok(None)
+
     namespace["__selenium_screenshot_base64"] = screenshot_base64
+    namespace["__selenium_execute_js_element"] = execute_js_element
+    namespace["__selenium_execute_js_typed"] = execute_js_typed
+    namespace["__selenium_execute_js_element_typed"] = execute_js_element_typed
+    namespace["__selenium_find_by_text_exact"] = find_by_text_exact
+    namespace["__selenium_find_all_by_text_exact"] = find_all_by_text_exact
+    namespace["__selenium_find_by_text_matches"] = find_by_text_matches
+    namespace["__selenium_find_all_by_text_matches"] = find_all_by_text_matches
+    namespace["__selenium_accessible_name"] = accessible_name
+    namespace["__selenium_aria_role"] = aria_role
+    namespace["__selenium_aria_snapshot"] = aria_snapshot
+    namespace["__selenium_release"] = release
+    namespace["__selenium_release_all"] = release_all
+    namespace["__selenium_click_and_wait_navigation"] = click_and_wait_navigation
+    namespace["__selenium_add_cookie_same_site"] = add_cookie_same_site
+    namespace["__selenium_write_private"] = write_private
+    namespace["__selenium_upload_files"] = upload_files
+    namespace["__selenium_frame_depth"] = frame_depth
+    namespace["__selenium_frame_path"] = frame_path
+    namespace["__selenium_restore_frame_path"] = restore_frame_path
+    namespace["__selenium_switch_frame_name"] = switch_frame_name
+    namespace["__selenium_recent_actions"] = recent_actions
+    namespace["__selenium_block_urls"] = block_urls
     namespace["__selenium_get_pdf"] = get_pdf
     namespace["__selenium_log_types"] = log_types
     namespace["__selenium_get_log"] = get_log
