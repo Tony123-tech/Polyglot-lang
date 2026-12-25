@@ -569,3 +569,24 @@ def test_parse_expression_depth_counts_nested_pratt_nodes():
     assert parsing.parse_expression_depth("(a + b) * c") == 3
     assert parsing.parse_expression_depth("f([a, b])") == 2
     _expect_error("E003", parsing.parse_expression_depth, "return x")
+
+
+def test_option_and_result_constructors_accept_a_trailing_comma():
+    """`Ok(1,)` is the same call as `Ok(1)`, as it is for any other call.
+
+    The three constructors are a special case in the primary parser, so the
+    trailing-comma rule they share with ordinary calls has to be written there
+    too — otherwise a rustfmt-shaped `Err(msg,)` is a parse error.
+    """
+    program = parsing.parse_source_program(
+        'fn main() -> i64 { let a = Ok(1,); let b = Err("x",); match b { Ok(_v) => 0, Err(_e) => 1 } }'
+    )
+    body = program.items[0].body
+    assert isinstance(body.stmts[0].value, ast.ResultOk)
+    assert isinstance(body.stmts[1].value, ast.ResultErr)
+
+    some = parsing.parse_source_program("fn f() -> Option<i64> { Some(7,) }")
+    tail = some.items[0].body.tail
+    assert isinstance(tail, ast.OptionSome)
+    none = parsing.parse_source_program("fn f() -> Option<i64> { None }")
+    assert isinstance(none.items[0].body.tail, ast.OptionNone)

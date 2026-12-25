@@ -2582,6 +2582,11 @@ class Parser:
             self.advance()
             self.expect(TokenType.LPAREN)
             value = self.parse_expr()
+            # A trailing comma is allowed after an ordinary call's arguments, so
+            # it is allowed here too: the three constructors are calls in
+            # everything but name, and `Err(msg,)` in a `match` arm is what a
+            # rustfmt-shaped diff produces.
+            self.eat(TokenType.COMMA)
             self.expect(TokenType.RPAREN)
             cls = {
                 "Some": OptionSome,
