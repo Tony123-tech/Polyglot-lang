@@ -1615,6 +1615,107 @@ def test_drag_and_drop_by_offset_and_capabilities_detailed(namespace, fake) -> N
 
 
 # ---------------------------------------------------------------------------
+# Recently added helpers
+# ---------------------------------------------------------------------------
+
+
+def test_is_closed_reports_the_seam_answer(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.is_closed() is False
+    assert ("is_closed", 1) in [call[:2] for call in fake.calls]
+
+
+def test_quit_all_reaches_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.quit_all().is_ok()
+    assert ("quit_all",) in fake.calls
+
+
+def test_execute_cdp_forwards_command_and_params(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.execute_cdp("Network.enable", "{}").unwrap() == "{}"
+    assert ("execute_cdp", 1, "Network.enable") in fake.calls
+    assert _error(browser.execute_cdp("  ", "{}")).startswith("invalid: ")
+    fake.queue_fault("execute_cdp", "element")
+    assert _error(browser.execute_cdp("Page.reload", "{}")).startswith("element: ")
+
+
+def test_execute_js_json_parses_the_script_result(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.scripts["return 1 + 1;"] = "2"
+    value = browser.execute_js_json("return 1 + 1;", _Option.none()).unwrap()
+    assert value is not None
+    fake.queue_fault("execute_js", "element")
+    assert _error(browser.execute_js_json("throw 1;", _Option.none())).startswith(
+        "element: "
+    )
+
+
+def test_describe_page_contains_title_and_url(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    text = browser.describe_page().unwrap()
+    assert "Example Domain" in text
+    assert "http://example.test/" in text
+
+
+def test_find_by_description_is_text_alias(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.elements["#search"] = "search box"
+    element = browser.find_by_description("search").unwrap()
+    assert element.get_text().unwrap() == "search box"
+
+
+def test_element_screenshot_to_file_reaches_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    box.screenshot_to_file("/tmp/box.png").unwrap()
+    assert ("element_screenshot_to_file", 100, "/tmp/box.png") in fake.calls
+    assert _error(box.screenshot_to_file("  ")).startswith("invalid: ")
+    fake.queue_fault("element_screenshot_to_file", "detached")
+    assert _error(box.screenshot_to_file("/tmp/x.png")).startswith("detached: ")
+
+
+def test_action_chain_new_verbs_reach_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    source = browser.wait_for_css("#search").unwrap()
+    source.context_click().unwrap()
+    source.move_to().unwrap()
+    browser.pause(1).unwrap()
+    assert ("context_click", 100) in fake.calls
+    assert ("move_to_element", 100) in fake.calls
+    assert ("pause", 1, 1000) in fake.calls
+
+
+def test_config_new_getters_and_mobile(namespace) -> None:
+    config = (
+        namespace["config"]("chrome")
+        .with_accept_insecure_certs(True)
+        .with_incognito(True)
+        .with_language("en-US")
+        .with_binary_path("/usr/bin/chrome")
+        .with_debugger_address("127.0.0.1:9222")
+        .with_disable_images(True)
+        .with_profile("/tmp/profile")
+        .with_mobile_device("iPhone X")
+    )
+    assert config.accepts_insecure_certs() is True
+    assert config.is_incognito() is True
+    assert config.get_language().unwrap() == "en-US"
+    assert config.get_binary_path().unwrap() == "/usr/bin/chrome"
+    assert config.get_debugger_address().unwrap() == "127.0.0.1:9222"
+    assert config.disables_images() is True
+    assert config.get_profile().unwrap() == "/tmp/profile"
+    assert config.get_mobile_device().unwrap() == "iPhone X"
+
+
+def test_cdp_convenience_helpers(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.cdp_network_enable().unwrap() == "{}"
+    assert browser.cdp_page_reload().unwrap() == "{}"
+
+
+# ---------------------------------------------------------------------------
 # Real browser round trip, when selenium and a browser are present
 # ---------------------------------------------------------------------------
 

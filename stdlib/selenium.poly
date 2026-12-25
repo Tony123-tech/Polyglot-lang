@@ -892,6 +892,38 @@ impl BrowserConfig {
     pub fn is_strict_file_interactability(&self) -> bool {
         return self.strict_file_interactability;
     }
+
+    pub fn accepts_insecure_certs(&self) -> bool {
+        return self.insecure_certs;
+    }
+
+    pub fn is_incognito(&self) -> bool {
+        return self.incognito;
+    }
+
+    pub fn get_language(&self) -> Option<String> {
+        return self.language.clone();
+    }
+
+    pub fn get_binary_path(&self) -> Option<String> {
+        return self.binary_path.clone();
+    }
+
+    pub fn get_debugger_address(&self) -> Option<String> {
+        return self.debugger_address.clone();
+    }
+
+    pub fn disables_images(&self) -> bool {
+        return self.disable_images;
+    }
+
+    pub fn get_profile(&self) -> Option<String> {
+        return self.profile.clone();
+    }
+
+    pub fn get_mobile_device(&self) -> Option<String> {
+        return self.mobile_device.clone();
+    }
 }
 
 // -- browser --------------------------------------------------------------
@@ -1224,6 +1256,14 @@ impl Browser {
             return Err("invalid: the cdp command is empty".to_string());
         }
         return __selenium_execute_cdp(self.slot, cleaned, params_json);
+    }
+
+    pub fn cdp_network_enable(&self) -> Result<String, String> {
+        return self.execute_cdp("Network.enable".to_string(), "{}".to_string());
+    }
+
+    pub fn cdp_page_reload(&self) -> Result<String, String> {
+        return self.execute_cdp("Page.reload".to_string(), "{}".to_string());
     }
 
     // Scroll the window to an absolute point. A window origin is (0, 0), so a
@@ -1807,6 +1847,13 @@ impl Browser {
             return Err("invalid: the key is empty".to_string());
         }
         return __selenium_key_up(self.slot, cleaned);
+    }
+
+    pub fn pause(&self, seconds: i64) -> Result<(), String> {
+        if seconds <= 0 {
+            return Err("invalid: the pause must be a positive number of seconds".to_string());
+        }
+        return __selenium_pause(self.slot, seconds * 1000);
     }
 
     // -- runtime timeouts ------------------------------------------------------
@@ -2763,6 +2810,14 @@ impl Element {
         return __selenium_click_and_hold(self.slot);
     }
 
+    pub fn context_click(&self) -> Result<(), String> {
+        return __selenium_context_click(self.slot);
+    }
+
+    pub fn move_to(&self) -> Result<(), String> {
+        return __selenium_move_to_element(self.slot);
+    }
+
     pub fn wait_until_clickable(&self) -> Result<(), String> {
         return __selenium_wait_clickable(self.slot, self.timeout_sec * 1000);
     }
@@ -3512,6 +3567,23 @@ impl ActionChain {
 
     pub fn key_up(self, key: String) -> ActionChain {
         let ignored = __selenium_key_up(self.slot, key);
+        return self;
+    }
+
+    pub fn context_click(self, element: Element) -> ActionChain {
+        let ignored = __selenium_context_click(element.slot);
+        return self;
+    }
+
+    pub fn move_to(self, element: Element) -> ActionChain {
+        let ignored = __selenium_move_to_element(element.slot);
+        return self;
+    }
+
+    pub fn pause(self, seconds: i64) -> ActionChain {
+        if seconds > 0 {
+            let ignored = __selenium_pause(self.slot, seconds * 1000);
+        }
         return self;
     }
 

@@ -235,6 +235,9 @@ class FakeBrowser:
             "drag_and_drop",
             "right_click",
             "click_and_hold",
+            "context_click",
+            "move_to_element",
+            "pause",
             "key_down",
             "key_up",
             "wait_url",
@@ -258,6 +261,8 @@ class FakeBrowser:
             "find_all_by_text",
             "drag_and_drop_offset",
             "screenshot_to_file",
+            "element_screenshot_to_file",
+            "execute_cdp",
             "print_pdf",
             "set_download_dir",
             "element_is_stale",
@@ -1013,6 +1018,32 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.held.append(element)
         return ok(None)
 
+    def context_click(element):
+        fake.calls.append(("context_click", element))
+        fault = fake._take_fault("context_click")
+        if fault is not None:
+            return err(fault, "context click refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.right_clicked.append(element)
+        return ok(None)
+
+    def move_to_element(element):
+        fake.calls.append(("move_to_element", element))
+        fault = fake._take_fault("move_to_element")
+        if fault is not None:
+            return err(fault, "move to refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(None)
+
+    def pause(handle, milliseconds):
+        fake.calls.append(("pause", handle, milliseconds))
+        fault = fake._take_fault("pause")
+        if fault is not None:
+            return err(fault, "pause refused")
+        return ok(None)
+
     def key_down(handle, key):
         fake.calls.append(("key_down", handle, key))
         fault = fake._take_fault("key_down")
@@ -1512,6 +1543,9 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_drag_and_drop"] = drag_and_drop
     namespace["__selenium_right_click"] = right_click
     namespace["__selenium_click_and_hold"] = click_and_hold
+    namespace["__selenium_context_click"] = context_click
+    namespace["__selenium_move_to_element"] = move_to_element
+    namespace["__selenium_pause"] = pause
     namespace["__selenium_key_down"] = key_down
     namespace["__selenium_key_up"] = key_up
     namespace["__selenium_wait_url"] = wait_url

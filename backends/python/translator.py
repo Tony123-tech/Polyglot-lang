@@ -4050,6 +4050,9 @@ _FS_HELPERS = frozenset(
         "__selenium_drag_and_drop",
         "__selenium_right_click",
         "__selenium_click_and_hold",
+        "__selenium_context_click",
+        "__selenium_move_to_element",
+        "__selenium_pause",
         "__selenium_key_down",
         "__selenium_key_up",
         "__selenium_wait_url",
@@ -18809,6 +18812,43 @@ def _host_selenium_click_and_hold(element_handle):
     return _Result.from_ok(None)
 
 
+def _host_selenium_context_click(element_handle):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        _selenium_action_chain(driver).context_click(element).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"context click: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_move_to_element(element_handle):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        _selenium_action_chain(driver).move_to_element(element).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"move to: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_pause(handle, milliseconds):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        _selenium_action_chain(record["driver"]).pause(max(0, int(milliseconds)) / 1000.0).perform()
+    except Exception as error:
+        return _selenium_error("element", f"pause: {error}")
+    return _Result.from_ok(None)
+
+
 def _selenium_key_value(key):
     text = str(key).strip()
     if not text:
@@ -19710,6 +19750,9 @@ _selenium_expansion = {
     "__selenium_drag_and_drop": _host_selenium_drag_and_drop,
     "__selenium_right_click": _host_selenium_right_click,
     "__selenium_click_and_hold": _host_selenium_click_and_hold,
+    "__selenium_context_click": _host_selenium_context_click,
+    "__selenium_move_to_element": _host_selenium_move_to_element,
+    "__selenium_pause": _host_selenium_pause,
     "__selenium_key_down": _host_selenium_key_down,
     "__selenium_key_up": _host_selenium_key_up,
     "__selenium_wait_url": _host_selenium_wait_url,
