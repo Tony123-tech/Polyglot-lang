@@ -1312,7 +1312,8 @@ This section is normative. Each entry MUST reference the requirement or platform
   `PolyglotFrameLocals_<fn>` struct, and exposes `suspend_points`,
   `suspend_liveness`, `suspend_frame_layout` and `suspend_frame_plan`. This
   clause plans frames. Emission now sits on that plan: c99 runs a stackful
-  `ucontext` coroutine, zig swaps to an x86_64 libc-free coroutine stack, the python lane uses
+  `ucontext` coroutine, zig emits a suspended frame that a `pc` dispatch loop
+  re-enters (no stack switching and no architecture-specific code), the python lane uses
   native generators, and wasm lowers each generator to a suspended frame with
   a pc dispatch loop, a step table and spilled locals, because the compute
   subset has no stack switching. `resume`/`send` are wired on all five lanes;
@@ -1659,7 +1660,14 @@ This section is normative. Each entry MUST reference the requirement or platform
   guard page, Win32 fibers created with `CreateFiber`, and on macOS a
   pthread-backed two-phase coroutine instead of the deprecated `ucontext`.
   A failed context switch marks the frame done rather than swapping into a
-  broken context. c99, zig and python expose `pg_gen_next`/`pg_gen_send`/
+  broken context. The thread carrier MUST count its handshake
+  (`produced`/`taken`/`resumed`) instead of toggling a pending/ack flag: a
+  thread keeps running as soon as its value is taken, so a `yield` that
+  returns as soon as the value is read would let `let v = yield x;` observe a
+  `sent` the caller has not written yet, and a `send(7)` would arrive one
+  step late. A `yield` MUST return only after the caller has both taken this
+  value and staged the next resume (`resumed > produced`), which is the
+  suspension the `swapcontext` paths give for free. c99, zig and python expose `pg_gen_next`/`pg_gen_send`/
   `pg_gen_resume` (or `_gen_resume`/`_gen_send`) returning `Option<T>`.
   The c99 and zig generator wrappers are typed: `i64`, `f64`, `bool` and
   `String` elements are carried over a 64-bit slot with explicit bit-punning,
