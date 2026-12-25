@@ -477,6 +477,54 @@ def test_zig_nested_generator_control_flow() -> None:
     assert _run("zig", DEEP_LOOP_AND_YIELD_FROM) == 1062
 
 
+GENERATOR_OVER_LOCAL_CONTAINERS = """
+fn walk() -> Iterator<i64> {
+    let items = vec![10, 20, 30];
+    let mut total: i64 = 0;
+    for v in items {
+        if v == 20 {
+            continue;
+        }
+        total = total + v;
+        yield v;
+    }
+    yield total;
+}
+
+fn doubled(source: Iterator<i64>) -> Iterator<i64> {
+    for value in source {
+        yield value * 2;
+    }
+}
+
+fn main() -> i64 {
+    let mut sum: i64 = 0;
+    for x in walk() {
+        sum = sum + x;
+    }
+    for y in doubled(walk()) {
+        sum = sum + y;
+    }
+    sum
+}
+"""
+
+
+def test_python_generator_over_local_containers() -> None:
+    assert _run("python", GENERATOR_OVER_LOCAL_CONTAINERS) == 240
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
+def test_zig_generator_over_local_containers() -> None:
+    """A `for` over a `Vec` and over an `Iterator<T>` parameter, both in states.
+
+    The state machine has no host stack to keep a `for` in, so both loops have
+    to be compiled into the `pc` graph: the vector is borrowed by pointer, the
+    iterator is advanced one element per state.
+    """
+    assert _run("zig", GENERATOR_OVER_LOCAL_CONTAINERS) == 240
+
+
 def test_c99_generator_prelude_has_both_platform_paths() -> None:
     from backends.c99.codegen import CCodeGen
 

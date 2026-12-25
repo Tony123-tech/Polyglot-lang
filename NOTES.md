@@ -9338,8 +9338,26 @@ before the `let mut i` that introduces `i`.
 Three things this cannot do, and they are refused by name rather than
 miscompiled: `yield` in an expression position, `yield from` as a `let`
 initialiser, and `defer` or a nested `item` inside a generator. A `for` over
-something that is neither a generator nor a range is refused too — the state
-machine has no way to run a `Vec` iteration across a `yield`.
+something that is neither a generator, a range nor a local `Vec` is refused.
+
+Those last two shapes were the interesting ones, because both need a type the
+frame did not previously hold. `stdlib/iter.poly` writes `take_while` as `for
+value in values` over a parameter declared `Iterator<i64>`, and nothing in the
+body binds that iterator — so the element type has to come from the parameter
+list, which is now read once per generator (`_iterator_param_elems`) and kept on
+the machine. A `for` over a local `Vec` stores a pointer to the vector plus an
+index rather than copying the buffer, so the vector keeps the owner it already
+had and each state reads `items()[i]`; a copy would have made the state machine
+the owner of a buffer it never frees. Before this, `std:iter`'s zig cases failed
+with `a 'for' over a non-generator inside a generator body`.
+
+Two emitter bugs surfaced while regenerating the ABI probe, both older than this
+work. An unused parameter was renamed `_name`, and Zig rejects that just as
+firmly as an unused plain name — only the bare `_` is a discard, and it may
+repeat. And the `PolyVec` prelude named `truncate`'s argument `keep`, so a probe
+declaring `fn keep(..)` could not compile at all: a parameter may not shadow a
+container declaration. The argument is `keep_len` now, and an unused parameter
+is emitted as `_`.
 
 The second half of the same problem was printing. `std.debug.print` goes through
 `std.Options.debug_io`, the debug Io singleton, and that singleton brings threads,

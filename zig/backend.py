@@ -1273,8 +1273,8 @@ fn PolyVec(comptime T: type) type {
             self.len = 0;
         }
 
-        fn truncate(self: *Self, keep: anytype) void {
-            const slot: usize = @intCast(keep);
+        fn truncate(self: *Self, keep_len: anytype) void {
+            const slot: usize = @intCast(keep_len);
             if (slot < self.len) self.len = slot;
         }
 
@@ -1753,14 +1753,15 @@ fn PolyVec(comptime T: type) type {
         if fn.body is not None:
             used = _referenced_names(fn.body)
         declared = [(n, z) for n, z in oparams]
-        # Zig rejects an unused parameter. Rename it to `_name` only when the
-        # body never mentions it, so a used binding keeps its name.
+        # Zig rejects an unused parameter, and a leading underscore does not
+        # excuse it: only the bare name `_` does. A parameter the body never
+        # mentions becomes `_`, which may repeat.
         # `parallel` bodies are emitted from a template that spells the
         # parameters itself, so the AST never mentions them; renaming those
         # would produce undeclared identifiers in the generated source.
         keep_all = _has_attr(fn, "parallel")
         oparams = [
-            (n, z) if keep_all or n == "_" or n in used else (f"_{n}", z)
+            (n, z) if keep_all or n == "_" or n in used else ("_", z)
             for n, z in declared
         ]
         param_text = generic_prefix + ", ".join(f"{n}: {z}" for n, z in oparams)
@@ -1806,6 +1807,7 @@ fn PolyVec(comptime T: type) type {
         params = self._params(fn)
         used = _referenced_names(fn.body) if fn.body is not None else set()
         machine = _GeneratorMachine(self, fn, elem)
+        machine.param_elems = self._iterator_param_elems(fn)
         machine.scopes.append({})
         param_fields: list[tuple[str, str, str]] = []
         for pname, ztype in params:
@@ -1915,6 +1917,27 @@ fn PolyVec(comptime T: type) type {
             self.indent -= 1
             self.emit("}")
             self.emit()
+
+    def _iterator_param_elems(self, fn: FnDecl) -> dict[str, str]:
+        """Element type of each `Iterator<T>` parameter, by parameter name."""
+        elems: dict[str, str] = {}
+        for index, param in enumerate(fn.params):
+            ty = param.ty
+            if not (
+                isinstance(ty, TypeName)
+                and ty.name in {"Iterator", "Generator"}
+                and len(ty.args) == 1
+            ):
+                continue
+            pattern = param.pattern
+            if isinstance(pattern, PatRef) and isinstance(pattern.inner, PatIdent):
+                name = pattern.inner.name
+            elif isinstance(pattern, (PatIdent, PatBinding)):
+                name = pattern.name
+            else:
+                name = f"arg{index}"
+            elems[name] = self._zig_type(ty.args[0])
+        return elems
 
     def _emit_block(
         self,
@@ -3960,6 +3983,8 @@ class _GeneratorMachine:
         self.loops: list[tuple[int, int, list[str]]] = []
         self.serial = 0
         self.pre_bound: dict[int, str] = {}
+        #: `Iterator<T>` parameters, so `for x in param` knows its element.
+        self.param_elems: dict[str, str] = {}
         self.done = self.new_state(["return false;"])
 
     # -- bookkeeping ---------------------------------------------------
@@ -4221,6 +4246,9 @@ class _GeneratorMachine:
     def for_stmt(self, node: For, nxt: int) -> int:
         if isinstance(node.iter, Range):
             return self.for_range(node, nxt)
+        vec_elem = self._vec_element_of(node.iter)
+        if vec_elem is not None:
+            return self.for_vec(node, nxt, vec_elem)
         elem = self._element_of(node.iter)
         if elem is None:
             raise ZigUnsupportedError(
@@ -4230,7 +4258,27 @@ class _GeneratorMachine:
             )
         return self.for_generator(node, nxt, elem)
 
+    def _field_type(self, name: str) -> str | None:
+        for fname, ftype, _ in self.fields:
+            if fname == name:
+                return ftype
+        return None
+
+    def _vec_element_of(self, expr: Any) -> str | None:
+        """Element type when the loop walks a `Vec` held in a frame slot."""
+        if not isinstance(expr, Ident):
+            return None
+        field = self.lookup(expr.name)
+        if field is None:
+            return None
+        ztype = self._field_type(field)
+        if ztype is None or not ztype.startswith("PolyVec(") or not ztype.endswith(")"):
+            return None
+        return ztype[len("PolyVec(") : -1]
+
     def _element_of(self, expr: Any) -> str | None:
+        if isinstance(expr, Ident) and expr.name in self.param_elems:
+            return self.param_elems[expr.name]
         if isinstance(expr, Call) and isinstance(expr.func, Ident):
             if expr.func.name in self.b._generator_fns:
                 return self.b._gen_elem_by_fn.get(expr.func.name, "i64")
@@ -4269,6 +4317,42 @@ class _GeneratorMachine:
             "}",
         ]
         return self.new_state([f"frame.{index} = {start};", self.goto(cond_state)])
+
+    def for_vec(self, node: For, nxt: int, elem: str) -> int:
+        """`for x in local_vec` as states, borrowing the vector, not copying it."""
+        pattern = node.pattern
+        if not isinstance(pattern, PatIdent):
+            raise ZigUnsupportedError(
+                "a destructuring `for` pattern inside a generator body",
+                node,
+            )
+        pointer = self.add_field("vec", f"*const PolyVec({elem})")
+        index = self.add_field("i", "usize")
+        item = self.add_field(pattern.name, elem)
+        loop = self.new_state([])
+        step = self.new_state([f"frame.{index} += 1;", self.goto(loop)])
+        self.scopes.append({pattern.name: item})
+        self.loops.append((nxt, step, []))
+        try:
+            body = self.block(node.body, step)
+        finally:
+            self.loops.pop()
+            self.scopes.pop()
+        self.states[loop] = [
+            f"if (frame.{index} < frame.{pointer}.items().len) {{",
+            f"    frame.{item} = frame.{pointer}.items()[frame.{index}];",
+            f"    frame.pc = {body};",
+            "} else {",
+            f"    frame.pc = {nxt};",
+            "}",
+        ]
+        return self.new_state(
+            [
+                f"frame.{pointer} = &frame.{self.lookup(node.iter.name)};",
+                f"frame.{index} = 0;",
+                self.goto(loop),
+            ]
+        )
 
     def for_generator(self, node: For, nxt: int, elem: str) -> int:
         pattern = node.pattern
@@ -4340,6 +4424,8 @@ def _contains_yield(node: Any) -> bool:
     """True when a subtree holds a `yield`, which a plain Zig expression cannot."""
     if isinstance(node, (Yield, YieldFrom)):
         return True
+    if isinstance(node, (list, tuple)):
+        return any(_contains_yield(item) for item in node)
     if not hasattr(node, "__dict__"):
         return False
     return any(

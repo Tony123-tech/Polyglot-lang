@@ -116,10 +116,18 @@ allocated until the generator value itself is dropped.
 Zig takes the frame route rather than a stack switch. A generator is a heap
 struct holding its locals and a `pc`; `pg_<fn>_step` switches on the `pc`, a
 `yield` stores its value on the generator and returns, and the next `resume`
-re-enters the switch. `while`, `loop`, `if`/`else`, `for i in a..b` and `for x in
-<generator>` are lowered into states, so `break` and `continue` become edges of
-the `pc` graph — including the state that disposes the inner generator it breaks
-out of — and nothing of the host stack has to survive between two yields.
+re-enters the switch. `while`, `loop`, `if`/`else`, `for i in a..b`, `for x in
+<generator>` and `for x in <vec>` are lowered into states, so `break` and
+`continue` become edges of the `pc` graph — including the state that disposes
+the inner generator it breaks out of — and nothing of the host stack has to
+survive between two yields.
+
+Two of those loops needed a type the frame had to keep. A `for` over a
+generator that arrives as a parameter (`values: Iterator<i64>`) asks the
+parameter list for the element, because nothing in the body binds it; a `for`
+over a local `Vec` stores a pointer to the vector and an index in the frame
+instead of copying the buffer, so the vector stays owned by the binding that
+made it and the loop body reads `items()[i]` one element per state.
 
 The old lowering saved registers in naked assembly and asked x86-64 Linux for a
 guard page with `std.os.linux.mprotect`, which made every generator-bearing
@@ -128,7 +136,8 @@ the rewrite: the same emitted source now builds for x86-64, arm64, Linux and
 macOS. The price is the same one WASM pays — the body really is a state machine,
 so shapes that only exist inside a running expression are refused by name:
 `yield` in an expression position, `yield from` as a `let` initialiser, `defer`,
-a nested `item`, and a `for` over anything that is not a generator or a range.
+a nested `item`, and a `for` over anything that is not a generator, a range or
+a local `Vec`.
 
 Printing goes through a four-line writer instead of `std.debug.print`. The debug
 printer pulls in the debug Io singleton — threads, TLS, libc streams — which left
