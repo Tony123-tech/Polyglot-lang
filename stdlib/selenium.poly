@@ -7,7 +7,7 @@
 // underneath stays a thin translation of five verbs and a fake can stand in for
 // it in a test.
 //
-// The seam is nine calls, each `Result`-shaped:
+// The seam is ten calls, each `Result`-shaped:
 //
 //   __selenium_open(kind, headless, width, height, timeout_ms, proxy)
 //       -> Result<i64, String>            a browser slot
