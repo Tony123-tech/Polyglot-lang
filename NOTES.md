@@ -9375,3 +9375,26 @@ One test had pinned the old behaviour and was wrong: `println!` used to land on
 stderr because `std.debug.print` writes there. It writes to fd 1 now, like the
 python lane's `print`, and `test_zig_print_fills_format_holes` checks `out`
 rather than `err`.
+
+## A frame field is the only place a generator's type survives
+
+`stdlib/iter.poly` grew to a hundred helpers in `0fc356d`, and every one of them
+builds a `Vec` inside a generator body. That broke the Zig lane with
+`use of undeclared identifier 'allocator'` — a name no function declares. The
+reason was inference, not allocation: inside a generator every local has moved
+into the frame, so `_locals` is empty and `_infer_type(Ident)` answered `i64`
+for everything the machine owned. A `Vec<i64>` local therefore missed the
+`PolyVec` branch of `_emit_method` and fell through to the slice form
+`append(allocator, value)`.
+
+The fix is one lookup: `_infer_type` asks the machine for the frame field's
+declared type before falling back to `i64`. The same rule already governed how
+a field is *emitted* (`_sm_field`); the type side had simply never been wired.
+
+The WASM lane did not survive the same commit, and that one is a real gap rather
+than a bug I could close here: its vectors are compile-time tuples, so a runtime
+index into one is refused, and `count_distinct` needs exactly that. `include!
+("std:iter")` therefore fails to build on WASM even when `main` calls nothing
+from the module. It is recorded as `wasm-1` in docs/skipped-items.md, the three
+WASM cases in `tests/test_std_iter_stdlib.py` are `xfail` with that ID, and
+docs/generators.md no longer claims the module runs on every lane.
