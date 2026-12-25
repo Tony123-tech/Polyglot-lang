@@ -79,6 +79,7 @@ include!("std:str_utils");
 include!("std:time");
 include!("std:re");
 include!("std:json_text");
+include!("std:fs");
 
 // -- errors ---------------------------------------------------------------
 
@@ -254,6 +255,22 @@ impl By {
         return By { strategy: "id".to_string(), value: value };
     }
 
+    pub fn role(value: String) -> By {
+        return By { strategy: "role".to_string(), value: value };
+    }
+
+    pub fn label(value: String) -> By {
+        return By { strategy: "label".to_string(), value: value };
+    }
+
+    pub fn placeholder(value: String) -> By {
+        return By { strategy: "placeholder".to_string(), value: value };
+    }
+
+    pub fn test_id(value: String) -> By {
+        return By { strategy: "test_id".to_string(), value: value };
+    }
+
     pub fn strategy_name(&self) -> String {
         return self.strategy.clone();
     }
@@ -289,10 +306,22 @@ impl By {
             return Ok(By::class_name(value.clone()));
         }
         if key == "id" {
-            return Ok(By::id(value));
+            return Ok(By::id(value.clone()));
+        }
+        if key == "role" {
+            return Ok(By::role(value.clone()));
+        }
+        if key == "label" {
+            return Ok(By::label(value.clone()));
+        }
+        if key == "placeholder" {
+            return Ok(By::placeholder(value.clone()));
+        }
+        if key == "test_id" || key == "testid" {
+            return Ok(By::test_id(value.clone()));
         }
         return Err(format!(
-            "invalid: unknown selector strategy `{}`; use css, xpath, link_text, partial_link_text, tag_name, name, class_name or id",
+            "invalid: unknown selector strategy `{}`; use css, xpath, link_text, partial_link_text, tag_name, name, class_name, id, role, label, placeholder or test_id",
             key
         ));
     }
@@ -1266,6 +1295,37 @@ impl Browser {
         return self.execute_cdp("Page.reload".to_string(), "{}".to_string());
     }
 
+    pub fn cdp_network_disable(&self) -> Result<String, String> {
+        return self.execute_cdp("Network.disable".to_string(), "{}".to_string());
+    }
+
+    pub fn cdp_dom_enable(&self) -> Result<String, String> {
+        return self.execute_cdp("DOM.enable".to_string(), "{}".to_string());
+    }
+
+    pub fn cdp_runtime_enable(&self) -> Result<String, String> {
+        return self.execute_cdp("Runtime.enable".to_string(), "{}".to_string());
+    }
+
+    pub fn cdp_page_enable(&self) -> Result<String, String> {
+        return self.execute_cdp("Page.enable".to_string(), "{}".to_string());
+    }
+
+    pub fn cdp_emulate_device(&self, width: i64, height: i64, scale: i64) -> Result<String, String> {
+        let params = format!("{{\"width\":{},\"height\":{},\"deviceScaleFactor\":{},\"mobile\":true}}", width, height, scale);
+        return self.execute_cdp("Emulation.setDeviceMetricsOverride".to_string(), params);
+    }
+
+    pub fn cdp_set_geolocation(&self, latitude: i64, longitude: i64, accuracy: i64) -> Result<String, String> {
+        let params = format!("{{\"latitude\":{},\"longitude\":{},\"accuracy\":{}}}", latitude, longitude, accuracy);
+        return self.execute_cdp("Emulation.setGeolocationOverride".to_string(), params);
+    }
+
+    pub fn cdp_set_throttle(&self, download: i64, upload: i64, latency: i64) -> Result<String, String> {
+        let params = format!("{{\"offline\":false,\"downloadThroughput\":{},\"uploadThroughput\":{},\"latency\":{}}}", download, upload, latency);
+        return self.execute_cdp("Network.emulateNetworkConditions".to_string(), params);
+    }
+
     // Scroll the window to an absolute point. A window origin is (0, 0), so a
     // negative offset has no meaning here and is refused; a window's *position*
     // on a multi-monitor desktop may be negative, which is why `set_window_rect`
@@ -1628,7 +1688,12 @@ impl Browser {
     }
 
     pub fn switch_to_frame_by_element(&self, element: Element) -> Result<Frame, String> {
-        return self.switch_to_frame(0);
+        let index = __selenium_switch_frame_by_element(self.slot, element.slot)?;
+        return Ok(Frame {
+            browser_slot: self.slot,
+            index: index,
+            timeout_sec: self.default_timeout_sec,
+        });
     }
 
     pub fn switch_to_default_content(&self) -> Result<(), String> {
@@ -2025,7 +2090,8 @@ impl Browser {
         let title = self.get_title().unwrap_or("".to_string());
         let url = self.current_url().unwrap_or("".to_string());
         let text = self.get_html().unwrap_or("".to_string());
-        return Ok(format!("title: {}\nurl: {}\ntext: {}", title, url, text));
+        let snippet = if text.len() > 240 { str_utils::char_slice(text, 0, 240) } else { text };
+        return Ok(format!("title: {}\nurl: {}\ntext: {}", title, url, snippet));
     }
 
     // ---- A: aliases and completion ---------------------------------------
@@ -2409,6 +2475,10 @@ impl Browser {
     pub fn find_by_name(&self, value: String) -> Result<Element, String> { return self.find(By::name(value)); }
     pub fn find_by_class_name(&self, value: String) -> Result<Element, String> { return self.find(By::class_name(value)); }
     pub fn find_by_tag_name(&self, value: String) -> Result<Element, String> { return self.find(By::tag_name(value)); }
+    pub fn find_by_role(&self, value: String) -> Result<Element, String> { return self.find(By::role(value)); }
+    pub fn find_by_label(&self, value: String) -> Result<Element, String> { return self.find(By::label(value)); }
+    pub fn find_by_placeholder(&self, value: String) -> Result<Element, String> { return self.find(By::placeholder(value)); }
+    pub fn find_by_test_id(&self, value: String) -> Result<Element, String> { return self.find(By::test_id(value)); }
     pub fn find_by_link_text(&self, value: String) -> Result<Element, String> { return self.find(By::link_text(value)); }
     pub fn find_by_partial_link_text(&self, value: String) -> Result<Element, String> { return self.find(By::partial_link_text(value)); }
     pub fn find_all_by_id(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::id(value)); }
@@ -2417,6 +2487,10 @@ impl Browser {
     pub fn find_all_by_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::name(value)); }
     pub fn find_all_by_class_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::class_name(value)); }
     pub fn find_all_by_tag_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::tag_name(value)); }
+    pub fn find_all_by_role(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::role(value)); }
+    pub fn find_all_by_label(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::label(value)); }
+    pub fn find_all_by_placeholder(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::placeholder(value)); }
+    pub fn find_all_by_test_id(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::test_id(value)); }
     pub fn find_all_by_link_text(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::link_text(value)); }
     pub fn find_all_by_partial_link_text(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::partial_link_text(value)); }
     pub fn is_alert_present(&self) -> Result<bool, String> { return self.alert_is_present(); }
@@ -2641,6 +2715,63 @@ impl Browser {
 
     pub fn quit_all(&self) -> Result<(), String> {
         return __selenium_quit_all();
+    }
+
+    // Wait until a downloaded file exists at `path`, polling every 100 ms.
+    pub fn wait_for_download(&self, path: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = path.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the download path is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if fs::exists(cleaned.clone()) {
+                return Ok(());
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        if fs::exists(cleaned) {
+            return Ok(());
+        }
+        return Err("timeout: the download did not appear".to_string());
+    }
+
+    // Save cookies and web storage to a JSON file for later reuse.
+    pub fn save_session(&self, path: String) -> Result<(), String> {
+        let cleaned = path.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the session path is empty".to_string());
+        }
+        let script = "var out={cookies:document.cookie,localStorage:{},sessionStorage:{}};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
+        let text = self.execute_js(script, None)?;
+        fs::write_text(cleaned, text)?;
+        return Ok(());
+    }
+
+    // Restore cookies and web storage from a file written by `save_session`.
+    pub fn load_session(&self, path: String) -> Result<(), String> {
+        let cleaned = path.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the session path is empty".to_string());
+        }
+        let text = fs::read_text(cleaned)?;
+        let script = "var d=JSON.parse(arguments[0]);if(d.cookies){document.cookie=d.cookies;}if(d.localStorage){for(var k in d.localStorage){localStorage.setItem(k,d.localStorage[k]);}}if(d.sessionStorage){for(var k in d.sessionStorage){sessionStorage.setItem(k,d.sessionStorage[k]);}}return '';".to_string();
+        let ignored = self.execute_js(script, Some(vec![text]))?;
+        return Ok(());
+    }
+
+    // A short diagnostic string: url, title and a snippet of the page source.
+    pub fn diagnose(&self, problem: String) -> String {
+        let url = self.current_url().unwrap_or("".to_string());
+        let title = self.get_title().unwrap_or("".to_string());
+        let html = self.get_html().unwrap_or("".to_string());
+        let snippet = if html.len() > 240 { str_utils::char_slice(html, 0, 240) } else { html };
+        return format!("{}\nurl: {}\ntitle: {}\nsnippet: {}", problem, url, title, snippet);
     }
 }
 
@@ -2981,12 +3112,20 @@ impl Element {
     pub fn find_by_name(&self, value: String) -> Result<Element, String> { return self.find(By::name(value)); }
     pub fn find_by_class_name(&self, value: String) -> Result<Element, String> { return self.find(By::class_name(value)); }
     pub fn find_by_tag_name(&self, value: String) -> Result<Element, String> { return self.find(By::tag_name(value)); }
+    pub fn find_by_role(&self, value: String) -> Result<Element, String> { return self.find(By::role(value)); }
+    pub fn find_by_label(&self, value: String) -> Result<Element, String> { return self.find(By::label(value)); }
+    pub fn find_by_placeholder(&self, value: String) -> Result<Element, String> { return self.find(By::placeholder(value)); }
+    pub fn find_by_test_id(&self, value: String) -> Result<Element, String> { return self.find(By::test_id(value)); }
     pub fn find_all_by_id(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::id(value)); }
     pub fn find_all_by_css(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::css(value)); }
     pub fn find_all_by_xpath(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::xpath(value)); }
     pub fn find_all_by_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::name(value)); }
     pub fn find_all_by_class_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::class_name(value)); }
     pub fn find_all_by_tag_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::tag_name(value)); }
+    pub fn find_all_by_role(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::role(value)); }
+    pub fn find_all_by_label(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::label(value)); }
+    pub fn find_all_by_placeholder(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::placeholder(value)); }
+    pub fn find_all_by_test_id(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::test_id(value)); }
 
     // ---- F: regex integration --------------------------------------------
     pub fn text_matches(&self, pattern: String) -> Result<bool, String> {
@@ -3325,6 +3464,16 @@ pub fn open_with_config(config: BrowserConfig) -> Result<Browser, String> {
     return Browser::open(config);
 }
 
+// Build an action chain for a browser. `ActionChain::new` is a three-segment
+// path, which does not resolve today, so the constructor is exposed here.
+pub fn action_chain(browser: &Browser) -> ActionChain {
+    return ActionChain::new(browser);
+}
+
+pub fn new_action_chain(browser: &Browser) -> ActionChain {
+    return ActionChain::new(browser);
+}
+
 // A browser with the three settings most callers touch, so a headless run in CI
 // does not require spelling out a whole config.
 pub fn open_browser_with(
@@ -3538,56 +3687,119 @@ fn sl_find_all_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Ele
 
 pub struct ActionChain {
     slot: i64,
+    ops: Vec<String>,
 }
 
 impl ActionChain {
     pub fn new(browser: &Browser) -> ActionChain {
-        ActionChain { slot: browser.slot }
+        ActionChain { slot: browser.slot, ops: Vec::new() }
     }
 
     pub fn click(self, element: Element) -> ActionChain {
-        let ignored = __selenium_click(element.slot);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("click\t{}", element.slot));
+        return chain;
     }
 
     pub fn double_click(self, element: Element) -> ActionChain {
-        let ignored = __selenium_double_click(element.slot);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("double_click\t{}", element.slot));
+        return chain;
     }
 
     pub fn drag_and_drop(self, source: Element, target: Element) -> ActionChain {
-        let ignored = __selenium_drag_and_drop(source.slot, target.slot);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("drag_and_drop\t{}\t{}", source.slot, target.slot));
+        return chain;
+    }
+
+    pub fn drag_and_drop_by_offset(self, source: Element, x: i64, y: i64) -> ActionChain {
+        let mut chain = self;
+        chain.ops.push(format!("drag_and_drop_by_offset\t{}\t{}\t{}", source.slot, x, y));
+        return chain;
     }
 
     pub fn key_down(self, key: String) -> ActionChain {
-        let ignored = __selenium_key_down(self.slot, key);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("key_down\t{}", key));
+        return chain;
     }
 
     pub fn key_up(self, key: String) -> ActionChain {
-        let ignored = __selenium_key_up(self.slot, key);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("key_up\t{}", key));
+        return chain;
     }
 
     pub fn context_click(self, element: Element) -> ActionChain {
-        let ignored = __selenium_context_click(element.slot);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("context_click\t{}", element.slot));
+        return chain;
     }
 
     pub fn move_to(self, element: Element) -> ActionChain {
-        let ignored = __selenium_move_to_element(element.slot);
-        return self;
+        let mut chain = self;
+        chain.ops.push(format!("move_to\t{}", element.slot));
+        return chain;
+    }
+
+    pub fn move_by_offset(self, x: i64, y: i64) -> ActionChain {
+        let mut chain = self;
+        chain.ops.push(format!("move_by_offset\t{}\t{}", x, y));
+        return chain;
     }
 
     pub fn pause(self, seconds: i64) -> ActionChain {
         if seconds > 0 {
-            let ignored = __selenium_pause(self.slot, seconds * 1000);
+            let mut chain = self;
+            chain.ops.push(format!("pause\t{}", seconds * 1000));
+            return chain;
         }
         return self;
     }
 
     pub fn perform(self) -> Result<(), String> {
+        let browser_slot = self.slot;
+        for op in self.ops {
+            let parts = str_utils::split(op, "\t".to_string());
+            if parts.len() == 0 {
+                continue;
+            }
+            let kind = parts[0].clone();
+            if kind == "click" && parts.len() >= 2 {
+                let slot = sl_parse_i64(parts[1].clone());
+                __selenium_click(slot)?;
+            } else if kind == "double_click" && parts.len() >= 2 {
+                let slot = sl_parse_i64(parts[1].clone());
+                __selenium_double_click(slot)?;
+            } else if kind == "drag_and_drop" && parts.len() >= 3 {
+                let source = sl_parse_i64(parts[1].clone());
+                let target = sl_parse_i64(parts[2].clone());
+                __selenium_drag_and_drop(source, target)?;
+            } else if kind == "drag_and_drop_by_offset" && parts.len() >= 4 {
+                let source = sl_parse_i64(parts[1].clone());
+                let x = sl_parse_i64(parts[2].clone());
+                let y = sl_parse_i64(parts[3].clone());
+                __selenium_drag_and_drop_offset(source, x, y)?;
+            } else if kind == "key_down" && parts.len() >= 2 {
+                __selenium_key_down(browser_slot, parts[1].clone())?;
+            } else if kind == "key_up" && parts.len() >= 2 {
+                __selenium_key_up(browser_slot, parts[1].clone())?;
+            } else if kind == "context_click" && parts.len() >= 2 {
+                let slot = sl_parse_i64(parts[1].clone());
+                __selenium_context_click(slot)?;
+            } else if kind == "move_to" && parts.len() >= 2 {
+                let slot = sl_parse_i64(parts[1].clone());
+                __selenium_move_to_element(slot)?;
+            } else if kind == "move_by_offset" && parts.len() >= 3 {
+                let x = sl_parse_i64(parts[1].clone());
+                let y = sl_parse_i64(parts[2].clone());
+                __selenium_move_by_offset(browser_slot, x, y)?;
+            } else if kind == "pause" && parts.len() >= 2 {
+                let ms = sl_parse_i64(parts[1].clone());
+                __selenium_pause(browser_slot, ms)?;
+            }
+        }
         return Ok(());
     }
 }

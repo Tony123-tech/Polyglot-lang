@@ -255,3 +255,30 @@ jobs:
       # Fast gate for PRs; the full ordered gate is in release-gate.yml.
       - name: Run quick release gate
         run: python tools/release_gate.py --quick
+
+  selenium-smoke:
+    name: Selenium smoke (real browser)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install Chromium and driver
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends chromium-browser chromium-chromedriver
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Install selenium
+        run: pip install selenium
+
+      - name: Run real browser round trip
+        run: pytest -q -k real_browser_round_trip tests/test_stdlib_selenium.py

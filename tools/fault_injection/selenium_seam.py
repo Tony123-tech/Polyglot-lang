@@ -839,6 +839,13 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.frames_switched.append(index)
         return ok(index)
 
+    def switch_frame_by_element(handle, element):
+        fake.calls.append(("switch_frame_by_element", handle, element))
+        fault = fake._take_fault("switch_frame_by_element")
+        if fault is not None:
+            return err(fault, "switch frame refused")
+        return ok(0)
+
     def default_content(handle):
         fake.calls.append(("default_content", handle))
         fault = fake._take_fault("default_content")
@@ -1035,6 +1042,13 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err(fault, "move to refused")
         if element not in fake.handle_selectors:
             return err("detached", f"no open element for handle {element}")
+        return ok(None)
+
+    def move_by_offset(handle, x, y):
+        fake.calls.append(("move_by_offset", handle, x, y))
+        fault = fake._take_fault("move_by_offset")
+        if fault is not None:
+            return err(fault, "move by offset refused")
         return ok(None)
 
     def pause(handle, milliseconds):
@@ -1545,6 +1559,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_click_and_hold"] = click_and_hold
     namespace["__selenium_context_click"] = context_click
     namespace["__selenium_move_to_element"] = move_to_element
+    namespace["__selenium_move_by_offset"] = move_by_offset
     namespace["__selenium_pause"] = pause
     namespace["__selenium_key_down"] = key_down
     namespace["__selenium_key_up"] = key_up
@@ -1593,6 +1608,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_alert_send_keys"] = alert_send_keys
     namespace["__selenium_frame_count"] = frame_count
     namespace["__selenium_switch_frame"] = switch_frame
+    namespace["__selenium_switch_frame_by_element"] = switch_frame_by_element
     namespace["__selenium_default_content"] = default_content
     namespace["__selenium_parent_frame"] = parent_frame
     namespace["__selenium_window_handles"] = window_handles

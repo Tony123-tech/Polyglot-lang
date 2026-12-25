@@ -4036,6 +4036,7 @@ _FS_HELPERS = frozenset(
         "__selenium_alert_send_keys",
         "__selenium_frame_count",
         "__selenium_switch_frame",
+        "__selenium_switch_frame_by_element",
         "__selenium_default_content",
         "__selenium_parent_frame",
         "__selenium_window_handles",
@@ -4052,6 +4053,7 @@ _FS_HELPERS = frozenset(
         "__selenium_click_and_hold",
         "__selenium_context_click",
         "__selenium_move_to_element",
+        "__selenium_move_by_offset",
         "__selenium_pause",
         "__selenium_key_down",
         "__selenium_key_up",
@@ -4681,7 +4683,9 @@ def _host_selenium_open(
             options.add_argument(f"--user-data-dir={profile}")
     with contextlib.suppress(Exception):
         if mobile_device:
-            options.add_experimental_option("mobileEmulation", {"deviceName": str(mobile_device)})
+            options.add_experimental_option(
+                "mobileEmulation", {"deviceName": str(mobile_device)}
+            )
     factory = {
         "chrome": webdriver.Chrome,
         "firefox": webdriver.Firefox,
@@ -5146,16 +5150,22 @@ def _host_selenium_element_screenshot_to_file(element_handle, path) -> _Result:
     return _Result.from_ok(None)
 
 
-def _host_selenium_execute_cdp(handle: int, command: str, params_json: str = "") -> _Result:
+def _host_selenium_execute_cdp(
+    handle: int, command: str, params_json: str = ""
+) -> _Result:
     driver = _selenium_driver(handle)
     if driver is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
     try:
-        result = driver.execute_cdp_cmd(str(command), {} if not params_json else __import__("json").loads(params_json))
+        result = driver.execute_cdp_cmd(
+            str(command),
+            {} if not params_json else __import__("json").loads(params_json),
+        )
     except Exception as error:
         return _selenium_error("unsupported", f"cdp: {error}")
     try:
         import json as _json
+
         return _Result.from_ok(_json.dumps(result) if result is not None else "")
     except Exception:
         return _Result.from_ok(str(result))
@@ -18075,13 +18085,28 @@ def _host_selenium_find(handle, strategy, value, timeout_ms):
     if not str(value):
         return _selenium_error("invalid", "the selector is empty")
     key = str(strategy).strip().lower()
-    if key not in _SELENIUM_BY_NAMES:
+    if key not in _SELENIUM_BY_NAMES and key not in {
+        "role",
+        "label",
+        "placeholder",
+        "test_id",
+        "testid",
+    }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
     _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
-    locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
+    if key in _SELENIUM_BY_NAMES:
+        locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
+    elif key == "role":
+        locator = (By.XPATH, f'//*[@role="{value}"]')
+    elif key == "label":
+        locator = (By.XPATH, f'//*[@aria-label="{value}"]')
+    elif key == "placeholder":
+        locator = (By.CSS_SELECTOR, f'[placeholder="{value}"]')
+    else:
+        locator = (By.CSS_SELECTOR, f'[data-testid="{value}"]')
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         element = WebDriverWait(record["driver"], seconds).until(
@@ -18102,13 +18127,28 @@ def _host_selenium_find_all(handle, strategy, value, timeout_ms):
     if not str(value):
         return _selenium_error("invalid", "the selector is empty")
     key = str(strategy).strip().lower()
-    if key not in _SELENIUM_BY_NAMES:
+    if key not in _SELENIUM_BY_NAMES and key not in {
+        "role",
+        "label",
+        "placeholder",
+        "test_id",
+        "testid",
+    }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
     _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
-    locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
+    if key in _SELENIUM_BY_NAMES:
+        locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
+    elif key == "role":
+        locator = (By.XPATH, f'//*[@role="{value}"]')
+    elif key == "label":
+        locator = (By.XPATH, f'//*[@aria-label="{value}"]')
+    elif key == "placeholder":
+        locator = (By.CSS_SELECTOR, f'[placeholder="{value}"]')
+    else:
+        locator = (By.CSS_SELECTOR, f'[data-testid="{value}"]')
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         elements = WebDriverWait(record["driver"], seconds).until(
@@ -18128,13 +18168,32 @@ def _host_selenium_find_in(element_handle, strategy, value, timeout_ms):
     if not str(value):
         return _selenium_error("invalid", "the selector is empty")
     key = str(strategy).strip().lower()
-    if key not in _SELENIUM_BY_NAMES:
+    if key not in _SELENIUM_BY_NAMES and key not in {
+        "role",
+        "label",
+        "placeholder",
+        "test_id",
+        "testid",
+    }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
     _Invalid, _Timeout, Stale, By, _EC, WebDriverWait = imports
-    by = getattr(By, _SELENIUM_BY_NAMES[key])
+    if key in _SELENIUM_BY_NAMES:
+        by = getattr(By, _SELENIUM_BY_NAMES[key])
+    elif key == "role":
+        by = By.XPATH
+        value = f'//*[@role="{value}"]'
+    elif key == "label":
+        by = By.XPATH
+        value = f'//*[@aria-label="{value}"]'
+    elif key == "placeholder":
+        by = By.CSS_SELECTOR
+        value = f'[placeholder="{value}"]'
+    else:
+        by = By.CSS_SELECTOR
+        value = f'[data-testid="{value}"]'
     element = owner["elements"][int(element_handle)]
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
@@ -18157,13 +18216,32 @@ def _host_selenium_find_all_in(element_handle, strategy, value, timeout_ms):
     if not str(value):
         return _selenium_error("invalid", "the selector is empty")
     key = str(strategy).strip().lower()
-    if key not in _SELENIUM_BY_NAMES:
+    if key not in _SELENIUM_BY_NAMES and key not in {
+        "role",
+        "label",
+        "placeholder",
+        "test_id",
+        "testid",
+    }:
         return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
     _Invalid, _Timeout, Stale, By, _EC, WebDriverWait = imports
-    by = getattr(By, _SELENIUM_BY_NAMES[key])
+    if key in _SELENIUM_BY_NAMES:
+        by = getattr(By, _SELENIUM_BY_NAMES[key])
+    elif key == "role":
+        by = By.XPATH
+        value = f'//*[@role="{value}"]'
+    elif key == "label":
+        by = By.XPATH
+        value = f'//*[@aria-label="{value}"]'
+    elif key == "placeholder":
+        by = By.CSS_SELECTOR
+        value = f'[placeholder="{value}"]'
+    else:
+        by = By.CSS_SELECTOR
+        value = f'[data-testid="{value}"]'
     element = owner["elements"][int(element_handle)]
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
@@ -18558,6 +18636,23 @@ def _host_selenium_switch_frame(handle, index):
     return _Result.from_ok(int(index))
 
 
+def _host_selenium_switch_frame_by_element(handle, element_handle):
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    driver = _selenium_driver(owner)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(owner)}")
+    try:
+        element = owner["elements"][int(element_handle)]
+        driver.switch_to.frame(element)
+    except Exception as failure:
+        return _selenium_error("element", f"switch frame: {failure}")
+    return _Result.from_ok(0)
+
+
 def _host_selenium_default_content(handle):
     driver = _selenium_driver(handle)
     if driver is None:
@@ -18838,12 +18933,27 @@ def _host_selenium_move_to_element(element_handle):
     return _Result.from_ok(None)
 
 
+def _host_selenium_move_by_offset(handle, x, y):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        _selenium_action_chain(driver).move_by_offset(int(x), int(y)).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the mouse left the window")
+        return _selenium_error("element", f"move by offset: {error}")
+    return _Result.from_ok(None)
+
+
 def _host_selenium_pause(handle, milliseconds):
     record = _SELENIUM_BROWSERS.get(int(handle))
     if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
     try:
-        _selenium_action_chain(record["driver"]).pause(max(0, int(milliseconds)) / 1000.0).perform()
+        _selenium_action_chain(record["driver"]).pause(
+            max(0, int(milliseconds)) / 1000.0
+        ).perform()
     except Exception as error:
         return _selenium_error("element", f"pause: {error}")
     return _Result.from_ok(None)
@@ -19752,6 +19862,7 @@ _selenium_expansion = {
     "__selenium_click_and_hold": _host_selenium_click_and_hold,
     "__selenium_context_click": _host_selenium_context_click,
     "__selenium_move_to_element": _host_selenium_move_to_element,
+    "__selenium_move_by_offset": _host_selenium_move_by_offset,
     "__selenium_pause": _host_selenium_pause,
     "__selenium_key_down": _host_selenium_key_down,
     "__selenium_key_up": _host_selenium_key_up,
@@ -19792,6 +19903,7 @@ _selenium_expansion = {
     "__selenium_alert_send_keys": _host_selenium_alert_send_keys,
     "__selenium_frame_count": _host_selenium_frame_count,
     "__selenium_switch_frame": _host_selenium_switch_frame,
+    "__selenium_switch_frame_by_element": _host_selenium_switch_frame_by_element,
     "__selenium_default_content": _host_selenium_default_content,
     "__selenium_parent_frame": _host_selenium_parent_frame,
     "__selenium_window_handles": _host_selenium_window_handles,
