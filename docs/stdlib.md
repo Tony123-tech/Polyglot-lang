@@ -24,7 +24,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `http_urllib` | the reference lane's real transport for `http` |
 | `http_socket` | HTTP/1.1 written out by hand over a bare TCP seam |
 | `re` | regular expressions: parse a pattern, then match, search, scan, split and substitute |
-| `selenium` | drive a real browser: open, navigate, wait or batch-query by css selector, type, click, read attributes, run scripts, scroll (chrome, firefox, edge) |
+| `selenium` | drive a real browser: navigate, look up elements by any `By` strategy, click, type, upload, select options, run scripts, wait, cookies, storage, alerts, frames, windows, action chains (chrome, firefox, edge) |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -399,9 +399,13 @@ fn main() -> i64 {
 
 `open_browser(kind)` takes the defaults — visible, 1280x720, 15 seconds;
 `open_browser_with(kind, headless, timeout_sec)` is the same with the two
-settings a CI run changes; `config(kind)` starts a full
-`BrowserConfig` for `.with_window`, `.with_proxy` and the rest, and
-`open_with_config` opens it. `navigate_to` accepts `http://`, `https://` and
+settings a CI run changes; `config(kind)` starts a full `BrowserConfig` for
+`.with_window`, `.with_proxy`, `.with_user_agent`, `.with_download_dir`,
+`.with_arg`/`.with_args`, `.with_page_load_strategy`, `.with_implicit_wait_ms`
+and `.with_strict_file_interactability`, and `open_with_config` opens it. Every
+field is sent to the seam and applied to the browser options. A page-load
+strategy other than `normal`, `eager` or `none`, or a negative implicit wait, is
+refused with `invalid` before the seam is asked. `navigate_to` accepts `http://`, `https://` and
 `file://` (the browser terminates TLS itself, so this module needs no TLS seam),
 `wait_for_css` uses the browser's default timeout and `wait_for_css_within` takes
 one of its own. `query_all_css(selector)` returns every match as a
@@ -410,10 +414,19 @@ its own; `query_all_css_or_empty` is the same lookup with "none" spelled as an
 empty vector. An element also stores the timeout it was found under, so
 `element.query_all_css(".cell")` searches **inside** that element and inherits
 the browser's timeout — the same selector on a page with two tables answers with
-the rows of the one element the call was made on. `element` exposes `click`,
-`type_text`, `get_text`, `get_attribute`, `clear` and `scroll_into_view`;
-`browser` exposes `get_title`, `execute_js`, `scroll_to`, `wait_page_ready`,
-`get_html`, `screenshot_png` and `close_browser`. `scroll_into_view` centers the
+the rows of the one element the call was made on. `element` also remembers the
+strategy that found it: `strategy_name()` reports it and `selector_value()` is
+the lookup value (`css_selector()` returns the same value and is kept for
+compatibility). `element` exposes `click`, `type_text`, `get_text`,
+`get_attribute` (DOM attribute), `get_property` (DOM property as text),
+`get_css_value`, `clear`, `scroll_into_view`, `hover`, `double_click`, `submit`,
+`right_click`, `click_and_hold`, `upload_file`, `screenshot_png`,
+`query_all_css`, `find`, `find_all`, the state checks, the element-level waits,
+and `select()`. `browser` exposes `get_title`, `execute_js`, `scroll_to`,
+`wait_page_ready`, `get_html`, `screenshot_png`, navigation helpers, `find`,
+`find_all`, `find_or_empty`, capabilities, cookies, storage, window geometry,
+alerts, frames, windows, waits for url and title, `drag_and_drop`, `key_down`,
+`key_up` and `close_browser`. `scroll_into_view` centers the
 element rather than scrolling it to the top edge, where a sticky header would sit
 over it and swallow the click that follows; `get_attribute` reports an absent
 attribute as `element` instead of an empty string, because "absent" and "empty"
@@ -422,6 +435,38 @@ is allowed, so an error path may close before returning without the final close
 becoming a second failure. There is no `defer` to lean on: the statement is
 lexed but not lowered by the reference backend (`defer-1`), so a browser is a
 process the caller closes.
+
+A `<select>` element is handled through `element.select()`: a `Select` value
+with `select_by_visible_text`, `select_by_value`, `select_by_index`,
+`deselect_by_visible_text`, `deselect_by_value`, `deselect_by_index`,
+`deselect_all`, `options` and `selected_options` (visible texts), `option_values`
+and `selected_values`, and `is_multiple`. Empty text or value and a negative
+index are refused with `invalid` before the seam is asked.
+
+`element.upload_file(path)` types a file path into a file input.
+`element.right_click()`, `element.click_and_hold()` and
+`browser.drag_and_drop(source, target)` use Selenium action chains.
+`browser.key_down(key)` and `browser.key_up(key)` hold and release a key; common
+names such as `SHIFT` or `CONTROL` map to Selenium's `Keys` constants and any
+other string is sent as-is. `wait_for_url_contains`, `wait_for_title_contains`,
+`element.wait_until_clickable` and `element.wait_until_stale` each have a
+`_within` form that takes its own timeout in seconds. `element.screenshot_png()`
+returns the element image as PNG bytes.
+
+`capabilities()` returns a `Vec<String>` of feature names, and `supports(name)`
+checks that list. `cookies()` returns a `Vec<Cookie>`, where a `Cookie` reports
+`name`, `value`, `domain`, `path`, `is_secure`, `is_http_only` and `expiry_sec`
+(0 when it has no expiry). `add_cookie(name, value)` adds a plain cookie and
+`add_cookie_full(name, value, domain, path, secure, http_only, expiry_sec)` sets
+the extra fields. A cookie value that itself contains a tab or a newline cannot
+come back intact, because the seam sends one cookie per line with tab-separated
+fields. A `Frame` is a view of the current frame, not a saved context: a later
+`switch_to_*` call changes what an existing `Frame` sees.
+
+The real seam is exercised only when `selenium` and a browser are installed. One
+test opens headless chrome on a local `file://` page and checks the title, a
+lookup, a click and a script; it skips when `selenium` is absent or the browser
+does not start. The rest of the suite uses the fake seam.
 
 Every failure is a `String` of the form `kind: detail`, and `error_kind` splits
 the kind back out so a caller branches on behaviour instead of on prose:
@@ -451,31 +496,99 @@ what a selector or a cookie name needs and what a DOM node deliberately cannot b
 panic.
 
 The seam is all `Result`-shaped, and a handle is an integer index — never a
-pointer. The original core verbs are listed below; the expanded seam adds
-strategy lookups, capabilities, cookies, storage, window geometry, element
-state, alerts, frames and windows.
+pointer. The complete seam is listed below.
 
 ```text
-__selenium_open(kind, headless, width, height, timeout_ms, proxy) -> Result<i64, String>
+__selenium_open(kind, headless, width, height, timeout_ms, proxy, user_agent,
+                download_dir, args, page_load_strategy, implicit_wait_ms,
+                strict_file_interactability)      -> Result<i64, String>
+
 __selenium_goto(handle, url)                       -> Result<(), String>
+__selenium_back(handle)                            -> Result<(), String>
+__selenium_forward(handle)                         -> Result<(), String>
+__selenium_refresh(handle)                         -> Result<(), String>
+__selenium_current_url(handle)                     -> Result<String, String>
+__selenium_get_title(handle)                       -> Result<String, String>
+__selenium_wait_ready(handle, timeout_ms)          -> Result<(), String>
+__selenium_wait_url(handle, fragment, timeout_ms)  -> Result<(), String>
+__selenium_wait_title(handle, fragment, timeout_ms) -> Result<(), String>
+
 __selenium_wait_css(handle, selector, timeout_ms)  -> Result<i64, String>
 __selenium_query_all_css(handle, selector, timeout_ms)
                                                    -> Result<Vec<i64>, String>
 __selenium_query_all_css_in(element, selector, timeout_ms)
                                                    -> Result<Vec<i64>, String>
+__selenium_find(handle, strategy, value, timeout_ms)
+                                                   -> Result<i64, String>
+__selenium_find_all(handle, strategy, value, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+__selenium_find_in(element, strategy, value, timeout_ms)
+                                                   -> Result<i64, String>
+__selenium_find_all_in(element, strategy, value, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+
 __selenium_click(element)                          -> Result<(), String>
 __selenium_send_keys(element, text)                -> Result<(), String>
 __selenium_text(element)                           -> Result<String, String>
+__selenium_get_attr(element, name)                 -> Result<String, String>
+__selenium_get_property(element, name)             -> Result<String, String>
+__selenium_css_value(element, name)                -> Result<String, String>
+__selenium_clear(element)                          -> Result<(), String>
+__selenium_scroll_into_view(element)               -> Result<(), String>
+__selenium_hover(element)                          -> Result<(), String>
+__selenium_double_click(element)                   -> Result<(), String>
+__selenium_submit(element)                         -> Result<(), String>
+__selenium_right_click(element)                    -> Result<(), String>
+__selenium_click_and_hold(element)                 -> Result<(), String>
+__selenium_upload(element, path)                   -> Result<(), String>
+__selenium_element_is_displayed(element)           -> Result<bool, String>
+__selenium_element_is_enabled(element)             -> Result<bool, String>
+__selenium_element_is_selected(element)            -> Result<bool, String>
+__selenium_element_tag_name(element)               -> Result<String, String>
+__selenium_element_rect(element)                   -> Result<Vec<i64>, String>
+__selenium_element_screenshot(element)             -> Result<Vec<u8>, String>
+__selenium_wait_clickable(element, timeout_ms)     -> Result<(), String>
+__selenium_wait_stale(element, timeout_ms)         -> Result<(), String>
+
+__selenium_select(element, action, value)          -> Result<(), String>
+__selenium_select_options(element, which)          -> Result<Vec<String>, String>
+__selenium_select_is_multiple(element)             -> Result<bool, String>
+
 __selenium_html(handle)                            -> Result<String, String>
 __selenium_screenshot(handle)                      -> Result<Vec<u8>, String>
-__selenium_quit(handle)                            -> Result<(), String>
-__selenium_get_attr(element, name)                 -> Result<String, String>
 __selenium_execute_js(handle, script, args)        -> Result<String, String>
-__selenium_get_title(handle)                       -> Result<String, String>
 __selenium_scroll_to(handle, x, y)                 -> Result<(), String>
-__selenium_scroll_into_view(element)               -> Result<(), String>
-__selenium_clear(element)                          -> Result<(), String>
-__selenium_wait_ready(handle, timeout_ms)          -> Result<(), String>
+__selenium_quit(handle)                            -> Result<(), String>
+__selenium_capabilities(handle)                    -> Result<String, String>
+__selenium_get_cookies(handle)                     -> Result<String, String>
+__selenium_add_cookie(handle, name, value)         -> Result<(), String>
+__selenium_add_cookie_full(handle, name, value, domain, path, secure,
+                           http_only, expiry_sec)  -> Result<(), String>
+__selenium_delete_cookie(handle, name)             -> Result<(), String>
+__selenium_delete_all_cookies(handle)              -> Result<(), String>
+__selenium_get_storage(handle, area, key)          -> Result<String, String>
+__selenium_set_storage(handle, area, key, value)   -> Result<(), String>
+__selenium_remove_storage(handle, area, key)       -> Result<(), String>
+__selenium_window_rect(handle)                     -> Result<Vec<i64>, String>
+__selenium_set_window_rect(handle, x, y, width, height)
+                                                   -> Result<(), String>
+__selenium_maximize_window(handle)                 -> Result<(), String>
+__selenium_alert_text(handle)                      -> Result<String, String>
+__selenium_alert_accept(handle)                    -> Result<(), String>
+__selenium_alert_dismiss(handle)                   -> Result<(), String>
+__selenium_alert_send_keys(handle, text)           -> Result<(), String>
+__selenium_frame_count(handle)                     -> Result<i64, String>
+__selenium_switch_frame(handle, index)             -> Result<i64, String>
+__selenium_default_content(handle)                 -> Result<(), String>
+__selenium_parent_frame(handle)                    -> Result<(), String>
+__selenium_window_handles(handle)                  -> Result<String, String>
+__selenium_current_window(handle)                  -> Result<String, String>
+__selenium_switch_window(handle, window_handle)    -> Result<(), String>
+__selenium_new_tab(handle, url)                    -> Result<String, String>
+__selenium_close_window(handle)                    -> Result<(), String>
+__selenium_drag_and_drop(source, target)           -> Result<(), String>
+__selenium_key_down(handle, key)                   -> Result<(), String>
+__selenium_key_up(handle, key)                     -> Result<(), String>
 ```
 
 A missing `selenium` package is a failed *call*, not an import error: the module
@@ -488,9 +601,9 @@ live browser can be made to produce on demand.
 
 Lookups use a `By` value (`css`, `xpath`, `link_text`, `partial_link_text`,
 `tag_name`, `name`, `class_name`, `id`) so one code path handles every strategy.
-Frames, alerts and window handles have handle types, and `capabilities` /
-`supports` report what the installed driver exposes. What is deliberately absent:
-Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
+Frames, alerts and window handles have handle types, `capabilities` returns the
+feature names as a `Vec<String>`, and `supports` checks that list. What is
+deliberately absent: Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
 `backends/python/translator.py` and nowhere else.
 
 ## Notes

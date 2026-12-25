@@ -4034,6 +4034,23 @@ _FS_HELPERS = frozenset(
         "__selenium_switch_window",
         "__selenium_new_tab",
         "__selenium_close_window",
+        "__selenium_select",
+        "__selenium_select_options",
+        "__selenium_select_is_multiple",
+        "__selenium_upload",
+        "__selenium_drag_and_drop",
+        "__selenium_right_click",
+        "__selenium_click_and_hold",
+        "__selenium_key_down",
+        "__selenium_key_up",
+        "__selenium_wait_url",
+        "__selenium_wait_title",
+        "__selenium_wait_clickable",
+        "__selenium_wait_stale",
+        "__selenium_css_value",
+        "__selenium_get_property",
+        "__selenium_element_screenshot",
+        "__selenium_add_cookie_full",
         "__selenium_quit",
     }
 )
@@ -4431,8 +4448,19 @@ def _selenium_import():
 
 
 def _selenium_options(
-    webdriver, kind: str, headless: bool, width: int, height: int, proxy: str
+    webdriver,
+    kind: str,
+    headless: bool,
+    width: int,
+    height: int,
+    proxy: str,
+    user_agent: str = "",
+    download_dir: str = "",
+    args=None,
+    page_load_strategy: str = "normal",
+    strict_file_interactability: bool = False,
 ):
+    extra_args = [str(item) for item in (args or [])]
     if kind == "chrome":
         options = webdriver.ChromeOptions()
         if headless:
@@ -4440,6 +4468,19 @@ def _selenium_options(
         options.add_argument(f"--window-size={int(width)},{int(height)}")
         if proxy:
             options.add_argument(f"--proxy-server={proxy}")
+        if user_agent:
+            options.add_argument(f"--user-agent={user_agent}")
+        if download_dir:
+            options.add_experimental_option(
+                "prefs", {"download.default_directory": str(download_dir)}
+            )
+        for item in extra_args:
+            options.add_argument(item)
+        with contextlib.suppress(Exception):
+            options.page_load_strategy = str(page_load_strategy)
+        if strict_file_interactability:
+            with contextlib.suppress(Exception):
+                options.set_capability("strictFileInteractability", True)
         return options
     if kind == "firefox":
         options = webdriver.FirefoxOptions()
@@ -4453,6 +4494,18 @@ def _selenium_options(
             options.set_preference("network.proxy.http", host)
             if port:
                 options.set_preference("network.proxy.http_port", int(port))
+        if user_agent:
+            options.set_preference("general.useragent.override", user_agent)
+        if download_dir:
+            options.set_preference("browser.download.dir", str(download_dir))
+            options.set_preference("browser.download.folderList", 2)
+        for item in extra_args:
+            options.add_argument(item)
+        with contextlib.suppress(Exception):
+            options.page_load_strategy = str(page_load_strategy)
+        if strict_file_interactability:
+            with contextlib.suppress(Exception):
+                options.set_capability("strictFileInteractability", True)
         return options
     options = webdriver.EdgeOptions()
     if headless:
@@ -4460,6 +4513,19 @@ def _selenium_options(
     options.add_argument(f"--window-size={int(width)},{int(height)}")
     if proxy:
         options.add_argument(f"--proxy-server={proxy}")
+    if user_agent:
+        options.add_argument(f"--user-agent={user_agent}")
+    if download_dir:
+        options.add_experimental_option(
+            "prefs", {"download.default_directory": str(download_dir)}
+        )
+    for item in extra_args:
+        options.add_argument(item)
+    with contextlib.suppress(Exception):
+        options.page_load_strategy = str(page_load_strategy)
+    if strict_file_interactability:
+        with contextlib.suppress(Exception):
+            options.set_capability("strictFileInteractability", True)
     return options
 
 
@@ -4471,7 +4537,18 @@ def _selenium_driver(handle: int):
 
 
 def _host_selenium_open(
-    kind: str, headless: bool, width: int, height: int, timeout_ms: int, proxy: str
+    kind: str,
+    headless: bool,
+    width: int,
+    height: int,
+    timeout_ms: int,
+    proxy: str,
+    user_agent: str = "",
+    download_dir: str = "",
+    args=None,
+    page_load_strategy: str = "normal",
+    implicit_wait_ms: int = 0,
+    strict_file_interactability: bool = False,
 ) -> _Result:
     name = " ".join(kind.split()).lower()
     if name not in {"chrome", "firefox", "edge"}:
@@ -4485,6 +4562,13 @@ def _host_selenium_open(
         return _selenium_error(
             "invalid", "timeout must be a positive number of milliseconds"
         )
+    if int(implicit_wait_ms) < 0:
+        return _selenium_error("invalid", "the implicit wait cannot be negative")
+    strategy = str(page_load_strategy).strip().lower()
+    if strategy not in {"normal", "eager", "none"}:
+        return _selenium_error(
+            "invalid", f"unknown page load strategy {page_load_strategy!r}"
+        )
 
     webdriver = _selenium_import()
     if webdriver is None:
@@ -4493,7 +4577,17 @@ def _host_selenium_open(
             "the selenium package is missing; install it with `pip install selenium`",
         )
     options = _selenium_options(
-        webdriver, name, bool(headless), width, height, proxy or ""
+        webdriver,
+        name,
+        bool(headless),
+        width,
+        height,
+        proxy or "",
+        str(user_agent or ""),
+        str(download_dir or ""),
+        args or [],
+        strategy,
+        bool(strict_file_interactability),
     )
     factory = {
         "chrome": webdriver.Chrome,
@@ -4508,6 +4602,9 @@ def _host_selenium_open(
     # the caller asked for is applied per lookup anyway.
     with contextlib.suppress(Exception):
         driver.set_page_load_timeout(max(1, int(timeout_ms)) / 1000.0)
+    if int(implicit_wait_ms) > 0:
+        with contextlib.suppress(Exception):
+            driver.implicitly_wait(int(implicit_wait_ms) / 1000.0)
 
     _SELENIUM_NEXT_HANDLE[0] += 1
     handle = _SELENIUM_NEXT_HANDLE[0]
@@ -17950,6 +18047,13 @@ def _host_selenium_capabilities(handle):
         "alerts",
         "frames",
         "windows",
+        "select",
+        "file_upload",
+        "actions",
+        "waits",
+        "element_screenshot",
+        "css_value",
+        "property",
     ]
     if record.get("kind") in {"chrome", "firefox", "edge"}:
         caps.append("downloads")
@@ -17964,9 +18068,53 @@ def _host_selenium_get_cookies(handle):
         items = driver.get_cookies()
     except Exception as error:
         return _selenium_error("element", f"cookies: {error}")
-    return _Result.from_ok(
-        "\n".join(f"{c.get('name')}={c.get('value')}" for c in items)
-    )
+    lines = []
+    for cookie in items:
+        expiry = cookie.get("expiry", 0)
+        try:
+            expiry_seconds = int(expiry or 0)
+        except Exception:
+            expiry_seconds = 0
+        lines.append(
+            "\t".join(
+                [
+                    str(cookie.get("name", "")),
+                    str(cookie.get("value", "")),
+                    str(cookie.get("domain", "")),
+                    str(cookie.get("path", "")),
+                    "true" if cookie.get("secure") else "false",
+                    "true" if cookie.get("httpOnly") else "false",
+                    str(expiry_seconds),
+                ]
+            )
+        )
+    return _Result.from_ok("\n".join(lines))
+
+
+def _host_selenium_add_cookie_full(
+    handle, name, value, domain, path, secure, http_only, expiry_sec
+):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(name):
+        return _selenium_error("invalid", "the cookie name is empty")
+    if int(expiry_sec) < 0:
+        return _selenium_error("invalid", "the cookie expiry cannot be negative")
+    cookie = {"name": str(name), "value": str(value)}
+    if str(domain):
+        cookie["domain"] = str(domain)
+    if str(path):
+        cookie["path"] = str(path)
+    cookie["secure"] = bool(secure)
+    cookie["httpOnly"] = bool(http_only)
+    if int(expiry_sec) > 0:
+        cookie["expiry"] = int(expiry_sec)
+    try:
+        driver.add_cookie(cookie)
+    except Exception as error:
+        return _selenium_error("element", f"add cookie: {error}")
+    return _Result.from_ok(None)
 
 
 def _host_selenium_add_cookie(handle, name, value):
@@ -18344,7 +18492,386 @@ def _host_selenium_close_window(handle):
     return _Result.from_ok(None)
 
 
+def _selenium_select_imports():
+    try:
+        from selenium.common.exceptions import (
+            NoSuchElementException,
+            StaleElementReferenceException,
+            TimeoutException,
+        )
+        from selenium.webdriver.support.ui import Select
+    except Exception:
+        return None
+    return (
+        NoSuchElementException,
+        StaleElementReferenceException,
+        TimeoutException,
+        Select,
+    )
+
+
+def _host_selenium_select_action(element_handle, action, value):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    imports = _selenium_select_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    NoSuchElementException, StaleElementReferenceException, _Timeout, Select = imports
+    name = str(action).strip().lower()
+    try:
+        select = Select(element)
+        if name == "select_by_visible_text":
+            select.select_by_visible_text(str(value))
+        elif name == "select_by_value":
+            select.select_by_value(str(value))
+        elif name == "select_by_index":
+            select.select_by_index(int(value))
+        elif name == "deselect_by_visible_text":
+            select.deselect_by_visible_text(str(value))
+        elif name == "deselect_by_value":
+            select.deselect_by_value(str(value))
+        elif name == "deselect_by_index":
+            select.deselect_by_index(int(value))
+        elif name == "deselect_all":
+            select.deselect_all()
+        else:
+            return _selenium_error("invalid", f"unknown select action {action!r}")
+    except Exception as error:
+        if isinstance(error, StaleElementReferenceException) or _selenium_is_stale(
+            error
+        ):
+            return _selenium_error("detached", "the element left the document")
+        if isinstance(error, NoSuchElementException):
+            return _selenium_error("element", f"no option matches {value!r}")
+        return _selenium_error("element", f"{name}: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_select_options(element_handle, which):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    imports = _selenium_select_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _NoSuch, StaleElementReferenceException, _Timeout, Select = imports
+    kind = str(which).strip().lower()
+    try:
+        select = Select(element)
+        if kind in {"all_texts", "selected_texts"}:
+            chosen = (
+                select.options if kind == "all_texts" else select.all_selected_options
+            )
+            return _Result.from_ok([str(item.text) for item in chosen])
+        if kind in {"all_values", "selected_values"}:
+            chosen = (
+                select.options if kind == "all_values" else select.all_selected_options
+            )
+            return _Result.from_ok(
+                [str(item.get_attribute("value") or "") for item in chosen]
+            )
+        return _selenium_error("invalid", f"unknown option list {which!r}")
+    except Exception as error:
+        if isinstance(error, StaleElementReferenceException) or _selenium_is_stale(
+            error
+        ):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"select options: {error}")
+
+
+def _host_selenium_select_is_multiple(element_handle):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    imports = _selenium_select_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _NoSuch, StaleElementReferenceException, _Timeout, Select = imports
+    try:
+        return _Result.from_ok(bool(Select(element).is_multiple))
+    except Exception as error:
+        if isinstance(error, StaleElementReferenceException) or _selenium_is_stale(
+            error
+        ):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"select multiple: {error}")
+
+
+def _host_selenium_upload(element_handle, path):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    if not str(path).strip():
+        return _selenium_error("invalid", "the upload path is empty")
+    try:
+        element.send_keys(str(path))
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"upload: {error}")
+    return _Result.from_ok(None)
+
+
+def _selenium_action_chain(driver):
+    from selenium.webdriver.common.action_chains import ActionChains
+
+    return ActionChains(driver)
+
+
+def _host_selenium_drag_and_drop(source_handle, target_handle):
+    source_driver, source = _selenium_element(source_handle)
+    if source is None:
+        return _selenium_element_error(source_handle)
+    target_driver, target = _selenium_element(target_handle)
+    if target is None:
+        return _selenium_element_error(target_handle)
+    if source_driver is not target_driver:
+        return _selenium_error(
+            "element", "source and target belong to different browsers"
+        )
+    try:
+        _selenium_action_chain(source_driver).drag_and_drop(source, target).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"drag and drop: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_right_click(element_handle):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        _selenium_action_chain(driver).context_click(element).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"right click: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_click_and_hold(element_handle):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        _selenium_action_chain(driver).click_and_hold(element).perform()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"click and hold: {error}")
+    return _Result.from_ok(None)
+
+
+def _selenium_key_value(key):
+    text = str(key).strip()
+    if not text:
+        return text
+    try:
+        from selenium.webdriver.common.keys import Keys
+    except Exception:
+        return text
+    return getattr(Keys, text.upper(), text)
+
+
+def _host_selenium_key_down(handle, key):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(key).strip():
+        return _selenium_error("invalid", "the key is empty")
+    try:
+        _selenium_action_chain(record["driver"]).key_down(
+            _selenium_key_value(key)
+        ).perform()
+    except Exception as error:
+        return _selenium_error("element", f"key down: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_key_up(handle, key):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(key).strip():
+        return _selenium_error("invalid", "the key is empty")
+    try:
+        _selenium_action_chain(record["driver"]).key_up(
+            _selenium_key_value(key)
+        ).perform()
+    except Exception as error:
+        return _selenium_error("element", f"key up: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_url(handle, fragment, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(fragment).strip():
+        return _selenium_error("invalid", "the url fragment is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, _Stale, _By, EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(record["driver"], seconds).until(
+            EC.url_contains(str(fragment).strip())
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout",
+            f"the url did not contain {fragment!r} within {int(timeout_ms)} ms",
+        )
+    except Exception as error:
+        return _selenium_error("navigation", f"url wait: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_title(handle, fragment, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(fragment).strip():
+        return _selenium_error("invalid", "the title fragment is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, _Stale, _By, EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(record["driver"], seconds).until(
+            EC.title_contains(str(fragment).strip())
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout",
+            f"the title did not contain {fragment!r} within {int(timeout_ms)} ms",
+        )
+    except Exception as error:
+        return _selenium_error("navigation", f"title wait: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_clickable(element_handle, timeout_ms):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    (
+        _Invalid,
+        TimeoutException,
+        StaleElementReferenceException,
+        _By,
+        EC,
+        WebDriverWait,
+    ) = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(element, seconds).until(EC.element_to_be_clickable(element))
+    except TimeoutException:
+        return _selenium_error(
+            "timeout",
+            f"the element did not become clickable within {int(timeout_ms)} ms",
+        )
+    except Exception as error:
+        if isinstance(error, StaleElementReferenceException) or _selenium_is_stale(
+            error
+        ):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"wait clickable: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_stale(element_handle, timeout_ms):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, TimeoutException, _Stale, _By, EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(driver, seconds).until(EC.staleness_of(element))
+    except TimeoutException:
+        return _selenium_error(
+            "timeout",
+            f"the element was still present after {int(timeout_ms)} ms",
+        )
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _Result.from_ok(None)
+        return _selenium_error("element", f"wait stale: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_css_value(element_handle, name):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    if not str(name).strip():
+        return _selenium_error("invalid", "the css property name is empty")
+    try:
+        return _Result.from_ok(str(element.value_of_css_property(str(name).strip())))
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"{name}: {error}")
+
+
+def _host_selenium_get_property(element_handle, name):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    if not str(name).strip():
+        return _selenium_error("invalid", "the property name is empty")
+    try:
+        value = element.get_property(str(name).strip())
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"{name}: {error}")
+    if value is None:
+        return _selenium_error("element", f"{name} is not a property of this element")
+    return _Result.from_ok(_selenium_text_of(value))
+
+
+def _host_selenium_element_screenshot(element_handle):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        return _Result.from_ok(list(element.screenshot_as_png))
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"screenshot: {error}")
+
+
 _selenium_expansion = {
+    "__selenium_select": _host_selenium_select_action,
+    "__selenium_select_options": _host_selenium_select_options,
+    "__selenium_select_is_multiple": _host_selenium_select_is_multiple,
+    "__selenium_upload": _host_selenium_upload,
+    "__selenium_drag_and_drop": _host_selenium_drag_and_drop,
+    "__selenium_right_click": _host_selenium_right_click,
+    "__selenium_click_and_hold": _host_selenium_click_and_hold,
+    "__selenium_key_down": _host_selenium_key_down,
+    "__selenium_key_up": _host_selenium_key_up,
+    "__selenium_wait_url": _host_selenium_wait_url,
+    "__selenium_wait_title": _host_selenium_wait_title,
+    "__selenium_wait_clickable": _host_selenium_wait_clickable,
+    "__selenium_wait_stale": _host_selenium_wait_stale,
+    "__selenium_css_value": _host_selenium_css_value,
+    "__selenium_get_property": _host_selenium_get_property,
+    "__selenium_element_screenshot": _host_selenium_element_screenshot,
+    "__selenium_add_cookie_full": _host_selenium_add_cookie_full,
     "__selenium_find": _host_selenium_find,
     "__selenium_find_all": _host_selenium_find_all,
     "__selenium_find_in": _host_selenium_find_in,

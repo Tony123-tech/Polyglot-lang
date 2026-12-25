@@ -77,7 +77,8 @@ class FakeBrowser:
     #: Capability list reported by `capabilities`.
     capabilities: str = (
         "selector_strategies,cookies,local_storage,session_storage,window_rect,"
-        "element_state,hover,double_click,submit,alerts,frames,windows"
+        "element_state,hover,double_click,submit,alerts,frames,windows,"
+        "select,file_upload,actions,waits,element_screenshot,css_value,property"
     )
     #: Cookies by name, and the two web storages.
     cookies: dict[str, str] = field(default_factory=dict)
@@ -111,6 +112,32 @@ class FakeBrowser:
     new_tabs: list[str] = field(default_factory=list)
     close_window_calls: int = 0
     next_window: int = 1
+    #: Option labels and values per select element handle.
+    option_texts: dict[int, list[str]] = field(default_factory=dict)
+    option_values: dict[int, list[str]] = field(default_factory=dict)
+    #: Selected option indices per select handle, and whether it is multiple.
+    selected_indices: dict[int, list[int]] = field(default_factory=dict)
+    multiple_select: dict[int, bool] = field(default_factory=dict)
+    select_actions: list[tuple[int, str, str]] = field(default_factory=list)
+    #: Uploaded paths, drag-and-drop pairs, right clicks and mouse holds.
+    uploaded: list[tuple[int, str]] = field(default_factory=list)
+    dragged: list[tuple[int, int]] = field(default_factory=list)
+    right_clicked: list[int] = field(default_factory=list)
+    held: list[int] = field(default_factory=list)
+    keys_down: list[str] = field(default_factory=list)
+    keys_up: list[str] = field(default_factory=list)
+    #: Wait requests, each with the timeout in milliseconds.
+    wait_urls: list[tuple[str, int]] = field(default_factory=list)
+    wait_titles: list[tuple[str, int]] = field(default_factory=list)
+    wait_clickable: list[tuple[int, int]] = field(default_factory=list)
+    wait_stale: list[tuple[int, int]] = field(default_factory=list)
+    #: CSS values and DOM properties keyed by selector, then by name.
+    styles: dict[str, dict[str, str]] = field(default_factory=dict)
+    properties: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Bytes returned by `element_screenshot`.
+    element_png: bytes = b"\x89PNG\r\n\x1a\nfake-element"
+    #: Extra cookie fields set by `add_cookie_full`.
+    cookie_details: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -175,6 +202,23 @@ class FakeBrowser:
             "switch_window",
             "new_tab",
             "close_window",
+            "select_action",
+            "select_options",
+            "select_is_multiple",
+            "upload",
+            "drag_and_drop",
+            "right_click",
+            "click_and_hold",
+            "key_down",
+            "key_up",
+            "wait_url",
+            "wait_title",
+            "wait_clickable",
+            "wait_stale",
+            "css_value",
+            "get_property",
+            "element_screenshot",
+            "add_cookie_full",
         }:
             raise ValueError(f"unsupported seam operation {operation!r}")
         self.faults.append((operation, kind))
@@ -197,8 +241,37 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     def err(kind: str, detail: str):
         return result.from_err(f"{kind}: {detail}")
 
-    def open_browser(kind, headless, width, height, timeout_ms, proxy):
-        fake.calls.append(("open", kind, headless, width, height, timeout_ms, proxy))
+    def open_browser(
+        kind,
+        headless,
+        width,
+        height,
+        timeout_ms,
+        proxy,
+        user_agent,
+        download_dir,
+        args,
+        page_load_strategy,
+        implicit_wait_ms,
+        strict_file_interactability,
+    ):
+        fake.calls.append(
+            (
+                "open",
+                kind,
+                headless,
+                width,
+                height,
+                timeout_ms,
+                proxy,
+                user_agent,
+                download_dir,
+                list(args),
+                page_load_strategy,
+                implicit_wait_ms,
+                strict_file_interactability,
+            )
+        )
         fault = fake._take_fault("open")
         if fault is not None:
             return err(fault, f"{kind} refused to start")
@@ -472,7 +545,23 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("get_cookies")
         if fault is not None:
             return err(fault, "cookies refused")
-        return ok("\n".join(f"{k}={v}" for k, v in fake.cookies.items()))
+        lines = []
+        for name, value in fake.cookies.items():
+            meta = fake.cookie_details.get(name, {})
+            lines.append(
+                "\t".join(
+                    [
+                        name,
+                        value,
+                        str(meta.get("domain", "")),
+                        str(meta.get("path", "")),
+                        "true" if meta.get("secure", False) else "false",
+                        "true" if meta.get("http_only", False) else "false",
+                        str(int(meta.get("expiry", 0))),
+                    ]
+                )
+            )
+        return ok("\n".join(lines))
 
     def add_cookie(handle, name, value):
         fake.calls.append(("add_cookie", handle, name, value))
@@ -480,6 +569,42 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "add cookie refused")
         fake.cookies[name] = value
+        fake.cookie_details[name] = {
+            "domain": "",
+            "path": "/",
+            "secure": False,
+            "http_only": False,
+            "expiry": 0,
+        }
+        return ok(None)
+
+    def add_cookie_full(
+        handle, name, value, domain, path, secure, http_only, expiry_sec
+    ):
+        fake.calls.append(
+            (
+                "add_cookie_full",
+                handle,
+                name,
+                value,
+                domain,
+                path,
+                secure,
+                http_only,
+                expiry_sec,
+            )
+        )
+        fault = fake._take_fault("add_cookie_full")
+        if fault is not None:
+            return err(fault, "add cookie refused")
+        fake.cookies[name] = value
+        fake.cookie_details[name] = {
+            "domain": domain,
+            "path": path,
+            "secure": secure,
+            "http_only": http_only,
+            "expiry": expiry_sec,
+        }
         return ok(None)
 
     def delete_cookie(handle, name):
@@ -488,6 +613,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "delete cookie refused")
         fake.cookies.pop(name, None)
+        fake.cookie_details.pop(name, None)
         return ok(None)
 
     def delete_all_cookies(handle):
@@ -496,6 +622,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         if fault is not None:
             return err(fault, "delete cookies refused")
         fake.cookies.clear()
+        fake.cookie_details.clear()
         return ok(None)
 
     def _storage(area):
@@ -721,6 +848,221 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             fake.current_window_id = fake.window_ids[-1]
         return ok(None)
 
+    def select_action(element, action, value):
+        fake.calls.append(("select_action", element, action, value))
+        fault = fake._take_fault("select_action")
+        if fault is not None:
+            return err(fault, f"select {action} refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        texts = fake.option_texts.get(element, [])
+        values = fake.option_values.get(element, [])
+        multiple = fake.multiple_select.get(element, False)
+        selected = list(fake.selected_indices.get(element, []))
+        action_name = str(action)
+        if action_name == "deselect_all":
+            fake.selected_indices[element] = []
+            fake.select_actions.append((element, action_name, ""))
+            return ok(None)
+        target = -1
+        if action_name in {"select_by_visible_text", "deselect_by_visible_text"}:
+            for index, text in enumerate(texts):
+                if text == value:
+                    target = index
+        elif action_name in {"select_by_value", "deselect_by_value"}:
+            for index, item in enumerate(values):
+                if item == value:
+                    target = index
+        elif action_name in {"select_by_index", "deselect_by_index"}:
+            target = int(value)
+        else:
+            return err("invalid", f"unknown select action {action!r}")
+        if target < 0 or target >= len(texts):
+            return err("element", f"no option matches {value!r}")
+        if action_name.startswith("select_"):
+            if not multiple:
+                selected = []
+            if target not in selected:
+                selected.append(target)
+        else:
+            if target in selected:
+                selected.remove(target)
+        fake.selected_indices[element] = selected
+        fake.select_actions.append((element, action_name, value))
+        return ok(None)
+
+    def select_options(element, which):
+        fake.calls.append(("select_options", element, which))
+        fault = fake._take_fault("select_options")
+        if fault is not None:
+            return err(fault, "select options refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        texts = fake.option_texts.get(element, [])
+        values = fake.option_values.get(element, [])
+        selected = list(fake.selected_indices.get(element, []))
+        kind = str(which)
+        if kind == "all_texts":
+            return ok(list(texts))
+        if kind == "all_values":
+            return ok(list(values))
+        if kind == "selected_texts":
+            return ok([texts[index] for index in selected if index < len(texts)])
+        if kind == "selected_values":
+            return ok([values[index] for index in selected if index < len(values)])
+        return err("invalid", f"unknown option list {which!r}")
+
+    def select_is_multiple(element):
+        fake.calls.append(("select_is_multiple", element))
+        fault = fake._take_fault("select_is_multiple")
+        if fault is not None:
+            return err(fault, "select multiple refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(fake.multiple_select.get(element, False))
+
+    def upload(element, path):
+        fake.calls.append(("upload", element, path))
+        fault = fake._take_fault("upload")
+        if fault is not None:
+            return err(fault, "upload refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.uploaded.append((element, path))
+        return ok(None)
+
+    def drag_and_drop(source, target):
+        fake.calls.append(("drag_and_drop", source, target))
+        fault = fake._take_fault("drag_and_drop")
+        if fault is not None:
+            return err(fault, "drag and drop refused")
+        if source not in fake.handle_selectors or target not in fake.handle_selectors:
+            return err("detached", "no open element for drag and drop")
+        fake.dragged.append((source, target))
+        return ok(None)
+
+    def right_click(element):
+        fake.calls.append(("right_click", element))
+        fault = fake._take_fault("right_click")
+        if fault is not None:
+            return err(fault, "right click refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.right_clicked.append(element)
+        return ok(None)
+
+    def click_and_hold(element):
+        fake.calls.append(("click_and_hold", element))
+        fault = fake._take_fault("click_and_hold")
+        if fault is not None:
+            return err(fault, "click and hold refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.held.append(element)
+        return ok(None)
+
+    def key_down(handle, key):
+        fake.calls.append(("key_down", handle, key))
+        fault = fake._take_fault("key_down")
+        if fault is not None:
+            return err(fault, "key down refused")
+        fake.keys_down.append(key)
+        return ok(None)
+
+    def key_up(handle, key):
+        fake.calls.append(("key_up", handle, key))
+        fault = fake._take_fault("key_up")
+        if fault is not None:
+            return err(fault, "key up refused")
+        fake.keys_up.append(key)
+        return ok(None)
+
+    def wait_url(handle, fragment, timeout_ms):
+        fake.calls.append(("wait_url", handle, fragment, timeout_ms))
+        fault = fake._take_fault("wait_url")
+        if fault is not None:
+            return err(fault, f"the url did not contain {fragment!r}")
+        fake.wait_urls.append((fragment, timeout_ms))
+        return ok(None)
+
+    def wait_title(handle, fragment, timeout_ms):
+        fake.calls.append(("wait_title", handle, fragment, timeout_ms))
+        fault = fake._take_fault("wait_title")
+        if fault is not None:
+            return err(fault, f"the title did not contain {fragment!r}")
+        fake.wait_titles.append((fragment, timeout_ms))
+        return ok(None)
+
+    def wait_clickable(element, timeout_ms):
+        fake.calls.append(("wait_clickable", element, timeout_ms))
+        fault = fake._take_fault("wait_clickable")
+        if fault is not None:
+            return err(fault, "the element did not become clickable")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.wait_clickable.append((element, timeout_ms))
+        return ok(None)
+
+    def wait_stale(element, timeout_ms):
+        fake.calls.append(("wait_stale", element, timeout_ms))
+        fault = fake._take_fault("wait_stale")
+        if fault is not None:
+            return err(fault, "the element was still present")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.wait_stale.append((element, timeout_ms))
+        return ok(None)
+
+    def css_value(element, name):
+        fake.calls.append(("css_value", element, name))
+        fault = fake._take_fault("css_value")
+        if fault is not None:
+            return err(fault, f"{name} is not available")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        table = fake.styles.get(fake.handle_selectors[element], {})
+        if name not in table:
+            return err("element", f"{name} is not a css property of this element")
+        return ok(table[name])
+
+    def get_property(element, name):
+        fake.calls.append(("get_property", element, name))
+        fault = fake._take_fault("get_property")
+        if fault is not None:
+            return err(fault, f"{name} is not available")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        table = fake.properties.get(fake.handle_selectors[element], {})
+        if name not in table:
+            return err("element", f"{name} is not a property of this element")
+        return ok(table[name])
+
+    def element_screenshot(element):
+        fake.calls.append(("element_screenshot", element))
+        fault = fake._take_fault("element_screenshot")
+        if fault is not None:
+            return err(fault, "screenshot refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(list(fake.element_png))
+
+    namespace["__selenium_select"] = select_action
+    namespace["__selenium_select_options"] = select_options
+    namespace["__selenium_select_is_multiple"] = select_is_multiple
+    namespace["__selenium_upload"] = upload
+    namespace["__selenium_drag_and_drop"] = drag_and_drop
+    namespace["__selenium_right_click"] = right_click
+    namespace["__selenium_click_and_hold"] = click_and_hold
+    namespace["__selenium_key_down"] = key_down
+    namespace["__selenium_key_up"] = key_up
+    namespace["__selenium_wait_url"] = wait_url
+    namespace["__selenium_wait_title"] = wait_title
+    namespace["__selenium_wait_clickable"] = wait_clickable
+    namespace["__selenium_wait_stale"] = wait_stale
+    namespace["__selenium_css_value"] = css_value
+    namespace["__selenium_get_property"] = get_property
+    namespace["__selenium_element_screenshot"] = element_screenshot
+    namespace["__selenium_add_cookie_full"] = add_cookie_full
     namespace["__selenium_back"] = back
     namespace["__selenium_forward"] = forward
     namespace["__selenium_refresh"] = refresh
