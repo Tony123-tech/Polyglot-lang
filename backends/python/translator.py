@@ -4681,7 +4681,9 @@ def _host_selenium_open(
             options.add_argument(f"--user-data-dir={profile}")
     with contextlib.suppress(Exception):
         if mobile_device:
-            options.add_experimental_option("mobileEmulation", {"deviceName": str(mobile_device)})
+            options.add_experimental_option(
+                "mobileEmulation", {"deviceName": str(mobile_device)}
+            )
     factory = {
         "chrome": webdriver.Chrome,
         "firefox": webdriver.Firefox,
@@ -5119,10 +5121,10 @@ def _host_selenium_quit_all() -> _Result:
         record = _SELENIUM_BROWSERS.pop(handle, None)
         if record is None:
             continue
-        try:
+        # A browser that already died is exactly the case `quit_all` is
+        # for, so a failing `quit()` must not stop the others from closing.
+        with contextlib.suppress(Exception):
             record["driver"].quit()
-        except Exception:
-            pass
     return _Result.from_ok(None)
 
 
@@ -5146,16 +5148,22 @@ def _host_selenium_element_screenshot_to_file(element_handle, path) -> _Result:
     return _Result.from_ok(None)
 
 
-def _host_selenium_execute_cdp(handle: int, command: str, params_json: str = "") -> _Result:
+def _host_selenium_execute_cdp(
+    handle: int, command: str, params_json: str = ""
+) -> _Result:
     driver = _selenium_driver(handle)
     if driver is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
     try:
-        result = driver.execute_cdp_cmd(str(command), {} if not params_json else __import__("json").loads(params_json))
+        result = driver.execute_cdp_cmd(
+            str(command),
+            {} if not params_json else __import__("json").loads(params_json),
+        )
     except Exception as error:
         return _selenium_error("unsupported", f"cdp: {error}")
     try:
         import json as _json
+
         return _Result.from_ok(_json.dumps(result) if result is not None else "")
     except Exception:
         return _Result.from_ok(str(result))
