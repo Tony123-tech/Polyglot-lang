@@ -164,6 +164,8 @@ class FakeBrowser:
     download_dirs: list[str] = field(default_factory=list)
     #: `drag_and_drop_by_offset` calls (`source, x, y`).
     drags_by_offset: list[tuple[int, int, int]] = field(default_factory=list)
+    #: CDP commands with their raw parameter JSON (`command, params_json`).
+    cdp_calls: list[tuple[str, str]] = field(default_factory=list)
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -237,6 +239,10 @@ class FakeBrowser:
             "click_and_hold",
             "context_click",
             "move_to_element",
+            "move_by_offset",
+            "switch_frame_by_element",
+            "shadow_root",
+            "shadow_root_all",
             "pause",
             "key_down",
             "key_up",
@@ -1162,6 +1168,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
 
     def execute_cdp(handle, command, params_json=""):
         fake.calls.append(("execute_cdp", handle, command))
+        fake.cdp_calls.append((command, params_json))
         fault = fake._take_fault("execute_cdp")
         if fault is not None:
             return err(fault, "cdp refused")

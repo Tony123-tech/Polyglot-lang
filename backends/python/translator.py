@@ -18078,6 +18078,17 @@ def _selenium_find_error(imports, error, value, timeout_ms):
     return _selenium_error("element", f"{value}: {error}")
 
 
+def _selenium_css_attr_literal(value):
+    text = (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\a ")
+        .replace("\r", "\\d ")
+    )
+    return f'"{text}"'
+
+
 def _host_selenium_find(handle, strategy, value, timeout_ms):
     record = _SELENIUM_BROWSERS.get(int(handle))
     if record is None:
@@ -18100,13 +18111,19 @@ def _host_selenium_find(handle, strategy, value, timeout_ms):
     if key in _SELENIUM_BY_NAMES:
         locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
     elif key == "role":
-        locator = (By.XPATH, f'//*[@role="{value}"]')
+        locator = (By.XPATH, "//*[@role=" + _selenium_xpath_literal(value) + "]")
     elif key == "label":
-        locator = (By.XPATH, f'//*[@aria-label="{value}"]')
+        locator = (By.XPATH, "//*[@aria-label=" + _selenium_xpath_literal(value) + "]")
     elif key == "placeholder":
-        locator = (By.CSS_SELECTOR, f'[placeholder="{value}"]')
+        locator = (
+            By.CSS_SELECTOR,
+            "[placeholder=" + _selenium_css_attr_literal(value) + "]",
+        )
     else:
-        locator = (By.CSS_SELECTOR, f'[data-testid="{value}"]')
+        locator = (
+            By.CSS_SELECTOR,
+            "[data-testid=" + _selenium_css_attr_literal(value) + "]",
+        )
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         element = WebDriverWait(record["driver"], seconds).until(
@@ -18142,13 +18159,19 @@ def _host_selenium_find_all(handle, strategy, value, timeout_ms):
     if key in _SELENIUM_BY_NAMES:
         locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
     elif key == "role":
-        locator = (By.XPATH, f'//*[@role="{value}"]')
+        locator = (By.XPATH, "//*[@role=" + _selenium_xpath_literal(value) + "]")
     elif key == "label":
-        locator = (By.XPATH, f'//*[@aria-label="{value}"]')
+        locator = (By.XPATH, "//*[@aria-label=" + _selenium_xpath_literal(value) + "]")
     elif key == "placeholder":
-        locator = (By.CSS_SELECTOR, f'[placeholder="{value}"]')
+        locator = (
+            By.CSS_SELECTOR,
+            "[placeholder=" + _selenium_css_attr_literal(value) + "]",
+        )
     else:
-        locator = (By.CSS_SELECTOR, f'[data-testid="{value}"]')
+        locator = (
+            By.CSS_SELECTOR,
+            "[data-testid=" + _selenium_css_attr_literal(value) + "]",
+        )
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         elements = WebDriverWait(record["driver"], seconds).until(
@@ -18184,16 +18207,16 @@ def _host_selenium_find_in(element_handle, strategy, value, timeout_ms):
         by = getattr(By, _SELENIUM_BY_NAMES[key])
     elif key == "role":
         by = By.XPATH
-        value = f'//*[@role="{value}"]'
+        value = "//*[@role=" + _selenium_xpath_literal(value) + "]"
     elif key == "label":
         by = By.XPATH
-        value = f'//*[@aria-label="{value}"]'
+        value = "//*[@aria-label=" + _selenium_xpath_literal(value) + "]"
     elif key == "placeholder":
         by = By.CSS_SELECTOR
-        value = f'[placeholder="{value}"]'
+        value = "[placeholder=" + _selenium_css_attr_literal(value) + "]"
     else:
         by = By.CSS_SELECTOR
-        value = f'[data-testid="{value}"]'
+        value = "[data-testid=" + _selenium_css_attr_literal(value) + "]"
     element = owner["elements"][int(element_handle)]
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
@@ -18232,16 +18255,16 @@ def _host_selenium_find_all_in(element_handle, strategy, value, timeout_ms):
         by = getattr(By, _SELENIUM_BY_NAMES[key])
     elif key == "role":
         by = By.XPATH
-        value = f'//*[@role="{value}"]'
+        value = "//*[@role=" + _selenium_xpath_literal(value) + "]"
     elif key == "label":
         by = By.XPATH
-        value = f'//*[@aria-label="{value}"]'
+        value = "//*[@aria-label=" + _selenium_xpath_literal(value) + "]"
     elif key == "placeholder":
         by = By.CSS_SELECTOR
-        value = f'[placeholder="{value}"]'
+        value = "[placeholder=" + _selenium_css_attr_literal(value) + "]"
     else:
         by = By.CSS_SELECTOR
-        value = f'[data-testid="{value}"]'
+        value = "[data-testid=" + _selenium_css_attr_literal(value) + "]"
     element = owner["elements"][int(element_handle)]
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:

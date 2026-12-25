@@ -22,7 +22,12 @@ from pathlib import Path
 
 import pytest
 
-from backends.python.translator import _Option, compile_rust
+from backends.python.translator import (
+    _Option,
+    _selenium_css_attr_literal,
+    _selenium_xpath_literal,
+    compile_rust,
+)
 from compiler.core.include_expander import load_program
 from tools.fault_injection.selenium_seam import FakeBrowser, install_into_namespace
 
@@ -1713,6 +1718,215 @@ def test_cdp_convenience_helpers(namespace, fake) -> None:
     browser = _open(namespace)
     assert browser.cdp_network_enable().unwrap() == "{}"
     assert browser.cdp_page_reload().unwrap() == "{}"
+
+
+def test_accessibility_locators_forward_strategy_and_aliases(namespace, fake) -> None:
+    By = namespace["By"]
+    constructors = (
+        ("role", "role"),
+        ("label", "label"),
+        ("placeholder", "placeholder"),
+        ("test_id", "test_id"),
+    )
+    for constructor, strategy in constructors:
+        by = getattr(By, constructor)("  value  ")
+        assert by.strategy_name() == strategy
+        assert by.selector_value() == "  value  "
+    names = (
+        ("role", "role"),
+        ("label", "label"),
+        ("placeholder", "placeholder"),
+        ("testid", "test_id"),
+    )
+    for name, strategy in names:
+        by = By.from_name("  " + name.upper() + "  ", "v").unwrap()
+        assert by.strategy_name() == strategy
+    browser = _open(namespace)
+    for alias, strategy in (
+        ("find_by_role", "role"),
+        ("find_by_label", "label"),
+        ("find_by_placeholder", "placeholder"),
+        ("find_by_test_id", "test_id"),
+    ):
+        browser_calls_before = len(fake.calls)
+        element = getattr(browser, alias)("  #search  ").unwrap()
+        assert element.get_text().unwrap() == "search box"
+        assert fake.calls[browser_calls_before][2:] == (strategy, "#search", 15000)
+        assert _error(getattr(browser, alias)("   ")).startswith("invalid: ")
+    for alias, strategy in (
+        ("find_all_by_role", "role"),
+        ("find_all_by_label", "label"),
+        ("find_all_by_placeholder", "placeholder"),
+        ("find_all_by_test_id", "test_id"),
+    ):
+        items = getattr(browser, alias)(".item").unwrap()
+        assert len(items) == 3
+        assert fake.calls[-1][2:] == (strategy, ".item", 15000)
+
+
+def test_action_chain_is_deferred_and_preserves_order(namespace, fake) -> None:
+    browser = _open(namespace)
+    elements = [browser.wait_for_css("#search").unwrap() for _ in range(6)]
+    target = browser.wait_for_css("#go").unwrap()
+    chain = namespace["action_chain"](browser)
+    chain = chain.click(elements[0])
+    chain = chain.double_click(elements[1])
+    chain = chain.drag_and_drop(elements[2], target)
+    chain = chain.drag_and_drop_by_offset(elements[3], 12, -4)
+    chain = chain.key_down("SHIFT")
+    chain = chain.key_up("SHIFT")
+    chain = chain.context_click(elements[4])
+    chain = chain.move_to(elements[5])
+    chain = chain.move_by_offset(7, -9)
+    chain = chain.pause(1)
+    assert [call for call in fake.calls if call[0] not in {"open", "wait_css"}] == []
+    fake.calls.clear()
+    chain.perform().unwrap()
+    assert fake.calls == [
+        ("click", 100),
+        ("double_click", 100),
+        ("drag_and_drop", 100, 101),
+        ("drag_and_drop_offset", 100, 12, -4),
+        ("key_down", 1, "SHIFT"),
+        ("key_up", 1, "SHIFT"),
+        ("context_click", 100),
+        ("move_to_element", 100),
+        ("move_by_offset", 1, 7, -9),
+        ("pause", 1, 1000),
+    ]
+
+
+def test_action_chain_stops_at_the_first_failure(namespace, fake) -> None:
+    browser = _open(namespace)
+    first = browser.wait_for_css("#search").unwrap()
+    last = browser.wait_for_css("#go").unwrap()
+    chain = namespace["action_chain"](browser).click(first).pause(1)
+    chain = chain.move_by_offset(1, 1).double_click(last)
+    fake.calls.clear()
+    fake.queue_fault("pause", "element")
+    assert _error(chain.perform()).startswith("element: ")
+    assert ("click", 100) in fake.calls
+    assert ("pause", 1, 1000) in fake.calls
+    assert ("move_by_offset", 1, 1, 1) not in fake.calls
+    assert not any(call[0] == "double_click" for call in fake.calls)
+
+
+def test_action_chain_ignores_non_positive_pause(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.wait_for_css("#search").unwrap()
+    fake.calls.clear()
+    chain = namespace["action_chain"](browser).pause(0)
+    chain = chain.pause(-3).click(element)
+    chain.perform().unwrap()
+    assert fake.calls == [("click", 100)]
+
+
+def test_wait_for_download_edges(namespace, fake, tmp_path) -> None:
+    browser = _open(namespace)
+    assert _error(browser.wait_for_download("   ", 1)).startswith("invalid: ")
+    assert _error(browser.wait_for_download("file.bin", 0)).startswith("invalid: ")
+    file_path = tmp_path / "ready.bin"
+    file_path.write_bytes(b"data")
+    assert browser.wait_for_download("  " + str(file_path) + "  ", 1).is_ok()
+    folder = tmp_path / "folder.bin"
+    folder.mkdir()
+    assert _error(browser.wait_for_download(str(folder), 1)).startswith("timeout: ")
+
+
+def test_save_and_load_session_file_round_trip(namespace, fake, tmp_path) -> None:
+    browser = _open(namespace)
+    session = tmp_path / "session.json"
+    browser.save_session(str(session)).unwrap()
+    script, args = fake.ran_scripts[-1]
+    assert args == []
+    assert "document.cookie" in script
+    assert "localStorage" in script
+    assert "sessionStorage" in script
+    saved = '{"cookies":"sid=1","localStorage":{"k":"v"},"sessionStorage":{}}'
+    fake.scripts[script] = saved
+    browser.save_session(str(session)).unwrap()
+    assert session.read_text(encoding="utf-8") == saved
+    session.write_text('{"cookies":"sid=2"}', encoding="utf-8")
+    fake.calls.clear()
+    browser.load_session(str(session)).unwrap()
+    call = [item for item in fake.calls if item[0] == "execute_js"][-1]
+    assert call[3] == ['{"cookies":"sid=2"}']
+    assert "JSON.parse(arguments[0])" in call[2]
+    assert "localStorage.setItem" in call[2]
+    assert _error(browser.save_session("   ")).startswith("invalid: ")
+    assert _error(browser.load_session("   ")).startswith("invalid: ")
+    assert browser.load_session(str(tmp_path / "missing.json")).is_err()
+
+
+def test_diagnose_truncates_long_html_and_survives_seam_faults(namespace, fake) -> None:
+    browser = _open(namespace)
+    long_html = "<html>" + ("a" * 500) + "</html>"
+    fake.pages["http://example.test/"] = long_html
+    browser.navigate_to("http://example.test/").unwrap()
+    text = browser.diagnose("step failed")
+    assert text.startswith(
+        "step failed\nurl: http://example.test/\ntitle: Example Domain\nsnippet: "
+    )
+    assert len(text.split("snippet: ", 1)[1]) == 240
+    fake.queue_fault("current_url", "element")
+    fake.queue_fault("get_title", "element")
+    fake.queue_fault("html", "element")
+    assert browser.diagnose("broken") == "broken\nurl: \ntitle: \nsnippet: "
+
+
+def test_cdp_typed_helpers_format_parameters(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.cdp_network_disable().unwrap() == "{}"
+    assert browser.cdp_dom_enable().unwrap() == "{}"
+    assert browser.cdp_runtime_enable().unwrap() == "{}"
+    assert browser.cdp_page_enable().unwrap() == "{}"
+    assert browser.cdp_emulate_device(390, 844, 3).unwrap() == "{}"
+    assert browser.cdp_set_geolocation(51, -1, 5).unwrap() == "{}"
+    assert browser.cdp_set_throttle(5000, 1000, 50).unwrap() == "{}"
+    assert fake.cdp_calls == [
+        ("Network.disable", "{}"),
+        ("DOM.enable", "{}"),
+        ("Runtime.enable", "{}"),
+        ("Page.enable", "{}"),
+        (
+            "Emulation.setDeviceMetricsOverride",
+            '{"width":390,"height":844,"deviceScaleFactor":3,"mobile":true}',
+        ),
+        (
+            "Emulation.setGeolocationOverride",
+            '{"latitude":51,"longitude":-1,"accuracy":5}',
+        ),
+        (
+            "Network.emulateNetworkConditions",
+            '{"offline":false,"downloadThroughput":5000,"uploadThroughput":1000,"latency":50}',
+        ),
+    ]
+
+
+def test_host_locator_escaping_helpers() -> None:
+    assert _selenium_xpath_literal('a"b') == "'a\"b'"
+    assert _selenium_xpath_literal("a'b") == '"a\'b"'
+    assert _selenium_xpath_literal("a\"b'c") == "concat('a\"b', \"'\", 'c')"
+    assert _selenium_css_attr_literal('a"b\\c\nd') == r'"a\"b\\c\a d"'
+
+
+def test_switch_frame_by_element_and_shadow_roots(namespace, fake) -> None:
+    browser = _open(namespace)
+    frame_element = browser.wait_for_css("#search").unwrap()
+    frame = browser.switch_to_frame_by_element(frame_element).unwrap()
+    assert frame.frame_index() == 0
+    assert ("switch_frame_by_element", 1, 100) in fake.calls
+    fake.queue_fault("switch_frame_by_element", "detached")
+    assert _error(browser.switch_to_frame_by_element(frame_element)).startswith(
+        "detached: "
+    )
+    host = browser.wait_for_css("#go").unwrap()
+    shadow = browser.get_shadow_root(host).unwrap()
+    assert shadow.get_text().unwrap() == "shadow"
+    all_roots = browser.get_shadow_root_all(host).unwrap()
+    assert len(all_roots) == 1
+    fake.queue_fault("shadow_root", "element")
+    assert _error(browser.get_shadow_root(host)).startswith("element: ")
 
 
 # ---------------------------------------------------------------------------

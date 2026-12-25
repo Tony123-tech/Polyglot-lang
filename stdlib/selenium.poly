@@ -2729,13 +2729,13 @@ impl Browser {
         let deadline = timeout_sec * 1000;
         let mut elapsed: i64 = 0;
         while elapsed < deadline {
-            if fs::exists(cleaned.clone()) {
+            if fs::is_file(cleaned.clone()) {
                 return Ok(());
             }
             time::sleep_blocking_ms(100);
             elapsed = elapsed + 100;
         }
-        if fs::exists(cleaned) {
+        if fs::is_file(cleaned) {
             return Ok(());
         }
         return Err("timeout: the download did not appear".to_string());
