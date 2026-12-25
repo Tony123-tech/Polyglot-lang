@@ -252,12 +252,59 @@ fn slice_text(text: String, start: i64, end: i64) -> String {
 
 // Escape only what JSON requires. The replacements run backslash-first so a
 // backslash introduced by a later step is never escaped twice.
+
+fn llm_code_of(ch: String) -> i64 {
+    let mut i = 0;
+    while i < 32 {
+        if __chr(i) == ch {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn llm_hex_digit(value: i64) -> String {
+    let table = "0123456789abcdef".chars();
+    if value < 0 || value > 15 {
+        return "?".to_string();
+    }
+    return table[value as usize].clone();
+}
+
 fn escape_json(text: String) -> String {
-    let mut out = text.replace("\\".to_string(), "\\\\".to_string());
-    out = out.replace("\"".to_string(), "\\\"".to_string());
-    out = out.replace("\n".to_string(), "\\n".to_string());
-    out = out.replace("\r".to_string(), "\\r".to_string());
-    out = out.replace("\t".to_string(), "\\t".to_string());
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' {
+            out = format!("{}{}", out, "\\\\");
+        } else if ch == '"' {
+            out = format!("{}{}", out, "\\\"");
+        } else if ch == '\n' {
+            out = format!("{}{}", out, "\\n");
+        } else if ch == '\r' {
+            out = format!("{}{}", out, "\\r");
+        } else if ch == '\t' {
+            out = format!("{}{}", out, "\\t");
+        } else if ch == '\u{0008}' {
+            out = format!("{}{}", out, "\\b");
+        } else if ch == '\u{000c}' {
+            out = format!("{}{}", out, "\\f");
+        } else {
+            let ch_str = format!("{}", ch);
+            let code = llm_code_of(ch_str);
+            if code >= 0 && code < 32 {
+                let high = code / 16;
+                let low = code % 16;
+                out = format!("{}\\u00{}{}", out, llm_hex_digit(high), llm_hex_digit(low));
+            } else {
+                out = format!("{}{}", out, ch);
+            }
+        }
+        index = index + 1;
+    }
     out
 }
 
@@ -265,8 +312,8 @@ fn quote(text: String) -> String {
     format!("\"{}\"", escape_json(text))
 }
 
-// Unescape the subset `escape_json` produces. An unknown escape keeps its
-// backslash, so a round trip never invents a character.
+// Unescape the subset `escape_json` produces, plus `\uXXXX` escapes. An
+// unknown escape keeps its backslash, so a round trip never invents a character.
 fn unescape_json(text: String) -> String {
     let chars = text.chars();
     let mut out = "".to_string();
@@ -274,28 +321,107 @@ fn unescape_json(text: String) -> String {
     while index < chars.len() {
         let ch = chars[index];
         if ch == '\\' {
-            if index + 1 < chars.len() {
-                let next = chars[index + 1];
-                if next == '"' {
-                    out = format!("{}{}", out, '"');
-                } else if next == '\\' {
-                    out = format!("{}{}", out, '\\');
-                } else if next == 'n' {
-                    out = format!("{}{}", out, '\n');
-                } else if next == 'r' {
-                    out = format!("{}{}", out, '\r');
-                } else if next == 't' {
-                    out = format!("{}{}", out, '\t');
-                } else if next == '/' {
-                    out = format!("{}{}", out, '/');
-                } else {
-                    out = format!("{}{}", out, '\\');
-                    out = format!("{}{}", out, next);
-                }
-                index = index + 2;
-            } else {
+            if index + 1 >= chars.len() {
                 out = format!("{}{}", out, '\\');
                 index = index + 1;
+                continue;
+            }
+            let next = chars[index + 1];
+            if next == '"' {
+                out = format!("{}{}", out, '"');
+                index = index + 2;
+            } else if next == '\\' {
+                out = format!("{}{}", out, '\\');
+                index = index + 2;
+            } else if next == 'n' {
+                out = format!("{}{}", out, '\n');
+                index = index + 2;
+            } else if next == 'r' {
+                out = format!("{}{}", out, '\r');
+                index = index + 2;
+            } else if next == 't' {
+                out = format!("{}{}", out, '\t');
+                index = index + 2;
+            } else if next == 'b' {
+                out = format!("{}{}", out, __chr(8));
+                index = index + 2;
+            } else if next == 'f' {
+                out = format!("{}{}", out, __chr(12));
+                index = index + 2;
+            } else if next == '/' {
+                out = format!("{}{}", out, '/');
+                index = index + 2;
+            } else if next == 'u' {
+                // Need four hex digits after \u.
+                if index + 6 > chars.len() {
+                    out = format!("{}{}", out, '\\');
+                    index = index + 1;
+                    continue;
+                }
+                let mut value: i64 = 0;
+                let mut valid = true;
+                let mut k = 0;
+                while k < 4 {
+                    let dch = format!("{}", chars[(index + 2 + k) as usize]);
+                    let d = llm_hex_value(dch);
+                    if d < 0 {
+                        valid = false;
+                        break;
+                    }
+                    value = value * 16 + d;
+                    k = k + 1;
+                }
+                if !valid {
+                    out = format!("{}{}", out, '\\');
+                    index = index + 1;
+                    continue;
+                }
+                let mut code = value;
+                let mut consumed = 6;
+                if value >= 55296 && value <= 56319 {
+                    // Surrogate pair.
+                    if index + 12 <= chars.len()
+                        && chars[(index + 6) as usize] == '\\'
+                        && chars[(index + 7) as usize] == 'u' {
+                        let mut second: i64 = 0;
+                        let mut valid2 = true;
+                        let mut k2 = 0;
+                        while k2 < 4 {
+                            let d2ch = format!("{}", chars[(index + 8 + k2) as usize]);
+                            let d2 = llm_hex_value(d2ch);
+                            if d2 < 0 {
+                                valid2 = false;
+                                break;
+                            }
+                            second = second * 16 + d2;
+                            k2 = k2 + 1;
+                        }
+                        if valid2 && second >= 56320 && second <= 57343 {
+                            code = 65536 + (value - 55296) * 1024 + (second - 56320);
+                            consumed = 12;
+                        } else {
+                            valid = false;
+                        }
+                    } else {
+                        valid = false;
+                    }
+                } else if value >= 56320 && value <= 57343 {
+                    valid = false;
+                }
+                if valid {
+                    let decoded = __chr(code);
+                    if decoded != "" {
+                        out = format!("{}{}", out, decoded);
+                        index = index + consumed;
+                        continue;
+                    }
+                }
+                out = format!("{}{}", out, '\\');
+                index = index + 1;
+            } else {
+                out = format!("{}{}", out, '\\');
+                out = format!("{}{}", out, next);
+                index = index + 2;
             }
         } else {
             out = format!("{}{}", out, ch);
@@ -303,6 +429,26 @@ fn unescape_json(text: String) -> String {
         }
     }
     out
+}
+
+fn llm_hex_value(ch: String) -> i64 {
+    if ch == "0" { return 0; }
+    if ch == "1" { return 1; }
+    if ch == "2" { return 2; }
+    if ch == "3" { return 3; }
+    if ch == "4" { return 4; }
+    if ch == "5" { return 5; }
+    if ch == "6" { return 6; }
+    if ch == "7" { return 7; }
+    if ch == "8" { return 8; }
+    if ch == "9" { return 9; }
+    if ch == "a" || ch == "A" { return 10; }
+    if ch == "b" || ch == "B" { return 11; }
+    if ch == "c" || ch == "C" { return 12; }
+    if ch == "d" || ch == "D" { return 13; }
+    if ch == "e" || ch == "E" { return 14; }
+    if ch == "f" || ch == "F" { return 15; }
+    return -1;
 }
 
 // A number rendered for JSON. `milli` thousandths become a decimal with at most
@@ -313,12 +459,12 @@ fn render_milli(milli: i64) -> String {
         return "0".to_string();
     }
     let negative = milli < 0;
-    let mut value = milli;
-    if negative {
-        value = 0 - value;
+    let quotient = milli / 1000;
+    let whole = if negative { 0 - quotient } else { quotient };
+    let mut fraction = milli % 1000;
+    if fraction < 0 {
+        fraction = 0 - fraction;
     }
-    let whole = value / 1000;
-    let fraction = value % 1000;
     let sign = if negative { "-".to_string() } else { "".to_string() };
     if fraction == 0 {
         return format!("{}{}", sign, whole);
@@ -495,8 +641,9 @@ fn matches_at(text: String, at: i64, needle: String) -> bool {
 // The scan is deliberately literal: it looks for the quoted key, then a colon,
 // then either a string (returned unescaped) or a bare token. An object or array
 // value returns `"{"` or `"["`, which is enough for presence tests and is what
-// a caller checking `error` needs. A key that appears twice yields the first,
-// which is the same rule every JSON parser uses.
+// a caller checking `error` needs. A key that appears twice yields the first
+// occurrence; this differs from parsers that keep the last, and is stated so
+// callers do not assume otherwise.
 fn find_field(body: String, key: String) -> Option<String> {
     let chars = body.chars();
     let limit: i64 = chars.len() as i64;
@@ -575,6 +722,13 @@ pub fn parse_count(text: String) -> Option<i64> {
             digit = 9;
         }
         if digit < 0 {
+            return None;
+        }
+        // Overflow check: refuse rather than wrap.
+        if total > 922337203685477580 {
+            return None;
+        }
+        if total == 922337203685477580 && digit > 7 {
             return None;
         }
         total = total * 10 + digit;
@@ -675,6 +829,8 @@ pub fn chat(
 fn first_json_object(text: String) -> Option<String> {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
+    // `start` is set when depth goes from 0 to 1, so it is valid whenever
+    // depth returns to 0 below.
     let mut start: i64 = 0 - 1;
     let mut depth: i64 = 0;
     let mut in_string = false;
@@ -702,7 +858,13 @@ fn first_json_object(text: String) -> Option<String> {
                 if depth > 0 {
                     depth = depth - 1;
                     if depth == 0 {
-                        return Some(slice_text(text.clone(), start, index + 1));
+                        let mut out = "".to_string();
+                        let mut cursor = start;
+                        while cursor <= index {
+                            out = format!("{}{}", out, chars[cursor as usize]);
+                            cursor = cursor + 1;
+                        }
+                        return Some(out);
                     }
                 }
             }
@@ -714,8 +876,11 @@ fn first_json_object(text: String) -> Option<String> {
 
 // `chat` whose model reply is a JSON object. The object is taken from the
 // first complete `{...}` block, so markdown fences and surrounding prose are
-// ignored. Every failure is a typed `LlmError`: a transport failure stays
+// ignored; if more than one object is present, only the first is parsed.
+// Every failure is a typed `LlmError`: a transport failure stays
 // `Transport`, a reply with no object or bad JSON is `BadResponse`.
+// Returns the parsed `Json`, not an `LlmResponse`: use `chat` if you need
+// `raw()`.
 pub fn chat_json(
     config: LlmConfig,
     messages: Vec<Message>,
@@ -729,11 +894,13 @@ pub fn chat_json(
     if sent.is_err() {
         return Err(LlmError::Transport(sent.unwrap_err()));
     }
-    let reply = parse_chat_response(sent.unwrap());
+    let raw = sent.unwrap();
+    let reply = parse_chat_response(raw);
     if reply.is_err() {
         return Err(reply.unwrap_err());
     }
-    let text = reply.unwrap().text();
+    let reply = reply.unwrap();
+    let text = reply.text();
     let candidate = first_json_object(text);
     if candidate.is_none() {
         return Err(LlmError::BadResponse(
@@ -814,9 +981,10 @@ fn http_problem(problem: HttpError) -> LlmError {
 // Build the POST `std:http` should send for this config and these messages.
 // Separated out so a caller can inspect or log it without sending.
 pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest {
-    let body = build_chat_request(config.clone(), messages);
-    let posted = with_json_body(post(config.endpoint(), body.clone()), body);
+    let endpoint = config.endpoint();
     let key = config.key();
+    let body = build_chat_request(config, messages);
+    let posted = with_json_body(post(endpoint, body.clone()), body);
     if key.is_none() {
         return posted;
     }
