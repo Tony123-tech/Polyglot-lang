@@ -35,7 +35,7 @@ not belong here.
 
 These seven items are not shared-representation gaps; they are lane- or backend-specific
 and are tracked here plus in `docs/backend_gaps.md` and `tools/abi_parity/suppressions.json`.
-They are kept out of the main table above so its count (18) matches the audit notes,
+They are kept out of the main table above so its count (16) matches the audit notes,
 and every ID stays accounted for.
 
 | Item | Request | Why it is still open | SPEC / precondition |
@@ -47,7 +47,6 @@ and every ID stays accounted for.
 | http-1 | A socket a `std:http` request can be handed to, on every lane | The reference lane has two, and neither is shared. `stdlib/http_urllib.poly` borrows a client from the host (`__http_send`); `stdlib/http_socket.poly` writes HTTP/1.1 itself and asks the host only to open a connection, write bytes and read until EOF (`__tcp_exchange`). Both live in `backends/python/translator.py`. No other lane does. The native lane builds all three modules and its stubs fail honestly at the call, and the C99 backend refuses `stdlib/http.poly` itself (`Vec<Header>` is unsupported there) while the Zig lane cannot lower `String::chars()`, so neither can even build the module that would need the transport. The from-scratch transport decodes chunked bodies and refuses a reply that carries both `Content-Length` and chunked encoding; it adds its own stated gaps: TLS (so `https` is refused instead of downgraded), request bodies (`POST` refused by name) and redirects (returned, never followed). | Precondition: one host seam per remaining lane, with the same stated timeout and redirect policy; `HttpError::UnsupportedBackend` is what a lane returns until then. A TLS seam is a separate precondition for `https` on any lane. |
 | json-1 | `json::parse` and `json::stringify` use `stdlib/json.poly` | On the reference lane, `backends/python/translator.py` rewrites `json::parse`/`json::stringify` (and the `JSON::` aliases) straight to host helpers `_json_parse`/`_json_encode`, which call Python's `json` module before any bundled module is consulted. `stdlib/json.poly` is only a two-function stub and `json::` calls never reach it. The strict in-language parser is `stdlib/json_text.poly`, reachable as `json_text::`. | Precondition: resolve a declared `std:` module before the host JSON bridge, or migrate `json::` callers to `json_text::`; not done here because Python `json` accepts `NaN` and collapses duplicate keys, while `json_text` refuses the former and keeps the first of the latter. |
 | ret-1 | `return` inside a `match` arm in a nested value expression | Body blocks and arm expressions ending in `return` work when the `match` is a tail expression, a `let` initialiser, a `return` value, or a statement. When the `match` sits inside another value expression (for example a call argument or another arm's value), the reference lane compiles it as a Python lambda and `_translate_block_expr` refuses `return` with `E003: return cannot appear in a block expression`. | Precondition: hoist every value-position `match` to statements before translation, not only the `let`/tail/`return` forms; the Python lane cannot return out of an expression. |
-| re-2 | Backreferences in `std:re` | Named groups landed in v0.3 (`(?P<name>…)` is a numbered slot plus a name table on `Regex`, and `\d \w \s` and the `x` flag came with it), so the name half of this row is gone. What is still missing is a backreference: `\1` or `(?P=year)` would need an instruction whose behaviour depends on a slot captured earlier in the *same* attempt, and the current program has no instruction that reads a slot back into matching. | Precondition: a match instruction that compares against text already captured in this attempt; the name table it also wanted exists now. |
 
 
 ## Audit, 2026-12-06
@@ -232,11 +231,10 @@ left a torn pair and `get`/`top_key` could read out of bounds. Both now clone
 the vectors, grow the copies, then publish both fields, so an injected OOM
 leaves the object unchanged. Pinned by `tests/test_fault_injection.py`.
 
-The remaining nineteen rows are the rows that need a representation the tree
+The remaining sixteen rows are the rows that need a representation the tree
 does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175
-(native half), 177, 195, 229 (native half), 242, 243, 245, fuzz-1, defer-1,
-sel-4 and re-2. Each one names that representation in
-its last column.
+(native half), 177, 195, 229 (native half), 242, 243, 245, fuzz-1, defer-1 and
+sel-4. Each one names that representation in its last column.
 
 Two rows left this list without a new representation: `re-1` and `re-3` names
 what `stdlib/re.poly` v0.2 carries — a class instruction (`op 7`, membership
@@ -248,13 +246,16 @@ that tests membership" and the "match-time flag word" both rows asked for.
 `tests/test_stdlib_re.py` pins classes, ranges, negation, both anchors, the
 multiline and case-insensitive flags, and the flag-word errors.
 
-`re-2` is down to half a row in v0.3: named groups (`(?P<name>…)`, the name
-table, `group_names`/`group_index`/`group_by_name`) and the shorthand classes
-`\d \w \s` with the `x` flag are in `stdlib/re.poly`, so what the row still
-names is a backreference — an instruction that reads a captured slot back into
-matching.
+`re-2` left the list in v0.4, the way `re-1` and `re-3` left it in v0.2. Named
+groups and the shorthand classes arrived in v0.3; v0.4 added the instruction the
+row asked for — `op 10`, which reads a captured slot back into matching, so `\1`
+and `(?P=name)` compare against the text captured earlier in the same attempt —
+plus counted repetition `{n,m}`, which is unrolled at compile time instead of
+needing a counter instruction. `tests/test_stdlib_re.py` pins both, and 1,497
+randomly generated patterns agree with Python's `re` on match span and on every
+group's bounds.
 
 The seven lane- and backend-specific rows (zig-1, wasm-1, abi-1, abi-2, http-1,
 json-1, ret-1) are tracked in the `Lane- and backend-specific open items` section above
 and in `docs/backend_gaps.md` / `tools/abi_parity/suppressions.json`; they are
-not counted in the nineteen.
+not counted in the sixteen.

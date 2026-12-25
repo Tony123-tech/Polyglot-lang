@@ -44,14 +44,17 @@
 
 // Token kinds: 1 literal, 2 pipe, 3 lparen, 4 rparen, 5 star, 6 plus,
 // 7 question, 8 end of pattern, 9 dot, 10 character class, 11 caret,
-// 12 dollar, 13 non-capturing lparen `(?:`, 14 named lparen `(?P<name>`.
+// 12 dollar, 13 non-capturing lparen `(?:`, 14 named lparen `(?P<name>`,
+// 15 a counted repetition `{n,m}`, 16 a backreference `\1`, 17 a named
+// backreference `(?P=name)`.
 //
 // Node kinds: 1 literal, 2 concat, 3 alternative, 4 star, 5 plus, 6 question,
 // 7 group, 8 empty, 9 any, 10 class, 11 anchor start, 12 anchor end,
-// 13 lazy star, 14 lazy plus, 15 lazy question, 16 plain grouping.
+// 13 lazy star, 14 lazy plus, 15 lazy question, 16 plain grouping,
+// 17 counted repetition, 18 backreference, 19 lazy counted repetition.
 //
 // Opcodes: 1 char, 2 split, 3 jump, 4 save, 5 match, 6 any, 7 class,
-// 8 assert start, 9 assert end.
+// 8 assert start, 9 assert end, 10 backreference.
 
 // Flag bits. `flag_case_insensitive` folds literals, classes and `.`'s subject
 // character; `flag_multiline` lets `^`/`$` answer true beside a newline;
@@ -107,6 +110,130 @@ struct ReClassScan {
 }
 
 // -- tokenizer ------------------------------------------------------------
+
+// The value of an ASCII digit, or -1 for anything else. Written out rather
+// than cast so it needs nothing of the language beyond an equality test.
+fn re_digit_value(value: char) -> i64 {
+    if value == '0' {
+        return 0;
+    }
+    if value == '1' {
+        return 1;
+    }
+    if value == '2' {
+        return 2;
+    }
+    if value == '3' {
+        return 3;
+    }
+    if value == '4' {
+        return 4;
+    }
+    if value == '5' {
+        return 5;
+    }
+    if value == '6' {
+        return 6;
+    }
+    if value == '7' {
+        return 7;
+    }
+    if value == '8' {
+        return 8;
+    }
+    if value == '9' {
+        return 9;
+    }
+    return -1;
+}
+
+// A run of digits as a number; the empty string is -1, which is how an
+// unbounded `{n,}` upper limit is carried.
+fn re_parse_digits(text: String) -> i64 {
+    if text.len() == 0 {
+        return -1;
+    }
+    let chars = text.chars();
+    let mut value: i64 = 0;
+    let mut i: i64 = 0;
+    while i < chars.len() as i64 {
+        let digit = re_digit_value(chars[i as usize]);
+        if digit >= 0 {
+            value = value * 10 + digit;
+        }
+        i = i + 1;
+    }
+    return value;
+}
+
+// `{n}`, `{n,}` or `{n,m}` starting at `start`. Answers `(min, max, next)`,
+// where `max` is -1 for unbounded and `next` is -1 when the brace is not a
+// quantifier at all — `a{b}` is three literals, as it is in Python, so an
+// unmatched `{` stays a character instead of becoming an error.
+fn re_scan_bound(chars: Vec<char>, start: i64) -> Result<(i64, i64, i64), String> {
+    let count = chars.len() as i64;
+    let mut i = start + 1;
+    let mut min: i64 = 0;
+    let mut seen_min = false;
+    while i < count {
+        let digit = re_digit_value(chars[i as usize]);
+        if digit < 0 {
+            break;
+        }
+        seen_min = true;
+        min = min * 10 + digit;
+        if min > 1000 {
+            return Err("compile: a repetition count above 1000 is not supported".to_string());
+        }
+        i = i + 1;
+    }
+    if seen_min == false {
+        return Ok((0, 0, -1));
+    }
+    let mut max = min;
+    if i < count {
+        if chars[i as usize] == ',' {
+            i = i + 1;
+            let mut top: i64 = 0;
+            let mut seen_top = false;
+            while i < count {
+                let digit = re_digit_value(chars[i as usize]);
+                if digit < 0 {
+                    break;
+                }
+                seen_top = true;
+                top = top * 10 + digit;
+                if top > 1000 {
+                    return Err("compile: a repetition count above 1000 is not supported".to_string());
+                }
+                i = i + 1;
+            }
+            if seen_top {
+                max = top;
+            } else {
+                max = -1;
+            }
+        }
+    }
+    if i >= count {
+        return Ok((0, 0, -1));
+    }
+    if chars[i as usize] != '}' {
+        return Ok((0, 0, -1));
+    }
+    if max >= 0 {
+        if max < min {
+            return Err(
+                "compile: the repetition {"
+                    + min.to_string()
+                    + ","
+                    + max.to_string()
+                    + "} is backwards",
+            );
+        }
+    }
+    return Ok((min, max, i + 1));
+}
 
 // The classes `\d`, `\w` and `\s` name, and their negations. A shorthand is
 // just a class with one or more ranges, so the tokenizer turns it into a class
@@ -367,6 +494,14 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
                 i = i + 2;
                 continue;
             }
+            let digit = re_digit_value(next);
+            if digit > 0 {
+                // `\1` is a backreference, never the character "1": an escape
+                // that quietly meant a literal would make a typo match text.
+                toks.push(re_token(16, next.to_string()));
+                i = i + 2;
+                continue;
+            }
             if re_is_meta(next) == false {
                 return Err(
                     "compile: \\" + next.to_string() + " is not an escapable character".to_string(),
@@ -400,6 +535,26 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
                     } else if sigil == 'P' {
                         if i + 3 >= count {
                             return Err("compile: (?P needs a <name>".to_string());
+                        }
+                        if chars[(i + 3) as usize] == '=' {
+                            // `(?P=name)` refers back to a group by name.
+                            let mut j = i + 4;
+                            while j < count {
+                                if chars[j as usize] == ')' {
+                                    break;
+                                }
+                                name = name + chars[j as usize].to_string();
+                                j = j + 1;
+                            }
+                            if j >= count {
+                                return Err("compile: (?P=name needs a closing )".to_string());
+                            }
+                            if name.len() == 0 {
+                                return Err("compile: (?P= needs a group name".to_string());
+                            }
+                            toks.push(re_token(17, name));
+                            i = j + 1;
+                            continue;
                         }
                         if chars[(i + 3) as usize] != '<' {
                             return Err("compile: (?P needs a <name>".to_string());
@@ -454,6 +609,25 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
         } else if value == '$' {
             toks.push(re_token(12, "$".to_string()));
             i = i + 1;
+        } else if value == '{' {
+            let scanned = re_scan_bound(chars.clone(), i)?;
+            let least = scanned.0;
+            let most = scanned.1;
+            let next_at = scanned.2;
+            if next_at < 0 {
+                toks.push(re_token(1, "{".to_string()));
+                i = i + 1;
+            } else {
+                let mut tok = re_token(15, "".to_string());
+                tok.los.push(least.to_string());
+                if most >= 0 {
+                    tok.his.push(most.to_string());
+                } else {
+                    tok.his.push("".to_string());
+                }
+                toks.push(tok);
+                i = next_at;
+            }
         } else {
             toks.push(re_token(1, value.to_string()));
             i = i + 1;
@@ -571,12 +745,43 @@ impl ReParser {
                 } else if kind == 7 {
                     self.pos = self.pos + 1;
                     node = self.wrap(node, 6, 15);
+                } else if kind == 15 {
+                    let counted = self.counted(node);
+                    if self.error.len() > 0 {
+                        running = false;
+                    } else {
+                        node = counted;
+                    }
                 } else {
                     running = false;
                 }
             }
         }
         return node;
+    }
+
+    // `{n}`, `{n,}` or `{n,m}` applied to `node`. The counts are read from the
+    // token, a following `?` makes every optional copy lazy, and an anchor is
+    // refused for the same reason `a*` refuses one: an assertion consumes
+    // nothing, so repeating it is meaningless.
+    fn counted(&mut self, node: i64) -> i64 {
+        let least = re_parse_digits(self.toks[self.pos as usize].los[0].clone());
+        let most = re_parse_digits(self.toks[self.pos as usize].his[0].clone());
+        self.pos = self.pos + 1;
+        let kind = self.nodes[node as usize].kind;
+        if kind == 11 || kind == 12 {
+            self.error = "compile: an anchor cannot be repeated".to_string();
+            return node;
+        }
+        let mut lazy = 0;
+        if self.peek() == 7 {
+            self.pos = self.pos + 1;
+            lazy = 1;
+        }
+        if lazy != 0 {
+            return self.push_node(19, node, least, most, "".to_string());
+        }
+        return self.push_node(17, node, least, most, "".to_string());
     }
 
     // One repetition applied to `node`. A following `?` makes it lazy: the
@@ -623,11 +828,54 @@ impl ReParser {
             self.pos = self.pos + 1;
             return self.push_node(12, -1, -1, -1, "".to_string());
         }
+        if kind == 16 {
+            self.pos = self.pos + 1;
+            let index = re_parse_digits(self.toks[(self.pos - 1) as usize].ch.clone());
+            if index > self.groups {
+                self.error = "compile: \\"
+                    + index.to_string()
+                    + " refers to a group that is not closed yet";
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            return self.push_node(18, index, -1, -1, "".to_string());
+        }
+        if kind == 17 {
+            self.pos = self.pos + 1;
+            let wanted = self.toks[(self.pos - 1) as usize].ch.clone();
+            let mut at: i64 = -1;
+            let mut k: i64 = 0;
+            while k < self.names.len() as i64 {
+                if self.names[k as usize] == wanted {
+                    at = k + 1;
+                }
+                k = k + 1;
+            }
+            if at < 0 {
+                self.error = "compile: (?P=" + wanted + ") names a group that is not closed yet";
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            return self.push_node(18, at, -1, -1, "".to_string());
+        }
+        if kind == 15 {
+            self.error = "compile: a repetition has nothing to repeat".to_string();
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
         if kind == 3 || kind == 13 || kind == 14 {
             self.pos = self.pos + 1;
             let mut wanted = "".to_string();
             if kind == 14 {
                 wanted = self.toks[(self.pos - 1) as usize].ch.clone();
+            }
+            // The number belongs to the opening paren, so it is taken before
+            // the body is parsed: `(a(b))` is group 1 around group 2, and a
+            // number handed out after the body would have them the other way
+            // round. Names go in at the same moment, which keeps index `i` of
+            // the name table equal to group `i + 1`.
+            let mut mine: i64 = -1;
+            if kind != 13 {
+                self.groups = self.groups + 1;
+                mine = self.groups;
+                self.names.push(wanted);
             }
             let inner = self.expr();
             if self.error.len() > 0 {
@@ -643,9 +891,7 @@ impl ReParser {
                 // on, but takes no capture slot.
                 return self.push_node(16, inner, -1, -1, "".to_string());
             }
-            self.groups = self.groups + 1;
-            self.names.push(wanted);
-            return self.push_node(7, inner, -1, self.groups, "".to_string());
+            return self.push_node(7, inner, -1, mine, "".to_string());
         }
         if kind == 4 {
             self.error = "compile: unbalanced parenthesis".to_string();
@@ -831,6 +1077,69 @@ impl ReBuilder {
         }
         if kind == 16 {
             return self.build(a);
+        }
+        if kind == 18 {
+            return self.emit(10, a, 0, "".to_string());
+        }
+        if kind == 17 || kind == 19 {
+            // A counted repetition is unrolled into `min` mandatory copies and
+            // `max - min` optional ones (a lazy one prefers to leave). Unrolled
+            // rather than counted in the machine: each optional copy is an
+            // ordinary split, so backtracking keeps working exactly as it does
+            // for `?`, and the VM needs no per-instruction counter. `max` is
+            // capped at 1000 in the tokenizer, so the program stays finite.
+            let least = b;
+            let most = group;
+            let mut lazy = 0;
+            if kind == 19 {
+                lazy = 1;
+            }
+            if most == 0 {
+                return self.here();
+            }
+            let mut first: i64 = -1;
+            let mut done: i64 = 0;
+            while done < least {
+                let at = self.build(a);
+                if done == 0 {
+                    first = at;
+                }
+                done = done + 1;
+            }
+            if most < 0 {
+                // `{n,}` is `n` copies and then `*`, not `n` and then `+`:
+                // `\s{2,}` must accept exactly two spaces.
+                let split = self.emit(2, 0, 0, "".to_string());
+                let body = self.here();
+                self.build(a);
+                self.emit(3, split, 0, "".to_string());
+                let end = self.here();
+                self.set_a(split, body);
+                self.set_b(split, end);
+                if first < 0 {
+                    first = split;
+                }
+                return first;
+            }
+            let mut rest = most - least;
+            while rest > 0 {
+                let split = self.emit(2, 0, 0, "".to_string());
+                let body = self.here();
+                self.build(a);
+                let end = self.here();
+                if lazy != 0 {
+                    self.set_a(split, end);
+                    self.set_b(split, body);
+                } else {
+                    self.set_a(split, body);
+                    self.set_b(split, end);
+                }
+                if first < 0 {
+                    first = split;
+                }
+                rest = rest - 1;
+            }
+            return first;
         }
         // kind == 7, a capture group
         let slot = group * 2;
@@ -1174,6 +1483,43 @@ impl ReVm {
                         pc = pc + 1;
                     } else {
                         alive = false;
+                    }
+                } else if op == 10 {
+                    // A backreference compares the text it already captured in
+                    // this attempt, so it depends on the slots the run has, not
+                    // on the subject alone. A group that has not taken part
+                    // cannot be compared, and the attempt fails rather than
+                    // matching an empty string: `(a)?\1` must not match "a".
+                    let group_index = self.insts[pc as usize].a;
+                    let opened = here[(group_index * 2) as usize];
+                    let closed = here[(group_index * 2 + 1) as usize];
+                    if opened < 0 || closed < 0 {
+                        alive = false;
+                    } else if sp + (closed - opened) > count {
+                        alive = false;
+                    } else {
+                        let mut same = true;
+                        let mut k: i64 = 0;
+                        while k < closed - opened {
+                            let left = self.chars[(sp + k) as usize];
+                            let right = self.chars[(opened + k) as usize];
+                            if fold {
+                                if re_lower_char(left) != re_lower_char(right) {
+                                    same = false;
+                                }
+                            } else {
+                                if left != right {
+                                    same = false;
+                                }
+                            }
+                            k = k + 1;
+                        }
+                        if same {
+                            sp = sp + (closed - opened);
+                            pc = pc + 1;
+                        } else {
+                            alive = false;
+                        }
                     }
                 } else if op == 7 {
                     if sp < count {
@@ -1758,6 +2104,8 @@ impl Regex {
                     k = k + 1;
                 }
                 line = line + &format!("] -> {}", i + 1);
+            } else if op == 10 {
+                line = line + &format!("backref {} -> {}", a, i + 1);
             } else if op == 8 {
                 line = line + &format!("assert start -> {}", i + 1);
             } else if op == 9 {

@@ -63,6 +63,13 @@ counterpart for `MapI64`.
 already parser aliases for the built-in `HashSet` and `HashMap`; `Stack` and
 `Queue` hold `i64` too but their names were free.
 
+`re` (v0.4): counted repetition `a{3}` `a{2,4}` `a{3,}` and its lazy form
+`a{2,4}?`, and backreferences `\1`..`\9` and `(?P=name)`, which compare against
+the text an earlier group captured in the same attempt. This release also fixes
+group numbering: it used to be handed out when a group closed, so `(a(b))`
+numbered the inner group first and `(a)(b)\2\1` read the wrong slots. v0.3
+patterns are otherwise unchanged.
+
 `re` (v0.3): named groups `(?P<name>…)` with `group_names`, `group_index` and
 `group_by_name`; plain grouping `(?:…)`; the shorthand classes `\d \w \s` and
 `\D \W \S`, alone, inside a class, or as the whole class; the `x` flag
@@ -333,12 +340,20 @@ match found {
 - Concatenation, alternative `a|b`, repetition `a*` `a+` `a?`, and the lazy
   forms `a*?` `a+?` `a??`, which give back one character at a time instead of
   the longest run.
+- Counted repetition `a{3}`, `a{2,4}`, `a{3,}` and the lazy `a{2,4}?`. A
+  bound above 1000 is a `compile:` error rather than an instruction program of
+  that size, `{3,2}` is refused as backwards, and a `{` that does not open a
+  count stays a literal, so `a{b}` still matches the text `"a{b}"`.
 - Capture groups `( … )`. Numbering is by opening paren, left to right. `()`
   is an empty node: it captures an empty string and emits no instruction.
 - Named groups `(?P<name>…)`. The name is a second way to address the same
   slot, so a named group is numbered as well: `(?P<year>\d\d\d\d)-(\d\d)`
   has group 1 for `year` and group 2 for the trailing month. Two groups may not
   share a name.
+- Backreferences `\1`..`\9` and `(?P=name)`, which match the text an earlier
+  group captured in the same attempt. The group has to be to the left and already
+  closed: `(a)\2` and `(?P=year)` with no group of that name before them are
+  `compile:` errors, not a group that quietly stays empty.
 - Plain grouping `(?:…)`: it groups for precedence and gives a repetition
   something to hang on, and takes no capture slot.
 - The shorthand classes `\d` `\w` `\s` and their negations `\D` `\W` `\S`.
@@ -426,6 +441,16 @@ take part), and `describe(source)`, one line naming the span and the groups.
   are greedy with backtracking: `a+a` on `"aaa"` matches all three characters.
   `a|ab` on `"ab"` matches `"a"`, because the first branch that succeeds at the
   leftmost position wins; a longer branch does not win for being longer.
+- A counted repetition is unrolled into that many copies when the pattern is
+  compiled, not counted at run time: `a{2,4}` is two required `a`s and two
+  optional ones, so backtracking behaves exactly as it does for `a+`. The price
+  is that a large `{n}` makes a large program, which is why the bound is capped
+  at 1000. `a{2}{3}` is accepted and means six copies, where Python's `re`
+  refuses a stacked quantifier as `multiple repeat`.
+- A backreference compares character by character against what the group
+  captured, and under `flag_case_insensitive()` it folds both sides. If the group
+  did not take part in the attempt, the backreference fails rather than matching
+  an empty string: `(a)?\1` does not match `"a"`, and does match `"aa"`.
 - Every index in this module counts characters, not bytes: `..` on `"日本"` is a
   two-character match.
 - Without `flag_multiline()`, `$` is the end of the subject and nothing else:
@@ -459,14 +484,12 @@ take part), and `describe(source)`, one line naming the span and the groups.
 
 ### What is deliberately absent
 
-Backreferences (`\1`, `(?P=name)`, the remaining half of `re-2`), counted
-repetition `{n,m}`, lookaround, POSIX classes `[[:alpha:]]`, `\p{…}` script and
-category classes, and case folding outside ASCII. Each would need a
-representation this engine does not have: a backreference needs an instruction
-that compares against text captured earlier in the same attempt, `{n,m}` needs a
-repeat instruction with a counter, and lookaround needs a sub-machine that runs
-without consuming. The list is in `docs/skipped-items.md`. `(?=a)` is refused by
-name — `compile: (? opens only (?: and (?P<name>; lookaround is not available` —
+Lookaround, POSIX classes `[[:alpha:]]`, `\p{…}` script and category classes,
+and case folding outside ASCII. Lookaround needs a sub-machine that runs without
+consuming, and a Unicode property test needs tables this module does not carry.
+The list is in `docs/skipped-items.md`, where `re-2` is now empty: named groups
+landed in v0.3, backreferences and counted repetition in v0.4. `(?=a)` is
+refused by name — `compile: (? opens only (?: and (?P<name>; lookaround is not available` —
 rather than read as a plain group.
 
 The reference lane rewrites every `x.find(y)` to one helper before it knows the
