@@ -2547,8 +2547,12 @@ As recorded in this session, under Python 3.14.8:
   One more case, a 2,000-match `sub` on a 4,000-character subject, arrived with
   the `std:re` performance follow-up after the run, and the 35 cases of `std:re`
   v0.3 (named groups, `(?:…)`, the shorthand classes, the `x` flag, `sub_n`,
-  `split_keep`, `ReCache`, `trace` and the literal prefix) came after that, so
-  this tree selects 6,265 cases (7,138 collected);
+  `split_keep`, `ReCache`, `trace` and the literal prefix) came after that, and
+  the 23 cases of `std:re` v0.4 (counted repetition, backreferences and the
+  group-numbering fix) came after those, and the ten selenium cases in `426caa9`
+  after that, and the 29 cases of `std:re` v0.5 (lookahead, fixed-width
+  lookbehind, `\b`/`\B` and `(?#…)`) after those, so this tree selects 6,327
+  cases (7,200 collected);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by

@@ -6,27 +6,35 @@
 // it Polyglot. That is the point: `std:re` is also the worked example of what
 // the language can express without leaning on Python's `re`.
 //
-// Supported syntax (v0.2):
+// Supported syntax (v0.5):
 //
 //   literal characters      abc
 //   concatenation           ab
 //   alternative             a|b
 //   repetition              a*   a+   a?      (greedy)
 //   lazy repetition         a*?  a+?  a??
+//   counted repetition      a{3}  a{2,4}  a{2,}  a{2,4}?
 //   grouping and capture    (ab)  the group's text is kept
+//   plain grouping          (?:ab)          no capture slot
+//   named group             (?P<name>ab)    a number plus a name
+//   backreference           \1   (?P=name)   the text captured earlier
 //   any character           a.c  (matches a newline too — see the flag note)
 //   character classes       [abc]  [a-z]  [^0-9]  [a-c0-9_]  (ranges, negation)
+//   shorthand classes       \d \w \s   \D \W \S
 //   anchors                 ^    $   start and end of the subject
+//   word boundary           \b   \B   a position test, zero-width
+//   lookahead               (?=ab)  (?!ab)       zero-width
+//   lookbehind              (?<=ab) (?<!ab)      zero-width, fixed width only
+//   comments                (?# ... )            skipped by the tokenizer
 //   escapes                 \( \) \| \* \+ \? \. \\ \[ \] \^ \$ \-
-//   flags                   i (case-insensitive), m (^/$ at line boundaries)
+//   flags                   i (case-insensitive), m (^/$ at line boundaries),
+//                           x (layout and # comments)
 //
 // `s` is not a flag here: `.` already matches every character, including a
 // newline, so "everything" is the default rather than something to opt into.
 //
-// Still absent (`re-2`..`re-4` in docs/skipped-items.md): named groups,
-// backreferences, and `{n,m}` counted repetition. Each needs a representation
-// the tree does not have — a name table, an instruction that compares captured
-// text, and a node that carries a count instead of a kind.
+// Still absent (docs/skipped-items.md): POSIX classes, `\p{…}` properties,
+// variable-width lookbehind, and case folding outside ASCII.
 //
 // The engine is a backtracking VM over a Thompson-style program. `split` pushes
 // one branch onto an explicit stack and follows the other, so `*`/`+`/`?` read
@@ -44,14 +52,30 @@
 
 // Token kinds: 1 literal, 2 pipe, 3 lparen, 4 rparen, 5 star, 6 plus,
 // 7 question, 8 end of pattern, 9 dot, 10 character class, 11 caret,
-// 12 dollar, 13 non-capturing lparen `(?:`, 14 named lparen `(?P<name>`.
+// 12 dollar, 13 non-capturing lparen `(?:`, 14 named lparen `(?P<name>`,
+// 15 a counted repetition `{n,m}`, 16 a backreference `\1`, 17 a named
+// backreference `(?P=name)`, 18 `(?=`, 19 `(?!`, 20 `(?<=`, 21 `(?<!`,
+// 22 `\b`, 23 `\B`. A `(?#...)` comment produces no token at all.
 //
 // Node kinds: 1 literal, 2 concat, 3 alternative, 4 star, 5 plus, 6 question,
 // 7 group, 8 empty, 9 any, 10 class, 11 anchor start, 12 anchor end,
-// 13 lazy star, 14 lazy plus, 15 lazy question, 16 plain grouping.
+// 13 lazy star, 14 lazy plus, 15 lazy question, 16 plain grouping,
+// 17 counted repetition, 18 backreference, 19 lazy counted repetition,
+// 20 positive lookahead, 21 negative lookahead, 22 positive lookbehind,
+// 23 negative lookbehind, 24 word boundary, 25 non-word boundary.
 //
 // Opcodes: 1 char, 2 split, 3 jump, 4 save, 5 match, 6 any, 7 class,
-// 8 assert start, 9 assert end.
+// 8 assert start, 9 assert end, 10 backreference, 11 lookahead,
+// 12 negative lookahead, 13 lookbehind (fixed width), 14 negative lookbehind,
+// 15 word boundary, 16 non-word boundary.
+
+// An assertion is the one thing this program cannot express with a jump: it
+// has to run a *sub-program* at a position and come back to the same position,
+// so the four lookaround instructions carry an index into `subs`, a table of
+// separately compiled programs that share the same capture slots. A lookbehind
+// also carries the sub-pattern's width, because it starts that many characters
+// to the left and requires the sub-program to end exactly where the assertion
+// stood.
 
 // Flag bits. `flag_case_insensitive` folds literals, classes and `.`'s subject
 // character; `flag_multiline` lets `^`/`$` answer true beside a newline;
@@ -107,6 +131,130 @@ struct ReClassScan {
 }
 
 // -- tokenizer ------------------------------------------------------------
+
+// The value of an ASCII digit, or -1 for anything else. Written out rather
+// than cast so it needs nothing of the language beyond an equality test.
+fn re_digit_value(value: char) -> i64 {
+    if value == '0' {
+        return 0;
+    }
+    if value == '1' {
+        return 1;
+    }
+    if value == '2' {
+        return 2;
+    }
+    if value == '3' {
+        return 3;
+    }
+    if value == '4' {
+        return 4;
+    }
+    if value == '5' {
+        return 5;
+    }
+    if value == '6' {
+        return 6;
+    }
+    if value == '7' {
+        return 7;
+    }
+    if value == '8' {
+        return 8;
+    }
+    if value == '9' {
+        return 9;
+    }
+    return -1;
+}
+
+// A run of digits as a number; the empty string is -1, which is how an
+// unbounded `{n,}` upper limit is carried.
+fn re_parse_digits(text: String) -> i64 {
+    if text.len() == 0 {
+        return -1;
+    }
+    let chars = text.chars();
+    let mut value: i64 = 0;
+    let mut i: i64 = 0;
+    while i < chars.len() as i64 {
+        let digit = re_digit_value(chars[i as usize]);
+        if digit >= 0 {
+            value = value * 10 + digit;
+        }
+        i = i + 1;
+    }
+    return value;
+}
+
+// `{n}`, `{n,}` or `{n,m}` starting at `start`. Answers `(min, max, next)`,
+// where `max` is -1 for unbounded and `next` is -1 when the brace is not a
+// quantifier at all — `a{b}` is three literals, as it is in Python, so an
+// unmatched `{` stays a character instead of becoming an error.
+fn re_scan_bound(chars: Vec<char>, start: i64) -> Result<(i64, i64, i64), String> {
+    let count = chars.len() as i64;
+    let mut i = start + 1;
+    let mut min: i64 = 0;
+    let mut seen_min = false;
+    while i < count {
+        let digit = re_digit_value(chars[i as usize]);
+        if digit < 0 {
+            break;
+        }
+        seen_min = true;
+        min = min * 10 + digit;
+        if min > 1000 {
+            return Err("compile: a repetition count above 1000 is not supported".to_string());
+        }
+        i = i + 1;
+    }
+    if seen_min == false {
+        return Ok((0, 0, -1));
+    }
+    let mut max = min;
+    if i < count {
+        if chars[i as usize] == ',' {
+            i = i + 1;
+            let mut top: i64 = 0;
+            let mut seen_top = false;
+            while i < count {
+                let digit = re_digit_value(chars[i as usize]);
+                if digit < 0 {
+                    break;
+                }
+                seen_top = true;
+                top = top * 10 + digit;
+                if top > 1000 {
+                    return Err("compile: a repetition count above 1000 is not supported".to_string());
+                }
+                i = i + 1;
+            }
+            if seen_top {
+                max = top;
+            } else {
+                max = -1;
+            }
+        }
+    }
+    if i >= count {
+        return Ok((0, 0, -1));
+    }
+    if chars[i as usize] != '}' {
+        return Ok((0, 0, -1));
+    }
+    if max >= 0 {
+        if max < min {
+            return Err(
+                "compile: the repetition {"
+                    + min.to_string()
+                    + ","
+                    + max.to_string()
+                    + "} is backwards",
+            );
+        }
+    }
+    return Ok((min, max, i + 1));
+}
 
 // The classes `\d`, `\w` and `\s` name, and their negations. A shorthand is
 // just a class with one or more ranges, so the tokenizer turns it into a class
@@ -367,6 +515,26 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
                 i = i + 2;
                 continue;
             }
+            let digit = re_digit_value(next);
+            if digit > 0 {
+                // `\1` is a backreference, never the character "1": an escape
+                // that quietly meant a literal would make a typo match text.
+                toks.push(re_token(16, next.to_string()));
+                i = i + 2;
+                continue;
+            }
+            if next == 'b' || next == 'B' {
+                // `\b` is a position test rather than a character, so it is a
+                // token of its own. Inside a class it would be a backspace in
+                // Python and is refused here instead of being read as one.
+                if next == 'b' {
+                    toks.push(re_token(22, "b".to_string()));
+                } else {
+                    toks.push(re_token(23, "B".to_string()));
+                }
+                i = i + 2;
+                continue;
+            }
             if re_is_meta(next) == false {
                 return Err(
                     "compile: \\" + next.to_string() + " is not an escapable character".to_string(),
@@ -391,15 +559,80 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
             let mut kind: i64 = 3;
             let mut name = "".to_string();
             let mut advance: i64 = 1;
+            if i + 1 < count {
+                if chars[(i + 1) as usize] == '?' && i + 2 >= count {
+                    return Err("compile: (? needs a sigil after it".to_string());
+                }
+            }
             if i + 2 < count {
                 if chars[(i + 1) as usize] == '?' {
                     let sigil = chars[(i + 2) as usize];
                     if sigil == ':' {
                         kind = 13;
                         advance = 3;
+                    } else if sigil == '=' {
+                        kind = 18;
+                        advance = 3;
+                    } else if sigil == '!' {
+                        kind = 19;
+                        advance = 3;
+                    } else if sigil == '#' {
+                        // `(?#...)` is a comment for the reader of the pattern,
+                        // not for the machine: it is consumed here, so no later
+                        // stage has to know it exists.
+                        let mut j = i + 3;
+                        while j < count {
+                            if chars[j as usize] == ')' {
+                                break;
+                            }
+                            j = j + 1;
+                        }
+                        if j >= count {
+                            return Err("compile: (?# needs a closing )".to_string());
+                        }
+                        i = j + 1;
+                        continue;
+                    } else if sigil == '<' {
+                        if i + 3 >= count {
+                            return Err(
+                                "compile: (?< opens only (?<= and (?<!".to_string(),
+                            );
+                        }
+                        let after = chars[(i + 3) as usize];
+                        if after == '=' {
+                            kind = 20;
+                            advance = 4;
+                        } else if after == '!' {
+                            kind = 21;
+                            advance = 4;
+                        } else {
+                            return Err(
+                                "compile: (?< opens only (?<= and (?<!".to_string(),
+                            );
+                        }
                     } else if sigil == 'P' {
                         if i + 3 >= count {
                             return Err("compile: (?P needs a <name>".to_string());
+                        }
+                        if chars[(i + 3) as usize] == '=' {
+                            // `(?P=name)` refers back to a group by name.
+                            let mut j = i + 4;
+                            while j < count {
+                                if chars[j as usize] == ')' {
+                                    break;
+                                }
+                                name = name + chars[j as usize].to_string();
+                                j = j + 1;
+                            }
+                            if j >= count {
+                                return Err("compile: (?P=name needs a closing )".to_string());
+                            }
+                            if name.len() == 0 {
+                                return Err("compile: (?P= needs a group name".to_string());
+                            }
+                            toks.push(re_token(17, name));
+                            i = j + 1;
+                            continue;
                         }
                         if chars[(i + 3) as usize] != '<' {
                             return Err("compile: (?P needs a <name>".to_string());
@@ -422,7 +655,7 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
                         advance = (j - i) + 1;
                     } else {
                         return Err(
-                            "compile: (? opens only (?: and (?P<name>; lookaround is not available"
+                            "compile: (? opens only (?:, (?P<name>, (?=, (?!, (?<=, (?<! and (?#"
                                 .to_string(),
                         );
                     }
@@ -454,6 +687,25 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
         } else if value == '$' {
             toks.push(re_token(12, "$".to_string()));
             i = i + 1;
+        } else if value == '{' {
+            let scanned = re_scan_bound(chars.clone(), i)?;
+            let least = scanned.0;
+            let most = scanned.1;
+            let next_at = scanned.2;
+            if next_at < 0 {
+                toks.push(re_token(1, "{".to_string()));
+                i = i + 1;
+            } else {
+                let mut tok = re_token(15, "".to_string());
+                tok.los.push(least.to_string());
+                if most >= 0 {
+                    tok.his.push(most.to_string());
+                } else {
+                    tok.his.push("".to_string());
+                }
+                toks.push(tok);
+                i = next_at;
+            }
         } else {
             toks.push(re_token(1, value.to_string()));
             i = i + 1;
@@ -461,6 +713,87 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
     }
     toks.push(re_token(8, "".to_string()));
     return Ok(toks);
+}
+
+// How many characters a subtree consumes, or -1 when that is not fixed:
+// `a*` and `a{2,4}` have no width, and `(a|bb)` has none either because its
+// branches disagree. A lookbehind needs this before matching starts, because it
+// starts that many characters to the left and then requires the sub-program to
+// end exactly at the position the assertion stood on. Assertions themselves are
+// zero-width, which is what lets `(?<=a(?=b)c)` be legal.
+fn re_node_width(nodes: Vec<ReNode>, idx: i64) -> i64 {
+    let kind = nodes[idx as usize].kind;
+    if kind == 1 || kind == 9 || kind == 10 {
+        return 1;
+    }
+    if kind == 8 || kind == 11 || kind == 12 {
+        return 0;
+    }
+    if kind == 20 || kind == 21 || kind == 22 || kind == 23 {
+        return 0;
+    }
+    if kind == 24 || kind == 25 {
+        return 0;
+    }
+    if kind == 18 {
+        // A backreference's length is whatever the group captured, which is a
+        // run-time fact.
+        return -1;
+    }
+    if kind == 7 || kind == 16 {
+        return re_node_width(nodes.clone(), nodes[idx as usize].a);
+    }
+    if kind == 2 {
+        let left = re_node_width(nodes.clone(), nodes[idx as usize].a);
+        if left < 0 {
+            return -1;
+        }
+        let right = re_node_width(nodes.clone(), nodes[idx as usize].b);
+        if right < 0 {
+            return -1;
+        }
+        return left + right;
+    }
+    if kind == 3 {
+        let left = re_node_width(nodes.clone(), nodes[idx as usize].a);
+        if left < 0 {
+            return -1;
+        }
+        let right = re_node_width(nodes.clone(), nodes[idx as usize].b);
+        if left == right {
+            return left;
+        }
+        return -1;
+    }
+    if kind == 4 || kind == 5 || kind == 13 || kind == 14 {
+        // A repetition is fixed only when its body takes nothing, which makes
+        // it zero-width however many times it runs.
+        let body = re_node_width(nodes.clone(), nodes[idx as usize].a);
+        if body == 0 {
+            return 0;
+        }
+        return -1;
+    }
+    if kind == 6 || kind == 15 {
+        let body = re_node_width(nodes.clone(), nodes[idx as usize].a);
+        if body == 0 {
+            return 0;
+        }
+        return -1;
+    }
+    if kind == 17 || kind == 19 {
+        let least = nodes[idx as usize].b;
+        let most = nodes[idx as usize].group;
+        if least != most {
+            return -1;
+        }
+        let body = re_node_width(nodes.clone(), nodes[idx as usize].a);
+        if body < 0 {
+            return -1;
+        }
+        return least * body;
+    }
+    return -1;
 }
 
 // -- parser ---------------------------------------------------------------
@@ -571,12 +904,43 @@ impl ReParser {
                 } else if kind == 7 {
                     self.pos = self.pos + 1;
                     node = self.wrap(node, 6, 15);
+                } else if kind == 15 {
+                    let counted = self.counted(node);
+                    if self.error.len() > 0 {
+                        running = false;
+                    } else {
+                        node = counted;
+                    }
                 } else {
                     running = false;
                 }
             }
         }
         return node;
+    }
+
+    // `{n}`, `{n,}` or `{n,m}` applied to `node`. The counts are read from the
+    // token, a following `?` makes every optional copy lazy, and an anchor is
+    // refused for the same reason `a*` refuses one: an assertion consumes
+    // nothing, so repeating it is meaningless.
+    fn counted(&mut self, node: i64) -> i64 {
+        let least = re_parse_digits(self.toks[self.pos as usize].los[0].clone());
+        let most = re_parse_digits(self.toks[self.pos as usize].his[0].clone());
+        self.pos = self.pos + 1;
+        let kind = self.nodes[node as usize].kind;
+        if kind == 11 || kind == 12 {
+            self.error = "compile: an anchor cannot be repeated".to_string();
+            return node;
+        }
+        let mut lazy = 0;
+        if self.peek() == 7 {
+            self.pos = self.pos + 1;
+            lazy = 1;
+        }
+        if lazy != 0 {
+            return self.push_node(19, node, least, most, "".to_string());
+        }
+        return self.push_node(17, node, least, most, "".to_string());
     }
 
     // One repetition applied to `node`. A following `?` makes it lazy: the
@@ -623,11 +987,91 @@ impl ReParser {
             self.pos = self.pos + 1;
             return self.push_node(12, -1, -1, -1, "".to_string());
         }
+        if kind == 16 {
+            self.pos = self.pos + 1;
+            let index = re_parse_digits(self.toks[(self.pos - 1) as usize].ch.clone());
+            if index > self.groups {
+                self.error = "compile: \\"
+                    + index.to_string()
+                    + " refers to a group that is not closed yet";
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            return self.push_node(18, index, -1, -1, "".to_string());
+        }
+        if kind == 17 {
+            self.pos = self.pos + 1;
+            let wanted = self.toks[(self.pos - 1) as usize].ch.clone();
+            let mut at: i64 = -1;
+            let mut k: i64 = 0;
+            while k < self.names.len() as i64 {
+                if self.names[k as usize] == wanted {
+                    at = k + 1;
+                }
+                k = k + 1;
+            }
+            if at < 0 {
+                self.error = "compile: (?P=" + wanted + ") names a group that is not closed yet";
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            return self.push_node(18, at, -1, -1, "".to_string());
+        }
+        if kind == 18 || kind == 19 || kind == 20 || kind == 21 {
+            self.pos = self.pos + 1;
+            // The body is an ordinary expression, so it may hold groups (they
+            // are numbered in the pattern's order, as Python numbers them),
+            // alternatives and nested assertions.
+            let inner = self.expr();
+            if self.error.len() > 0 {
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            if self.peek() != 4 {
+                self.error = "compile: unbalanced parenthesis".to_string();
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            self.pos = self.pos + 1;
+            if kind == 18 {
+                return self.push_node(20, inner, -1, -1, "".to_string());
+            }
+            if kind == 19 {
+                return self.push_node(21, inner, -1, -1, "".to_string());
+            }
+            let width = re_node_width(self.nodes.clone(), inner);
+            if width < 0 {
+                self.error = "compile: lookbehind requires a fixed width".to_string();
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            if kind == 20 {
+                return self.push_node(22, inner, width, -1, "".to_string());
+            }
+            return self.push_node(23, inner, width, -1, "".to_string());
+        }
+        if kind == 22 || kind == 23 {
+            self.pos = self.pos + 1;
+            if kind == 22 {
+                return self.push_node(24, -1, -1, -1, "".to_string());
+            }
+            return self.push_node(25, -1, -1, -1, "".to_string());
+        }
+        if kind == 15 {
+            self.error = "compile: a repetition has nothing to repeat".to_string();
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
         if kind == 3 || kind == 13 || kind == 14 {
             self.pos = self.pos + 1;
             let mut wanted = "".to_string();
             if kind == 14 {
                 wanted = self.toks[(self.pos - 1) as usize].ch.clone();
+            }
+            // The number belongs to the opening paren, so it is taken before
+            // the body is parsed: `(a(b))` is group 1 around group 2, and a
+            // number handed out after the body would have them the other way
+            // round. Names go in at the same moment, which keeps index `i` of
+            // the name table equal to group `i + 1`.
+            let mut mine: i64 = -1;
+            if kind != 13 {
+                self.groups = self.groups + 1;
+                mine = self.groups;
+                self.names.push(wanted);
             }
             let inner = self.expr();
             if self.error.len() > 0 {
@@ -643,9 +1087,7 @@ impl ReParser {
                 // on, but takes no capture slot.
                 return self.push_node(16, inner, -1, -1, "".to_string());
             }
-            self.groups = self.groups + 1;
-            self.names.push(wanted);
-            return self.push_node(7, inner, -1, self.groups, "".to_string());
+            return self.push_node(7, inner, -1, mine, "".to_string());
         }
         if kind == 4 {
             self.error = "compile: unbalanced parenthesis".to_string();
@@ -678,6 +1120,11 @@ struct ReBuilder {
     nodes: Vec<ReNode>,
     insts: Vec<ReInst>,
     flag_bits: i64,
+    // One separately compiled program per assertion, in the order the
+    // assertions appear. The main program refers to them by index, and they
+    // share its capture slots, so a group captured inside `(?=…)` is visible
+    // afterwards exactly as it is in Python.
+    subs: Vec<Vec<ReInst>>,
 }
 
 impl ReBuilder {
@@ -717,6 +1164,21 @@ impl ReBuilder {
 
     fn set_b(&mut self, pc: i64, value: i64) {
         self.insts[pc as usize].b = value;
+    }
+
+    // Compiles a subtree into a program of its own and answers its index. The
+    // program is built with the same instruction set, so an assertion body may
+    // hold another assertion; the outer program is set aside while the inner
+    // one is emitted, which is why `insts` is swapped rather than appended to.
+    fn build_sub(&mut self, idx: i64) -> i64 {
+        let outer = self.insts.clone();
+        self.insts = Vec::new();
+        self.build(idx);
+        self.emit(5, 0, 0, "".to_string());
+        let program = self.insts.clone();
+        self.insts = outer;
+        self.subs.push(program);
+        return (self.subs.len() as i64) - 1;
     }
 
     // Emits the node and every node under it, contiguously, and answers the
@@ -831,6 +1293,88 @@ impl ReBuilder {
         }
         if kind == 16 {
             return self.build(a);
+        }
+        if kind == 18 {
+            return self.emit(10, a, 0, "".to_string());
+        }
+        if kind == 17 || kind == 19 {
+            // A counted repetition is unrolled into `min` mandatory copies and
+            // `max - min` optional ones (a lazy one prefers to leave). Unrolled
+            // rather than counted in the machine: each optional copy is an
+            // ordinary split, so backtracking keeps working exactly as it does
+            // for `?`, and the VM needs no per-instruction counter. `max` is
+            // capped at 1000 in the tokenizer, so the program stays finite.
+            let least = b;
+            let most = group;
+            let mut lazy = 0;
+            if kind == 19 {
+                lazy = 1;
+            }
+            if most == 0 {
+                return self.here();
+            }
+            let mut first: i64 = -1;
+            let mut done: i64 = 0;
+            while done < least {
+                let at = self.build(a);
+                if done == 0 {
+                    first = at;
+                }
+                done = done + 1;
+            }
+            if most < 0 {
+                // `{n,}` is `n` copies and then `*`, not `n` and then `+`:
+                // `\s{2,}` must accept exactly two spaces.
+                let split = self.emit(2, 0, 0, "".to_string());
+                let body = self.here();
+                self.build(a);
+                self.emit(3, split, 0, "".to_string());
+                let end = self.here();
+                self.set_a(split, body);
+                self.set_b(split, end);
+                if first < 0 {
+                    first = split;
+                }
+                return first;
+            }
+            let mut rest = most - least;
+            while rest > 0 {
+                let split = self.emit(2, 0, 0, "".to_string());
+                let body = self.here();
+                self.build(a);
+                let end = self.here();
+                if lazy != 0 {
+                    self.set_a(split, end);
+                    self.set_b(split, body);
+                } else {
+                    self.set_a(split, body);
+                    self.set_b(split, end);
+                }
+                if first < 0 {
+                    first = split;
+                }
+                rest = rest - 1;
+            }
+            return first;
+        }
+        if kind == 20 || kind == 21 || kind == 22 || kind == 23 {
+            let sub = self.build_sub(a);
+            if kind == 20 {
+                return self.emit(11, sub, 0, "".to_string());
+            }
+            if kind == 21 {
+                return self.emit(12, sub, 0, "".to_string());
+            }
+            if kind == 22 {
+                return self.emit(13, sub, b, "".to_string());
+            }
+            return self.emit(14, sub, b, "".to_string());
+        }
+        if kind == 24 {
+            return self.emit(15, 0, 0, "".to_string());
+        }
+        if kind == 25 {
+            return self.emit(16, 0, 0, "".to_string());
         }
         // kind == 7, a capture group
         let slot = group * 2;
@@ -995,6 +1539,29 @@ fn re_in_range(value: char, lo: String, hi: String) -> bool {
     return true;
 }
 
+// Whether a character counts as a word character for `\b`: ASCII letters,
+// digits and `_`, which is the same set `\w` matches here. `\b` is therefore
+// an ASCII boundary, not a Unicode one — stated in docs/stdlib.md.
+fn re_is_word_char(value: char) -> bool {
+    if value == '_' {
+        return true;
+    }
+    if re_digit_value(value) >= 0 {
+        return true;
+    }
+    if value >= 'a' {
+        if value <= 'z' {
+            return true;
+        }
+    }
+    if value >= 'A' {
+        if value <= 'Z' {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn re_lower_char(value: char) -> char {
     let text = value.to_string().to_lowercase();
     return text.chars()[0];
@@ -1095,6 +1662,7 @@ fn expand_replacement(
 
 struct ReVm {
     insts: Vec<ReInst>,
+    subs: Vec<Vec<ReInst>>,
     chars: Vec<char>,
     slots: i64,
     budget: i64,
@@ -1104,11 +1672,17 @@ struct ReVm {
     lines: Vec<String>,
 }
 
+// What one sub-program run answers once it reaches `match`: where it ended and
+// the capture slots it filled. `run_prog` hands back the slots rather than a
+// `Match` because a lookahead is not a match — it is a question about a
+// position, and the caller decides what to do with the answer.
+struct ReSubDone {
+    end: i64,
+    caps: Vec<i64>,
+}
+
 impl ReVm {
-    // Runs the program anchored at `start`. The explicit stack holds the
-    // branches a `split` deferred, so the work is iterative and a long subject
-    // is a long loop rather than deep recursion. `steps` is not reset here: one
-    // machine serves a whole operation, and the budget is the operation's.
+    // Runs the main program anchored at `start` and answers the first match.
     fn run_at(&mut self, start: i64) -> Result<Option<Match>, String> {
         let mut caps: Vec<i64> = Vec::new();
         let mut fill: i64 = 0;
@@ -1116,8 +1690,53 @@ impl ReVm {
             caps.push(-1);
             fill = fill + 1;
         }
+        let done = self.run_prog(start, caps)?;
+        if done.is_some() {
+            let found = done.unwrap();
+            // Group 0's end is the match's end. The `save 1` before `match`
+            // already wrote it; this makes it true for any program that reaches
+            // `match` without one.
+            let mut bounds = found.caps;
+            bounds[1] = found.end;
+            let groups = (self.slots / 2) - 1;
+            return Ok(Some(Match {
+                from_pos: start,
+                to_pos: found.end,
+                bounds: bounds,
+                group_total: groups,
+            }));
+        }
+        let none: Option<Match> = None;
+        return Ok(none);
+    }
+
+    // Runs one assertion body at `at`, on a copy of the capture slots the outer
+    // attempt has so far. The sub-program is swapped in for the duration of the
+    // run and swapped back afterwards, so a nested assertion finds the outer
+    // program intact when it returns; a `runtime:` error is carried out through
+    // the same path, so the swap is undone before the error is reported.
+    fn run_sub(
+        &mut self,
+        slot: i64,
+        at: i64,
+        caps: Vec<i64>,
+    ) -> Result<Option<ReSubDone>, String> {
+        let outer = self.insts.clone();
+        self.insts = self.subs[slot as usize].clone();
+        let out = self.run_prog(at, caps);
+        self.insts = outer;
+        return out;
+    }
+
+    // One program, one attempt. `sp0` is where it starts and `caps0` the slots
+    // it starts from: -1 for a fresh attempt, the outer attempt's slots for an
+    // assertion. The explicit stack holds the branches a `split` deferred, so
+    // the work is iterative and a long subject is a long loop rather than deep
+    // recursion. `steps` is not reset here: one machine serves a whole
+    // operation, and the budget is the operation's — assertions included.
+    fn run_prog(&mut self, sp0: i64, caps0: Vec<i64>) -> Result<Option<ReSubDone>, String> {
         let mut stack: Vec<ReFrame> = Vec::new();
-        stack.push(ReFrame { pc: 0, sp: start, caps: caps });
+        stack.push(ReFrame { pc: 0, sp: sp0, caps: caps0 });
         let count = self.chars.len() as i64;
         let fold = self.flag_bits & FLAG_CASE_INSENSITIVE != 0;
         let multi = self.flag_bits & FLAG_MULTILINE != 0;
@@ -1174,6 +1793,43 @@ impl ReVm {
                         pc = pc + 1;
                     } else {
                         alive = false;
+                    }
+                } else if op == 10 {
+                    // A backreference compares the text it already captured in
+                    // this attempt, so it depends on the slots the run has, not
+                    // on the subject alone. A group that has not taken part
+                    // cannot be compared, and the attempt fails rather than
+                    // matching an empty string: `(a)?\1` must not match "a".
+                    let group_index = self.insts[pc as usize].a;
+                    let opened = here[(group_index * 2) as usize];
+                    let closed = here[(group_index * 2 + 1) as usize];
+                    if opened < 0 || closed < 0 {
+                        alive = false;
+                    } else if sp + (closed - opened) > count {
+                        alive = false;
+                    } else {
+                        let mut same = true;
+                        let mut k: i64 = 0;
+                        while k < closed - opened {
+                            let left = self.chars[(sp + k) as usize];
+                            let right = self.chars[(opened + k) as usize];
+                            if fold {
+                                if re_lower_char(left) != re_lower_char(right) {
+                                    same = false;
+                                }
+                            } else {
+                                if left != right {
+                                    same = false;
+                                }
+                            }
+                            k = k + 1;
+                        }
+                        if same {
+                            sp = sp + (closed - opened);
+                            pc = pc + 1;
+                        } else {
+                            alive = false;
+                        }
                     }
                 } else if op == 7 {
                     if sp < count {
@@ -1237,6 +1893,106 @@ impl ReVm {
                     } else {
                         alive = false;
                     }
+                } else if op == 11 {
+                    // Positive lookahead: ask the sub-program whether it matches
+                    // here, then carry on here. The slots it filled are kept,
+                    // which is what makes `(?=(a))\w` capture "a", and the
+                    // cursor is untouched, which is what makes it an assertion
+                    // and not a match.
+                    let slot = self.insts[pc as usize].a;
+                    let inner = self.run_sub(slot, sp, here.clone())?;
+                    if inner.is_some() {
+                        let done = inner.unwrap();
+                        here = done.caps;
+                        pc = pc + 1;
+                    } else {
+                        alive = false;
+                    }
+                } else if op == 12 {
+                    let slot = self.insts[pc as usize].a;
+                    let inner = self.run_sub(slot, sp, here.clone())?;
+                    if inner.is_some() {
+                        alive = false;
+                    } else {
+                        pc = pc + 1;
+                    }
+                } else if op == 13 {
+                    // Positive lookbehind: start `width` characters back, and
+                    // require the sub-program to end exactly where the assertion
+                    // stood. A successful shorter match would mean the pattern
+                    // began later than the assertion's own width, which cannot
+                    // happen for a fixed width — but a branch that matched less
+                    // must not pass as if it had matched the whole width.
+                    let slot = self.insts[pc as usize].a;
+                    let width = self.insts[pc as usize].b;
+                    let back = sp - width;
+                    if back < 0 {
+                        alive = false;
+                    } else {
+                        let inner = self.run_sub(slot, back, here.clone())?;
+                        if inner.is_some() {
+                            let done = inner.unwrap();
+                            if done.end == sp {
+                                here = done.caps;
+                                pc = pc + 1;
+                            } else {
+                                alive = false;
+                            }
+                        } else {
+                            alive = false;
+                        }
+                    }
+                } else if op == 14 {
+                    let slot = self.insts[pc as usize].a;
+                    let width = self.insts[pc as usize].b;
+                    let back = sp - width;
+                    if back < 0 {
+                        // Nothing that far back, so nothing matches it.
+                        pc = pc + 1;
+                    } else {
+                        let inner = self.run_sub(slot, back, here.clone())?;
+                        let mut matched = false;
+                        if inner.is_some() {
+                            let done = inner.unwrap();
+                            if done.end == sp {
+                                matched = true;
+                            }
+                        }
+                        if matched {
+                            alive = false;
+                        } else {
+                            pc = pc + 1;
+                        }
+                    }
+                } else if op == 15 || op == 16 {
+                    // `\b` is a word character on exactly one side. `\B` is the
+                    // same test with the answer inverted; both are zero-width.
+                    let mut before = false;
+                    if sp > 0 {
+                        if re_is_word_char(self.chars[(sp - 1) as usize]) {
+                            before = true;
+                        }
+                    }
+                    let mut after = false;
+                    if sp < count {
+                        if re_is_word_char(self.chars[sp as usize]) {
+                            after = true;
+                        }
+                    }
+                    let edge = before != after;
+                    if op == 15 {
+                        if edge {
+                            pc = pc + 1;
+                        } else {
+                            alive = false;
+                        }
+                    } else {
+                        if edge {
+                            alive = false;
+                        } else {
+                            pc = pc + 1;
+                        }
+                    }
                 } else if op == 2 {
                     let deferred = ReFrame {
                         pc: self.insts[pc as usize].b,
@@ -1251,21 +2007,92 @@ impl ReVm {
                     let slot = self.insts[pc as usize].a;
                     here[slot as usize] = sp;
                     pc = self.insts[pc as usize].b;
+                } else if op == 5 {
+                    return Ok(Some(ReSubDone { end: sp, caps: here }));
                 } else {
-                    here[1] = sp;
-                    let groups = (self.slots / 2) - 1;
-                    return Ok(Some(Match {
-                        from_pos: start,
-                        to_pos: sp,
-                        bounds: here,
-                        group_total: groups,
-                    }));
+                    alive = false;
                 }
             }
         }
-        let none: Option<Match> = None;
+        let none: Option<ReSubDone> = None;
         return Ok(none);
     }
+}
+
+// The instruction listing behind `debug_dump`. `label` is prepended to each
+// instruction number, so the main program prints `3:` and the first assertion
+// body prints `sub0.3:`.
+fn re_dump_program(insts: Vec<ReInst>, tag: i64) -> String {
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    while i < insts.len() as i64 {
+        let op = insts[i as usize].op;
+        let a = insts[i as usize].a;
+        let b = insts[i as usize].b;
+        let mut line = "".to_string();
+        if tag >= 0 {
+            // An assertion body is printed as `sub0.3`, so a dump of a whole
+            // pattern names the program each instruction belongs to.
+            line = line + &format!("sub{}.", tag);
+        }
+        line = line + &format!("{}: ", i);
+        if op == 1 {
+            line = line + &format!("char '{}' -> {}", insts[i as usize].ch, i + 1);
+        } else if op == 2 {
+            line = line + &format!("split {} / {}", a, b);
+        } else if op == 3 {
+            line = line + &format!("jump {}", a);
+        } else if op == 4 {
+            line = line + &format!("save {} -> {}", a, b);
+        } else if op == 5 {
+            line = line + "match";
+        } else if op == 6 {
+            line = line + &format!("any -> {}", i + 1);
+        } else if op == 7 {
+            if insts[i as usize].neg != 0 {
+                line = line + "class [^";
+            } else {
+                line = line + "class [";
+            }
+            let mut k: i64 = 0;
+            while k < insts[i as usize].los.len() as i64 {
+                line = line
+                    + &format!(
+                        "{}-{}",
+                        insts[i as usize].los[k as usize],
+                        insts[i as usize].his[k as usize]
+                    );
+                k = k + 1;
+            }
+            line = line + &format!("] -> {}", i + 1);
+        } else if op == 10 {
+            line = line + &format!("backref {} -> {}", a, i + 1);
+        } else if op == 8 {
+            line = line + &format!("assert start -> {}", i + 1);
+        } else if op == 9 {
+            line = line + &format!("assert end -> {}", i + 1);
+        } else if op == 11 {
+            line = line + &format!("lookahead sub {} -> {}", a, i + 1);
+        } else if op == 12 {
+            line = line + &format!("not-lookahead sub {} -> {}", a, i + 1);
+        } else if op == 13 {
+            line = line + &format!("lookbehind sub {} width {} -> {}", a, b, i + 1);
+        } else if op == 14 {
+            line = line + &format!("not-lookbehind sub {} width {} -> {}", a, b, i + 1);
+        } else if op == 15 {
+            line = line + &format!("assert word boundary -> {}", i + 1);
+        } else if op == 16 {
+            line = line + &format!("assert non-word boundary -> {}", i + 1);
+        } else {
+            line = line + &format!("op {}", op);
+        }
+        if out.len() > 0 {
+            out = out + "\n";
+        }
+        out = out + line.clone();
+        i = i + 1;
+    }
+    return out;
 }
 
 // -- the compiled pattern -------------------------------------------------
@@ -1273,6 +2100,9 @@ impl ReVm {
 #[derive(Clone)]
 pub struct Regex {
     insts: Vec<ReInst>,
+    // One program per assertion, compiled alongside the main one and sharing
+    // its capture slots.
+    subs: Vec<Vec<ReInst>>,
     groups: i64,
     budget: i64,
     flag_bits: i64,
@@ -1294,6 +2124,7 @@ impl Regex {
     fn vm(&self, chars: Vec<char>) -> ReVm {
         return ReVm {
             insts: self.insts.clone(),
+            subs: self.subs.clone(),
             chars: chars,
             slots: self.slots(),
             budget: self.budget,
@@ -1682,6 +2513,7 @@ impl Regex {
             out.push("start ".to_string() + start.to_string());
             let mut machine = ReVm {
                 insts: self.insts.clone(),
+                subs: self.subs.clone(),
                 chars: chars.clone(),
                 slots: self.slots(),
                 budget: self.budget,
@@ -1720,56 +2552,19 @@ impl Regex {
 
     // The compiled program, one instruction per line. The engine has no other
     // way to show what a pattern became, and a wrong program looks like a wrong
-    // match two layers up; this is the `--dump-ir` of the module.
+    // match two layers up; this is the `--dump-ir` of the module. Assertion
+    // bodies are separate programs, so each one is printed after the main
+    // program with an index of its own: `sub0.3` is instruction 3 of the first
+    // assertion body.
     pub fn debug_dump(&self) -> String {
-        let mut out = "".to_string();
-        let mut i: i64 = 0;
-        while i < self.insts.len() as i64 {
-            let op = self.insts[i as usize].op;
-            let a = self.insts[i as usize].a;
-            let b = self.insts[i as usize].b;
-            let mut line = format!("{}: ", i);
-            if op == 1 {
-                line = line + &format!("char '{}' -> {}", self.insts[i as usize].ch, i + 1);
-            } else if op == 2 {
-                line = line + &format!("split {} / {}", a, b);
-            } else if op == 3 {
-                line = line + &format!("jump {}", a);
-            } else if op == 4 {
-                line = line + &format!("save {} -> {}", a, b);
-            } else if op == 5 {
-                line = line + "match";
-            } else if op == 6 {
-                line = line + &format!("any -> {}", i + 1);
-            } else if op == 7 {
-                if self.insts[i as usize].neg != 0 {
-                    line = line + "class [^";
-                } else {
-                    line = line + "class [";
-                }
-                let mut k: i64 = 0;
-                while k < self.insts[i as usize].los.len() as i64 {
-                    line = line
-                        + &format!(
-                            "{}-{}",
-                            self.insts[i as usize].los[k as usize],
-                            self.insts[i as usize].his[k as usize]
-                        );
-                    k = k + 1;
-                }
-                line = line + &format!("] -> {}", i + 1);
-            } else if op == 8 {
-                line = line + &format!("assert start -> {}", i + 1);
-            } else if op == 9 {
-                line = line + &format!("assert end -> {}", i + 1);
-            } else {
-                line = line + &format!("op {}", op);
-            }
-            if out.len() > 0 {
-                out = out + "\n";
-            }
-            out = out + &line;
-            i = i + 1;
+        let mut out = re_dump_program(self.insts.clone(), -1);
+        let mut k: i64 = 0;
+        while k < self.subs.len() as i64 {
+            out = out + "\n-- sub ";
+            out = out + &k.to_string();
+            out = out + " --\n";
+            out = out + &re_dump_program(self.subs[k as usize].clone(), k);
+            k = k + 1;
         }
         return out;
     }
@@ -1892,6 +2687,7 @@ pub fn compile_with_budget(pattern: String, budget: i64) -> Result<Regex, String
     let compiled = compile(pattern)?;
     return Ok(Regex {
         insts: compiled.insts,
+        subs: compiled.subs,
         groups: compiled.groups,
         budget: budget,
         flag_bits: compiled.flag_bits,
@@ -1939,7 +2735,8 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
         return Err("compile: the group name " + repeated + " is used twice");
     }
     let prefix = re_prefix_chars(nodes.clone(), root, flags & FLAG_CASE_INSENSITIVE);
-    let mut builder = ReBuilder { nodes: nodes, insts: Vec::new(), flag_bits: flags };
+    let mut builder =
+        ReBuilder { nodes: nodes, insts: Vec::new(), flag_bits: flags, subs: Vec::new() };
     let open = builder.emit(4, 0, 0, "".to_string());
     let body = builder.build(root);
     builder.set_b(open, body);
@@ -1948,6 +2745,7 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
     builder.emit(5, 0, 0, "".to_string());
     return Ok(Regex {
         insts: builder.insts,
+        subs: builder.subs,
         groups: groups,
         budget: budget,
         flag_bits: flags,

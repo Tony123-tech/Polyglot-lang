@@ -123,14 +123,18 @@ def test_repetition_applies_to_a_group(pattern):
 
 
 def test_groups_report_bounds_and_text(pattern):
+    # Numbering is by opening paren, as it is everywhere else: the outer
+    # `(b(c))` is group 2 and the inner `(c)` is group 3. Until v0.4 the number
+    # was handed out when a group closed, which had these two the wrong way
+    # round and a nested group stealing the outer one's slot.
     sized = pattern("(a)(b(c))")
     found = hit(pattern, "(a)(b(c))", "abc")
     assert sized.group_count() == 3
     assert found.group(0, "abc").unwrap() == "abc"
     assert found.group(1, "abc").unwrap() == "a"
-    assert found.group(2, "abc").unwrap() == "c"
-    assert found.group(3, "abc").unwrap() == "bc"
-    assert (found.group_start(3), found.group_end(3)) == (1, 3)
+    assert found.group(2, "abc").unwrap() == "bc"
+    assert found.group(3, "abc").unwrap() == "c"
+    assert (found.group_start(3), found.group_end(3)) == (2, 3)
     assert found.text("abc") == "abc"
 
 
@@ -729,10 +733,10 @@ def test_a_non_capturing_group_still_scopes_a_repetition(pattern):
     assert absent(pattern, "^(?:ab)*$", "aba")
 
 
-def test_lookaround_is_refused_with_the_reason(re_module):
-    message = compile_error(re_module, "(?=a)")
-    assert message.startswith("compile: ")
-    assert "lookaround is not available" in message
+def test_lookaround_is_supported_since_v05(pattern):
+    # v0.3 refused every `(?` extension but `(?:` and `(?P<`; v0.5 implements
+    # the four assertions, so the old refusal no longer describes the engine.
+    assert hit(pattern, r"(?=a)a", "a").end() == 1
 
 
 # -- shorthand classes ----------------------------------------------------
@@ -943,3 +947,349 @@ def test_a_literal_prefix_skips_positions_that_cannot_match(pattern):
 
 def test_a_prefix_that_cannot_fit_is_not_tried(pattern):
     assert absent(pattern, "needle", "needl")
+
+
+# -- counted repetition ---------------------------------------------------
+
+
+def test_a_counted_repetition_repeats_exactly(pattern):
+    assert hit(pattern, "a{3}", "aaaa").length() == 3
+    assert hit(pattern, "a{2}", "aa").length() == 2
+    assert absent(pattern, "a{3}", "aa")
+
+
+def test_a_counted_repetition_takes_the_longest_within_the_bound(pattern):
+    assert hit(pattern, "a{2,4}", "aaaaa").length() == 4
+    assert hit(pattern, "a{2,4}", "aaa").length() == 3
+    assert hit(pattern, "a{2,4}", "aa").length() == 2
+    assert absent(pattern, "a{2,4}", "a")
+
+
+def test_a_counted_repetition_may_be_unbounded(pattern):
+    assert hit(pattern, "a{2,}", "aaaaa").length() == 5
+    assert hit(pattern, "a{3,}", "aaaaa").length() == 5
+    # `{2,}` is two copies and then `*`, so it accepts exactly two.
+    assert hit(pattern, r"x\s{2,}y", "x  y").length() == 4
+    assert absent(pattern, r"x\s{2,}y", "x y")
+
+
+def test_a_zero_bound_matches_the_empty_string(pattern):
+    assert hit(pattern, "a{0}", "b").length() == 0
+    assert hit(pattern, "a{0,0}", "b").length() == 0
+    assert hit(pattern, "a{0,2}b", "aab").end() == 3
+    assert hit(pattern, "a{0,2}b", "b").end() == 1
+
+
+def test_a_counted_repetition_can_be_lazy(pattern):
+    # Fewest copies that let the rest match: `a{2,4}?b` stops at two `a`s
+    # whenever a `b` follows them.
+    assert hit(pattern, "a{2,4}?b", "aab").end() == 3
+    assert hit(pattern, "a{2,4}?b", "aaab").end() == 4
+    assert hit(pattern, "a{2,4}b", "aaab").end() == 4
+
+
+def test_a_counted_repetition_applies_to_a_group(pattern):
+    twice = hit(pattern, "(ab){2}", "ababab")
+    assert twice.length() == 4
+    taken = found(pattern, r"(\d{2}:){2}\d{2}", "at 12:34:56")
+    assert taken.group_count() == 1
+    assert taken.group(1, "at 12:34:56").unwrap() == "34:"
+
+
+def test_a_counted_repetition_of_an_anchor_is_refused(re_module):
+    message = compile_error(re_module, "^{2}")
+    assert message == "compile: an anchor cannot be repeated"
+
+
+def test_a_counted_repetition_with_nothing_to_repeat_is_refused(re_module):
+    message = compile_error(re_module, "{3}")
+    assert message == "compile: a repetition has nothing to repeat"
+
+
+def test_a_backwards_counted_repetition_is_refused(re_module):
+    assert (
+        compile_error(re_module, "a{3,2}")
+        == "compile: the repetition {3,2} is backwards"
+    )
+
+
+def test_an_enormous_count_is_refused_rather_than_unrolled(re_module):
+    message = compile_error(re_module, "a{1001}")
+    assert "above 1000" in message
+
+
+def test_an_unmatched_brace_stays_a_literal(pattern):
+    assert hit(pattern, "a{b}", "a{b}").end() == 4
+    assert found(pattern, "a{", "xa{").length() == 2
+
+
+def test_a_counted_repetition_keeps_the_capture_of_its_last_turn(pattern):
+    last = hit(pattern, "(ab){2}", "abab")
+    assert last.group(1, "abab").unwrap() == "ab"
+
+
+# -- backreferences -------------------------------------------------------
+
+
+def test_a_backreference_must_repeat_the_same_text(pattern):
+    # `hit` is anchored at position 0, so a leading filler char needs `found`.
+    assert found(pattern, r"(a)\1", "xaay").end() == 3
+    assert absent(pattern, r"(a)\1", "xaby")
+    assert found(pattern, r"(a|b)\1", "xbb").end() == 3
+    assert absent(pattern, r"(a|b)\1", "xab")
+
+
+def test_a_backreference_counts_from_the_opening_paren(pattern):
+    assert hit(pattern, r"(a)(b)\2\1", "abba").end() == 4
+    assert absent(pattern, r"(a)(b)\2\1", "abab")
+
+
+def test_a_backreference_may_be_repeated(pattern):
+    assert hit(pattern, r"(a)\1{2}", "aaa").end() == 3
+    assert absent(pattern, r"(a)\1{2}", "aa")
+
+
+def test_a_group_that_did_not_take_part_cannot_be_compared(pattern):
+    # Not "matches an empty string": `(a)?\1` must not match "a", because the
+    # group never captured anything to compare against.
+    assert absent(pattern, r"(a)?\1", "a")
+    assert hit(pattern, r"(a)?\1", "aa").end() == 2
+
+
+def test_a_named_backreference_reads_the_name_table(pattern):
+    assert hit(pattern, r"(?P<w>ab)(?P=w)", "abab").end() == 4
+    assert absent(pattern, r"(?P<w>ab)(?P=w)", "abba")
+
+
+def test_a_backreference_folds_with_the_case_insensitive_flag(re_module):
+    flags = re_module["flag_case_insensitive"]()
+    compiled = re_module["compile_with_flags"](r"(?P<w>ab)(?P=w)", flags).unwrap()
+    assert compiled.re_search("abAB").unwrap().is_some()
+    assert not compiled.re_search("abAC").unwrap().is_some()
+
+
+def test_a_backreference_to_a_group_that_is_not_closed_is_refused(re_module):
+    assert compile_error(re_module, r"(a)\2") == (
+        "compile: " + chr(92) + "2 refers to a group that is not closed yet"
+    )
+
+
+def test_a_named_backreference_to_an_unknown_name_is_refused(re_module):
+    message = compile_error(re_module, "(?P=year)")
+    assert message == "compile: (?P=year) names a group that is not closed yet"
+
+
+def test_a_backreference_shows_in_the_debug_dump(pattern):
+    dump = pattern(r"(a)\1").debug_dump()
+    assert "backref 1 ->" in dump
+
+
+def test_a_backreference_works_through_find_all_and_sub(pattern):
+    spans = [
+        (m.start(), m.end()) for m in pattern(r"(a)\1").find_all("aa b aa").unwrap()
+    ]
+    assert spans == [(0, 2), (5, 7)]
+    assert pattern(r"(a)\1").sub_all("aa b aa", "X").unwrap() == "X b X"
+
+
+def test_nested_groups_are_numbered_by_opening_paren(pattern):
+    # The defect this pins: the number used to be handed out when a group
+    # closed, so `(a(b))` numbered the inner group first.
+    found = hit(pattern, "(a(b))", "ab")
+    assert found.group(1, "ab").unwrap() == "ab"
+    assert found.group(2, "ab").unwrap() == "b"
+    assert found.group_start(1) == 0
+    assert found.group_start(2) == 1
+
+
+# -- lookaround -----------------------------------------------------------
+
+
+def test_a_lookahead_checks_without_consuming(pattern):
+    # "Isaac " is all the pattern consumes; the assertion only says the next
+    # word must be "Asimov".
+    taken = found(pattern, r"Isaac (?=Asimov)", "Isaac Asimov")
+    assert (taken.start(), taken.end()) == (0, 6)
+    assert absent(pattern, r"Isaac (?=Asimov)", "Isaac Newton")
+
+
+def test_a_negative_lookahead_excludes_what_it_names(pattern):
+    assert found(pattern, r"Isaac (?!Asimov)", "Isaac Newton").end() == 6
+    assert absent(pattern, r"Isaac (?!Asimov)", "Isaac Asimov")
+
+
+def test_a_lookahead_at_the_end_of_a_pattern_is_a_trailing_test(pattern):
+    assert hit(pattern, "a(?=b)", "ab").end() == 1
+    assert absent(pattern, "a(?=b)", "ac")
+
+
+def test_a_capture_inside_a_lookahead_is_kept(pattern):
+    taken = found(pattern, r"(?=(a))\w", "abc")
+    assert (taken.start(), taken.end()) == (0, 1)
+    assert taken.group(1, "abc").unwrap() == "a"
+
+
+def test_a_lookahead_can_be_nested(pattern):
+    assert hit(pattern, r"(?=(?=a))a", "a").end() == 1
+    assert absent(pattern, r"(?=(?=b))a", "a")
+
+
+def test_a_lookahead_folds_with_the_case_insensitive_flag(re_module):
+    flags = re_module["flag_case_insensitive"]()
+    compiled = re_module["compile_with_flags"](r"(?=(AB))ab", flags).unwrap()
+    hit_here = compiled.re_search("ab").unwrap().unwrap()
+    assert hit_here.group(1, "ab").unwrap() == "ab"
+
+
+def test_a_lookbehind_reads_what_came_before(pattern):
+    taken = found(pattern, r"(?<=-)\w+", "spam-egg")
+    assert (taken.start(), taken.end(), taken.text("spam-egg")) == (5, 8, "egg")
+
+
+def test_a_lookbehind_cannot_match_at_the_start(pattern):
+    assert absent(pattern, r"(?<=a)b", "b")
+    # The negative form is the useful one there: nothing before the start means
+    # nothing to contradict.
+    assert hit(pattern, r"(?<!a)b", "b").end() == 1
+
+
+def test_a_lookbehind_may_alternate_at_one_width(pattern):
+    assert found(pattern, r"(?<=ab|cd)e", "xxcde").end() == 5
+    assert absent(pattern, r"(?<=ab|cd)e", "xxce")
+
+
+def test_a_lookbehind_requires_a_fixed_width(re_module):
+    assert (
+        compile_error(re_module, r"(?<=a+)b")
+        == "compile: lookbehind requires a fixed width"
+    )
+    assert (
+        compile_error(re_module, r"(?<=a{2,3})b")
+        == "compile: lookbehind requires a fixed width"
+    )
+    # One exact count is fixed, so it is allowed.
+    assert (
+        found(
+            lambda source: re_module["compile"](source).unwrap(), r"(?<=a{2})b", "aab"
+        ).end()
+        == 3
+    )
+
+
+def test_a_lookbehind_may_capture(pattern):
+    taken = found(pattern, r"(?<=(a)(b))c", "abc")
+    assert (taken.start(), taken.end()) == (2, 3)
+    assert taken.group(1, "abc").unwrap() == "a"
+    assert taken.group(2, "abc").unwrap() == "b"
+
+
+def test_a_lookbehind_and_a_lookahead_meet_in_the_middle(pattern):
+    taken = found(pattern, r"(?<=ab)c(?=d)", "abcd")
+    assert (taken.start(), taken.end()) == (2, 3)
+    assert absent(pattern, r"(?<=ab)c(?=d)", "abce")
+
+
+def test_a_zero_width_lookbehind_checks_the_current_position(pattern):
+    assert hit(pattern, r"x(?<=x)", "x").end() == 1
+    assert absent(pattern, r"x(?<=y)", "x")
+
+
+# -- word boundaries ------------------------------------------------------
+
+
+def test_a_word_boundary_is_a_position_not_a_character(pattern):
+    taken = found(pattern, r"\bfoo\b", "a foo b")
+    assert (taken.start(), taken.end()) == (2, 5)
+    assert absent(pattern, r"\bfoo\b", "xfoo")
+    assert absent(pattern, r"\bfoo\b", "foox")
+
+
+def test_a_non_boundary_is_the_inverse(pattern):
+    assert found(pattern, r"\Bfoo\B", "xfooy").end() == 4
+    assert absent(pattern, r"\Bfoo\B", "a foo b")
+
+
+def test_a_boundary_counts_digits_and_underscore_as_word(pattern):
+    assert found(pattern, r"\b1a\b", "x 1a").start() == 2
+    assert found(pattern, r"\b_a\b", "_a").start() == 0
+    # A space is not a word character on either side, so there is no boundary
+    # between two spaces.
+    assert absent(pattern, r"\B \B", "a b")
+
+
+def test_a_boundary_works_at_both_ends_of_the_subject(pattern):
+    taken = found(pattern, r"\bw\b", " w ")
+    assert (taken.start(), taken.end()) == (1, 2)
+
+
+# -- comments -------------------------------------------------------------
+
+
+def test_a_comment_produces_no_instruction(pattern):
+    assert hit(pattern, r"a(?#ignored)b", "ab").end() == 2
+    assert "sub " not in pattern(r"a(?#ignored)b").debug_dump()
+
+
+def test_a_comment_may_hold_spaces_and_brackets(pattern):
+    assert hit(pattern, r"a(?# ( [ )b", "ab").end() == 2
+
+
+def test_an_unterminated_comment_is_refused(re_module):
+    assert (
+        compile_error(re_module, r"a(?#never closed")
+        == "compile: (?# needs a closing )"
+    )
+
+
+# -- refusals -------------------------------------------------------------
+
+
+def test_an_unknown_paren_extension_names_what_is_supported(re_module):
+    message = compile_error(re_module, r"(?i)a")
+    assert "(?=" in message
+    assert "(?<=" in message
+    assert "(?#" in message
+
+
+def test_a_paren_group_marker_opens_only_the_listed_forms(re_module):
+    assert (
+        compile_error(re_module, r"(?<x)a") == "compile: (?< opens only (?<= and (?<!"
+    )
+
+
+def test_a_lone_paren_question_needs_a_sigil(re_module):
+    assert compile_error(re_module, "(?") == "compile: (? needs a sigil after it"
+
+
+def test_an_unbalanced_lookahead_is_refused(re_module):
+    assert compile_error(re_module, r"(?=a") == "compile: unbalanced parenthesis"
+
+
+# -- the new instructions through the surface -----------------------------
+
+
+def test_find_all_reports_every_zero_width_position(pattern):
+    spans = [(m.start(), m.end()) for m in pattern(r"(?=a)").find_all("aa").unwrap()]
+    assert spans == [(0, 0), (1, 1)]
+
+
+def test_sub_replaces_only_what_the_pattern_consumed(pattern):
+    assert pattern(r"a(?=b)").sub_all("ab ab", "X").unwrap() == "Xb Xb"
+
+
+def test_split_keeps_a_lookbehind_out_of_the_pieces(pattern):
+    assert pattern(r"(?<=,)").split("a,b", None).unwrap() == ["a,", "b"]
+
+
+def test_debug_dump_prints_an_assertion_body(pattern):
+    dump = pattern(r"(?=ab)c").debug_dump()
+    assert "lookahead sub 0" in dump
+    assert "-- sub 0 --" in dump
+    assert "sub0.0: char 'a'" in dump
+
+
+def test_the_prefix_scan_stops_at_an_assertion(pattern):
+    # A lookahead constrains the position but consumes nothing, so the engine
+    # cannot promise the match starts with the literal text after it.
+    assert pattern(r"(?=a)ab").prefix() == ""
+    assert pattern(r"a(?=b)").prefix() == "a"

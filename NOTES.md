@@ -9599,3 +9599,153 @@ position). No semantics changed: a skipped position could not have matched.
 v0.2 semantics are unchanged. The full-suite baseline in README/SPEC is still
 the 2026-12-25 run (6175 passed); this pass adds 35 tests, so the next full run
 should report 6210, but the number is not claimed here until it is measured.
+
+## Counted repetition and backreferences: `std:re` v0.4
+
+`{n}`, `{n,}` and `{n,m}` compile by **unrolling**, and `\1`..`\9` /
+`(?P=name)` compile to one new instruction. Both decisions came out of the
+shortest thing that would keep the machine unchanged.
+
+**Unrolling instead of a counter.** The program has one counter already — `pc` —
+and a repeat instruction would need a second one plus a per-attempt stack of
+counts that backtracking rewinds. So `a{2,4}` becomes two required copies and
+two optional ones, each optional copy a plain `split`, which means a counted
+repetition backtracks with exactly the code `a+` already uses. `max == 0`
+returns `here()` and emits nothing. The price is program size, so a bound above
+1000 is a `compile:` error rather than a 10,000-instruction program built from
+one line of source.
+
+The bug that decision produced: `{n,}` first emitted `emit(2, …)` straight into
+`body` and built the inner node once — which is `+`, not `n` copies. `\s{2,}`
+then accepted exactly one space. It is `emit(2, …)` with `body = here()`, then
+`build(a)`, then a `split` whose `a` goes back to `body` and whose `b` goes to
+the end: `n` copies and then a `*`.
+
+**A backreference is a comparison, not a copy.** `op 10` carries the group
+number, reads `start = here[g*2]` and `end = here[g*2+1]`, and compares the
+subject at `sp` against the subject between them. Three details are load-bearing:
+
+- An unset slot (`-1`) fails the attempt. Not "compares against an empty
+  string": `(a)?\1` must not match `"a"`, because the group never captured
+  anything. Python agrees, and this is the case a copy-based implementation gets
+  wrong.
+- Under the `i` flag both sides fold through `re_lower_char`, so a backreference
+  cannot become the one place case-insensitivity leaks.
+- The token carries a single character, so `\1` is `ch = "1"` and the parser
+  turns it into an index. `\0` stays "not an escapable character".
+
+**The group-numbering bug this uncovered, which was older than this pass.**
+`atom()` incremented `self.groups` *after* parsing a group's body, so numbers
+were handed out in closing-paren order: `(a)(b(c))` named group 2 `"c"` and
+group 3 `"bc"`, and `(b|(?:a)(.|c))` answered `-1` for group 1. That was true in
+v0.1 and nobody had a pattern that could see it, because nothing else referred
+to a group by number. A backreference refers to one by number, so the bug became
+visible immediately. Numbers are now taken at the opening paren (`mine`), the
+name table is pushed in the same step so `names[i]` is still group `i+1`, and
+`(?:…)` still takes no number. `git worktree add /tmp/base 733d9c0` gave a
+baseline tree to confirm the defect predates the change rather than being
+introduced by it; `tests/test_stdlib_re.py` had one test pinning the old
+semantics (`group(2) == "c"`), which now pins the Python answer instead.
+
+**Differential testing against Python's `re`.** A generator built 1,500 random
+patterns from a small grammar — atoms `a b c . [ab] [^a] \d \w [a-c]`, quantifiers
+including `{2} {1,2} {0,2} {2,} *? +? {1,3}?`, `(A|B)`, `(?:…)`, `(X)` with a
+quantifier, and one third of the cases a backreference shape — over subjects of
+length 0–6. Compared: the first match's span and every group's `(start, end)`
+against `re.search`. 1,497 of 1,500 agreed exactly; the three that did not were
+patterns whose nested quantifiers exhausted the step budget, which is the
+engine's stated behaviour rather than a difference. Hand-written probes covered
+what the generator cannot say: `find_all`, `split`, `sub`, lazy bounds, `i`-flag
+folding through a backreference, and the four error messages.
+
+**Two test-authoring traps, both mine.** `hit()` is anchored at position 0, so
+four probes written with `hit(pattern, r"(a)\1", "xaay")` failed for a reason
+that had nothing to do with the engine; `found()` searches. And a Python
+expectation written as `"compile: \2 refers…"` is an octal escape — the test
+compared against `\x02`. Both are now `found()` and `chr(92)`.
+
+`tests/test_stdlib_re.py` grew from 121 to 144 tests. 1,497 random patterns
+against Python `re`: zero differences.
+
+**Unrelated, but the gates would not go green without it.** The selenium commit
+that landed on `main` (`a115f9b`) left `backends/python/translator.py` with one
+`ruff` S110 (`try`/`except Exception: pass` in `_host_selenium_quit_all`) and
+unformatted. It now uses `contextlib.suppress`, with the reason stated: a browser
+that already died is the case `quit_all` exists for, so one failing `quit()` must
+not stop the others from closing.
+
+## Zero-width assertions, and the sub-program they needed: `std:re` v0.5
+
+`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`, `\b`, `\B` and `(?#…)`. Four of those need
+something the program did not have: the ability to run a *second* program at a
+position and come back to it. A jump cannot do that, because the assertion's
+body has to fail back into the instruction that called it, and has to leave the
+cursor where it was.
+
+**Sub-programs, sharing the capture slots.** Each assertion body is compiled
+into a program of its own, held in a table on `Regex`, and the instruction
+carries its index. They share the main program's `caps` vector, so a group
+inside `(?=(a))` is group 1 of the whole pattern — which is what Python does,
+and what the alternative (a separate slot space merged back afterwards) would
+have made harder rather than easier. `build_sub` sets the outer program aside
+while the inner one is emitted, which is also how nesting works: `(?=(?=a))`
+compiles the inner assertion as a sub-program of the sub-program.
+
+The VM runs a sub-program by swapping `self.insts` for the duration of the call
+and swapping it back after:
+
+    let outer = self.insts.clone();
+    self.insts = self.subs[slot].clone();
+    let out = self.run_prog(at, caps);
+    self.insts = outer;
+    return out;
+
+`out` is captured before the restore, so a `runtime:` error leaves the machine
+holding its own program rather than an assertion's — the one place this design
+could corrupt a machine, so the swap is undone on both paths and there is no
+`?` between the two assignments. The cost is two program copies per assertion
+evaluation; measured on this 3GB VM, `(?<=word )w` over 20,000 characters and
+3,999 matches takes 1.4 s, against 0.13 s for `\bword\b`. That is a price worth
+paying for a design with one loop body instead of two.
+
+**Lookbehind has to know its width before it matches.** It starts the body
+`width` characters to the left, so `width` has to be a number at compile time:
+`re_node_width` walks the subtree and answers -1 for anything whose length is a
+run-time fact — a `*`, a `+`, a `{2,4}`, a backreference, or an alternation
+whose branches disagree. `(?<=ab|cd)` is two characters either way and is
+accepted; `(?<=a+)` and `(?<=a{3,4})` are `compile: lookbehind requires a fixed
+width`, the same answer Python gives. A counted repetition of one exact count is
+fixed (`a{2}` is 2), which is why that case is allowed.
+
+The sub-program is required to *end* exactly where the assertion stood
+(`done.end == sp`). With a fixed width a successful match always would, so the
+check is redundant — but it is the property that makes the width correct, and
+the day someone relaxes the width rule it is the check that keeps a short match
+from passing as a full one.
+
+**`\b` is a position test, so it cannot be a class.** `\b` and `\B` became
+tokens of their own rather than another entry in `re_shorthand_class`, because a
+shorthand is a member of the character alphabet and a boundary is not: it reads
+the characters on both sides of the cursor and consumes neither. Python reads
+`\b` inside a class as backspace; that is refused here instead of being
+silently the boundary, because a class is a set of characters and this is not
+one.
+
+**A repetition of an assertion still loops.** `(?=a)*` spends the 2,000,000-step
+budget and reports `runtime:`, exactly as `(a*)*` does. Nothing detects a
+zero-width loop, and adding that detection is a change to the repetition
+instructions rather than to assertions, so it is not this version's business.
+Both cases are documented.
+
+**Verification.** 900 randomly generated patterns over 60 subjects, 2,700
+comparisons of `find_all` spans and every group's text against Python's `re`:
+zero differences. 18 hand-written edge cases — a capture inside a lookahead, a
+nested lookahead, a backreference naming a group captured in an assertion,
+`(?<=a|b)`, `(?=(AB))` under the `i` flag, a lookbehind around another
+assertion, `(?#…)` holding brackets — all agree. `tests/test_stdlib_re.py` went
+from 144 to 173.
+
+**Two test-authoring traps, again.** `\Bfoo\B` on `"xfooy"` ends at 4, not 5:
+the non-boundary is between `o` and `y`, so the match stops before `y`. And
+`(?<=(ab))c` returns group 1 `"ab"`, because the lookbehind keeps what it
+captured — which is the whole reason sub-programs share the slot vector.

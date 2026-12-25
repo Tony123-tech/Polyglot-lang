@@ -5123,10 +5123,10 @@ def _host_selenium_quit_all() -> _Result:
         record = _SELENIUM_BROWSERS.pop(handle, None)
         if record is None:
             continue
-        try:
+        # A browser that already died is exactly the case `quit_all` is
+        # for, so a failing `quit()` must not stop the others from closing.
+        with contextlib.suppress(Exception):
             record["driver"].quit()
-        except Exception:
-            pass
     return _Result.from_ok(None)
 
 
