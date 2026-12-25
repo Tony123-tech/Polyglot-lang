@@ -23,6 +23,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `http` | HTTP request/response shape, status classes and retry policy |
 | `http_urllib` | the reference lane's real transport for `http` |
 | `http_socket` | HTTP/1.1 written out by hand over a bare TCP seam |
+| `re` | regular expressions: parse a pattern, then match, search, scan, split and substitute |
 | `selenium` | drive a real browser: open, navigate, wait or batch-query by css selector, type, click, read attributes, run scripts, scroll (chrome, firefox, edge) |
 | `gui` | drawing and widgets (opt-in) |
 
@@ -286,6 +287,91 @@ too, and its stub refuses with `the native lane has no tcp seam`, so `exchange`
 returns `HttpError::Transport` carrying that sentence — a failure a caller can
 print, not a fabricated reply. The C99 and Zig lanes are blocked earlier and
 cannot build `std:http` at all (`http-1`).
+
+## `re`
+
+`re` is a regular-expression engine written in Polyglot. It does not import
+Python's `re` and there is no host seam under it: `re::compile` tokenizes the
+pattern, a recursive-descent parser builds a tree, the tree is compiled to a
+flat instruction program, and a backtracking virtual machine runs that program.
+The whole path is in `stdlib/re.poly`, which makes the module both a regex
+engine and a worked example of what the language can express on its own.
+
+```poly
+include!("std:re");
+
+// There is no `[0-9]` class in v0.1 (that is `re-1`), so a digit is spelled as
+// an alternative. This is the shape a caller reaches for first, and it is the
+// honest one today.
+let number = re::compile("-?(0|1|2|3|4|5|6|7|8|9)+".to_string()).unwrap();
+println!("{}", number.is_match("-2048".to_string()).unwrap());
+```
+
+Supported today: literal characters, concatenation, alternative `a|b`,
+repetition `a*` `a+` `a?`, capture groups `( … )`, `.` for any one character,
+and escapes `\( \) \| \* \+ \? \, \. \\`.
+
+```poly
+let engine = re::compile("(a|b)+c".to_string()).unwrap();
+let found = engine.re_search("xxabbcxx".to_string()).unwrap();
+match found {
+    Some(hit) => {
+        println!("{}..{} {}", hit.start(), hit.end(), hit.text("xxabbcxx".to_string()));
+        match hit.group(1, "xxabbcxx".to_string()) {
+            Some(text) => { println!("group 1 = {}", text); }
+            None => { println!("group 1 did not take part"); }
+        }
+    }
+    None => { println!("no match"); }
+}
+```
+
+`re::compile` answers `Result<Regex, String>`. The error string starts with its
+kind: `compile:` for a pattern the parser refuses (an unclosed group, an
+unopened one, a repetition with nothing to repeat, a trailing backslash, an
+escape of a character that is not a metacharacter), and `invalid:` for an
+argument that is wrong before any matching starts (a negative split limit, a
+step budget below 1000). `runtime:` is reserved for the step budget, and it is
+the only error a *match* can raise.
+
+What the engine answers, and why:
+
+- `re_match` is anchored at position 0, `re_search` is not. Both return
+  `Result<Option<Match>, String>`, so a failed match and a runaway pattern are
+  different answers rather than the same `None`.
+- The match is the leftmost one, and inside one start position `*`, `+` and `?`
+  are greedy with backtracking: `a+a` on `"aaa"` matches all three characters.
+  `a|ab` on `"ab"` matches `"a"`, because the first branch that succeeds at the
+  leftmost position wins; a longer branch does not win for being longer.
+- `.` matches any one character, newline included, and every index in this
+  module counts characters, not bytes: `..` on `"日本"` is a two-character match.
+- `find_all`, `split`, `sub_first` and `sub_all` all step one character forward
+  when a match is zero-width, so `a*` on `"ba"` reports matches at `(0,0)`,
+  `(1,2)`, `(2,2)` instead of looping at one position.
+- `split(text, max_split)` counts cuts, not pieces: `max_split = 2` on
+  `"a,b,c,d"` gives three pieces, `["a", "b", "c,d"]`, and a limit of `0` gives
+  the text back unchanged. `Option` is `None` for no limit.
+- A replacement string expands `$0`..`$9` to a group's text. `$` before a
+  non-digit, and a number past the last group, stay literal rather than
+  expanding to nothing — a mistake in a replacement should be visible.
+- `Match` reports `start`, `end`, `length`, `text(source)`, `group_count`, and
+  per group `group(index, source)` (`Option<String>`), `group_start` and
+  `group_end` (`-1` when the group did not take part).
+- The engine guards against a pattern that can match the empty string forever:
+  `(a*)*` on a subject with no `a` would loop, so a step budget (2,000,000 by
+  default) turns it into `runtime:`. `compile_with_budget(pattern, budget)`
+  sets a smaller one; nothing else about matching changes.
+
+What is deliberately absent: character classes `[a-z]` and the anchors `^` and
+`$` (`re-1`), named groups and backreferences (`re-2`), and flags such as
+case-insensitive matching (`re-3`) — see `docs/skipped-items.md`.
+
+Lane status: the reference (Python) lane today, and the reason is the language
+surface, not a seam — `re` has none. The Zig backend refuses `Vec::clone`
+(`E008`), which the compiler calls on every compiled program, and the C99
+backend refuses `Vec<ReToken>` and every other `Vec<T>` this module walks.
+Neither gap is specific to `re`; both are the same gaps the other `Vec`-heavy
+modules meet.
 
 ## `selenium`
 

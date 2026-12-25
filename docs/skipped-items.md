@@ -48,6 +48,9 @@ and every ID stays accounted for.
 | http-1 | A socket a `std:http` request can be handed to, on every lane | The reference lane has two, and neither is shared. `stdlib/http_urllib.poly` borrows a client from the host (`__http_send`); `stdlib/http_socket.poly` writes HTTP/1.1 itself and asks the host only to open a connection, write bytes and read until EOF (`__tcp_exchange`). Both live in `backends/python/translator.py`. No other lane does. The native lane builds all three modules and its stubs fail honestly at the call, and the C99 backend refuses `stdlib/http.poly` itself (`Vec<Header>` is unsupported there) while the Zig lane cannot lower `String::chars()`, so neither can even build the module that would need the transport. The from-scratch transport decodes chunked bodies and refuses a reply that carries both `Content-Length` and chunked encoding; it adds its own stated gaps: TLS (so `https` is refused instead of downgraded), request bodies (`POST` refused by name) and redirects (returned, never followed). | Precondition: one host seam per remaining lane, with the same stated timeout and redirect policy; `HttpError::UnsupportedBackend` is what a lane returns until then. A TLS seam is a separate precondition for `https` on any lane. |
 | json-1 | `json::parse` and `json::stringify` use `stdlib/json.poly` | On the reference lane, `backends/python/translator.py` rewrites `json::parse`/`json::stringify` (and the `JSON::` aliases) straight to host helpers `_json_parse`/`_json_encode`, which call Python's `json` module before any bundled module is consulted. `stdlib/json.poly` is only a two-function stub and `json::` calls never reach it. The strict in-language parser is `stdlib/json_text.poly`, reachable as `json_text::`. | Precondition: resolve a declared `std:` module before the host JSON bridge, or migrate `json::` callers to `json_text::`; not done here because Python `json` accepts `NaN` and collapses duplicate keys, while `json_text` refuses the former and keeps the first of the latter. |
 | ret-1 | `return` inside a `match` arm in a nested value expression | Body blocks and arm expressions ending in `return` work when the `match` is a tail expression, a `let` initialiser, a `return` value, or a statement. When the `match` sits inside another value expression (for example a call argument or another arm's value), the reference lane compiles it as a Python lambda and `_translate_block_expr` refuses `return` with `E003: return cannot appear in a block expression`. | Precondition: hoist every value-position `match` to statements before translation, not only the `let`/tail/`return` forms; the Python lane cannot return out of an expression. |
+| re-1 | Character classes and anchors in `std:re` | The tokenizer has no `[` or `]` token and the atom parser has no anchor node, so a class would need a token kind that carries a set rather than one character (a range, a negation, and per-character membership at match time), and `^`/`$` would need the VM to know where the subject starts and ends instead of only where it is. Both are real additions to the instruction set, not spelling. | Precondition: an instruction that tests membership in a set, and a match-time notion of subject start/end; the parser, the program and the VM all carry it. |
+| re-2 | Named groups and backreferences in `std:re` | A name is a second way to address a slot, so `(?P<name>…)` needs a name table beside the numbered slots, and a backreference needs an instruction whose behaviour depends on a slot captured earlier in the *same* attempt — the current program has no instruction that reads a slot back into matching. | Precondition: a name table on `Regex`, and a match instruction that compares against text already captured in this attempt. |
+| re-3 | Flags (`(?i)` and friends) in `std:re` | Every comparison in the VM is exact, and case folding is not one comparison but a property of each character test, so a flag has to travel with the compiled program into every `char`/`any` instruction rather than being a parse-time rewrite. | Precondition: a match-time flag word carried by `Regex` and consulted by the character tests; `i` first, since `s` and `m` only matter once `.` and anchors (`re-1`) have their own semantics. |
 
 
 ## Audit, 2026-12-06
@@ -232,12 +235,13 @@ left a torn pair and `get`/`top_key` could read out of bounds. Both now clone
 the vectors, grow the copies, then publish both fields, so an injected OOM
 leaves the object unchanged. Pinned by `tests/test_fault_injection.py`.
 
-The remaining eighteen rows are the rows that need a representation the tree
+The remaining twenty-one rows are the rows that need a representation the tree
 does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175
-(native half), 177, 195, 229 (native half), 242, 243, 245, fuzz-1, defer-1 and
-sel-1, sel-3 and sel-4. Each one names that representation in its last column.
+(native half), 177, 195, 229 (native half), 242, 243, 245, fuzz-1, defer-1,
+sel-1, sel-3, sel-4, re-1, re-2 and re-3. Each one names that representation in
+its last column.
 
 The six lane- and backend-specific rows (zig-1, abi-1, abi-2, http-1, json-1,
 ret-1) are tracked in the `Lane- and backend-specific open items` section above
 and in `docs/backend_gaps.md` / `tools/abi_parity/suppressions.json`; they are
-not counted in the eighteen.
+not counted in the twenty-one.

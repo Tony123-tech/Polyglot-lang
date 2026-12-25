@@ -1,0 +1,900 @@
+// std:re — regular expressions, parsed and run by this language.
+//
+// No host regular expression library sits under this module. A pattern is
+// tokenized, parsed by a recursive-descent parser into a tree, compiled to a
+// flat instruction program, and run by a backtracking virtual machine — all of
+// it Polyglot. That is the point: `std:re` is also the worked example of what
+// the language can express without leaning on Python's `re`.
+//
+// Supported syntax (v0.1):
+//
+//   literal characters      abc
+//   concatenation           ab
+//   alternative             a|b
+//   repetition              a*   a+   a?
+//   grouping and capture    (ab)  the group's text is kept
+//   any character           a.c
+//   escapes                 \( \) \| \* \+ \? \, \. \\
+//
+// Absent on purpose (`re-1`..`re-3` in docs/skipped-items.md): character
+// classes `[a-z]`, anchors `^ $`, named groups, backreferences and flags.
+//
+// The engine is a backtracking VM over a Thompson-style program. `split` pushes
+// one branch onto an explicit stack and follows the other, so `?` and `*` read
+// in preference order (greedy), and the loop is iterative: a long subject
+// cannot exhaust the host's recursion limit, and a step budget turns a pattern
+// that never makes progress into an error instead of a hang.
+
+// -- internals ------------------------------------------------------------
+
+// Token kinds: 1 literal, 2 pipe, 3 lparen, 4 rparen, 5 star, 6 plus,
+// 7 question, 8 end of pattern, 9 dot.
+//
+// Node kinds: 1 literal, 2 concat, 3 alternative, 4 star, 5 plus, 6 question,
+// 7 group, 8 empty, 9 any.
+//
+// Opcodes: 1 char, 2 split, 3 jump, 4 save, 5 match, 6 any.
+
+struct ReToken {
+    kind: i64,
+    ch: String,
+}
+
+struct ReNode {
+    kind: i64,
+    a: i64,
+    b: i64,
+    group: i64,
+    ch: String,
+}
+
+struct ReInst {
+    op: i64,
+    a: i64,
+    b: i64,
+    ch: String,
+}
+
+struct ReFrame {
+    pc: i64,
+    sp: i64,
+    caps: Vec<i64>,
+}
+
+// -- tokenizer ------------------------------------------------------------
+
+fn re_is_meta(value: char) -> bool {
+    if value == '(' {
+        return true;
+    }
+    if value == ')' {
+        return true;
+    }
+    if value == '|' {
+        return true;
+    }
+    if value == '*' {
+        return true;
+    }
+    if value == '+' {
+        return true;
+    }
+    if value == '?' {
+        return true;
+    }
+    if value == '.' {
+        return true;
+    }
+    if value == '\\' {
+        return true;
+    }
+    return false;
+}
+
+fn re_tokenize(pattern: String) -> Result<Vec<ReToken>, String> {
+    let chars = pattern.chars();
+    let count = chars.len() as i64;
+    let mut toks: Vec<ReToken> = Vec::new();
+    let mut i: i64 = 0;
+    while i < count {
+        let value = chars[i as usize];
+        if value == '\\' {
+            if i + 1 >= count {
+                return Err("compile: a trailing backslash has nothing to escape".to_string());
+            }
+            let next = chars[(i + 1) as usize];
+            if re_is_meta(next) == false {
+                return Err(
+                    "compile: \\" + next.to_string() + " is not an escapable character".to_string(),
+                );
+            }
+            toks.push(ReToken { kind: 1, ch: next.to_string() });
+            i = i + 2;
+        } else if value == '(' {
+            toks.push(ReToken { kind: 3, ch: "(".to_string() });
+            i = i + 1;
+        } else if value == ')' {
+            toks.push(ReToken { kind: 4, ch: ")".to_string() });
+            i = i + 1;
+        } else if value == '|' {
+            toks.push(ReToken { kind: 2, ch: "|".to_string() });
+            i = i + 1;
+        } else if value == '*' {
+            toks.push(ReToken { kind: 5, ch: "*".to_string() });
+            i = i + 1;
+        } else if value == '+' {
+            toks.push(ReToken { kind: 6, ch: "+".to_string() });
+            i = i + 1;
+        } else if value == '?' {
+            toks.push(ReToken { kind: 7, ch: "?".to_string() });
+            i = i + 1;
+        } else if value == '.' {
+            toks.push(ReToken { kind: 9, ch: ".".to_string() });
+            i = i + 1;
+        } else {
+            toks.push(ReToken { kind: 1, ch: value.to_string() });
+            i = i + 1;
+        }
+    }
+    toks.push(ReToken { kind: 8, ch: "".to_string() });
+    return Ok(toks);
+}
+
+// -- parser ---------------------------------------------------------------
+
+struct ReParser {
+    toks: Vec<ReToken>,
+    nodes: Vec<ReNode>,
+    pos: i64,
+    groups: i64,
+    error: String,
+}
+
+impl ReParser {
+    fn peek(&self) -> i64 {
+        return self.toks[self.pos as usize].kind;
+    }
+
+    fn push_node(&mut self, kind: i64, a: i64, b: i64, group: i64, ch: String) -> i64 {
+        self.nodes.push(ReNode { kind: kind, a: a, b: b, group: group, ch: ch });
+        return (self.nodes.len() as i64) - 1;
+    }
+
+    fn expr(&mut self) -> i64 {
+        return self.alt();
+    }
+
+    fn alt(&mut self) -> i64 {
+        let mut left = self.concat();
+        while self.error.len() == 0 {
+            if self.peek() != 2 {
+                break;
+            }
+            self.pos = self.pos + 1;
+            let right = self.concat();
+            left = self.push_node(3, left, right, -1, "".to_string());
+        }
+        return left;
+    }
+
+    fn concat(&mut self) -> i64 {
+        let mut items: Vec<i64> = Vec::new();
+        while self.error.len() == 0 {
+            let kind = self.peek();
+            if kind == 8 {
+                break;
+            }
+            if kind == 2 {
+                break;
+            }
+            if kind == 4 {
+                break;
+            }
+            items.push(self.repeat_node());
+        }
+        if items.len() == 0 {
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
+        let mut acc = items[0];
+        let mut i: i64 = 1;
+        while i < items.len() as i64 {
+            acc = self.push_node(2, acc, items[i as usize], -1, "".to_string());
+            i = i + 1;
+        }
+        return acc;
+    }
+
+    fn repeat_node(&mut self) -> i64 {
+        let mut node = self.atom();
+        let mut running = true;
+        while running {
+            if self.error.len() > 0 {
+                running = false;
+            } else {
+                let kind = self.peek();
+                if kind == 5 {
+                    self.pos = self.pos + 1;
+                    node = self.push_node(4, node, -1, -1, "".to_string());
+                } else if kind == 6 {
+                    self.pos = self.pos + 1;
+                    node = self.push_node(5, node, -1, -1, "".to_string());
+                } else if kind == 7 {
+                    self.pos = self.pos + 1;
+                    node = self.push_node(6, node, -1, -1, "".to_string());
+                } else {
+                    running = false;
+                }
+            }
+        }
+        return node;
+    }
+
+    fn atom(&mut self) -> i64 {
+        let kind = self.peek();
+        if kind == 1 {
+            let ch = self.toks[self.pos as usize].ch.clone();
+            self.pos = self.pos + 1;
+            return self.push_node(1, -1, -1, -1, ch);
+        }
+        if kind == 9 {
+            self.pos = self.pos + 1;
+            return self.push_node(9, -1, -1, -1, "".to_string());
+        }
+        if kind == 3 {
+            self.pos = self.pos + 1;
+            let inner = self.expr();
+            if self.error.len() > 0 {
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            if self.peek() != 4 {
+                self.error = "compile: unbalanced parenthesis".to_string();
+                return self.push_node(8, -1, -1, -1, "".to_string());
+            }
+            self.pos = self.pos + 1;
+            self.groups = self.groups + 1;
+            return self.push_node(7, inner, -1, self.groups, "".to_string());
+        }
+        if kind == 4 {
+            self.error = "compile: unbalanced parenthesis".to_string();
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
+        if kind == 5 {
+            self.error = "compile: a repetition has nothing to repeat".to_string();
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
+        if kind == 6 {
+            self.error = "compile: a repetition has nothing to repeat".to_string();
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
+        if kind == 7 {
+            self.error = "compile: a repetition has nothing to repeat".to_string();
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
+        self.error = "compile: expected an expression".to_string();
+        return self.push_node(8, -1, -1, -1, "".to_string());
+    }
+}
+
+// -- program builder ------------------------------------------------------
+
+struct ReBuilder {
+    nodes: Vec<ReNode>,
+    insts: Vec<ReInst>,
+}
+
+impl ReBuilder {
+    fn emit(&mut self, op: i64, a: i64, b: i64, ch: String) -> i64 {
+        self.insts.push(ReInst { op: op, a: a, b: b, ch: ch });
+        return (self.insts.len() as i64) - 1;
+    }
+
+    fn here(&self) -> i64 {
+        return self.insts.len() as i64;
+    }
+
+    fn set_a(&mut self, pc: i64, value: i64) {
+        self.insts[pc as usize].a = value;
+    }
+
+    fn set_b(&mut self, pc: i64, value: i64) {
+        self.insts[pc as usize].b = value;
+    }
+
+    // Emits the node and every node under it, contiguously, and answers the
+    // first instruction. Contiguity is the invariant the VM relies on: a
+    // `char`/`any`/`save` falls through to `pc + 1`.
+    fn build(&mut self, idx: i64) -> i64 {
+        let kind = self.nodes[idx as usize].kind;
+        let a = self.nodes[idx as usize].a;
+        let b = self.nodes[idx as usize].b;
+        let group = self.nodes[idx as usize].group;
+        let ch = self.nodes[idx as usize].ch.clone();
+
+        if kind == 1 {
+            return self.emit(1, 0, 0, ch);
+        }
+        if kind == 9 {
+            return self.emit(6, 0, 0, "".to_string());
+        }
+        if kind == 8 {
+            let pc = self.emit(3, 0, 0, "".to_string());
+            self.set_a(pc, pc + 1);
+            return pc;
+        }
+        if kind == 2 {
+            let start = self.build(a);
+            self.build(b);
+            return start;
+        }
+        if kind == 3 {
+            let split = self.emit(2, 0, 0, "".to_string());
+            let left = self.build(a);
+            self.set_a(split, left);
+            let jump = self.emit(3, 0, 0, "".to_string());
+            let right = self.build(b);
+            self.set_b(split, right);
+            let end = self.here();
+            self.set_a(jump, end);
+            return split;
+        }
+        if kind == 4 {
+            let split = self.emit(2, 0, 0, "".to_string());
+            let body = self.here();
+            self.build(a);
+            self.emit(3, split, 0, "".to_string());
+            let end = self.here();
+            self.set_a(split, body);
+            self.set_b(split, end);
+            return split;
+        }
+        if kind == 5 {
+            let body = self.here();
+            self.build(a);
+            let split = self.emit(2, 0, 0, "".to_string());
+            let end = self.here();
+            self.set_a(split, body);
+            self.set_b(split, end);
+            return body;
+        }
+        if kind == 6 {
+            let split = self.emit(2, 0, 0, "".to_string());
+            let body = self.here();
+            self.build(a);
+            let end = self.here();
+            self.set_a(split, body);
+            self.set_b(split, end);
+            return split;
+        }
+        // kind == 7, a capture group
+        let slot = group * 2;
+        let save = self.emit(4, slot, 0, "".to_string());
+        let inner = self.build(a);
+        self.set_b(save, inner);
+        let save_end = self.emit(4, slot + 1, 0, "".to_string());
+        self.set_b(save_end, save_end + 1);
+        return save;
+    }
+}
+
+// -- match and regex ------------------------------------------------------
+
+pub struct Match {
+    from_pos: i64,
+    to_pos: i64,
+    bounds: Vec<i64>,
+    groups: i64,
+}
+
+impl Match {
+    pub fn start(&self) -> i64 {
+        return self.from_pos;
+    }
+
+    pub fn end(&self) -> i64 {
+        return self.to_pos;
+    }
+
+    pub fn length(&self) -> i64 {
+        return self.to_pos - self.from_pos;
+    }
+
+    pub fn group_count(&self) -> i64 {
+        return self.groups;
+    }
+
+    pub fn text(&self, source: String) -> String {
+        let chars = source.chars();
+        return slice_chars(chars, self.from_pos, self.to_pos);
+    }
+
+    // -1 when the group did not take part in this match.
+    pub fn group_start(&self, index: i64) -> i64 {
+        if index < 0 {
+            return -1;
+        }
+        if index > self.groups {
+            return -1;
+        }
+        return self.bounds[(index * 2) as usize];
+    }
+
+    pub fn group_end(&self, index: i64) -> i64 {
+        if index < 0 {
+            return -1;
+        }
+        if index > self.groups {
+            return -1;
+        }
+        return self.bounds[(index * 2 + 1) as usize];
+    }
+
+    pub fn group(&self, index: i64, source: String) -> Option<String> {
+        let from_pos = self.group_start(index);
+        let to_pos = self.group_end(index);
+        if from_pos < 0 {
+            let none: Option<String> = None;
+            return none;
+        }
+        if to_pos < 0 {
+            let none: Option<String> = None;
+            return none;
+        }
+        let chars = source.chars();
+        return Some(slice_chars(chars, from_pos, to_pos));
+    }
+}
+
+fn slice_chars(chars: Vec<char>, from_pos: i64, to_pos: i64) -> String {
+    if from_pos < 0 {
+        return "".to_string();
+    }
+    let count = chars.len() as i64;
+    let mut out = "".to_string();
+    let mut i = from_pos;
+    while i < to_pos {
+        if i < count {
+            out = out + chars[i as usize].to_string();
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// The replacement text of `sub_first`/`sub_all`: `$0`..`$9` insert a group,
+// anything else is copied. A `$` that is not followed by a group number is a
+// literal `$`, and a number past the last group stays literal too — silently
+// dropping either would hide a mistake in the replacement, not report it.
+fn digit_index(value: char) -> i64 {
+    if value == '0' {
+        return 0;
+    }
+    if value == '1' {
+        return 1;
+    }
+    if value == '2' {
+        return 2;
+    }
+    if value == '3' {
+        return 3;
+    }
+    if value == '4' {
+        return 4;
+    }
+    if value == '5' {
+        return 5;
+    }
+    if value == '6' {
+        return 6;
+    }
+    if value == '7' {
+        return 7;
+    }
+    if value == '8' {
+        return 8;
+    }
+    if value == '9' {
+        return 9;
+    }
+    return -1;
+}
+
+fn expand_replacement(
+    source: Vec<char>,
+    bounds: Vec<i64>,
+    groups: i64,
+    repl: String,
+) -> String {
+    let chars = repl.chars();
+    let count = chars.len() as i64;
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    while i < count {
+        let value = chars[i as usize];
+        if value != '$' {
+            out = out + value.to_string();
+            i = i + 1;
+        } else {
+            if i + 1 < count {
+                let index = digit_index(chars[(i + 1) as usize]);
+                if index >= 0 {
+                    if index <= groups {
+                        let from_pos = bounds[(index * 2) as usize];
+                        let to_pos = bounds[(index * 2 + 1) as usize];
+                        if from_pos >= 0 {
+                            if to_pos >= 0 {
+                                out = out + slice_chars(source.clone(), from_pos, to_pos);
+                            }
+                        }
+                    } else {
+                        out = out + "$".to_string();
+                        out = out + chars[(i + 1) as usize].to_string();
+                    }
+                    i = i + 2;
+                } else {
+                    out = out + "$".to_string();
+                    i = i + 1;
+                }
+            } else {
+                out = out + "$".to_string();
+                i = i + 1;
+            }
+        }
+    }
+    return out;
+}
+
+// -- the virtual machine --------------------------------------------------
+
+struct ReVm {
+    insts: Vec<ReInst>,
+    chars: Vec<char>,
+    slots: i64,
+    budget: i64,
+}
+
+impl ReVm {
+    // Runs the program anchored at `start`. The explicit stack holds the
+    // branches a `split` deferred, so the work is iterative and a long subject
+    // is a long loop rather than deep recursion.
+    fn run_at(&mut self, start: i64) -> Result<Option<Match>, String> {
+        let mut caps: Vec<i64> = Vec::new();
+        let mut fill: i64 = 0;
+        while fill < self.slots {
+            caps.push(-1);
+            fill = fill + 1;
+        }
+        let mut stack: Vec<ReFrame> = Vec::new();
+        stack.push(ReFrame { pc: 0, sp: start, caps: caps });
+        let count = self.chars.len() as i64;
+        let mut steps: i64 = 0;
+        while stack.len() > 0 {
+            let maybe = stack.pop();
+            let frame = maybe.unwrap();
+            let mut pc = frame.pc;
+            let mut sp = frame.sp;
+            let mut here = frame.caps;
+            let mut alive = true;
+            while alive {
+                steps = steps + 1;
+                if steps > self.budget {
+                    return Err(
+                        "runtime: the pattern needed more than the step budget on this subject"
+                            .to_string(),
+                    );
+                }
+                let op = self.insts[pc as usize].op;
+                if op == 1 {
+                    if sp < count {
+                        if self.chars[sp as usize].to_string() == self.insts[pc as usize].ch {
+                            sp = sp + 1;
+                            pc = pc + 1;
+                        } else {
+                            alive = false;
+                        }
+                    } else {
+                        alive = false;
+                    }
+                } else if op == 6 {
+                    if sp < count {
+                        sp = sp + 1;
+                        pc = pc + 1;
+                    } else {
+                        alive = false;
+                    }
+                } else if op == 2 {
+                    let deferred = ReFrame {
+                        pc: self.insts[pc as usize].b,
+                        sp: sp,
+                        caps: here.clone(),
+                    };
+                    stack.push(deferred);
+                    pc = self.insts[pc as usize].a;
+                } else if op == 3 {
+                    pc = self.insts[pc as usize].a;
+                } else if op == 4 {
+                    let slot = self.insts[pc as usize].a;
+                    here[slot as usize] = sp;
+                    pc = self.insts[pc as usize].b;
+                } else {
+                    here[1] = sp;
+                    let groups = (self.slots / 2) - 1;
+                    return Ok(Some(Match {
+                        from_pos: start,
+                        to_pos: sp,
+                        bounds: here,
+                        groups: groups,
+                    }));
+                }
+            }
+        }
+        let none: Option<Match> = None;
+        return Ok(none);
+    }
+}
+
+// -- the compiled pattern -------------------------------------------------
+
+pub struct Regex {
+    insts: Vec<ReInst>,
+    groups: i64,
+    budget: i64,
+}
+
+impl Regex {
+    fn slots(&self) -> i64 {
+        return (self.groups + 1) * 2;
+    }
+
+    fn vm(&self, chars: Vec<char>) -> ReVm {
+        return ReVm {
+            insts: self.insts.clone(),
+            chars: chars,
+            slots: self.slots(),
+            budget: self.budget,
+        };
+    }
+
+    // The first match starting at or after `from`, scanning left to right. The
+    // leftmost match wins even when a later start would match longer: that is
+    // what a reader expects of `find`, and it is why `+`/`*` are greedy inside
+    // one position rather than across positions.
+    fn search_from(&self, chars: Vec<char>, from: i64) -> Result<Option<Match>, String> {
+        let count = chars.len() as i64;
+        let mut start = from;
+        while start <= count {
+            let mut machine = self.vm(chars.clone());
+            let found = machine.run_at(start)?;
+            let mut missing = false;
+            match found {
+                Some(hit) => {
+                    return Ok(Some(hit));
+                }
+                None => {
+                    missing = true;
+                }
+            }
+            if missing {
+                start = start + 1;
+            }
+        }
+        let none: Option<Match> = None;
+        return Ok(none);
+    }
+
+    pub fn group_count(&self) -> i64 {
+        return self.groups;
+    }
+
+    pub fn is_match(&self, text: String) -> Result<bool, String> {
+        let found = self.search_from(text.chars(), 0)?;
+        match found {
+            Some(hit) => {
+                return Ok(true);
+            }
+            None => {
+                return Ok(false);
+            }
+        }
+    }
+
+    // Anchored at the start: the pattern must match at position 0.
+    pub fn re_match(&self, text: String) -> Result<Option<Match>, String> {
+        let chars = text.chars();
+        let mut machine = self.vm(chars);
+        return machine.run_at(0);
+    }
+
+    pub fn re_search(&self, text: String) -> Result<Option<Match>, String> {
+        return self.search_from(text.chars(), 0);
+    }
+
+    pub fn find_all(&self, text: String) -> Result<Vec<Match>, String> {
+        let chars = text.chars();
+        let count = chars.len() as i64;
+        let mut out: Vec<Match> = Vec::new();
+        let mut probe: i64 = 0;
+        while probe <= count {
+            let mut machine = self.vm(chars.clone());
+            let found = machine.run_at(probe)?;
+            let mut advanced = false;
+            match found {
+                Some(hit) => {
+                    let end = hit.to_pos;
+                    out.push(hit);
+                    // A zero-width match would match again at the same place
+                    // forever, so the scan steps over it.
+                    if end == probe {
+                        probe = probe + 1;
+                    } else {
+                        probe = end;
+                    }
+                    advanced = true;
+                }
+                None => {}
+            }
+            if advanced == false {
+                probe = probe + 1;
+            }
+        }
+        return Ok(out);
+    }
+
+    pub fn split(&self, text: String, max_split: Option<i64>) -> Result<Vec<String>, String> {
+        let mut limit: i64 = -1;
+        match max_split {
+            Some(value) => {
+                if value < 0 {
+                    return Err("invalid: the split limit cannot be negative".to_string());
+                }
+                limit = value;
+            }
+            None => {}
+        }
+        let chars = text.chars();
+        let count = chars.len() as i64;
+        let mut out: Vec<String> = Vec::new();
+        let mut tail: i64 = 0;
+        let mut probe: i64 = 0;
+        let mut cuts: i64 = 0;
+        while probe <= count {
+            if limit >= 0 {
+                if cuts >= limit {
+                    break;
+                }
+            }
+            let mut machine = self.vm(chars.clone());
+            let found = machine.run_at(probe)?;
+            let mut cut_here = false;
+            match found {
+                Some(hit) => {
+                    out.push(slice_chars(chars.clone(), tail, hit.from_pos));
+                    cuts = cuts + 1;
+                    tail = hit.to_pos;
+                    if hit.to_pos > probe {
+                        probe = hit.to_pos;
+                    } else {
+                        probe = probe + 1;
+                    }
+                    cut_here = true;
+                }
+                None => {}
+            }
+            if cut_here == false {
+                probe = probe + 1;
+            }
+        }
+        out.push(slice_chars(chars.clone(), tail, count));
+        return Ok(out);
+    }
+
+    pub fn sub_first(&self, text: String, repl: String) -> Result<String, String> {
+        let chars = text.chars();
+        let count = chars.len() as i64;
+        let found = self.search_from(chars.clone(), 0)?;
+        let mut out = "".to_string();
+        let mut replaced = false;
+        match found {
+            Some(hit) => {
+                out = out + slice_chars(chars.clone(), 0, hit.from_pos);
+                out = out + expand_replacement(
+                    chars.clone(),
+                    hit.bounds.clone(),
+                    hit.groups,
+                    repl.clone(),
+                );
+                out = out + slice_chars(chars.clone(), hit.to_pos, count);
+                replaced = true;
+            }
+            None => {}
+        }
+        if replaced == false {
+            out = text.clone();
+        }
+        return Ok(out);
+    }
+
+    pub fn sub_all(&self, text: String, repl: String) -> Result<String, String> {
+        let chars = text.chars();
+        let count = chars.len() as i64;
+        let mut out = "".to_string();
+        let mut tail: i64 = 0;
+        let mut probe: i64 = 0;
+        while probe <= count {
+            let mut machine = self.vm(chars.clone());
+            let found = machine.run_at(probe)?;
+            let mut hit_here = false;
+            match found {
+                Some(hit) => {
+                    out = out + slice_chars(chars.clone(), tail, hit.from_pos);
+                    out = out + expand_replacement(
+                        chars.clone(),
+                        hit.bounds.clone(),
+                        hit.groups,
+                        repl.clone(),
+                    );
+                    tail = hit.to_pos;
+                    if hit.to_pos > probe {
+                        probe = hit.to_pos;
+                    } else {
+                        probe = probe + 1;
+                    }
+                    hit_here = true;
+                }
+                None => {}
+            }
+            if hit_here == false {
+                probe = probe + 1;
+            }
+        }
+        out = out + slice_chars(chars.clone(), tail, count);
+        return Ok(out);
+    }
+}
+
+// -- compile --------------------------------------------------------------
+
+// `compile` with a smaller step budget. The budget exists so that a pattern
+// that can match nothing an unbounded number of times — `(a*)*` on a subject
+// with no `a` — reports `runtime:` instead of running forever; a caller that
+// wants that guarantee on a tighter deadline can shrink it.
+pub fn compile_with_budget(pattern: String, budget: i64) -> Result<Regex, String> {
+    if budget < 1000 {
+        return Err("invalid: the step budget must be at least 1000".to_string());
+    }
+    let compiled = compile(pattern)?;
+    return Ok(Regex {
+        insts: compiled.insts.clone(),
+        groups: compiled.groups,
+        budget: budget,
+    });
+}
+
+
+pub fn compile(pattern: String) -> Result<Regex, String> {
+    let tokens = re_tokenize(pattern)?;
+    let mut parser = ReParser {
+        toks: tokens,
+        nodes: Vec::new(),
+        pos: 0,
+        groups: 0,
+        error: "".to_string(),
+    };
+    let root = parser.expr();
+    if parser.error.len() > 0 {
+        return Err(parser.error.clone());
+    }
+    if parser.peek() != 8 {
+        let leftover = parser.toks[parser.pos as usize].ch.clone();
+        return Err("compile: unexpected " + leftover);
+    }
+    let nodes = parser.nodes.clone();
+    let groups = parser.groups;
+    let mut builder = ReBuilder { nodes: nodes, insts: Vec::new() };
+    let open = builder.emit(4, 0, 0, "".to_string());
+    let body = builder.build(root);
+    builder.set_b(open, body);
+    let close = builder.emit(4, 1, 0, "".to_string());
+    builder.set_b(close, close + 1);
+    builder.emit(5, 0, 0, "".to_string());
+    return Ok(Regex { insts: builder.insts, groups: groups, budget: 2000000 });
+}
