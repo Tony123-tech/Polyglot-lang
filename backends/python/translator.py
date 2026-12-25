@@ -3982,6 +3982,13 @@ _FS_HELPERS = frozenset(
         "__selenium_wait_css",
         "__selenium_query_all_css",
         "__selenium_query_all_css_in",
+        "__selenium_get_attr",
+        "__selenium_execute_js",
+        "__selenium_get_title",
+        "__selenium_scroll_to",
+        "__selenium_scroll_into_view",
+        "__selenium_clear",
+        "__selenium_wait_ready",
         "__selenium_click",
         "__selenium_send_keys",
         "__selenium_text",
@@ -4638,6 +4645,155 @@ def _host_selenium_query_all_css_in(
     return _Result.from_ok(_selenium_store_elements(owner, found))
 
 
+def _selenium_element_or_error(element_handle: int):
+    """(record, element, None) for a live element, or (None, None, error)."""
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return (
+            None,
+            None,
+            _selenium_error(
+                "detached", f"no open element for handle {int(element_handle)}"
+            ),
+        )
+    return owner, owner["elements"][int(element_handle)], None
+
+
+def _selenium_is_stale(error: Exception) -> bool:
+    """Whether a driver error means the element left the document."""
+    return type(error).__name__ == "StaleElementReferenceException"
+
+
+def _selenium_text_of(value) -> str:
+    """A JS result as text: strings as-is, null as "", anything else as JSON."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    import json
+
+    try:
+        return json.dumps(value)
+    except Exception:
+        return str(value)
+
+
+def _host_selenium_get_attr(element_handle: int, name: str) -> _Result:
+    """One DOM attribute of an element. A missing attribute is `element`."""
+    _, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    if not name:
+        return _selenium_error("invalid", "the attribute name is empty")
+    try:
+        value = element.get_dom_attribute(str(name))
+    except Exception as failure:
+        if _selenium_is_stale(failure):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"{name}: {failure}")
+    if value is None:
+        return _selenium_error("element", f"{name} is not an attribute of this element")
+    return _Result.from_ok(value)
+
+
+def _host_selenium_execute_js(handle: int, script: str, args: list) -> _Result:
+    """Run a script in the page and return its result as text."""
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not script.strip():
+        return _selenium_error("invalid", "the script is empty")
+    try:
+        result = record["driver"].execute_script(script, *[str(arg) for arg in args])
+    except Exception as error:
+        return _selenium_error("element", f"the script failed: {error}")
+    return _Result.from_ok(_selenium_text_of(result))
+
+
+def _host_selenium_get_title(handle: int) -> _Result:
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        return _Result.from_ok(record["driver"].title)
+    except Exception as error:
+        return _selenium_error("navigation", f"the title is unavailable: {error}")
+
+
+def _host_selenium_scroll_to(handle: int, x: int, y: int) -> _Result:
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        record["driver"].execute_script(
+            "window.scrollTo(arguments[0], arguments[1]);", int(x), int(y)
+        )
+    except Exception as error:
+        return _selenium_error("element", f"scrolling failed: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_scroll_into_view(element_handle: int) -> _Result:
+    _, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    try:
+        # Center the element: scrolling it to the top edge leaves a sticky
+        # header over it, and the click that follows lands on the header.
+        element.parent.execute_script(
+            "arguments[0].scrollIntoView({block: 'center'});", element
+        )
+    except Exception as failure:
+        if _selenium_is_stale(failure):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"scrolling failed: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_clear(element_handle: int) -> _Result:
+    _, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    try:
+        element.clear()
+    except Exception as failure:
+        if _selenium_is_stale(failure):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"clearing failed: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_ready(handle: int, timeout_ms: int) -> _Result:
+    """Wait until the document reports `complete`."""
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _, TimeoutException, _, _, _, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        WebDriverWait(record["driver"], seconds).until(
+            lambda driver: (
+                driver.execute_script("return document.readyState") == "complete"
+            )
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"the document was still loading after {int(timeout_ms)} ms"
+        )
+    except Exception as error:
+        return _selenium_error(
+            "navigation", f"the document state is unavailable: {error}"
+        )
+    return _Result.from_ok(None)
+
+
 def _selenium_element(element_handle: int):
     for record in _SELENIUM_BROWSERS.values():
         element = record["elements"].get(int(element_handle))
@@ -4748,6 +4904,13 @@ _FS_HOST_FUNCTIONS = {
     "__selenium_wait_css": _host_selenium_wait_css,
     "__selenium_query_all_css": _host_selenium_query_all_css,
     "__selenium_query_all_css_in": _host_selenium_query_all_css_in,
+    "__selenium_get_attr": _host_selenium_get_attr,
+    "__selenium_execute_js": _host_selenium_execute_js,
+    "__selenium_get_title": _host_selenium_get_title,
+    "__selenium_scroll_to": _host_selenium_scroll_to,
+    "__selenium_scroll_into_view": _host_selenium_scroll_into_view,
+    "__selenium_clear": _host_selenium_clear,
+    "__selenium_wait_ready": _host_selenium_wait_ready,
     "__selenium_click": _host_selenium_click,
     "__selenium_send_keys": _host_selenium_send_keys,
     "__selenium_text": _host_selenium_text,

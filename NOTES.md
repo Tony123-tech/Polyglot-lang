@@ -9242,3 +9242,22 @@ result mean two things:
 
 `Element` therefore carries the timeout it was found under, so a nested lookup
 inherits the browser's timeout instead of inventing a third default.
+
+v0.3 finished the verbs a real scrape needs — `get_title`, `execute_js`,
+`scroll_to`, `wait_page_ready`, and on the element `get_attribute`, `clear`,
+`scroll_into_view`. Seven seams, eighteen in all. Three things worth keeping:
+
+`execute_js` returns text, not a value. The language has no `Any`, so a script
+result is a string as-is, `null` as `""`, and anything else as JSON for
+`std:json_text`. Arguments go in as strings: a selector or a cookie name is what
+a script needs, and no DOM node crosses into a script because no seam type could
+carry one back out.
+
+`get_attribute` says `element` for an absent attribute rather than returning
+`""`. "The element has no `href`" and "the `href` is empty" are different
+answers, and a caller that cannot tell them apart writes a link with no target.
+
+`scroll_into_view` centers instead of scrolling to the top edge: a sticky header
+covers the top edge, and the click that follows lands on the header. The same
+class of bug as a batch lookup that says "none" when it means "not yet".
+

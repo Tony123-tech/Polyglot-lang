@@ -23,7 +23,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `http` | HTTP request/response shape, status classes and retry policy |
 | `http_urllib` | the reference lane's real transport for `http` |
 | `http_socket` | HTTP/1.1 written out by hand over a bare TCP seam |
-| `selenium` | drive a real browser: open, navigate, wait for a css selector, type, click (chrome, firefox, edge) |
+| `selenium` | drive a real browser: open, navigate, wait or batch-query by css selector, type, click, read attributes, run scripts, scroll (chrome, firefox, edge) |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -290,8 +290,8 @@ cannot build `std:http` at all (`http-1`).
 ## `selenium`
 
 `selenium` drives a real browser from Polyglot: it opens one, navigates, waits
-for a CSS selector, types into that element, clicks it, and reads the page or a
-PNG back. It is the one module in the library whose job is to control a program
+for a CSS selector, types into that element, clicks it, reads a DOM attribute,
+runs a script, scrolls, and reads the page or a PNG back. It is the one module in the library whose job is to control a program
 outside the process.
 
 ```poly
@@ -324,8 +324,14 @@ its own; `query_all_css_or_empty` is the same lookup with "none" spelled as an
 empty vector. An element also stores the timeout it was found under, so
 `element.query_all_css(".cell")` searches **inside** that element and inherits
 the browser's timeout — the same selector on a page with two tables answers with
-the rows of the one element the call was made on. `element` exposes `click`, `type_text` and `get_text`;
-`browser` exposes `get_html`, `screenshot_png` and `close_browser`. Closing twice
+the rows of the one element the call was made on. `element` exposes `click`,
+`type_text`, `get_text`, `get_attribute`, `clear` and `scroll_into_view`;
+`browser` exposes `get_title`, `execute_js`, `scroll_to`, `wait_page_ready`,
+`get_html`, `screenshot_png` and `close_browser`. `scroll_into_view` centers the
+element rather than scrolling it to the top edge, where a sticky header would sit
+over it and swallow the click that follows; `get_attribute` reports an absent
+attribute as `element` instead of an empty string, because "absent" and "empty"
+are different answers. Closing twice
 is allowed, so an error path may close before returning without the final close
 becoming a second failure. There is no `defer` to lean on: the statement is
 lexed but not lowered by the reference backend (`defer-1`), so a browser is a
@@ -350,7 +356,15 @@ second.
 failure still surfaces, so an empty vector means "the page was read and nothing
 matched", never "the call failed".
 
-The seam is eleven calls, all `Result`-shaped, and a handle is an integer index —
+`execute_js(script, args)` returns **text**, not a value of its own type: the
+language has no `Any`, so a script result is a string as-is, `null` as `""`, and
+anything else as JSON — hand a container to `std:json_text` rather than expecting
+this module to have a scripting type. Arguments are passed as strings, which is
+what a selector or a cookie name needs and what a DOM node deliberately cannot be
+(no element crosses into a script). A script that throws is `element`, never a
+panic.
+
+The seam is eighteen calls, all `Result`-shaped, and a handle is an integer index —
 never a pointer:
 
 ```text
@@ -367,6 +381,13 @@ __selenium_text(element)                           -> Result<String, String>
 __selenium_html(handle)                            -> Result<String, String>
 __selenium_screenshot(handle)                      -> Result<Vec<u8>, String>
 __selenium_quit(handle)                            -> Result<(), String>
+__selenium_get_attr(element, name)                 -> Result<String, String>
+__selenium_execute_js(handle, script, args)        -> Result<String, String>
+__selenium_get_title(handle)                       -> Result<String, String>
+__selenium_scroll_to(handle, x, y)                 -> Result<(), String>
+__selenium_scroll_into_view(element)               -> Result<(), String>
+__selenium_clear(element)                          -> Result<(), String>
+__selenium_wait_ready(handle, timeout_ms)          -> Result<(), String>
 ```
 
 A missing `selenium` package is a failed *call*, not an import error: the module
@@ -377,8 +398,8 @@ on what the module *asked* the browser to do (which url, which timeout in
 milliseconds, which element handle) and on every failure path, none of which a
 live browser can be made to produce on demand.
 
-What is deliberately absent: XPath and other selector strategies (`sel-1`),
-javascript, frames, alerts and tabs (`sel-3`), and Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
+What is deliberately absent: XPath and other selector strategies (`sel-1`), frames,
+alerts and tab switching (`sel-3`), and Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
 `backends/python/translator.py` and nowhere else.
 
 ## Notes

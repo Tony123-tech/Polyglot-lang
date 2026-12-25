@@ -7,7 +7,7 @@
 // underneath stays a thin translation of five verbs and a fake can stand in for
 // it in a test.
 //
-// The seam is eleven calls, each `Result`-shaped:
+// The seam is eighteen calls, each `Result`-shaped:
 //
 //   __selenium_open(kind, headless, width, height, timeout_ms, proxy)
 //       -> Result<i64, String>            a browser slot
@@ -18,6 +18,13 @@
 //       -> Result<Vec<i64>, String>       every match, as a snapshot
 //   __selenium_query_all_css_in(element, selector, timeout_ms)
 //       -> Result<Vec<i64>, String>       every match inside one element
+//   __selenium_get_attr(element, name)  -> Result<String, String>
+//   __selenium_execute_js(slot, script, args) -> Result<String, String>
+//   __selenium_get_title(slot)          -> Result<String, String>
+//   __selenium_scroll_to(slot, x, y)    -> Result<(), String>
+//   __selenium_scroll_into_view(element) -> Result<(), String>
+//   __selenium_clear(element)           -> Result<(), String>
+//   __selenium_wait_ready(slot, timeout_ms) -> Result<(), String>
 //   __selenium_click(element)             -> Result<(), String>
 //   __selenium_send_keys(element, text)   -> Result<(), String>
 //   __selenium_text(element)              -> Result<String, String>
@@ -46,7 +53,10 @@
 //   * a batch lookup is a snapshot: `query_all_css` waits for the first match
 //     and returns what existed at that moment, so a page that appends rows
 //     while it runs yields the rows present at the first one;
-//   * no javascript, no frames, no alerts, no tab switching (`sel-3`);
+//   * `execute_js` returns text, not a value of its own type: a script result is
+//     a value of unknown type and the language has no `Any`, so a string comes
+//     back as-is, `null` as "", and anything else as JSON for `std:json_text`;
+//   * no frames, no alerts, no tab switching (`sel-3`);
 //   * chrome, firefox and edge only; safari is not in the list (`sel-4`);
 //   * the reference lane only — the seam lives in `backends/python/translator.py`
 //     and nowhere else, and `selenium` is an optional host package, so a program
@@ -311,6 +321,53 @@ impl Browser {
         }
     }
 
+    // The title the browser reports for the current document.
+    pub fn get_title(&self) -> Result<String, String> {
+        return __selenium_get_title(self.slot);
+    }
+
+    // Run a script in the page. `args` are passed as strings; the result comes
+    // back as text — a string as-is, `null` as "", anything else as JSON, so a
+    // caller hands containers to `std:json_text` instead of this module
+    // pretending the language has a scripting type.
+    pub fn execute_js(
+        &self,
+        script: String,
+        args: Option<Vec<String>>,
+    ) -> Result<String, String> {
+        if script.trim().len() == 0 {
+            return Err("invalid: the script is empty".to_string());
+        }
+        let passed: Vec<String> = match args {
+            Some(values) => values,
+            None => Vec::new(),
+        };
+        return __selenium_execute_js(self.slot, script, passed);
+    }
+
+    // Scroll the window to an absolute point.
+    pub fn scroll_to(&self, x: i64, y: i64) -> Result<(), String> {
+        if x < 0 {
+            return Err("invalid: the x offset cannot be negative".to_string());
+        }
+        if y < 0 {
+            return Err("invalid: the y offset cannot be negative".to_string());
+        }
+        return __selenium_scroll_to(self.slot, x, y);
+    }
+
+    // Wait until the document reports itself complete.
+    pub fn wait_page_ready(&self) -> Result<(), String> {
+        return __selenium_wait_ready(self.slot, self.default_timeout_sec * 1000);
+    }
+
+    pub fn wait_page_ready_within(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return __selenium_wait_ready(self.slot, timeout_sec * 1000);
+    }
+
     pub fn get_html(&self) -> Result<String, String> {
         return sl_html(self.slot);
     }
@@ -354,6 +411,28 @@ impl Element {
 
     pub fn get_text(&self) -> Result<String, String> {
         return sl_text(self.slot);
+    }
+
+    // One DOM attribute, e.g. "href" or "src". An attribute the element does not
+    // carry is `element`, not an empty string: "absent" and "empty" differ.
+    pub fn get_attribute(&self, name: String) -> Result<String, String> {
+        let cleaned = name.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the attribute name is empty".to_string());
+        }
+        return __selenium_get_attr(self.slot, cleaned);
+    }
+
+    // Empty the field, the way a user selects all and deletes.
+    pub fn clear(&self) -> Result<(), String> {
+        return __selenium_clear(self.slot);
+    }
+
+    // Scroll this element to the middle of the viewport. Centering matters: an
+    // element scrolled to the top edge hides under a sticky header, and the
+    // click that follows lands on the header instead.
+    pub fn scroll_into_view(&self) -> Result<(), String> {
+        return __selenium_scroll_into_view(self.slot);
     }
 
     // Every descendant of this element that matches the selector. Scoping

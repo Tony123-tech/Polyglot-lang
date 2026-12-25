@@ -39,6 +39,23 @@ class FakeBrowser:
     children: dict[str, list[str]] = field(default_factory=dict)
     #: How many batch handles have been handed out.
     group_next: int = 0
+    #: `handle -> selector`, so an attribute can be looked up per element.
+    handle_selectors: dict[int, str] = field(default_factory=dict)
+    #: `selector -> {attribute: value}` for `get_attr`.
+    attrs: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: The document title, and the document's reported ready state.
+    title: str = "fake page"
+    #: `script -> result`, returned by `execute_js`.
+    scripts: dict[str, str] = field(default_factory=dict)
+    #: Scripts the page ran, with their arguments.
+    ran_scripts: list[tuple[str, list[str]]] = field(default_factory=list)
+    #: `(x, y)` pairs `scroll_to` was asked for.
+    scrolls: list[tuple[int, int]] = field(default_factory=list)
+    #: Element handles scrolled into view, and cleared, in order.
+    scrolled_into_view: list[int] = field(default_factory=list)
+    cleared: list[int] = field(default_factory=list)
+    #: Timeouts `wait_ready` was asked for, in milliseconds.
+    ready_waits: list[int] = field(default_factory=list)
     #: `url -> page source` returned by `get_html`.
     pages: dict[str, str] = field(default_factory=dict)
     #: Bytes returned by `screenshot_png`.
@@ -68,6 +85,13 @@ class FakeBrowser:
             "wait_css",
             "query_all_css",
             "query_all_css_in",
+            "get_attr",
+            "execute_js",
+            "get_title",
+            "scroll_to",
+            "scroll_into_view",
+            "clear",
+            "wait_ready",
             "click",
             "send_keys",
             "text",
@@ -120,7 +144,9 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err(fault, f"no element matched {selector!r}")
         if selector not in fake.elements:
             return err("timeout", f"no element matched {selector!r}")
-        return ok(100 + list(fake.elements).index(selector))
+        element_handle = 100 + list(fake.elements).index(selector)
+        fake.handle_selectors[element_handle] = selector
+        return ok(element_handle)
 
     def query_all_css(handle, selector, timeout_ms):
         fake.calls.append(("query_all_css", handle, selector, timeout_ms))
@@ -135,6 +161,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             fake.group_next += 1
             element_handle = 1000 + fake.group_next
             fake.group_texts[element_handle] = text
+            fake.handle_selectors[element_handle] = selector
             handles.append(element_handle)
         return ok(handles)
 
@@ -151,8 +178,70 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             fake.group_next += 1
             element_handle = 1000 + fake.group_next
             fake.group_texts[element_handle] = text
+            fake.handle_selectors[element_handle] = selector
             handles.append(element_handle)
         return ok(handles)
+
+    def get_attr(element, name):
+        fake.calls.append(("get_attr", element, name))
+        fault = fake._take_fault("get_attr")
+        if fault is not None:
+            return err(fault, f"{name} is not an attribute of this element")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        table = fake.attrs.get(fake.handle_selectors[element], {})
+        if name not in table:
+            return err("element", f"{name} is not an attribute of this element")
+        return ok(table[name])
+
+    def execute_js(handle, script, args):
+        fake.calls.append(("execute_js", handle, script, list(args)))
+        fault = fake._take_fault("execute_js")
+        if fault is not None:
+            return err(fault, "the script failed")
+        fake.ran_scripts.append((script, list(args)))
+        if script in fake.scripts:
+            return ok(fake.scripts[script])
+        return ok("")
+
+    def get_title(handle):
+        fake.calls.append(("get_title", handle))
+        fault = fake._take_fault("get_title")
+        if fault is not None:
+            return err(fault, "the title is unavailable")
+        return ok(fake.title)
+
+    def scroll_to(handle, x, y):
+        fake.calls.append(("scroll_to", handle, x, y))
+        fault = fake._take_fault("scroll_to")
+        if fault is not None:
+            return err(fault, "scrolling failed")
+        fake.scrolls.append((x, y))
+        return ok(None)
+
+    def scroll_into_view(element):
+        fake.calls.append(("scroll_into_view", element))
+        fault = fake._take_fault("scroll_into_view")
+        if fault is not None:
+            return err(fault, "scrolling failed")
+        fake.scrolled_into_view.append(element)
+        return ok(None)
+
+    def clear(element):
+        fake.calls.append(("clear", element))
+        fault = fake._take_fault("clear")
+        if fault is not None:
+            return err(fault, "clearing failed")
+        fake.cleared.append(element)
+        return ok(None)
+
+    def wait_ready(handle, timeout_ms):
+        fake.calls.append(("wait_ready", handle, timeout_ms))
+        fault = fake._take_fault("wait_ready")
+        if fault is not None:
+            return err(fault, "the document was still loading")
+        fake.ready_waits.append(timeout_ms)
+        return ok(None)
 
     def click(element):
         fake.calls.append(("click", element))
@@ -212,6 +301,13 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_wait_css"] = wait_css
     namespace["__selenium_query_all_css"] = query_all_css
     namespace["__selenium_query_all_css_in"] = query_all_css_in
+    namespace["__selenium_get_attr"] = get_attr
+    namespace["__selenium_execute_js"] = execute_js
+    namespace["__selenium_get_title"] = get_title
+    namespace["__selenium_scroll_to"] = scroll_to
+    namespace["__selenium_scroll_into_view"] = scroll_into_view
+    namespace["__selenium_clear"] = clear
+    namespace["__selenium_wait_ready"] = wait_ready
     namespace["__selenium_click"] = click
     namespace["__selenium_send_keys"] = send_keys
     namespace["__selenium_text"] = text

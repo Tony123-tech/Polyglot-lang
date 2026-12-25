@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from backends.python.translator import compile_rust
+from backends.python.translator import _Option, compile_rust
 from compiler.core.include_expander import load_program
 from tools.fault_injection.selenium_seam import FakeBrowser, install_into_namespace
 
@@ -54,6 +54,12 @@ def fake(namespace) -> FakeBrowser:
     browser = FakeBrowser(
         elements={"#search": "search box", "#go": "go"},
         groups={".item": ["first", "second", "third"]},
+        attrs={
+            "#search": {"name": "q", "placeholder": "Search"},
+            "#go": {"href": "/next"},
+        },
+        title="Example Domain",
+        scripts={"return document.title;": "Example Domain", "return 1 + 1;": "2"},
         pages={"http://example.test/": "<html><body>hello</body></html>"},
     )
     install_into_namespace(namespace, browser)
@@ -373,6 +379,132 @@ def test_query_all_css_or_empty_still_reports_other_errors(namespace, fake) -> N
     assert _error(browser.query_all_css_or_empty("")).startswith("invalid: ")
 
 
+def test_get_title_reads_the_document_title(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.get_title().unwrap() == "Example Domain"
+
+
+def test_get_title_reports_a_closed_browser(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.queue_fault("get_title", "detached")
+    assert _error(browser.get_title()).startswith("detached: ")
+
+
+def test_execute_js_returns_the_script_result(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.execute_js("return document.title;", _Option.none()).unwrap() == (
+        "Example Domain"
+    )
+
+
+def test_execute_js_passes_no_arguments_when_none(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.execute_js("return 1 + 1;", _Option.none()).unwrap()
+    assert fake.calls[-1] == ("execute_js", 1, "return 1 + 1;", [])
+
+
+def test_execute_js_forwards_arguments_in_order(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.execute_js(
+        "return arguments[0] + arguments[1];",
+        _Option.some(["a", "b"]),
+    ).unwrap()
+    assert fake.calls[-1] == (
+        "execute_js",
+        1,
+        "return arguments[0] + arguments[1];",
+        ["a", "b"],
+    )
+
+
+def test_execute_js_refuses_an_empty_script(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(browser.execute_js("   ", _Option.none())).startswith("invalid: ")
+    assert [call for call in fake.calls if call[0] == "execute_js"] == []
+
+
+def test_execute_js_reports_a_failing_script(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.queue_fault("execute_js", "element")
+    assert _error(browser.execute_js("throw 1;", _Option.none())).startswith(
+        "element: "
+    )
+
+
+def test_scroll_to_forwards_the_point(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.scroll_to(0, 1200).unwrap()
+    assert fake.scrolls == [(0, 1200)]
+
+
+def test_scroll_to_refuses_a_negative_point(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(browser.scroll_to(-1, 0)).startswith("invalid: ")
+    assert _error(browser.scroll_to(0, -5)).startswith("invalid: ")
+    assert fake.scrolls == []
+
+
+def test_wait_page_ready_uses_the_browser_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.wait_page_ready().unwrap()
+    assert fake.ready_waits == [15000]
+
+
+def test_wait_page_ready_within_uses_its_own(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.wait_page_ready_within(4).unwrap()
+    assert fake.ready_waits == [4000]
+    assert _error(browser.wait_page_ready_within(0)).startswith("invalid: ")
+
+
+def test_wait_page_ready_reports_a_page_that_never_finishes(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.queue_fault("wait_ready", "timeout")
+    assert _error(browser.wait_page_ready()).startswith("timeout: ")
+
+
+def test_get_attribute_reads_one_attribute(namespace, fake) -> None:
+    browser = _open(namespace)
+    link = browser.wait_for_css("#go").unwrap()
+    assert link.get_attribute("href").unwrap() == "/next"
+
+
+def test_get_attribute_reports_an_absent_attribute(namespace, fake) -> None:
+    browser = _open(namespace)
+    link = browser.wait_for_css("#go").unwrap()
+    message = _error(link.get_attribute("data-absent"))
+    assert message.startswith("element: "), message
+    assert "data-absent" in message
+
+
+def test_get_attribute_refuses_an_empty_name(namespace, fake) -> None:
+    browser = _open(namespace)
+    link = browser.wait_for_css("#go").unwrap()
+    assert _error(link.get_attribute("  ")).startswith("invalid: ")
+    assert [call for call in fake.calls if call[0] == "get_attr"] == []
+
+
+def test_get_attribute_reports_a_detached_element(namespace, fake) -> None:
+    browser = _open(namespace)
+    link = browser.wait_for_css("#go").unwrap()
+    fake.queue_fault("get_attr", "detached")
+    assert _error(link.get_attribute("href")).startswith("detached: ")
+
+
+def test_element_clear_reaches_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    box.clear().unwrap()
+    assert fake.cleared == [100]
+
+
+def test_element_scroll_into_view_reaches_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    box.scroll_into_view().unwrap()
+    assert fake.scrolled_into_view == [100]
+
+
 def test_get_html_returns_the_page(namespace, fake) -> None:
     browser = _open(namespace)
     browser.navigate_to("http://example.test/").unwrap()
@@ -477,7 +609,7 @@ def _run_program(tmp_path: Path, body: str) -> list[str]:
 def test_real_seam_reports_a_missing_browser_instead_of_hanging(tmp_path) -> None:
     lines = _run_program(
         tmp_path,
-        '    let opened = selenium::open_browser("chrome".to_string());\n'
+        '    let opened = selenium::open_browser("chrome");\n'
         "    match opened {\n"
         "        Ok(br) => {\n"
         '            println!("opened");\n'
@@ -496,7 +628,7 @@ def test_real_seam_reports_a_missing_browser_instead_of_hanging(tmp_path) -> Non
 def test_real_seam_refuses_an_unknown_browser_without_starting_one(tmp_path) -> None:
     lines = _run_program(
         tmp_path,
-        '    let opened = selenium::open_browser("netscape".to_string());\n'
+        '    let opened = selenium::open_browser("netscape");\n'
         "    match opened {\n"
         '        Ok(_br) => { println!("accepted"); }\n'
         '        Err(problem) => { println!("{}", selenium::error_kind(problem)); }\n'
