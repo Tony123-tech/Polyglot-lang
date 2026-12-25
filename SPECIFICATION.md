@@ -2549,8 +2549,8 @@ As recorded in this session, under Python 3.14.8:
   v0.3 (named groups, `(?:…)`, the shorthand classes, the `x` flag, `sub_n`,
   `split_keep`, `ReCache`, `trace` and the literal prefix) came after that, and
   the 23 cases of `std:re` v0.4 (counted repetition, backreferences and the
-  group-numbering fix) came after those, so this tree selects 6,288 cases (7,161
-  collected);
+  group-numbering fix) came after those, and the ten selenium cases in `426caa9`
+  after that, so this tree selects 6,298 cases (7,171 collected);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by

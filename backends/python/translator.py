@@ -18851,7 +18851,9 @@ def _host_selenium_pause(handle, milliseconds):
     if record is None:
         return _selenium_error("detached", f"no open browser for handle {int(handle)}")
     try:
-        _selenium_action_chain(record["driver"]).pause(max(0, int(milliseconds)) / 1000.0).perform()
+        _selenium_action_chain(record["driver"]).pause(
+            max(0, int(milliseconds)) / 1000.0
+        ).perform()
     except Exception as error:
         return _selenium_error("element", f"pause: {error}")
     return _Result.from_ok(None)
