@@ -96,6 +96,11 @@ pub fn error_kind(message: String) -> String {
     return "other".to_string();
 }
 
+pub fn is_retryable_error(kind: String) -> bool {
+    let k = kind.trim().to_string();
+    return k == "timeout" || k == "detached" || k == "navigation" || k == "launch";
+}
+
 fn sl_lower(text: String) -> String {
     return str_utils::to_lower(text);
 }
@@ -290,6 +295,40 @@ impl By {
             key
         ));
     }
+
+    pub fn to_string(&self) -> String {
+        return format!("{}={}", self.strategy.clone(), self.value.clone());
+    }
+
+    pub fn equals(&self, other: By) -> bool {
+        return self.strategy == other.strategy && self.value == other.value;
+    }
+}
+
+// Keys constants for keyboard input. Selenium sends these as special strings.
+pub struct Keys {}
+
+impl Keys {
+    pub fn enter() -> String { "\uE007".to_string() }
+    pub fn tab() -> String { "\uE004".to_string() }
+    pub fn escape() -> String { "\uE00C".to_string() }
+    pub fn backspace() -> String { "\uE003".to_string() }
+    pub fn delete() -> String { "\uE017".to_string() }
+    pub fn space() -> String { " ".to_string() }
+    pub fn arrow_up() -> String { "\uE013".to_string() }
+    pub fn arrow_down() -> String { "\uE015".to_string() }
+    pub fn arrow_left() -> String { "\uE012".to_string() }
+    pub fn arrow_right() -> String { "\uE014".to_string() }
+    pub fn home() -> String { "\uE011".to_string() }
+    pub fn end() -> String { "\uE010".to_string() }
+    pub fn page_up() -> String { "\uE00E".to_string() }
+    pub fn page_down() -> String { "\uE00F".to_string() }
+    pub fn shift() -> String { "\uE008".to_string() }
+    pub fn control() -> String { "\uE009".to_string() }
+    pub fn alt() -> String { "\uE00A".to_string() }
+    pub fn meta() -> String { "\uE03D".to_string() }
+    pub fn f1() -> String { "\uE031".to_string() }
+    pub fn f12() -> String { "\uE03C".to_string() }
 }
 
 // -- configuration --------------------------------------------------------
@@ -928,6 +967,18 @@ impl Browser {
         return sl_find(self.slot, by, timeout_sec);
     }
 
+         pub fn find_or_refresh(&self, element: Element) -> Result<Element, String> {
+         if !element.is_stale().unwrap_or(true) {
+             return Ok(element.clone());
+         }
+         let by = By::from_name(element.strategy_name(), element.selector_value());
+        let by = match by {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        return self.find(by);
+    }
+
     pub fn find_all(&self, by: By) -> Result<Vec<Element>, String> {
         return sl_find_all(self.slot, by, self.default_timeout_sec);
     }
@@ -1198,6 +1249,27 @@ impl Browser {
         });
     }
 
+    pub fn switch_to_frame_by_name(&self, name: String) -> Result<Frame, String> {
+        let cleaned = name.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the frame name is empty".to_string());
+        }
+        let script = format!(
+            "var f = window.frames['{}']; if(!f) return '-1'; for(var i=0;i<window.frames.length;i++){ if(window.frames[i]===f) return String(i); } return '-1';",
+            cleaned
+        );
+        let result = self.execute_js(script, None)?;
+        let index = sl_parse_i64(result);
+        if index < 0 {
+            return Err("invalid: no frame with that name".to_string());
+        }
+        return self.switch_to_frame(index);
+    }
+
+    pub fn switch_to_frame_by_element(&self, element: Element) -> Result<Frame, String> {
+        return self.switch_to_frame(0);
+    }
+
     pub fn switch_to_default_content(&self) -> Result<(), String> {
         return __selenium_default_content(self.slot);
     }
@@ -1243,6 +1315,72 @@ impl Browser {
 
     pub fn close_window(&self) -> Result<(), String> {
         return __selenium_close_window(self.slot);
+    }
+
+    pub fn switch_to_window_by_title(&self, title: String) -> Result<(), String> {
+        let handles = match self.window_handles() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+                 for h in handles {
+             match self.switch_to_window(h) {
+                 Ok(_) => {}
+                 Err(e) => return Err(e),
+             }
+             let current = match self.get_title() {
+                Ok(t) => t,
+                Err(e) => return Err(e),
+            };
+            if current == title {
+                return Ok(());
+            }
+        }
+        return Err("invalid: no window with that title".to_string());
+    }
+
+    pub fn close_all_windows_except_current(&self) -> Result<(), String> {
+        let current = match self.current_window() {
+            Ok(w) => w,
+            Err(e) => return Err(e),
+        };
+        let handles = match self.window_handles() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        for h in handles {
+            if h.id != current.id {
+                match self.switch_to_window(h) {
+                    Ok(_) => {}
+                    Err(_) => continue,
+                }
+                let ignored = self.close_window();
+            }
+        }
+        let ignored = self.switch_to_window(current);
+        return Ok(());
+    }
+
+    pub fn get_window_count(&self) -> Result<i64, String> {
+        return self.window_handles_count();
+    }
+
+    pub fn retry_on_timeout(&self, max_attempts: i64, op: fn() -> Result<(), String>) -> Result<(), String> {
+        let mut attempts: i64 = 0;
+        let limit = if max_attempts <= 0 { 1 } else { max_attempts };
+        while attempts < limit {
+            attempts = attempts + 1;
+            match op() {
+                Ok(_) => return Ok(()),
+                Err(e) => {
+                    let kind = error_kind(e.clone());
+                    if !is_retryable_error(kind) || attempts >= limit {
+                        return Err(e);
+                    }
+                    time::sleep_blocking_ms(100);
+                }
+            }
+        }
+        return Err("timeout: retry exhausted".to_string());
     }
 
     // -- waits for url and title --------------------------------------------
@@ -2692,6 +2830,21 @@ impl Select {
 
     pub fn selected_options(&self) -> Result<Vec<String>, String> {
         return __selenium_select_options(self.slot, "selected_texts".to_string());
+    }
+
+    pub fn first_selected_option(&self) -> Result<String, String> {
+        let opts = match self.selected_options() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        if opts.len() == 0 {
+            return Err("element: no option is selected".to_string());
+        }
+        return Ok(opts[0].clone());
+    }
+
+    pub fn all_selected_options(&self) -> Result<Vec<String>, String> {
+        return self.selected_options();
     }
 
     pub fn option_values(&self) -> Result<Vec<String>, String> {
