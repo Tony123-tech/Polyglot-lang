@@ -133,6 +133,55 @@ fn main() -> i64 {
     assert namespace["main"]() == 10
 
 
+def test_static_struct_literal_with_multiple_i64_fields_runs() -> None:
+    source = """
+struct Point { x: i64, y: i64 }
+fn main() -> i64 {
+    let p: Point = Point { x: 7, y: 5 };
+    let q: Point = Point { x: p.x + 1, y: p.y * 2 };
+    p.x + p.y + q.x + q.y
+}
+"""
+    namespace = _compile(source)
+    assert namespace["main"]() == 30
+
+
+def test_static_nested_struct_field_access_is_specialized() -> None:
+    source = """
+struct Inner { x: i64, y: i64 }
+struct Outer { inner: Inner, z: i64 }
+fn main() -> i64 {
+    let o: Outer = Outer { inner: Inner { x: 3, y: 4 }, z: 5 };
+    o.inner.x + o.inner.y + o.z
+}
+"""
+    namespace = _compile(source)
+    assert namespace["main"]() == 12
+
+
+def test_static_struct_field_access_has_no_struct_in_wat() -> None:
+    """Static structs specialize away before WAT emission; no struct ABI is emitted."""
+    source = """
+struct Point { x: i64, y: i64 }
+fn main() -> i64 {
+    let p: Point = Point { x: 7, y: 5 };
+    p.x * 10 + p.y
+}
+"""
+    wat = WasmCodegen().generate(parse(lex(source)))
+    assert "Point" not in wat
+    assert "i64.mul" in wat
+    assert "i64.add" in wat
+
+
+def test_dynamic_struct_parameter_still_raises_structured_e003() -> None:
+    source = "struct Point { x: i64, y: i64 }\nfn get(p: Point) -> i64 { p.x + p.y }"
+    with pytest.raises(WasmUnsupportedError) as info:
+        WasmCodegen().generate(parse(lex(source)))
+    assert "unsupported parameter type 'Point'" in str(info.value)
+    assert info.value.line == 2
+
+
 def test_build_writes_wat_file(tmp_path, capsys) -> None:
     from api.cli import main
 

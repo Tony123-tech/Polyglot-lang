@@ -653,3 +653,69 @@ def test_zig_generator_source_guards_architecture_and_stack() -> None:
     assert "this target is unsupported" in generated
     assert "PgStackGuard" in generated
     assert "generator guard page" in generated
+
+
+def test_native_codegen_lowers_generator_to_polyglot_carrier() -> None:
+    from backends.rust.codegen import RustCodegen
+
+    rust = RustCodegen(module_name="polyglot_native").generate(parse(lex(GENERATOR)))
+    assert "fn numbers(mut n: i64) -> PolyglotGenerator<i64>" in rust
+    assert "__poly_generator::<i64, _>" in rust
+    assert "#[pyfunction]\nfn numbers" not in rust
+    assert "wrap_pyfunction!(numbers" not in rust
+    assert "wrap_pyfunction!(main" in rust
+    assert "struct PolyglotGenerator<T>" in rust
+
+
+def test_native_codegen_lowers_yield_from_and_send() -> None:
+    from backends.rust.codegen import RustCodegen
+
+    rust = RustCodegen(module_name="polyglot_native").generate(parse(lex(FORWARD_SEND)))
+    assert "fn outer() -> PolyglotGenerator<i64>" in rust
+    assert "__gen_delegate.resume()" in rust
+    assert "__gen_delegate.send(__gen_sent)" in rust
+    assert "wrap_pyfunction!(outer" not in rust
+
+
+def test_native_codegen_generator_inside_method_is_refused() -> None:
+    from backends.errors import UnsupportedNativePatternError
+    from backends.rust.codegen import RustCodegen
+
+    source = """
+struct Counter { n: i64 }
+impl Counter {
+    fn numbers() -> Iterator<i64> {
+        yield 1;
+    }
+}
+fn main() -> i64 { 0 }
+"""
+    with pytest.raises(UnsupportedNativePatternError, match="generator method"):
+        RustCodegen(module_name="polyglot_native").generate(parse(lex(source)))
+
+
+@pytest.mark.native
+def test_native_generator_runs() -> None:
+    assert _run("native", GENERATOR) == 3
+
+
+@pytest.mark.native
+def test_native_yield_from_runs() -> None:
+    assert _run("native", YIELD_FROM) == 330
+
+
+@pytest.mark.native
+def test_native_resume_and_send_run() -> None:
+    assert _run("native", SEND_AND_RESUME) == 30
+
+
+@pytest.mark.native
+def test_native_yield_from_forwards_send() -> None:
+    assert _run("native", FORWARD_SEND) == 16
+
+
+@pytest.mark.native
+def test_native_generator_is_lazy_and_string_generator_roundtrips() -> None:
+    assert _run("native", INFINITE) == 6
+    assert _run("native", STRING_GENERATOR) == 3
+    assert _run("native", SCALAR_GENERATOR) == 7

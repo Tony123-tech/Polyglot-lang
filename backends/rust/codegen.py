@@ -201,6 +201,8 @@ from compiler.core.ast_nodes import (
     UseDecl,
     While,
     WhileLet,
+    Yield,
+    YieldFrom,
     is_i64_type,
     is_isize_type,
     is_usize_type,
@@ -1969,6 +1971,129 @@ fn pg_mask_count<const N: usize>(m: [bool; N]) -> i64 {
     }
     n
 }
+
+#[allow(dead_code)]
+struct PolyglotGenerator<T> {
+    out: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Option<T>>>>,
+    input: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<Option<T>>>>,
+    handle: std::cell::RefCell<Option<std::thread::JoinHandle<()>>>,
+    started: std::cell::Cell<bool>,
+    finished: std::cell::Cell<bool>,
+}
+
+#[allow(dead_code)]
+impl<T: Default + Send + 'static> PolyglotGenerator<T> {
+    fn __poly_receive(&self) -> Option<T> {
+        let received = {
+            let out = self.out.borrow();
+            match out.as_ref() {
+                Some(receiver) => receiver.recv().ok().flatten(),
+                None => None,
+            }
+        };
+        if received.is_none() {
+            self.finished.set(true);
+            self.out.borrow_mut().take();
+            self.input.borrow_mut().take();
+        }
+        received
+    }
+
+    fn resume(&self) -> Option<T> {
+        if self.finished.get() {
+            return None;
+        }
+        if self.started.get() {
+            let sent = {
+                let input = self.input.borrow();
+                match input.as_ref() {
+                    Some(sender) => sender.send(None).is_ok(),
+                    None => false,
+                }
+            };
+            if !sent {
+                self.finished.set(true);
+                return None;
+            }
+        } else {
+            self.started.set(true);
+        }
+        self.__poly_receive()
+    }
+
+    fn send(&self, value: T) -> Option<T> {
+        if self.finished.get() {
+            return None;
+        }
+        if self.started.get() {
+            let sent = {
+                let input = self.input.borrow();
+                match input.as_ref() {
+                    Some(sender) => sender.send(Some(value)).is_ok(),
+                    None => false,
+                }
+            };
+            if !sent {
+                self.finished.set(true);
+                return None;
+            }
+        } else {
+            self.started.set(true);
+        }
+        self.__poly_receive()
+    }
+}
+
+impl<T> Drop for PolyglotGenerator<T> {
+    fn drop(&mut self) {
+        self.input.borrow_mut().take();
+        self.out.borrow_mut().take();
+        if let Some(handle) = self.handle.borrow_mut().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl<T: Default + Send + 'static> std::iter::Iterator for PolyglotGenerator<T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        self.resume()
+    }
+}
+
+impl<T: Default + Send + 'static> IntoIterator for PolyglotGenerator<T> {
+    type Item = T;
+    type IntoIter = PolyglotGenerator<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self
+    }
+}
+
+#[allow(dead_code)]
+fn __poly_generator<T, F>(body: F) -> PolyglotGenerator<T>
+where
+    T: Default + Send + 'static,
+    F: FnOnce(
+            std::sync::mpsc::SyncSender<Option<T>>,
+            std::sync::mpsc::Receiver<Option<T>>,
+        ) + Send
+        + 'static,
+{
+    let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<Option<T>>(0);
+    let (in_tx, in_rx) = std::sync::mpsc::sync_channel::<Option<T>>(0);
+    let handle = std::thread::spawn(move || {
+        body(out_tx, in_rx);
+    });
+    PolyglotGenerator {
+        out: std::cell::RefCell::new(Some(out_rx)),
+        input: std::cell::RefCell::new(Some(in_tx)),
+        handle: std::cell::RefCell::new(Some(handle)),
+        started: std::cell::Cell::new(false),
+        finished: std::cell::Cell::new(false),
+    }
+}
 """
 
 
@@ -2268,6 +2393,7 @@ class RustCodegen:
         self._match_error_type = None
         self._typed_result_vars = {}
         self.borrow_state_types = set()
+        self._generator_element_type = None
 
         from compiler.analysis.termination import check_program
 
@@ -2706,6 +2832,20 @@ class RustCodegen:
             fn, proven_terminating=getattr(self, "_proven_terminating", None)
         )
         self.set_origin(fn)
+        if (
+            fn.ret is not None
+            and isinstance(fn.ret, TypeName)
+            and fn.ret.name in {"Iterator", "Generator"}
+        ):
+            if as_method:
+                raise UnsupportedNativePatternError(
+                    f"generator method '{fn.name}' is not supported on the native lane",
+                    fn.line,
+                    fn.col,
+                    getattr(fn, "span", None),
+                )
+            self._generate_generator_fn(fn)
+            return
         if fn.body is None and fn.abi is not None and not as_method:
             # A foreign declaration (SPEC 8.23.15): declare the symbol, do not
             # define it. Resolution is the linker's business.
@@ -3617,7 +3757,9 @@ class RustCodegen:
             self.emit_let(stmt)
         elif isinstance(stmt, ExprStmt):
             expr = stmt.expr
-            if isinstance(expr, IfExpr):
+            if isinstance(expr, Yield):
+                self.emit(self._gen_yield_expr(expr, statement=True) + ";")
+            elif isinstance(expr, IfExpr):
                 self._emit_if(expr, as_stmt=True)
             elif isinstance(expr, IfLet):
                 self._emit_if_let(expr)
@@ -4756,7 +4898,21 @@ class RustCodegen:
 
         A `Result<T, E>` only exposes `T`: `E` becomes a `PyErr` at the
         boundary, so a payload enum in error position does not block export.
+        A generator return type stays a Rust-side `PolyglotGenerator<T>`; PyO3
+        has no converter for it. A reference parameter stays Rust-side unless
+        its type is one PyO3 can extract by reference (`&str`, `&String`,
+        `&Vec<T>`), so `&mut i64` is not exported.
         """
+        if isinstance(fn.ret, TypeName) and fn.ret.name in {"Iterator", "Generator"}:
+            return False
+        for param in fn.params:
+            ty = param.ty
+            if not isinstance(ty, TypeRef):
+                continue
+            inner = ty.inner
+            name = inner.name if isinstance(inner, TypeName) else None
+            if ty.mutable or name not in {"String", "str", "Vec"}:
+                return False
         if any(
             self._mentions_payload_enum(param.ty)
             for param in fn.params
@@ -4767,6 +4923,118 @@ class RustCodegen:
         if isinstance(ret, TypeName) and ret.name == "Result" and len(ret.args) == 2:
             ret = ret.args[0]
         return not (ret is not None and self._mentions_payload_enum(ret))
+
+    def _generate_generator_fn(self, fn: FnDecl) -> None:
+        """Emit a generator function over the thread-backed carrier."""
+        if fn.generics:
+            raise UnsupportedNativePatternError(
+                f"generic generator '{fn.name}' is not supported on the native lane",
+                fn.line,
+                fn.col,
+                getattr(fn, "span", None),
+            )
+        args = getattr(fn.ret, "args", None) or []
+        if not args:
+            raise TranslateError(
+                f"generator '{fn.name}' must name an element type",
+                fn.line,
+                fn.col,
+            )
+        if isinstance(args[0], TypeTuple):
+            raise UnsupportedNativePatternError(
+                f"tuple generator elements in '{fn.name}' are not supported on the native lane",
+                fn.line,
+                fn.col,
+                getattr(fn, "span", None),
+            )
+        element = self.type_to_rust(args[0])
+        params = ", ".join(self.param_to_rust(param) for param in fn.params)
+        visibility = "pub " if fn.is_pub and self._module_depth > 0 else ""
+        self.emit(
+            f"{visibility}fn {fn.name}({params}) -> PolyglotGenerator<{element}> {{"
+        )
+        self.indent()
+        self.emit(f"__poly_generator::<{element}, _>(move |__gen_out, __gen_in| {{")
+        self.indent()
+        previous_element = self._generator_element_type
+        previous_return = self._current_return_type
+        self._generator_element_type = element
+        self._current_return_type = "Iterator"
+        try:
+            if fn.body is None:
+                self.emit("()")
+            else:
+                for stmt in fn.body.stmts:
+                    self.generate_stmt(stmt)
+                if fn.body.tail is not None:
+                    self.set_origin(fn.body.tail)
+                    if isinstance(fn.body.tail, IfExpr):
+                        self._emit_if(fn.body.tail, as_stmt=True)
+                    else:
+                        self.emit(f"{self.expr_to_rust(fn.body.tail)};")
+        finally:
+            self._generator_element_type = previous_element
+            self._current_return_type = previous_return
+        self.dedent()
+        self.emit("});")
+        self.dedent()
+        self.emit("}")
+        self.emit()
+
+    def _gen_yield_expr(self, e: Yield, *, statement: bool = False) -> str:
+        element = self._generator_element_type
+        if element is None:
+            raise TranslateError(
+                "`yield` is only supported inside a native generator", e.line, e.col
+            )
+        value = self.expr_to_rust(e.value) if e.value is not None else "()"
+        prefix = (
+            "{ let __gen_value: "
+            + element
+            + " = "
+            + value
+            + "; if __gen_out.send(Some(__gen_value)).is_err() { return; } "
+        )
+        if statement:
+            return prefix + "if __gen_in.recv().is_err() { return; } }"
+        return (
+            prefix
+            + "let __gen_received: Option<"
+            + element
+            + "> = match __gen_in.recv() { Ok(v) => v, Err(_) => return }; "
+            + "match __gen_received { Some(__gen_sent) => __gen_sent, None => <"
+            + element
+            + " as Default>::default() } }"
+        )
+
+    def _gen_yield_from_expr(self, e: YieldFrom) -> str:
+        element = self._generator_element_type
+        if element is None:
+            raise TranslateError(
+                "`yield from` is only supported inside a native generator",
+                e.line,
+                e.col,
+            )
+        inner = self.expr_to_rust(e.value)
+        return (
+            "{ let mut __gen_delegate = "
+            + inner
+            + "; let mut __gen_advance = __gen_delegate.resume(); loop { "
+            + "let __gen_item = match __gen_advance { Some(v) => v, None => break }; "
+            + "if __gen_out.send(Some(__gen_item)).is_err() { return; } "
+            + "let __gen_received: Option<"
+            + element
+            + "> = match __gen_in.recv() { Ok(v) => v, Err(_) => return }; "
+            + "let __gen_sent: "
+            + element
+            + " = match __gen_received { Some(v) => v, None => <"
+            + element
+            + " as Default>::default() }; "
+            + "__gen_advance = __gen_delegate.send(__gen_sent); } "
+            + "<"
+            + element
+            + " as Default>::default() }"
+        )
 
     def _error_argument(self, value: object, err_ty: str | None) -> str:
         """Render the argument for `PyRuntimeError::new_err`.
@@ -4794,6 +5062,10 @@ class RustCodegen:
                 parts.append(f"{temp}.{field_name} = {self.expr_to_rust(value)};")
             parts.append(temp)
             return "{ " + " ".join(parts) + " }"
+        if isinstance(e, Yield):
+            return self._gen_yield_expr(e)
+        if isinstance(e, YieldFrom):
+            return self._gen_yield_from_expr(e)
         if isinstance(e, LitInt):
             return e.raw
         if isinstance(e, LitFloat):
@@ -6783,6 +7055,8 @@ class RustCodegen:
                     return f"std::sync::Arc<{args}>"
                 if name == "Vec":
                     return f"Vec<{args}>"
+                if name in {"Iterator", "Generator"}:
+                    return f"PolyglotGenerator<{self.type_to_rust(ty.args[0])}>"
                 if name == "Result" and len(ty.args) == 2:
                     # Language Result<T, String> is represented as
                     # Result<T, PyErr> in generated Rust; the exposed function

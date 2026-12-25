@@ -359,6 +359,71 @@ fn m10_odd(n: i64) -> bool {
     assert check_program(program) == {"m10_even", "m10_odd"}
 
 
+def test_proven_callee_is_accepted_even_when_declared_after_caller():
+    from compiler.analysis.termination import check_program
+
+    source = """
+#[terminates]
+fn caller(n: i64) -> i64 {
+    helper(n)
+}
+
+#[terminates]
+fn helper(n: i64) -> i64 {
+    if n > 0 { helper(n - 1) } else { 0 }
+}
+"""
+    assert check_program(parse(lex(source))) == {"caller", "helper"}
+
+
+def test_proven_callee_chain_is_accepted():
+    from compiler.analysis.termination import check_program
+
+    source = """
+#[terminates]
+fn leaf(n: i64) -> i64 {
+    if n > 0 { leaf(n - 1) } else { 0 }
+}
+
+#[terminates]
+fn middle(n: i64) -> i64 { leaf(n) }
+
+#[terminates]
+fn top(n: i64) -> i64 { middle(n) }
+"""
+    assert check_program(parse(lex(source))) == {"leaf", "middle", "top"}
+
+
+def test_unproven_callee_is_rejected():
+    from compiler.analysis.termination import check_program
+
+    source = """
+fn helper(n: i64) -> i64 { n }
+
+#[terminates]
+fn caller(n: i64) -> i64 { helper(n) }
+"""
+    with pytest.raises(TerminationError) as error:
+        check_program(parse(lex(source)))
+    assert error.value.reason == (
+        "a non-recursive function call is outside the supported proof subset"
+    )
+
+
+def test_callee_with_failed_proof_still_fails():
+    from compiler.analysis.termination import check_program
+
+    source = """
+#[terminates]
+fn helper(n: i64) -> i64 { helper(n) }
+
+#[terminates]
+fn caller(n: i64) -> i64 { helper(n) }
+"""
+    with pytest.raises(TerminationError):
+        check_program(parse(lex(source)))
+
+
 def test_mutated_parameter_with_multiple_calls_reports_shadowing_reason():
     with pytest.raises(TerminationError) as error:
         check_function(

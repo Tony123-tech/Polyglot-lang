@@ -101,7 +101,10 @@ documented subset:
 
 A native `&Vec<T>` parameter is exported to Python as an owned `Vec<T>` that is
 forwarded to an internal `&[T]` implementation, because PyO3 cannot extract a
-generic slice; `&String` is exposed as `&str`. Native source attributes are
+generic slice; `&String` is exposed as `&str`. A `&mut i64` or `&i64`
+parameter stays on a Rust-side function instead of being exported to Python,
+because PyO3 cannot extract a scalar reference; a generator return type is
+likewise Rust-side. Native source attributes are
 emitted for `#[inline]`, `#[cold]`, `#[must_use]` on `Result`-returning
 functions, and `#[repr(transparent)]` on a single-field struct without
 compiler-inserted borrow state. Index reads and assignment targets are guarded
@@ -378,14 +381,18 @@ developer tool, not a sandbox.
 - WASM covers `i64`/`bool`/`String`, static aggregates and host printing; it has
   no WASI, no async, and no dynamic aggregate ABI at a function boundary
   (`E013` for host I/O, `WasmUnsupportedError` otherwise).
-- Generators run on all four lanes: Python uses native generators, C99 a
-  stackful `ucontext`/fiber/pthread carrier, Zig a libc-free x86_64 stackful
-  coroutine, and WASM a suspended frame with a pc dispatch loop. WASM keeps one
-  element type per generator; scalar elements are `i64`, and a tuple of `i64`
-  fields is a pointer to consecutive eight-byte fields in the data segment.
-  C99 and Zig still refuse tuple generator elements, so `zip` is not in
-  `std:iter`; `skip_while`, `enumerate_sum`, `chain` and `take_while` do run on
-  all four lanes. `fold` takes a `fn(i64, i64) -> i64`, which WASM has no
+- Generators run on all five lanes: Python uses native generators, native Rust
+  a thread-backed `PolyglotGenerator<T>` carrier, C99 a stackful
+  `ucontext`/fiber/pthread carrier, Zig a libc-free x86_64 stackful coroutine,
+  and WASM a suspended frame with a pc dispatch loop. Native covers
+  `Send + Default` owned element types and refuses tuple elements, generic
+  generators and generator methods by name; it does not export generator
+  functions to Python. WASM keeps one element type per generator; scalar
+  elements are `i64`, `f64`, `bool` or `String`, and a tuple of `i64` fields is
+  a pointer to consecutive eight-byte fields in the data segment. C99, Zig and
+  native refuse tuple generator elements, so `zip` is not in `std:iter`;
+  `skip_while`, `enumerate_sum`, `chain` and `take_while` do run on the four
+  non-native lanes. `fold` takes a `fn(i64, i64) -> i64`, which WASM has no
   parameter type for, so it ships separately in `std:iter_fn`. See
   [generators.md](generators.md).
 - Zig is experimental and opt-in; its narrow AST subset and C-ABI boundary are

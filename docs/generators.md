@@ -31,16 +31,15 @@ it advances until `None`. Calling `send` before the first `resume` is outside
 the documented contract; the lanes do not promise to store that value.
 
 `yield from inner()` delegates resume, send, and completion to `inner`. The
-regression `test_yield_from_forwards_sent_values` pins that contract on all four
+regression `test_yield_from_forwards_sent_values` pins that contract on all five
 lanes: a value sent through the outer generator reaches the inner one and comes
 back as the next element.
 
 ## Delegation in the shared-lowering lanes
 
-The lanes built on `compiler/lowering` (Python, C99, Zig) do not share the
-runtime of the four backends above, so delegation there is a compiler question,
-not a runtime one. Three pieces make it work, and each of them is a place where
-`yield from` could quietly turn into something else:
+The lanes do not share one generator runtime, so delegation is a compiler
+question as well as a runtime one. Three pieces make it work, and each of them
+is a place where `yield from` could quietly turn into something else:
 
 - **The IR keeps it.** `yield from x` lowers to `irl.EYieldFrom`, never to a
   `yield` plus a loop. Flattening at lowering time would lose two things that
@@ -58,11 +57,12 @@ not a runtime one. Three pieces make it work, and each of them is a place where
   send, and close forwarding are CPython's, not ours. The lane only has to
   declare which functions are generators.
 
-The C99 and Zig lanes refuse a generator outright, delegation included, with
-`a generator needs a suspended frame, which this lane does not model`. The
-refusal is deliberately the same message for `yield` and `yield from`: what is
-missing is the frame, and naming a second cause would send a reader looking for
-a delegation-specific bug.
+C99 and Zig preserve delegation through their stackful carriers, and WASM
+drives the inner frame lazily with `__gen_extend`; each forwards the caller's
+sent value to the child. The native Rust lane keeps the child
+`PolyglotGenerator<T>` in the generated body, calls `resume()` once, then loops:
+each child item is sent out, each caller `send` is forwarded into the child
+with `send`, and completion ends the outer loop.
 
 ### What a delegating frame has to spill
 
@@ -102,7 +102,8 @@ reference and on the Python lane and requires identical output.
 | Python | Native Python generator; `yield from` maps to Python delegation | Any type the Python lane carries | Smallest generated code; semantics follow CPython's generator protocol |
 | C99 | Stackful coroutine: POSIX `ucontext`, Win32 fibers, pthread carrier on Apple | 64-bit scalar frame; typed wrapper reinterprets `i64`/`f64`/`bool`/`String` | 512 KiB stack, ordinary control flow inside the body |
 | Zig | Libc-free same-thread stackful coroutine with an x86_64 register switch | `i64`, `f64`, `bool`, `String` | 512 KiB heap stack plus a guard page; non-x86_64-Linux targets are a compile error |
-| WASM | Suspended frame: pc dispatch loop, step table, live locals spilled at each yield; no stack switching | One element type per generator; scalar `i64` or a tuple of `i64` fields | A nested call adds states only when it reaches a yield; `yield from` drives the inner generator lazily with `__gen_extend` |
+| WASM | Suspended frame: pc dispatch loop, step table, live locals spilled at each yield; no stack switching | One element type per generator; scalar `i64`, `f64`, `bool` or `String`, or a tuple of `i64` fields | A nested call adds states only when it reaches a yield; `yield from` drives the inner generator lazily with `__gen_extend` |
+| Native | Thread-backed `PolyglotGenerator<T>`: two rendezvous channels between the caller and a worker thread | `Send + Default` owned types: `i64`, `f64`, `bool`, `String`, `Vec<T>` | Generator functions stay Rust-side (no `#[pyfunction]` export); tuple elements, generic generators and generator methods are refused by name |
 
 C99 uses `ucontext` where it is available because the body can then keep
 loops, `break`, early `return`, and nested calls without a state machine. Apple
@@ -121,16 +122,24 @@ at comptime with a named error rather than silently emitting wrong code.
 WASM has no stack to switch, so each generator is a state machine. The frame
 holds `pc`, one element slot, the suspended result, and the locals that are live
 at each suspend point; liveness is instruction-precise (see SPEC 10.300). A
-generator carries one element type. A tuple of `i64` fields is represented as a
-pointer to consecutive eight-byte fields in the data segment, which is enough
-for `for (a, b) in pairs()`. `yield from` is lazy: the outer step advances the
+generator carries one element type (`i64`, `f64`, `bool`, `String`, or a tuple
+of `i64` fields). A tuple of `i64` fields is represented as a pointer to
+consecutive eight-byte fields in the data segment, which is enough for
+`for (a, b) in pairs()`. `yield from` is lazy: the outer step advances the
 delegated generator once, stores its element, and forwards the sent value.
+
+Native Rust lowers a generator to a separate worker thread. The channels are
+synchronous rendezvous channels of capacity zero, so each `yield` blocks the
+worker until the caller resumes it, and each `resume`/`send` blocks the caller
+until the worker yields or finishes. Dropping the generator closes its input
+channel and joins the worker, so an early `break` stops the generator and does
+not leak its thread.
 
 ## Boundaries
 
-- Tuple generator elements lower on Python and WASM only. C99 and Zig refuse
-  them by name, so `zip` is not in `std:iter`; `skip_while`, `enumerate_sum`,
-  `chain`, and `take_while` run on all four lanes.
+- Tuple generator elements lower on Python and WASM only. C99, Zig and native
+  refuse them by name, so `zip` is not in `std:iter`; `skip_while`,
+  `enumerate_sum`, `chain`, and `take_while` run on the four non-native lanes.
 - A function-typed parameter is refused by WASM (`TypeFn`), so the one helper
   that takes one -- `fold(values, start, step)` -- lives in `std:iter_fn`
   instead of `std:iter`. `std:iter` keeps its promise that every helper runs on
@@ -143,8 +152,10 @@ delegated generator once, stores its element, and forwards the sent value.
 - A `for` loop that `break`s stops advancing immediately; the suspended frame
   is not resumed to completion. The carrier is reclaimed at the owning
   binding's scope exit, not by the `break` itself.
-- Generators are same-thread. There is no scheduler, no preemption, and no
-  cross-thread resume; `#[parallel]` does not split a generator body.
+- There is no scheduler and no preemption; `#[parallel]` does not split a
+  generator body. The native lane runs the body on a worker thread owned by the
+  generator handle and synchronizes each step; the other lanes resume on the
+  caller thread.
 
 ## Verification
 
@@ -160,5 +171,8 @@ delegated generator once, stores its element, and forwards the sent value.
   `delegates` program counters in the layout.
 - `tests/test_yield_python_lane.py` covers the Python generator surface and
   invalid annotations.
-- SPEC 10.297, 10.300, and 8.23.43 define the surface, frame plan, and
-  `yield from` forwarding contract.
+- `tests/test_native_generators.py` also holds native-marked generator tests
+  (skipped when cargo is absent) and fast Rust-codegen assertions for
+  `PolyglotGenerator<T>`, `yield from`, and the non-export boundary.
+- SPEC 10.297, 10.300, 10.301, and 8.23.43 define the surface, frame plan,
+  native carrier, and `yield from` forwarding contract.

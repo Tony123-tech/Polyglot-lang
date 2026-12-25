@@ -754,8 +754,9 @@ class Return(Node):
 @dataclass
 class Yield(Node):
     value: Expr | None
-    # A `yield` suspends the current Python generator frame. The native lanes
-    # do not have a suspended frame, so they refuse this node by name.
+    # A `yield` suspends the current generator frame. Python uses a native
+    # generator, C99/Zig use a stackful carrier, WASM a suspended frame, and
+    # the native Rust lane a thread-backed carrier (SPEC 10.297, 10.301).
 
 
 @dataclass
@@ -763,6 +764,7 @@ class YieldFrom(Node):
     value: Expr
     # `yield from inner` forwards every value of `inner` and, when it finishes,
     # its return value becomes the value of the `yield from` expression.
+    # The native Rust lane lowers it by driving the child's resume/send loop.
 
 
 @dataclass

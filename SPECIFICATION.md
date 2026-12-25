@@ -99,10 +99,12 @@ An entry number is an identifier, not an ordinal. An entry that has shipped neve
   - **2.8.1** A function annotated `#[terminates]` MUST be proven to terminate. Compilation MUST fail if the proof fails.
   - **2.8.2** Functions without `#[terminates]` are not checked.
   - **2.8.3** The checker MUST accept bounded `for` loops, `while` loops with
-    a strictly decreasing variant that has a lower bound, and self-recursive
-    calls that each strictly decrease at least one argument under a lower-bound
-    guard. Multiple self-recursive calls are accepted; mutual recursion remains
-    Deferred per 10.22.
+    a strictly decreasing variant that has a lower bound, self-recursive calls
+    that each strictly decrease at least one argument under a lower-bound
+    guard, and recursive cycles with a common decreasing measure (10.99). A
+    call from an annotated function to another function whose own
+    `#[terminates]` proof already succeeded is accepted; a call to an unproven
+    or unannotated function is rejected as outside the proof subset.
   - **2.8.4** The checker is sound but incomplete. It MUST NOT accept a non-terminating function annotated `#[terminates]`.
   - **2.8.5** Termination failure MUST use the five-item format of 2.4.7, adapted as in the termination error format.
 
@@ -1058,7 +1060,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.19** No platform difference may be removed from this section without a corresponding SPEC version increase. See 11.1.
 - **10.20** Native `HashMap::get_mut` returns a copied `Option<V>` at the Python boundary; the copy cannot mutate the input dictionary. See 8.10.2.
 - **10.21** M3-remaining extends the collection targets in 7.2.6–7.2.8. Native and Python support for `BTreeMap`, `HashSet`, extended entry methods, nested HashMap depth-1 values, and collection `get_mut` semantics is implemented for those types. Deeper nesting and unsupported type combinations remain Deferred. See 10.25 and 10.27.
-- **10.22** Multiple self-recursive calls are accepted when each strictly decreases an argument under a lower-bound guard in scope at that call site; an `E002` points at the offending call rather than the function header. Guards from an enclosing scope are not visible inside a nested function or closure body, whose self-calls must be proved from guards inside that body. Termination proofs for mutual recursion, loops with `break`, complex arithmetic, non-recursive function calls, and async suspension are Deferred. Such constructs are conservatively rejected in an annotated function when the checker cannot prove termination.
+- **10.22** Multiple self-recursive calls are accepted when each strictly decreases an argument under a lower-bound guard in scope at that call site; an `E002` points at the offending call rather than the function header. Guards from an enclosing scope are not visible inside a nested function or closure body, whose self-calls must be proved from guards inside that body. The program-level checker verifies strongly connected components in dependency order, so a call to a function whose own `#[terminates]` proof already succeeded is accepted; a call to a function without a successful proof is rejected with `E002` as outside the proof subset. Mutually recursive cycles with a common decreasing measure are accepted per 10.99; they are not Deferred. Termination proofs for loops with `break`, complex arithmetic, `while let`, and async suspension remain Deferred. Such constructs are conservatively rejected in an annotated function when the checker cannot prove termination.
 - **10.23** Cyclic includes are rejected. A simple `use path::To::Item;` and an inline `mod name { ... }` item block are supported in both backends; a semicolon-only `mod name;` loads no external file. Aliases, globs, external module files, and a full module resolver remain Deferred. See 9.2 and 8.23.1.
 - **10.24** AST spans are best-effort; nodes with a single token have span equal to that token's span. See 2.4.7 and 9.3.
 - **10.25** Nested `HashMap` value depth is 1 (e.g. `HashMap<K, HashMap<K2, V2>>` where `K2`/`V2` are supported). Deeper nesting is Deferred. See 7.2.6.
@@ -1267,11 +1269,11 @@ This section is normative. Each entry MUST reference the requirement or platform
   function body for `Yield` and reports `E003` unless the annotated return type
   is `Iterator<T>` or `Generator<T>` with at least one type argument; the check
   is shape-only and does not yet unify `T` with the yielded expression. The
-  surface now runs on all four lanes (10.300): Python uses native generators,
-  C99 a stackful `ucontext`/fiber/pthread carrier, Zig a libc-free x86_64
-  stackful coroutine, and WASM a suspended frame with a pc dispatch loop.
-  C99 and Zig still refuse tuple generator elements by name. Async generators
-  remain outside this clause. See 8.23.40 and [docs/generators.md](docs/generators.md).
+  surface runs on all five lanes (10.300): Python uses native generators,
+  native Rust a thread-backed carrier, C99 a stackful `ucontext`/fiber/pthread
+  carrier, Zig a libc-free x86_64 stackful coroutine, and WASM a suspended
+  frame with a pc dispatch loop. C99, Zig and native refuse tuple generator
+  elements by name. Async generators remain outside this clause. See 8.23.40 and [docs/generators.md](docs/generators.md).
 
 - **10.298** The inferrer already gave every unannotated `let` a fresh type
   variable and solved it from the initializer, and `_int_literal_type` already
@@ -1312,7 +1314,7 @@ This section is normative. Each entry MUST reference the requirement or platform
   `ucontext` coroutine, zig swaps to an x86_64 libc-free coroutine stack, the python lane uses
   native generators, and wasm lowers each generator to a suspended frame with
   a pc dispatch loop, a step table and spilled locals, because the compute
-  subset has no stack switching. `resume`/`send` are wired on all four lanes;
+  subset has no stack switching. `resume`/`send` are wired on all five lanes;
   `yield from` forwards a `send` into the delegated generator there too. See
   8.23.43, 10.297 and 10.301.
 - **10.302** The shared front end lowers a list comprehension to the same
@@ -1642,7 +1644,7 @@ This section is normative. Each entry MUST reference the requirement or platform
   C function pointer, both as a parameter (`apply(double, 5)`) and as a local
   (`let f: fn(i64) -> i64 = double; f(5)`). `std::cmp::max` and
   `std::cmp::min` MUST lower on c99 as value comparisons over the two arguments. See 10.295.
-- **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker also unifies every `yield` value with `T`, and every `send` argument with `T`; a mismatch is reported as `E001`, and a `send` with the wrong arity as `E003`. A `send` lexically earlier than every `resume` on the same handle is reported as `E003`, because no executed path can have reached a suspension point. The c99, zig and wasm backends MUST compile a yielding function to a real generator with real suspension points, as specified in 10.301; emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297 and 10.301.
+- **8.23.40** `yield expr;` MUST suspend the current generator frame and hand `expr` to the caller; `yield;` MUST suspend and hand unit. A function whose body contains `yield` MUST compile to a real generator on the python lane, so a call returns an iterable and `for value in f()` consumes the yielded values, with no hand-written `next()` and no state machine in the source. The node MUST parse in expression position as well as statement position. A generator MUST annotate its return type as `Iterator<T>` (or `Generator<T>`); the type checker reports `E003` when a yielding function has any other return type, and `yield;` uses `Iterator<()>`. The checker also unifies every `yield` value with `T`, and every `send` argument with `T`; a mismatch is reported as `E001`, and a `send` with the wrong arity as `E003`. A `send` lexically earlier than every `resume` on the same handle is reported as `E003`, because no executed path can have reached a suspension point. The native, c99, zig and wasm backends MUST compile a yielding function to a real generator with real suspension points, as specified in 10.301; emitting an ordinary function would drop the suspension. Async generators (`yield` inside `async fn`) are not part of this clause. See 10.297 and 10.301.
 - **8.23.41** A `let` without a type annotation MUST take its type from the initializer; `let mut x;` MUST take it from the first assignment; every later `x = ...` and `x += ...` MUST unify with that same type, and a conflict MUST be reported as `E003` with the expected type first (`expected i64, found String`). Binary operands MUST unify too, so `1 + "s"` is the same `E003` before translation. Function parameters and return types stay explicit: this clause infers local bindings, not signatures, and it does not add let-generalization.
 - **8.23.42** A local `let` that is not `mut`, has no annotation and whose value is a closure MUST be generalized over the type variables that remain free after removing those free in the surrounding environment, and every use of that name MUST instantiate the scheme with fresh variables. `let id = |x| x;` therefore accepts `id(1)` and `id("s")` in the same body. `let mut id = ...` and `let id: fn(i64) -> i64 = ...` stay monomorphic. This is rank-1 let-generalization only: there is no top-level generalization, no rank-N, and no generalization of non-closure values.
 - **8.23.44** A list comprehension `[head for pattern in source if condition ...]` MUST evaluate as `source.filter(|pattern| condition).map(|pattern| head)` for one `for` clause, with each `if` clause applied in source order. A second `for` clause MUST map the outer pipeline to an inner pipeline and flatten one level, so `[f(x, y) for x in xs for y in ys]` visits every pair. The source is consumed like a `for` loop; reusing the same binding afterwards is the ordinary use-after-move `E009`, and `.clone()` is the documented escape. A dictionary comprehension `{key => value for ...}` MUST use the same clause rules and insert each pair into a `HashMap`, with a later duplicate key replacing the earlier value. A bare variable used as a dictionary key MUST be cloned before the value expression runs, so `{w => w.len() for w in words}` does not move `w` out from under the value. The python and native lanes MUST lower both forms. C99 and WASM MUST refuse them with `E003` rather than silently dropping the iteration; Zig is outside the claimed subset and fails at `build-lib`, so it makes no `E003` promise here. See 10.302.
@@ -1675,11 +1677,17 @@ This section is normative. Each entry MUST reference the requirement or platform
   and two live results from different sites do not alias. A `match` on that
   handle lowers a tag test plus a value load, and both `Some` and `None` arms
   accept arbitrary expressions and blocks, not only a bound identifier or
-  `0`. `yield from` forwards the caller's `send` into the delegated frame on
-  c99, zig and wasm. The wasm lane supports `i64`, `bool` and `String`
-  generator elements; it has no `f64` type, so `Iterator<f64>` is refused by
-  the lane rather than silently widened. Async generators are accepted by the
-  type checker and run on the python lane.
+  `0`.   `yield from` forwards the caller's `send` into the delegated frame on c99,
+  zig, wasm and native. The native Rust lane lowers a generator to a
+  thread-backed `PolyglotGenerator<T>` carrier with two rendezvous channels:
+  `resume`/`send` wake the worker and each `yield` blocks it until the next
+  step; `yield from` drives the child's `resume`/`send` loop. Element types are
+  `Send + Default` owned types (`i64`, `f64`, `bool`, `String`, `Vec<T>`);
+  tuple elements, generic generators and generator methods are refused by
+  name, and generator functions stay Rust-side (not `#[pyfunction]` exports).
+  The wasm lane supports `i64`, `f64`, `bool`, `String` and tuple-of-`i64`
+  generator elements. Async generators are accepted by the type checker and
+  run on the python lane.
 
 
 - **8.23.27** Six surfaces MUST agree across the lanes: a `try { ... }` block,
@@ -2065,7 +2073,7 @@ This section is normative. Each entry MUST reference the requirement or platform
 - **10.222** `Option::filter` MUST accept a closure that receives the value by reference on the Rust lowering, as `filter`, `take_while` and `skip_while` already do for `Vec`: the Python lowering passes the value itself. A `match` arm bound by `Err(e)` MUST see the language `String` message, not the host exception: the Rust lowering converts the carried `PyErr` into its message at the binding, so `println!("{}", e)` prints `negative` on both backends rather than `RuntimeError: negative` on one.
 - **10.223** `?` MUST carry the same carrier on both sides. A function returning `Result` may not use `?` on an `Option`, and a function returning `Option` may not use `?` on a `Result`; the mixed program is rejected before code generation with `E003`, one message naming both carriers, and the same position on every backend. The rule is checked in `compiler/analysis/question_marks.py`, so the Python lowering no longer reaches the runtime with an `AttributeError` on `_Option.__try__`. When the carriers match, `?` propagates the failure the carrier names: a `Result` operand re-raises its `Err` value and an `Option` operand answers `None` from the enclosing function. `Option ?` is therefore legal and MUST NOT fail at run time; the C99 and Zig lanes refuse it by name (`E002`), which is a capability gap of those lanes and not a rule of the language.
 
-- **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. See 10.21.
+- **10.99** `#[terminates]` functions that call each other through a cycle MUST be accepted when every call in the cycle keeps each integer parameter non-increasing and strictly decreases at least one, because the sum of those parameters is then a ranking that drops on every call. A cycle whose only decrease is missing or spread across different arguments without a common measure MUST be rejected with `E002`, and the rejection MUST be identical on both backends. `check_program` verifies components in dependency order and passes the already verified set to each remaining function, so a call into a proven callee is accepted while a call into an unproven function is rejected. See 10.21.
 - **10.100** An irrefutable `let` with a tuple or struct pattern MUST bind each name once, on both backends, instead of raising `E003`. A destructuring let without a value MUST remain `E003`, because there is nothing to destructure. See 6.4.
 - **10.101** `while let Some(x) = it.next()` MUST drain a `Vec` iterator and stop on exhaustion, on both backends. The Python backend MUST model `.iter()` as the host iterator and `.next()` as a helper that converts `StopIteration` into `None`; an expression cannot catch it. See 10.33.
 - **10.102** `Result::and_then` and `Result::or_else` MUST keep the error value across the chain, so a later `match` still sees the original message. This is a regression contract rather than a new feature: both runtimes already provide the combinators. See 10.36.
@@ -2518,10 +2526,12 @@ As recorded in this session, under Python 3.14.8:
   default.
 - `pytest -q -m "slow and not jit and not integration"`: 750 selected on this
   tree; the run at `e8f7288` reported 742 passed, 5734 deselected, with 5
-  skipped and 3 failed. The three are native (cargo + pyo3) gaps, recorded open
-  in NOTES: a `&mut i64` parameter at the pyo3 boundary, a generator's bare
-  `Iterator<i64>` return type, and an unannotated block whose two `Result` arms
-  never unify.
+  skipped and 3 failed. Two of those three native (cargo + pyo3) gaps are
+  addressed in codegen and covered by native-marked tests: a `&mut i64`
+  parameter now stays on a Rust-side function instead of being exported, and a
+  generator lowers to `PolyglotGenerator<T>` with `resume`/`send`/`yield`
+  lowering. The third gap, an unannotated block whose two `Result` arms never
+  unify, remains open. NOTES records the original failures.
 
 The fast lane is the Python-only lane: native (cargo), Zig and WASM tests carry
 `slow` automatically (`conftest.py`), except the `test_native_skeleton` canary
@@ -2647,14 +2657,18 @@ Each item above is either (a) covered by a Deferred clause, (b) a test-recording
 
 ## 13. Production JIT, WASM, and hard-frame requirements
 
-**Status: roadmap, not shipped behaviour.** This section states the contract a
-production JIT and a full WASM backend would have to meet. The WASM backend in
-this tree is the compute-only `i64`/`bool` subset listed as Tier 3 (research) in
-the README table: no strings, no aggregates, no host imports. Clauses 13.2.2
-(4 GiB ceiling with a shadow stack) and 13.2.3 (struct/tagged-`Result`/string/
-slice ABI round-trip) are therefore **unimplemented**, and a reader testing the
-current tree MUST NOT read them as a description of it. When the backend grows,
-each clause moves out of this banner with the test that proves it.
+**Status: the WASM backend ships the compute subset and its compile-time
+aggregates.** It supports `i64`/`bool`, `String` values (13.2.8), printing
+host imports (13.2.10), compile-time struct literals, vectors, enum variants
+and bounded generic methods (13.2.7), and the linear-memory/ABI helper frame
+in `backends.wasm.framework` covering the 13.2.2 layout helpers and 13.2.3
+marshal/unmarshal helpers. Those paths are pinned by
+`tests/test_wasm_backend.py` and `tests/test_wasm_framework.py`. A dynamic
+aggregate at a function boundary (a struct/tuple parameter or return value)
+remains outside the backend and is reported as structured `E003`, as 13.2.7
+states; there is no WASI import, no async execution and no DWARF. The clauses
+below describe the implemented requirements; any clause that names a limit
+states it explicitly.
 
 This section records the requirements for the speculative JIT frame, the WASM
 production frame, and the hard compiler/runtime frames that sit above the

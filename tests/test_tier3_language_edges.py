@@ -17,6 +17,8 @@ future change cannot quietly drop them.
 
 from __future__ import annotations
 
+import pytest
+
 from backends import get_backend
 from backends.c99 import C99Backend
 from compiler.core.lexer import lex
@@ -126,6 +128,51 @@ def test_shared_scalar_reference_reads_through_on_both_lanes():
 def test_std_cmp_on_both_lanes():
     assert _python(STD_CMP)["main"]() == 12
     assert _c99(STD_CMP)["main"]() == 12
+
+
+def test_native_codegen_keeps_scalar_reference_functions_rust_side():
+    from backends.rust.codegen import RustCodegen
+
+    rust = RustCodegen(module_name="polyglot_native").generate(
+        parse(lex(MUT_SCALAR_REF))
+    )
+    assert "fn inc(mut r: &mut i64) {" in rust
+    assert "#[pyfunction]\nfn inc" not in rust
+    assert "wrap_pyfunction!(inc" not in rust
+    assert "wrap_pyfunction!(main" in rust
+
+
+def test_native_codegen_keeps_shared_scalar_reference_rust_side():
+    from backends.rust.codegen import RustCodegen
+
+    rust = RustCodegen(module_name="polyglot_native").generate(
+        parse(lex(SHARED_SCALAR_REF))
+    )
+    assert "fn add_one(mut r: &i64) -> i64" in rust
+    assert "#[pyfunction]\nfn add_one" not in rust
+    assert "wrap_pyfunction!(add_one" not in rust
+
+
+@pytest.mark.native
+def test_native_scalar_references_run():
+    assert (
+        get_backend("native", trusted=True).compile(parse(lex(MUT_SCALAR_REF)))[
+            "main"
+        ]()
+        == 6
+    )
+    assert (
+        get_backend("native", trusted=True).compile(parse(lex(MUT_SCALAR_SHADOW)))[
+            "main"
+        ]()
+        == 20
+    )
+    assert (
+        get_backend("native", trusted=True).compile(parse(lex(SHARED_SCALAR_REF)))[
+            "main"
+        ]()
+        == 5
+    )
 
 
 OPTION_HELPERS = """
