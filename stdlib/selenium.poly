@@ -124,6 +124,12 @@ pub struct BrowserConfig {
     window_height: i64,
     timeout_sec: i64,
     proxy: Option<String>,
+    user_agent: Option<String>,
+    download_dir: Option<String>,
+    args: Vec<String>,
+    page_load_strategy: String,
+    implicit_wait_ms: i64,
+    strict_file_interactability: bool,
 }
 
 impl BrowserConfig {
@@ -135,6 +141,12 @@ impl BrowserConfig {
             window_height: 720,
             timeout_sec: 15,
             proxy: None,
+            user_agent: None,
+            download_dir: None,
+            args: Vec::new(),
+            page_load_strategy: "normal".to_string(),
+            implicit_wait_ms: 0,
+            strict_file_interactability: false,
         }
     }
 
@@ -146,6 +158,12 @@ impl BrowserConfig {
             window_height: self.window_height,
             timeout_sec: self.timeout_sec,
             proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
         }
     }
 
@@ -157,6 +175,12 @@ impl BrowserConfig {
             window_height: height,
             timeout_sec: self.timeout_sec,
             proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
         }
     }
 
@@ -168,6 +192,12 @@ impl BrowserConfig {
             window_height: self.window_height,
             timeout_sec: seconds,
             proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
         }
     }
 
@@ -179,6 +209,135 @@ impl BrowserConfig {
             window_height: self.window_height,
             timeout_sec: self.timeout_sec,
             proxy: Some(host_and_port),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_user_agent(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: Some(value),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_download_dir(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: Some(value),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_arg(&self, value: String) -> BrowserConfig {
+        let mut next = self.args.clone();
+        next.push(value);
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: next,
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_args(&self, values: Vec<String>) -> BrowserConfig {
+        let mut next = self.args.clone();
+        for value in values { next.push(value); }
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: next,
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_page_load_strategy(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: value,
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_implicit_wait_ms(&self, value: i64) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: value,
+            strict_file_interactability: self.strict_file_interactability,
+        }
+    }
+
+    pub fn with_strict_file_interactability(&self, value: bool) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: value,
         }
     }
 
@@ -374,6 +533,22 @@ impl Browser {
 
     pub fn screenshot_png(&self) -> Result<Vec<u8>, String> {
         return sl_screenshot(self.slot);
+    }
+
+    pub fn back(&self) -> Result<(), String> {
+        return __selenium_back(self.slot);
+    }
+
+    pub fn forward(&self) -> Result<(), String> {
+        return __selenium_forward(self.slot);
+    }
+
+    pub fn refresh(&self) -> Result<(), String> {
+        return __selenium_refresh(self.slot);
+    }
+
+    pub fn current_url(&self) -> Result<String, String> {
+        return __selenium_current_url(self.slot);
     }
 
     // Idempotent: an error path that closes before returning must not make a

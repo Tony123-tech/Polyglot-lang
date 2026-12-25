@@ -17707,3 +17707,57 @@ class _Error:
 
     def __str__(self) -> str:
         return self.to_string()
+
+
+# -- selenium expansion host helpers (part 1) --
+def _host_selenium_back(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        record["driver"].back()
+    except Exception as error:
+        return _selenium_error("navigation", f"back: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_forward(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        record["driver"].forward()
+    except Exception as error:
+        return _selenium_error("navigation", f"forward: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_refresh(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        record["driver"].refresh()
+    except Exception as error:
+        return _selenium_error("navigation", f"refresh: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_current_url(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        return _Result.from_ok(record["driver"].current_url)
+    except Exception as error:
+        return _selenium_error("navigation", f"current url: {error}")
+
+
+# register selenium expansion helpers
+try:
+    _FS_HOST_FUNCTIONS["__selenium_back"] = _host_selenium_back
+    _FS_HOST_FUNCTIONS["__selenium_forward"] = _host_selenium_forward
+    _FS_HOST_FUNCTIONS["__selenium_refresh"] = _host_selenium_refresh
+    _FS_HOST_FUNCTIONS["__selenium_current_url"] = _host_selenium_current_url
+except Exception:
+    pass
