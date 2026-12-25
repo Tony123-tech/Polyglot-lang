@@ -9180,3 +9180,38 @@ with a line and a column. It previously parsed as a pattern-less `let`, bound
 nothing, and failed much later as an unknown name with no location. The pattern
 reader checks the token's text against `KEYWORDS` before treating it as a
 binding, so the failure lands at the `let` and not at the first use.
+
+## Selenium, and five things writing it found
+
+`std:selenium` drives a browser through nine seams, and the module is thin enough
+that the language holes showed up one per function.
+
+A three-segment path does not resolve: `selenium::BrowserConfig::new(...)` is
+`unknown name`, while `LlmConfig::new(...)` inside the module works because
+`include!` merges the item. So the module exposes `config(kind)` and
+`open_with_config`, and a caller never writes three segments.
+
+A field and a method may not share a name: `Element { selector }` plus
+`fn selector()` returned the string and then said `'str' object is not callable`
+when it was called. The method is `css_selector`; the earlier note about a
+`gui` field shadowing its method was the same trap.
+
+`String` has no `push`: `let mut out = String::new(); out.push(c)` lowers `push`
+to a str method call and dies with `'str' object has no attribute 'push'`.
+Building a string means `out = out + piece`, which is what the rest of the
+library does. `sl_slice` was rewritten that way.
+
+`defer` is lexed and parsed but no lane lowers it: `defer browser.close_browser()`
+is `unsupported statement DeferStmt`, while SPEC 8.12.24 already leans on
+`defer name.deinit()`. Recorded as `defer-1`; the module tells callers to close
+explicitly and makes a second close succeed.
+
+`Ok(1,)` and `Err(msg,)` were parse errors — `expected RPAREN, got COMMA` — while
+an ordinary call accepts a trailing comma, because the three constructors are a
+special case in the primary parser. Fixed there, with a test in
+`tests/test_frontend_parsing.py`.
+
+One more, not fixed: passing a `String` where a `Result<T, E>` is declared is not
+diagnosed at check time. It reaches the host and dies as
+`int() argument must be a string, a bytes-like object or a real number, not
+'NoneType'`, which names neither the argument nor the function.

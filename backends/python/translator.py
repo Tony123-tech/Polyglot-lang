@@ -3977,6 +3977,15 @@ _FS_HELPERS = frozenset(
         "__tcp_recv",
         "__tcp_close",
         "__chr",
+        "__selenium_open",
+        "__selenium_goto",
+        "__selenium_wait_css",
+        "__selenium_click",
+        "__selenium_send_keys",
+        "__selenium_text",
+        "__selenium_html",
+        "__selenium_screenshot",
+        "__selenium_quit",
     }
 )
 
@@ -4325,6 +4334,268 @@ def _host_time_sleep_ms(millis: int) -> None:
         time.sleep(millis / 1000.0)
 
 
+# ---------------------------------------------------------------------------
+# Host seam for std:selenium. The seam is deliberately dumb: it starts a
+# browser, moves it, asks it for one element, and reads text out of that
+# element. Everything a caller can decide on its own (defaults, url validation,
+# which timeout to use) lives in `stdlib/selenium.poly`, so the seam can be
+# replaced by a fake without rewriting any of that.
+#
+#     __selenium_open(kind, headless, width, height, timeout_ms, proxy)
+#         -> Result<i64, String>
+#     __selenium_goto(handle, url) -> Result<(), String>
+#     __selenium_wait_css(handle, selector, timeout_ms) -> Result<i64, String>
+#     __selenium_click(element) -> Result<(), String>
+#     __selenium_send_keys(element, text) -> Result<(), String>
+#     __selenium_text(element) -> Result<String, String>
+#     __selenium_html(handle) -> Result<String, String>
+#     __selenium_screenshot(handle) -> Result<Vec<u8>, String>
+#     __selenium_quit(handle) -> Result<(), String>
+#
+# Errors are `kind: detail` strings so the module can classify them without
+# parsing prose: unsupported, invalid, not-installed, launch, navigation,
+# timeout, element, detached, script.
+#
+# A missing `selenium` package is a failed *call*, not an import error: the
+# reference lane must keep compiling programs that include `std:selenium` on a
+# machine where no browser exists, and a caller has to be able to print the
+# reason. The handle is an integer index into a registry rather than the driver
+# object itself, because the language has no pointer type and a handle makes
+# double-close and use-after-close diagnosable instead of undefined.
+# ---------------------------------------------------------------------------
+
+_SELENIUM_BROWSERS: dict[int, dict] = {}
+_SELENIUM_NEXT_HANDLE = [0]
+
+
+def _selenium_error(kind: str, detail: str) -> _Result:
+    return _Result.from_err(f"{kind}: {detail}")
+
+
+def _selenium_import():
+    """Return the `webdriver` module, or None when selenium is not installed."""
+    try:
+        from selenium import webdriver
+    except Exception:
+        return None
+    return webdriver
+
+
+def _selenium_options(
+    webdriver, kind: str, headless: bool, width: int, height: int, proxy: str
+):
+    if kind == "chrome":
+        options = webdriver.ChromeOptions()
+        if headless:
+            options.add_argument("--headless=new")
+        options.add_argument(f"--window-size={int(width)},{int(height)}")
+        if proxy:
+            options.add_argument(f"--proxy-server={proxy}")
+        return options
+    if kind == "firefox":
+        options = webdriver.FirefoxOptions()
+        if headless:
+            options.add_argument("-headless")
+        options.add_argument(f"--width={int(width)}")
+        options.add_argument(f"--height={int(height)}")
+        if proxy:
+            host, _, port = proxy.partition(":")
+            options.set_preference("network.proxy.type", 1)
+            options.set_preference("network.proxy.http", host)
+            if port:
+                options.set_preference("network.proxy.http_port", int(port))
+        return options
+    options = webdriver.EdgeOptions()
+    if headless:
+        options.add_argument("--headless=new")
+    options.add_argument(f"--window-size={int(width)},{int(height)}")
+    if proxy:
+        options.add_argument(f"--proxy-server={proxy}")
+    return options
+
+
+def _selenium_driver(handle: int):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return None
+    return record["driver"]
+
+
+def _host_selenium_open(
+    kind: str, headless: bool, width: int, height: int, timeout_ms: int, proxy: str
+) -> _Result:
+    name = " ".join(kind.split()).lower()
+    if name not in {"chrome", "firefox", "edge"}:
+        return _selenium_error(
+            "unsupported",
+            f"unknown browser {kind!r}; use chrome, firefox or edge",
+        )
+    if int(width) <= 0 or int(height) <= 0:
+        return _selenium_error("invalid", "window width and height must be positive")
+    if int(timeout_ms) <= 0:
+        return _selenium_error(
+            "invalid", "timeout must be a positive number of milliseconds"
+        )
+
+    webdriver = _selenium_import()
+    if webdriver is None:
+        return _selenium_error(
+            "not-installed",
+            "the selenium package is missing; install it with `pip install selenium`",
+        )
+    options = _selenium_options(
+        webdriver, name, bool(headless), width, height, proxy or ""
+    )
+    factory = {
+        "chrome": webdriver.Chrome,
+        "firefox": webdriver.Firefox,
+        "edge": webdriver.Edge,
+    }[name]
+    try:
+        driver = factory(options=options)
+    except Exception as error:
+        return _selenium_error("launch", f"{name} did not start: {error}")
+    # A driver that refuses a page-load timeout is still usable; the timeout
+    # the caller asked for is applied per lookup anyway.
+    with contextlib.suppress(Exception):
+        driver.set_page_load_timeout(max(1, int(timeout_ms)) / 1000.0)
+
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    handle = _SELENIUM_NEXT_HANDLE[0]
+    _SELENIUM_BROWSERS[handle] = {"driver": driver, "kind": name, "elements": {}}
+    return _Result.from_ok(handle)
+
+
+def _host_selenium_goto(handle: int, url: str) -> _Result:
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.get(url)
+    except Exception as error:
+        return _selenium_error("navigation", f"{url}: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_wait_css(handle: int, selector: str, timeout_ms: int) -> _Result:
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not selector:
+        return _selenium_error("invalid", "the selector is empty")
+    try:
+        from selenium.common.exceptions import (
+            InvalidSelectorException,
+            TimeoutException,
+        )
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support import expected_conditions as EC
+        from selenium.webdriver.support.ui import WebDriverWait
+    except Exception as error:
+        return _selenium_error("not-installed", f"selenium is unusable: {error}")
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        element = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, selector))
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"no element matched {selector!r} within {int(timeout_ms)} ms"
+        )
+    except InvalidSelectorException:
+        return _selenium_error("invalid", f"{selector!r} is not a valid css selector")
+    except Exception as error:
+        return _selenium_error("element", f"{selector}: {error}")
+
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = element
+    return _Result.from_ok(element_handle)
+
+
+def _selenium_element(element_handle: int):
+    for record in _SELENIUM_BROWSERS.values():
+        element = record["elements"].get(int(element_handle))
+        if element is not None:
+            return record["driver"], element
+    return None, None
+
+
+def _selenium_element_error(element_handle: int) -> _Result:
+    return _selenium_error(
+        "detached", f"no live element for handle {int(element_handle)}"
+    )
+
+
+def _host_selenium_click(element_handle: int) -> _Result:
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        element.click()
+    except Exception as error:
+        return _selenium_error("element", f"click: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_send_keys(element_handle: int, text: str) -> _Result:
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    # Not every node is clearable (a file input, a read-only field). A failed
+    # clear is not the failure the caller asked about; the send_keys below is.
+    with contextlib.suppress(Exception):
+        element.clear()
+    try:
+        element.send_keys(text)
+    except Exception as error:
+        return _selenium_error("element", f"send_keys: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_text(element_handle: int) -> _Result:
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        return _Result.from_ok(element.text)
+    except Exception as error:
+        return _selenium_error("element", f"text: {error}")
+
+
+def _host_selenium_html(handle: int) -> _Result:
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        return _Result.from_ok(driver.page_source)
+    except Exception as error:
+        return _selenium_error("navigation", f"page source: {error}")
+
+
+def _host_selenium_screenshot(handle: int) -> _Result:
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        return _Result.from_ok(list(driver.get_screenshot_as_png()))
+    except Exception as error:
+        return _selenium_error("element", f"screenshot: {error}")
+
+
+def _host_selenium_quit(handle: int) -> _Result:
+    record = _SELENIUM_BROWSERS.pop(int(handle), None)
+    if record is None:
+        # Closing twice is not an error: a caller who closes on an error path
+        # and again at the end should not have to track which ran first.
+        return _Result.from_ok(None)
+    try:
+        record["driver"].quit()
+    except Exception as error:
+        return _selenium_error("launch", f"quit: {error}")
+    return _Result.from_ok(None)
+
+
 _FS_HOST_FUNCTIONS = {
     "__fs_read_text": _host_fs_read_text,
     "__fs_write_text": _host_fs_write_text,
@@ -4347,6 +4618,15 @@ _FS_HOST_FUNCTIONS = {
     "__tcp_recv": _host_tcp_recv,
     "__tcp_close": _host_tcp_close,
     "__chr": _host_chr,
+    "__selenium_open": _host_selenium_open,
+    "__selenium_goto": _host_selenium_goto,
+    "__selenium_wait_css": _host_selenium_wait_css,
+    "__selenium_click": _host_selenium_click,
+    "__selenium_send_keys": _host_selenium_send_keys,
+    "__selenium_text": _host_selenium_text,
+    "__selenium_html": _host_selenium_html,
+    "__selenium_screenshot": _host_selenium_screenshot,
+    "__selenium_quit": _host_selenium_quit,
 }
 
 

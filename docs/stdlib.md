@@ -22,6 +22,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `http` | HTTP request/response shape, status classes and retry policy |
 | `http_urllib` | the reference lane's real transport for `http` |
 | `http_socket` | HTTP/1.1 written out by hand over a bare TCP seam |
+| `selenium` | drive a real browser: open, navigate, wait for a css selector, type, click (chrome, firefox, edge) |
 | `gui` | drawing and widgets (opt-in) |
 
 ## Recent additions
@@ -263,6 +264,79 @@ too, and its stub refuses with `the native lane has no tcp seam`, so `exchange`
 returns `HttpError::Transport` carrying that sentence — a failure a caller can
 print, not a fabricated reply. The C99 and Zig lanes are blocked earlier and
 cannot build `std:http` at all (`http-1`).
+
+## `selenium`
+
+`selenium` drives a real browser from Polyglot: it opens one, navigates, waits
+for a CSS selector, types into that element, clicks it, and reads the page or a
+PNG back. It is the one module in the library whose job is to control a program
+outside the process.
+
+```poly
+include!("std:selenium");
+
+fn main() -> i64 {
+    let browser = selenium::open_browser_with("chrome".to_string(), true, 20).unwrap();
+
+    browser.navigate_to("https://example.com".to_string()).unwrap();
+    let box = browser.wait_for_css("#search").unwrap();
+    box.type_text("polyglot".to_string()).unwrap();
+    box.click().unwrap();
+
+    println!("{}", browser.get_html().unwrap().len());
+    browser.close_browser().unwrap();
+    0
+}
+```
+
+`open_browser(kind)` takes the defaults — visible, 1280x720, 15 seconds;
+`open_browser_with(kind, headless, timeout_sec)` is the same with the two
+settings a CI run changes; `config(kind)` starts a full
+`BrowserConfig` for `.with_window`, `.with_proxy` and the rest, and
+`open_with_config` opens it. `navigate_to` accepts `http://`, `https://` and
+`file://` (the browser terminates TLS itself, so this module needs no TLS seam),
+`wait_for_css` uses the browser's default timeout and `wait_for_css_within` takes
+one of its own. `element` exposes `click`, `type_text` and `get_text`;
+`browser` exposes `get_html`, `screenshot_png` and `close_browser`. Closing twice
+is allowed, so an error path may close before returning without the final close
+becoming a second failure. There is no `defer` to lean on: the statement is
+lexed but not lowered by the reference backend (`defer-1`), so a browser is a
+process the caller closes.
+
+Every failure is a `String` of the form `kind: detail`, and `error_kind` splits
+the kind back out so a caller branches on behaviour instead of on prose:
+`unsupported` (this module will not drive that browser, or that url scheme),
+`invalid` (an argument refused here before the seam is asked), `not-installed`
+(the `selenium` package or its driver is missing), `launch`, `navigation`,
+`timeout`, `element`, `detached`.
+
+The seam is nine calls, all `Result`-shaped, and a handle is an integer index —
+never a pointer:
+
+```text
+__selenium_open(kind, headless, width, height, timeout_ms, proxy) -> Result<i64, String>
+__selenium_goto(handle, url)                       -> Result<(), String>
+__selenium_wait_css(handle, selector, timeout_ms)  -> Result<i64, String>
+__selenium_click(element)                          -> Result<(), String>
+__selenium_send_keys(element, text)                -> Result<(), String>
+__selenium_text(element)                           -> Result<String, String>
+__selenium_html(handle)                            -> Result<String, String>
+__selenium_screenshot(handle)                      -> Result<Vec<u8>, String>
+__selenium_quit(handle)                            -> Result<(), String>
+```
+
+A missing `selenium` package is a failed *call*, not an import error: the module
+still compiles and runs on a machine with no browser, and the failure names the
+reason. That is what makes the suite runnable in CI — the tests install
+`tools.fault_injection.selenium_seam` instead of a browser, so the assertion is
+on what the module *asked* the browser to do (which url, which timeout in
+milliseconds, which element handle) and on every failure path, none of which a
+live browser can be made to produce on demand.
+
+What is deliberately absent: XPath and other selector strategies (`sel-1`), a
+batch `query_all` (`sel-2`), javascript, frames, alerts and tabs (`sel-3`), and
+Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
+`backends/python/translator.py` and nowhere else.
 
 ## Notes
 

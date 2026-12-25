@@ -1,0 +1,405 @@
+// std:selenium — drive a real browser from Polyglot (reference lane).
+//
+// The module is small on purpose. It starts a browser, moves it to a url, waits
+// for one CSS selector, and reads or types into that element. Anything that can
+// be decided without a browser — which defaults apply, whether a url is one this
+// transport will accept, how a timeout is spelled — is decided here, so the seam
+// underneath stays a thin translation of five verbs and a fake can stand in for
+// it in a test.
+//
+// The seam is nine calls, each `Result`-shaped:
+//
+//   __selenium_open(kind, headless, width, height, timeout_ms, proxy)
+//       -> Result<i64, String>            a browser slot
+//   __selenium_goto(slot, url)          -> Result<(), String>
+//   __selenium_wait_css(slot, selector, timeout_ms)
+//       -> Result<i64, String>            an element slot
+//   __selenium_click(element)             -> Result<(), String>
+//   __selenium_send_keys(element, text)   -> Result<(), String>
+//   __selenium_text(element)              -> Result<String, String>
+//   __selenium_html(slot)               -> Result<String, String>
+//   __selenium_screenshot(slot)         -> Result<Vec<u8>, String>
+//   __selenium_quit(slot)               -> Result<(), String>
+//
+// A seam failure is a `kind: detail` string, and `error_kind` splits the kind
+// back out so a caller can branch on it without matching prose:
+//
+//   unsupported  this module will not drive that browser
+//   invalid      a bad argument, caught here before the seam is asked
+//   not-installed the `selenium` package or its driver is missing
+//   launch       the browser did not start
+//   navigation   the url did not load
+//   timeout      the selector never appeared
+//   element      the element existed but the action failed on it
+//   detached     a slot is closed or unknown (a double `close_browser` is not
+//                this: closing twice is allowed and returns Ok)
+//
+// What this version deliberately does not do, each stated so nothing here is
+// read as more than it is:
+//
+//   * one selector language only, CSS. XPath, link text and tag names are
+//     absent (`sel-1`), so `wait_for_css` is the only lookup;
+//   * no `query_all`: one element per call (`sel-2`), so a list page is read
+//     through `get_html` until a batch lookup exists;
+//   * no javascript, no frames, no alerts, no tab switching (`sel-3`);
+//   * chrome, firefox and edge only; safari is not in the list (`sel-4`);
+//   * the reference lane only — the seam lives in `backends/python/translator.py`
+//     and nowhere else, and `selenium` is an optional host package, so a program
+//     that includes this module still compiles on a machine with no browser.
+//
+// Close the browser yourself: it is a process, and leaving it to the end of the
+// program is how stray processes happen. `close_browser` is idempotent, so an
+// error path may close again defensively. (`defer` is lexed but not lowered by
+// the reference backend today, which is why this module cannot offer it.)
+
+// -- errors ---------------------------------------------------------------
+
+// The kind of a seam failure: the text before the first `: `. A message with no
+// colon is `other`, which is what a hand-written fake may return.
+pub fn error_kind(message: String) -> String {
+    let text = message.clone();
+    let chars = text.chars();
+    let mut index: i64 = 0;
+    while index < chars.len() as i64 {
+        if chars[index as usize] == ':' {
+            return sl_slice(text, 0, index);
+        }
+        index = index + 1;
+    }
+    return "other".to_string();
+}
+
+fn sl_slice(text: String, start: i64, stop: i64) -> String {
+    let chars = text.chars();
+    let length = chars.len() as i64;
+    let mut from = start;
+    if from < 0 {
+        from = 0;
+    }
+    let mut to = stop;
+    if to > length {
+        to = length;
+    }
+    let mut out = String::new();
+    while from < to {
+        let piece = chars[from as usize].to_string();
+        out = out + piece;
+        from = from + 1;
+    }
+    out
+}
+
+fn sl_lower(text: String) -> String {
+    return text.to_lowercase();
+}
+
+fn sl_is_supported(kind: String) -> bool {
+    kind == "chrome" || kind == "firefox" || kind == "edge"
+}
+
+// -- configuration --------------------------------------------------------
+
+// Everything `Browser::open` needs. Fields are private and set through `with_*`
+// so a config cannot be built half-filled: the defaults are the ones a reader
+// would guess, and a caller who wants a different value says so once.
+pub struct BrowserConfig {
+    browser_kind: String,
+    headless: bool,
+    window_width: i64,
+    window_height: i64,
+    timeout_sec: i64,
+    proxy: Option<String>,
+}
+
+impl BrowserConfig {
+    pub fn new(kind: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: kind,
+            headless: false,
+            window_width: 1280,
+            window_height: 720,
+            timeout_sec: 15,
+            proxy: None,
+        }
+    }
+
+    pub fn with_headless(&self, value: bool) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: value,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+        }
+    }
+
+    pub fn with_window(&self, width: i64, height: i64) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: width,
+            window_height: height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+        }
+    }
+
+    pub fn with_timeout(&self, seconds: i64) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: seconds,
+            proxy: self.proxy.clone(),
+        }
+    }
+
+    pub fn with_proxy(&self, host_and_port: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: Some(host_and_port),
+        }
+    }
+
+    pub fn kind(&self) -> String {
+        self.browser_kind.clone()
+    }
+
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
+    pub fn timeout(&self) -> i64 {
+        self.timeout_sec
+    }
+}
+
+// -- browser --------------------------------------------------------------
+
+// An open browser. `slot` is the seam's index, never a pointer: the language
+// has no pointer type, and an integer makes "this browser is gone" a diagnosable
+// error instead of a crash.
+pub struct Browser {
+    slot: i64,
+    default_timeout_sec: i64,
+    browser_kind: String,
+}
+
+impl Browser {
+    pub fn open(config: BrowserConfig) -> Result<Browser, String> {
+        let kind = sl_lower(config.browser_kind.trim().to_string());
+        if !sl_is_supported(kind.clone()) {
+            return Err(format!(
+                "unsupported: unknown browser `{}`; use chrome, firefox or edge",
+                kind
+            ));
+        }
+        if config.window_width <= 0 || config.window_height <= 0 {
+            return Err("invalid: window width and height must be positive".to_string());
+        }
+        if config.timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let proxy = match config.proxy.clone() {
+            Some(text) => text,
+            None => String::new(),
+        };
+        let slot = __selenium_open(
+            kind.clone(),
+            config.headless,
+            config.window_width,
+            config.window_height,
+            config.timeout_sec * 1000,
+            proxy,
+        )?;
+        Ok(Browser {
+            slot: slot,
+            default_timeout_sec: config.timeout_sec,
+            browser_kind: kind,
+        })
+    }
+
+    pub fn kind(&self) -> String {
+        self.browser_kind.clone()
+    }
+
+    pub fn timeout(&self) -> i64 {
+        self.default_timeout_sec
+    }
+
+    // http and https both work: the browser terminates TLS itself, which is why
+    // this module needs no TLS seam of its own.
+    pub fn navigate_to(&self, url: String) -> Result<(), String> {
+        let trimmed = url.trim().to_string();
+        if !(sl_starts_with(trimmed.clone(), "http://".to_string())
+            || sl_starts_with(trimmed.clone(), "https://".to_string())
+            || sl_starts_with(trimmed.clone(), "file://".to_string()))
+        {
+            return Err(
+                "unsupported: only http://, https:// and file:// urls are navigated to".to_string()
+            );
+        }
+        return sl_goto(self.slot, trimmed);
+    }
+
+    pub fn wait_for_css(&self, selector: String) -> Result<Element, String> {
+        return sl_wait_css(self.slot, selector, self.default_timeout_sec);
+    }
+
+    // The same lookup with a timeout of its own, so one slow page does not force
+    // every other lookup to wait that long.
+    pub fn wait_for_css_within(
+        &self,
+        selector: String,
+        timeout_sec: i64,
+    ) -> Result<Element, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_wait_css(self.slot, selector, timeout_sec);
+    }
+
+    pub fn get_html(&self) -> Result<String, String> {
+        return sl_html(self.slot);
+    }
+
+    pub fn screenshot_png(&self) -> Result<Vec<u8>, String> {
+        return sl_screenshot(self.slot);
+    }
+
+    // Idempotent: an error path that closes before returning must not make a
+    // later close fail, because that would punish defensive code.
+    pub fn close_browser(&self) -> Result<(), String> {
+        return sl_close(self.slot);
+    }
+}
+
+// -- element --------------------------------------------------------------
+
+// A node found by `wait_for_css`. It cannot be constructed by a caller: the only
+// way to hold one is to have found it, which is what keeps a stale slot from
+// being written down by hand.
+pub struct Element {
+    slot: i64,
+    selector: String,
+}
+
+impl Element {
+    // Named `css_selector`, not `selector`: a field and a method with the same
+    // name collide, and the field wins.
+    pub fn css_selector(&self) -> String {
+        self.selector.clone()
+    }
+
+    pub fn click(&self) -> Result<(), String> {
+        return sl_click(self.slot);
+    }
+
+    pub fn type_text(&self, text: String) -> Result<(), String> {
+        return sl_send_keys(self.slot, text);
+    }
+
+    pub fn get_text(&self) -> Result<String, String> {
+        return sl_text(self.slot);
+    }
+}
+
+// -- convenience ----------------------------------------------------------
+
+// The one-liner: chrome with the defaults. Everything else is one `with_*` away.
+pub fn open_browser(kind: String) -> Result<Browser, String> {
+    return Browser::open(BrowserConfig::new(kind));
+}
+
+// The config, for a caller who wants to set more than the convenience functions
+// expose. `BrowserConfig::new` itself is reached through this function because a
+// three-segment path (`selenium::BrowserConfig::new`) does not resolve today.
+pub fn config(kind: String) -> BrowserConfig {
+    return BrowserConfig::new(kind);
+}
+
+// The config-taking entry point, named as a function for the same reason: one
+// `selenium::` prefix and no third segment.
+pub fn open_with_config(config: BrowserConfig) -> Result<Browser, String> {
+    return Browser::open(config);
+}
+
+// A browser with the three settings most callers touch, so a headless run in CI
+// does not require spelling out a whole config.
+pub fn open_browser_with(
+    kind: String,
+    headless: bool,
+    timeout_sec: i64,
+) -> Result<Browser, String> {
+    let config = BrowserConfig::new(kind)
+        .with_headless(headless)
+        .with_timeout(timeout_sec);
+    return Browser::open(config);
+}
+
+fn sl_starts_with(text: String, prefix: String) -> bool {
+    if prefix.len() > text.len() {
+        return false;
+    }
+    let chars = text.chars();
+    let wanted = prefix.chars();
+    let mut index: i64 = 0;
+    while index < wanted.len() as i64 {
+        if chars[index as usize] != wanted[index as usize] {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+// -- seam wrappers --------------------------------------------------------
+//
+// Top-level functions, not methods: Python mangles a `__name` attribute inside a
+// class body, so the seam has to be called from module scope.
+
+fn sl_goto(slot: i64, url: String) -> Result<(), String> {
+    return __selenium_goto(slot, url);
+}
+
+fn sl_wait_css(slot: i64, selector: String, timeout_sec: i64) -> Result<Element, String> {
+    let cleaned = selector.trim().to_string();
+    if cleaned.len() == 0 {
+        return Err("invalid: the css selector is empty".to_string());
+    }
+    let element_handle = __selenium_wait_css(slot, cleaned.clone(), timeout_sec * 1000)?;
+    return Ok(Element {
+        slot: element_handle,
+        selector: cleaned,
+    });
+}
+
+fn sl_click(slot: i64) -> Result<(), String> {
+    return __selenium_click(slot);
+}
+
+fn sl_send_keys(slot: i64, text: String) -> Result<(), String> {
+    return __selenium_send_keys(slot, text);
+}
+
+fn sl_text(slot: i64) -> Result<String, String> {
+    return __selenium_text(slot);
+}
+
+fn sl_html(slot: i64) -> Result<String, String> {
+    return __selenium_html(slot);
+}
+
+fn sl_screenshot(slot: i64) -> Result<Vec<u8>, String> {
+    return __selenium_screenshot(slot);
+}
+
+fn sl_close(slot: i64) -> Result<(), String> {
+    return __selenium_quit(slot);
+}
