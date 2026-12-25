@@ -101,7 +101,7 @@ reference and on the Python lane and requires identical output.
 | --- | --- | --- | --- |
 | Python | Native Python generator; `yield from` maps to Python delegation | Any type the Python lane carries | Smallest generated code; semantics follow CPython's generator protocol |
 | C99 | Stackful coroutine: POSIX `ucontext`, Win32 fibers, pthread carrier on Apple | 64-bit scalar frame; typed wrapper reinterprets `i64`/`f64`/`bool`/`String` | 512 KiB stack, ordinary control flow inside the body |
-| Zig | Libc-free same-thread stackful coroutine with an x86_64 register switch | `i64`, `f64`, `bool`, `String` | 512 KiB heap stack plus a guard page; non-x86_64-Linux targets are a compile error |
+| Zig | Suspended frame: a `pc` switch over a heap frame of locals; no stack switching | `i64`, `f64`, `bool`, `String` | The WASM model, so every target Zig can emit runs it; the body is compiled into states |
 | WASM | Suspended frame: pc dispatch loop, step table, live locals spilled at each yield; no stack switching | One element type per generator; scalar `i64`, `f64`, `bool` or `String`, or a tuple of `i64` fields | A nested call adds states only when it reaches a yield; `yield from` drives the inner generator lazily with `__gen_extend` |
 | Native | Thread-backed `PolyglotGenerator<T>`: two rendezvous channels between the caller and a worker thread | `Send + Default` owned types: `i64`, `f64`, `bool`, `String`, `Vec<T>` | Generator functions stay Rust-side (no `#[pyfunction]` export); tuple elements, generic generators and generator methods are refused by name |
 
@@ -113,11 +113,38 @@ The generated code emits the carrier's dispose at the owning binding's scope
 exit. Advancing after completion only returns `None`; the stack remains
 allocated until the generator value itself is dropped.
 
-Zig makes the same trade without libc: it allocates a page-aligned stack, places
-a guard page below it, and saves the callee-saved registers plus the stack
-pointer in `PgCtx`. `yield` swaps to the caller and the next `resume` swaps back.
-The runtime is deliberately restricted to x86_64 Linux; any other target fails
-at comptime with a named error rather than silently emitting wrong code.
+Zig takes the frame route rather than a stack switch. A generator is a heap
+struct holding its locals and a `pc`; `pg_<fn>_step` switches on the `pc`, a
+`yield` stores its value on the generator and returns, and the next `resume`
+re-enters the switch. `while`, `loop`, `if`/`else`, `for i in a..b`, `for x in
+<generator>` and `for x in <vec>` are lowered into states, so `break` and
+`continue` become edges of the `pc` graph — including the state that disposes
+the inner generator it breaks out of — and nothing of the host stack has to
+survive between two yields.
+
+Two of those loops needed a type the frame had to keep. A `for` over a
+generator that arrives as a parameter (`values: Iterator<i64>`) asks the
+parameter list for the element, because nothing in the body binds it; a `for`
+over a local `Vec` stores a pointer to the vector and an index in the frame
+instead of copying the buffer, so the vector stays owned by the binding that
+made it and the loop body reads `items()[i]` one element per state.
+
+The old lowering saved registers in naked assembly and asked x86-64 Linux for a
+guard page with `std.os.linux.mprotect`, which made every generator-bearing
+program a compile error everywhere else. Being architecture-free is the point of
+the rewrite: the same emitted source now builds for x86-64, arm64, Linux and
+macOS. The price is the same one WASM pays — the body really is a state machine,
+so shapes that only exist inside a running expression are refused by name:
+`yield` in an expression position, `yield from` as a `let` initialiser, `defer`,
+a nested `item`, and a `for` over anything that is not a generator, a range or
+a local `Vec`.
+
+Printing goes through a four-line writer instead of `std.debug.print`. The debug
+printer pulls in the debug Io singleton — threads, TLS, libc streams — which left
+a shared library with libc symbols an embedding process may not export (on darwin
+that showed up as `undefined symbol: _stdout`). After the change, a generator
+program's whole import list on aarch64-macOS is `write`, `mmap`/`munmap`,
+`memcpy`, `memset` and `exit`; on Linux without libc it is empty.
 
 WASM has no stack to switch, so each generator is a state machine. The frame
 holds `pc`, one element slot, the suspended result, and the locals that are live

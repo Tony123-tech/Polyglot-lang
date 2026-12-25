@@ -380,6 +380,26 @@ def test_zig_an_array_annotation_keeps_the_array_shape():
     assert _run(src)["main"]() == 10
 
 
+def test_zig_unused_parameters_and_a_name_that_collides_with_a_prelude():
+    """Zig rejects an unused parameter and a shadowed container declaration.
+
+    The prelude's `PolyVec.truncate` names its argument `keep_len` rather than
+    `keep`, so a user function called `keep` no longer makes the generated
+    module fail to compile, and an unused parameter is emitted as `_`.
+    """
+    src = """
+    fn keep(unused: i64, also_unused: bool) -> i64 {
+        7
+    }
+
+    fn main() -> i64 {
+        keep(1, true)
+    }
+    """
+    ns = _run(src)
+    assert ns["main"]() == 7
+
+
 def test_zig_print_fills_format_holes(capfd):
     """`{}` used to reach Zig verbatim, and every argument followed the format."""
     src = """
@@ -393,4 +413,6 @@ def test_zig_print_fills_format_holes(capfd):
     """
     assert _run(src)["main"]() == 0
     captured = capfd.readouterr()
-    assert captured.err.splitlines() == ["5 6", "sum=11"]
+    # `println!` writes to fd 1 like the python lane's `print`, not to stderr
+    # through the debug printer.
+    assert captured.out.splitlines() == ["5 6", "sum=11"]

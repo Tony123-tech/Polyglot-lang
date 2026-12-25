@@ -383,8 +383,9 @@ developer tool, not a sandbox.
   (`E013` for host I/O, `WasmUnsupportedError` otherwise).
 - Generators run on all five lanes: Python uses native generators, native Rust
   a thread-backed `PolyglotGenerator<T>` carrier, C99 a stackful
-  `ucontext`/fiber/pthread carrier, Zig a libc-free x86_64 stackful coroutine,
-  and WASM a suspended frame with a pc dispatch loop. Native covers
+  `ucontext`/fiber/pthread carrier, Zig and WASM a suspended frame with a pc
+  dispatch loop (Zig has no architecture-specific code left, so its generators
+  build for any target Zig can emit). Native covers
   `Send + Default` owned element types and refuses tuple elements, generic
   generators and generator methods by name; it does not export generator
   functions to Python. WASM keeps one element type per generator; scalar
@@ -392,8 +393,7 @@ developer tool, not a sandbox.
   a pointer to consecutive eight-byte fields in the data segment. C99, Zig and
   native refuse tuple generator elements, so `zip` is not in `std:iter`;
   `skip_while`, `enumerate_sum`, `chain` and `take_while` do run on the four
-  non-native lanes. `fold` takes a `fn(i64, i64) -> i64`, which WASM has no
-  parameter type for, so it ships separately in `std:iter_fn`. See
+  non-native lanes. `fold` takes a `fn(i64, i64) -> i64`, which WASM has no  parameter type for, so it ships separately in `std:iter_fn`. See
   [generators.md](generators.md).
 - Zig is experimental and opt-in; its narrow AST subset and C-ABI boundary are
   not covered by the Python/native parity contract. `#[parallel]` splits only a

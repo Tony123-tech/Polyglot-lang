@@ -501,6 +501,8 @@ class ZigCodegen:
         #: True while the body of one of those functions is being emitted.
         self._generator = False
         self._generator_name = "g"
+        #: The state machine currently lowering a generator body, if any.
+        self._sm_machine: _GeneratorMachine | None = None
 
     # ------------------------------------------------------------------
     # Low-level emission
@@ -508,6 +510,12 @@ class ZigCodegen:
 
     def emit(self, text: str = "") -> None:
         self.lines.append("    " * self.indent + text)
+
+    def _sm_field(self, name: str) -> str | None:
+        """The frame field a generator local lives in, if the machine owns it."""
+        if self._sm_machine is None:
+            return None
+        return self._sm_machine.lookup(name)
 
     def _next_label(self, prefix: str = "blk") -> str:
         self._label += 1
@@ -688,6 +696,19 @@ class ZigCodegen:
             return "i64"
         if isinstance(expr, MethodCall) and expr.method == "len":
             return "i64"
+        if (
+            isinstance(expr, MethodCall)
+            and expr.method in {"resume", "next", "send"}
+            and self._infer_type(expr.receiver) == "*PgGen"
+        ):
+            elem = None
+            if isinstance(expr.receiver, Ident):
+                elem = self._gen_elem_vars.get(expr.receiver.name)
+                if elem is None:
+                    gen_fn = self._gen_fn_vars.get(expr.receiver.name)
+                    if gen_fn is not None:
+                        elem = self._gen_elem_by_fn.get(gen_fn)
+            return "?" + (elem or "i64")
         if isinstance(expr, (Call, AstPath)):
             if isinstance(expr, AstPath):
                 name = expr.segments[-1]
@@ -699,6 +720,8 @@ class ZigCodegen:
                 )
             else:
                 return "i64"
+            if name in self._generator_fns:
+                return "*PgGen"
             return self._fn_returns.get(name, "i64")
         if isinstance(expr, IfExpr) and expr.then_block.tail is not None:
             return self._infer_type(expr.then_block.tail)
@@ -986,7 +1009,56 @@ class ZigCodegen:
                     self._cimports.append(path)
 
     def _emit_zig_helpers(self) -> None:
-        helper = """fn _zig_sat_add(a: anytype, b: anytype) @TypeOf(a) {
+        helper = """fn pg_write_once(fd: i32, bytes: []const u8) usize {
+    // Written by hand rather than through `std.debug.print`: that path brings
+    // in the debug Io singleton (threads, TLS, libc streams), which leaves a
+    // shared library with libc symbols an embedding process may not have. A
+    // plain fd write is the same on every target that has one.
+    const builtin = @import("builtin");
+    if (comptime builtin.os.tag == .linux and !builtin.link_libc) {
+        return std.os.linux.write(fd, bytes.ptr, bytes.len);
+    }
+    const written = std.c.write(fd, bytes.ptr, bytes.len);
+    return if (written < 0) 0 else @intCast(written);
+}
+
+fn pg_write_fd(fd: i32, bytes: []const u8) void {
+    var rest = bytes;
+    while (rest.len > 0) {
+        const written = pg_write_once(fd, rest);
+        if (written == 0 or written > rest.len) return;
+        rest = rest[written..];
+    }
+}
+
+fn pg_oom(comptime what: []const u8) noreturn {
+    pg_eprint("out of memory: {s}\\n", .{what});
+    std.process.exit(134);
+}
+
+fn pg_print(comptime fmt: []const u8, args: anytype) void {
+    var buffer: [1024]u8 = undefined;
+    if (std.fmt.bufPrint(&buffer, fmt, args)) |text| {
+        pg_write_fd(1, text);
+    } else |_| {
+        const text = std.fmt.allocPrint(_poly_alloc, fmt, args) catch return;
+        defer _poly_alloc.free(text);
+        pg_write_fd(1, text);
+    }
+}
+
+fn pg_eprint(comptime fmt: []const u8, args: anytype) void {
+    var buffer: [1024]u8 = undefined;
+    if (std.fmt.bufPrint(&buffer, fmt, args)) |text| {
+        pg_write_fd(2, text);
+    } else |_| {
+        const text = std.fmt.allocPrint(_poly_alloc, fmt, args) catch return;
+        defer _poly_alloc.free(text);
+        pg_write_fd(2, text);
+    }
+}
+
+fn _zig_sat_add(a: anytype, b: anytype) @TypeOf(a) {
     const res = @addWithOverflow(a, b);
     if (res[1] != 0) {
         return if (a > 0) std.math.maxInt(@TypeOf(a)) else std.math.minInt(@TypeOf(a));
@@ -1019,7 +1091,7 @@ fn _zig_bitcast(comptime T: type, value: anytype) T {
 }
 
 fn _zig_fail(code: []const u8, message: []const u8, line: u32, col: u32) noreturn {
-    std.debug.print("error[{s}]: {s}\\n  at: line {d}, column {d}\\n", .{ code, message, line, col });
+    pg_eprint("error[{s}]: {s}\\n  at: line {d}, column {d}\\n", .{ code, message, line, col });
     std.process.exit(1);
 }
 
@@ -1046,7 +1118,7 @@ const _poly_alloc = std.heap.page_allocator;
 // Zig 0.17 dropped `Allocator.dupeZ`, so the sentinel tail is spelled by hand:
 // the caller owns the copy and the runtime frees it like any other String.
 fn _poly_dupz(bytes: []const u8) [*:0]const u8 {
-    const buf = _poly_alloc.alloc(u8, bytes.len + 1) catch @panic("out of memory");
+    const buf = _poly_alloc.alloc(u8, bytes.len + 1) catch pg_oom("out of memory");
     @memcpy(buf[0..bytes.len], bytes);
     buf[bytes.len] = 0;
     return @as([*:0]const u8, @ptrCast(buf.ptr));
@@ -1080,7 +1152,7 @@ fn PolyVec(comptime T: type) type {
         fn from(source: []const T) Self {
             var out = Self{};
             if (source.len == 0) return out;
-            const memory = _poly_alloc.alloc(T, source.len) catch @panic("out of memory");
+            const memory = _poly_alloc.alloc(T, source.len) catch pg_oom("out of memory");
             @memcpy(memory, source);
             out.buf = memory.ptr;
             out.len = source.len;
@@ -1091,7 +1163,7 @@ fn PolyVec(comptime T: type) type {
         fn grow(self: *Self, need: usize) void {
             var new_cap: usize = if (self.cap == 0) 4 else self.cap;
             while (new_cap < need) new_cap *= 2;
-            const fresh = _poly_alloc.alloc(T, new_cap) catch @panic("out of memory");
+            const fresh = _poly_alloc.alloc(T, new_cap) catch pg_oom("out of memory");
             if (self.cap != 0) {
                 @memcpy(fresh[0..self.len], self.buf[0..self.len]);
                 _poly_alloc.free(self.buf[0..self.cap]);
@@ -1201,8 +1273,8 @@ fn PolyVec(comptime T: type) type {
             self.len = 0;
         }
 
-        fn truncate(self: *Self, keep: anytype) void {
-            const slot: usize = @intCast(keep);
+        fn truncate(self: *Self, keep_len: anytype) void {
+            const slot: usize = @intCast(keep_len);
             if (slot < self.len) self.len = slot;
         }
 
@@ -1493,123 +1565,51 @@ fn PolyVec(comptime T: type) type {
     # ------------------------------------------------------------------
 
     def _emit_generator_runtime(self) -> None:
-        """Libc-free stackful generators for `Iterator<T>`.
+        """Suspendable `Iterator<T>` generators, as frames plus a `pc`.
 
-        A generator owns a small stack and a saved register context. `yield`
-        swaps to the caller and the next `resume` swaps back, so arbitrary
-        control flow (loops, `break`, nested calls) needs no state machine.
-        This is the same-thread coroutine model that the c99 lane gets from
-        `ucontext`, implemented here as an x86_64 context switch so a shared
-        object needs neither `std.Thread` nor libc.
+        A generator is a frame of locals and a `pc`; a step runs the state the
+        `pc` names until that state sets the next `pc`, and a `yield` stores
+        its value and returns to the caller. Nothing here switches stacks,
+        saves registers or asks one kernel for a guard page, so the same code
+        runs on every target Zig can emit — the price is that control flow
+        inside a generator is lowered to states instead of staying a loop,
+        which `_GeneratorMachine` does.
         """
-        self.emit("const PgCtx = struct {")
-        self.indent += 1
-        for field in ("rsp", "rbx", "rbp", "r12", "r13", "r14", "r15", "rdi"):
-            self.emit(f"{field}: usize = 0,")
-        self.indent -= 1
-        self.emit("};")
-        self.emit()
-        self.emit("const PgStackBytes: usize = 1 << 19;")
-        self.emit("const PgStackGuard: usize = std.heap.page_size_min;")
-        self.emit()
-        self.emit("comptime {")
-        self.indent += 1
-        self.emit('const builtin = @import("builtin");')
-        self.emit("if (builtin.cpu.arch != .x86_64 or builtin.os.tag != .linux) {")
-        self.indent += 1
-        self.emit(
-            '@compileError("polyglot zig generators use an x86_64 Linux context switch; '
-            'this target is unsupported");'
-        )
-        self.indent -= 1
-        self.emit("}")
-        self.indent -= 1
-        self.emit("}")
-        self.emit()
-        self.emit("fn pg_gen_stack_new() []align(std.heap.page_size_min) u8 {")
-        self.indent += 1
-        self.emit("const bytes = PgStackBytes + PgStackGuard;")
-        self.emit(
-            "const stack = _poly_alloc.alignedAlloc(u8, "
-            ".fromByteUnits(std.heap.page_size_min), bytes) "
-            'catch @panic("generator stack out of memory");'
-        )
-        self.emit(
-            "if (std.os.linux.mprotect(stack.ptr, PgStackGuard, .{}) != 0) "
-            '@panic("generator guard page");'
-        )
-        self.emit("return stack;")
-        self.indent -= 1
-        self.emit("}")
-        self.emit()
         self.emit("pub const PgGen = struct {")
         self.indent += 1
-        self.emit("caller: PgCtx = .{},")
-        self.emit("callee: PgCtx = .{},")
-        self.emit("stack: ?[]align(std.heap.page_size_min) u8 = null,")
+        self.emit("frame: *anyopaque,")
+        self.emit("drop: *const fn (*anyopaque) void,")
+        self.emit("step: *const fn (*PgGen) bool,")
         self.emit("value: i64 = 0,")
-        self.emit("sent: i64 = 0,")
         self.emit('value_str: []const u8 = "",')
+        self.emit("sent: i64 = 0,")
         self.emit('sent_str: []const u8 = "",')
         self.emit("done: bool = false,")
         self.emit("disposed: bool = false,")
         self.indent -= 1
         self.emit("};")
         self.emit()
-        self.emit("fn pg_swap(_: *PgCtx, _: *const PgCtx) callconv(.naked) void {")
-        self.indent += 1
-        self.emit("asm volatile (")
-        self.indent += 1
-        self.emit("\\\\ movq %%rsp, 0(%%rdi)")
-        self.emit("\\\\ movq %%rbx, 8(%%rdi)")
-        self.emit("\\\\ movq %%rbp, 16(%%rdi)")
-        self.emit("\\\\ movq %%r12, 24(%%rdi)")
-        self.emit("\\\\ movq %%r13, 32(%%rdi)")
-        self.emit("\\\\ movq %%r14, 40(%%rdi)")
-        self.emit("\\\\ movq %%r15, 48(%%rdi)")
-        self.emit("\\\\ movq %%rdi, 56(%%rdi)")
-        self.emit("\\\\ movq 0(%%rsi), %%rsp")
-        self.emit("\\\\ movq 8(%%rsi), %%rbx")
-        self.emit("\\\\ movq 16(%%rsi), %%rbp")
-        self.emit("\\\\ movq 24(%%rsi), %%r12")
-        self.emit("\\\\ movq 32(%%rsi), %%r13")
-        self.emit("\\\\ movq 40(%%rsi), %%r14")
-        self.emit("\\\\ movq 48(%%rsi), %%r15")
-        self.emit("\\\\ movq 56(%%rsi), %%rdi")
-        self.emit("\\\\ ret")
-        self.indent -= 1
-        self.emit(");")
-        self.indent -= 1
-        self.emit("}")
-        self.emit()
-        self.emit('comptime { @export(&pg_swap, .{ .name = "pg_swap_abi" }); }')
         self.emit(
-            "extern fn pg_swap_abi(from: *PgCtx, to: *const PgCtx) callconv(.c) void;"
+            "fn pg_gen_new(frame: anytype, drop: *const fn (*anyopaque) void, step: *const fn (*PgGen) bool) *PgGen {"
         )
-        self.emit()
-        self.emit("fn pg_gen_new() *PgGen {")
         self.indent += 1
         self.emit(
-            'const g = _poly_alloc.create(PgGen) catch @panic("generator out of memory");'
+            'const g = _poly_alloc.create(PgGen) catch pg_oom("generator out of memory");'
         )
-        self.emit("g.* = .{};")
+        self.emit("g.* = .{ .frame = @ptrCast(frame), .drop = drop, .step = step };")
         self.emit("return g;")
-        self.indent -= 1
-        self.emit("}")
-        self.emit()
-        self.emit("fn pg_gen_yield(g: *PgGen, value: i64) i64 {")
-        self.indent += 1
-        self.emit("g.value = value;")
-        self.emit("pg_swap_abi(&g.callee, &g.caller);")
-        self.emit("return g.sent;")
         self.indent -= 1
         self.emit("}")
         self.emit()
         self.emit("fn pg_gen_advance(g: *PgGen, out: *i64) bool {")
         self.indent += 1
         self.emit("if (g.done or g.disposed) return false;")
-        self.emit("pg_swap_abi(&g.caller, &g.callee);")
-        self.emit("if (g.done or g.disposed) return false;")
+        self.emit("if (!g.step(g)) {")
+        self.indent += 1
+        self.emit("g.done = true;")
+        self.emit("return false;")
+        self.indent -= 1
+        self.emit("}")
         self.emit("out.* = g.value;")
         self.emit("return true;")
         self.indent -= 1
@@ -1640,19 +1640,15 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit("fn pg_gen_yield_str(g: *PgGen, value: []const u8) []const u8 {")
-        self.indent += 1
-        self.emit("g.value_str = value;")
-        self.emit("pg_swap_abi(&g.callee, &g.caller);")
-        self.emit("return g.sent_str;")
-        self.indent -= 1
-        self.emit("}")
-        self.emit()
         self.emit("fn pg_gen_advance_str(g: *PgGen, out: *[]const u8) bool {")
         self.indent += 1
         self.emit("if (g.done or g.disposed) return false;")
-        self.emit("pg_swap_abi(&g.caller, &g.callee);")
-        self.emit("if (g.done or g.disposed) return false;")
+        self.emit("if (!g.step(g)) {")
+        self.indent += 1
+        self.emit("g.done = true;")
+        self.emit("return false;")
+        self.indent -= 1
+        self.emit("}")
         self.emit("out.* = g.value_str;")
         self.emit("return true;")
         self.indent -= 1
@@ -1683,31 +1679,19 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit("fn pg_gen_yield_from_str(out_gen: *PgGen, in_gen: *PgGen) void {")
+        self.emit("fn pg_gen_feed(g: *PgGen, sent: i64, out: *i64) bool {")
         self.indent += 1
-        self.emit('var slot: []const u8 = "";')
-        self.emit("if (!pg_gen_next_str(in_gen, &slot)) return;")
-        self.emit("while (true) {")
-        self.indent += 1
-        self.emit("const sent = pg_gen_yield_str(out_gen, slot);")
-        self.emit("const next = pg_gen_send_str(in_gen, sent) orelse return;")
-        self.emit("slot = next;")
-        self.indent -= 1
-        self.emit("}")
+        self.emit("g.sent = sent;")
+        self.emit("return pg_gen_advance(g, out);")
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit("fn pg_gen_yield_from(out_gen: *PgGen, in_gen: *PgGen) void {")
+        self.emit(
+            "fn pg_gen_feed_str(g: *PgGen, sent: []const u8, out: *[]const u8) bool {"
+        )
         self.indent += 1
-        self.emit("var slot: i64 = 0;")
-        self.emit("if (!pg_gen_next(in_gen, &slot)) return;")
-        self.emit("while (true) {")
-        self.indent += 1
-        self.emit("const sent = pg_gen_yield(out_gen, slot);")
-        self.emit("const next = pg_gen_send(in_gen, sent) orelse return;")
-        self.emit("slot = next;")
-        self.indent -= 1
-        self.emit("}")
+        self.emit("g.sent_str = sent;")
+        self.emit("return pg_gen_advance_str(g, out);")
         self.indent -= 1
         self.emit("}")
         self.emit()
@@ -1715,8 +1699,7 @@ fn PolyVec(comptime T: type) type {
         self.indent += 1
         self.emit("if (g.disposed) return;")
         self.emit("g.disposed = true;")
-        self.emit("if (g.stack) |stack| _poly_alloc.free(stack);")
-        self.emit("g.stack = null;")
+        self.emit("g.drop(g.frame);")
         self.emit("_poly_alloc.destroy(g);")
         self.indent -= 1
         self.emit("}")
@@ -1770,14 +1753,15 @@ fn PolyVec(comptime T: type) type {
         if fn.body is not None:
             used = _referenced_names(fn.body)
         declared = [(n, z) for n, z in oparams]
-        # Zig rejects an unused parameter. Rename it to `_name` only when the
-        # body never mentions it, so a used binding keeps its name.
+        # Zig rejects an unused parameter, and a leading underscore does not
+        # excuse it: only the bare name `_` does. A parameter the body never
+        # mentions becomes `_`, which may repeat.
         # `parallel` bodies are emitted from a template that spells the
         # parameters itself, so the AST never mentions them; renaming those
         # would produce undeclared identifiers in the generated source.
         keep_all = _has_attr(fn, "parallel")
         oparams = [
-            (n, z) if keep_all or n == "_" or n in used else (f"_{n}", z)
+            (n, z) if keep_all or n == "_" or n in used else ("_", z)
             for n, z in declared
         ]
         param_text = generic_prefix + ", ".join(f"{n}: {z}" for n, z in oparams)
@@ -1810,52 +1794,72 @@ fn PolyVec(comptime T: type) type {
         self.exported_fns.append((fn.name, params, ret, owner is not None))
 
     def _emit_generator_fn(self, fn: FnDecl) -> None:
-        """Emit an `Iterator<T>` function as a coroutine-backed `*PgGen`."""
+        """Emit an `Iterator<T>` function as a resumable state machine.
+
+        The body is lowered to states by `_GeneratorMachine`; what is emitted
+        here is the frame type, a step function that switches on `pc`, a
+        constructor that fills the parameters in, and the element-typed
+        `resume`/`send` wrappers the rest of the module calls.
+        """
         name = fn.name
-        self._generator_elem = self._gen_elem_by_fn.get(name, "i64")
-        ctx_type = f"PgGenCtx_{name}"
+        elem = self._gen_elem_by_fn.get(name, "i64")
+        frame_type = f"PgFrame_{name}"
         params = self._params(fn)
         used = _referenced_names(fn.body) if fn.body is not None else set()
-        field_text = ", ".join(
-            f"a{index}: {ztype}" for index, (_, ztype) in enumerate(params)
-        )
-        self.emit(
-            f"const {ctx_type} = struct {{ g: *PgGen"
-            + (f", {field_text}" if field_text else "")
-            + " };"
-        )
-        self.emit()
-        body_params = ["g: *PgGen"] + [
-            f"{name if name in used else '_' + name}: {ztype}" for name, ztype in params
-        ]
-        self.emit(f"fn pg_{name}_body({', '.join(body_params)}) void {{")
-        self.indent += 1
-        saved_locals = dict(self._locals)
-        saved_generator = self._generator
-        saved_ret = self._current_ret
-        self._locals = {pname: ztype for pname, ztype in params if ztype != "anytype"}
-        self._generator = True
-        self._generator_name = "g"
-        self._current_ret = "void"
+        machine = _GeneratorMachine(self, fn, elem)
+        machine.param_elems = self._iterator_param_elems(fn)
+        machine.scopes.append({})
+        param_fields: list[tuple[str, str, str]] = []
+        for pname, ztype in params:
+            field = machine.add_field(pname, ztype)
+            machine.scopes[0][pname] = field
+            param_fields.append((pname, field, ztype))
+        saved = self._sm_machine
+        self._sm_machine = machine
         try:
-            if fn.body is not None:
-                self._emit_block(fn.body, is_fn=False)
+            entry = (
+                machine.block(fn.body, machine.done)
+                if fn.body is not None
+                else machine.done
+            )
         finally:
-            self._generator = saved_generator
-            self._current_ret = saved_ret
-            self._locals = saved_locals
+            self._sm_machine = saved
+            machine.scopes.pop()
+
+        self.emit(f"const {frame_type} = struct {{")
+        self.indent += 1
+        self.emit(f"pc: u32 = {entry},")
+        for fname, ftype, fdefault in machine.fields:
+            self.emit(f"{fname}: {ftype} = {fdefault},")
+        self.indent -= 1
+        self.emit("};")
+        self.emit()
+        self.emit(f"fn pg_{name}_free(ptr: *anyopaque) void {{")
+        self.indent += 1
+        self.emit(f"const frame: *{frame_type} = @ptrCast(@alignCast(ptr));")
+        self.emit("_poly_alloc.destroy(frame);")
         self.indent -= 1
         self.emit("}")
         self.emit()
-        self.emit(f"fn pg_{name}_start(ctx: *{ctx_type}) callconv(.c) noreturn {{")
+        self.emit(f"fn pg_{name}_step(g: *PgGen) bool {{")
         self.indent += 1
-        self.emit("const g = ctx.g;")
-        call_args = ", ".join(f"ctx.a{index}" for index in range(len(params)))
-        self.emit(f"pg_{name}_body(g{', ' if call_args else ''}{call_args});")
-        self.emit("g.done = true;")
-        self.emit("_poly_alloc.destroy(ctx);")
-        self.emit("pg_swap_abi(&g.callee, &g.caller);")
-        self.emit("unreachable;")
+        self.emit(f"const frame: *{frame_type} = @ptrCast(@alignCast(g.frame));")
+        self.emit("while (true) {")
+        self.indent += 1
+        self.emit("switch (frame.pc) {")
+        self.indent += 1
+        for index, lines in enumerate(machine.states):
+            self.emit(f"{index} => {{")
+            self.indent += 1
+            for line in lines:
+                self.emit(line)
+            self.indent -= 1
+            self.emit("},")
+        self.emit("else => return false,")
+        self.indent -= 1
+        self.emit("}")
+        self.indent -= 1
+        self.emit("}")
         self.indent -= 1
         self.emit("}")
         self.emit()
@@ -1865,32 +1869,17 @@ fn PolyVec(comptime T: type) type {
         )
         self.emit(f"fn {name}({ctor_params}) *PgGen {{")
         self.indent += 1
-        self.emit("const g = pg_gen_new();")
-        assignments = ", ".join(
-            f".a{index} = {pname if pname in used else '_' + pname}"
-            for index, (pname, _) in enumerate(params)
-        )
-        self.emit("g.stack = pg_gen_stack_new();")
         self.emit(
-            f"const ctx = _poly_alloc.create({ctx_type}) "
-            'catch @panic("generator out of memory");'
+            f"const frame = _poly_alloc.create({frame_type}) "
+            'catch pg_oom("generator frame out of memory");'
         )
-        self.emit(
-            "ctx.* = .{ .g = g" + (f", {assignments}" if assignments else "") + " };"
-        )
-        self.emit(
-            "const top = ((@intFromPtr(g.stack.?.ptr) + g.stack.?.len) "
-            "& ~@as(usize, 15)) - 16;"
-        )
-        self.emit("const slot: *usize = @ptrFromInt(top);")
-        self.emit(f"slot.* = @intFromPtr(&pg_{name}_start);")
-        self.emit("g.callee.rsp = top;")
-        self.emit("g.callee.rdi = @intFromPtr(ctx);")
-        self.emit("return g;")
+        self.emit("frame.* = .{};")
+        for pname, field, _ in param_fields:
+            self.emit(f"frame.{field} = {pname if pname in used else '_' + pname};")
+        self.emit(f"return pg_gen_new(frame, pg_{name}_free, pg_{name}_step);")
         self.indent -= 1
         self.emit("}")
         self.emit()
-        elem = self._generator_elem
         if elem == "[]const u8":
             self.emit(f"fn pg_{name}_resume(g: *PgGen) ?[]const u8 {{")
             self.indent += 1
@@ -1928,6 +1917,27 @@ fn PolyVec(comptime T: type) type {
             self.indent -= 1
             self.emit("}")
             self.emit()
+
+    def _iterator_param_elems(self, fn: FnDecl) -> dict[str, str]:
+        """Element type of each `Iterator<T>` parameter, by parameter name."""
+        elems: dict[str, str] = {}
+        for index, param in enumerate(fn.params):
+            ty = param.ty
+            if not (
+                isinstance(ty, TypeName)
+                and ty.name in {"Iterator", "Generator"}
+                and len(ty.args) == 1
+            ):
+                continue
+            pattern = param.pattern
+            if isinstance(pattern, PatRef) and isinstance(pattern.inner, PatIdent):
+                name = pattern.inner.name
+            elif isinstance(pattern, (PatIdent, PatBinding)):
+                name = pattern.name
+            else:
+                name = f"arg{index}"
+            elems[name] = self._zig_type(ty.args[0])
+        return elems
 
     def _emit_block(
         self,
@@ -2383,7 +2393,7 @@ fn PolyVec(comptime T: type) type {
         table = f"__poly_dyn_{'__'.join(traits)}_{owner}"
         return (
             f"{label}: {{"
-            f' const {slot} = _poly_alloc.create({owner}) catch @panic("out of memory");'
+            f' const {slot} = _poly_alloc.create({owner}) catch pg_oom("out of memory");'
             f" {slot}.* = {value};"
             f" break :{label} {dyn_type}{{ .ptr = @ptrCast({slot}), .vtable = &{table} }};"
             f" }}"
@@ -2484,32 +2494,17 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_expr_stmt(self, expr: Any) -> None:
         if isinstance(expr, Yield):
-            if not self._generator:
-                raise ZigUnsupportedError("`yield` outside a generator", expr)
-            value = self._emit_expr(expr.value) if expr.value is not None else "0"
-            if self._generator_elem == "[]const u8":
-                self.emit(f"_ = pg_gen_yield_str({self._generator_name}, {value});")
-            else:
-                bits = self._gen_bits_expr(value, self._generator_elem)
-                self.emit(f"_ = pg_gen_yield({self._generator_name}, {bits});")
-            return
-        if isinstance(expr, YieldFrom):
-            if not self._generator:
-                raise ZigUnsupportedError("`yield from` outside a generator", expr)
-            sub = self._next_label("gen_sub")
-            self.emit("{")
-            self.indent += 1
-            self.emit(f"const {sub} = {self._emit_expr(expr.value)};")
-            helper = (
-                "pg_gen_yield_from_str"
-                if self._generator_elem == "[]const u8"
-                else "pg_gen_yield_from"
+            raise ZigUnsupportedError(
+                "`yield` must be a statement of the generator body, not part of "
+                "a nested block this lane emits as plain Zig",
+                expr,
             )
-            self.emit(f"{helper}({self._generator_name}, {sub});")
-            self.emit(f"pg_gen_dispose({sub});")
-            self.indent -= 1
-            self.emit("}")
-            return
+        if isinstance(expr, YieldFrom):
+            raise ZigUnsupportedError(
+                "`yield from` must be a statement of the generator body, not "
+                "part of a nested block this lane emits as plain Zig",
+                expr,
+            )
         if isinstance(expr, For):
             self._emit_for(expr)
             return
@@ -2827,14 +2822,11 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_expr(self, expr: Any) -> str:
         if isinstance(expr, Yield):
-            if not self._generator:
-                raise ZigUnsupportedError("`yield` outside a generator", expr)
-            value = self._emit_expr(expr.value) if expr.value is not None else "0"
-            if self._generator_elem == "[]const u8":
-                return f"pg_gen_yield_str({self._generator_name}, {value})"
-            bits = self._gen_bits_expr(value, self._generator_elem)
-            call = f"pg_gen_yield({self._generator_name}, {bits})"
-            return self._gen_value_expr(call, self._generator_elem)
+            raise ZigUnsupportedError(
+                "`yield` in an expression position; bind it first "
+                "(`let x = yield v;`) and use the name",
+                expr,
+            )
         if isinstance(expr, YieldFrom):
             raise ZigUnsupportedError(
                 "`yield from` used as a value; write it as a statement",
@@ -2861,7 +2853,10 @@ fn PolyVec(comptime T: type) type {
         if isinstance(expr, LitBool):
             return "true" if expr.value else "false"
         if isinstance(expr, Ident):
-            return "null" if expr.name == "None" else expr.name
+            if expr.name == "None":
+                return "null"
+            field = self._sm_field(expr.name)
+            return f"frame.{field}" if field is not None else expr.name
         if isinstance(expr, AstPath):
             return self._emit_path_text("::".join(expr.segments))
         if isinstance(expr, Index):
@@ -3033,7 +3028,7 @@ fn PolyVec(comptime T: type) type {
             and left_type.endswith("u8")
             and right_type.endswith("u8")
         ):
-            return f'(std.mem.concat(_poly_alloc, u8, &.{{ {left}, {right} }}) catch @panic("out of memory"))'
+            return f'(std.mem.concat(_poly_alloc, u8, &.{{ {left}, {right} }}) catch pg_oom("out of memory"))'
         if left_type.startswith("[]") and left_type.endswith("u8"):
             # Zig has no ordering or equality on slices; both go through std.mem
             # so a String comparison keeps byte-wise semantics.
@@ -3068,7 +3063,7 @@ fn PolyVec(comptime T: type) type {
         return rendered
 
     def _emit_print(self, call: str, holes: list[Any]) -> str:
-        """Lower `println!`/`print!` onto `std.debug.print`.
+        """Lower `println!`/`print!` onto `pg_print`.
 
         Zig's printer takes a comptime format string and a tuple, so a call
         written as `println!("{}", x)` cannot be passed through: the language's
@@ -3080,7 +3075,7 @@ fn PolyVec(comptime T: type) type {
         """
         if not holes:
             text = "\n" if call == "println" else ""
-            return f'std.debug.print("{text}", .{{}})'
+            return f'pg_print("{text}", .{{}})'
         fmt = holes[0]
         if not isinstance(fmt, LitStr):
             raise ZigUnsupportedError(
@@ -3093,7 +3088,7 @@ fn PolyVec(comptime T: type) type {
             piece += "\n"
         body = ", ".join(self._emit_expr(arg) for arg in rest)
         suffix = f", .{{ {body} }}" if rest else ", .{}"
-        return f"std.debug.print({_quote(piece)}{suffix})"
+        return f"pg_print({_quote(piece)}{suffix})"
 
     def _emit_call(self, expr: Call) -> str:
         func = expr.func
@@ -3965,6 +3960,477 @@ _ZIG_STD_CALLS: dict[str, str] = {
     "acosh": "std.math.acosh",
     "atanh": "std.math.atanh",
 }
+
+
+class _GeneratorMachine:
+    """Lowers one generator body to a `pc` switch over Zig states.
+
+    Every state is a list of Zig lines that ends by naming the next state
+    (`frame.pc = n`), by returning `true` from a `yield`, or by returning
+    `false` when the body finishes. Control flow is compiled into the `pc`
+    graph, so a loop, a `break` or a nested `for` over another generator keeps
+    no host stack between two `yield`s — which is what makes the lowering work
+    on any target instead of on one architecture with one syscall.
+    """
+
+    def __init__(self, backend: ZigCodegen, fn: FnDecl, elem: str) -> None:
+        self.b = backend
+        self.fn = fn
+        self.elem = elem
+        self.states: list[list[str]] = []
+        self.fields: list[tuple[str, str, str]] = []
+        self.scopes: list[dict[str, str]] = []
+        self.loops: list[tuple[int, int, list[str]]] = []
+        self.serial = 0
+        self.pre_bound: dict[int, str] = {}
+        #: `Iterator<T>` parameters, so `for x in param` knows its element.
+        self.param_elems: dict[str, str] = {}
+        self.done = self.new_state(["return false;"])
+
+    # -- bookkeeping ---------------------------------------------------
+
+    def new_state(self, lines: list[str]) -> int:
+        self.states.append(list(lines))
+        return len(self.states) - 1
+
+    def goto(self, state: int) -> str:
+        return f"frame.pc = {state};"
+
+    @staticmethod
+    def _default_for(ztype: str) -> str:
+        if ztype in {"i64", "u32", "usize", "i32", "u8", "f32"}:
+            return "0"
+        if ztype == "f64":
+            return "0.0"
+        if ztype == "bool":
+            return "false"
+        if ztype == "[]const u8":
+            return '""'
+        return "undefined"
+
+    def add_field(self, label: str, ztype: str) -> str:
+        safe = "".join(
+            character if character.isalnum() or character == "_" else "_"
+            for character in label
+        )
+        self.serial += 1
+        name = f"v{self.serial}_{safe or 'tmp'}"
+        self.fields.append((name, ztype, self._default_for(ztype)))
+        return name
+
+    def lookup(self, name: str) -> str | None:
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    def sent_expr(self) -> str:
+        if self.elem == "[]const u8":
+            return "g.sent_str"
+        return self.b._gen_value_expr("g.sent", self.elem)
+
+    def slot_ztype(self) -> str:
+        return "[]const u8" if self.elem == "[]const u8" else "i64"
+
+    # -- statements ----------------------------------------------------
+
+    def block(self, block: Block, nxt: int) -> int:
+        self.scopes.append({})
+        try:
+            # States are built bottom-up, so every `let` in this block is
+            # given its frame slot first; otherwise a statement compiled ahead
+            # of the `let` that introduces a name could not resolve it.
+            for statement in block.stmts:
+                if not isinstance(statement, LetStmt):
+                    continue
+                pattern = statement.pattern
+                if not isinstance(pattern, (PatIdent, PatBinding)):
+                    continue
+                field = self.add_field(pattern.name, self.let_ztype(statement))
+                self.pre_bound[id(statement)] = field
+                self.scopes[-1][pattern.name] = field
+            entry = nxt
+            if block.tail is not None:
+                entry = self.expr_stmt(block.tail, entry)
+            for statement in reversed(block.stmts):
+                entry = self.stmt(statement, entry)
+            return entry
+        finally:
+            self.scopes.pop()
+
+    def stmt(self, statement: Any, nxt: int) -> int:
+        if isinstance(statement, LetStmt):
+            return self.let_stmt(statement, nxt)
+        if isinstance(statement, ExprStmt):
+            return self.expr_stmt(statement.expr, nxt)
+        if isinstance(statement, (ItemStmt, DeferStmt, ErrDeferStmt)):
+            raise ZigUnsupportedError(
+                "an item or `defer` inside a generator body",
+                statement,
+            )
+        return self.plain(statement, nxt)
+
+    def plain(self, statement: Any, nxt: int) -> int:
+        saved = self.b._capture()
+        try:
+            self.b._emit_stmt(statement)
+        finally:
+            body = self.b._restore(saved)
+        return self.new_state(body + [self.goto(nxt)])
+
+    def let_stmt(self, node: LetStmt, nxt: int) -> int:
+        pattern = node.pattern
+        if not isinstance(pattern, (PatIdent, PatBinding)):
+            raise ZigUnsupportedError(
+                "a destructuring `let` inside a generator body",
+                node,
+            )
+        field = self.pre_bound.pop(id(node), None)
+        if field is None:
+            field = self.add_field(pattern.name, self.let_ztype(node))
+        value = node.value
+        if isinstance(value, Yield):
+            inner = self.b._emit_expr(value.value) if value.value is not None else None
+            entry = self.yield_state(inner, nxt, assign_field=field)
+        elif isinstance(value, YieldFrom):
+            raise ZigUnsupportedError(
+                "`yield from` as the value of a `let`; write it as a statement",
+                node,
+            )
+        else:
+            rendered = self.b._emit_expr(value) if value is not None else "undefined"
+            entry = self.new_state([f"frame.{field} = {rendered};", self.goto(nxt)])
+        self.scopes[-1][pattern.name] = field
+        return entry
+
+    def let_ztype(self, node: LetStmt) -> str:
+        ztype = (
+            self.b._zig_type(node.ty)
+            if node.ty is not None
+            else self.b._infer_type(node.value)
+        )
+        if ztype in {"void", "unknown", "anytype"}:
+            ztype = "i64"
+        return ztype
+
+    def expr_stmt(self, expr: Any, nxt: int) -> int:
+        if isinstance(expr, Yield):
+            value = self.b._emit_expr(expr.value) if expr.value is not None else None
+            return self.yield_state(value, nxt, assign_field=None)
+        if isinstance(expr, YieldFrom):
+            return self.yield_from(expr, nxt)
+        if isinstance(expr, While):
+            return self.while_stmt(expr, nxt)
+        if isinstance(expr, Loop):
+            return self.loop_stmt(expr, nxt)
+        if isinstance(expr, For):
+            return self.for_stmt(expr, nxt)
+        if isinstance(expr, IfExpr):
+            return self.if_stmt(expr, nxt)
+        if isinstance(expr, Return):
+            return self.return_stmt(expr, nxt)
+        if isinstance(expr, Break):
+            return self.break_stmt(expr, nxt)
+        if isinstance(expr, Continue):
+            return self.continue_stmt(expr, nxt)
+        if isinstance(expr, MatchExpr):
+            for arm in expr.arms:
+                if _contains_yield(arm.body):
+                    raise ZigUnsupportedError(
+                        "`yield` inside a `match` arm of a generator",
+                        expr,
+                    )
+        return self.plain(ExprStmt(expr.line, expr.col, expr), nxt)
+
+    def yield_state(
+        self, value: str | None, nxt: int, *, assign_field: str | None
+    ) -> int:
+        if self.elem == "[]const u8":
+            stored = "g.value_str"
+            rendered = value if value is not None else '""'
+        else:
+            stored = "g.value"
+            rendered = self.b._gen_bits_expr(
+                value if value is not None else "0", self.elem
+            )
+        lines = [f"{stored} = {rendered};"]
+        if assign_field is None:
+            after = nxt
+        else:
+            after = self.new_state(
+                [f"frame.{assign_field} = {self.sent_expr()};", self.goto(nxt)]
+            )
+        lines.append(self.goto(after))
+        lines.append("return true;")
+        return self.new_state(lines)
+
+    def yield_from(self, node: YieldFrom, nxt: int) -> int:
+        sub = self.add_field("sub", "*PgGen")
+        slot = self.add_field("slot", self.slot_ztype())
+        loop = self.new_state([])
+        resume = self.new_state([self.goto(loop)])
+        string = self.elem == "[]const u8"
+        feed = "pg_gen_feed_str" if string else "pg_gen_feed"
+        stored = "g.value_str" if string else "g.value"
+        self.states[loop] = [
+            f"if ({feed}(frame.{sub}, {self.sent_expr()}, &frame.{slot})) {{",
+            f"    {stored} = frame.{slot};",
+            f"    frame.pc = {resume};",
+            "    return true;",
+            "} else {",
+            f"    pg_gen_dispose(frame.{sub});",
+            f"    frame.pc = {nxt};",
+            "}",
+        ]
+        init = self.new_state(
+            [
+                f"frame.{sub} = {self.b._emit_expr(node.value)};",
+                self.goto(loop),
+            ]
+        )
+        return init
+
+    def while_stmt(self, node: While, nxt: int) -> int:
+        cond_state = self.new_state([])
+        self.loops.append((nxt, cond_state, []))
+        try:
+            body = self.block(node.body, cond_state)
+        finally:
+            self.loops.pop()
+        cond = self.b._emit_expr(node.cond)
+        self.states[cond_state] = [
+            f"if ({cond}) {{",
+            f"    frame.pc = {body};",
+            "} else {",
+            f"    frame.pc = {nxt};",
+            "}",
+        ]
+        return cond_state
+
+    def loop_stmt(self, node: Loop, nxt: int) -> int:
+        cond_state = self.new_state([])
+        self.loops.append((nxt, cond_state, []))
+        try:
+            body = self.block(node.body, cond_state)
+        finally:
+            self.loops.pop()
+        self.states[cond_state] = [self.goto(body)]
+        return cond_state
+
+    def if_stmt(self, node: IfExpr, nxt: int) -> int:
+        cond = self.b._emit_expr(node.cond)
+        then_state = self.block(node.then_block, nxt)
+        else_state = self.branch(node.else_branch, nxt)
+        return self.new_state(
+            [
+                f"if ({cond}) {{",
+                f"    frame.pc = {then_state};",
+                "} else {",
+                f"    frame.pc = {else_state};",
+                "}",
+            ]
+        )
+
+    def branch(self, branch: Any, nxt: int) -> int:
+        if branch is None:
+            return nxt
+        if isinstance(branch, Block):
+            return self.block(branch, nxt)
+        if isinstance(branch, IfExpr):
+            return self.if_stmt(branch, nxt)
+        raise ZigUnsupportedError(
+            f"an `else` of kind {type(branch).__name__} inside a generator",
+            branch,
+        )
+
+    def for_stmt(self, node: For, nxt: int) -> int:
+        if isinstance(node.iter, Range):
+            return self.for_range(node, nxt)
+        vec_elem = self._vec_element_of(node.iter)
+        if vec_elem is not None:
+            return self.for_vec(node, nxt, vec_elem)
+        elem = self._element_of(node.iter)
+        if elem is None:
+            raise ZigUnsupportedError(
+                "a `for` over a non-generator inside a generator body; only "
+                "`for x in <generator>` and `for i in a..b` are lowered",
+                node,
+            )
+        return self.for_generator(node, nxt, elem)
+
+    def _field_type(self, name: str) -> str | None:
+        for fname, ftype, _ in self.fields:
+            if fname == name:
+                return ftype
+        return None
+
+    def _vec_element_of(self, expr: Any) -> str | None:
+        """Element type when the loop walks a `Vec` held in a frame slot."""
+        if not isinstance(expr, Ident):
+            return None
+        field = self.lookup(expr.name)
+        if field is None:
+            return None
+        ztype = self._field_type(field)
+        if ztype is None or not ztype.startswith("PolyVec(") or not ztype.endswith(")"):
+            return None
+        return ztype[len("PolyVec(") : -1]
+
+    def _element_of(self, expr: Any) -> str | None:
+        if isinstance(expr, Ident) and expr.name in self.param_elems:
+            return self.param_elems[expr.name]
+        if isinstance(expr, Call) and isinstance(expr.func, Ident):
+            if expr.func.name in self.b._generator_fns:
+                return self.b._gen_elem_by_fn.get(expr.func.name, "i64")
+            return None
+        if isinstance(expr, Ident):
+            return self.b._gen_elem_vars.get(expr.name)
+        return None
+
+    def for_range(self, node: For, nxt: int) -> int:
+        pattern = node.pattern
+        if not isinstance(pattern, PatIdent):
+            raise ZigUnsupportedError(
+                "a destructuring `for` pattern inside a generator body",
+                node,
+            )
+        index = self.add_field(pattern.name, "usize")
+        start = (
+            self.b._emit_expr(node.iter.start) if node.iter.start is not None else "0"
+        )
+        end = self.b._emit_expr(node.iter.end) if node.iter.end is not None else "0"
+        bound = "<=" if node.iter.inclusive else "<"
+        cond_state = self.new_state([])
+        step_state = self.new_state([f"frame.{index} += 1;", self.goto(cond_state)])
+        self.scopes.append({pattern.name: index})
+        self.loops.append((nxt, step_state, []))
+        try:
+            body = self.block(node.body, step_state)
+        finally:
+            self.loops.pop()
+            self.scopes.pop()
+        self.states[cond_state] = [
+            f"if (frame.{index} {bound} {end}) {{",
+            f"    frame.pc = {body};",
+            "} else {",
+            f"    frame.pc = {nxt};",
+            "}",
+        ]
+        return self.new_state([f"frame.{index} = {start};", self.goto(cond_state)])
+
+    def for_vec(self, node: For, nxt: int, elem: str) -> int:
+        """`for x in local_vec` as states, borrowing the vector, not copying it."""
+        pattern = node.pattern
+        if not isinstance(pattern, PatIdent):
+            raise ZigUnsupportedError(
+                "a destructuring `for` pattern inside a generator body",
+                node,
+            )
+        pointer = self.add_field("vec", f"*const PolyVec({elem})")
+        index = self.add_field("i", "usize")
+        item = self.add_field(pattern.name, elem)
+        loop = self.new_state([])
+        step = self.new_state([f"frame.{index} += 1;", self.goto(loop)])
+        self.scopes.append({pattern.name: item})
+        self.loops.append((nxt, step, []))
+        try:
+            body = self.block(node.body, step)
+        finally:
+            self.loops.pop()
+            self.scopes.pop()
+        self.states[loop] = [
+            f"if (frame.{index} < frame.{pointer}.items().len) {{",
+            f"    frame.{item} = frame.{pointer}.items()[frame.{index}];",
+            f"    frame.pc = {body};",
+            "} else {",
+            f"    frame.pc = {nxt};",
+            "}",
+        ]
+        return self.new_state(
+            [
+                f"frame.{pointer} = &frame.{self.lookup(node.iter.name)};",
+                f"frame.{index} = 0;",
+                self.goto(loop),
+            ]
+        )
+
+    def for_generator(self, node: For, nxt: int, elem: str) -> int:
+        pattern = node.pattern
+        if not isinstance(pattern, PatIdent):
+            raise ZigUnsupportedError(
+                "a destructuring `for` pattern inside a generator body",
+                node,
+            )
+        it = self.add_field("it", "*PgGen")
+        slot = self.add_field("slot", self.slot_ztype())
+        loop = self.new_state([])
+        self.scopes.append({})
+        try:
+            body_field = self.add_field(pattern.name, elem)
+            self.scopes[-1][pattern.name] = body_field
+            dispose = [f"pg_gen_dispose(frame.{it});"]
+            self.loops.append((nxt, loop, dispose))
+            try:
+                body = self.block(node.body, loop)
+            finally:
+                self.loops.pop()
+        finally:
+            self.scopes.pop()
+        if elem == "[]const u8":
+            advance = "pg_gen_next_str"
+            decode = f"frame.{slot}"
+        else:
+            advance = "pg_gen_next"
+            decode = self.b._gen_value_expr(f"frame.{slot}", elem)
+        self.states[loop] = [
+            f"if ({advance}(frame.{it}, &frame.{slot})) {{",
+            f"    frame.{body_field} = {decode};",
+            f"    frame.pc = {body};",
+            "} else {",
+            f"    pg_gen_dispose(frame.{it});",
+            f"    frame.pc = {nxt};",
+            "}",
+        ]
+        return self.new_state(
+            [f"frame.{it} = {self.b._emit_expr(node.iter)};", self.goto(loop)]
+        )
+
+    def return_stmt(self, node: Return, nxt: int) -> int:
+        lines: list[str] = []
+        if node.value is not None:
+            lines.append(f"_ = {self.b._emit_expr(node.value)};")
+        lines.append(f"frame.pc = {self.done};")
+        lines.append("return false;")
+        return self.new_state(lines)
+
+    def break_stmt(self, node: Break, nxt: int) -> int:
+        if not self.loops:
+            raise ZigUnsupportedError(
+                "`break` outside a loop in a generator body", node
+            )
+        target, _, cleanup = self.loops[-1]
+        return self.new_state(list(cleanup) + [self.goto(target)])
+
+    def continue_stmt(self, node: Continue, nxt: int) -> int:
+        if not self.loops:
+            raise ZigUnsupportedError(
+                "`continue` outside a loop in a generator body", node
+            )
+        _, target, _ = self.loops[-1]
+        return self.new_state([self.goto(target)])
+
+
+def _contains_yield(node: Any) -> bool:
+    """True when a subtree holds a `yield`, which a plain Zig expression cannot."""
+    if isinstance(node, (Yield, YieldFrom)):
+        return True
+    if isinstance(node, (list, tuple)):
+        return any(_contains_yield(item) for item in node)
+    if not hasattr(node, "__dict__"):
+        return False
+    return any(
+        _contains_yield(value) for value in vars(node).values() if value is not node
+    )
 
 
 class ZigBackend(BackendBase):

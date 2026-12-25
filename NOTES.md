@@ -9261,3 +9261,117 @@ answers, and a caller that cannot tell them apart writes a link with no target.
 covers the top edge, and the click that follows lands on the header. The same
 class of bug as a batch lookup that says "none" when it means "not yet".
 
+
+## Regular expressions, parsed and run in the language
+
+`std:re` is a regex engine with no host regex under it: a tokenizer, a
+recursive-descent parser, a tree-to-program compiler and a backtracking virtual
+machine, all in `stdlib/re.poly`. Writing it was mostly an exercise in finding
+what the language will not let a library do, so the constraints are the story.
+
+A `&Vec<T>` parameter cannot be indexed: `fn first(items: &Vec<char>) -> char {
+items[0] }` is `E003: type mismatch: expected an indexable container, found
+&Vec<char>`. Ownership is inferred rather than declared at the call, so the
+checker sees a borrow where the index needs an owner. The workaround shapes the
+whole module: every vector that gets indexed lives in a struct field, and the
+code that walks it is a `&self`/`&mut self` method. That is why `ReVm`,
+`ReParser` and `ReBuilder` exist as types instead of as functions taking their
+inputs — the types are not ceremony, they are the only legal way to say
+`self.chars[i]`.
+
+`stack.pop().unwrap()` loses its element type: the binding is an `Option`, so
+`frame.pc` on the next line is `E003: pc is not a member of Option`. Splitting the
+call into `let maybe = stack.pop(); let frame = maybe.unwrap();` gives the
+checker a type to hold on to. Worth knowing before writing any stack machine.
+
+`String` has no `push`, so building text is `out = out + piece` — the same
+constraint `selenium` hit, and it shows up here in every one of the six
+scanning functions.
+
+Two real defects the tests found, both in the scanning loops rather than the
+matching:
+
+- `split` and `sub_all` searched only at the current position and stopped at
+  the first position that failed. On `"a,b,,c"` the first byte is `a`, the
+  pattern is `,`, so the answer was the whole text as one piece. A scan has to
+  advance one character on a miss and only stop when the subject ends; the
+  tests now pin `"bcXbc"` with a gap between the two matches, which is the case
+  that fails if the loop stops early.
+- `find_all` on a pattern that can match the empty string would match forever
+  at one position. A zero-width match now advances the scan by one character,
+  so `a*` on `"ba"` reports `(0,0)`, `(1,2)`, `(2,2)` — the same three answers
+  Python's `re.finditer` gives.
+
+`(a*)*` on a subject with no `a` can repeat an empty body forever, and a
+backtracking VM has no way to notice: the `split` at the top keeps deferring a
+branch and the body keeps succeeding at zero width. The guard is a step budget
+(2,000,000 by default, `compile_with_budget` for less), reported as
+`runtime:` — the one error a *match* can raise. A Thompson simulation would
+avoid the loop instead of reporting it, but it also cannot answer "which text
+did group 3 capture on the last pass", which is the answer a caller of `std:re`
+actually wants.
+
+## A generator that is only a frame, and the libc symbols that came with printing
+
+The Zig generator used to be a same-thread stack switch: a 512 KiB heap stack,
+a guard page below it, `std.os.linux.mprotect` to place the guard, and a
+`callconv(.naked)` function that moved `rsp`/`rbx`/`rbp`/`r12`–`r15`. It worked,
+and it made every program containing a generator a compile error on anything
+other than x86-64 Linux — a `@compileError` said so, which is honest but useless
+on the machine I actually run tests on. The fix is not a second architecture, it
+is removing the reason for the first: `yield` never needed a stack, it needed
+somewhere to keep the locals and a way to come back to the right place.
+
+So a Zig generator is now a frame struct with a `pc`, and `pg_<fn>_step` is a
+`switch` on that `pc` inside `while (true)`. Each state ends by naming the next
+one; `yield` stores its value on the generator and returns `true`; running off
+the end of the body returns `false`. Control flow is compiled into the state
+graph rather than left to the machine stack: `while`'s condition state is filled
+in after its body, `if`/`else` are two edges, `for x in gen()` keeps the inner
+generator in a field and disposes it on both exits, and `break` out of that loop
+carries the dispose with it. The whole emitter is one Python class,
+`_GeneratorMachine`, whose states are built backwards from the continuation —
+which is also why every `let` in a block has to claim its frame slot in a first
+pass before any statement is compiled: the assignment `i = i + 1` is compiled
+before the `let mut i` that introduces `i`.
+
+Three things this cannot do, and they are refused by name rather than
+miscompiled: `yield` in an expression position, `yield from` as a `let`
+initialiser, and `defer` or a nested `item` inside a generator. A `for` over
+something that is neither a generator, a range nor a local `Vec` is refused.
+
+Those last two shapes were the interesting ones, because both need a type the
+frame did not previously hold. `stdlib/iter.poly` writes `take_while` as `for
+value in values` over a parameter declared `Iterator<i64>`, and nothing in the
+body binds that iterator — so the element type has to come from the parameter
+list, which is now read once per generator (`_iterator_param_elems`) and kept on
+the machine. A `for` over a local `Vec` stores a pointer to the vector plus an
+index rather than copying the buffer, so the vector keeps the owner it already
+had and each state reads `items()[i]`; a copy would have made the state machine
+the owner of a buffer it never frees. Before this, `std:iter`'s zig cases failed
+with `a 'for' over a non-generator inside a generator body`.
+
+Two emitter bugs surfaced while regenerating the ABI probe, both older than this
+work. An unused parameter was renamed `_name`, and Zig rejects that just as
+firmly as an unused plain name — only the bare `_` is a discard, and it may
+repeat. And the `PolyVec` prelude named `truncate`'s argument `keep`, so a probe
+declaring `fn keep(..)` could not compile at all: a parameter may not shadow a
+container declaration. The argument is `keep_len` now, and an unused parameter
+is emitted as `_`.
+
+The second half of the same problem was printing. `std.debug.print` goes through
+`std.Options.debug_io`, the debug Io singleton, and that singleton brings threads,
+TLS and libc stream handling with it. On Linux that left `getauxval` and
+`__tls_get_addr` undefined in a library that was supposed to need nothing; on
+darwin the same path is where the `_stdout`/`_stderr` imports came from. The
+replacement is four lines — `write` on fd 1 or 2, `bufPrint` into a 1 KiB stack
+buffer and `allocPrint` only when that overflows — and the difference is
+measurable: the aarch64-macOS dylib now imports `write`, `mmap`, `munmap`,
+`memcpy`, `memset` and `exit`, and the Linux build imports nothing at all.
+`@panic` had to go with it: the panic handler formats through the same debug Io,
+so an allocation failure now prints and exits 134 through `pg_oom`.
+
+One test had pinned the old behaviour and was wrong: `println!` used to land on
+stderr because `std.debug.print` writes there. It writes to fd 1 now, like the
+python lane's `print`, and `test_zig_print_fills_format_holes` checks `out`
+rather than `err`.
