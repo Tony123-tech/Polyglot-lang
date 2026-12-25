@@ -109,6 +109,11 @@ C99 uses `ucontext` where it is available because the body can then keep
 loops, `break`, early `return`, and nested calls without a state machine. Apple
 platforms do not provide a usable `ucontext`, so the emitted runtime carries the
 generator on a dedicated pthread instead. Windows uses one fiber per generator.
+The thread carrier counts its handshake (`produced`/`taken`/`resumed`) rather
+than toggling a pending/ack flag: a thread keeps running as soon as its value is
+taken, so a `yield` returns only once the caller has both taken this value and
+staged the next resume. Without that, `let got = yield 1;` would read a `sent`
+that has not been written yet and a `send(7)` would land one step late.
 The generated code emits the carrier's dispose at the owning binding's scope
 exit. Advancing after completion only returns `None`; the stack remains
 allocated until the generator value itself is dropped.

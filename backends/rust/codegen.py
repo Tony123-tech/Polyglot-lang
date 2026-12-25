@@ -2062,15 +2062,6 @@ impl<T: Default + Send + 'static> std::iter::Iterator for PolyglotGenerator<T> {
     }
 }
 
-impl<T: Default + Send + 'static> IntoIterator for PolyglotGenerator<T> {
-    type Item = T;
-    type IntoIter = PolyglotGenerator<T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self
-    }
-}
-
 #[allow(dead_code)]
 fn __poly_generator<T, F>(body: F) -> PolyglotGenerator<T>
 where

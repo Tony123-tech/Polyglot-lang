@@ -630,3 +630,35 @@ def test_out_of_bounds_vec_index_exits_instead_of_reading(tmp_path):
     text = emit(_program(source))
     assert "index out of bounds" in text
     assert _run_standalone(source, tmp_path) != 0
+
+
+def test_out_of_bounds_fixed_array_index_exits_instead_of_reading(tmp_path):
+    """A fixed array is a C array, so `a[3]` used to read whatever followed it.
+
+    The value it returned was the neighbouring stack word: `0` in one build,
+    a stale pointer's low bits in another. The libc lane now checks the index
+    the same way the `Vec` path does, while an in-bounds literal keeps the
+    direct spelling so the emitted C stays readable.
+    """
+    source = "fn main() -> i64 {\n    let a: [i64; 3] = [1, 5, 9];\n    a[3]\n}"
+    text = emit(_program(source))
+    assert "pg_check_index(3LL, 3LL)" in text
+    assert _run_standalone(source, tmp_path) != 0
+    inside = emit(
+        _program("fn main() -> i64 {\n    let a: [i64; 3] = [1, 5, 9];\n    a[1]\n}")
+    )
+    assert "(v1_a[1LL])" in inside
+
+
+def test_out_of_bounds_vec_literal_index_exits_instead_of_reading(tmp_path):
+    """Every `Vec` index is checked, including a literal one.
+
+    `v[3]` on a three-element vector was emitted as `data[3LL]` on the theory
+    that a literal index is in range for the literal that built the buffer;
+    a `let v = vec![...]` followed by scratch allocations broke that theory and
+    the read landed in freed heap.
+    """
+    source = "fn main() -> i64 {\n    let v = vec![1, 5, 9];\n    v[3]\n}"
+    text = emit(_program(source))
+    assert "_index(v1_v, 3LL)" in text
+    assert _run_standalone(source, tmp_path) != 0

@@ -186,7 +186,7 @@ def test_the_zig_lane_compiles_and_matches_the_reference(
         text=True,
         timeout=300,
     )
-    assert build.returncode == 0, build.stderr.decode() if build.stderr else ""
+    assert build.returncode == 0, build.stderr
     finished = subprocess.run(
         [str(binary)], check=False, capture_output=True, text=True, timeout=120
     )

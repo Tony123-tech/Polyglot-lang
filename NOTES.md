@@ -9398,3 +9398,63 @@ index into one is refused, and `count_distinct` needs exactly that. `include!
 from the module. It is recorded as `wasm-1` in docs/skipped-items.md, the three
 WASM cases in `tests/test_std_iter_stdlib.py` are `xfail` with that ID, and
 docs/generators.md no longer claims the module runs on every lane.
+
+## A blanket impl Rust already had, and a thread that ran ahead
+
+Two Mac-only failures came from code that was correct on this Linux machine.
+
+**`IntoIterator` was declared twice.** The native prelude emitted
+
+```rust
+impl<T: Default + Send + 'static> IntoIterator for PolyglotGenerator<T> { ... }
+```
+
+next to an `Iterator` impl for the same type. That is `E0119` in every Rust
+version, because `std` already has `impl<I: Iterator> IntoIterator for I`: any
+type that is an `Iterator` is *already* iterable by value. The line was dead
+weight from before the `Iterator` impl existed. Deleting it changed nothing —
+`into_iter()` on a `PolyglotGenerator<T>` still resolves, now through the
+blanket impl — and the whole native lane went from "every parity test fails to
+compile" to green.
+
+**The pthread carrier let its body run ahead.** On macOS the c99 generator is a
+thread, not a `swapcontext` pair, and its handoff used a `pending`/`ack` pair of
+flags. Two things were wrong with that:
+
+* the caller read `pending` but only the body cleared it, so a caller that
+  advanced twice could read the same value twice — and the sums came out as
+  plausible-looking garbage (`sum(numbers(4))` returning 3206);
+* worse, a flag only says "a value is waiting", not "the caller has staged the
+  next `sent`". A thread wakes the moment its value is taken, reads `sent`
+  before the caller writes it, and races to the next `yield`. `let got = yield
+  1;` then saw `0` instead of the `7` sent one step later — `relay` printed 109
+  where the reference prints 179.
+
+Both are fixed by counting instead of flagging: `produced`, `taken`, `resumed`.
+A `yield` returns only when `taken == produced` *and* `resumed > produced` —
+this value has been read, and the resume that will supply the next `sent`
+exists. That is exactly the suspension `swapcontext` gives for free, and it makes
+the thread path answer what the stack path answers.
+
+The regression test is `tests/test_c99_generator_threaded_path.py`: it compiles
+the same program twice, once plain and once with `-D__APPLE__`, and requires both
+to equal the reference. The `__APPLE__` branch is reachable on Linux on purpose —
+a bug that only reproduces on the one machine you are not testing on is a bug you
+find once a week.
+
+**A literal index is not an in-bounds index.** The c99 lane emitted `v[3]` and
+`a[3]` as bare C subscripts in two places: for a fixed array (which has always
+been a real C array), and for a `Vec` whose index happened to be a non-negative
+literal. The second was reasoning from the wrong premise — "the buffer was built
+from a literal, so a literal index must fit it" — which only holds for a literal
+that the same expression just built. `let v = vec![1, 5, 9]; v[3]` reads the word
+after the three allocations, and that word is whatever the allocator left there.
+The test that caught it only asked for a non-zero exit, so on Linux it passed for
+the wrong reason — the read returned a stale word and `main` returned non-zero —
+and on macOS the same read returned 0, which is how the hole surfaced. A raw C
+read never fails loudly, so whatever followed the buffer was taken as the answer.
+
+Both paths now go through a check. Fixed arrays call `pg_check_index(3LL, i)`;
+`Vec` indexing always calls its per-instantiation `<name>_index`. A literal that
+is provably inside a fixed array keeps the direct spelling, because that one is
+checked by the length in its own type.

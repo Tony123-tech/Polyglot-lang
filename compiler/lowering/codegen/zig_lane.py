@@ -5,9 +5,12 @@ things make this lane cheaper than the C one: `?T` already *is* an Option, so
 `?.` becomes an `if`-capture, and Zig generics let one `_Vec(T)` / `_Res(T)`
 cover every payload type instead of a struct per instantiation.
 
-Printing goes through libc `fwrite` rather than `std.debug.print` on purpose:
-the shared contract is that a program's stdout looks the same on every lane, and
-`std.debug.print` writes to stderr.
+Printing writes to a file descriptor rather than through libc's `stdout` /
+`stderr` FILE* globals or `std.debug.print`, on purpose: `std.debug.print`
+writes to stderr, and the FILE* globals are named `__stdoutp` / `__stderrp` on
+macOS and `stdout` / `stderr` on glibc, so naming them by hand links on one
+platform only. `write(2)` is the same call on both, and one buffer per `print`
+is what the shared contract asks for on every lane.
 """
 
 from __future__ import annotations
@@ -43,16 +46,28 @@ CAPABILITIES = {
 
 _PRELUDE = """const std = @import("std");
 
-extern var stdout: *anyopaque;
-extern var stderr: *anyopaque;
-extern fn fwrite(ptr: [*]const u8, size: usize, count: usize, stream: *anyopaque) usize;
+// `write(2)` by hand, not `std.c.write`: the libc declaration is the same
+// symbol on glibc and on darwin, and it needs no `@cImport` in a file that has
+// no headers.
+extern fn write(fd: i32, ptr: [*]const u8, count: usize) isize;
+
+/// One `write` can be short (a signal, a pipe buffer). Loop until the text is
+/// gone, so a long line on a pipe is not silently cut.
+fn _pl_write_fd(fd: i32, text: []const u8) void {
+    var sent: usize = 0;
+    while (sent < text.len) {
+        const wrote = write(fd, text.ptr + sent, text.len - sent);
+        if (wrote <= 0) return;
+        sent += @intCast(wrote);
+    }
+}
 
 /// Every `print` in a lowered program goes through this: one buffer, one write,
 /// stdout like every other lane.
 fn _pl_write(comptime format: []const u8, args: anytype) void {
     var buffer: [4096]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
-    _ = fwrite(text.ptr, 1, text.len, stdout);
+    _pl_write_fd(1, text);
 }
 
 /// Diagnostics go to stderr, the way the reference prints them: a refusal must
@@ -60,7 +75,7 @@ fn _pl_write(comptime format: []const u8, args: anytype) void {
 fn _pl_write_err(comptime format: []const u8, args: anytype) void {
     var buffer: [4096]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
-    _ = fwrite(text.ptr, 1, text.len, stderr);
+    _pl_write_fd(2, text);
 }
 
 /// `expr as usize` is the one cast the reference range-checks: a negative

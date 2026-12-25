@@ -138,6 +138,21 @@ _F64_LIBM_CALLS: dict[str, str] = {
     "atanh": "atanh",
 }
 
+_BOUNDS_PRELUDE = (
+    # Fixed-length arrays are C arrays, so `v[i]` reads whatever sits past the
+    # end. The python lane raises `IndexError` and the rust lane panics; a C
+    # program paginating through a stale heap tail is the one answer the
+    # reference never gives, and the value it invents changes per platform.
+    "static inline long long pg_check_index(long long len, long long i) {",
+    "    if (i < 0) i += len;",
+    "    if (i < 0 || i >= len) {",
+    '        fprintf(stderr, "index out of bounds: len=%lld index=%lld\\n", len, i);',
+    "        exit(1);",
+    "    }",
+    "    return i;",
+    "}",
+)
+
 _MATH_PRELUDE = (
     "static double pg_num_round(double x) { return floor(x + 0.5); }",
     "static double pg_num_clamp_f64(double v, double lo, double hi) "
@@ -641,6 +656,8 @@ class CCodeGen:
             "#include <math.h>",
             "",
             *_MATH_PRELUDE,
+            "",
+            *_BOUNDS_PRELUDE,
             "",
             *self._vec_prelude(),
         ]
@@ -1433,6 +1450,9 @@ class CCodeGen:
             "    SwitchToFiber(g->caller);",
             "    return g->sent;",
             "}",
+            "static void pg_gen_set_sent(pg_gen *g, long long value) {",
+            "    g->sent = value;",
+            "}",
             "static int pg_gen_advance(pg_gen *g, long long *out) {",
             "    if (g == NULL || g->done) return 0;",
             "    g->caller = GetCurrentFiber();",
@@ -1451,22 +1471,26 @@ class CCodeGen:
             "    void *args;",
             "    void (*start)(pg_gen *g);",
             "    int done;",
-            "    int pending;",
-            "    int ack;",
+            "    unsigned long long produced;",
+            "    unsigned long long taken;",
+            "    unsigned long long resumed;",
             "    long long value;",
             "    long long sent;",
             "};",
             "",
             "static void *pg_gen_thread_entry(void *param) {",
             "    pg_gen *g = (pg_gen *)param;",
+            "    void *args;",
             "    g->start(g);",
+            "    // The frame's arguments belong to whoever takes them first: the",
+            "    // thread that just finished, or `pg_gen_dispose` after the join.",
             "    pthread_mutex_lock(&g->mutex);",
+            "    args = g->args;",
+            "    g->args = NULL;",
             "    g->done = 1;",
-            "    g->pending = 0;",
             "    pthread_cond_broadcast(&g->cond);",
             "    pthread_mutex_unlock(&g->mutex);",
-            "    free(g->args);",
-            "    g->args = NULL;",
+            "    free(args);",
             "    return NULL;",
             "}",
             "",
@@ -1495,29 +1519,51 @@ class CCodeGen:
             "    free(g);",
             "}",
             "",
+            "// Three counters, never a flag. `produced` is how many values the",
+            "// body has yielded, `taken` how many the caller has read, `resumed`",
+            "// how many resumes the caller has staged (each carries one `sent`).",
+            "//",
+            "// The body must not run past a `yield` on its own: a `pthread` body",
+            "// keeps running as soon as its value is taken, and `let got = yield",
+            "// x;` would then read a `sent` that the caller has not written yet —",
+            "// a `send(7)` would arrive one step late. A `yield` is the value of",
+            "// the *next* resume, so it returns only once that resume exists:",
+            "// `resumed > produced`, not `>=`, because the resume that took this",
+            "// value is the one that already happened. That is the suspension",
+            "// `swapcontext` gives the ucontext path for free.",
             "static long long pg_gen_yield(pg_gen *g, long long value) {",
             "    long long sent;",
             "    pthread_mutex_lock(&g->mutex);",
             "    g->value = value;",
-            "    g->pending = 1;",
-            "    g->ack = 0;",
+            "    g->produced += 1;",
             "    pthread_cond_broadcast(&g->cond);",
-            "    while (!g->ack && !g->done) pthread_cond_wait(&g->cond, &g->mutex);",
+            "    while (!(g->taken == g->produced && g->resumed > g->produced) && !g->done)",
+            "        pthread_cond_wait(&g->cond, &g->mutex);",
             "    sent = g->sent;",
-            "    g->pending = 0;",
             "    pthread_mutex_unlock(&g->mutex);",
             "    return sent;",
+            "}",
+            "",
+            "static void pg_gen_set_sent(pg_gen *g, long long value) {",
+            "    pthread_mutex_lock(&g->mutex);",
+            "    g->sent = value;",
+            "    g->resumed += 1;",
+            "    pthread_cond_broadcast(&g->cond);",
+            "    pthread_mutex_unlock(&g->mutex);",
             "}",
             "",
             "static int pg_gen_advance(pg_gen *g, long long *out) {",
             "    if (g == NULL) return 0;",
             "    pthread_mutex_lock(&g->mutex);",
-            "    if (g->done) { pthread_mutex_unlock(&g->mutex); return 0; }",
-            "    g->ack = 1;",
-            "    pthread_cond_broadcast(&g->cond);",
-            "    while (!g->pending && !g->done) pthread_cond_wait(&g->cond, &g->mutex);",
-            "    if (g->done) { pthread_mutex_unlock(&g->mutex); return 0; }",
+            "    while (g->taken == g->produced && !g->done)",
+            "        pthread_cond_wait(&g->cond, &g->mutex);",
+            "    if (g->taken == g->produced) {",
+            "        pthread_mutex_unlock(&g->mutex);",
+            "        return 0;",
+            "    }",
             "    if (out != NULL) *out = g->value;",
+            "    g->taken += 1;",
+            "    pthread_cond_broadcast(&g->cond);",
             "    pthread_mutex_unlock(&g->mutex);",
             "    return 1;",
             "}",
@@ -1593,6 +1639,10 @@ class CCodeGen:
             "    return g->sent;",
             "}",
             "",
+            "static void pg_gen_set_sent(pg_gen *g, long long value) {",
+            "    g->sent = value;",
+            "}",
+            "",
             "static int pg_gen_advance(pg_gen *g, long long *out) {",
             "    if (g == NULL || g->done) return 0;",
             "    if (swapcontext(&g->caller, &g->ctx) != 0) {",
@@ -1606,13 +1656,14 @@ class CCodeGen:
             "#endif",
             "",
             "static int pg_gen_next(pg_gen *g, long long *out) {",
-            "    if (g != NULL) g->sent = 0;",
+            "    if (g == NULL) return 0;",
+            "    pg_gen_set_sent(g, 0);",
             "    return pg_gen_advance(g, out);",
             "}",
             "",
             "static int pg_gen_send(pg_gen *g, long long value, long long *out) {",
-            "    if (g == NULL || g->done) return 0;",
-            "    g->sent = value;",
+            "    if (g == NULL) return 0;",
+            "    pg_gen_set_sent(g, value);",
             "    return pg_gen_advance(g, out);",
             "}",
             "",
@@ -4639,19 +4690,29 @@ class CCodeGen:
     def _vec_index(self, node: A.Index) -> str:
         receiver_type = self._infer(node.receiver)
         if self._is_array_type(receiver_type):
-            return f"({self._expr(node.receiver)}[{self._expr(node.index)}])"
+            length = self._array_length_of(receiver_type)
+            receiver = self._expr(node.receiver)
+            # A literal inside the declared length is already known to be in
+            # range, and keeping the direct spelling keeps the emitted C of the
+            # many `a[0]`/`a[1]` accesses readable. Anything else -- a dynamic
+            # index, or a literal that falls off the end -- goes through the
+            # same check the Vec path uses, because a raw C read past the array
+            # returns whatever followed it in memory.
+            if isinstance(node.index, A.LitInt) and 0 <= node.index.value < length:
+                return f"({receiver}[{self._expr(node.index)}])"
+            return f"({receiver}[pg_check_index({length}LL, {self._expr(node.index)})])"
         if not self._is_vec_type(receiver_type):
             raise C99UnsupportedError("indexing", node.line)
         vec_name = receiver_type
         access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
         receiver = self._expr(node.receiver)
-        # A non-negative literal is already in range for the buffer the literal
-        # itself built; keep the direct spelling so generated snapshots stay
-        # stable. A dynamic or negative index counts from the end, like the
-        # Python lane, and is bounded on both sides: a raw `data[i]` let a
-        # negative index read before the buffer (ASan heap-buffer-overflow).
-        if isinstance(node.index, A.LitInt) and node.index.value >= 0:
-            return f"({receiver}{access}data[{node.index.value}LL])"
+        # Every index goes through the check, including a literal one. A
+        # `v[3]` on a three-element `Vec` used to be emitted as `data[3LL]`
+        # because a non-negative literal was assumed to be in range; it read
+        # the heap tail instead, and the number it returned changed with the
+        # allocator (3206 on one machine, 11 on another, 0 on a third). A
+        # dynamic or negative index counts from the end, like the Python lane,
+        # and is bounded on both sides.
         call_receiver = f"(*{receiver})" if access == "->" else receiver
         return (
             f"({receiver}{access}data["

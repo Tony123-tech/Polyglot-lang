@@ -865,7 +865,7 @@ def test_owned_value_is_dropped_on_early_return():
     # The returned value is evaluated into a temp first, the owned local is
     # released, then the temp is returned; the local is dropped exactly once.
     assert text.count(drop) == 1
-    ret = "long long v2_ret = (v1_v.data[0LL]);"
+    ret = "long long v2_ret = (v1_v.data[pg_vec_i64_index(v1_v, 0LL)]);"
     assert text.index(ret) < text.index(drop) < text.index("return v2_ret;")
 
 
