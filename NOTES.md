@@ -9526,3 +9526,76 @@ because the compiler still does not refuse the pair at `check` time.
 Lane status is unchanged and now measured again: c99 refuses `Vec<ReToken>`
 ("supported: i64/f64/bool/String scalars, …"), and zig refuses `Vec::clone`
 (`E008`). Neither is about `re`; both are the `Vec` gaps the other modules meet.
+
+## Named groups, shorthands and a prefix scan: `std:re` v0.3
+
+v0.3 is the list of things a reader of v0.2 would have asked for next, done in
+one pass: the pattern language grew named groups, plain grouping and the
+shorthand classes; the surface grew a cache, a trace and the two pieces a caller
+keeps re-implementing; and the scan got a fast path.
+
+**The pattern language.** `(?P<name>…)` is a numbered group plus an entry in a
+name table — `Regex::names`, with `group_names()`, `group_index(name)` (`-1` for
+a name no group carries) and `group_by_name(name, text)`. The name is recorded
+by the parser as the group opens, so numbering is still by opening paren and a
+named group is still reachable by number. Two groups sharing a name is a
+`compile:` error rather than one silently shadowing the other. `(?:…)` is a new
+node kind (16, a plain grouping) that the builder lowers to its body, so it
+groups and gives a repetition something to hang on without taking a slot.
+
+`\d \w \s` and `\D \W \S` are not a new node: the tokenizer turns them into an
+ordinary class token with the ranges filled in, so the VM's class instruction
+does the work and nothing downstream knows shorthands exist. Inside `[...]` the
+same helper contributes its ranges to the class being built, which makes
+`[\d_]` a union; a *negated* shorthand cannot be unioned, so `[\D_]` is refused
+by name and `[\D]` (or `[^\d]`) — where it is the whole class — folds to the
+negation instead.
+
+`flag_ignore_whitespace()` (`x`, bit 4) drops blanks outside a class and treats
+`#` as a comment to the end of the line. Both happen in the tokenizer, after the
+`[` branch, so `[a ]` still means "a or space": the only way to name a space is
+inside a class, and swallowing it there would make the flag lossy.
+
+**The surface.** `sub_n`, `split_keep`/`split_keep_n` (each separator kept as
+its own piece, so the pieces concatenate back to the subject), `error_kind`
+(`"compile"` / `"invalid"` / `"runtime"` / `""`), `is_valid_with`, `prefix()`,
+`trace(text)` and `ReCache`.
+
+`ReCache` is keyed on the source text plus the flag word, hands out a clone of
+the engine (so `Regex` gained `#[derive(Clone)]`, which is shallow enough: all
+fields are `Vec`/`i64`/`String`), and does **not** remember a failure — a typo
+would otherwise pin an error in place for the rest of the run. `trace` builds a
+machine with `tracing = 1` and records `pc op sp` per instruction entered, plus
+`start n`, `matched a..b` or `no match`: `debug_dump` shows what was emitted,
+`trace` shows what ran, and the gap between them is where a wrong program lives.
+
+**The prefix scan.** `re_prefix_chars` walks the left spine of the parsed tree
+while it is literal text (through concat and through groups) and stops at the
+first repetition, class, `.` or anchor; the characters are folded with the `i`
+flag so the scan compares directly. `search_from` then skips any start where the
+prefix does not fit, before entering the machine. Measured on this 3GB VM: a
+`needle` search over 20,000 `x` characters with a literal pattern takes 0.036 s,
+against 7.7 s for a pattern led by `[a-z]+` (no prefix, so one machine run per
+position). No semantics changed: a skipped position could not have matched.
+
+**Traps, all met again in this pass.**
+
+- *A field may not share a method's name.* `Regex::prefix` as a field shadowed
+  `prefix()` on the emitted dataclass and the call answered a `list`; the field
+  is now `lead`. Same shape as `groups`/`group_total` in v0.2, now happened
+  twice: `ReCache`'s `hits`/`misses` fields became `hit_total`/`miss_total`.
+- *`Result<Option<T>>` needs two unwraps.* `re_search(..).unwrap()` is an
+  `Option`, so `.start()` on it is an `AttributeError`; the tests carry a `found`
+  helper that unwraps twice and an `absent` helper, instead of writing
+  `is None` — which is false for an `Option::none()` wrapper.
+- *A move inside a loop that is used after the loop is `E009`.* `trace` returned
+  `Ok(out)` from inside the `while`, so the second pass would have used a moved
+  value; it now sets `matched = true` and leaves the loop with `start = count+1`.
+- *`&Vec<char>` subscripting is what `2a79b34` fixed for the type checker.* New
+  code walks `Vec<char>` by value or through `self`, and `re_prefix_chars` takes
+  `nodes` by value, because the checker refuses `&Vec<char>` in a callee.
+
+`tests/test_stdlib_re.py` grew from 86 to 121 tests; all of them pass, and the
+v0.2 semantics are unchanged. The full-suite baseline in README/SPEC is still
+the 2026-12-25 run (6175 passed); this pass adds 35 tests, so the next full run
+should report 6210, but the number is not claimed here until it is measured.

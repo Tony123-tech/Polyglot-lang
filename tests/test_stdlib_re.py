@@ -667,3 +667,279 @@ def test_a_long_substitution_keeps_every_group(pattern):
     out = pattern("a(b)").sub(text, "<$1>", _Option.none()).unwrap()
     assert out == "<b>" * 1000
     assert len(out) == 3000
+
+
+# -- named groups, non-capturing groups -----------------------------------
+
+
+def found(pattern, source: str, text: str):
+    """The first search result, fully unwrapped: a match must exist."""
+    answer = search(pattern, source, text)
+    assert answer.is_some(), f"{source!r} should search {text!r}"
+    return answer.unwrap()
+
+
+def absent(pattern, source: str, text: str) -> bool:
+    """Whether the pattern finds nothing in the text."""
+    return not search(pattern, source, text).is_some()
+
+
+def test_a_named_group_is_reachable_by_its_name(pattern):
+    compiled = pattern(r"(?P<year>\d\d\d\d)-(?P<month>\d\d)")
+    assert compiled.group_count() == 2
+    assert compiled.group_names() == ["year", "month"]
+    assert compiled.group_index("year") == 1
+    assert compiled.group_index("month") == 2
+    taken = found(pattern, r"(?P<year>\d\d\d\d)-(\d\d)", "2026-12")
+    assert taken.group(1, "2026-12") == _Option.some("2026")
+    assert taken.group(2, "2026-12") == _Option.some("12")
+
+
+def test_a_name_that_is_not_there_is_an_argument_error(pattern):
+    compiled = pattern("(?P<year>2026)")
+    assert compiled.group_index("month") == -1
+    result = compiled.group_by_name("month", "2026")
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("invalid: no group is named month")
+
+
+def test_a_named_group_answers_its_text_by_name(pattern):
+    compiled = pattern(r"(?P<year>\d\d\d\d)-(?P<month>\d\d)")
+    assert compiled.group_by_name("month", "on 2026-12 ok").unwrap().unwrap() == "12"
+    assert not compiled.group_by_name("year", "nothing here").unwrap().is_some()
+
+
+def test_two_groups_cannot_share_a_name(re_module):
+    message = compile_error(re_module, r"(?P<x>a)(?P<x>b)")
+    assert message == "compile: the group name x is used twice"
+
+
+def test_a_non_capturing_group_takes_no_slot(pattern):
+    compiled = pattern("(?:ab)+")
+    assert compiled.group_count() == 0
+    assert found(pattern, "(?:ab)+", "abab").end() == 4
+    taken = found(pattern, "(a)(?:b)(c)", "abc")
+    assert taken.group_count() == 2
+    assert taken.group(2, "abc") == _Option.some("c")
+
+
+def test_a_non_capturing_group_still_scopes_a_repetition(pattern):
+    assert found(pattern, "(?:ab)*", "abab").end() == 4
+    assert not absent(pattern, "^(?:ab)*$", "ababab")
+    assert absent(pattern, "^(?:ab)*$", "aba")
+
+
+def test_lookaround_is_refused_with_the_reason(re_module):
+    message = compile_error(re_module, "(?=a)")
+    assert message.startswith("compile: ")
+    assert "lookaround is not available" in message
+
+
+# -- shorthand classes ----------------------------------------------------
+
+
+def test_a_shorthand_matches_the_class_it_names(pattern):
+    assert found(pattern, r"\d+", "abc123").start() == 3
+    assert found(pattern, r"\w+", "-- a_1 --").start() == 3
+    assert found(pattern, r"\s", "a b").start() == 1
+    assert absent(pattern, r"\d", "abc")
+    assert absent(pattern, r"\w", "  !  ")
+
+
+def test_a_negated_shorthand_is_the_complement(pattern):
+    assert found(pattern, r"\D", "12a").start() == 2
+    assert found(pattern, r"\W", "ab cd").start() == 2
+    assert found(pattern, r"\S", "  a").start() == 2
+    assert absent(pattern, r"\D", "123")
+
+
+def test_a_shorthand_joins_a_class(pattern):
+    both = found(pattern, r"[\d_]+", "x 12_3")
+    assert both.start() == 2
+    assert both.end() == 6
+    assert found(pattern, r"[a\s]+", "zz  ").end() == 4
+
+
+def test_a_negated_shorthand_inside_a_class_flips_it(pattern):
+    assert found(pattern, r"[\D]", "1a").start() == 1
+    assert found(pattern, r"[^\d]", "12a").start() == 2
+    assert absent(pattern, r"[\D]", "123")
+
+
+def test_a_negated_shorthand_mixes_with_nothing(re_module):
+    message = compile_error(re_module, r"[\D_]")
+    assert message == "compile: a negated shorthand cannot be combined inside a class"
+
+
+def test_a_shorthand_inside_a_class_keeps_its_width(pattern):
+    assert found(pattern, r"[\w]+,", "hi,").end() == 3
+
+
+# -- the x flag -----------------------------------------------------------
+
+
+def test_the_x_flag_ignores_layout(re_module, pattern):
+    flags = re_module["flag_ignore_whitespace"]()
+    compiled = re_module["compile_with_flags"]("  a b \n c  ", flags).unwrap()
+    assert compiled.flags() == flags
+    taken = compiled.re_search("abc").unwrap().unwrap()
+    assert taken.start() == 0
+    assert taken.end() == 3
+    assert not absent(pattern, "a b", "a b")
+
+
+def test_the_x_flag_keeps_a_space_inside_a_class(re_module):
+    flags = re_module["flag_ignore_whitespace"]()
+    compiled = re_module["compile_with_flags"]("[a ]+", flags).unwrap()
+    assert compiled.re_search("  ").unwrap().unwrap().end() == 2
+
+
+def test_a_comment_runs_to_the_end_of_the_line(re_module):
+    flags = re_module["flag_ignore_whitespace"]()
+    compiled = re_module["compile_with_flags"](
+        "a  # the a\n b # the b\n", flags
+    ).unwrap()
+    assert compiled.re_search("ab").unwrap().unwrap().end() == 2
+    assert not compiled.re_search("a b").unwrap().is_some()
+
+
+def test_the_x_flag_does_not_touch_the_other_flags(re_module):
+    flags = re_module["flag_ignore_whitespace"]() + re_module["flag_case_insensitive"]()
+    compiled = re_module["compile_with_flags"]("A B", flags).unwrap()
+    assert compiled.re_search("ab").unwrap().is_some()
+
+
+# -- errors, counts and the pieces of a split -----------------------------
+
+
+def test_error_kind_names_the_class_of_failure(re_module):
+    kinds = re_module["error_kind"]
+    assert kinds(compile_error(re_module, "(")) == "compile"
+    assert kinds(re_module["compile_with"]("a", 99, 2000000).unwrap_err()) == "invalid"
+    assert kinds(re_module["compile_with"]("a", 0, 5).unwrap_err()) == "invalid"
+    assert kinds("something else") == ""
+
+
+def test_running_out_of_budget_is_a_runtime_error(pattern):
+    result = pattern("(a*)*").find("b" * 4)
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("runtime: ")
+
+
+def test_sub_n_stops_after_that_many(pattern):
+    assert pattern("a").sub_n("aaaa", "X", 2).unwrap() == "XXaa"
+    assert pattern("a").sub_n("aaaa", "X", 0).unwrap() == "aaaa"
+    assert pattern("a").sub_n("aaaa", "X", 9).unwrap() == "XXXX"
+
+
+def test_sub_n_refuses_a_negative_count(pattern):
+    result = pattern("a").sub_n("aaaa", "X", -1)
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("invalid: the replacement count")
+
+
+def test_split_keep_keeps_each_separator(pattern):
+    parts = pattern("-").split_keep_n("a-b-c", 5).unwrap()
+    assert parts == ["a", "-", "b", "-", "c"]
+    assert "".join(parts) == "a-b-c"
+
+
+def test_split_keep_with_a_limit_leaves_the_tail_whole(pattern):
+    assert pattern("-").split_keep_n("a-b-c", 1).unwrap() == ["a", "-", "b-c"]
+
+
+def test_split_keep_without_a_match_is_the_whole_text(pattern):
+    assert pattern("-").split_keep_n("abc", 5).unwrap() == ["abc"]
+
+
+def test_split_keep_refuses_a_negative_limit(pattern):
+    result = pattern("-").split_keep_n("a", -1)
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("invalid: the split limit")
+
+
+# -- the cache ------------------------------------------------------------
+
+
+def test_the_cache_compiles_a_pattern_once(re_module):
+    cache = re_module["ReCache"].new()
+    first = cache.compile("a+").unwrap()
+    second = cache.compile("a+").unwrap()
+    assert cache.count() == 1
+    assert cache.misses() == 1
+    assert cache.hits() == 1
+    assert first.re_search("xa").unwrap().is_some()
+    assert second.re_search("aa").unwrap().is_some()
+
+
+def test_the_cache_keeps_flags_apart(re_module):
+    cache = re_module["ReCache"].new()
+    plain = cache.compile("a").unwrap()
+    upper = cache.compile_with("a", re_module["flag_case_insensitive"]()).unwrap()
+    assert cache.count() == 2
+    assert upper.re_search("A").unwrap().is_some()
+    assert not plain.re_search("A").unwrap().is_some()
+
+
+def test_the_cache_does_not_remember_a_failure(re_module):
+    cache = re_module["ReCache"].new()
+    assert cache.compile("(").is_err()
+    assert cache.count() == 0
+    assert cache.misses() == 0
+    assert cache.compile("a").is_ok()
+    assert cache.count() == 1
+
+
+def test_a_cached_engine_can_be_handed_back_again(re_module):
+    cache = re_module["ReCache"].new()
+    cache.compile("b+").unwrap()
+    assert cache.get("b+").unwrap().re_search("ab").unwrap().is_some()
+    assert not cache.get("c+").is_some()
+    cache.forget()
+    assert cache.count() == 0
+    assert not cache.get("b+").is_some()
+
+
+# -- trace and the literal prefix -----------------------------------------
+
+
+def test_trace_shows_the_steps_that_matched(pattern):
+    lines = pattern("ab").trace("xab").unwrap()
+    assert lines[0] == "start 0"
+    assert lines[1].startswith("pc 0 op 4")
+    assert lines[-1] == "matched 1..3"
+    assert "pc 2 op 1 sp 2" in lines
+
+
+def test_trace_says_so_when_nothing_matches(pattern):
+    lines = pattern("zz").trace("ab").unwrap()
+    assert lines[-1] == "no match"
+    assert lines.count("start 0") == 1
+    assert lines.count("start 2") == 1
+
+
+def test_the_prefix_is_the_literal_every_match_starts_with(pattern):
+    assert pattern("needle").prefix() == "needle"
+    assert pattern("(?:ab)c").prefix() == "abc"
+    assert pattern("[a-z]+z").prefix() == ""
+    assert pattern("a*").prefix() == ""
+    assert pattern("^abc").prefix() == ""
+    assert pattern("a.c").prefix() == "a"
+
+
+def test_the_prefix_folds_with_the_case_insensitive_flag(re_module):
+    flags = re_module["flag_case_insensitive"]()
+    compiled = re_module["compile_with_flags"]("AB", flags).unwrap()
+    assert compiled.prefix() == "ab"
+    assert compiled.re_search("xab").unwrap().unwrap().start() == 1
+
+
+def test_a_literal_prefix_skips_positions_that_cannot_match(pattern):
+    text = "x" * 2000 + "needle"
+    assert pattern("needle").re_search(text).unwrap().unwrap().start() == 2000
+    assert absent(pattern, "needle", "y" * 2000)
+    assert pattern("needle").re_search("needleneedle").unwrap().unwrap().start() == 0
+
+
+def test_a_prefix_that_cannot_fit_is_not_tried(pattern):
+    assert absent(pattern, "needle", "needl")

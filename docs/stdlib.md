@@ -63,6 +63,14 @@ counterpart for `MapI64`.
 already parser aliases for the built-in `HashSet` and `HashMap`; `Stack` and
 `Queue` hold `i64` too but their names were free.
 
+`re` (v0.3): named groups `(?P<name>…)` with `group_names`, `group_index` and
+`group_by_name`; plain grouping `(?:…)`; the shorthand classes `\d \w \s` and
+`\D \W \S`, alone, inside a class, or as the whole class; the `x` flag
+`flag_ignore_whitespace` with `#` comments; `sub_n`, `split_keep` and
+`split_keep_n`; `error_kind` and `is_valid_with`; `ReCache`; `trace`; and a
+literal-prefix fast path so a scan skips start positions that cannot match. v0.2
+patterns are unchanged.
+
 `re` (v0.2): character classes `[abc]` `[a-z]` `[^0-9]`, anchors `^` `$`, lazy
 repetition `a*?` `a+?` `a??`, and a flag word for case-insensitive and multiline
 matching. `Regex` gained `find`, `find_iter`, `split_n`, `sub` with a count,
@@ -327,6 +335,17 @@ match found {
   the longest run.
 - Capture groups `( … )`. Numbering is by opening paren, left to right. `()`
   is an empty node: it captures an empty string and emits no instruction.
+- Named groups `(?P<name>…)`. The name is a second way to address the same
+  slot, so a named group is numbered as well: `(?P<year>\d\d\d\d)-(\d\d)`
+  has group 1 for `year` and group 2 for the trailing month. Two groups may not
+  share a name.
+- Plain grouping `(?:…)`: it groups for precedence and gives a repetition
+  something to hang on, and takes no capture slot.
+- The shorthand classes `\d` `\w` `\s` and their negations `\D` `\W` `\S`.
+  `\w` is ASCII word characters — letters, digits and `_` — and `\s` is space,
+  tab, newline and carriage return. A shorthand may join a class (`[\d_]`),
+  and a negated one may be the whole class (`[\D]`, `[^\d]`); a negated one
+  mixed with other members is refused rather than silently widened.
 - One-character wildcard `.`, which matches a newline too.
 - Character classes `[abc]`, `[a-z0-9_]`, and negation `[^0-9]`. Ranges are
   checked when the pattern is read, so `[z-a]` is a `compile:` error and not a
@@ -337,7 +356,8 @@ match found {
 ### Flags
 
 `re::compile_with_flags(pattern, flags)` takes a word built from
-`re::flag_case_insensitive()` (1) and `re::flag_multiline()` (2);
+`re::flag_case_insensitive()` (1), `re::flag_multiline()` (2) and
+`re::flag_ignore_whitespace()` (4);
 
 ```poly
 let engine = re::compile_with_flags("[a-c]+".to_string(), re::flag_case_insensitive()).unwrap();
@@ -348,27 +368,49 @@ println!("{}", engine.find("xxABCyy".to_string()).unwrap().unwrap().text("xxABCy
   folds both sides of a class test as it matches.
 - `flag_multiline()` makes `^` and `$` mean "just after a newline" and "just
   before one" instead of the ends of the subject.
+- `flag_ignore_whitespace()` is `x`: a space or tab outside a class is layout,
+  and `#` starts a comment that runs to the end of the line, so a long pattern
+  can be laid out over several lines. Inside `[...]` both stay characters,
+  because a class is the only place a space can be named.
 - There is no `s`/dotall flag: `.` matches a newline with or without flags, and
   that predates the flag word, so a flag that changed nothing would be a trap.
 - A flag word with an unknown bit is `compile: unknown flag bits; use
-  flag_case_insensitive() and flag_multiline()`, and a negative one is refused
-  by name.
+  flag_case_insensitive(), flag_multiline() and flag_ignore_whitespace()`, and a
+  negative one is refused by name.
 
 ### The surface
 
 Compile: `compile(pattern)`, `compile_with(pattern, flags, budget)`,
 `compile_with_flags(pattern, flags)`, `compile_with_budget(pattern, budget)`.
 Each answers `Result<Regex, String>`. `escape(text)` quotes a literal string for
-use as a pattern, and `is_valid(pattern)` answers the same question as compiling
-without keeping the `Regex`.
+use as a pattern, `is_valid(pattern)` and `is_valid_with(pattern, flags)` answer
+the same question as compiling without keeping the `Regex`, and
+`error_kind(message)` classifies a failure as `"compile"`, `"invalid"`,
+`"runtime"` or `""` so a caller can react to a class of failure instead of
+matching on prose.
+
+`ReCache` is a pattern-to-engine cache with `compile(pattern)`,
+`compile_with(pattern, flags)` (both answering `Result<Regex, String>`),
+`get(pattern)` (an already-cached engine or `None`), `count()`, `hits()`,
+`misses()` and `forget()`. The key is the source text plus the flag word, so two
+spellings of one pattern are two entries; a pattern that fails to compile is not
+remembered, so a typo cannot pin an error in place.
 
 On `Regex`: `is_match(text)`, `re_match(text)` (anchored at position 0),
 `re_search(text)` and its alias `find(text)` (leftmost match anywhere),
 `find_all(text)` (`Vec<Match>`), `find_iter(text)` (`Vec<(i64, i64)>` start/end
 pairs, no `Match` objects), `split(text, Option<i64>)`, `split_n(text, n)`,
+`split_keep(text, Option<i64>)` and `split_keep_n(text, n)` (each separator kept
+as its own piece, so the pieces concatenate back to the subject),
 `sub(text, repl, Option<i64> count)`, `sub_first(text, repl)`,
-`sub_all(text, repl)`, `pattern()`, `flags()`, `group_count()` and
-`debug_dump()`.
+`sub_all(text, repl)`, `sub_n(text, repl, n)`, `pattern()`, `flags()`,
+`group_count()`, `group_names()` (one entry per group, `""` for an unnamed one),
+`group_index(name)` (`-1` when no group has it),
+`group_by_name(name, text)` (`Result<Option<String>, String>`; an unknown name is
+`invalid:`), `prefix()` (the literal text every match must begin with, after
+folding — empty when the pattern can start with anything), `trace(text)`
+(`Vec<String>`, one line per instruction entered plus `start n` / `matched a..b`
+/ `no match`) and `debug_dump()`.
 
 On `Match`: `start`, `end`, `length`, `text(source)`, `group(index, source)`
 (`Option<String>`), `groups(source)` (`Vec<Option<String>>`, index 0 is the whole
@@ -404,6 +446,10 @@ take part), and `describe(source)`, one line naming the span and the groups.
 - Slicing and replacement build their text once (`Vec<String>` then `join`),
   so a long subject or a replacement that expands many groups is linear in the
   output rather than quadratic in it.
+- A pattern that must begin with literal text only enters the machine at
+  positions where that text sits, so `find` for a rare needle over a long
+  subject is a scan, not a run per position. `prefix()` shows what the engine
+  found; a pattern led by a class, `.`, an anchor or a repetition has none.
 - The engine guards against a pattern that can match the empty string forever:
   `(a*)*` on a subject with no `a` would loop, so a step budget (2,000,000 by
   default) turns it into `runtime:`. The budget is per operation, not per start
@@ -413,10 +459,15 @@ take part), and `describe(source)`, one line naming the span and the groups.
 
 ### What is deliberately absent
 
-Named groups and backreferences (`re-2`), counted repetition `{n,m}`, lookaround,
-the shorthand classes `\d \w \s`, POSIX classes, and case folding outside ASCII.
-Each would need a representation this engine does not have yet, and the list is
-in `docs/skipped-items.md`.
+Backreferences (`\1`, `(?P=name)`, the remaining half of `re-2`), counted
+repetition `{n,m}`, lookaround, POSIX classes `[[:alpha:]]`, `\p{…}` script and
+category classes, and case folding outside ASCII. Each would need a
+representation this engine does not have: a backreference needs an instruction
+that compares against text captured earlier in the same attempt, `{n,m}` needs a
+repeat instruction with a counter, and lookaround needs a sub-machine that runs
+without consuming. The list is in `docs/skipped-items.md`. `(?=a)` is refused by
+name — `compile: (? opens only (?: and (?P<name>; lookaround is not available` —
+rather than read as a plain group.
 
 The reference lane rewrites every `x.find(y)` to one helper before it knows the
 receiver's type, so `Regex::find` relies on that helper handing a non-`str`

@@ -43,19 +43,23 @@
 // -- internals ------------------------------------------------------------
 
 // Token kinds: 1 literal, 2 pipe, 3 lparen, 4 rparen, 5 star, 6 plus,
-// 7 question, 8 end of pattern, 9 dot, 10 character class, 11 caret, 12 dollar.
+// 7 question, 8 end of pattern, 9 dot, 10 character class, 11 caret,
+// 12 dollar, 13 non-capturing lparen `(?:`, 14 named lparen `(?P<name>`.
 //
 // Node kinds: 1 literal, 2 concat, 3 alternative, 4 star, 5 plus, 6 question,
 // 7 group, 8 empty, 9 any, 10 class, 11 anchor start, 12 anchor end,
-// 13 lazy star, 14 lazy plus, 15 lazy question.
+// 13 lazy star, 14 lazy plus, 15 lazy question, 16 plain grouping.
 //
 // Opcodes: 1 char, 2 split, 3 jump, 4 save, 5 match, 6 any, 7 class,
 // 8 assert start, 9 assert end.
 
 // Flag bits. `flag_case_insensitive` folds literals, classes and `.`'s subject
-// character; `flag_multiline` lets `^`/`$` answer true beside a newline.
+// character; `flag_multiline` lets `^`/`$` answer true beside a newline;
+// `flag_ignore_whitespace` drops unescaped spaces and `#`-to-end-of-line
+// comments from the pattern, so a long pattern may be laid out over lines.
 const FLAG_CASE_INSENSITIVE: i64 = 1;
 const FLAG_MULTILINE: i64 = 2;
+const FLAG_IGNORE_WHITESPACE: i64 = 4;
 
 const DEFAULT_BUDGET: i64 = 2000000;
 
@@ -103,6 +107,50 @@ struct ReClassScan {
 }
 
 // -- tokenizer ------------------------------------------------------------
+
+// The classes `\d`, `\w` and `\s` name, and their negations. A shorthand is
+// just a class with one or more ranges, so the tokenizer turns it into a class
+// token and every later stage sees one kind of thing. A character that is not
+// a shorthand answers a token with no ranges, which is how callers tell.
+fn re_shorthand_class(value: char) -> ReToken {
+    let mut los: Vec<String> = Vec::new();
+    let mut his: Vec<String> = Vec::new();
+    let mut neg: i64 = 0;
+    if value == 'd' || value == 'D' {
+        los.push("0".to_string());
+        his.push("9".to_string());
+        if value == 'D' {
+            neg = 1;
+        }
+    } else if value == 'w' || value == 'W' {
+        // ASCII word characters, the same set Python's `\w` means for a str
+        // subject in the default locale: letters, digits and the underscore.
+        los.push("0".to_string());
+        his.push("9".to_string());
+        los.push("A".to_string());
+        his.push("Z".to_string());
+        los.push("_".to_string());
+        his.push("_".to_string());
+        los.push("a".to_string());
+        his.push("z".to_string());
+        if value == 'W' {
+            neg = 1;
+        }
+    } else if value == 's' || value == 'S' {
+        los.push(" ".to_string());
+        his.push(" ".to_string());
+        los.push("\t".to_string());
+        his.push("\t".to_string());
+        los.push("\n".to_string());
+        his.push("\n".to_string());
+        los.push("\r".to_string());
+        his.push("\r".to_string());
+        if value == 'S' {
+            neg = 1;
+        }
+    }
+    return ReToken { kind: 10, ch: "".to_string(), los: los, his: his, neg: neg };
+}
 
 // Characters that mean something to the parser, and so may be escaped. `-` is
 // on the list because it means "range" inside a class; outside one it is a
@@ -192,6 +240,32 @@ fn re_scan_class(chars: Vec<char>, start: i64) -> Result<ReClassScan, String> {
             i = i + 1;
         }
     }
+    // `[\D]` is a class that is only a negated shorthand, which is the same
+    // set as the shorthand itself; `[^\d]` is that set flipped twice. Both are
+    // written plainly enough to fold here rather than be refused below.
+    if i + 2 < count {
+        if chars[i as usize] == '\\' {
+            let only = re_shorthand_class(chars[(i + 1) as usize]);
+            if only.neg != 0 {
+                if chars[(i + 2) as usize] != ']' {
+                    return Err(
+                        "compile: a negated shorthand cannot be combined inside a class"
+                            .to_string(),
+                    );
+                }
+                let mut flip: i64 = 1;
+                if neg != 0 {
+                    flip = 0;
+                }
+                return Ok(ReClassScan {
+                    los: only.los,
+                    his: only.his,
+                    neg: flip,
+                    next: i + 3,
+                });
+            }
+        }
+    }
     let mut los: Vec<String> = Vec::new();
     let mut his: Vec<String> = Vec::new();
     let mut closed = false;
@@ -200,6 +274,30 @@ fn re_scan_class(chars: Vec<char>, start: i64) -> Result<ReClassScan, String> {
             closed = true;
             i = i + 1;
             break;
+        }
+        if chars[i as usize] == '\\' {
+            if i + 1 < count {
+                let shorthand = re_shorthand_class(chars[(i + 1) as usize]);
+                if shorthand.los.len() > 0 {
+                    // `[\d_]` is a union, so a shorthand inside a class adds
+                    // its ranges; a negated one cannot be unioned and is
+                    // refused rather than silently widened.
+                    if shorthand.neg != 0 {
+                        return Err(
+                            "compile: a negated shorthand cannot be combined inside a class"
+                                .to_string(),
+                        );
+                    }
+                    let mut m: i64 = 0;
+                    while m < shorthand.los.len() as i64 {
+                        los.push(shorthand.los[m as usize].clone());
+                        his.push(shorthand.his[m as usize].clone());
+                        m = m + 1;
+                    }
+                    i = i + 2;
+                    continue;
+                }
+            }
         }
         let first = re_class_char(chars.clone(), i, "a character class".to_string())?;
         let lo = first.0;
@@ -232,18 +330,43 @@ fn re_scan_class(chars: Vec<char>, start: i64) -> Result<ReClassScan, String> {
     return Ok(ReClassScan { los: los, his: his, neg: neg, next: i });
 }
 
-fn re_tokenize(pattern: String) -> Result<Vec<ReToken>, String> {
+fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
     let chars = pattern.chars();
     let count = chars.len() as i64;
+    let spaced = flags & FLAG_IGNORE_WHITESPACE != 0;
     let mut toks: Vec<ReToken> = Vec::new();
     let mut i: i64 = 0;
     while i < count {
         let value = chars[i as usize];
+        if spaced {
+            // `x`: a blank outside a class is layout, and `#` starts a comment
+            // that runs to the end of the line. Inside `[...]` they stay
+            // characters, because that is the only way to name a space.
+            if value == ' ' || value == '\t' || value == '\n' || value == '\r' {
+                i = i + 1;
+                continue;
+            }
+            if value == '#' {
+                while i < count {
+                    if chars[i as usize] == '\n' {
+                        break;
+                    }
+                    i = i + 1;
+                }
+                continue;
+            }
+        }
         if value == '\\' {
             if i + 1 >= count {
                 return Err("compile: a trailing backslash has nothing to escape".to_string());
             }
             let next = chars[(i + 1) as usize];
+            let shorthand = re_shorthand_class(next);
+            if shorthand.los.len() > 0 {
+                toks.push(shorthand);
+                i = i + 2;
+                continue;
+            }
             if re_is_meta(next) == false {
                 return Err(
                     "compile: \\" + next.to_string() + " is not an escapable character".to_string(),
@@ -265,8 +388,48 @@ fn re_tokenize(pattern: String) -> Result<Vec<ReToken>, String> {
         } else if value == ']' {
             return Err("compile: ] without a matching [".to_string());
         } else if value == '(' {
-            toks.push(re_token(3, "(".to_string()));
-            i = i + 1;
+            let mut kind: i64 = 3;
+            let mut name = "".to_string();
+            let mut advance: i64 = 1;
+            if i + 2 < count {
+                if chars[(i + 1) as usize] == '?' {
+                    let sigil = chars[(i + 2) as usize];
+                    if sigil == ':' {
+                        kind = 13;
+                        advance = 3;
+                    } else if sigil == 'P' {
+                        if i + 3 >= count {
+                            return Err("compile: (?P needs a <name>".to_string());
+                        }
+                        if chars[(i + 3) as usize] != '<' {
+                            return Err("compile: (?P needs a <name>".to_string());
+                        }
+                        let mut j = i + 4;
+                        while j < count {
+                            if chars[j as usize] == '>' {
+                                break;
+                            }
+                            name = name + chars[j as usize].to_string();
+                            j = j + 1;
+                        }
+                        if j >= count {
+                            return Err("compile: the group name is missing its >".to_string());
+                        }
+                        if name.len() == 0 {
+                            return Err("compile: a named group needs a name".to_string());
+                        }
+                        kind = 14;
+                        advance = (j - i) + 1;
+                    } else {
+                        return Err(
+                            "compile: (? opens only (?: and (?P<name>; lookaround is not available"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            toks.push(re_token(kind, name));
+            i = i + advance;
         } else if value == ')' {
             toks.push(re_token(4, ")".to_string()));
             i = i + 1;
@@ -307,6 +470,7 @@ struct ReParser {
     nodes: Vec<ReNode>,
     pos: i64,
     groups: i64,
+    names: Vec<String>,
     error: String,
 }
 
@@ -459,8 +623,12 @@ impl ReParser {
             self.pos = self.pos + 1;
             return self.push_node(12, -1, -1, -1, "".to_string());
         }
-        if kind == 3 {
+        if kind == 3 || kind == 13 || kind == 14 {
             self.pos = self.pos + 1;
+            let mut wanted = "".to_string();
+            if kind == 14 {
+                wanted = self.toks[(self.pos - 1) as usize].ch.clone();
+            }
             let inner = self.expr();
             if self.error.len() > 0 {
                 return self.push_node(8, -1, -1, -1, "".to_string());
@@ -470,7 +638,13 @@ impl ReParser {
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
             self.pos = self.pos + 1;
+            if kind == 13 {
+                // `(?:…)` groups for precedence and for a repetition to hang
+                // on, but takes no capture slot.
+                return self.push_node(16, inner, -1, -1, "".to_string());
+            }
             self.groups = self.groups + 1;
+            self.names.push(wanted);
             return self.push_node(7, inner, -1, self.groups, "".to_string());
         }
         if kind == 4 {
@@ -654,6 +828,9 @@ impl ReBuilder {
             self.set_a(split, end);
             self.set_b(split, body);
             return split;
+        }
+        if kind == 16 {
+            return self.build(a);
         }
         // kind == 7, a capture group
         let slot = group * 2;
@@ -923,6 +1100,8 @@ struct ReVm {
     budget: i64,
     flag_bits: i64,
     steps: i64,
+    tracing: i64,
+    lines: Vec<String>,
 }
 
 impl ReVm {
@@ -958,6 +1137,16 @@ impl ReVm {
                     );
                 }
                 let op = self.insts[pc as usize].op;
+                if self.tracing != 0 {
+                    self.lines.push(
+                        "pc ".to_string()
+                            + pc.to_string()
+                            + " op "
+                            + op.to_string()
+                            + " sp "
+                            + sp.to_string(),
+                    );
+                }
                 if op == 1 {
                     if sp < count {
                         let mut same = false;
@@ -1081,12 +1270,17 @@ impl ReVm {
 
 // -- the compiled pattern -------------------------------------------------
 
+#[derive(Clone)]
 pub struct Regex {
     insts: Vec<ReInst>,
     groups: i64,
     budget: i64,
     flag_bits: i64,
     source_pattern: String,
+    names: Vec<String>,
+    // Named `lead`, not `prefix`: a field that shares the `prefix()` method's
+    // name shadows it on the emitted class.
+    lead: Vec<String>,
 }
 
 impl Regex {
@@ -1105,7 +1299,16 @@ impl Regex {
             budget: self.budget,
             flag_bits: self.flag_bits,
             steps: 0,
+            tracing: 0,
+            lines: Vec::new(),
         };
+    }
+
+    // The literal text every match must begin with, as the engine sees it
+    // after case folding. Empty when the pattern can start with anything: a
+    // class, `.`, an anchor, or a repetition.
+    pub fn prefix(&self) -> String {
+        return self.lead.join("".to_string());
     }
 
     // The pattern this was compiled from.
@@ -1127,9 +1330,39 @@ impl Regex {
     // one position rather than across positions.
     fn search_from(&self, chars: Vec<char>, from: i64) -> Result<Option<Match>, String> {
         let count = chars.len() as i64;
+        let plen = self.lead.len() as i64;
+        let fold = self.flag_bits & FLAG_CASE_INSENSITIVE != 0;
         let mut machine = self.vm(chars);
         let mut start = from;
         while start <= count {
+            // A pattern that has to begin with a literal only has to try the
+            // positions where that literal sits: no machine is entered for a
+            // start that cannot possibly match. A start too near the end for
+            // the prefix to fit is skipped by jumping past the subject.
+            let mut possible = true;
+            if plen > 0 {
+                if start + plen > count {
+                    start = count + 1;
+                    possible = false;
+                } else {
+                    let mut k: i64 = 0;
+                    while k < plen {
+                        let mut probe = machine.chars[(start + k) as usize].to_string();
+                        if fold {
+                            probe = re_lower_char(machine.chars[(start + k) as usize]).to_string();
+                        }
+                        if probe != self.lead[k as usize] {
+                            possible = false;
+                            break;
+                        }
+                        k = k + 1;
+                    }
+                }
+            }
+            if possible == false {
+                start = start + 1;
+                continue;
+            }
             let found = machine.run_at(start)?;
             match found {
                 Some(hit) => {
@@ -1146,6 +1379,49 @@ impl Regex {
 
     pub fn group_count(&self) -> i64 {
         return self.groups;
+    }
+
+    // Every group name, in the order the groups open. An unnamed group's slot
+    // is the empty string, so index `i` names group `i + 1`.
+    pub fn group_names(&self) -> Vec<String> {
+        return self.names.clone();
+    }
+
+    // The capture number a name refers to, or -1 when no group carries it.
+    pub fn group_index(&self, name: String) -> i64 {
+        let mut i: i64 = 0;
+        while i < self.names.len() as i64 {
+            if self.names[i as usize] == name {
+                return i + 1;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // The text a named group captured in the first match, if the pattern
+    // matched at all and that group took part in it. A name the pattern does
+    // not use is `invalid:` rather than a silent `None`, because it is a
+    // mistake in the call rather than a fact about the subject.
+    pub fn group_by_name(
+        &self,
+        name: String,
+        text: String
+    ) -> Result<Option<String>, String> {
+        let index = self.group_index(name.clone());
+        if index < 0 {
+            return Err("invalid: no group is named " + name);
+        }
+        let found = self.search_from(text.chars(), 0)?;
+        match found {
+            Some(hit) => {
+                return Ok(hit.group(index, text));
+            }
+            None => {
+                let none: Option<String> = None;
+                return Ok(none);
+            }
+        }
     }
 
     pub fn is_match(&self, text: String) -> Result<bool, String> {
@@ -1271,6 +1547,56 @@ impl Regex {
         return self.split(text, Some(n));
     }
 
+    // `split`, but every separator is kept as its own piece, so the answer
+    // still concatenates back to the subject. Reading it as pairs — piece,
+    // separator, piece, separator — recovers both halves of a line-by-line
+    // scan, which is what a caller that must not lose text actually wants.
+    pub fn split_keep(&self, text: String, max_split: Option<i64>) -> Result<Vec<String>, String> {
+        let mut limit: i64 = -1;
+        match max_split {
+            Some(value) => {
+                if value < 0 {
+                    return Err("invalid: the split limit cannot be negative".to_string());
+                }
+                limit = value;
+            }
+            None => {}
+        }
+        let chars = text.chars();
+        let count = chars.len() as i64;
+        let mut machine = self.vm(chars.clone());
+        let mut out: Vec<String> = Vec::new();
+        let mut tail: i64 = 0;
+        let mut probe: i64 = 0;
+        let mut cuts: i64 = 0;
+        while probe <= count {
+            if limit >= 0 {
+                if cuts >= limit {
+                    break;
+                }
+            }
+            let found = machine.run_at(probe)?;
+            match found {
+                Some(hit) => {
+                    out.push(slice_chars(&chars, tail, hit.from_pos));
+                    out.push(slice_chars(&chars, hit.from_pos, hit.to_pos));
+                    cuts = cuts + 1;
+                    tail = hit.to_pos;
+                    if hit.to_pos > probe {
+                        probe = hit.to_pos;
+                    } else {
+                        probe = probe + 1;
+                    }
+                }
+                None => {
+                    probe = probe + 1;
+                }
+            }
+        }
+        out.push(slice_chars(&chars, tail, count));
+        return Ok(out);
+    }
+
     // At most `max_count` replacements; `None` replaces every match.
     pub fn sub(&self, text: String, repl: String, max_count: Option<i64>) -> Result<String, String> {
         let mut limit: i64 = -1;
@@ -1333,6 +1659,65 @@ impl Regex {
         return self.sub(text, repl, None);
     }
 
+    // `split_keep` with a cut count, as `split_n` is to `split`.
+    pub fn split_keep_n(&self, text: String, n: i64) -> Result<Vec<String>, String> {
+        return self.split_keep(text, Some(n));
+    }
+
+    pub fn sub_n(&self, text: String, repl: String, n: i64) -> Result<String, String> {
+        return self.sub(text, repl, Some(n));
+    }
+
+    // The steps the machine took on `text`, one line per instruction entered,
+    // up to and including the first starting position that matched. The engine
+    // has no debugger, so this is how a wrong program is found: the dump shows
+    // what was emitted, the trace shows what was run.
+    pub fn trace(&self, text: String) -> Result<Vec<String>, String> {
+        let chars = text.chars();
+        let count = chars.len() as i64;
+        let mut out: Vec<String> = Vec::new();
+        let mut matched = false;
+        let mut start: i64 = 0;
+        while start <= count {
+            out.push("start ".to_string() + start.to_string());
+            let mut machine = ReVm {
+                insts: self.insts.clone(),
+                chars: chars.clone(),
+                slots: self.slots(),
+                budget: self.budget,
+                flag_bits: self.flag_bits,
+                steps: 0,
+                tracing: 1,
+                lines: Vec::new(),
+            };
+            let found = machine.run_at(start)?;
+            let mut i: i64 = 0;
+            while i < machine.lines.len() as i64 {
+                out.push(machine.lines[i as usize].clone());
+                i = i + 1;
+            }
+            match found {
+                Some(hit) => {
+                    out.push(
+                        "matched ".to_string()
+                            + hit.from_pos.to_string()
+                            + ".."
+                            + hit.to_pos.to_string(),
+                    );
+                    matched = true;
+                    start = count + 1;
+                }
+                None => {
+                    start = start + 1;
+                }
+            }
+        }
+        if matched == false {
+            out.push("no match".to_string());
+        }
+        return Ok(out);
+    }
+
     // The compiled program, one instruction per line. The engine has no other
     // way to show what a pattern became, and a wrong program looks like a wrong
     // match two layers up; this is the `--dump-ir` of the module.
@@ -1392,6 +1777,54 @@ impl Regex {
 
 // -- compile --------------------------------------------------------------
 
+// The literal every match must start with: walk the left spine of the tree
+// while it is literal text, and stop at the first thing that is not — a
+// repetition, a class, `.`, or an anchor. Every start position that fails this
+// prefix is skipped before the machine is entered, which is what makes a scan
+// for a rare needle over a long subject cheap. Case folding is applied here so
+// the scan can compare characters directly.
+fn re_prefix_chars(nodes: Vec<ReNode>, root: i64, fold: i64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut stack: Vec<i64> = Vec::new();
+    stack.push(root);
+    while stack.len() > 0 {
+        let maybe = stack.pop();
+        let cur = maybe.unwrap();
+        let kind = nodes[cur as usize].kind;
+        if kind == 1 {
+            let mut ch = nodes[cur as usize].ch.clone();
+            if fold != 0 {
+                ch = re_lower(ch);
+            }
+            out.push(ch);
+        } else if kind == 2 {
+            stack.push(nodes[cur as usize].b);
+            stack.push(nodes[cur as usize].a);
+        } else if kind == 7 || kind == 16 {
+            stack.push(nodes[cur as usize].a);
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+// The first name used twice, or the empty string when every name is unique.
+fn re_repeated_name(names: Vec<String>) -> String {
+    let mut i: i64 = 0;
+    while i < names.len() as i64 {
+        let mut j = i + 1;
+        while j < names.len() as i64 {
+            if names[i as usize] == names[j as usize] {
+                return names[i as usize].clone();
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return "".to_string();
+}
+
 // An escape for a caller building a pattern out of text it did not write:
 // `escape("a.b")` is `a\.b`, which matches the literal three characters. The
 // set is the one the tokenizer treats as syntax, so the round trip is exact.
@@ -1418,13 +1851,13 @@ pub fn is_valid(pattern: String) -> bool {
 }
 
 fn re_check_flags(flags: i64) -> Result<i64, String> {
-    let known = FLAG_CASE_INSENSITIVE + FLAG_MULTILINE;
+    let known = FLAG_CASE_INSENSITIVE + FLAG_MULTILINE + FLAG_IGNORE_WHITESPACE;
     if flags < 0 {
         return Err("invalid: the flag word cannot be negative".to_string());
     }
     if flags & known != flags {
         return Err(
-            "invalid: unknown flag bits; use flag_case_insensitive() and flag_multiline()"
+            "invalid: unknown flag bits; use flag_case_insensitive(), flag_multiline() and flag_ignore_whitespace()"
                 .to_string(),
         );
     }
@@ -1443,6 +1876,10 @@ pub fn flag_multiline() -> i64 {
     return FLAG_MULTILINE;
 }
 
+pub fn flag_ignore_whitespace() -> i64 {
+    return FLAG_IGNORE_WHITESPACE;
+}
+
 // `compile` with a smaller step budget. The budget exists so that a pattern
 // that can match nothing an unbounded number of times — `(a*)*` on a subject
 // with no `a` — reports `runtime:` instead of running forever; a caller that
@@ -1459,6 +1896,8 @@ pub fn compile_with_budget(pattern: String, budget: i64) -> Result<Regex, String
         budget: budget,
         flag_bits: compiled.flag_bits,
         source_pattern: compiled.source_pattern,
+        names: compiled.names,
+        lead: compiled.lead,
     });
 }
 
@@ -1475,12 +1914,13 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
     if budget < 1000 {
         return Err("invalid: the step budget must be at least 1000".to_string());
     }
-    let tokens = re_tokenize(pattern.clone())?;
+    let tokens = re_tokenize(pattern.clone(), flags)?;
     let mut parser = ReParser {
         toks: tokens,
         nodes: Vec::new(),
         pos: 0,
         groups: 0,
+        names: Vec::new(),
         error: "".to_string(),
     };
     let root = parser.expr();
@@ -1493,6 +1933,12 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
     }
     let nodes = parser.nodes.clone();
     let groups = parser.groups;
+    let names = parser.names.clone();
+    let repeated = re_repeated_name(names.clone());
+    if repeated.len() > 0 {
+        return Err("compile: the group name " + repeated + " is used twice");
+    }
+    let prefix = re_prefix_chars(nodes.clone(), root, flags & FLAG_CASE_INSENSITIVE);
     let mut builder = ReBuilder { nodes: nodes, insts: Vec::new(), flag_bits: flags };
     let open = builder.emit(4, 0, 0, "".to_string());
     let body = builder.build(root);
@@ -1506,10 +1952,123 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
         budget: budget,
         flag_bits: flags,
         source_pattern: pattern,
+        names: names,
+        lead: prefix,
     });
 }
 
 // The default build: no flags, the 2,000,000-step budget.
 pub fn compile(pattern: String) -> Result<Regex, String> {
     return compile_with(pattern, 0, DEFAULT_BUDGET);
+}
+
+// What kind of failure a message from this module is, so a caller can react to
+// a class of failure without reading prose: "compile" for a pattern the
+// tokenizer, parser or builder refused, "invalid" for a bad argument to a
+// pattern that was fine, "runtime" for the step budget running out, and the
+// empty string for a message this module did not write.
+pub fn error_kind(message: String) -> String {
+    if message.starts_with("compile:") {
+        return "compile".to_string();
+    }
+    if message.starts_with("invalid:") {
+        return "invalid".to_string();
+    }
+    if message.starts_with("runtime:") {
+        return "runtime".to_string();
+    }
+    return "".to_string();
+}
+
+// Whether `compile_with` would accept this pattern and flag word, without
+// building an engine. `is_valid` is this with no flags.
+pub fn is_valid_with(pattern: String, flags: i64) -> bool {
+    let result = compile_with_flags(pattern, flags);
+    return result.is_ok();
+}
+
+// A cache of compiled patterns. Compiling is a tokenize, a parse and an emit;
+// a caller that runs a handful of patterns over many subjects should pay that
+// once. `compile` hands out a clone, so a cached engine cannot be mutated
+// behind the cache's back. A pattern that fails to compile is not cached: the
+// error is returned, and the next call tries again, so one typo cannot pin an
+// error in place for the rest of the run.
+//
+// The key is the source pattern exactly as written plus the flag word, so two
+// patterns that differ only in layout or flags are two entries.
+pub struct ReCache {
+    keys: Vec<String>,
+    engines: Vec<Regex>,
+    // Named `hit_total`/`miss_total`, not `hits`/`misses`: a field that shares
+    // a method's name would shadow the method on the emitted class.
+    hit_total: i64,
+    miss_total: i64,
+}
+
+impl ReCache {
+    pub fn new() -> ReCache {
+        return ReCache { keys: Vec::new(), engines: Vec::new(), hit_total: 0, miss_total: 0 };
+    }
+
+    pub fn count(&self) -> i64 {
+        return self.keys.len() as i64;
+    }
+
+    pub fn hits(&self) -> i64 {
+        return self.hit_total;
+    }
+
+    pub fn misses(&self) -> i64 {
+        return self.miss_total;
+    }
+
+    pub fn forget(&mut self) {
+        self.keys = Vec::new();
+        self.engines = Vec::new();
+        self.hit_total = 0;
+        self.miss_total = 0;
+    }
+
+    fn key_for(&self, pattern: String, flags: i64) -> String {
+        return flags.to_string() + "/" + pattern;
+    }
+
+    fn slot(&self, pattern: String, flags: i64) -> i64 {
+        let key = self.key_for(pattern, flags);
+        let mut i: i64 = 0;
+        while i < self.keys.len() as i64 {
+            if self.keys[i as usize] == key {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // The compiled engine for `pattern` with no flags, if it is cached.
+    pub fn get(&self, pattern: String) -> Option<Regex> {
+        let at = self.slot(pattern, 0);
+        if at < 0 {
+            let none: Option<Regex> = None;
+            return none;
+        }
+        return Some(self.engines[at as usize].clone());
+    }
+
+    pub fn compile(&mut self, pattern: String) -> Result<Regex, String> {
+        return self.compile_with(pattern, 0);
+    }
+
+    pub fn compile_with(&mut self, pattern: String, flags: i64) -> Result<Regex, String> {
+        let at = self.slot(pattern.clone(), flags);
+        if at >= 0 {
+            self.hit_total = self.hit_total + 1;
+            return Ok(self.engines[at as usize].clone());
+        }
+        let engine = compile_with_flags(pattern.clone(), flags)?;
+        self.miss_total = self.miss_total + 1;
+        self.keys.push(self.key_for(pattern, flags));
+        self.engines.push(engine.clone());
+        return Ok(engine);
+    }
 }
