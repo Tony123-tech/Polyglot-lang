@@ -3980,6 +3980,7 @@ _FS_HELPERS = frozenset(
         "__selenium_open",
         "__selenium_goto",
         "__selenium_wait_css",
+        "__selenium_query_all_css",
         "__selenium_click",
         "__selenium_send_keys",
         "__selenium_text",
@@ -4477,12 +4478,8 @@ def _host_selenium_goto(handle: int, url: str) -> _Result:
     return _Result.from_ok(None)
 
 
-def _host_selenium_wait_css(handle: int, selector: str, timeout_ms: int) -> _Result:
-    record = _SELENIUM_BROWSERS.get(int(handle))
-    if record is None:
-        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
-    if not selector:
-        return _selenium_error("invalid", "the selector is empty")
+def _selenium_wait_imports():
+    """The driver-facing half of selenium, or None when it cannot be imported."""
     try:
         from selenium.common.exceptions import (
             InvalidSelectorException,
@@ -4491,8 +4488,32 @@ def _host_selenium_wait_css(handle: int, selector: str, timeout_ms: int) -> _Res
         from selenium.webdriver.common.by import By
         from selenium.webdriver.support import expected_conditions as EC
         from selenium.webdriver.support.ui import WebDriverWait
-    except Exception as error:
-        return _selenium_error("not-installed", f"selenium is unusable: {error}")
+    except Exception:
+        return None
+    return InvalidSelectorException, TimeoutException, By, EC, WebDriverWait
+
+
+def _selenium_store_elements(record: dict, elements) -> list[int]:
+    """Register each element under its own handle and return the handles."""
+    handles: list[int] = []
+    for element in elements:
+        _SELENIUM_NEXT_HANDLE[0] += 1
+        element_handle = _SELENIUM_NEXT_HANDLE[0]
+        record["elements"][element_handle] = element
+        handles.append(element_handle)
+    return handles
+
+
+def _host_selenium_wait_css(handle: int, selector: str, timeout_ms: int) -> _Result:
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not selector:
+        return _selenium_error("invalid", "the selector is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    InvalidSelectorException, TimeoutException, By, EC, WebDriverWait = imports
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         element = WebDriverWait(record["driver"], seconds).until(
@@ -4511,6 +4532,42 @@ def _host_selenium_wait_css(handle: int, selector: str, timeout_ms: int) -> _Res
     element_handle = _SELENIUM_NEXT_HANDLE[0]
     record["elements"][element_handle] = element
     return _Result.from_ok(element_handle)
+
+
+def _host_selenium_query_all_css(
+    handle: int, selector: str, timeout_ms: int
+) -> _Result:
+    """Every element matching `selector`, as a list of handles.
+
+    `presence_of_all_elements_located` waits for the *first* match, not for the
+    list to stop growing; a page that appends rows while this runs therefore
+    yields what existed when the first one appeared. That is the same rule the
+    single-element wait follows, and it is why the module returns a snapshot
+    rather than a live view.
+    """
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not selector:
+        return _selenium_error("invalid", "the selector is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    InvalidSelectorException, TimeoutException, By, EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        elements = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_all_elements_located((By.CSS_SELECTOR, selector))
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"no element matched {selector!r} within {int(timeout_ms)} ms"
+        )
+    except InvalidSelectorException:
+        return _selenium_error("invalid", f"{selector!r} is not a valid css selector")
+    except Exception as error:
+        return _selenium_error("element", f"{selector}: {error}")
+    return _Result.from_ok(_selenium_store_elements(record, elements))
 
 
 def _selenium_element(element_handle: int):
@@ -4621,6 +4678,7 @@ _FS_HOST_FUNCTIONS = {
     "__selenium_open": _host_selenium_open,
     "__selenium_goto": _host_selenium_goto,
     "__selenium_wait_css": _host_selenium_wait_css,
+    "__selenium_query_all_css": _host_selenium_query_all_css,
     "__selenium_click": _host_selenium_click,
     "__selenium_send_keys": _host_selenium_send_keys,
     "__selenium_text": _host_selenium_text,

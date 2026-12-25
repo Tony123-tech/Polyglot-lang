@@ -9183,7 +9183,7 @@ binding, so the failure lands at the `let` and not at the first use.
 
 ## Selenium, and five things writing it found
 
-`std:selenium` drives a browser through nine seams, and the module is thin enough
+`std:selenium` drives a browser through ten seams, and the module is thin enough
 that the language holes showed up one per function.
 
 A three-segment path does not resolve: `selenium::BrowserConfig::new(...)` is
@@ -9215,3 +9215,13 @@ One more, not fixed: passing a `String` where a `Result<T, E>` is declared is no
 diagnosed at check time. It reaches the host and dies as
 `int() argument must be a string, a bytes-like object or a real number, not
 'NoneType'`, which names neither the argument nor the function.
+
+The batch lookup (`query_all_css`) brought no new language hole, but it did force
+one semantic choice. `presence_of_all_elements_located` waits for the *first*
+match, not for the list to stop growing, so the result is a snapshot: a table
+that appends rows while the call runs yields only the rows present at that
+moment. And a batch that matches nothing returns `Err("timeout: …")` rather than
+an empty vector — a caller looping over the result cannot otherwise tell "the
+page has none of these" from "none appeared in time". Both rules are in
+`docs/stdlib.md`, and `tests/test_stdlib_selenium.py` pins them (ten cases,
+including that the empty case is an error rather than a length of zero).

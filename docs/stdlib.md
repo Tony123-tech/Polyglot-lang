@@ -296,7 +296,9 @@ settings a CI run changes; `config(kind)` starts a full
 `open_with_config` opens it. `navigate_to` accepts `http://`, `https://` and
 `file://` (the browser terminates TLS itself, so this module needs no TLS seam),
 `wait_for_css` uses the browser's default timeout and `wait_for_css_within` takes
-one of its own. `element` exposes `click`, `type_text` and `get_text`;
+one of its own. `query_all_css(selector)` returns every match as a
+`Vec<Element>`, in document order, and `query_all_css_within` takes a timeout of
+its own. `element` exposes `click`, `type_text` and `get_text`;
 `browser` exposes `get_html`, `screenshot_png` and `close_browser`. Closing twice
 is allowed, so an error path may close before returning without the final close
 becoming a second failure. There is no `defer` to lean on: the statement is
@@ -310,13 +312,23 @@ the kind back out so a caller branches on behaviour instead of on prose:
 (the `selenium` package or its driver is missing), `launch`, `navigation`,
 `timeout`, `element`, `detached`.
 
-The seam is nine calls, all `Result`-shaped, and a handle is an integer index —
+A batch lookup is a snapshot, not a live view: the wait ends when the *first*
+element appears, so a page that appends rows while the call runs yields the rows
+that existed at that moment, and the next call sees the rest. A batch that finds
+nothing is a `timeout` error and never an empty vector — a caller looping over
+the result cannot otherwise tell "the page has none of these" from "none
+appeared in time", so the module refuses to claim the first when it means the
+second.
+
+The seam is ten calls, all `Result`-shaped, and a handle is an integer index —
 never a pointer:
 
 ```text
 __selenium_open(kind, headless, width, height, timeout_ms, proxy) -> Result<i64, String>
 __selenium_goto(handle, url)                       -> Result<(), String>
 __selenium_wait_css(handle, selector, timeout_ms)  -> Result<i64, String>
+__selenium_query_all_css(handle, selector, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
 __selenium_click(element)                          -> Result<(), String>
 __selenium_send_keys(element, text)                -> Result<(), String>
 __selenium_text(element)                           -> Result<String, String>
@@ -333,9 +345,8 @@ on what the module *asked* the browser to do (which url, which timeout in
 milliseconds, which element handle) and on every failure path, none of which a
 live browser can be made to produce on demand.
 
-What is deliberately absent: XPath and other selector strategies (`sel-1`), a
-batch `query_all` (`sel-2`), javascript, frames, alerts and tabs (`sel-3`), and
-Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
+What is deliberately absent: XPath and other selector strategies (`sel-1`),
+javascript, frames, alerts and tabs (`sel-3`), and Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
 `backends/python/translator.py` and nowhere else.
 
 ## Notes

@@ -29,7 +29,6 @@ not belong here.
 | 245 | `impl Trait` async return | The opaque type would have to name a future, and the language has no future type until the frame in 241 exists. | Precondition: a named future type (241). |
 | defer-1 | `defer` as a release statement | The token exists and the parser produces a `DeferStmt`, but no lane lowers it: the reference backend refuses with ``unsupported statement DeferStmt``. SPEC 8.12.24 already relies on `defer name.deinit()` for a proven non-escaping local, so the promise is stated and unimplemented rather than unstated. | Precondition: a lowering that runs the deferred expression on every scope exit (normal, `return`, `?`, `break`) — the reverse of the drop insertion the c99 lane already does. |
 | sel-1 | XPath, link-text and tag-name lookups in `std:selenium` | `wait_for_css` is the only lookup and the seam passes a css selector through untouched, so a second strategy would arrive as a second reader with its own error classification: `#a > b` fails as `invalid`, an XPath expression can also fail as *no match* or as a browser-side parse error, and the two must not be the same kind. | Precondition: a seam call that takes the strategy as a value, so one code path accepts `By`-like values instead of one function per strategy. |
-| sel-2 | `query_all` — every element matching a selector | `wait_css` returns one element handle and the registry owns single indices; a batch needs a `Vec<Element>` out of one seam call and a way to release a set of handles as a unit. | Precondition: a seam call that returns a list of handles. |
 | sel-3 | JavaScript, frames, alerts and tabs | The seam has no verb for any of them, and each needs a result shape the language does not have: a script result is a value of unknown type (there is no `Any`), an alert is modal and blocks every other call, and a tab is a second browsing context with its own handle space. | Precondition: a type for a script result and a handle type for a browsing context. |
 | sel-4 | Safari | No Safari driver exists on any machine the project tests on, and `safaridriver` needs a per-user manual `--enable` step that a library cannot perform on the caller's behalf. | Precondition: a driver that starts without a per-user opt-in. |
 | fuzz-1 | Integer overflow wraps at runtime | Every lane maps `i8..usize` onto a 64-bit integer, so a program that overflows a declared width wraps in the Python lane and panics in the Zig lane (`+` on `i64` is checked in safe builds). | Precondition: width-aware arithmetic in the shared IR — the IR carries the spelling but no width, so a lane cannot pick `+%` or a widening. |
@@ -222,7 +221,7 @@ left a torn pair and `get`/`top_key` could read out of bounds. Both now clone
 the vectors, grow the copies, then publish both fields, so an injected OOM
 leaves the object unchanged. Pinned by `tests/test_fault_injection.py`.
 
-The remaining nineteen rows are the rows that need a representation the tree
+The remaining eighteen rows are the rows that need a representation the tree
 does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175
 (native half), 177, 195, 229 (native half), 242, 243, 245, fuzz-1, defer-1 and
-sel-1 through sel-4. Each one names that representation in its last column.
+sel-1, sel-3 and sel-4. Each one names that representation in its last column.

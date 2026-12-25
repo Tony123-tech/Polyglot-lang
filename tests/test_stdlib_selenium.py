@@ -53,6 +53,7 @@ def namespace(tmp_path_factory) -> dict:
 def fake(namespace) -> FakeBrowser:
     browser = FakeBrowser(
         elements={"#search": "search box", "#go": "go"},
+        groups={".item": ["first", "second", "third"]},
         pages={"http://example.test/": "<html><body>hello</body></html>"},
     )
     install_into_namespace(namespace, browser)
@@ -230,6 +231,88 @@ def test_element_verbs_reach_the_seam(namespace, fake) -> None:
     assert box.get_text().unwrap() == "search box"
     assert fake.typed == ["hello polyglot"]
     assert fake.clicked == [100]
+
+
+def test_query_all_css_returns_one_element_per_match(namespace, fake) -> None:
+    browser = _open(namespace)
+    items = browser.query_all_css(".item").unwrap()
+    assert len(items) == 3
+    assert [item.css_selector() for item in items] == [".item", ".item", ".item"]
+    assert [item.get_text().unwrap() for item in items] == ["first", "second", "third"]
+
+
+def test_query_all_css_forwards_the_default_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.query_all_css(".item").unwrap()
+    calls = [call for call in fake.calls if call[0] == "query_all_css"]
+    assert calls == [("query_all_css", 1, ".item", 15000)]
+
+
+def test_query_all_css_within_uses_its_own_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.query_all_css_within(".item", 4).unwrap()
+    calls = [call for call in fake.calls if call[0] == "query_all_css"]
+    assert calls == [("query_all_css", 1, ".item", 4000)]
+
+
+def test_query_all_css_returns_a_fresh_snapshot(namespace, fake) -> None:
+    browser = _open(namespace)
+    first = browser.query_all_css(".item").unwrap()
+    second = browser.query_all_css(".item").unwrap()
+    assert len(first) == len(second) == 3
+    # Each call allocates its own handles; nothing is cached or shared.
+    assert [item.get_text().unwrap() for item in first] == [
+        item.get_text().unwrap() for item in second
+    ]
+    assert [item.get_text().unwrap() for item in first] == ["first", "second", "third"]
+
+
+def test_query_all_css_with_no_matches_is_a_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    message = _error(browser.query_all_css(".absent"))
+    assert message.startswith("timeout: "), message
+    assert ".absent" in message
+
+
+def test_query_all_css_never_returns_an_empty_vector(namespace, fake) -> None:
+    """A zero-match answer must be an error, not an empty list.
+
+    A caller that loops over the result cannot tell "the page has none of these"
+    from "none appeared in time", so the module refuses to say the first when it
+    means the second.
+    """
+    browser = _open(namespace)
+    fake.groups[".empty"] = []
+    result = browser.query_all_css(".empty")
+    assert result.is_err()
+
+
+def test_query_all_css_refuses_an_empty_selector(namespace, fake) -> None:
+    browser = _open(namespace)
+    message = _error(browser.query_all_css("  "))
+    assert message.startswith("invalid: "), message
+    assert [call for call in fake.calls if call[0] == "query_all_css"] == []
+
+
+def test_query_all_css_within_refuses_a_bad_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    for seconds in (0, -3):
+        assert _error(browser.query_all_css_within(".item", seconds)).startswith(
+            "invalid: "
+        )
+
+
+def test_query_all_css_reports_element_failure(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.queue_fault("query_all_css", "element")
+    assert _error(browser.query_all_css(".item")).startswith("element: ")
+
+
+def test_query_all_then_click_reaches_the_batch_handle(namespace, fake) -> None:
+    browser = _open(namespace)
+    items = browser.query_all_css(".item").unwrap()
+    assert items[1].click().is_ok()
+    assert fake.clicked == [1002]
 
 
 def test_get_html_returns_the_page(namespace, fake) -> None:

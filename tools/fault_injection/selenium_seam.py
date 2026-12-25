@@ -31,6 +31,12 @@ class FakeBrowser:
 
     #: `selector -> element text`, in the order they were inserted.
     elements: dict[str, str] = field(default_factory=dict)
+    #: `selector -> texts`, one handle per entry, for the batch lookup.
+    groups: dict[str, list[str]] = field(default_factory=dict)
+    #: Text per handle allocated by the batch lookup.
+    group_texts: dict[int, str] = field(default_factory=dict)
+    #: How many batch handles have been handed out.
+    group_next: int = 0
     #: `url -> page source` returned by `get_html`.
     pages: dict[str, str] = field(default_factory=dict)
     #: Bytes returned by `screenshot_png`.
@@ -58,6 +64,7 @@ class FakeBrowser:
             "open",
             "goto",
             "wait_css",
+            "query_all_css",
             "click",
             "send_keys",
             "text",
@@ -112,6 +119,22 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err("timeout", f"no element matched {selector!r}")
         return ok(100 + list(fake.elements).index(selector))
 
+    def query_all_css(handle, selector, timeout_ms):
+        fake.calls.append(("query_all_css", handle, selector, timeout_ms))
+        fault = fake._take_fault("query_all_css")
+        if fault is not None:
+            return err(fault, f"no element matched {selector!r}")
+        texts = fake.groups.get(selector)
+        if not texts:
+            return err("timeout", f"no element matched {selector!r}")
+        handles = []
+        for text in texts:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = text
+            handles.append(element_handle)
+        return ok(handles)
+
     def click(element):
         fake.calls.append(("click", element))
         fault = fake._take_fault("click")
@@ -133,6 +156,8 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("text")
         if fault is not None:
             return err(fault, "text refused")
+        if element in fake.group_texts:
+            return ok(fake.group_texts[element])
         index = element - 100
         for position, value in enumerate(fake.elements.values()):
             if position == index:
@@ -166,6 +191,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_open"] = open_browser
     namespace["__selenium_goto"] = goto
     namespace["__selenium_wait_css"] = wait_css
+    namespace["__selenium_query_all_css"] = query_all_css
     namespace["__selenium_click"] = click
     namespace["__selenium_send_keys"] = send_keys
     namespace["__selenium_text"] = text

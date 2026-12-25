@@ -39,8 +39,9 @@
 //
 //   * one selector language only, CSS. XPath, link text and tag names are
 //     absent (`sel-1`), so `wait_for_css` is the only lookup;
-//   * no `query_all`: one element per call (`sel-2`), so a list page is read
-//     through `get_html` until a batch lookup exists;
+//   * a batch lookup is a snapshot: `query_all_css` waits for the first match
+//     and returns what existed at that moment, so a page that appends rows
+//     while it runs yields the rows present at the first one;
 //   * no javascript, no frames, no alerts, no tab switching (`sel-3`);
 //   * chrome, firefox and edge only; safari is not in the list (`sel-4`);
 //   * the reference lane only — the seam lives in `backends/python/translator.py`
@@ -265,6 +266,25 @@ impl Browser {
         return sl_wait_css(self.slot, selector, timeout_sec);
     }
 
+    // Every element matching the selector, in document order. The wait ends at
+    // the *first* match, not when the page stops changing, so the result is a
+    // snapshot; a page that keeps appending rows is read again on the next call.
+    pub fn query_all_css(&self, selector: String) -> Result<Vec<Element>, String> {
+        return sl_query_all_css(self.slot, selector, self.default_timeout_sec);
+    }
+
+    // The same lookup with a timeout of its own.
+    pub fn query_all_css_within(
+        &self,
+        selector: String,
+        timeout_sec: i64,
+    ) -> Result<Vec<Element>, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_query_all_css(self.slot, selector, timeout_sec);
+    }
+
     pub fn get_html(&self) -> Result<String, String> {
         return sl_html(self.slot);
     }
@@ -378,6 +398,29 @@ fn sl_wait_css(slot: i64, selector: String, timeout_sec: i64) -> Result<Element,
         slot: element_handle,
         selector: cleaned,
     });
+}
+
+// A zero-match answer is an error, never an empty vector: an empty list would
+// say "this page has none of these" when the truth is "none appeared in time",
+// and a caller that loops over the result cannot tell the two apart.
+fn sl_query_all_css(
+    slot: i64,
+    selector: String,
+    timeout_sec: i64,
+) -> Result<Vec<Element>, String> {
+    let cleaned = selector.trim().to_string();
+    if cleaned.len() == 0 {
+        return Err("invalid: the css selector is empty".to_string());
+    }
+    let handles = __selenium_query_all_css(slot, cleaned.clone(), timeout_sec * 1000)?;
+    let mut out: Vec<Element> = Vec::new();
+    for element_slot in handles {
+        out.push(Element {
+            slot: element_slot,
+            selector: cleaned.clone(),
+        });
+    }
+    return Ok(out);
 }
 
 fn sl_click(slot: i64) -> Result<(), String> {
