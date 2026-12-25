@@ -1,10 +1,4 @@
 // std:iter — consumer helpers for synchronous `Iterator<i64>` values.
-//
-// The generator handle is consumed: the helper drives it to completion and
-// the backend releases the frame. These are free functions rather than
-// methods so the same source runs before trait dispatch on the native lanes.
-// Option-returning helpers wait for first-class Option returns on the wasm
-// lane; the i64/bool surface below is the part every backend can run.
 
 pub fn sum(values: Iterator<i64>) -> i64 {
     let mut total: i64 = 0;
@@ -25,7 +19,6 @@ pub fn product(values: Iterator<i64>) -> i64 {
 pub fn count(values: Iterator<i64>) -> i64 {
     let mut n: i64 = 0;
     for value in values {
-        // Keep the element named so the Zig lane does not flag it unused.
         n = n + value - value + 1;
     }
     n
@@ -38,9 +31,480 @@ pub fn contains(values: Iterator<i64>, needle: i64) -> bool {
     false
 }
 
-// Streaming helpers. `zip` and `enumerate` cannot yield a tuple because a
-// generator element is a scalar on the wasm lane, so the scalar reductions
-// below expose the same traversal with an explicit combining step.
+pub fn min_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut best: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        if empty == 1 { best = value; empty = 0; }
+        else if value < best { best = value; }
+    }
+    if empty == 1 { fallback } else { best }
+}
+
+pub fn max_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut best: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        if empty == 1 { best = value; empty = 0; }
+        else if value > best { best = value; }
+    }
+    if empty == 1 { fallback } else { best }
+}
+
+pub fn first_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    for value in values {
+        return value;
+    }
+    fallback
+}
+
+pub fn last_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut last: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        last = value;
+        empty = 0;
+    }
+    if empty == 1 { fallback } else { last }
+}
+
+pub fn nth_or(values: Iterator<i64>, index: i64, fallback: i64) -> i64 {
+    if index < 0 { return fallback; }
+    let mut i: i64 = 0;
+    for value in values {
+        if i == index { return value; }
+        i = i + 1;
+    }
+    fallback
+}
+
+pub fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+pub fn min_abs_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut best: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        let a = if value < 0 { -value } else { value };
+        if empty == 1 { best = a; empty = 0; }
+        else if a < best { best = a; }
+    }
+    if empty == 1 { fallback } else { best }
+}
+
+pub fn max_abs_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut best: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        let a = if value < 0 { -value } else { value };
+        if empty == 1 { best = a; empty = 0; }
+        else if a > best { best = a; }
+    }
+    if empty == 1 { fallback } else { best }
+}
+
+pub fn range_span_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut minv: i64 = 0;
+    let mut maxv: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        if empty == 1 { minv = value; maxv = value; empty = 0; }
+        else {
+            if value < minv { minv = value; }
+            if value > maxv { maxv = value; }
+        }
+    }
+    if empty == 1 { fallback } else { maxv - minv }
+}
+
+pub fn avg_trunc_or(values: Iterator<i64>, fallback: i64) -> i64 {
+    let mut total: i64 = 0;
+    let mut n: i64 = 0;
+    for value in values {
+        total = total + value;
+        n = n + 1;
+    }
+    if n == 0 { fallback } else { total / n }
+}
+
+pub fn sum_squares(values: Iterator<i64>) -> i64 {
+    let mut total: i64 = 0;
+    for value in values {
+        total = total + value * value;
+    }
+    total
+}
+
+pub fn sum_abs(values: Iterator<i64>) -> i64 {
+    let mut total: i64 = 0;
+    for value in values {
+        if value < 0 { total = total - value; } else { total = total + value; }
+    }
+    total
+}
+
+pub fn alternating_sum(values: Iterator<i64>) -> i64 {
+    let mut total: i64 = 0;
+    let mut index: i64 = 0;
+    for value in values {
+        if index % 2 == 0 { total = total + value; } else { total = total - value; }
+        index = index + 1;
+    }
+    total
+}
+
+pub fn weighted_index_sum(values: Iterator<i64>) -> i64 {
+    let mut total: i64 = 0;
+    let mut index: i64 = 0;
+    for value in values {
+        total = total + index * value;
+        index = index + 1;
+    }
+    total
+}
+
+pub fn all_positive(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value <= 0 { return false; }
+    }
+    true
+}
+
+pub fn all_negative(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value >= 0 { return false; }
+    }
+    true
+}
+
+pub fn all_zero(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value != 0 { return false; }
+    }
+    true
+}
+
+pub fn all_even(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value % 2 != 0 { return false; }
+    }
+    true
+}
+
+pub fn all_odd(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value % 2 == 0 { return false; }
+    }
+    true
+}
+
+pub fn all_nonnegative(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value < 0 { return false; }
+    }
+    true
+}
+
+pub fn all_nonpositive(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value > 0 { return false; }
+    }
+    true
+}
+
+pub fn any_positive(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value > 0 { return true; }
+    }
+    false
+}
+
+pub fn any_negative(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value < 0 { return true; }
+    }
+    false
+}
+
+pub fn any_zero(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value == 0 { return true; }
+    }
+    false
+}
+
+pub fn any_even(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value % 2 == 0 { return true; }
+    }
+    false
+}
+
+pub fn any_odd(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value % 2 != 0 { return true; }
+    }
+    false
+}
+
+pub fn none_positive(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value > 0 { return false; }
+    }
+    true
+}
+
+pub fn none_negative(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value < 0 { return false; }
+    }
+    true
+}
+
+pub fn none_zero(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value == 0 { return false; }
+    }
+    true
+}
+
+pub fn none_even(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value % 2 == 0 { return false; }
+    }
+    true
+}
+
+pub fn none_odd(values: Iterator<i64>) -> bool {
+    for value in values {
+        if value % 2 != 0 { return false; }
+    }
+    true
+}
+
+pub fn is_empty(values: Iterator<i64>) -> bool {
+    for value in values {
+        value;
+        return false;
+    }
+    true
+}
+
+pub fn is_sorted_asc(values: Iterator<i64>) -> bool {
+    let mut prev: i64 = 0;
+    let mut has: i64 = 0;
+    for value in values {
+        if has == 1 && value < prev { return false; }
+        prev = value;
+        has = 1;
+    }
+    true
+}
+
+pub fn is_sorted_desc(values: Iterator<i64>) -> bool {
+    let mut prev: i64 = 0;
+    let mut has: i64 = 0;
+    for value in values {
+        if has == 1 && value > prev { return false; }
+        prev = value;
+        has = 1;
+    }
+    true
+}
+
+pub fn is_constant(values: Iterator<i64>) -> bool {
+    let mut first: i64 = 0;
+    let mut has: i64 = 0;
+    for value in values {
+        if has == 1 && value != first { return false; }
+        first = value;
+        has = 1;
+    }
+    true
+}
+
+pub fn count_positive(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value > 0 { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_negative(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value < 0 { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_zero(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value == 0 { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_even(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value % 2 == 0 { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_odd(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value % 2 != 0 { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_nonzero(values: Iterator<i64>) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value != 0 { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_gt(values: Iterator<i64>, threshold: i64) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value > threshold { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_lt(values: Iterator<i64>, threshold: i64) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value < threshold { n = n + 1; }
+    }
+    n
+}
+
+pub fn count_eq(values: Iterator<i64>, target: i64) -> i64 {
+    let mut n: i64 = 0;
+    for value in values {
+        if value == target { n = n + 1; }
+    }
+    n
+}
+
+
+
+pub fn count_distinct(values: Iterator<i64>) -> i64 {
+    let mut seen: Vec<i64> = [];
+    for value in values {
+        let mut dup: bool = false;
+        let mut j: i64 = 0;
+        while j < (seen.len() as i64) {
+            if seen[j as usize] == value { dup = true; }
+            j = j + 1;
+        }
+        if !dup { seen.push(value); }
+    }
+    seen.len() as i64
+}
+
+pub fn find_index_of(values: Iterator<i64>, needle: i64) -> i64 {
+    let mut index: i64 = 0;
+    for value in values {
+        if value == needle { return index; }
+        index = index + 1;
+    }
+    -1
+}
+
+pub fn find_last_index_of(values: Iterator<i64>, needle: i64) -> i64 {
+    let mut index: i64 = 0;
+    let mut found: i64 = -1;
+    for value in values {
+        if value == needle { found = index; }
+        index = index + 1;
+    }
+    found
+}
+
+
+
+pub fn find_min_index(values: Iterator<i64>) -> i64 {
+    let mut index: i64 = 0;
+    let mut best_index: i64 = 0;
+    let mut best: i64 = 0;
+    let mut has: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        if has == 0 { best = value; best_index = index; has = 1; empty = 0; }
+        else if value < best { best = value; best_index = index; }
+        index = index + 1;
+    }
+    if empty == 1 { -1 } else { best_index }
+}
+
+pub fn find_max_index(values: Iterator<i64>) -> i64 {
+    let mut index: i64 = 0;
+    let mut best_index: i64 = 0;
+    let mut best: i64 = 0;
+    let mut has: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        if has == 0 { best = value; best_index = index; has = 1; empty = 0; }
+        else if value > best { best = value; best_index = index; }
+        index = index + 1;
+    }
+    if empty == 1 { -1 } else { best_index }
+}
+
+pub fn fold_xor(values: Iterator<i64>) -> i64 {
+    let mut acc: i64 = 0;
+    for value in values {
+        acc = acc ^ value;
+    }
+    acc
+}
+
+pub fn fold_or(values: Iterator<i64>) -> i64 {
+    let mut acc: i64 = 0;
+    for value in values {
+        acc = acc | value;
+    }
+    acc
+}
+
+pub fn fold_and(values: Iterator<i64>) -> i64 {
+    let mut acc: i64 = -1;
+    let mut empty: i64 = 1;
+    for value in values {
+        if empty == 1 { acc = value; empty = 0; }
+        else { acc = acc & value; }
+    }
+    if empty == 1 { 0 } else { acc }
+}
+
+pub fn fold_gcd(values: Iterator<i64>) -> i64 {
+    let mut acc: i64 = 0;
+    let mut empty: i64 = 1;
+    for value in values {
+        let mut a = if acc < 0 { -acc } else { acc };
+        let mut b = if value < 0 { -value } else { value };
+        if empty == 1 { acc = value; empty = 0; continue; }
+        while b != 0 {
+            let t = a % b;
+            a = b;
+            b = t;
+        }
+        acc = a;
+    }
+    if empty == 1 { 0 } else { if acc < 0 { -acc } else { acc } }
+}
+
+
 
 pub fn chain(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
     yield from first;
@@ -57,8 +521,6 @@ pub fn take_while(values: Iterator<i64>, limit: i64) -> Iterator<i64> {
 }
 
 pub fn skip_while(values: Iterator<i64>, limit: i64) -> Iterator<i64> {
-    // `skipping` only flips once, from 1 to 0; an integer flag avoids the
-    // bool-local case while keeping the predicate shape explicit.
     let mut skipping: i64 = 1;
     for value in values {
         if value >= limit {
@@ -75,5 +537,379 @@ pub fn enumerate_sum(values: Iterator<i64>) -> Iterator<i64> {
     for value in values {
         yield index + value;
         index = index + 1;
+    }
+}
+
+pub fn map_abs(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value < 0 { yield -value; } else { yield value; }
+    }
+}
+
+pub fn map_neg(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        yield -value;
+    }
+}
+
+pub fn map_double(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        yield value * 2;
+    }
+}
+
+pub fn map_square(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        yield value * value;
+    }
+}
+
+pub fn map_add_const(values: Iterator<i64>, delta: i64) -> Iterator<i64> {
+    for value in values {
+        yield value + delta;
+    }
+}
+
+pub fn map_mul_const(values: Iterator<i64>, factor: i64) -> Iterator<i64> {
+    for value in values {
+        yield value * factor;
+    }
+}
+
+pub fn map_sign(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value < 0 { yield -1; }
+        else if value > 0 { yield 1; }
+        else { yield 0; }
+    }
+}
+
+pub fn map_clamp(values: Iterator<i64>, low: i64, high: i64) -> Iterator<i64> {
+    for value in values {
+        if value < low { yield low; }
+        else if value > high { yield high; }
+        else { yield value; }
+    }
+}
+
+
+pub fn filter_positive(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value > 0 { yield value; }
+    }
+}
+
+pub fn filter_negative(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value < 0 { yield value; }
+    }
+}
+
+pub fn filter_zero(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value == 0 { yield value; }
+    }
+}
+
+pub fn filter_nonzero(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value != 0 { yield value; }
+    }
+}
+
+pub fn filter_even(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value % 2 == 0 { yield value; }
+    }
+}
+
+pub fn filter_odd(values: Iterator<i64>) -> Iterator<i64> {
+    for value in values {
+        if value % 2 != 0 { yield value; }
+    }
+}
+
+pub fn filter_gt(values: Iterator<i64>, threshold: i64) -> Iterator<i64> {
+    for value in values {
+        if value > threshold { yield value; }
+    }
+}
+
+pub fn filter_lt(values: Iterator<i64>, threshold: i64) -> Iterator<i64> {
+    for value in values {
+        if value < threshold { yield value; }
+    }
+}
+
+pub fn filter_ge(values: Iterator<i64>, threshold: i64) -> Iterator<i64> {
+    for value in values {
+        if value >= threshold { yield value; }
+    }
+}
+
+pub fn filter_le(values: Iterator<i64>, threshold: i64) -> Iterator<i64> {
+    for value in values {
+        if value <= threshold { yield value; }
+    }
+}
+
+
+
+pub fn take_n(values: Iterator<i64>, n: i64) -> Iterator<i64> {
+    let mut remaining: i64 = n;
+    if remaining < 0 { remaining = 0; }
+    for value in values {
+        if remaining <= 0 { break; }
+        yield value;
+        remaining = remaining - 1;
+    }
+}
+
+pub fn skip_n(values: Iterator<i64>, n: i64) -> Iterator<i64> {
+    let mut to_skip: i64 = n;
+    if to_skip < 0 { to_skip = 0; }
+    let mut skipped: i64 = 0;
+    for value in values {
+        if skipped < to_skip {
+            skipped = skipped + 1;
+            continue;
+        }
+        yield value;
+    }
+}
+
+pub fn step_by_n(values: Iterator<i64>, n: i64) -> Iterator<i64> {
+    if n <= 0 {
+        return;
+    }
+    let mut index: i64 = 0;
+    for value in values {
+        if index % n == 0 { yield value; }
+        index = index + 1;
+    }
+}
+
+pub fn enumerate_mul(values: Iterator<i64>) -> Iterator<i64> {
+    let mut index: i64 = 0;
+    for value in values {
+        yield index * value;
+        index = index + 1;
+    }
+}
+
+pub fn zip_sum(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let mut left: Vec<i64> = [];
+    for value in first { left.push(value); }
+    let mut right: Vec<i64> = [];
+    for value in second { right.push(value); }
+    let mut limit: i64 = left.len() as i64;
+    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let mut i: i64 = 0;
+    while i < limit {
+        yield left[i as usize] + right[i as usize];
+        i = i + 1;
+    }
+}
+
+pub fn zip_diff(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let mut left: Vec<i64> = [];
+    for value in first { left.push(value); }
+    let mut right: Vec<i64> = [];
+    for value in second { right.push(value); }
+    let mut limit: i64 = left.len() as i64;
+    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let mut i: i64 = 0;
+    while i < limit {
+        yield left[i as usize] - right[i as usize];
+        i = i + 1;
+    }
+}
+
+pub fn zip_mul(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let mut left: Vec<i64> = [];
+    for value in first { left.push(value); }
+    let mut right: Vec<i64> = [];
+    for value in second { right.push(value); }
+    let mut limit: i64 = left.len() as i64;
+    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let mut i: i64 = 0;
+    while i < limit {
+        yield left[i as usize] * right[i as usize];
+        i = i + 1;
+    }
+}
+
+pub fn zip_min(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let mut left: Vec<i64> = [];
+    for value in first { left.push(value); }
+    let mut right: Vec<i64> = [];
+    for value in second { right.push(value); }
+    let mut limit: i64 = left.len() as i64;
+    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let mut i: i64 = 0;
+    while i < limit {
+        let a = left[i as usize];
+        let b = right[i as usize];
+        if a < b { yield a; } else { yield b; }
+        i = i + 1;
+    }
+}
+
+pub fn zip_max(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let mut left: Vec<i64> = [];
+    for value in first { left.push(value); }
+    let mut right: Vec<i64> = [];
+    for value in second { right.push(value); }
+    let mut limit: i64 = left.len() as i64;
+    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let mut i: i64 = 0;
+    while i < limit {
+        let a = left[i as usize];
+        let b = right[i as usize];
+        if a > b { yield a; } else { yield b; }
+        i = i + 1;
+    }
+}
+
+pub fn intersperse_val(values: Iterator<i64>, sep: i64) -> Iterator<i64> {
+    let mut first: i64 = 1;
+    for value in values {
+        if first == 0 { yield sep; }
+        first = 0;
+        yield value;
+    }
+}
+
+pub fn dedup_adjacent(values: Iterator<i64>) -> Iterator<i64> {
+    let mut has_prev: i64 = 0;
+    let mut prev: i64 = 0;
+    for value in values {
+        if has_prev == 0 || value != prev {
+            yield value;
+        }
+        prev = value;
+        has_prev = 1;
+    }
+}
+
+pub fn collapse_zeros(values: Iterator<i64>) -> Iterator<i64> {
+    let mut prev_zero: i64 = 0;
+    for value in values {
+        if value == 0 {
+            if prev_zero == 1 { continue; }
+            prev_zero = 1;
+        } else {
+            prev_zero = 0;
+        }
+        yield value;
+    }
+}
+
+pub fn prefix_sums(values: Iterator<i64>) -> Iterator<i64> {
+    let mut total: i64 = 0;
+    for value in values {
+        total = total + value;
+        yield total;
+    }
+}
+
+pub fn prefix_products(values: Iterator<i64>) -> Iterator<i64> {
+    let mut total: i64 = 1;
+    for value in values {
+        total = total * value;
+        yield total;
+    }
+}
+
+pub fn adjacent_diffs(values: Iterator<i64>) -> Iterator<i64> {
+    let mut has_prev: i64 = 0;
+    let mut prev: i64 = 0;
+    for value in values {
+        if has_prev == 1 {
+            yield value - prev;
+        }
+        prev = value;
+        has_prev = 1;
+    }
+}
+
+pub fn rolling_sum_2(values: Iterator<i64>) -> Iterator<i64> {
+    let mut has_prev: i64 = 0;
+    let mut prev: i64 = 0;
+    for value in values {
+        if has_prev == 1 {
+            yield prev + value;
+        }
+        prev = value;
+        has_prev = 1;
+    }
+}
+
+pub fn rolling_sum_3(values: Iterator<i64>) -> Iterator<i64> {
+    let mut a: i64 = 0;
+    let mut b: i64 = 0;
+    let mut count: i64 = 0;
+    for value in values {
+        if count >= 2 {
+            yield a + b + value;
+        }
+        a = b;
+        b = value;
+        count = count + 1;
+    }
+}
+
+pub fn rolling_max_2(values: Iterator<i64>) -> Iterator<i64> {
+    let mut has_prev: i64 = 0;
+    let mut prev: i64 = 0;
+    for value in values {
+        if has_prev == 1 {
+            if prev > value { yield prev; } else { yield value; }
+        }
+        prev = value;
+        has_prev = 1;
+    }
+}
+
+pub fn pad_right_to(values: Iterator<i64>, target_len: i64, pad_value: i64) -> Iterator<i64> {
+    let mut items: Vec<i64> = [];
+    for value in values { items.push(value); }
+    let mut i: i64 = 0;
+    while i < (items.len() as i64) {
+        yield items[i as usize];
+        i = i + 1;
+    }
+    let mut n: i64 = items.len() as i64;
+    while n < target_len {
+        yield pad_value;
+        n = n + 1;
+    }
+}
+
+pub fn repeat_each(values: Iterator<i64>, times: i64) -> Iterator<i64> {
+    let mut t: i64 = times;
+    if t < 0 { t = 0; }
+    for value in values {
+        if t == 0 { continue; }
+        let mut k: i64 = 0;
+        while k < t {
+            yield value;
+            k = k + 1;
+        }
+    }
+}
+
+pub fn interleave_alternating(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let mut left: Vec<i64> = [];
+    for value in first { left.push(value); }
+    let mut right: Vec<i64> = [];
+    for value in second { right.push(value); }
+    let mut max_len: i64 = left.len() as i64;
+    if (right.len() as i64) > max_len { max_len = right.len() as i64; }
+    let mut i: i64 = 0;
+    while i < max_len {
+        if i < (left.len() as i64) { yield left[i as usize]; }
+        if i < (right.len() as i64) { yield right[i as usize]; }
+        i = i + 1;
     }
 }
