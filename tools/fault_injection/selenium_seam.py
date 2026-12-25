@@ -1308,6 +1308,153 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         ]
         return ok("\n".join(lines))
 
+    def screenshot_base64(handle):
+        fake.calls.append(("screenshot_base64", handle))
+        fault = fake._take_fault("screenshot_base64")
+        if fault is not None:
+            return err(fault, "screenshot refused")
+        return ok("iVBORw0KGgo=")
+
+    def get_pdf(handle):
+        fake.calls.append(("get_pdf", handle))
+        fault = fake._take_fault("get_pdf")
+        if fault is not None:
+            return err(fault, "pdf refused")
+        return ok([1, 2, 3])
+
+    def log_types(handle):
+        fake.calls.append(("log_types", handle))
+        fault = fake._take_fault("log_types")
+        if fault is not None:
+            return err(fault, "log types refused")
+        return ok(list(getattr(fake, "log_types", ["browser"])))
+
+    def get_log(handle, log_type):
+        fake.calls.append(("get_log", handle, log_type))
+        fault = fake._take_fault("get_log")
+        if fault is not None:
+            return err(fault, "log refused")
+        return ok(list(getattr(fake, "logs", [f"INFO\t{log_type}"])))
+
+    def clear_console_log(handle):
+        fake.calls.append(("clear_console_log", handle))
+        fault = fake._take_fault("clear_console_log")
+        if fault is not None:
+            return err(fault, "clear log refused")
+        return ok(None)
+
+    def network_conditions(handle):
+        fake.calls.append(("network_conditions", handle))
+        fault = fake._take_fault("network_conditions")
+        if fault is not None:
+            return err(fault, "network conditions refused")
+        return ok(["false", "0", "0", "0"])
+
+    def set_network_conditions(handle, offline, latency, download, upload):
+        fake.calls.append(
+            ("set_network_conditions", handle, offline, latency, download, upload)
+        )
+        fault = fake._take_fault("set_network_conditions")
+        if fault is not None:
+            return err(fault, "network conditions refused")
+        return ok(None)
+
+    def storage_keys(handle, area):
+        fake.calls.append(("storage_keys", handle, area))
+        fault = fake._take_fault("storage_keys")
+        if fault is not None:
+            return err(fault, "storage keys refused")
+        store = fake.local_storage if area == "local" else fake.session_storage
+        return ok(list(store.keys()))
+
+    def clear_storage(handle, area):
+        fake.calls.append(("clear_storage", handle, area))
+        fault = fake._take_fault("clear_storage")
+        if fault is not None:
+            return err(fault, "storage clear refused")
+        store = fake.local_storage if area == "local" else fake.session_storage
+        store.clear()
+        return ok(None)
+
+    def storage_contains(handle, area, key):
+        fake.calls.append(("storage_contains", handle, area, key))
+        fault = fake._take_fault("storage_contains")
+        if fault is not None:
+            return err(fault, "storage contains refused")
+        store = fake.local_storage if area == "local" else fake.session_storage
+        return ok(key in store)
+
+    def storage_size(handle, area):
+        fake.calls.append(("storage_size", handle, area))
+        fault = fake._take_fault("storage_size")
+        if fault is not None:
+            return err(fault, "storage size refused")
+        store = fake.local_storage if area == "local" else fake.session_storage
+        return ok(len(store))
+
+    def storage_all(handle, area):
+        fake.calls.append(("storage_all", handle, area))
+        fault = fake._take_fault("storage_all")
+        if fault is not None:
+            return err(fault, "storage all refused")
+        store = fake.local_storage if area == "local" else fake.session_storage
+        return ok([f"{k}\t{v}" for k, v in store.items()])
+
+    def active_element(handle):
+        fake.calls.append(("active_element", handle))
+        fault = fake._take_fault("active_element")
+        if fault is not None:
+            return err(fault, "active element refused")
+        # reuse first element handle
+        if fake.elements:
+            selector = next(iter(fake.elements))
+            eh = 100 + list(fake.elements).index(selector)
+            fake.handle_selectors[eh] = selector
+            return ok(eh)
+        return err("element", "no active element")
+
+    def shadow_root(handle, element):
+        fake.calls.append(("shadow_root", handle, element))
+        fault = fake._take_fault("shadow_root")
+        if fault is not None:
+            return err(fault, "shadow root refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.group_next += 1
+        eh = 1000 + fake.group_next
+        fake.group_texts[eh] = "shadow"
+        fake.handle_selectors[eh] = f"shadow:{element}"
+        return ok(eh)
+
+    def shadow_root_all(handle, element):
+        fake.calls.append(("shadow_root_all", handle, element))
+        fault = fake._take_fault("shadow_root_all")
+        if fault is not None:
+            return err(fault, "shadow root refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        fake.group_next += 1
+        eh = 1000 + fake.group_next
+        fake.group_texts[eh] = "shadow"
+        fake.handle_selectors[eh] = f"shadow:{element}"
+        return ok([eh])
+
+    namespace["__selenium_screenshot_base64"] = screenshot_base64
+    namespace["__selenium_get_pdf"] = get_pdf
+    namespace["__selenium_log_types"] = log_types
+    namespace["__selenium_get_log"] = get_log
+    namespace["__selenium_clear_console_log"] = clear_console_log
+    namespace["__selenium_network_conditions"] = network_conditions
+    namespace["__selenium_set_network_conditions"] = set_network_conditions
+    namespace["__selenium_storage_keys"] = storage_keys
+    namespace["__selenium_clear_storage"] = clear_storage
+    namespace["__selenium_storage_contains"] = storage_contains
+    namespace["__selenium_storage_size"] = storage_size
+    namespace["__selenium_storage_all"] = storage_all
+    namespace["__selenium_active_element"] = active_element
+    namespace["__selenium_shadow_root"] = shadow_root
+    namespace["__selenium_shadow_root_all"] = shadow_root_all
+
     namespace["__selenium_wait_css_condition"] = wait_css_condition
     namespace["__selenium_wait_any_css"] = wait_any_css
     namespace["__selenium_wait_count"] = wait_count

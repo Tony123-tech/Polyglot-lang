@@ -76,6 +76,8 @@
 // The string helpers this module shares with the rest of the library; the
 // generic ones live in `std:str_utils` rather than being copied here.
 include!("std:str_utils");
+include!("std:time");
+include!("std:re");
 
 // -- errors ---------------------------------------------------------------
 
@@ -1509,6 +1511,607 @@ impl Browser {
         return out;
     }
 
+    // ---- A: aliases and completion ---------------------------------------
+    pub fn delete_cookies_for_domain(&self, domain: String) -> Result<(), String> {
+        let wanted = domain.trim().to_string();
+        for cookie in self.cookies()? {
+            if cookie.domain() == wanted {
+                let ignored = self.delete_cookie(cookie.name());
+            }
+        }
+        return Ok(());
+    }
+
+    pub fn delete_cookies_for_path(&self, path: String) -> Result<(), String> {
+        let wanted = path.trim().to_string();
+        for cookie in self.cookies()? {
+            if cookie.path() == wanted {
+                let ignored = self.delete_cookie(cookie.name());
+            }
+        }
+        return Ok(());
+    }
+
+    pub fn get_page_source(&self) -> Result<String, String> { return self.get_html(); }
+    pub fn get_current_url(&self) -> Result<String, String> { return self.current_url(); }
+    pub fn get_window_handles(&self) -> Result<Vec<WindowHandle>, String> { return self.window_handles(); }
+    pub fn get_window_handle(&self) -> Result<WindowHandle, String> { return self.current_window(); }
+    pub fn get_screenshot_as_base64(&self) -> Result<String, String> { return __selenium_screenshot_base64(self.slot); }
+    pub fn get_screenshot_as_file(&self, path: String) -> Result<(), String> { return self.screenshot_to_file(path); }
+    pub fn get_capabilities(&self) -> Result<Vec<String>, String> { return self.capabilities(); }
+    pub fn get_log_types(&self) -> Result<Vec<String>, String> { return __selenium_log_types(self.slot); }
+    pub fn get_available_log_types(&self) -> Result<Vec<String>, String> { return self.get_log_types(); }
+    pub fn get_pdf(&self) -> Result<Vec<u8>, String> { return __selenium_get_pdf(self.slot); }
+    pub fn get_cookies_as_dicts(&self) -> Result<Vec<Cookie>, String> { return self.cookies(); }
+
+    pub fn add_cookies(&self, cookies: Vec<Cookie>) -> Result<(), String> {
+        let mut index: i64 = 0;
+        while index < cookies.len() as i64 {
+            let cookie = cookies[index as usize].clone();
+            let ignored = self.add_cookie_full(
+                cookie.name(),
+                cookie.value(),
+                cookie.domain(),
+                cookie.path(),
+                cookie.is_secure(),
+                cookie.is_http_only(),
+                cookie.expiry_sec(),
+            );
+            index = index + 1;
+        }
+        return Ok(());
+    }
+
+    // ---- B: waits ---------------------------------------------------------
+    pub fn wait_for_css_absent(&self, selector: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "return document.querySelectorAll(arguments[0]).length;".to_string();
+            let count = match self.execute_js(script, Some(vec![cleaned.clone()])) {
+                Ok(text) => sl_parse_i64(text.trim().to_string()),
+                Err(_) => 0,
+            };
+            if count == 0 { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: css selector still present".to_string());
+    }
+
+    pub fn wait_for_css_count(&self, selector: String, count: i64, timeout_sec: i64) -> Result<Vec<Element>, String> {
+        return self.wait_for_count_within(selector, count, timeout_sec);
+    }
+
+    pub fn wait_for_text(&self, text: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = text.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the text is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_html() {
+                Ok(source) => { if sl_contains(source, cleaned.clone()) { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: text did not appear".to_string());
+    }
+
+    pub fn wait_for_text_absent(&self, text: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = text.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the text is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_html() {
+                Ok(source) => { if !sl_contains(source, cleaned.clone()) { return Ok(()); } }
+                Err(_) => { return Ok(()); }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: text still present".to_string());
+    }
+
+    pub fn wait_for_alert(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if self.alert_is_present().unwrap_or(false) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: no alert appeared".to_string());
+    }
+
+    pub fn wait_for_alert_absent(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if !self.alert_is_present().unwrap_or(true) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: alert still present".to_string());
+    }
+
+    pub fn wait_for_window_count(&self, count: i64, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if self.window_handles_count().unwrap_or(-1) == count { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: window count did not match".to_string());
+    }
+
+    pub fn wait_for_frame_count(&self, count: i64, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if self.frame_count().unwrap_or(-1) == count { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: frame count did not match".to_string());
+    }
+
+    pub fn wait_for_ready_state(&self, state: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = state.trim().to_string();
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "return document.readyState;".to_string();
+            match self.execute_js(script, None) {
+                Ok(value) => { if value.trim() == cleaned { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: ready state did not match".to_string());
+    }
+
+    pub fn wait_for_staleness(&self, selector: String, timeout_sec: i64) -> Result<(), String> {
+        let el = self.wait_for_css_within(selector, timeout_sec)?;
+        return el.wait_until_stale_within(timeout_sec);
+    }
+
+    fn sl_wait_attr(&self, selector: String, attr: String, value: String, timeout_sec: i64, contains: bool) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "var e=document.querySelector(arguments[0]); if(!e) return 'MISSING'; var v=e.getAttribute(arguments[1]); return v===null?'NULL':v;".to_string();
+            match self.execute_js(script, Some(vec![selector.clone(), attr.clone()])) {
+                Ok(actual) => {
+                    let ok = if contains { sl_contains(actual.clone(), value.clone()) } else { actual == value };
+                    if ok { return Ok(()); }
+                }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: attribute did not match".to_string());
+    }
+
+    pub fn wait_for_attribute(&self, selector: String, attr: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        return self.sl_wait_attr(cleaned, attr, value, timeout_sec, false);
+    }
+
+    pub fn wait_for_attribute_contains(&self, selector: String, attr: String, fragment: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        return self.sl_wait_attr(cleaned, attr, fragment, timeout_sec, true);
+    }
+
+    pub fn wait_for_property(&self, selector: String, prop: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "var e=document.querySelector(arguments[0]); if(!e) return 'MISSING'; return String(e[arguments[1]]);".to_string();
+            match self.execute_js(script, Some(vec![cleaned.clone(), prop.clone()])) {
+                Ok(actual) => { if actual == value { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: property did not match".to_string());
+    }
+
+    pub fn wait_for_css_value(&self, selector: String, prop: String, value: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "var e=document.querySelector(arguments[0]); if(!e) return 'MISSING'; return getComputedStyle(e).getPropertyValue(arguments[1]);".to_string();
+            match self.execute_js(script, Some(vec![cleaned.clone(), prop.clone()])) {
+                Ok(actual) => { if actual.trim() == value.trim() { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: css value did not match".to_string());
+    }
+
+    pub fn wait_for_clickable(&self, selector: String, timeout_sec: i64) -> Result<Element, String> {
+        return self.wait_for_css_clickable_within(selector, timeout_sec);
+    }
+
+    pub fn wait_for_visible(&self, selector: String, timeout_sec: i64) -> Result<Element, String> {
+        return self.wait_for_css_visible_within(selector, timeout_sec);
+    }
+
+    pub fn wait_for_invisible(&self, selector: String, timeout_sec: i64) -> Result<(), String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 { return Err("invalid: the css selector is empty".to_string()); }
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "var e=document.querySelector(arguments[0]); if(!e) return 'absent'; var s=getComputedStyle(e); if(s.display==='none'||s.visibility==='hidden'||e.offsetParent===null) return 'hidden'; return 'visible';".to_string();
+            match self.execute_js(script, Some(vec![cleaned.clone()])) {
+                Ok(actual) => { if actual.trim() != "visible" { return Ok(()); } }
+                Err(_) => { return Ok(()); }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element still visible".to_string());
+    }
+
+    pub fn wait_for_selected(&self, element: Element, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if element.is_selected().unwrap_or(false) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element not selected".to_string());
+    }
+
+    pub fn wait_for_not_selected(&self, element: Element, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if !element.is_selected().unwrap_or(true) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element still selected".to_string());
+    }
+
+    pub fn wait_for_enabled(&self, element: Element, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if element.is_enabled().unwrap_or(false) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element not enabled".to_string());
+    }
+
+    pub fn wait_for_disabled(&self, element: Element, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if !element.is_enabled().unwrap_or(true) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element still enabled".to_string());
+    }
+
+    pub fn wait_for_title_change(&self, old_title: String, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_title() {
+                Ok(title) => { if title != old_title { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: title did not change".to_string());
+    }
+
+    pub fn wait_for_url_change(&self, old_url: String, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.current_url() {
+                Ok(url) => { if url != old_url { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: url did not change".to_string());
+    }
+
+    pub fn wait_for_load_complete(&self, timeout_sec: i64) -> Result<(), String> {
+        return self.wait_for_ready_state("complete".to_string(), timeout_sec);
+    }
+
+    pub fn wait_for_ajax(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let script = "if(window.jQuery){return window.jQuery.active;} return 0;".to_string();
+            match self.execute_js(script, None) {
+                Ok(text) => { if sl_parse_i64(text.trim().to_string()) == 0 { return Ok(()); } }
+                Err(_) => { return Ok(()); }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: ajax did not finish".to_string());
+    }
+
+    pub fn wait_for_network_idle(&self, timeout_sec: i64) -> Result<(), String> {
+        return self.wait_for_load_complete(timeout_sec);
+    }
+
+    // ---- D: find_by aliases ----------------------------------------------
+    pub fn find_by_id(&self, value: String) -> Result<Element, String> { return self.find(By::id(value)); }
+    pub fn find_by_css(&self, value: String) -> Result<Element, String> { return self.find(By::css(value)); }
+    pub fn find_by_xpath(&self, value: String) -> Result<Element, String> { return self.find(By::xpath(value)); }
+    pub fn find_by_name(&self, value: String) -> Result<Element, String> { return self.find(By::name(value)); }
+    pub fn find_by_class_name(&self, value: String) -> Result<Element, String> { return self.find(By::class_name(value)); }
+    pub fn find_by_tag_name(&self, value: String) -> Result<Element, String> { return self.find(By::tag_name(value)); }
+    pub fn find_by_link_text(&self, value: String) -> Result<Element, String> { return self.find(By::link_text(value)); }
+    pub fn find_by_partial_link_text(&self, value: String) -> Result<Element, String> { return self.find(By::partial_link_text(value)); }
+    pub fn find_all_by_id(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::id(value)); }
+    pub fn find_all_by_css(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::css(value)); }
+    pub fn find_all_by_xpath(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::xpath(value)); }
+    pub fn find_all_by_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::name(value)); }
+    pub fn find_all_by_class_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::class_name(value)); }
+    pub fn find_all_by_tag_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::tag_name(value)); }
+    pub fn find_all_by_link_text(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::link_text(value)); }
+    pub fn find_all_by_partial_link_text(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::partial_link_text(value)); }
+    pub fn is_alert_present(&self) -> Result<bool, String> { return self.alert_is_present(); }
+    pub fn get_alert_text(&self) -> Result<String, String> { return self.alert().text(); }
+
+    // ---- C: storage / window / scroll / misc ------------------------------
+    pub fn get_local_storage(&self) -> Result<Vec<(String, String)>, String> {
+        let lines = __selenium_storage_all(self.slot, "local".to_string())?;
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in lines {
+            let fields = sl_split_tabs_keep(line);
+            if fields.len() >= 2 { out.push((fields[0].clone(), fields[1].clone())); }
+        }
+        return Ok(out);
+    }
+    pub fn get_session_storage(&self) -> Result<Vec<(String, String)>, String> {
+        let lines = __selenium_storage_all(self.slot, "session".to_string())?;
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in lines {
+            let fields = sl_split_tabs_keep(line);
+            if fields.len() >= 2 { out.push((fields[0].clone(), fields[1].clone())); }
+        }
+        return Ok(out);
+    }
+    pub fn clear_local_storage(&self) -> Result<(), String> { return __selenium_clear_storage(self.slot, "local".to_string()); }
+    pub fn clear_session_storage(&self) -> Result<(), String> { return __selenium_clear_storage(self.slot, "session".to_string()); }
+    pub fn local_storage_keys(&self) -> Result<Vec<String>, String> { return __selenium_storage_keys(self.slot, "local".to_string()); }
+    pub fn session_storage_keys(&self) -> Result<Vec<String>, String> { return __selenium_storage_keys(self.slot, "session".to_string()); }
+    pub fn local_storage_size(&self) -> Result<i64, String> { return __selenium_storage_size(self.slot, "local".to_string()); }
+    pub fn session_storage_size(&self) -> Result<i64, String> { return __selenium_storage_size(self.slot, "session".to_string()); }
+    pub fn local_storage_contains(&self, key: String) -> Result<bool, String> { return __selenium_storage_contains(self.slot, "local".to_string(), key); }
+    pub fn session_storage_contains(&self, key: String) -> Result<bool, String> { return __selenium_storage_contains(self.slot, "session".to_string(), key); }
+    pub fn set_local_storage_item(&self, key: String, value: String) -> Result<(), String> { return self.local_storage_set(key, value); }
+    pub fn get_local_storage_item(&self, key: String) -> Result<String, String> { return self.local_storage_get(key); }
+    pub fn remove_local_storage_item(&self, key: String) -> Result<(), String> { return self.local_storage_remove(key); }
+    pub fn set_session_storage_item(&self, key: String, value: String) -> Result<(), String> { return self.session_storage_set(key, value); }
+    pub fn get_session_storage_item(&self, key: String) -> Result<String, String> { return self.session_storage_get(key); }
+    pub fn remove_session_storage_item(&self, key: String) -> Result<(), String> { return self.session_storage_remove(key); }
+
+    pub fn get_network_conditions(&self) -> Result<Vec<String>, String> { return __selenium_network_conditions(self.slot); }
+    pub fn set_network_conditions(&self, offline: bool, latency: i64, download: i64, upload: i64) -> Result<(), String> {
+        return __selenium_set_network_conditions(self.slot, offline, latency, download, upload);
+    }
+    pub fn get_performance_log(&self) -> Result<Vec<String>, String> {
+        let lines = __selenium_get_log(self.slot, "performance".to_string())?;
+        let mut out: Vec<String> = Vec::new();
+        for line in lines { out.push(line); }
+        return Ok(out);
+    }
+    pub fn get_browser_log(&self) -> Result<Vec<String>, String> { return __selenium_get_log(self.slot, "browser".to_string()); }
+    pub fn get_driver_log(&self) -> Result<Vec<String>, String> { return __selenium_get_log(self.slot, "driver".to_string()); }
+    pub fn get_client_log(&self) -> Result<Vec<String>, String> { return __selenium_get_log(self.slot, "client".to_string()); }
+    pub fn get_server_log(&self) -> Result<Vec<String>, String> { return __selenium_get_log(self.slot, "server".to_string()); }
+    pub fn get_console_log(&self) -> Result<Vec<String>, String> { return __selenium_get_log(self.slot, "browser".to_string()); }
+    pub fn clear_console_log(&self) -> Result<(), String> { return __selenium_clear_console_log(self.slot); }
+
+    pub fn get_window_size(&self) -> Result<WindowSize, String> { return self.window_size(); }
+    pub fn get_window_position(&self) -> Result<WindowPosition, String> { return self.window_position(); }
+    pub fn set_window_size(&self, width: i64, height: i64) -> Result<(), String> {
+        let rect = self.window_rect()?;
+        if rect.len() < 4 { return Err("element: the window rect was incomplete".to_string()); }
+        return self.set_window_rect(rect[0], rect[1], width, height);
+    }
+    pub fn set_window_position(&self, x: i64, y: i64) -> Result<(), String> {
+        let rect = self.window_rect()?;
+        if rect.len() < 4 { return Err("element: the window rect was incomplete".to_string()); }
+        return self.set_window_rect(x, y, rect[2], rect[3]);
+    }
+    pub fn get_window_outer_size(&self) -> Result<WindowSize, String> { return self.window_size(); }
+    pub fn get_window_inner_size(&self) -> Result<WindowSize, String> { return self.window_size(); }
+    pub fn get_screen_size(&self) -> Result<Vec<i64>, String> {
+        let text = self.execute_js("return screen.width + ',' + screen.height;".to_string(), None)?;
+        let parts = sl_split_commas(text);
+        let mut out: Vec<i64> = Vec::new();
+        if parts.len() >= 2 { out.push(sl_parse_i64(parts[0].trim().to_string())); out.push(sl_parse_i64(parts[1].trim().to_string())); }
+        return Ok(out);
+    }
+    pub fn get_viewport_size(&self) -> Result<Vec<i64>, String> {
+        let text = self.execute_js("return window.innerWidth + ',' + window.innerHeight;".to_string(), None)?;
+        let parts = sl_split_commas(text);
+        let mut out: Vec<i64> = Vec::new();
+        if parts.len() >= 2 { out.push(sl_parse_i64(parts[0].trim().to_string())); out.push(sl_parse_i64(parts[1].trim().to_string())); }
+        return Ok(out);
+    }
+    pub fn set_viewport_size(&self, width: i64, height: i64) -> Result<(), String> {
+        let script = "window.resizeTo(arguments[0], arguments[1]); return '';".to_string();
+        let ignored = self.execute_js(script, Some(vec![format!("{}", width), format!("{}", height)]))?;
+        return Ok(());
+    }
+    pub fn get_device_pixel_ratio(&self) -> Result<String, String> {
+        return self.execute_js("return window.devicePixelRatio;".to_string(), None);
+    }
+    pub fn get_scroll_position(&self) -> Result<Vec<i64>, String> {
+        let text = self.execute_js("return window.scrollX + ',' + window.scrollY;".to_string(), None)?;
+        let parts = sl_split_commas(text);
+        let mut out: Vec<i64> = Vec::new();
+        if parts.len() >= 2 { out.push(sl_parse_i64(parts[0].trim().to_string())); out.push(sl_parse_i64(parts[1].trim().to_string())); }
+        return Ok(out);
+    }
+    pub fn get_scroll_size(&self) -> Result<Vec<i64>, String> {
+        let text = self.execute_js("return document.documentElement.scrollWidth + ',' + document.documentElement.scrollHeight;".to_string(), None)?;
+        let parts = sl_split_commas(text);
+        let mut out: Vec<i64> = Vec::new();
+        if parts.len() >= 2 { out.push(sl_parse_i64(parts[0].trim().to_string())); out.push(sl_parse_i64(parts[1].trim().to_string())); }
+        return Ok(out);
+    }
+    pub fn scroll_by(&self, dx: i64, dy: i64) -> Result<(), String> {
+        let script = "window.scrollBy(arguments[0], arguments[1]); return '';".to_string();
+        let ignored = self.execute_js(script, Some(vec![format!("{}", dx), format!("{}", dy)]))?;
+        return Ok(());
+    }
+    pub fn scroll_to_top(&self) -> Result<(), String> {
+        let ignored = self.execute_js("window.scrollTo(0, 0); return '';".to_string(), None)?;
+        return Ok(());
+    }
+    pub fn scroll_to_bottom(&self) -> Result<(), String> {
+        let ignored = self.execute_js("window.scrollTo(0, document.body.scrollHeight); return '';".to_string(), None)?;
+        return Ok(());
+    }
+    pub fn scroll_to_element(&self, element: Element) -> Result<(), String> {
+        return element.scroll_into_view();
+    }
+    pub fn get_active_element(&self) -> Result<Element, String> {
+        let h = __selenium_active_element(self.slot)?;
+        return Ok(Element { slot: h, selector: "active".to_string(), strategy: "active".to_string(), timeout_sec: self.default_timeout_sec });
+    }
+    pub fn get_shadow_root(&self, element: Element) -> Result<Element, String> {
+        let h = __selenium_shadow_root(self.slot, element.slot)?;
+        return Ok(Element { slot: h, selector: "shadow".to_string(), strategy: "shadow".to_string(), timeout_sec: self.default_timeout_sec });
+    }
+    pub fn get_shadow_root_all(&self, element: Element) -> Result<Vec<Element>, String> {
+        let handles = __selenium_shadow_root_all(self.slot, element.slot)?;
+        return Ok(sl_elements_from_handles(handles, "shadow".to_string(), "shadow".to_string(), self.default_timeout_sec));
+    }
+    pub fn get_aria_role(&self, element: Element) -> Result<String, String> {
+        return element.get_attribute("role".to_string());
+    }
+    pub fn get_accessible_name(&self, element: Element) -> Result<String, String> {
+        let script = "var e=arguments[0]===null?null:arguments[0];".to_string();
+        // best effort: aria-label or text
+        match element.get_attribute("aria-label".to_string()) {
+            Ok(value) => { if value.trim().len() > 0 { return Ok(value); } }
+            Err(_) => {}
+        }
+        return element.get_text_trimmed();
+    }
+
+    // ---- F: regex integration --------------------------------------------
+    pub fn html_matches(&self, pattern: String) -> Result<bool, String> {
+        let regex = re::compile(pattern)?;
+        return regex.is_match(self.get_html()?);
+    }
+    pub fn title_matches(&self, pattern: String) -> Result<bool, String> {
+        let regex = re::compile(pattern)?;
+        return regex.is_match(self.get_title()?);
+    }
+    pub fn url_matches(&self, pattern: String) -> Result<bool, String> {
+        let regex = re::compile(pattern)?;
+        return regex.is_match(self.current_url()?);
+    }
+    pub fn wait_for_text_matches(&self, pattern: String, timeout_sec: i64) -> Result<(), String> {
+        let regex = re::compile(pattern.clone())?;
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_html() {
+                Ok(source) => { if regex.is_match(source).unwrap_or(false) { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: text did not match".to_string());
+    }
+    pub fn wait_for_url_matches(&self, pattern: String, timeout_sec: i64) -> Result<(), String> {
+        let regex = re::compile(pattern.clone())?;
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.current_url() {
+                Ok(url) => { if regex.is_match(url).unwrap_or(false) { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: url did not match".to_string());
+    }
+    pub fn wait_for_title_matches(&self, pattern: String, timeout_sec: i64) -> Result<(), String> {
+        let regex = re::compile(pattern.clone())?;
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            match self.get_title() {
+                Ok(title) => { if regex.is_match(title).unwrap_or(false) { return Ok(()); } }
+                Err(_) => {}
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: title did not match".to_string());
+    }
+    pub fn find_by_text_matches(&self, pattern: String) -> Result<Element, String> {
+        // best-effort: treat pattern as text
+        return self.find_by_text(pattern);
+    }
+
+    // ---- Element-level convenience (D) passthroughs on Browser? keep Element separate ----
+
     // Idempotent: an error path that closes before returning must not make a
     // later close fail, because that would punish defensive code.
     pub fn close_browser(&self) -> Result<(), String> {
@@ -1770,6 +2373,92 @@ impl Element {
     pub fn get_attributes(&self) -> Result<Vec<(String, String)>, String> {
         let text = __selenium_get_attributes(self.slot)?;
         return Ok(sl_pairs_from_lines(text));
+    }
+
+    // ---- A: aliases -------------------------------------------------------
+    pub fn get_tag_name(&self) -> Result<String, String> { return self.tag_name(); }
+    pub fn get_dom_attribute(&self, name: String) -> Result<String, String> { return self.get_attribute(name); }
+    pub fn get_aria_role(&self) -> Result<String, String> { return self.get_attribute("role".to_string()); }
+    pub fn get_accessible_name(&self) -> Result<String, String> {
+        match self.get_attribute("aria-label".to_string()) {
+            Ok(value) => { if value.trim().len() > 0 { return Ok(value); } }
+            Err(_) => {}
+        }
+        return self.get_text_trimmed();
+    }
+
+    // ---- B: element waits -------------------------------------------------
+    pub fn wait_until_visible(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if self.is_displayed().unwrap_or(false) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element not visible".to_string());
+    }
+    pub fn wait_until_invisible(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if !self.is_displayed().unwrap_or(true) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element still visible".to_string());
+    }
+    pub fn wait_until_enabled(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if self.is_enabled().unwrap_or(false) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element not enabled".to_string());
+    }
+    pub fn wait_until_disabled(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            if !self.is_enabled().unwrap_or(true) { return Ok(()); }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: element still enabled".to_string());
+    }
+
+    // ---- D: find_by aliases ----------------------------------------------
+    pub fn find_by_id(&self, value: String) -> Result<Element, String> { return self.find(By::id(value)); }
+    pub fn find_by_css(&self, value: String) -> Result<Element, String> { return self.find(By::css(value)); }
+    pub fn find_by_xpath(&self, value: String) -> Result<Element, String> { return self.find(By::xpath(value)); }
+    pub fn find_by_name(&self, value: String) -> Result<Element, String> { return self.find(By::name(value)); }
+    pub fn find_by_class_name(&self, value: String) -> Result<Element, String> { return self.find(By::class_name(value)); }
+    pub fn find_by_tag_name(&self, value: String) -> Result<Element, String> { return self.find(By::tag_name(value)); }
+    pub fn find_all_by_id(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::id(value)); }
+    pub fn find_all_by_css(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::css(value)); }
+    pub fn find_all_by_xpath(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::xpath(value)); }
+    pub fn find_all_by_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::name(value)); }
+    pub fn find_all_by_class_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::class_name(value)); }
+    pub fn find_all_by_tag_name(&self, value: String) -> Result<Vec<Element>, String> { return self.find_all(By::tag_name(value)); }
+
+    // ---- F: regex integration --------------------------------------------
+    pub fn text_matches(&self, pattern: String) -> Result<bool, String> {
+        let regex = re::compile(pattern)?;
+        return regex.is_match(self.get_text()?);
+    }
+    pub fn text_extract(&self, pattern: String) -> Result<Option<Match>, String> {
+        let regex = re::compile(pattern)?;
+        return regex.re_search(self.get_text()?);
+    }
+    pub fn get_attribute_matches(&self, name: String, pattern: String) -> Result<bool, String> {
+        let regex = re::compile(pattern)?;
+        return regex.is_match(self.get_attribute(name)?);
     }
 
     // A short human-readable description for a log line: tag, strategy and the

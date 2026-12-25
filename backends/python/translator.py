@@ -4070,6 +4070,21 @@ _FS_HELPERS = frozenset(
         "__selenium_alert_present",
         "__selenium_capabilities_detailed",
         "__selenium_quit",
+        "__selenium_screenshot_base64",
+        "__selenium_get_pdf",
+        "__selenium_log_types",
+        "__selenium_get_log",
+        "__selenium_clear_console_log",
+        "__selenium_network_conditions",
+        "__selenium_set_network_conditions",
+        "__selenium_storage_keys",
+        "__selenium_clear_storage",
+        "__selenium_storage_contains",
+        "__selenium_storage_size",
+        "__selenium_storage_all",
+        "__selenium_active_element",
+        "__selenium_shadow_root",
+        "__selenium_shadow_root_all",
     }
 )
 
@@ -19306,6 +19321,258 @@ def _host_selenium_capabilities_detailed(handle):
     return _Result.from_ok("\n".join(lines))
 
 
+# -- new seams for expanded selenium API ----------------------------------
+
+
+def _host_selenium_screenshot_base64(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        import base64
+
+        data = driver.get_screenshot_as_png()
+        return _Result.from_ok(base64.b64encode(data).decode("ascii"))
+    except Exception as error:
+        return _selenium_error("element", f"screenshot: {error}")
+
+
+def _host_selenium_get_pdf(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        data = (
+            driver.print_page_as_pdf() if hasattr(driver, "print_page_as_pdf") else None
+        )
+        if data is None:
+            # Fall back to the CDP-backed print.
+            data = (
+                driver.execute_cdp_cmd("Page.printToPDF", {})
+                if hasattr(driver, "execute_cdp_cmd")
+                else None
+            )
+        if isinstance(data, dict):
+            import base64
+
+            data = base64.b64decode(data.get("data", ""))
+        if data is None:
+            return _selenium_error(
+                "unsupported", "pdf export is not supported by this driver"
+            )
+        return _Result.from_ok(list(data))
+    except Exception as error:
+        return _selenium_error("element", f"pdf: {error}")
+
+
+def _host_selenium_log_types(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        types = getattr(driver, "log_types", None)
+        if types is None:
+            return _Result.from_ok([])
+        return _Result.from_ok([str(item) for item in types])
+    except Exception as error:
+        return _selenium_error("element", f"log types: {error}")
+
+
+def _host_selenium_get_log(handle, log_type):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        entries = driver.get_log(str(log_type))
+        lines = []
+        for entry in entries or []:
+            if isinstance(entry, dict):
+                level = entry.get("level", "")
+                message = entry.get("message", "")
+                lines.append(f"{level}\t{message}")
+            else:
+                lines.append(str(entry))
+        return _Result.from_ok(lines)
+    except Exception as error:
+        return _selenium_error("element", f"log: {error}")
+
+
+def _host_selenium_clear_console_log(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        # Draining the log is the only portable "clear".
+        driver.get_log("browser")
+    except Exception as error:
+        _ = error
+    return _Result.from_ok(None)
+
+
+def _host_selenium_network_conditions(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        conditions = getattr(driver, "network_conditions", None)
+        if not isinstance(conditions, dict):
+            return _Result.from_ok([])
+        return _Result.from_ok(
+            [
+                str(conditions.get("offline", False)).lower(),
+                str(conditions.get("latency", 0)),
+                str(conditions.get("download_throughput", 0)),
+                str(conditions.get("upload_throughput", 0)),
+            ]
+        )
+    except Exception as error:
+        return _selenium_error("element", f"network conditions: {error}")
+
+
+def _host_selenium_set_network_conditions(handle, offline, latency, download, upload):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.set_network_conditions(
+            offline=bool(offline),
+            latency=int(latency),
+            download_throughput=int(download),
+            upload_throughput=int(upload),
+        )
+    except Exception as error:
+        return _selenium_error("unsupported", f"network conditions: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_storage_keys(handle, area):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        keys = driver.execute_script(
+            f"return Object.keys(window.{_selenium_storage_area(area)});"
+        )
+        return _Result.from_ok([str(item) for item in (keys or [])])
+    except Exception as error:
+        return _selenium_error("element", f"storage keys: {error}")
+
+
+def _host_selenium_clear_storage(handle, area):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.execute_script(f"window.{_selenium_storage_area(area)}.clear();")
+    except Exception as error:
+        return _selenium_error("element", f"storage clear: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_storage_contains(handle, area, key):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(key):
+        return _selenium_error("invalid", "the storage key is empty")
+    try:
+        present = driver.execute_script(
+            f"return window.{_selenium_storage_area(area)}.getItem(arguments[0]) !== null;",
+            str(key),
+        )
+        return _Result.from_ok(bool(present))
+    except Exception as error:
+        return _selenium_error("element", f"storage contains: {error}")
+
+
+def _host_selenium_storage_size(handle, area):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        size = driver.execute_script(
+            f"return window.{_selenium_storage_area(area)}.length;"
+        )
+        return _Result.from_ok(int(size or 0))
+    except Exception as error:
+        return _selenium_error("element", f"storage size: {error}")
+
+
+def _host_selenium_storage_all(handle, area):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        result = driver.execute_script(
+            f"var s=window.{_selenium_storage_area(area)};var r=[];"
+            "for(var i=0;i<s.length;i++){var k=s.key(i);r.push(k+'\\t'+s.getItem(k));}return r;"
+        )
+        return _Result.from_ok([str(item) for item in (result or [])])
+    except Exception as error:
+        return _selenium_error("element", f"storage all: {error}")
+
+
+def _host_selenium_active_element(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        element = driver.switch_to.active_element
+        record = _SELENIUM_BROWSERS.get(int(handle))
+        _SELENIUM_NEXT_HANDLE[0] += 1
+        eh = _SELENIUM_NEXT_HANDLE[0]
+        record["elements"][eh] = element
+        return _Result.from_ok(eh)
+    except Exception as error:
+        return _selenium_error("element", f"active element: {error}")
+
+
+def _host_selenium_shadow_root(handle, element_handle):
+    # Returns the first shadow root child as an element handle.
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    driver = _selenium_driver(owner)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(owner)}")
+    try:
+        element = driver.execute_script(
+            "return arguments[0].shadowRoot;", _selenium_element(element_handle)[1]
+        )
+        if element is None:
+            return _selenium_error("element", "no shadow root")
+        record = _SELENIUM_BROWSERS.get(int(owner))
+        _SELENIUM_NEXT_HANDLE[0] += 1
+        eh = _SELENIUM_NEXT_HANDLE[0]
+        record["elements"][eh] = element
+        return _Result.from_ok(eh)
+    except Exception as error:
+        return _selenium_error("element", f"shadow root: {error}")
+
+
+def _host_selenium_shadow_root_all(handle, element_handle):
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    driver = _selenium_driver(owner)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(owner)}")
+    try:
+        elements = driver.execute_script(
+            "return arguments[0].shadowRoot ? Array.from(arguments[0].shadowRoot.children) : [];",
+            _selenium_element(element_handle)[1],
+        )
+        record = _SELENIUM_BROWSERS.get(int(owner))
+        handles = _selenium_store_elements(record, elements or [])
+        return _Result.from_ok(handles)
+    except Exception as error:
+        return _selenium_error("element", f"shadow root: {error}")
+
+
 _selenium_expansion = {
     "__selenium_wait_css_condition": _host_selenium_wait_css_condition,
     "__selenium_wait_any_css": _host_selenium_wait_any_css,
@@ -19378,5 +19645,20 @@ _selenium_expansion = {
     "__selenium_switch_window": _host_selenium_switch_window,
     "__selenium_new_tab": _host_selenium_new_tab,
     "__selenium_close_window": _host_selenium_close_window,
+    "__selenium_screenshot_base64": _host_selenium_screenshot_base64,
+    "__selenium_get_pdf": _host_selenium_get_pdf,
+    "__selenium_log_types": _host_selenium_log_types,
+    "__selenium_get_log": _host_selenium_get_log,
+    "__selenium_clear_console_log": _host_selenium_clear_console_log,
+    "__selenium_network_conditions": _host_selenium_network_conditions,
+    "__selenium_set_network_conditions": _host_selenium_set_network_conditions,
+    "__selenium_storage_keys": _host_selenium_storage_keys,
+    "__selenium_clear_storage": _host_selenium_clear_storage,
+    "__selenium_storage_contains": _host_selenium_storage_contains,
+    "__selenium_storage_size": _host_selenium_storage_size,
+    "__selenium_storage_all": _host_selenium_storage_all,
+    "__selenium_active_element": _host_selenium_active_element,
+    "__selenium_shadow_root": _host_selenium_shadow_root,
+    "__selenium_shadow_root_all": _host_selenium_shadow_root_all,
 }
 _FS_HOST_FUNCTIONS.update(_selenium_expansion)
