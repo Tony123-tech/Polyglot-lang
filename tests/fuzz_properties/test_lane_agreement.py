@@ -21,9 +21,6 @@ and turns on the example database.
 from __future__ import annotations
 
 import pytest
-
-hypothesis = pytest.importorskip("hypothesis")
-
 from hypothesis import given
 from hypothesis import strategies as st
 

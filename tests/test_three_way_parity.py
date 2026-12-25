@@ -15,6 +15,10 @@ from backends.wasm import (
 )
 from tools import three_way_parity as twp
 
+requires_wasmtime = pytest.mark.skipif(
+    not twp._wasmtime_available(), reason="wasmtime is not installed"
+)
+
 
 def test_case_generation_is_seed_reproducible() -> None:
     first = list(twp.iter_three_way_cases(2026))
@@ -37,30 +41,10 @@ def test_case_generation_is_seed_reproducible() -> None:
 
 
 def _describe_mismatches(report: twp.ThreeWayReport) -> str:
-    """One line per mismatch, backend names and both values spelled out.
-
-    The raw list is truncated by pytest's repr limit partway through the second
-    mismatch, which is how a runner failure became unreadable: the case id and
-    the two values were visible, but not which backend owned which value.
-    """
-    lines: list[str] = []
-    for mismatch in report.mismatches:
-        if mismatch["kind"] == "expected-code":
-            lines.append(
-                f"{mismatch['case']} [{mismatch['backend']}]: "
-                f"expected {mismatch['expected']}, got {mismatch['observed']}"
-            )
-            continue
-        left_name, right_name = mismatch["backends"]
-        left, right = mismatch["left"], mismatch["right"]
-        lines.append(
-            f"{mismatch['case']}: {left_name}={left.get('result')!r} "
-            f"error={left.get('error')!r} vs "
-            f"{right_name}={right.get('result')!r} error={right.get('error')!r}"
-        )
-    return "\n".join(lines) or "(no mismatches recorded)"
+    return twp.describe_mismatches(report)
 
 
+@requires_wasmtime
 def test_scalar_add_expected_result_is_pinned(tmp_path: Path) -> None:
     """The first case is simple enough to assert against a number.
 
@@ -84,6 +68,7 @@ def test_scalar_add_expected_result_is_pinned(tmp_path: Path) -> None:
     )
 
 
+@requires_wasmtime
 def test_python_and_wasm_parity_with_isolated_cache(tmp_path: Path) -> None:
     report = twp.run_three_way_parity(
         2026,
@@ -143,6 +128,7 @@ def test_the_python_backend_requires_no_runtime() -> None:
     assert twp.missing_requirement(["python"]) is None
 
 
+@requires_wasmtime
 def test_syntax_diagnostic_parity_is_consistent(tmp_path: Path) -> None:
     cases = [
         case
@@ -159,6 +145,7 @@ def test_syntax_diagnostic_parity_is_consistent(tmp_path: Path) -> None:
     assert set(report.outcomes[cases[0].case_id]) == {"python", "wasm"}
 
 
+@requires_wasmtime
 def test_divergence_writes_minimal_artifacts_only(
     monkeypatch: Any, tmp_path: Path
 ) -> None:
@@ -199,9 +186,47 @@ def test_cli_reports_pass_and_fail(
     assert payload["passed"] is True
     assert payload["cases"] == 12
 
-    report.mismatches.append({"case": "scalar-add"})
+    report.mismatches.append(
+        {
+            "case": "scalar-add",
+            "backends": ["python", "wasm"],
+            "kind": "outcome-divergence",
+            "left": {"result": 14, "error": None},
+            "right": {"result": -999, "error": None},
+        }
+    )
     assert twp.main(["--seed", "2026"]) == 1
-    assert "FAIL" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "FAIL" in out
+    assert "scalar-add: python=14 error=None vs wasm=-999 error=None" in out
+
+
+def test_describe_mismatches_spells_out_expected_code_failures(
+    monkeypatch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = twp.ThreeWayReport(seed=2026, cases=1)
+    report.mismatches.append(
+        {
+            "case": "diagnostic-e003-syntax",
+            "backend": "wasm",
+            "kind": "expected-code",
+            "expected": "E003",
+            "observed": {"code": "E001"},
+        }
+    )
+    monkeypatch.setattr(twp, "run_three_way_parity", lambda *args, **kwargs: report)
+    assert twp.main(["--seed", "2026"]) == 1
+    out = capsys.readouterr().out
+    assert "diagnostic-e003-syntax [wasm]: expected E003, got {'code': 'E001'}" in out
+
+
+def test_cli_prints_mismatch_lines_only_on_failure(
+    monkeypatch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = twp.ThreeWayReport(seed=2026, cases=1)
+    monkeypatch.setattr(twp, "run_three_way_parity", lambda *args, **kwargs: report)
+    assert twp.main(["--seed", "2026"]) == 0
+    assert "(no mismatches recorded)" not in capsys.readouterr().out
 
 
 def test_wasm_trap_path_is_structured_e008() -> None:
@@ -221,6 +246,7 @@ def test_wasm_trap_path_is_structured_e008() -> None:
 
 
 @pytest.mark.slow
+@requires_wasmtime
 def test_all_three_backends_parity(tmp_path: Path) -> None:
     if shutil_missing_cargo():
         pytest.skip("cargo is not available on PATH")
@@ -241,6 +267,7 @@ def test_all_three_backends_parity(tmp_path: Path) -> None:
     assert report.artifacts == []
 
 
+@requires_wasmtime
 def test_unsupported_wasm_construct_is_an_explicit_boundary_skip(
     tmp_path: Path,
 ) -> None:

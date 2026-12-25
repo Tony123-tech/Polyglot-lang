@@ -251,6 +251,32 @@ def _execute(backend: str, case: ParityCase, root: Path | None) -> dict[str, Any
     }
 
 
+def describe_mismatches(report: ThreeWayReport) -> str:
+    """One line per mismatch, with backend names and both values spelled out.
+
+    The raw list is truncated by pytest's repr limit partway through the second
+    mismatch, which is how a runner failure became unreadable: the case id and
+    the two values were visible, but not which backend owned which value.
+    """
+    lines: list[str] = []
+    for mismatch in report.mismatches:
+        if mismatch.get("kind") == "expected-code":
+            lines.append(
+                f"{mismatch['case']} [{mismatch.get('backend')}]: "
+                f"expected {mismatch.get('expected')}, got {mismatch.get('observed')}"
+            )
+            continue
+        backends = mismatch.get("backends") or ("left", "right")
+        left_name, right_name = backends
+        left, right = mismatch.get("left", {}), mismatch.get("right", {})
+        lines.append(
+            f"{mismatch.get('case')}: {left_name}={left.get('result')!r} "
+            f"error={left.get('error')!r} vs "
+            f"{right_name}={right.get('result')!r} error={right.get('error')!r}"
+        )
+    return "\n".join(lines) or "(no mismatches recorded)"
+
+
 def _jsonable(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, bool)):
         return value
@@ -403,6 +429,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"cases={report.cases} mismatches={len(report.mismatches)} "
             f"skipped={sum(len(item) for item in report.skipped.values())}"
         )
+        if not report.passed:
+            print(describe_mismatches(report))
     return 0 if report.passed else 1
 
 
@@ -415,6 +443,7 @@ __all__ = [
     "ParityCase",
     "ParityRequirementError",
     "ThreeWayReport",
+    "describe_mismatches",
     "iter_three_way_cases",
     "main",
     "missing_requirement",

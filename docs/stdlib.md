@@ -10,6 +10,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `algo` | sorting, searching and sequence helpers |
 | `str_utils` | string and Unicode-scalar helpers |
 | `collections` | `Stack`, `Queue`, `SetI64`, `Counter`, `MapI64` |
+| `io` | byte buffers, chunked file readers/writers and I/O boundary guards |
 | `iter` | reductions and adapters for `Iterator<i64>` |
 | `numpy`, `linalg` | matrix and linear-algebra helpers |
 | `random` | deterministic and host-seeded numbers |
@@ -59,6 +60,27 @@ counterpart for `MapI64`.
 `SetI64` and `MapI64` carry the `I64` suffix because `Set` and `Map` are
 already parser aliases for the built-in `HashSet` and `HashMap`; `Stack` and
 `Queue` hold `i64` too but their names were free.
+
+## `io`
+
+`io` is the byte-buffer and chunked-stream module. It has no traits and no
+path type; those are not part of this module. `read_to_string` and
+`write_all` wrap the whole-file text seam. `Cursor` reads an in-memory
+`Vec<u8>`: `read(size)` clamps at the end, a negative size reads the rest,
+zero reads nothing, and `read_u8` reports `E004 UnexpectedEof` at the end.
+
+`BufReader` and `BufWriter` stream through the chunked byte seam
+`__fs_read_bytes` / `__fs_write_bytes`. `buf_size` must be at least 1; zero or
+a negative value is refused with `E003 InvalidInput` by `new` and by `copy`.
+`copy(src, dst, buf_size)` copies through them and returns the byte count.
+`BufReader::read` uses the same size rules as `Cursor::read`; `BufWriter`
+flushes full `buf_size` pieces while `write` runs and flushes the tail on
+`flush`/`close`.
+
+There are no placeholder functions in this module. The earlier
+`empty_read`/`sink_write` stubs were removed rather than left pretending to do
+I/O. The module is tested with the fault-injection seam in
+`tests/test_fault_injection.py`.
 
 ## `yaml`
 

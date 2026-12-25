@@ -173,6 +173,47 @@ def test_bufreader_propagates_injected_error_code(tmp_path):
         assert "E004" in result.unwrap_err()
 
 
+def test_io_buf_size_must_be_positive_and_copy_refuses_it(tmp_path):
+    ns = _io_namespace(tmp_path)
+    for size in (0, -1, -10):
+        for type_name in ("BufReader", "BufWriter"):
+            result = ns[type_name].new("blob", size)
+            assert result.is_err(), (type_name, size)
+            assert "E003 InvalidInput: buf_size must be >= 1" in result.unwrap_err()
+        seam = HostSeam(files={"src": "abc"})
+        install_into_namespace(ns, seam)
+        copied = ns["copy"]("src", "dst", size)
+        assert copied.is_err(), size
+        assert "E003 InvalidInput: buf_size must be >= 1" in copied.unwrap_err()
+        assert "dst" not in seam.files
+
+
+def test_io_read_size_zero_reads_nothing_and_negative_reads_rest(tmp_path):
+    ns = _io_namespace(tmp_path)
+    seam = HostSeam(files={"blob": "abcdef"})
+    install_into_namespace(ns, seam)
+    reader = ns["BufReader"].new("blob", 2).unwrap()
+    assert reader.read(0).unwrap() == []
+    assert reader.position() == 0 and reader.fill_count() == 0
+    assert reader.read(-1).unwrap() == list(b"abcdef")
+    assert reader.position() == 6
+    assert reader.read(1).unwrap() == []
+    end = reader.read_u8()
+    assert end.is_err() and "E004 UnexpectedEof" in end.unwrap_err()
+
+    cursor = ns["Cursor"].new(list(b"xyz"))
+    assert cursor.read(0) == []
+    assert cursor.pos() == 0
+    assert cursor.read(-1) == list(b"xyz")
+    assert cursor.remaining() == 0
+
+
+def test_io_module_exports_no_placeholder_stubs(tmp_path):
+    ns = _io_namespace(tmp_path)
+    assert "empty_read" not in ns
+    assert "sink_write" not in ns
+
+
 def test_host_seam_tcp_exchange_is_installed_and_can_fail(tmp_path):
     program = tmp_path / "http_probe.poly"
     program.write_text(

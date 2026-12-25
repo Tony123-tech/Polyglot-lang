@@ -178,7 +178,10 @@ pytest -q tests/test_mojo_bridge.py
   real mismatch.
 - `python tools/three_way_parity.py --seed 2026 --json` runs a 12-case matrix
   on Python, Rust-PyO3, and WASM with per-case isolated caches. Seeds `1`, `42`,
-  `9999`, `2026` are release-gate checks.
+  `9999`, `2026` are release-gate checks. Without `--json`, a failing run
+  prints one line per mismatch with the case id, both backend names and both
+  values or error codes; the same text is available as
+  `tools.three_way_parity.describe_mismatches(report)`.
 - `python tools/perf_regression.py --check` compares `fib(18) + sum_loop(20000)`
   against `tools/perf-baseline.json` (median of five runs) and fails past a 1.35
   ratio; `--record` rewrites the baseline, `--show` prints both numbers. It

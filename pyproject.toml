@@ -19,6 +19,7 @@ dependencies = [
 dev = [
     "fastapi",
     "ccloc>=0.1.6",
+    "hypothesis>=6.0",
     "pre-commit>=3.0",
     "pylint>=4.0",
     "pytest>=9.0",

@@ -1,4 +1,9 @@
-// std:io — traits, buffers, paths and safe boundary guards (reference lane).
+// std:io — byte buffers, chunked file readers/writers and boundary guards.
+//
+// This module has no traits and no path type. It exposes text whole-file
+// helpers, a typed `Cursor` over a byte vector, and chunked `BufReader` /
+// `BufWriter` file types plus `copy`. All four types are real declarations;
+// there are no placeholder functions.
 //
 // Errors are returned as Result<T, String> with stable codes E001..E008:
 //   E001 NotFound, E002 PermissionDenied, E003 InvalidInput,
@@ -9,7 +14,9 @@
 //   __fs_read_bytes(path, offset, count) -> Result<Vec<u8>, String>
 //   __fs_write_bytes(path, offset, data) -> Result<(), String>
 // so `BufReader` and `BufWriter` stream in `buf_size` pieces instead of
-// loading a whole file into memory.
+// loading a whole file into memory. `buf_size` must be at least 1; zero or a
+// negative value is `E003 InvalidInput`. A `read` size below zero reads to end
+// of file and zero reads nothing.
 
 pub fn read_to_string(path: String) -> Result<String, String> {
     __fs_read_text(path)
@@ -331,12 +338,4 @@ impl BufWriter {
         self.closed = true;
         Ok(())
     }
-}
-
-pub fn empty_read() -> Vec<u8> {
-    Vec::new()
-}
-
-pub fn sink_write(_data: Vec<u8>) -> i64 {
-    0
 }
