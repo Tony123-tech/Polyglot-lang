@@ -164,6 +164,9 @@ impl BufReader {
     }
 
     // Negative `size` reads to end of file; zero reads nothing.
+    // `buffer` holds bytes loaded but not yet returned; `cursor` is the index
+    // of the first unread byte in `buffer`, so consuming is O(1) per byte
+    // instead of shifting the whole vector with `remove(0)`.
     pub fn read(&mut self, size: i64) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(Vec::new());
@@ -171,13 +174,15 @@ impl BufReader {
         let read_all = size < 0;
         let mut out: Vec<u8> = Vec::new();
         let mut buffer = self.buffer.clone();
+        let mut cursor: i64 = 0;
         let mut loaded = self.loaded;
         let mut eof = self.eof;
         let mut fills = self.fills;
         let mut consumed: i64 = 0;
         let mut done = false;
         while !done {
-            if buffer.is_empty() {
+            let available = (buffer.len() as i64) - cursor;
+            if available == 0 {
                 if eof {
                     done = true;
                 } else {
@@ -197,21 +202,28 @@ impl BufReader {
                 }
             }
             if !done {
-                while !buffer.is_empty() && (read_all || consumed < size) {
-                    let byte = buffer[0];
-                    out.push(byte);
-                    buffer.remove(0);
+                while cursor < (buffer.len() as i64) && (read_all || consumed < size) {
+                    out.push(buffer[cursor as usize]);
+                    cursor = cursor + 1;
                     consumed = consumed + 1;
                 }
                 if !read_all && consumed >= size {
                     done = true;
                 }
-                if read_all && buffer.is_empty() && eof {
+                let remaining = (buffer.len() as i64) - cursor;
+                if read_all && remaining == 0 && eof {
                     done = true;
                 }
             }
         }
-        self.buffer = buffer;
+        // Compact the buffer so it holds only the unread tail.
+        let mut new_buffer: Vec<u8> = Vec::new();
+        let mut i = cursor;
+        while i < (buffer.len() as i64) {
+            new_buffer.push(buffer[i as usize]);
+            i = i + 1;
+        }
+        self.buffer = new_buffer;
         self.loaded = loaded;
         self.eof = eof;
         self.fills = fills;
@@ -281,6 +293,9 @@ impl BufWriter {
     pub fn write(&mut self, data: Vec<u8>) -> Result<(), String> {
         if self.closed {
             return Err("E003 InvalidInput: writer is closed".to_string());
+        }
+        if data.is_empty() {
+            return Ok(());
         }
         let mut pending = self.buffer.clone();
         let mut i = 0;
