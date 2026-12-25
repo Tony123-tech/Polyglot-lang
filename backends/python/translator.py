@@ -3981,6 +3981,7 @@ _FS_HELPERS = frozenset(
         "__selenium_goto",
         "__selenium_wait_css",
         "__selenium_query_all_css",
+        "__selenium_query_all_css_in",
         "__selenium_click",
         "__selenium_send_keys",
         "__selenium_text",
@@ -4483,6 +4484,7 @@ def _selenium_wait_imports():
     try:
         from selenium.common.exceptions import (
             InvalidSelectorException,
+            StaleElementReferenceException,
             TimeoutException,
         )
         from selenium.webdriver.common.by import By
@@ -4490,7 +4492,14 @@ def _selenium_wait_imports():
         from selenium.webdriver.support.ui import WebDriverWait
     except Exception:
         return None
-    return InvalidSelectorException, TimeoutException, By, EC, WebDriverWait
+    return (
+        InvalidSelectorException,
+        TimeoutException,
+        StaleElementReferenceException,
+        By,
+        EC,
+        WebDriverWait,
+    )
 
 
 def _selenium_store_elements(record: dict, elements) -> list[int]:
@@ -4513,7 +4522,14 @@ def _host_selenium_wait_css(handle: int, selector: str, timeout_ms: int) -> _Res
     imports = _selenium_wait_imports()
     if imports is None:
         return _selenium_error("not-installed", "selenium is unusable: import failed")
-    InvalidSelectorException, TimeoutException, By, EC, WebDriverWait = imports
+    (
+        InvalidSelectorException,
+        TimeoutException,
+        _StaleElementReferenceException,
+        By,
+        EC,
+        WebDriverWait,
+    ) = imports
     seconds = max(int(timeout_ms), 1) / 1000.0
     try:
         element = WebDriverWait(record["driver"], seconds).until(
@@ -4568,6 +4584,58 @@ def _host_selenium_query_all_css(
     except Exception as error:
         return _selenium_error("element", f"{selector}: {error}")
     return _Result.from_ok(_selenium_store_elements(record, elements))
+
+
+def _selenium_browser_owning(element_handle: int):
+    """The browser record whose registry holds this element handle."""
+    wanted = int(element_handle)
+    for record in _SELENIUM_BROWSERS.values():
+        if wanted in record["elements"]:
+            return record
+    return None
+
+
+def _host_selenium_query_all_css_in(
+    element_handle: int, selector: str, timeout_ms: int
+) -> _Result:
+    """Every descendant of one element that matches `selector`.
+
+    Scoping to an element is not the same as filtering a page-wide result: the
+    page may hold a match outside this subtree that appears first, and only the
+    element-scoped search can say which container a row belongs to. A stale
+    element — its container re-rendered — is `detached`, not `element`, because
+    the caller has to look the container up again rather than retry.
+    """
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    if not selector:
+        return _selenium_error("invalid", "the selector is empty")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _, TimeoutException, StaleElementReferenceException, By, _, WebDriverWait = imports
+    element = owner["elements"][int(element_handle)]
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        # The wait polls the element itself; `or False` keeps `until` polling
+        # while the container has no match yet.
+        found = WebDriverWait(element, seconds).until(
+            lambda _driver: element.find_elements(By.CSS_SELECTOR, selector) or False
+        )
+    except TimeoutException:
+        return _selenium_error(
+            "timeout", f"no descendant matched {selector!r} within {int(timeout_ms)} ms"
+        )
+    except StaleElementReferenceException:
+        return _selenium_error(
+            "detached", "the container was replaced by the page; look it up again"
+        )
+    except Exception as error:
+        return _selenium_error("element", f"{selector}: {error}")
+    return _Result.from_ok(_selenium_store_elements(owner, found))
 
 
 def _selenium_element(element_handle: int):
@@ -4679,6 +4747,7 @@ _FS_HOST_FUNCTIONS = {
     "__selenium_goto": _host_selenium_goto,
     "__selenium_wait_css": _host_selenium_wait_css,
     "__selenium_query_all_css": _host_selenium_query_all_css,
+    "__selenium_query_all_css_in": _host_selenium_query_all_css_in,
     "__selenium_click": _host_selenium_click,
     "__selenium_send_keys": _host_selenium_send_keys,
     "__selenium_text": _host_selenium_text,

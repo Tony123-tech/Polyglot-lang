@@ -7,13 +7,17 @@
 // underneath stays a thin translation of five verbs and a fake can stand in for
 // it in a test.
 //
-// The seam is ten calls, each `Result`-shaped:
+// The seam is eleven calls, each `Result`-shaped:
 //
 //   __selenium_open(kind, headless, width, height, timeout_ms, proxy)
 //       -> Result<i64, String>            a browser slot
 //   __selenium_goto(slot, url)          -> Result<(), String>
 //   __selenium_wait_css(slot, selector, timeout_ms)
 //       -> Result<i64, String>            an element slot
+//   __selenium_query_all_css(slot, selector, timeout_ms)
+//       -> Result<Vec<i64>, String>       every match, as a snapshot
+//   __selenium_query_all_css_in(element, selector, timeout_ms)
+//       -> Result<Vec<i64>, String>       every match inside one element
 //   __selenium_click(element)             -> Result<(), String>
 //   __selenium_send_keys(element, text)   -> Result<(), String>
 //   __selenium_text(element)              -> Result<String, String>
@@ -285,6 +289,28 @@ impl Browser {
         return sl_query_all_css(self.slot, selector, timeout_sec);
     }
 
+    // The batch lookup with "none" spelled as an empty vector. Only a zero-match
+    // timeout is swallowed; every other error still surfaces, so an empty result
+    // means the page was read and nothing matched, never that the call failed.
+    pub fn query_all_css_or_empty(&self, selector: String) -> Result<Vec<Element>, String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the css selector is empty".to_string());
+        }
+        match __selenium_query_all_css(self.slot, cleaned.clone(), self.default_timeout_sec * 1000) {
+            Ok(handles) => {
+                return Ok(sl_elements_from_handles(handles, cleaned, self.default_timeout_sec));
+            }
+            Err(problem) => {
+                if error_kind(problem.clone()) == "timeout" {
+                    let empty: Vec<Element> = Vec::new();
+                    return Ok(empty);
+                }
+                return Err(problem);
+            }
+        }
+    }
+
     pub fn get_html(&self) -> Result<String, String> {
         return sl_html(self.slot);
     }
@@ -308,6 +334,7 @@ impl Browser {
 pub struct Element {
     slot: i64,
     selector: String,
+    timeout_sec: i64,
 }
 
 impl Element {
@@ -327,6 +354,25 @@ impl Element {
 
     pub fn get_text(&self) -> Result<String, String> {
         return sl_text(self.slot);
+    }
+
+    // Every descendant of this element that matches the selector. Scoping
+    // matters when the page holds the same markup elsewhere: a row belongs to
+    // the table it sits in, and a page-wide lookup cannot say which.
+    pub fn query_all_css(&self, selector: String) -> Result<Vec<Element>, String> {
+        return sl_query_all_css_in(self.slot, selector, self.timeout_sec);
+    }
+
+    // The same, with a timeout of its own.
+    pub fn query_all_css_within(
+        &self,
+        selector: String,
+        timeout_sec: i64,
+    ) -> Result<Vec<Element>, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_query_all_css_in(self.slot, selector, timeout_sec);
     }
 }
 
@@ -397,7 +443,24 @@ fn sl_wait_css(slot: i64, selector: String, timeout_sec: i64) -> Result<Element,
     return Ok(Element {
         slot: element_handle,
         selector: cleaned,
+        timeout_sec: timeout_sec,
     });
+}
+
+fn sl_elements_from_handles(
+    handles: Vec<i64>,
+    selector: String,
+    timeout_sec: i64,
+) -> Vec<Element> {
+    let mut out: Vec<Element> = Vec::new();
+    for element_slot in handles {
+        out.push(Element {
+            slot: element_slot,
+            selector: selector.clone(),
+            timeout_sec: timeout_sec,
+        });
+    }
+    return out;
 }
 
 // A zero-match answer is an error, never an empty vector: an empty list would
@@ -413,14 +476,22 @@ fn sl_query_all_css(
         return Err("invalid: the css selector is empty".to_string());
     }
     let handles = __selenium_query_all_css(slot, cleaned.clone(), timeout_sec * 1000)?;
-    let mut out: Vec<Element> = Vec::new();
-    for element_slot in handles {
-        out.push(Element {
-            slot: element_slot,
-            selector: cleaned.clone(),
-        });
+    return Ok(sl_elements_from_handles(handles, cleaned, timeout_sec));
+}
+
+// The element-scoped batch lookup. Same rules as the browser-wide one: the
+// answer is a snapshot at the first match, and zero matches is a timeout.
+fn sl_query_all_css_in(
+    element_slot: i64,
+    selector: String,
+    timeout_sec: i64,
+) -> Result<Vec<Element>, String> {
+    let cleaned = selector.trim().to_string();
+    if cleaned.len() == 0 {
+        return Err("invalid: the css selector is empty".to_string());
     }
-    return Ok(out);
+    let handles = __selenium_query_all_css_in(element_slot, cleaned.clone(), timeout_sec * 1000)?;
+    return Ok(sl_elements_from_handles(handles, cleaned, timeout_sec));
 }
 
 fn sl_click(slot: i64) -> Result<(), String> {

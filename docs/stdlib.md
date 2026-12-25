@@ -320,7 +320,11 @@ settings a CI run changes; `config(kind)` starts a full
 `wait_for_css` uses the browser's default timeout and `wait_for_css_within` takes
 one of its own. `query_all_css(selector)` returns every match as a
 `Vec<Element>`, in document order, and `query_all_css_within` takes a timeout of
-its own. `element` exposes `click`, `type_text` and `get_text`;
+its own; `query_all_css_or_empty` is the same lookup with "none" spelled as an
+empty vector. An element also stores the timeout it was found under, so
+`element.query_all_css(".cell")` searches **inside** that element and inherits
+the browser's timeout — the same selector on a page with two tables answers with
+the rows of the one element the call was made on. `element` exposes `click`, `type_text` and `get_text`;
 `browser` exposes `get_html`, `screenshot_png` and `close_browser`. Closing twice
 is allowed, so an error path may close before returning without the final close
 becoming a second failure. There is no `defer` to lean on: the statement is
@@ -342,7 +346,11 @@ the result cannot otherwise tell "the page has none of these" from "none
 appeared in time", so the module refuses to claim the first when it means the
 second.
 
-The seam is ten calls, all `Result`-shaped, and a handle is an integer index —
+`query_all_css_or_empty` only swallows a zero-match `timeout`; every other
+failure still surfaces, so an empty vector means "the page was read and nothing
+matched", never "the call failed".
+
+The seam is eleven calls, all `Result`-shaped, and a handle is an integer index —
 never a pointer:
 
 ```text
@@ -350,6 +358,8 @@ __selenium_open(kind, headless, width, height, timeout_ms, proxy) -> Result<i64,
 __selenium_goto(handle, url)                       -> Result<(), String>
 __selenium_wait_css(handle, selector, timeout_ms)  -> Result<i64, String>
 __selenium_query_all_css(handle, selector, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+__selenium_query_all_css_in(element, selector, timeout_ms)
                                                    -> Result<Vec<i64>, String>
 __selenium_click(element)                          -> Result<(), String>
 __selenium_send_keys(element, text)                -> Result<(), String>

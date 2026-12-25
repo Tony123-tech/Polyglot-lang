@@ -315,6 +315,64 @@ def test_query_all_then_click_reaches_the_batch_handle(namespace, fake) -> None:
     assert fake.clicked == [1002]
 
 
+def test_element_query_all_scopes_to_its_own_subtree(namespace, fake) -> None:
+    browser = _open(namespace)
+    table = browser.wait_for_css("#go").unwrap()
+    fake.children["101:td"] = ["cell one", "cell two"]
+    cells = table.query_all_css("td").unwrap()
+    assert [cell.get_text().unwrap() for cell in cells] == ["cell one", "cell two"]
+    calls = [call for call in fake.calls if call[0] == "query_all_css_in"]
+    assert calls == [("query_all_css_in", 101, "td", 15000)]
+
+
+def test_element_query_all_inherits_the_browser_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    table = browser.wait_for_css("#go").unwrap()
+    fake.children["101:td"] = ["only"]
+    table.query_all_css_within("td", 3).unwrap()
+    calls = [call for call in fake.calls if call[0] == "query_all_css_in"]
+    assert calls == [("query_all_css_in", 101, "td", 3000)]
+
+
+def test_element_query_all_with_no_descendants_is_a_timeout(namespace, fake) -> None:
+    browser = _open(namespace)
+    table = browser.wait_for_css("#go").unwrap()
+    message = _error(table.query_all_css("td"))
+    assert message.startswith("timeout: "), message
+
+
+def test_element_query_all_refuses_an_empty_selector(namespace, fake) -> None:
+    browser = _open(namespace)
+    table = browser.wait_for_css("#go").unwrap()
+    assert _error(table.query_all_css(" ")).startswith("invalid: ")
+    assert [call for call in fake.calls if call[0] == "query_all_css_in"] == []
+
+
+def test_element_query_all_reports_element_failure(namespace, fake) -> None:
+    browser = _open(namespace)
+    table = browser.wait_for_css("#go").unwrap()
+    fake.queue_fault("query_all_css_in", "element")
+    assert _error(table.query_all_css("td")).startswith("element: ")
+
+
+def test_query_all_css_or_empty_spells_none_as_an_empty_vector(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.query_all_css_or_empty(".absent").unwrap() == []
+
+
+def test_query_all_css_or_empty_returns_matches(namespace, fake) -> None:
+    browser = _open(namespace)
+    items = browser.query_all_css_or_empty(".item").unwrap()
+    assert [item.get_text().unwrap() for item in items] == ["first", "second", "third"]
+
+
+def test_query_all_css_or_empty_still_reports_other_errors(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.queue_fault("query_all_css", "detached")
+    assert _error(browser.query_all_css_or_empty(".item")).startswith("detached: ")
+    assert _error(browser.query_all_css_or_empty("")).startswith("invalid: ")
+
+
 def test_get_html_returns_the_page(namespace, fake) -> None:
     browser = _open(namespace)
     browser.navigate_to("http://example.test/").unwrap()

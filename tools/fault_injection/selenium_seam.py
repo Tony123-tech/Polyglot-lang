@@ -35,6 +35,8 @@ class FakeBrowser:
     groups: dict[str, list[str]] = field(default_factory=dict)
     #: Text per handle allocated by the batch lookup.
     group_texts: dict[int, str] = field(default_factory=dict)
+    #: `"<parent handle>:<selector>" -> texts`, for the element-scoped lookup.
+    children: dict[str, list[str]] = field(default_factory=dict)
     #: How many batch handles have been handed out.
     group_next: int = 0
     #: `url -> page source` returned by `get_html`.
@@ -65,6 +67,7 @@ class FakeBrowser:
             "goto",
             "wait_css",
             "query_all_css",
+            "query_all_css_in",
             "click",
             "send_keys",
             "text",
@@ -135,6 +138,22 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             handles.append(element_handle)
         return ok(handles)
 
+    def query_all_css_in(element, selector, timeout_ms):
+        fake.calls.append(("query_all_css_in", element, selector, timeout_ms))
+        fault = fake._take_fault("query_all_css_in")
+        if fault is not None:
+            return err(fault, f"no descendant matched {selector!r}")
+        texts = fake.children.get(f"{element}:{selector}")
+        if not texts:
+            return err("timeout", f"no descendant matched {selector!r}")
+        handles = []
+        for text in texts:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = text
+            handles.append(element_handle)
+        return ok(handles)
+
     def click(element):
         fake.calls.append(("click", element))
         fault = fake._take_fault("click")
@@ -192,6 +211,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_goto"] = goto
     namespace["__selenium_wait_css"] = wait_css
     namespace["__selenium_query_all_css"] = query_all_css
+    namespace["__selenium_query_all_css_in"] = query_all_css_in
     namespace["__selenium_click"] = click
     namespace["__selenium_send_keys"] = send_keys
     namespace["__selenium_text"] = text

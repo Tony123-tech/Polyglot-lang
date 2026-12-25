@@ -9225,3 +9225,20 @@ an empty vector — a caller looping over the result cannot otherwise tell "the
 page has none of these" from "none appeared in time". Both rules are in
 `docs/stdlib.md`, and `tests/test_stdlib_selenium.py` pins them (ten cases,
 including that the empty case is an error rather than a length of zero).
+
+Two refinements on top of that, both driven by the same rule — never let a
+result mean two things:
+
+- `query_all_css_or_empty` exists because a page that legitimately has zero rows
+  is not an error, while a call that *failed* is. It swallows the zero-match
+  `timeout` and nothing else, so the empty vector it returns can only mean "the
+  page was read and nothing matched".
+- `element.query_all_css` is a separate seam (`__selenium_query_all_css_in`)
+  rather than a filter over the page-wide result: a page with two tables would
+  otherwise hand back rows from the wrong one, and only an element-scoped search
+  can say which container a row belongs to. The wait there polls the element
+  (`find_elements(...) or False`), and a container the page re-rendered under us
+  is `detached`, not `element` — the caller has to look the container up again.
+
+`Element` therefore carries the timeout it was found under, so a nested lookup
+inherits the browser's timeout instead of inventing a third default.
