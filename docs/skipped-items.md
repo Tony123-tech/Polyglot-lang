@@ -35,7 +35,7 @@ not belong here.
 
 ## Lane- and backend-specific open items
 
-These six items are not shared-representation gaps; they are lane- or backend-specific
+These seven items are not shared-representation gaps; they are lane- or backend-specific
 and are tracked here plus in `docs/backend_gaps.md` and `tools/abi_parity/suppressions.json`.
 They are kept out of the main table above so its count (18) matches the audit notes,
 and every ID stays accounted for.
@@ -43,6 +43,7 @@ and every ID stays accounted for.
 | Item | Request | Why it is still open | SPEC / precondition |
 | ---- | ------- | -------------------- | ------------------- |
 | zig-1 | `String::chars()` in the Zig lane | The Zig string is `[]const u8`, and the backend emits `text.chars()` verbatim, so a unit that walks characters fails to compile there with "no field or member function named 'chars'". The reference lane lowers the same call. | Precondition: a char-view lowering in `zig/backend.py` — an indexable codepoint view over the byte slice, or a rewrite of the consuming loop into byte iteration. `stdlib/llm.poly` and `stdlib/http.poly` are the modules that need it. |
+| wasm-1 | A runtime `Vec` index on the WASM lane | The WASM lane folds a vector literal into a compile-time tuple and only accepts a literal index into it, so `seen[j]` with a runtime `j` is `WasmUnsupportedError`. `stdlib/iter.poly` reached a hundred helpers in `0fc356d`, and some of them (`count_distinct`, `find_index_of`, …) scan a vector they built at run time; `include!("std:iter")` therefore fails to build on WASM before `main` runs, even when `main` calls none of them. The Python, C99 and Zig lanes run all of them. | Precondition: a runtime vector in WASM linear memory (base pointer plus length, a load at `base + index * elem_size`), which is the same representation `W1` gave strings but never gave vectors. Until then the three WASM cases in `tests/test_std_iter_stdlib.py` are `xfail` with this ID as the reason. |
 | abi-1 | `#[repr(C)]` enum tag width on the Zig lane | Zig emits a plain `enum` whose default tag is `u8` (size 1), while C99 and Rust `#[repr(C)]` fieldless enums use C `int` (size 4). FFI export v1 refuses enums outright (docs/ffi.md), so enum layout parity is suppressed for Zig in `tools/abi_parity/suppressions.json` while variant order is still checked. | Precondition: an explicit `#[repr(C)]` enum tag mapping that emits `enum(c_int)` on Zig and one shared C-enum width rule. |
 | abi-2 | Fixed C layout on the Python reference lane | The Python lane executes dynamic dataclass objects, so it has no fixed `sizeof`/`alignof`/field offset. `tools/abi_parity` checks field names, types, enum variant order and error tables on Python and suppresses only the fixed-layout checks. | Precondition: the Python lane would need a C-layout mirror object; it is a dynamic reference lane, so no C ABI exists until then. |
 | http-1 | A socket a `std:http` request can be handed to, on every lane | The reference lane has two, and neither is shared. `stdlib/http_urllib.poly` borrows a client from the host (`__http_send`); `stdlib/http_socket.poly` writes HTTP/1.1 itself and asks the host only to open a connection, write bytes and read until EOF (`__tcp_exchange`). Both live in `backends/python/translator.py`. No other lane does. The native lane builds all three modules and its stubs fail honestly at the call, and the C99 backend refuses `stdlib/http.poly` itself (`Vec<Header>` is unsupported there) while the Zig lane cannot lower `String::chars()`, so neither can even build the module that would need the transport. The from-scratch transport decodes chunked bodies and refuses a reply that carries both `Content-Length` and chunked encoding; it adds its own stated gaps: TLS (so `https` is refused instead of downgraded), request bodies (`POST` refused by name) and redirects (returned, never followed). | Precondition: one host seam per remaining lane, with the same stated timeout and redirect policy; `HttpError::UnsupportedBackend` is what a lane returns until then. A TLS seam is a separate precondition for `https` on any lane. |
@@ -241,7 +242,7 @@ does not have: 23, 129 (rename half), 130 (rename half), 147, 172, 174, 175
 sel-1, sel-3, sel-4, re-1, re-2 and re-3. Each one names that representation in
 its last column.
 
-The six lane- and backend-specific rows (zig-1, abi-1, abi-2, http-1, json-1,
-ret-1) are tracked in the `Lane- and backend-specific open items` section above
+The seven lane- and backend-specific rows (zig-1, wasm-1, abi-1, abi-2, http-1,
+json-1, ret-1) are tracked in the `Lane- and backend-specific open items` section above
 and in `docs/backend_gaps.md` / `tools/abi_parity/suppressions.json`; they are
 not counted in the twenty-one.
