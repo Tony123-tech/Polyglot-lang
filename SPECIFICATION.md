@@ -1271,8 +1271,9 @@ This section is normative. Each entry MUST reference the requirement or platform
   is shape-only and does not yet unify `T` with the yielded expression. The
   surface runs on all five lanes (10.300): Python uses native generators,
   native Rust a thread-backed carrier, C99 a stackful `ucontext`/fiber/pthread
-  carrier, Zig a libc-free x86_64 stackful coroutine, and WASM a suspended
-  frame with a pc dispatch loop. C99, Zig and native refuse tuple generator
+  carrier, and Zig and WASM a suspended frame with a pc dispatch loop (Zig has
+  no architecture-specific code left, so its generators build for any target
+  Zig can emit). C99, Zig and native refuse tuple generator
   elements by name. Async generators remain outside this clause. See 8.23.40 and [docs/generators.md](docs/generators.md).
 
 - **10.298** The inferrer already gave every unannotated `let` a fresh type
@@ -1663,10 +1664,19 @@ This section is normative. Each entry MUST reference the requirement or platform
   The c99 and zig generator wrappers are typed: `i64`, `f64`, `bool` and
   `String` elements are carried over a 64-bit slot with explicit bit-punning,
   so `resume` and `send` answer `Option<T>` for that same `T`. zig emits one
-  a saved-register context per generator over a page-allocated stack: `yield`
-  swaps to the caller and `resume` swaps back, so arbitrary control flow
-  needs no state machine and the shared object links neither `std.Thread` nor
-  libc. The graph build path still forwards `link_libc` for explicitness.
+  frame struct per generator holding its locals and a `pc`, plus a `step`
+  function that switches on that `pc`: `yield` stores its value on the generator
+  and returns, `resume` re-enters the switch, and `while`/`loop`/`if`/`for` are
+  compiled into states, so `break` frees the generator it leaves and
+  `continue` jumps to the loop head. The emitted source therefore contains no
+  architecture-specific code — no naked assembly, no register save, no
+  `mprotect` guard page — and builds on every target Zig can emit, not only
+  x86-64 Linux. `yield` in an expression position, `yield from` as a `let`
+  initialiser, `defer`, a nested `item` and a `for` over a non-generator are
+  refused by name rather than miscompiled. zig prints through a hand-written
+  fd writer rather than `std.debug.print`, so the shared object imports no
+  libc symbols beyond `write`, `mmap`/`munmap`, `memcpy`, `memset` and `exit`.
+  The graph build path still forwards `link_libc` for explicitness.
   The wasm lane lowers a generator to a suspended frame: offset 0 is the pc,
   offset 4 the step-table index, offset 8 the value/sent slot, and every WAT
   local has an eight-byte slot from offset 16. `__gen_step` dispatches through

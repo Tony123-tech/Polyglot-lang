@@ -393,4 +393,6 @@ def test_zig_print_fills_format_holes(capfd):
     """
     assert _run(src)["main"]() == 0
     captured = capfd.readouterr()
-    assert captured.err.splitlines() == ["5 6", "sum=11"]
+    # `println!` writes to fd 1 like the python lane's `print`, not to stderr
+    # through the debug printer.
+    assert captured.out.splitlines() == ["5 6", "sum=11"]

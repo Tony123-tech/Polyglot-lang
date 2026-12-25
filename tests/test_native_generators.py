@@ -403,6 +403,80 @@ def test_zig_graph_build_links_libc_for_generators(tmp_path) -> None:
     assert namespace["main"]() == 3
 
 
+NESTED_CONTROL_FLOW = """
+fn small() -> Iterator<i64> {
+    yield 1;
+    yield 2;
+    yield 3;
+}
+
+fn filtered() -> Iterator<i64> {
+    for v in small() {
+        if v == 2 {
+            continue;
+        }
+        if v > 2 {
+            break;
+        }
+        yield v * 10;
+    }
+    yield 99;
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for x in filtered() {
+        total = total + x;
+    }
+    total
+}
+"""
+
+
+DEEP_LOOP_AND_YIELD_FROM = """
+fn digits() -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < 3 {
+        let mut j: i64 = 0;
+        while j < 2 {
+            yield i * 10 + j;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn all() -> Iterator<i64> {
+    yield from digits();
+    yield 999;
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for x in all() {
+        total = total + x;
+    }
+    total
+}
+"""
+
+
+def test_python_nested_generator_control_flow() -> None:
+    assert _run("python", NESTED_CONTROL_FLOW) == 109
+    assert _run("python", DEEP_LOOP_AND_YIELD_FROM) == 1062
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
+def test_zig_nested_generator_control_flow() -> None:
+    """`for` over a generator, `break`, `continue` and `yield from` inside one.
+
+    A state machine has no host stack to unwind, so these are the cases where a
+    lowering mistake shows up as a wrong number rather than a crash.
+    """
+    assert _run("zig", NESTED_CONTROL_FLOW) == 109
+    assert _run("zig", DEEP_LOOP_AND_YIELD_FROM) == 1062
+
+
 def test_c99_generator_prelude_has_both_platform_paths() -> None:
     from backends.c99.codegen import CCodeGen
 
@@ -646,13 +720,25 @@ def test_c99_yield_from_and_break_are_asan_clean(tmp_path) -> None:
     assert "ERROR: LeakSanitizer" not in run.stderr
 
 
-def test_zig_generator_source_guards_architecture_and_stack() -> None:
+def test_zig_generator_source_is_a_portable_state_machine() -> None:
+    """The lane lowers generators to a `pc` switch, not to a stack switch.
+
+    The old lowering saved registers in naked assembly and asked x86-64 Linux
+    for a guard page, which made every generator-bearing program fail to
+    compile anywhere else. A generator is now a frame plus a program counter,
+    so the source must hold no architecture-specific code at all.
+    """
     from zig.backend import ZigCodegen
 
     generated = ZigCodegen(module_name="guard").generate(parse(lex(INFINITE)))
-    assert "this target is unsupported" in generated
-    assert "PgStackGuard" in generated
-    assert "generator guard page" in generated
+    assert "callconv(.naked)" not in generated
+    assert "asm volatile" not in generated
+    assert "mprotect" not in generated
+    assert "@compileError" not in generated
+    assert "PgStackGuard" not in generated
+    assert "step: *const fn (*PgGen) bool" in generated
+    assert "switch (frame.pc)" in generated
+    assert "frame.pc = " in generated
 
 
 def test_native_codegen_lowers_generator_to_polyglot_carrier() -> None:
