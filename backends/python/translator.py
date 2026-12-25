@@ -2293,6 +2293,15 @@ def _runtime_string_repeat(value, count):
 
 
 def _runtime_string_find(value, needle):
+    """`x.find(y)` for a `str` receiver, and for any other one.
+
+    The rewrite above is by name: an untyped receiver (`let r = re::compile(..
+    ).unwrap()`) carries no type here, so a struct that declares its own `find`
+    arrives at this helper too. Only `str` owns the `Option<i64>` answer; every
+    other receiver hands the call to the method the program actually wrote.
+    """
+    if not isinstance(value, str):
+        return value.find(needle)
     position = value.find(needle)
     if position < 0:
         return _Option.none()

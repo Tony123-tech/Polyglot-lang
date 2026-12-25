@@ -23,7 +23,7 @@ re-exports the common modules; `std:gui` stays opt-in.
 | `http` | HTTP request/response shape, status classes and retry policy |
 | `http_urllib` | the reference lane's real transport for `http` |
 | `http_socket` | HTTP/1.1 written out by hand over a bare TCP seam |
-| `re` | regular expressions: parse a pattern, then match, search, scan, split and substitute |
+| `re` | regular expressions: parse a pattern (classes, anchors, lazy repeats, `i`/`m` flags), then match, search, scan, split and substitute |
 | `selenium` | drive a real browser: navigate, look up elements by any `By` strategy, click, type, upload, select options, run scripts, wait, cookies, storage, alerts, frames, windows, action chains (chrome, firefox, edge) |
 | `gui` | drawing and widgets (opt-in) |
 
@@ -62,6 +62,14 @@ counterpart for `MapI64`.
 `SetI64` and `MapI64` carry the `I64` suffix because `Set` and `Map` are
 already parser aliases for the built-in `HashSet` and `HashMap`; `Stack` and
 `Queue` hold `i64` too but their names were free.
+
+`re` (v0.2): character classes `[abc]` `[a-z]` `[^0-9]`, anchors `^` `$`, lazy
+repetition `a*?` `a+?` `a??`, and a flag word for case-insensitive and multiline
+matching. `Regex` gained `find`, `find_iter`, `split_n`, `sub` with a count,
+`pattern`, `flags` and `debug_dump`; `Match` gained `groups` and `describe`; the
+module gained `escape`, `is_valid`, `compile_with`, `compile_with_flags` and the
+`flag_*` constructors. The step budget is now per operation rather than per start
+position, and an empty group no longer emits a jump. v0.1 patterns are unchanged.
 
 ## `io`
 
@@ -301,71 +309,116 @@ engine and a worked example of what the language can express on its own.
 ```poly
 include!("std:re");
 
-// There is no `[0-9]` class in v0.1 (that is `re-1`), so a digit is spelled as
-// an alternative. This is the shape a caller reaches for first, and it is the
-// honest one today.
-let number = re::compile("-?(0|1|2|3|4|5|6|7|8|9)+".to_string()).unwrap();
-println!("{}", number.is_match("-2048".to_string()).unwrap());
-```
-
-Supported today: literal characters, concatenation, alternative `a|b`,
-repetition `a*` `a+` `a?`, capture groups `( … )`, `.` for any one character,
-and escapes `\( \) \| \* \+ \? \, \. \\`.
-
-```poly
-let engine = re::compile("(a|b)+c".to_string()).unwrap();
-let found = engine.re_search("xxabbcxx".to_string()).unwrap();
+let number = re::compile("-?[0-9]+".to_string()).unwrap();
+let found = number.find("-2048".to_string()).unwrap();
 match found {
-    Some(hit) => {
-        println!("{}..{} {}", hit.start(), hit.end(), hit.text("xxabbcxx".to_string()));
-        match hit.group(1, "xxabbcxx".to_string()) {
-            Some(text) => { println!("group 1 = {}", text); }
-            None => { println!("group 1 did not take part"); }
-        }
-    }
+    Some(hit) => { println!("{} at {}", hit.text("-2048".to_string()), hit.start()); }
     None => { println!("no match"); }
 }
 ```
 
-`re::compile` answers `Result<Regex, String>`. The error string starts with its
-kind: `compile:` for a pattern the parser refuses (an unclosed group, an
-unopened one, a repetition with nothing to repeat, a trailing backslash, an
-escape of a character that is not a metacharacter), and `invalid:` for an
-argument that is wrong before any matching starts (a negative split limit, a
-step budget below 1000). `runtime:` is reserved for the step budget, and it is
-the only error a *match* can raise.
+### What a pattern may say
 
-What the engine answers, and why:
+- Literal characters, and the escapes `\( \) \[ \] \| \* \+ \? \, \. \\ \^ \$ \-`.
+  A backslash before anything else is a `compile:` error rather than a silent
+  literal, so a typo shows up where it is written.
+- Concatenation, alternative `a|b`, repetition `a*` `a+` `a?`, and the lazy
+  forms `a*?` `a+?` `a??`, which give back one character at a time instead of
+  the longest run.
+- Capture groups `( … )`. Numbering is by opening paren, left to right. `()`
+  is an empty node: it captures an empty string and emits no instruction.
+- One-character wildcard `.`, which matches a newline too.
+- Character classes `[abc]`, `[a-z0-9_]`, and negation `[^0-9]`. Ranges are
+  checked when the pattern is read, so `[z-a]` is a `compile:` error and not a
+  class that silently matches nothing; `]` first and a trailing `-` are
+  literals, and an empty `[]` is refused.
+- Anchors `^` and `$`.
 
-- `re_match` is anchored at position 0, `re_search` is not. Both return
-  `Result<Option<Match>, String>`, so a failed match and a runaway pattern are
-  different answers rather than the same `None`.
+### Flags
+
+`re::compile_with_flags(pattern, flags)` takes a word built from
+`re::flag_case_insensitive()` (1) and `re::flag_multiline()` (2);
+
+```poly
+let engine = re::compile_with_flags("[a-c]+".to_string(), re::flag_case_insensitive()).unwrap();
+println!("{}", engine.find("xxABCyy".to_string()).unwrap().unwrap().text("xxABCyy".to_string()));
+```
+
+- `flag_case_insensitive()` folds literal characters as the pattern is read, and
+  folds both sides of a class test as it matches.
+- `flag_multiline()` makes `^` and `$` mean "just after a newline" and "just
+  before one" instead of the ends of the subject.
+- There is no `s`/dotall flag: `.` matches a newline with or without flags, and
+  that predates the flag word, so a flag that changed nothing would be a trap.
+- A flag word with an unknown bit is `compile: unknown flag bits; use
+  flag_case_insensitive() and flag_multiline()`, and a negative one is refused
+  by name.
+
+### The surface
+
+Compile: `compile(pattern)`, `compile_with(pattern, flags, budget)`,
+`compile_with_flags(pattern, flags)`, `compile_with_budget(pattern, budget)`.
+Each answers `Result<Regex, String>`. `escape(text)` quotes a literal string for
+use as a pattern, and `is_valid(pattern)` answers the same question as compiling
+without keeping the `Regex`.
+
+On `Regex`: `is_match(text)`, `re_match(text)` (anchored at position 0),
+`re_search(text)` and its alias `find(text)` (leftmost match anywhere),
+`find_all(text)` (`Vec<Match>`), `find_iter(text)` (`Vec<(i64, i64)>` start/end
+pairs, no `Match` objects), `split(text, Option<i64>)`, `split_n(text, n)`,
+`sub(text, repl, Option<i64> count)`, `sub_first(text, repl)`,
+`sub_all(text, repl)`, `pattern()`, `flags()`, `group_count()` and
+`debug_dump()`.
+
+On `Match`: `start`, `end`, `length`, `text(source)`, `group(index, source)`
+(`Option<String>`), `groups(source)` (`Vec<Option<String>>`, index 0 is the whole
+match), `group_count`, `group_start`/`group_end` (`-1` when the group did not
+take part), and `describe(source)`, one line naming the span and the groups.
+
+### What the answers mean
+
+- `re_match` is anchored at position 0, `re_search`/`find` are not. All of them
+  return `Result<Option<Match>, String>`, so a failed match and a runaway pattern
+  are different answers rather than the same `None`.
 - The match is the leftmost one, and inside one start position `*`, `+` and `?`
   are greedy with backtracking: `a+a` on `"aaa"` matches all three characters.
   `a|ab` on `"ab"` matches `"a"`, because the first branch that succeeds at the
   leftmost position wins; a longer branch does not win for being longer.
-- `.` matches any one character, newline included, and every index in this
-  module counts characters, not bytes: `..` on `"日本"` is a two-character match.
-- `find_all`, `split`, `sub_first` and `sub_all` all step one character forward
-  when a match is zero-width, so `a*` on `"ba"` reports matches at `(0,0)`,
-  `(1,2)`, `(2,2)` instead of looping at one position.
+- Every index in this module counts characters, not bytes: `..` on `"日本"` is a
+  two-character match.
+- Without `flag_multiline()`, `$` is the end of the subject and nothing else:
+  `a$` does not match `"a\n"`, which is the one place this engine is stricter
+  than Python's `re`.
+- `find_all`, `split`, `sub` and friends step one character forward when a match
+  is zero-width, so `a*` on `"ba"` reports matches at `(0,0)`, `(1,2)`, `(2,2)`
+  instead of looping at one position.
 - `split(text, max_split)` counts cuts, not pieces: `max_split = 2` on
   `"a,b,c,d"` gives three pieces, `["a", "b", "c,d"]`, and a limit of `0` gives
-  the text back unchanged. `Option` is `None` for no limit.
-- A replacement string expands `$0`..`$9` to a group's text. `$` before a
-  non-digit, and a number past the last group, stay literal rather than
-  expanding to nothing — a mistake in a replacement should be visible.
-- `Match` reports `start`, `end`, `length`, `text(source)`, `group_count`, and
-  per group `group(index, source)` (`Option<String>`), `group_start` and
-  `group_end` (`-1` when the group did not take part).
+  the text back unchanged; `Option` is `None` for no limit. `split_n` is the
+  same call with a plain `i64`.
+- `sub(text, repl, Some(n))` replaces at most `n` matches; `sub_first` is
+  `Some(1)` and `sub_all` is `None`. A replacement string expands `$0`..`$9` to
+  a group's text. `$` before a non-digit, and a number past the last group, stay
+  literal rather than expanding to nothing — a mistake in a replacement should
+  be visible.
 - The engine guards against a pattern that can match the empty string forever:
   `(a*)*` on a subject with no `a` would loop, so a step budget (2,000,000 by
-  default) turns it into `runtime:`. `compile_with_budget(pattern, budget)`
-  sets a smaller one; nothing else about matching changes.
+  default) turns it into `runtime:`. The budget is per operation, not per start
+  position: one `re_search` over a long subject may spend the whole budget, and
+  a search that fails late still costs what it walked. `compile_with_budget`
+  sets a smaller one; a budget below 1,000 is refused as `invalid:`.
 
-What is deliberately absent: character classes `[a-z]` and the anchors `^` and
-`$` (`re-1`), named groups and backreferences (`re-2`), and flags such as
-case-insensitive matching (`re-3`) — see `docs/skipped-items.md`.
+### What is deliberately absent
+
+Named groups and backreferences (`re-2`), counted repetition `{n,m}`, lookaround,
+the shorthand classes `\d \w \s`, POSIX classes, and case folding outside ASCII.
+Each would need a representation this engine does not have yet, and the list is
+in `docs/skipped-items.md`.
+
+The reference lane rewrites every `x.find(y)` to one helper before it knows the
+receiver's type, so `Regex::find` relies on that helper handing a non-`str`
+receiver back to its own method; `String::find` keeps its `Option<i64>`-of-bytes
+answer either way. `tests/test_stdlib_re.py` pins both directions.
 
 Lane status: the reference (Python) lane today, and the reason is the language
 surface, not a seam — `re` has none. The Zig backend refuses `Vec::clone`

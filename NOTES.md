@@ -9458,3 +9458,69 @@ Both paths now go through a check. Fixed arrays call `pg_check_index(3LL, i)`;
 `Vec` indexing always calls its per-instantiation `<name>_index`. A literal that
 is provably inside a fixed array keeps the direct spelling, because that one is
 checked by the length in its own type.
+
+## Classes, anchors and a flag word: `std:re` v0.2
+
+The two review lists for `std:re` were worked in one pass, so the engine now
+reads a class (`[abc]`, `[a-z0-9_]`, `[^0-9]`), both anchors (`^`, `$`), the
+lazy repeats (`a*?`, `a+?`, `a??`), and a flag word that carries
+case-insensitivity and multiline mode. Every change kept the v0.1 program shape,
+which is why the old tests needed no edits.
+
+**How the set travels.** A class is not one character, so `ReToken`, `ReNode`
+and `ReInst` each grew three fields — `los`, `his`, `neg` — and a tokenizer pass
+(`re_scan_class`) turns `[...]` into a range list before the parser ever sees
+it. Ranges are validated there, not at match time: `[z-a]` is a `compile:`
+error, and an empty `[]` is refused by name instead of becoming a class that
+matches nothing. Matching is one instruction (`op 7`) that walks the range list,
+trying the folded character too when the flag word asks for it.
+
+**How the flag word travels.** It is not a parse-time rewrite: a class has no
+single character to fold, and `^`/`$` only mean "line edge" if the machine knows
+what a line is. So `Regex` carries `flag_bits`, the builder stamps it into every
+character instruction, and `op 8`/`op 9` consult it for `^` and `$`. An unknown
+bit is refused at compile time with the names of the two flags that exist.
+Deliberately no `s`/dotall flag: `.` has always matched a newline here, so a
+flag that changed nothing would be a trap. `$` without multiline is the end of
+the subject and nothing else, which is the one place this engine is stricter
+than Python's `re` (`a$` does not match `"a\n"`); the tests pin both readings.
+
+**Three cost bugs, one of them semantics.** The review called these "真 bug", and
+the second one changed an answer, not just a constant:
+
+- the budget was created per starting position, so a `re_search` over a long
+  subject could spend the whole budget at every position — a scan could not be
+  bounded at all. `ReVm::steps` now lives for the whole operation, `vm()` is
+  built once per call, and the tests pin both readings: `(a*)*` still stops with
+  `runtime:`, and a 400-character subject still scans inside one budget;
+- `compile_with_budget` cloned the whole program per attempt, and `slice_chars`
+  rebuilt the tail of the subject one character at a time. Both are now one
+  clone per operation and one pass, with `&Vec<char>` passed down instead of a
+  fresh `Vec<char>` per call. The `&Vec<char>` parameter that v0.1 could not
+  index (see the section above) indexes today, so the workaround that shaped
+  v0.1 is no longer needed at the leaf;
+- `kind == 8` (the empty group) emitted a `jump` to the next instruction. It
+  emits nothing now, and `debug_dump("()")` walks the four saves and `match`
+  with no jump between them.
+
+**`find` was already taken, by a name rewrite.** The reference lane lowers every
+`x.find(y)` to `_string_find` while translating, before any type is known — an
+untyped `let r = re::compile(..).unwrap()` has no type there at all. So
+`Regex::find` compiled and then failed at run time with `'<' not supported ...
+'_Result'`, because `_string_find` does `position < 0` on a `_Result`. Fixing it
+by type would mean teaching that rewrite to wait for inference it does not have;
+instead the helper now answers for `str` and hands any other receiver back to its
+own `find`. `String::find` keeps its `Option<i64>`-of-bytes answer either way,
+and `tests/test_stdlib_re.py` pins a string `find`, a struct's own `find` and
+`Regex::find` in one module that includes `std:re`.
+
+The same class of trap as the field/method collision above showed up twice more:
+`Match` had both a `groups` field and a `groups()` method, so the dataclass gave
+the field a default and the call resolved to the `int`; the test caught it with
+`'int' object is not callable`. The fields are now `group_total` and `flag_bits`,
+with `groups()` and `flags()` as the methods, and the rule is written down here
+because the compiler still does not refuse the pair at `check` time.
+
+Lane status is unchanged and now measured again: c99 refuses `Vec<ReToken>`
+("supported: i64/f64/bool/String scalars, …"), and zig refuses `Vec::clone`
+(`E008`). Neither is about `re`; both are the `Vec` gaps the other modules meet.

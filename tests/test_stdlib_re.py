@@ -325,3 +325,331 @@ def test_is_match_answers_without_a_match_object(pattern):
     assert pattern("a+").is_match("baa").unwrap() is True
     assert pattern("a+").is_match("bbb").unwrap() is False
     assert pattern("abc").is_match("xxabc").unwrap() is True
+
+
+# -- character classes ----------------------------------------------------
+
+
+def test_a_class_matches_any_of_its_characters(pattern):
+    assert hit(pattern, "[abc]+", "cab").length() == 3
+    assert match(pattern, "[abc]+", "xyz").is_none()
+
+
+def test_a_class_range_is_inclusive(pattern):
+    assert hit(pattern, "[a-z]+", "abc123").text("abc123") == "abc"
+    sized = pattern("[0-9]+")
+    assert sized.find_all("a12b345").unwrap().__len__() == 2
+
+
+def test_a_class_can_hold_several_ranges(pattern):
+    assert hit(pattern, "[a-c0-9_]+", "ab9_").length() == 4
+    assert match(pattern, "[a-c0-9_]+", "-").is_none()
+
+
+def test_a_negated_class_matches_everything_else(pattern):
+    assert search(pattern, "[^0-9]+", "12ab34").unwrap().text("12ab34") == "ab"
+    # A negated class rejects the newline the way any other character is
+    # rejected only when it is listed; here it is not a digit, so it matches.
+    assert hit(pattern, "[^0-9]", "\n").length() == 1
+
+
+def test_a_class_sees_one_character_not_a_string(pattern):
+    assert hit(pattern, "[abc]", "b").length() == 1
+
+
+def test_a_dash_at_the_edge_of_a_class_is_a_literal(pattern):
+    assert hit(pattern, "[a-]", "-").length() == 1
+    assert hit(pattern, "[a-]", "a").length() == 1
+    assert match(pattern, "[a-]", "b").is_none()
+
+
+def test_a_class_may_escape_its_own_brackets(pattern):
+    assert hit(pattern, r"[\]]", "]").length() == 1
+    assert hit(pattern, r"[\[]", "[").length() == 1
+
+
+def test_a_class_with_a_quantifier_repeats_as_a_whole(pattern):
+    assert hit(pattern, "[0-9][0-9]*", "42").length() == 2
+    assert hit(pattern, "([ab])+c", "abc").length() == 3
+
+
+def test_an_unterminated_class_is_refused(re_module):
+    assert "unterminated" in compile_error(re_module, "[abc")
+
+
+def test_an_empty_class_is_refused(re_module):
+    assert "empty character class" in compile_error(re_module, "[]")
+
+
+def test_a_backwards_class_range_is_refused(re_module):
+    assert "backwards" in compile_error(re_module, "[z-a]")
+
+
+def test_a_stray_closing_bracket_is_refused(re_module):
+    assert "without a matching" in compile_error(re_module, "a]b")
+
+
+# -- anchors --------------------------------------------------------------
+
+
+def test_a_caret_ties_the_match_to_the_start(pattern):
+    assert hit(pattern, "^abc", "abc").length() == 3
+    assert search(pattern, "^abc", "xabc").is_none()
+
+
+def test_a_dollar_ties_the_match_to_the_end(pattern):
+    assert hit(pattern, "abc$", "abc").length() == 3
+    assert search(pattern, "abc$", "abcx").is_none()
+    assert search(pattern, "^abc$", "abc").is_some()
+    assert search(pattern, "^abc$", "abcd").is_none()
+
+
+def test_end_of_subject_means_after_a_trailing_newline_too(pattern):
+    # `$` without the multiline flag is the end of the subject, so a subject
+    # ending in a newline does not match `abc$` — the newline is the last
+    # character. Python lets `$` match before a final newline; this engine does
+    # not, and the difference is on purpose: `$` means one thing everywhere.
+    assert search(pattern, "abc$", "abc\n").is_none()
+
+
+def test_an_anchor_in_the_middle_can_never_match(pattern):
+    assert search(pattern, "a^b", "ab").is_none()
+
+
+def test_an_anchor_cannot_be_repeated(re_module):
+    assert "anchor cannot be repeated" in compile_error(re_module, "^*")
+
+
+# -- lazy repetition ------------------------------------------------------
+
+
+def test_a_lazy_star_takes_as_little_as_it_can(pattern):
+    assert hit(pattern, "a.*?b", "a1b2b").text("a1b2b") == "a1b"
+    assert hit(pattern, "a.*b", "a1b2b").text("a1b2b") == "a1b2b"
+
+
+def test_a_lazy_plus_takes_one_repetition_first(pattern):
+    assert hit(pattern, "a+?", "aaa").length() == 1
+
+
+def test_a_lazy_question_prefers_the_empty_branch(pattern):
+    assert hit(pattern, "ab??", "ab").text("ab") == "a"
+    assert hit(pattern, "ab?c", "abc").text("abc") == "abc"
+
+
+def test_a_lazy_repetition_still_backtracks(pattern):
+    # `a.*?b` has to keep consuming until a `b` appears; laziness is a
+    # preference, not a refusal to match.
+    assert hit(pattern, "a.*?b", "axxxb").text("axxxb") == "axxxb"
+
+
+# -- flags ----------------------------------------------------------------
+
+
+def test_case_insensitive_matches_either_case(pattern, re_module):
+    engine = re_module["compile_with_flags"](
+        "abc", re_module["flag_case_insensitive"]()
+    )
+    assert engine.unwrap().is_match("ABC").unwrap() is True
+    assert engine.unwrap().is_match("AbC").unwrap() is True
+    assert pattern("abc").is_match("ABC").unwrap() is False
+
+
+def test_case_insensitive_folds_a_class(pattern, re_module):
+    engine = re_module["compile_with_flags"](
+        "[a-z]+", re_module["flag_case_insensitive"]()
+    )
+    assert engine.unwrap().find_all("ABC").unwrap()[0].text("ABC") == "ABC"
+
+
+def test_multiline_lets_anchors_sit_on_a_line_boundary(re_module):
+    flags = re_module["flag_multiline"]()
+    engine = re_module["compile_with_flags"]("^b$", flags).unwrap()
+    assert engine.is_match("a\nb\nc").unwrap() is True
+    strict = re_module["compile"]("^b$").unwrap()
+    assert strict.is_match("a\nb\nc").unwrap() is False
+
+
+def test_an_unknown_flag_bit_is_refused(re_module):
+    result = re_module["compile_with_flags"]("a", 8)
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("invalid:")
+
+
+def test_a_negative_flag_word_is_refused(re_module):
+    result = re_module["compile_with_flags"]("a", -1)
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("invalid:")
+
+
+def test_the_flag_word_survives_compilation(re_module):
+    flags = re_module["flag_case_insensitive"]()
+    engine = re_module["compile_with_flags"]("a", flags).unwrap()
+    assert engine.flags() == flags
+
+
+# -- escape and is_valid --------------------------------------------------
+
+
+def test_escape_turns_text_into_a_literal_pattern(re_module, pattern):
+    escaped = re_module["escape"]("a.b(c)[d]^$\\")
+    assert escaped == "a\\.b\\(c\\)\\[d\\]\\^\\$\\\\"
+    engine = pattern(escaped)
+    assert engine.is_match("a.b(c)[d]^$\\").unwrap() is True
+    assert engine.is_match("axb").unwrap() is False
+
+
+def test_escape_leaves_ordinary_text_alone(re_module):
+    # Letters, digits, spaces and a comma are not syntax, so they pass through.
+    assert re_module["escape"]("abc123 ,") == "abc123 ,"
+    # `-` only means "range" inside a class, but it is escaped anyway: the
+    # round trip has to hold wherever the text is pasted, including a class.
+    assert re_module["escape"]("a-b") == "a\\-b"
+
+
+def test_is_valid_answers_without_an_engine(re_module):
+    assert re_module["is_valid"]("(a|b)+") is True
+    assert re_module["is_valid"]("(a") is False
+    assert re_module["is_valid"]("[z-a]") is False
+
+
+# -- find, groups, describe ----------------------------------------------
+
+
+def test_find_is_re_search_under_its_usual_name(pattern):
+    found = pattern("b+").find("abbc").unwrap()
+    assert found.unwrap().text("abbc") == "bb"
+    assert pattern("z").find("abc").unwrap().is_none()
+
+
+def test_groups_returns_every_capture_at_once(pattern):
+    found = hit(pattern, "(a)(b)?", "a")
+    groups = found.groups("a")
+    assert len(groups) == 2
+    assert groups[0].unwrap() == "a"
+    assert groups[1].is_none()
+
+
+def test_describe_names_what_matched_and_where(pattern):
+    found = hit(pattern, "(a)(b)", "ab")
+    assert found.describe("ab") == "match 'ab' at 0..2, 2 groups"
+    assert hit(pattern, "ab", "ab").describe("ab") == "match 'ab' at 0..2"
+
+
+# -- split_n, find_iter, sub with a count --------------------------------
+
+
+def test_split_n_is_split_with_a_number(pattern):
+    assert pattern(",").split_n("a,b,c", 1).unwrap() == ["a", "b,c"]
+    assert pattern(",").split_n("a,b,c", 0).unwrap() == ["a,b,c"]
+    assert pattern(",").split_n("a,b,c", -1).is_err()
+
+
+def test_find_iter_reports_positions_without_groups(pattern):
+    assert pattern("a|b").find_iter("abc").unwrap() == [(0, 1), (1, 2)]
+    assert pattern("z").find_iter("abc").unwrap() == []
+
+
+def test_sub_with_a_count_stops_after_that_many(pattern):
+    assert pattern("a").sub("aaaa", "x", _Option.some(2)).unwrap() == "xxaa"
+    assert pattern("a").sub("aaaa", "x", _Option.some(0)).unwrap() == "aaaa"
+    assert pattern("a").sub("aaaa", "x", _Option.none()).unwrap() == "xxxx"
+    assert pattern("a").sub("aaaa", "x", _Option.some(-1)).is_err()
+
+
+def test_sub_first_and_sub_all_still_agree_with_sub(pattern):
+    assert (
+        pattern("a").sub_first("aa", "x").unwrap()
+        == pattern("a").sub("aa", "x", _Option.some(1)).unwrap()
+    )
+    assert (
+        pattern("a").sub_all("aa", "x").unwrap()
+        == pattern("a").sub("aa", "x", _Option.none()).unwrap()
+    )
+
+
+# -- pattern and debug_dump ----------------------------------------------
+
+
+def test_pattern_answers_what_was_compiled(pattern):
+    assert pattern("(a|b)+c").pattern() == "(a|b)+c"
+
+
+def test_an_empty_node_emits_no_instruction(pattern):
+    # `()` matches nothing and consumes nothing, so it must not cost a jump:
+    # the program is save, save, match and nothing else.
+    dump = pattern("()").debug_dump()
+    assert "jump" not in dump
+    assert dump == (
+        "0: save 0 -> 1\n1: save 2 -> 2\n2: save 3 -> 3\n3: save 1 -> 4\n4: match"
+    )
+
+
+def test_debug_dump_shows_the_program(pattern):
+    dump = pattern("a|b").debug_dump()
+    assert "0: save 0 -> 1" in dump
+    assert "split" in dump
+    assert "char 'a'" in dump
+    assert "match" in dump
+
+
+def test_debug_dump_shows_a_class(pattern):
+    dump = pattern("[a-c0-9]").debug_dump()
+    assert "class [a-c0-9]" in dump
+
+
+# -- the budget covers the whole operation -------------------------------
+
+
+def test_the_budget_is_spent_per_operation_not_per_position(re_module):
+    # `(a*)*` on "b" burns the whole budget at position 0; scanning a longer
+    # subject must not multiply that by its length, it must stop at the first
+    # position that runs out.
+    engine = re_module["compile_with_budget"]("(a*)*", 20000).unwrap()
+    result = engine.find_all("b" * 40)
+    assert result.is_err()
+    assert str(result.unwrap_err()).startswith("runtime:")
+
+
+def test_a_long_subject_scans_without_hitting_the_budget(pattern):
+    subject = "z" * 400
+    assert pattern("q").find_all(subject).unwrap() == []
+    assert pattern("z+").find_all(subject).unwrap()[0].length() == 400
+
+
+def test_find_still_means_string_find_and_a_struct_find(tmp_path):
+    """`Regex::find` must not steal `String::find` or a struct's own `find`.
+
+    The reference lane lowers every `x.find(y)` to one helper, because an
+    untyped receiver (`let r = re::compile(..).unwrap()`) carries no type at
+    translation time. The helper therefore answers `str` itself and hands any
+    other receiver back to the method the program wrote; both directions are
+    pinned here, in a module that also includes `std:re`.
+    """
+    program = tmp_path / "find.poly"
+    program.write_text(
+        'include!("std:re");\n'
+        "\n"
+        "struct Shelf {\n"
+        "    at: i64,\n"
+        "}\n"
+        "\n"
+        "impl Shelf {\n"
+        "    fn find(&self, delta: i64) -> i64 {\n"
+        "        return self.at + delta;\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "fn main() -> i64 {\n"
+        '    let text = "hello world".to_string();\n'
+        '    let at = text.find("world").unwrap();\n'
+        "    let shelf = Shelf { at: 40 };\n"
+        "    let shifted = shelf.find(2);\n"
+        '    let engine = re::compile("o".to_string()).unwrap();\n'
+        "    let found = engine.find(text).unwrap();\n"
+        "    return at + shifted + found.unwrap().start();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    module = compile_rust(load_program(program))
+    assert module["main"]() == 6 + 42 + 4
