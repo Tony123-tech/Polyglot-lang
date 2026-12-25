@@ -7,7 +7,10 @@
 // underneath stays a thin translation of five verbs and a fake can stand in for
 // it in a test.
 //
-// The seam is eighteen calls, each `Result`-shaped:
+// The core seam verbs are listed below; the expanded seam also takes lookup
+// strategies, reports capabilities, and handles cookies, storage, window
+// geometry, element state, alerts, frames and windows. Every call is
+// `Result`-shaped:
 //
 //   __selenium_open(kind, headless, width, height, timeout_ms, proxy)
 //       -> Result<i64, String>            a browser slot
@@ -48,16 +51,15 @@
 // What this version deliberately does not do, each stated so nothing here is
 // read as more than it is:
 //
-//   * one selector language only, CSS. XPath, link text and tag names are
-//     absent (`sel-1`), so `wait_for_css` is the only lookup;
-//   * a batch lookup is a snapshot: `query_all_css` waits for the first match
-//     and returns what existed at that moment, so a page that appends rows
-//     while it runs yields the rows present at the first one;
+//   * a batch lookup is a snapshot: `query_all_css` and `find_all` wait for the
+//     first match and return what existed at that moment, so a page that
+//     appends rows while it runs yields the rows present at the first one;
 //   * `execute_js` returns text, not a value of its own type: a script result is
 //     a value of unknown type and the language has no `Any`, so a string comes
 //     back as-is, `null` as "", and anything else as JSON for `std:json_text`;
-//   * no frames, no alerts, no tab switching (`sel-3`);
 //   * chrome, firefox and edge only; safari is not in the list (`sel-4`);
+//   * frames are switched by index, and window handles are opaque strings —
+//     both are handles, not live objects the language can inspect;
 //   * the reference lane only — the seam lives in `backends/python/translator.py`
 //     and nowhere else, and `selenium` is an optional host package, so a program
 //     that includes this module still compiles on a machine with no browser.
@@ -110,6 +112,108 @@ fn sl_lower(text: String) -> String {
 
 fn sl_is_supported(kind: String) -> bool {
     kind == "chrome" || kind == "firefox" || kind == "edge"
+}
+
+fn sl_contains(text: String, needle: String) -> bool {
+    if needle.len() == 0 {
+        return true;
+    }
+    let chars = text.chars();
+    let wanted = needle.chars();
+    if wanted.len() > chars.len() {
+        return false;
+    }
+    let mut index: i64 = 0;
+    while index <= chars.len() as i64 - wanted.len() as i64 {
+        let mut matched = true;
+        let mut offset: i64 = 0;
+        while offset < wanted.len() as i64 {
+            if chars[(index + offset) as usize] != wanted[offset as usize] {
+                matched = false;
+                offset = wanted.len() as i64;
+            } else {
+                offset = offset + 1;
+            }
+        }
+        if matched {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn sl_split_lines(text: String) -> Vec<String> {
+    let chars = text.chars();
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut index: i64 = 0;
+    while index < chars.len() as i64 {
+        let piece = chars[index as usize];
+        if piece == '\n' {
+            out.push(current);
+            current = String::new();
+        } else {
+            current = current + piece.to_string();
+        }
+        index = index + 1;
+    }
+    if current.len() > 0 {
+        out.push(current);
+    }
+    return out;
+}
+
+// -- lookup strategies ----------------------------------------------------
+
+// One lookup strategy: a name (`css`, `xpath`, ...) and the value to look for.
+// The seam takes the strategy as a value, so one code path handles every
+// strategy instead of one function per selector language.
+pub struct By {
+    strategy: String,
+    value: String,
+}
+
+impl By {
+    pub fn css(value: String) -> By {
+        return By { strategy: "css".to_string(), value: value };
+    }
+
+    pub fn xpath(value: String) -> By {
+        return By { strategy: "xpath".to_string(), value: value };
+    }
+
+    pub fn link_text(value: String) -> By {
+        return By { strategy: "link_text".to_string(), value: value };
+    }
+
+    pub fn partial_link_text(value: String) -> By {
+        return By { strategy: "partial_link_text".to_string(), value: value };
+    }
+
+    pub fn tag_name(value: String) -> By {
+        return By { strategy: "tag_name".to_string(), value: value };
+    }
+
+    pub fn name(value: String) -> By {
+        return By { strategy: "name".to_string(), value: value };
+    }
+
+    pub fn class_name(value: String) -> By {
+        return By { strategy: "class_name".to_string(), value: value };
+    }
+
+    pub fn id(value: String) -> By {
+        return By { strategy: "id".to_string(), value: value };
+    }
+
+    pub fn strategy_name(&self) -> String {
+        return self.strategy.clone();
+    }
+
+    pub fn selector_value(&self) -> String {
+        return self.value.clone();
+    }
 }
 
 // -- configuration --------------------------------------------------------
@@ -551,6 +655,219 @@ impl Browser {
         return __selenium_current_url(self.slot);
     }
 
+    // -- strategy-based lookups -------------------------------------------
+    pub fn find(&self, by: By) -> Result<Element, String> {
+        return sl_find(self.slot, by, self.default_timeout_sec);
+    }
+
+    pub fn find_within(&self, by: By, timeout_sec: i64) -> Result<Element, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_find(self.slot, by, timeout_sec);
+    }
+
+    pub fn find_all(&self, by: By) -> Result<Vec<Element>, String> {
+        return sl_find_all(self.slot, by, self.default_timeout_sec);
+    }
+
+    pub fn find_all_within(&self, by: By, timeout_sec: i64) -> Result<Vec<Element>, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_find_all(self.slot, by, timeout_sec);
+    }
+
+    pub fn find_or_empty(&self, by: By) -> Result<Vec<Element>, String> {
+        let strategy = by.strategy_name().trim().to_string();
+        let value = by.selector_value().trim().to_string();
+        if value.len() == 0 {
+            return Err("invalid: the selector is empty".to_string());
+        }
+        match __selenium_find_all(self.slot, strategy.clone(), value.clone(), self.default_timeout_sec * 1000) {
+            Ok(handles) => {
+                return Ok(sl_elements_from_handles(handles, value, self.default_timeout_sec));
+            }
+            Err(problem) => {
+                if error_kind(problem.clone()) == "timeout" {
+                    let empty: Vec<Element> = Vec::new();
+                    return Ok(empty);
+                }
+                return Err(problem);
+            }
+        }
+    }
+
+    // -- capabilities -------------------------------------------------------
+    pub fn capabilities(&self) -> Result<String, String> {
+        return __selenium_capabilities(self.slot);
+    }
+
+    pub fn supports(&self, feature: String) -> bool {
+        let wanted = feature.trim().to_string();
+        match __selenium_capabilities(self.slot) {
+            Ok(caps) => {
+                for item in sl_split_lines(caps.replace(",", "\n")) {
+                    if item.trim() == wanted {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            Err(_problem) => {
+                return false;
+            }
+        }
+    }
+
+    // -- cookies ------------------------------------------------------------
+    pub fn cookies(&self) -> Result<String, String> {
+        return __selenium_get_cookies(self.slot);
+    }
+
+    pub fn add_cookie(&self, name: String, value: String) -> Result<(), String> {
+        if name.trim().len() == 0 {
+            return Err("invalid: the cookie name is empty".to_string());
+        }
+        return __selenium_add_cookie(self.slot, name, value);
+    }
+
+    pub fn delete_cookie(&self, name: String) -> Result<(), String> {
+        if name.trim().len() == 0 {
+            return Err("invalid: the cookie name is empty".to_string());
+        }
+        return __selenium_delete_cookie(self.slot, name);
+    }
+
+    pub fn delete_all_cookies(&self) -> Result<(), String> {
+        return __selenium_delete_all_cookies(self.slot);
+    }
+
+    // -- storage ------------------------------------------------------------
+    pub fn local_storage_get(&self, key: String) -> Result<String, String> {
+        if key.trim().len() == 0 {
+            return Err("invalid: the storage key is empty".to_string());
+        }
+        return __selenium_get_storage(self.slot, "local".to_string(), key);
+    }
+
+    pub fn local_storage_set(&self, key: String, value: String) -> Result<(), String> {
+        if key.trim().len() == 0 {
+            return Err("invalid: the storage key is empty".to_string());
+        }
+        return __selenium_set_storage(self.slot, "local".to_string(), key, value);
+    }
+
+    pub fn local_storage_remove(&self, key: String) -> Result<(), String> {
+        if key.trim().len() == 0 {
+            return Err("invalid: the storage key is empty".to_string());
+        }
+        return __selenium_remove_storage(self.slot, "local".to_string(), key);
+    }
+
+    pub fn session_storage_get(&self, key: String) -> Result<String, String> {
+        if key.trim().len() == 0 {
+            return Err("invalid: the storage key is empty".to_string());
+        }
+        return __selenium_get_storage(self.slot, "session".to_string(), key);
+    }
+
+    pub fn session_storage_set(&self, key: String, value: String) -> Result<(), String> {
+        if key.trim().len() == 0 {
+            return Err("invalid: the storage key is empty".to_string());
+        }
+        return __selenium_set_storage(self.slot, "session".to_string(), key, value);
+    }
+
+    pub fn session_storage_remove(&self, key: String) -> Result<(), String> {
+        if key.trim().len() == 0 {
+            return Err("invalid: the storage key is empty".to_string());
+        }
+        return __selenium_remove_storage(self.slot, "session".to_string(), key);
+    }
+
+    // -- window geometry ----------------------------------------------------
+    pub fn window_rect(&self) -> Result<Vec<i64>, String> {
+        return __selenium_window_rect(self.slot);
+    }
+
+    pub fn set_window_rect(&self, x: i64, y: i64, width: i64, height: i64) -> Result<(), String> {
+        if width <= 0 || height <= 0 {
+            return Err("invalid: window width and height must be positive".to_string());
+        }
+        return __selenium_set_window_rect(self.slot, x, y, width, height);
+    }
+
+    pub fn maximize_window(&self) -> Result<(), String> {
+        return __selenium_maximize_window(self.slot);
+    }
+
+    // -- alerts, frames and windows ----------------------------------------
+    pub fn alert(&self) -> Alert {
+        return Alert { slot: self.slot };
+    }
+
+    pub fn frame_count(&self) -> Result<i64, String> {
+        return __selenium_frame_count(self.slot);
+    }
+
+    pub fn switch_to_frame(&self, index: i64) -> Result<Frame, String> {
+        if index < 0 {
+            return Err("invalid: the frame index cannot be negative".to_string());
+        }
+        let frame_handle = __selenium_switch_frame(self.slot, index)?;
+        return Ok(Frame {
+            browser_slot: self.slot,
+            index: frame_handle,
+            timeout_sec: self.default_timeout_sec,
+        });
+    }
+
+    pub fn switch_to_default_content(&self) -> Result<(), String> {
+        return __selenium_default_content(self.slot);
+    }
+
+    pub fn switch_to_parent_frame(&self) -> Result<(), String> {
+        return __selenium_parent_frame(self.slot);
+    }
+
+    pub fn window_handles(&self) -> Result<Vec<WindowHandle>, String> {
+        let text = __selenium_window_handles(self.slot)?;
+        let mut out: Vec<WindowHandle> = Vec::new();
+        for item in sl_split_lines(text) {
+            out.push(WindowHandle { id: item });
+        }
+        return Ok(out);
+    }
+
+    pub fn current_window(&self) -> Result<WindowHandle, String> {
+        let id = __selenium_current_window(self.slot)?;
+        return Ok(WindowHandle { id: id });
+    }
+
+    pub fn switch_to_window(&self, window: WindowHandle) -> Result<(), String> {
+        if window.id.trim().len() == 0 {
+            return Err("invalid: the window handle is empty".to_string());
+        }
+        return __selenium_switch_window(self.slot, window.id);
+    }
+
+    pub fn new_tab(&self, url: String) -> Result<WindowHandle, String> {
+        let trimmed = url.trim().to_string();
+        if trimmed.len() > 0 && !(sl_starts_with(trimmed.clone(), "http://".to_string())
+            || sl_starts_with(trimmed.clone(), "https://".to_string())
+            || sl_starts_with(trimmed.clone(), "file://".to_string()))
+        {
+            return Err("unsupported: only http://, https:// and file:// urls are navigated to".to_string());
+        }
+        let id = __selenium_new_tab(self.slot, trimmed)?;
+        return Ok(WindowHandle { id: id });
+    }
+
+    pub fn close_window(&self) -> Result<(), String> {
+        return __selenium_close_window(self.slot);
+    }
+
     // Idempotent: an error path that closes before returning must not make a
     // later close fail, because that would punish defensive code.
     pub fn close_browser(&self) -> Result<(), String> {
@@ -627,6 +944,131 @@ impl Element {
             return Err("invalid: the timeout must be a positive number of seconds".to_string());
         }
         return sl_query_all_css_in(self.slot, selector, timeout_sec);
+    }
+}
+
+impl Element {
+    pub fn find(&self, by: By) -> Result<Element, String> {
+        return sl_find_in(self.slot, by, self.timeout_sec);
+    }
+
+    pub fn find_within(&self, by: By, timeout_sec: i64) -> Result<Element, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_find_in(self.slot, by, timeout_sec);
+    }
+
+    pub fn find_all(&self, by: By) -> Result<Vec<Element>, String> {
+        return sl_find_all_in(self.slot, by, self.timeout_sec);
+    }
+
+    pub fn find_all_within(&self, by: By, timeout_sec: i64) -> Result<Vec<Element>, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_find_all_in(self.slot, by, timeout_sec);
+    }
+
+    pub fn is_displayed(&self) -> Result<bool, String> {
+        return __selenium_element_is_displayed(self.slot);
+    }
+
+    pub fn is_enabled(&self) -> Result<bool, String> {
+        return __selenium_element_is_enabled(self.slot);
+    }
+
+    pub fn is_selected(&self) -> Result<bool, String> {
+        return __selenium_element_is_selected(self.slot);
+    }
+
+    pub fn tag_name(&self) -> Result<String, String> {
+        return __selenium_element_tag_name(self.slot);
+    }
+
+    pub fn rect(&self) -> Result<Vec<i64>, String> {
+        return __selenium_element_rect(self.slot);
+    }
+
+    pub fn hover(&self) -> Result<(), String> {
+        return __selenium_hover(self.slot);
+    }
+
+    pub fn double_click(&self) -> Result<(), String> {
+        return __selenium_double_click(self.slot);
+    }
+
+    pub fn submit(&self) -> Result<(), String> {
+        return __selenium_submit(self.slot);
+    }
+}
+
+// -- alerts, frames and windows -------------------------------------------
+
+pub struct Alert {
+    slot: i64,
+}
+
+impl Alert {
+    pub fn text(&self) -> Result<String, String> {
+        return __selenium_alert_text(self.slot);
+    }
+
+    pub fn accept(&self) -> Result<(), String> {
+        return __selenium_alert_accept(self.slot);
+    }
+
+    pub fn dismiss(&self) -> Result<(), String> {
+        return __selenium_alert_dismiss(self.slot);
+    }
+
+    pub fn send_keys(&self, text: String) -> Result<(), String> {
+        return __selenium_alert_send_keys(self.slot, text);
+    }
+}
+
+pub struct Frame {
+    browser_slot: i64,
+    index: i64,
+    timeout_sec: i64,
+}
+
+impl Frame {
+    pub fn frame_index(&self) -> i64 {
+        return self.index;
+    }
+
+    pub fn find(&self, by: By) -> Result<Element, String> {
+        return sl_find(self.browser_slot, by, self.timeout_sec);
+    }
+
+    pub fn find_within(&self, by: By, timeout_sec: i64) -> Result<Element, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_find(self.browser_slot, by, timeout_sec);
+    }
+
+    pub fn find_all(&self, by: By) -> Result<Vec<Element>, String> {
+        return sl_find_all(self.browser_slot, by, self.timeout_sec);
+    }
+
+    pub fn find_all_within(&self, by: By, timeout_sec: i64) -> Result<Vec<Element>, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        return sl_find_all(self.browser_slot, by, timeout_sec);
+    }
+
+}
+
+pub struct WindowHandle {
+    id: String,
+}
+
+impl WindowHandle {
+    pub fn handle_id(&self) -> String {
+        return self.id.clone();
     }
 }
 
@@ -770,4 +1212,52 @@ fn sl_screenshot(slot: i64) -> Result<Vec<u8>, String> {
 
 fn sl_close(slot: i64) -> Result<(), String> {
     return __selenium_quit(slot);
+}
+
+fn sl_find(slot: i64, by: By, timeout_sec: i64) -> Result<Element, String> {
+    let strategy = by.strategy_name().trim().to_string();
+    let value = by.selector_value().trim().to_string();
+    if value.len() == 0 {
+        return Err("invalid: the selector is empty".to_string());
+    }
+    let element_handle = __selenium_find(slot, strategy, value.clone(), timeout_sec * 1000)?;
+    return Ok(Element {
+        slot: element_handle,
+        selector: value,
+        timeout_sec: timeout_sec,
+    });
+}
+
+fn sl_find_all(slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Element>, String> {
+    let strategy = by.strategy_name().trim().to_string();
+    let value = by.selector_value().trim().to_string();
+    if value.len() == 0 {
+        return Err("invalid: the selector is empty".to_string());
+    }
+    let handles = __selenium_find_all(slot, strategy, value.clone(), timeout_sec * 1000)?;
+    return Ok(sl_elements_from_handles(handles, value, timeout_sec));
+}
+
+fn sl_find_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Element, String> {
+    let strategy = by.strategy_name().trim().to_string();
+    let value = by.selector_value().trim().to_string();
+    if value.len() == 0 {
+        return Err("invalid: the selector is empty".to_string());
+    }
+    let element_handle = __selenium_find_in(element_slot, strategy, value.clone(), timeout_sec * 1000)?;
+    return Ok(Element {
+        slot: element_handle,
+        selector: value,
+        timeout_sec: timeout_sec,
+    });
+}
+
+fn sl_find_all_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Element>, String> {
+    let strategy = by.strategy_name().trim().to_string();
+    let value = by.selector_value().trim().to_string();
+    if value.len() == 0 {
+        return Err("invalid: the selector is empty".to_string());
+    }
+    let handles = __selenium_find_all_in(element_slot, strategy, value.clone(), timeout_sec * 1000)?;
+    return Ok(sl_elements_from_handles(handles, value, timeout_sec));
 }

@@ -635,3 +635,286 @@ def test_real_seam_refuses_an_unknown_browser_without_starting_one(tmp_path) -> 
         "    }",
     )
     assert lines == ["unsupported"]
+
+
+# ---------------------------------------------------------------------------
+# Lookup strategies (By)
+# ---------------------------------------------------------------------------
+
+
+def test_by_constructors_carry_strategy_and_value(namespace) -> None:
+    By = namespace["By"]
+    for method, strategy in (
+        ("css", "css"),
+        ("xpath", "xpath"),
+        ("link_text", "link_text"),
+        ("partial_link_text", "partial_link_text"),
+        ("tag_name", "tag_name"),
+        ("name", "name"),
+        ("class_name", "class_name"),
+        ("id", "id"),
+    ):
+        by = getattr(By, method)("value")
+        assert by.strategy_name() == strategy
+        assert by.selector_value() == "value"
+
+
+def test_find_uses_the_strategy_seam(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    element = browser.find(By.css("#search")).unwrap()
+    assert element.get_text().unwrap() == "search box"
+    calls = [call for call in fake.calls if call[0] == "find"]
+    assert calls == [("find", 1, "css", "#search", 15000)]
+
+
+def test_find_forwards_xpath_to_the_seam(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    fake.elements["//a[@href]"] = "a link"
+    element = browser.find(By.xpath("//a[@href]")).unwrap()
+    assert element.get_text().unwrap() == "a link"
+    calls = [call for call in fake.calls if call[0] == "find"]
+    assert calls == [("find", 1, "xpath", "//a[@href]", 15000)]
+
+
+def test_find_refuses_an_empty_value(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    message = _error(browser.find(By.css("  ")))
+    assert message.startswith("invalid: "), message
+    assert [call for call in fake.calls if call[0] == "find"] == []
+
+
+def test_find_reports_timeout_and_invalid_separately(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    assert _error(browser.find(By.css("#absent"))).startswith("timeout: ")
+    fake.queue_fault("find", "invalid")
+    assert _error(browser.find(By.css("#search"))).startswith("invalid: ")
+
+
+def test_find_all_returns_one_element_per_match(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    items = browser.find_all(By.css(".item")).unwrap()
+    assert [item.get_text().unwrap() for item in items] == ["first", "second", "third"]
+    calls = [call for call in fake.calls if call[0] == "find_all"]
+    assert calls == [("find_all", 1, "css", ".item", 15000)]
+
+
+def test_find_or_empty_spells_none_as_an_empty_vector(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    assert browser.find_or_empty(By.css(".absent")).unwrap() == []
+    items = browser.find_or_empty(By.css(".item")).unwrap()
+    assert len(items) == 3
+
+
+def test_element_find_and_find_all_scope_to_the_element(namespace, fake) -> None:
+    By = namespace["By"]
+    browser = _open(namespace)
+    table = browser.wait_for_css("#go").unwrap()
+    fake.children["101:td"] = ["cell one", "cell two"]
+    cell = table.find(By.tag_name("td")).unwrap()
+    assert cell.get_text().unwrap() == "cell one"
+    cells = table.find_all(By.tag_name("td")).unwrap()
+    assert [item.get_text().unwrap() for item in cells] == ["cell one", "cell two"]
+    calls = [call for call in fake.calls if call[0] in {"find_in", "find_all_in"}]
+    assert calls == [
+        ("find_in", 101, "tag_name", "td", 15000),
+        ("find_all_in", 101, "tag_name", "td", 15000),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Capabilities, cookies, storage, window geometry
+# ---------------------------------------------------------------------------
+
+
+def test_capabilities_and_supports(namespace, fake) -> None:
+    browser = _open(namespace)
+    caps = browser.capabilities().unwrap()
+    assert "cookies" in caps
+    assert browser.supports("cookies") is True
+    assert browser.supports("not-a-feature") is False
+    fake.capabilities = "cookies,windows"
+    assert browser.supports("windows") is True
+    assert browser.supports("alerts") is False
+
+
+def test_cookies_round_trip(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.add_cookie("session", "abc").unwrap()
+    assert browser.cookies().unwrap() == "session=abc"
+    browser.delete_cookie("session").unwrap()
+    assert browser.cookies().unwrap() == ""
+    browser.add_cookie("a", "1").unwrap()
+    browser.add_cookie("b", "2").unwrap()
+    browser.delete_all_cookies().unwrap()
+    assert browser.cookies().unwrap() == ""
+
+
+def test_cookie_names_are_checked_before_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(browser.add_cookie("  ", "x")).startswith("invalid: ")
+    assert _error(browser.delete_cookie("  ")).startswith("invalid: ")
+    assert [
+        call for call in fake.calls if call[0] in {"add_cookie", "delete_cookie"}
+    ] == []
+
+
+def test_local_and_session_storage_round_trip(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.local_storage_set("theme", "dark").unwrap()
+    assert browser.local_storage_get("theme").unwrap() == "dark"
+    browser.local_storage_remove("theme").unwrap()
+    assert _error(browser.local_storage_get("theme")).startswith("element: ")
+    browser.session_storage_set("tab", "one").unwrap()
+    assert browser.session_storage_get("tab").unwrap() == "one"
+    assert _error(browser.session_storage_get("tabx")).startswith("element: ")
+
+
+def test_storage_keys_are_checked_before_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(browser.local_storage_set("  ", "x")).startswith("invalid: ")
+    assert _error(browser.local_storage_get("  ")).startswith("invalid: ")
+    assert _error(browser.session_storage_remove("  ")).startswith("invalid: ")
+    assert [
+        call
+        for call in fake.calls
+        if call[0] in {"set_storage", "get_storage", "remove_storage"}
+    ] == []
+
+
+def test_window_rect_round_trip(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.window_rect().unwrap() == [0, 0, 1280, 720]
+    browser.set_window_rect(10, 20, 800, 600).unwrap()
+    assert browser.window_rect().unwrap() == [10, 20, 800, 600]
+    browser.maximize_window().unwrap()
+    assert fake.maximize_calls == 1
+
+
+def test_set_window_rect_refuses_non_positive_size(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(browser.set_window_rect(0, 0, 0, 600)).startswith("invalid: ")
+    assert [call for call in fake.calls if call[0] == "set_window_rect"] == []
+
+
+# ---------------------------------------------------------------------------
+# Element state and interactions
+# ---------------------------------------------------------------------------
+
+
+def test_element_state_reads_defaults_and_overrides(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    assert box.is_displayed().unwrap() is True
+    assert box.is_enabled().unwrap() is True
+    assert box.is_selected().unwrap() is False
+    assert box.tag_name().unwrap() == "div"
+    assert box.rect().unwrap() == [0, 0, 10, 10]
+    fake.displayed[100] = False
+    fake.enabled[100] = False
+    fake.selected[100] = True
+    fake.tags[100] = "input"
+    fake.rects[100] = [1, 2, 3, 4]
+    assert box.is_displayed().unwrap() is False
+    assert box.is_enabled().unwrap() is False
+    assert box.is_selected().unwrap() is True
+    assert box.tag_name().unwrap() == "input"
+    assert box.rect().unwrap() == [1, 2, 3, 4]
+
+
+def test_element_interactions_reach_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    box.hover().unwrap()
+    box.double_click().unwrap()
+    box.submit().unwrap()
+    assert fake.hovered == [100]
+    assert fake.double_clicked == [100]
+    assert fake.submitted == [100]
+
+
+def test_element_state_reports_a_detached_handle(namespace, fake) -> None:
+    browser = _open(namespace)
+    box = browser.wait_for_css("#search").unwrap()
+    fake.queue_fault("element_is_displayed", "detached")
+    assert _error(box.is_displayed()).startswith("detached: ")
+
+
+# ---------------------------------------------------------------------------
+# Alerts, frames and windows
+# ---------------------------------------------------------------------------
+
+
+def test_alert_actions_reach_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    alert = browser.alert()
+    assert alert.text().unwrap() == "fake alert"
+    alert.accept().unwrap()
+    alert.dismiss().unwrap()
+    alert.send_keys("ok").unwrap()
+    assert fake.alert_actions == ["accept", "dismiss", "send:ok"]
+
+
+def test_alert_failure_is_reported(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.queue_fault("alert_accept", "element")
+    assert _error(browser.alert().accept()).startswith("element: ")
+
+
+def test_frame_switching_and_scoped_lookup(namespace, fake) -> None:
+    fake.frame_total = 1
+    browser = _open(namespace)
+    assert browser.frame_count().unwrap() == 1
+    frame = browser.switch_to_frame(0).unwrap()
+    assert frame.frame_index() == 0
+    assert fake.frames_switched == [0]
+    assert browser.switch_to_default_content().is_ok()
+    assert browser.switch_to_parent_frame().is_ok()
+    assert fake.default_content_calls == 1
+    assert fake.parent_frame_calls == 1
+    assert _error(browser.switch_to_frame(-1)).startswith("invalid: ")
+
+
+def test_frame_find_uses_the_switched_context(namespace, fake) -> None:
+    fake.frame_total = 1
+    browser = _open(namespace)
+    frame = browser.switch_to_frame(0).unwrap()
+    element = frame.find(namespace["By"].css("#search")).unwrap()
+    assert element.get_text().unwrap() == "search box"
+
+
+def test_window_handles_switching_and_new_tab(namespace, fake) -> None:
+    browser = _open(namespace)
+    handles = browser.window_handles().unwrap()
+    assert [item.handle_id() for item in handles] == ["win-1"]
+    assert browser.current_window().unwrap().handle_id() == "win-1"
+    tab = browser.new_tab("http://example.test/").unwrap()
+    assert tab.handle_id() == "win-2"
+    assert fake.new_tabs == ["http://example.test/"]
+    assert browser.current_window().unwrap().handle_id() == "win-2"
+    browser.switch_to_window(handles[0]).unwrap()
+    assert fake.window_switches == ["win-1"]
+    browser.close_window().unwrap()
+    assert fake.close_window_calls == 1
+
+
+def test_new_tab_refuses_a_bad_scheme_before_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(browser.new_tab("javascript:void(0)")).startswith("unsupported: ")
+    assert fake.new_tabs == []
+
+
+def test_navigation_helpers_reach_the_seam(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.back().unwrap()
+    browser.forward().unwrap()
+    browser.refresh().unwrap()
+    browser.navigate_to("http://example.test/").unwrap()
+    assert browser.current_url().unwrap() == "http://example.test/"
+    names = [call[0] for call in fake.calls]
+    assert names[-5:] == ["back", "forward", "refresh", "goto", "current_url"]

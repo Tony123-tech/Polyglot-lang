@@ -74,6 +74,43 @@ class FakeBrowser:
     unreachable: set[str] = field(default_factory=set)
     #: Whether `close` was called, and how many times.
     close_calls: int = 0
+    #: Capability list reported by `capabilities`.
+    capabilities: str = (
+        "selector_strategies,cookies,local_storage,session_storage,window_rect,"
+        "element_state,hover,double_click,submit,alerts,frames,windows"
+    )
+    #: Cookies by name, and the two web storages.
+    cookies: dict[str, str] = field(default_factory=dict)
+    local_storage: dict[str, str] = field(default_factory=dict)
+    session_storage: dict[str, str] = field(default_factory=dict)
+    #: Window geometry and how often maximize was asked for.
+    window_rect: list[int] = field(default_factory=lambda: [0, 0, 1280, 720])
+    maximize_calls: int = 0
+    #: Element-state overrides keyed by handle; defaults are true/true/false/div.
+    displayed: dict[int, bool] = field(default_factory=dict)
+    enabled: dict[int, bool] = field(default_factory=dict)
+    selected: dict[int, bool] = field(default_factory=dict)
+    tags: dict[int, str] = field(default_factory=dict)
+    rects: dict[int, list[int]] = field(default_factory=dict)
+    #: Element interactions in order.
+    hovered: list[int] = field(default_factory=list)
+    double_clicked: list[int] = field(default_factory=list)
+    submitted: list[int] = field(default_factory=list)
+    #: Alert text and the actions taken on it.
+    alert_text: str = "fake alert"
+    alert_actions: list[str] = field(default_factory=list)
+    #: Frame count, switches and context resets.
+    frame_total: int = 0
+    frames_switched: list[int] = field(default_factory=list)
+    default_content_calls: int = 0
+    parent_frame_calls: int = 0
+    #: Open window ids, the current one, switches and new tabs.
+    window_ids: list[str] = field(default_factory=lambda: ["win-1"])
+    current_window_id: str = "win-1"
+    window_switches: list[str] = field(default_factory=list)
+    new_tabs: list[str] = field(default_factory=list)
+    close_window_calls: int = 0
+    next_window: int = 1
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -98,6 +135,46 @@ class FakeBrowser:
             "html",
             "screenshot",
             "quit",
+            "back",
+            "forward",
+            "refresh",
+            "current_url",
+            "find",
+            "find_all",
+            "find_in",
+            "find_all_in",
+            "capabilities",
+            "get_cookies",
+            "add_cookie",
+            "delete_cookie",
+            "delete_all_cookies",
+            "get_storage",
+            "set_storage",
+            "remove_storage",
+            "window_rect",
+            "set_window_rect",
+            "maximize_window",
+            "element_is_displayed",
+            "element_is_enabled",
+            "element_is_selected",
+            "element_tag_name",
+            "element_rect",
+            "hover",
+            "double_click",
+            "submit",
+            "alert_text",
+            "alert_accept",
+            "alert_dismiss",
+            "alert_send_keys",
+            "frame_count",
+            "switch_frame",
+            "default_content",
+            "parent_frame",
+            "window_handles",
+            "current_window",
+            "switch_window",
+            "new_tab",
+            "close_window",
         }:
             raise ValueError(f"unsupported seam operation {operation!r}")
         self.faults.append((operation, kind))
@@ -296,6 +373,394 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.close_calls += 1
         return ok(None)
 
+    def back(handle):
+        fake.calls.append(("back", handle))
+        fault = fake._take_fault("back")
+        if fault is not None:
+            return err(fault, "back refused")
+        return ok(None)
+
+    def forward(handle):
+        fake.calls.append(("forward", handle))
+        fault = fake._take_fault("forward")
+        if fault is not None:
+            return err(fault, "forward refused")
+        return ok(None)
+
+    def refresh(handle):
+        fake.calls.append(("refresh", handle))
+        fault = fake._take_fault("refresh")
+        if fault is not None:
+            return err(fault, "refresh refused")
+        return ok(None)
+
+    def current_url(handle):
+        fake.calls.append(("current_url", handle))
+        fault = fake._take_fault("current_url")
+        if fault is not None:
+            return err(fault, "current url refused")
+        return ok(fake.visited[-1] if fake.visited else "")
+
+    def find(handle, strategy, value, timeout_ms):
+        fake.calls.append(("find", handle, strategy, value, timeout_ms))
+        fault = fake._take_fault("find")
+        if fault is not None:
+            return err(fault, f"no element matched {value!r}")
+        if value not in fake.elements:
+            return err("timeout", f"no element matched {value!r}")
+        element_handle = 100 + list(fake.elements).index(value)
+        fake.handle_selectors[element_handle] = value
+        return ok(element_handle)
+
+    def find_all(handle, strategy, value, timeout_ms):
+        fake.calls.append(("find_all", handle, strategy, value, timeout_ms))
+        fault = fake._take_fault("find_all")
+        if fault is not None:
+            return err(fault, f"no element matched {value!r}")
+        texts = fake.groups.get(value)
+        if not texts:
+            return err("timeout", f"no element matched {value!r}")
+        handles = []
+        for text in texts:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = text
+            fake.handle_selectors[element_handle] = value
+            handles.append(element_handle)
+        return ok(handles)
+
+    def find_in(element, strategy, value, timeout_ms):
+        fake.calls.append(("find_in", element, strategy, value, timeout_ms))
+        fault = fake._take_fault("find_in")
+        if fault is not None:
+            return err(fault, f"no descendant matched {value!r}")
+        texts = fake.children.get(f"{element}:{value}")
+        if not texts:
+            return err("timeout", f"no descendant matched {value!r}")
+        fake.group_next += 1
+        element_handle = 1000 + fake.group_next
+        fake.group_texts[element_handle] = texts[0]
+        fake.handle_selectors[element_handle] = value
+        return ok(element_handle)
+
+    def find_all_in(element, strategy, value, timeout_ms):
+        fake.calls.append(("find_all_in", element, strategy, value, timeout_ms))
+        fault = fake._take_fault("find_all_in")
+        if fault is not None:
+            return err(fault, f"no descendant matched {value!r}")
+        texts = fake.children.get(f"{element}:{value}")
+        if not texts:
+            return err("timeout", f"no descendant matched {value!r}")
+        handles = []
+        for text in texts:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = text
+            fake.handle_selectors[element_handle] = value
+            handles.append(element_handle)
+        return ok(handles)
+
+    def capabilities(handle):
+        fake.calls.append(("capabilities", handle))
+        fault = fake._take_fault("capabilities")
+        if fault is not None:
+            return err(fault, "capabilities refused")
+        return ok(fake.capabilities)
+
+    def get_cookies(handle):
+        fake.calls.append(("get_cookies", handle))
+        fault = fake._take_fault("get_cookies")
+        if fault is not None:
+            return err(fault, "cookies refused")
+        return ok("\n".join(f"{k}={v}" for k, v in fake.cookies.items()))
+
+    def add_cookie(handle, name, value):
+        fake.calls.append(("add_cookie", handle, name, value))
+        fault = fake._take_fault("add_cookie")
+        if fault is not None:
+            return err(fault, "add cookie refused")
+        fake.cookies[name] = value
+        return ok(None)
+
+    def delete_cookie(handle, name):
+        fake.calls.append(("delete_cookie", handle, name))
+        fault = fake._take_fault("delete_cookie")
+        if fault is not None:
+            return err(fault, "delete cookie refused")
+        fake.cookies.pop(name, None)
+        return ok(None)
+
+    def delete_all_cookies(handle):
+        fake.calls.append(("delete_all_cookies", handle))
+        fault = fake._take_fault("delete_all_cookies")
+        if fault is not None:
+            return err(fault, "delete cookies refused")
+        fake.cookies.clear()
+        return ok(None)
+
+    def _storage(area):
+        return fake.local_storage if area == "local" else fake.session_storage
+
+    def get_storage(handle, area, key):
+        fake.calls.append(("get_storage", handle, area, key))
+        fault = fake._take_fault("get_storage")
+        if fault is not None:
+            return err(fault, "storage refused")
+        store = _storage(area)
+        if key not in store:
+            return err("element", f"no storage entry named {key!r}")
+        return ok(store[key])
+
+    def set_storage(handle, area, key, value):
+        fake.calls.append(("set_storage", handle, area, key, value))
+        fault = fake._take_fault("set_storage")
+        if fault is not None:
+            return err(fault, "storage refused")
+        _storage(area)[key] = value
+        return ok(None)
+
+    def remove_storage(handle, area, key):
+        fake.calls.append(("remove_storage", handle, area, key))
+        fault = fake._take_fault("remove_storage")
+        if fault is not None:
+            return err(fault, "storage refused")
+        _storage(area).pop(key, None)
+        return ok(None)
+
+    def window_rect(handle):
+        fake.calls.append(("window_rect", handle))
+        fault = fake._take_fault("window_rect")
+        if fault is not None:
+            return err(fault, "window rect refused")
+        return ok(list(fake.window_rect))
+
+    def set_window_rect(handle, x, y, width, height):
+        fake.calls.append(("set_window_rect", handle, x, y, width, height))
+        fault = fake._take_fault("set_window_rect")
+        if fault is not None:
+            return err(fault, "set window rect refused")
+        fake.window_rect = [int(x), int(y), int(width), int(height)]
+        return ok(None)
+
+    def maximize_window(handle):
+        fake.calls.append(("maximize_window", handle))
+        fault = fake._take_fault("maximize_window")
+        if fault is not None:
+            return err(fault, "maximize refused")
+        fake.maximize_calls += 1
+        return ok(None)
+
+    def element_is_displayed(element):
+        fake.calls.append(("element_is_displayed", element))
+        fault = fake._take_fault("element_is_displayed")
+        if fault is not None:
+            return err(fault, "displayed refused")
+        return ok(fake.displayed.get(element, True))
+
+    def element_is_enabled(element):
+        fake.calls.append(("element_is_enabled", element))
+        fault = fake._take_fault("element_is_enabled")
+        if fault is not None:
+            return err(fault, "enabled refused")
+        return ok(fake.enabled.get(element, True))
+
+    def element_is_selected(element):
+        fake.calls.append(("element_is_selected", element))
+        fault = fake._take_fault("element_is_selected")
+        if fault is not None:
+            return err(fault, "selected refused")
+        return ok(fake.selected.get(element, False))
+
+    def element_tag_name(element):
+        fake.calls.append(("element_tag_name", element))
+        fault = fake._take_fault("element_tag_name")
+        if fault is not None:
+            return err(fault, "tag refused")
+        return ok(fake.tags.get(element, "div"))
+
+    def element_rect(element):
+        fake.calls.append(("element_rect", element))
+        fault = fake._take_fault("element_rect")
+        if fault is not None:
+            return err(fault, "rect refused")
+        return ok(list(fake.rects.get(element, [0, 0, 10, 10])))
+
+    def hover(element):
+        fake.calls.append(("hover", element))
+        fault = fake._take_fault("hover")
+        if fault is not None:
+            return err(fault, "hover refused")
+        fake.hovered.append(element)
+        return ok(None)
+
+    def double_click(element):
+        fake.calls.append(("double_click", element))
+        fault = fake._take_fault("double_click")
+        if fault is not None:
+            return err(fault, "double click refused")
+        fake.double_clicked.append(element)
+        return ok(None)
+
+    def submit(element):
+        fake.calls.append(("submit", element))
+        fault = fake._take_fault("submit")
+        if fault is not None:
+            return err(fault, "submit refused")
+        fake.submitted.append(element)
+        return ok(None)
+
+    def alert_text(handle):
+        fake.calls.append(("alert_text", handle))
+        fault = fake._take_fault("alert_text")
+        if fault is not None:
+            return err(fault, "alert refused")
+        return ok(fake.alert_text)
+
+    def alert_accept(handle):
+        fake.calls.append(("alert_accept", handle))
+        fault = fake._take_fault("alert_accept")
+        if fault is not None:
+            return err(fault, "alert refused")
+        fake.alert_actions.append("accept")
+        return ok(None)
+
+    def alert_dismiss(handle):
+        fake.calls.append(("alert_dismiss", handle))
+        fault = fake._take_fault("alert_dismiss")
+        if fault is not None:
+            return err(fault, "alert refused")
+        fake.alert_actions.append("dismiss")
+        return ok(None)
+
+    def alert_send_keys(handle, text):
+        fake.calls.append(("alert_send_keys", handle, text))
+        fault = fake._take_fault("alert_send_keys")
+        if fault is not None:
+            return err(fault, "alert refused")
+        fake.alert_actions.append(f"send:{text}")
+        return ok(None)
+
+    def frame_count(handle):
+        fake.calls.append(("frame_count", handle))
+        fault = fake._take_fault("frame_count")
+        if fault is not None:
+            return err(fault, "frames refused")
+        return ok(fake.frame_total)
+
+    def switch_frame(handle, index):
+        fake.calls.append(("switch_frame", handle, index))
+        fault = fake._take_fault("switch_frame")
+        if fault is not None:
+            return err(fault, "switch frame refused")
+        fake.frames_switched.append(index)
+        return ok(index)
+
+    def default_content(handle):
+        fake.calls.append(("default_content", handle))
+        fault = fake._take_fault("default_content")
+        if fault is not None:
+            return err(fault, "default content refused")
+        fake.default_content_calls += 1
+        return ok(None)
+
+    def parent_frame(handle):
+        fake.calls.append(("parent_frame", handle))
+        fault = fake._take_fault("parent_frame")
+        if fault is not None:
+            return err(fault, "parent frame refused")
+        fake.parent_frame_calls += 1
+        return ok(None)
+
+    def window_handles(handle):
+        fake.calls.append(("window_handles", handle))
+        fault = fake._take_fault("window_handles")
+        if fault is not None:
+            return err(fault, "window handles refused")
+        return ok("\n".join(fake.window_ids))
+
+    def current_window(handle):
+        fake.calls.append(("current_window", handle))
+        fault = fake._take_fault("current_window")
+        if fault is not None:
+            return err(fault, "current window refused")
+        return ok(fake.current_window_id)
+
+    def switch_window(handle, window_handle):
+        fake.calls.append(("switch_window", handle, window_handle))
+        fault = fake._take_fault("switch_window")
+        if fault is not None:
+            return err(fault, "switch window refused")
+        if window_handle not in fake.window_ids:
+            return err("element", f"no window {window_handle!r}")
+        fake.current_window_id = window_handle
+        fake.window_switches.append(window_handle)
+        return ok(None)
+
+    def new_tab(handle, url):
+        fake.calls.append(("new_tab", handle, url))
+        fault = fake._take_fault("new_tab")
+        if fault is not None:
+            return err(fault, "new tab refused")
+        fake.next_window += 1
+        window_id = f"win-{fake.next_window}"
+        fake.window_ids.append(window_id)
+        fake.current_window_id = window_id
+        fake.new_tabs.append(url)
+        if url:
+            fake.visited.append(url)
+        return ok(window_id)
+
+    def close_window(handle):
+        fake.calls.append(("close_window", handle))
+        fault = fake._take_fault("close_window")
+        if fault is not None:
+            return err(fault, "close window refused")
+        fake.close_window_calls += 1
+        if fake.current_window_id in fake.window_ids and len(fake.window_ids) > 1:
+            fake.window_ids.remove(fake.current_window_id)
+            fake.current_window_id = fake.window_ids[-1]
+        return ok(None)
+
+    namespace["__selenium_back"] = back
+    namespace["__selenium_forward"] = forward
+    namespace["__selenium_refresh"] = refresh
+    namespace["__selenium_current_url"] = current_url
+    namespace["__selenium_find"] = find
+    namespace["__selenium_find_all"] = find_all
+    namespace["__selenium_find_in"] = find_in
+    namespace["__selenium_find_all_in"] = find_all_in
+    namespace["__selenium_capabilities"] = capabilities
+    namespace["__selenium_get_cookies"] = get_cookies
+    namespace["__selenium_add_cookie"] = add_cookie
+    namespace["__selenium_delete_cookie"] = delete_cookie
+    namespace["__selenium_delete_all_cookies"] = delete_all_cookies
+    namespace["__selenium_get_storage"] = get_storage
+    namespace["__selenium_set_storage"] = set_storage
+    namespace["__selenium_remove_storage"] = remove_storage
+    namespace["__selenium_window_rect"] = window_rect
+    namespace["__selenium_set_window_rect"] = set_window_rect
+    namespace["__selenium_maximize_window"] = maximize_window
+    namespace["__selenium_element_is_displayed"] = element_is_displayed
+    namespace["__selenium_element_is_enabled"] = element_is_enabled
+    namespace["__selenium_element_is_selected"] = element_is_selected
+    namespace["__selenium_element_tag_name"] = element_tag_name
+    namespace["__selenium_element_rect"] = element_rect
+    namespace["__selenium_hover"] = hover
+    namespace["__selenium_double_click"] = double_click
+    namespace["__selenium_submit"] = submit
+    namespace["__selenium_alert_text"] = alert_text
+    namespace["__selenium_alert_accept"] = alert_accept
+    namespace["__selenium_alert_dismiss"] = alert_dismiss
+    namespace["__selenium_alert_send_keys"] = alert_send_keys
+    namespace["__selenium_frame_count"] = frame_count
+    namespace["__selenium_switch_frame"] = switch_frame
+    namespace["__selenium_default_content"] = default_content
+    namespace["__selenium_parent_frame"] = parent_frame
+    namespace["__selenium_window_handles"] = window_handles
+    namespace["__selenium_current_window"] = current_window
+    namespace["__selenium_switch_window"] = switch_window
+    namespace["__selenium_new_tab"] = new_tab
+    namespace["__selenium_close_window"] = close_window
     namespace["__selenium_open"] = open_browser
     namespace["__selenium_goto"] = goto
     namespace["__selenium_wait_css"] = wait_css

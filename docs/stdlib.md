@@ -450,8 +450,10 @@ what a selector or a cookie name needs and what a DOM node deliberately cannot b
 (no element crosses into a script). A script that throws is `element`, never a
 panic.
 
-The seam is eighteen calls, all `Result`-shaped, and a handle is an integer index —
-never a pointer:
+The seam is all `Result`-shaped, and a handle is an integer index — never a
+pointer. The original core verbs are listed below; the expanded seam adds
+strategy lookups, capabilities, cookies, storage, window geometry, element
+state, alerts, frames and windows.
 
 ```text
 __selenium_open(kind, headless, width, height, timeout_ms, proxy) -> Result<i64, String>
@@ -484,8 +486,11 @@ on what the module *asked* the browser to do (which url, which timeout in
 milliseconds, which element handle) and on every failure path, none of which a
 live browser can be made to produce on demand.
 
-What is deliberately absent: XPath and other selector strategies (`sel-1`), frames,
-alerts and tab switching (`sel-3`), and Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
+Lookups use a `By` value (`css`, `xpath`, `link_text`, `partial_link_text`,
+`tag_name`, `name`, `class_name`, `id`) so one code path handles every strategy.
+Frames, alerts and window handles have handle types, and `capabilities` /
+`supports` report what the installed driver exposes. What is deliberately absent:
+Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in
 `backends/python/translator.py` and nowhere else.
 
 ## Notes

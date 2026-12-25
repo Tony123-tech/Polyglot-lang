@@ -3994,6 +3994,46 @@ _FS_HELPERS = frozenset(
         "__selenium_text",
         "__selenium_html",
         "__selenium_screenshot",
+        "__selenium_back",
+        "__selenium_forward",
+        "__selenium_refresh",
+        "__selenium_current_url",
+        "__selenium_find",
+        "__selenium_find_all",
+        "__selenium_find_in",
+        "__selenium_find_all_in",
+        "__selenium_capabilities",
+        "__selenium_get_cookies",
+        "__selenium_add_cookie",
+        "__selenium_delete_cookie",
+        "__selenium_delete_all_cookies",
+        "__selenium_get_storage",
+        "__selenium_set_storage",
+        "__selenium_remove_storage",
+        "__selenium_window_rect",
+        "__selenium_set_window_rect",
+        "__selenium_maximize_window",
+        "__selenium_element_is_displayed",
+        "__selenium_element_is_enabled",
+        "__selenium_element_is_selected",
+        "__selenium_element_tag_name",
+        "__selenium_element_rect",
+        "__selenium_hover",
+        "__selenium_double_click",
+        "__selenium_submit",
+        "__selenium_alert_text",
+        "__selenium_alert_accept",
+        "__selenium_alert_dismiss",
+        "__selenium_alert_send_keys",
+        "__selenium_frame_count",
+        "__selenium_switch_frame",
+        "__selenium_default_content",
+        "__selenium_parent_frame",
+        "__selenium_window_handles",
+        "__selenium_current_window",
+        "__selenium_switch_window",
+        "__selenium_new_tab",
+        "__selenium_close_window",
         "__selenium_quit",
     }
 )
@@ -17754,10 +17794,592 @@ def _host_selenium_current_url(handle):
 
 
 # register selenium expansion helpers
-try:
-    _FS_HOST_FUNCTIONS["__selenium_back"] = _host_selenium_back
-    _FS_HOST_FUNCTIONS["__selenium_forward"] = _host_selenium_forward
-    _FS_HOST_FUNCTIONS["__selenium_refresh"] = _host_selenium_refresh
-    _FS_HOST_FUNCTIONS["__selenium_current_url"] = _host_selenium_current_url
-except Exception:
-    pass
+_FS_HOST_FUNCTIONS["__selenium_back"] = _host_selenium_back
+_FS_HOST_FUNCTIONS["__selenium_forward"] = _host_selenium_forward
+_FS_HOST_FUNCTIONS["__selenium_refresh"] = _host_selenium_refresh
+_FS_HOST_FUNCTIONS["__selenium_current_url"] = _host_selenium_current_url
+
+
+# -- selenium expansion host helpers (part 2: strategies, cookies, state) --
+_SELENIUM_BY_NAMES = {
+    "css": "CSS_SELECTOR",
+    "xpath": "XPATH",
+    "link_text": "LINK_TEXT",
+    "partial_link_text": "PARTIAL_LINK_TEXT",
+    "tag_name": "TAG_NAME",
+    "name": "NAME",
+    "class_name": "CLASS_NAME",
+    "id": "ID",
+}
+
+
+def _selenium_find_error(imports, error, value, timeout_ms):
+    InvalidSelectorException, TimeoutException = imports[0], imports[1]
+    if isinstance(error, TimeoutException):
+        return _selenium_error(
+            "timeout", f"no element matched {value!r} within {int(timeout_ms)} ms"
+        )
+    if isinstance(error, InvalidSelectorException):
+        return _selenium_error("invalid", f"{value!r} is not a valid selector")
+    return _selenium_error("element", f"{value}: {error}")
+
+
+def _host_selenium_find(handle, strategy, value, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(value):
+        return _selenium_error("invalid", "the selector is empty")
+    key = str(strategy).strip().lower()
+    if key not in _SELENIUM_BY_NAMES:
+        return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
+    locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        element = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_element_located(locator)
+        )
+    except Exception as error:
+        return _selenium_find_error(imports, error, value, timeout_ms)
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    record["elements"][element_handle] = element
+    return _Result.from_ok(element_handle)
+
+
+def _host_selenium_find_all(handle, strategy, value, timeout_ms):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(value):
+        return _selenium_error("invalid", "the selector is empty")
+    key = str(strategy).strip().lower()
+    if key not in _SELENIUM_BY_NAMES:
+        return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, _Stale, By, EC, WebDriverWait = imports
+    locator = (getattr(By, _SELENIUM_BY_NAMES[key]), value)
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        elements = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_all_elements_located(locator)
+        )
+    except Exception as error:
+        return _selenium_find_error(imports, error, value, timeout_ms)
+    return _Result.from_ok(_selenium_store_elements(record, elements))
+
+
+def _host_selenium_find_in(element_handle, strategy, value, timeout_ms):
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    if not str(value):
+        return _selenium_error("invalid", "the selector is empty")
+    key = str(strategy).strip().lower()
+    if key not in _SELENIUM_BY_NAMES:
+        return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, Stale, By, _EC, WebDriverWait = imports
+    by = getattr(By, _SELENIUM_BY_NAMES[key])
+    element = owner["elements"][int(element_handle)]
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        found = WebDriverWait(element, seconds).until(
+            lambda _driver: element.find_elements(by, value) or False
+        )
+    except Exception as error:
+        if isinstance(error, Stale) or _selenium_is_stale(error):
+            return _selenium_error("detached", "the container was replaced by the page")
+        return _selenium_find_error(imports, error, value, timeout_ms)
+    return _Result.from_ok(_selenium_store_elements(owner, found)[0])
+
+
+def _host_selenium_find_all_in(element_handle, strategy, value, timeout_ms):
+    owner = _selenium_browser_owning(element_handle)
+    if owner is None:
+        return _selenium_error(
+            "detached", f"no open element for handle {int(element_handle)}"
+        )
+    if not str(value):
+        return _selenium_error("invalid", "the selector is empty")
+    key = str(strategy).strip().lower()
+    if key not in _SELENIUM_BY_NAMES:
+        return _selenium_error("unsupported", f"unknown selector strategy {strategy!r}")
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _Timeout, Stale, By, _EC, WebDriverWait = imports
+    by = getattr(By, _SELENIUM_BY_NAMES[key])
+    element = owner["elements"][int(element_handle)]
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    try:
+        found = WebDriverWait(element, seconds).until(
+            lambda _driver: element.find_elements(by, value) or False
+        )
+    except Exception as error:
+        if isinstance(error, Stale) or _selenium_is_stale(error):
+            return _selenium_error("detached", "the container was replaced by the page")
+        return _selenium_find_error(imports, error, value, timeout_ms)
+    return _Result.from_ok(_selenium_store_elements(owner, found))
+
+
+def _host_selenium_capabilities(handle):
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    caps = [
+        "selector_strategies",
+        "cookies",
+        "local_storage",
+        "session_storage",
+        "window_rect",
+        "element_state",
+        "hover",
+        "double_click",
+        "submit",
+        "alerts",
+        "frames",
+        "windows",
+    ]
+    if record.get("kind") in {"chrome", "firefox", "edge"}:
+        caps.append("downloads")
+    return _Result.from_ok(",".join(caps))
+
+
+def _host_selenium_get_cookies(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        items = driver.get_cookies()
+    except Exception as error:
+        return _selenium_error("element", f"cookies: {error}")
+    return _Result.from_ok(
+        "\n".join(f"{c.get('name')}={c.get('value')}" for c in items)
+    )
+
+
+def _host_selenium_add_cookie(handle, name, value):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(name):
+        return _selenium_error("invalid", "the cookie name is empty")
+    try:
+        driver.add_cookie({"name": str(name), "value": str(value)})
+    except Exception as error:
+        return _selenium_error("element", f"add cookie: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_delete_cookie(handle, name):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(name):
+        return _selenium_error("invalid", "the cookie name is empty")
+    try:
+        driver.delete_cookie(str(name))
+    except Exception as error:
+        return _selenium_error("element", f"delete cookie: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_delete_all_cookies(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.delete_all_cookies()
+    except Exception as error:
+        return _selenium_error("element", f"delete cookies: {error}")
+    return _Result.from_ok(None)
+
+
+def _selenium_storage_area(area):
+    return "localStorage" if str(area) == "local" else "sessionStorage"
+
+
+def _host_selenium_get_storage(handle, area, key):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(key):
+        return _selenium_error("invalid", "the storage key is empty")
+    try:
+        value = driver.execute_script(
+            f"return window.{_selenium_storage_area(area)}.getItem(arguments[0]);",
+            str(key),
+        )
+    except Exception as error:
+        return _selenium_error("element", f"storage: {error}")
+    if value is None:
+        return _selenium_error("element", f"no storage entry named {key!r}")
+    return _Result.from_ok(_selenium_text_of(value))
+
+
+def _host_selenium_set_storage(handle, area, key, value):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(key):
+        return _selenium_error("invalid", "the storage key is empty")
+    try:
+        driver.execute_script(
+            f"window.{_selenium_storage_area(area)}.setItem(arguments[0], arguments[1]);",
+            str(key),
+            str(value),
+        )
+    except Exception as error:
+        return _selenium_error("element", f"storage: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_remove_storage(handle, area, key):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(key):
+        return _selenium_error("invalid", "the storage key is empty")
+    try:
+        driver.execute_script(
+            f"window.{_selenium_storage_area(area)}.removeItem(arguments[0]);", str(key)
+        )
+    except Exception as error:
+        return _selenium_error("element", f"storage: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_window_rect(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        rect = driver.get_window_rect()
+    except Exception as error:
+        return _selenium_error("element", f"window rect: {error}")
+    return _Result.from_ok(
+        [
+            int(rect.get("x", 0)),
+            int(rect.get("y", 0)),
+            int(rect.get("width", 0)),
+            int(rect.get("height", 0)),
+        ]
+    )
+
+
+def _host_selenium_set_window_rect(handle, x, y, width, height):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if int(width) <= 0 or int(height) <= 0:
+        return _selenium_error("invalid", "window width and height must be positive")
+    try:
+        driver.set_window_rect(x=int(x), y=int(y), width=int(width), height=int(height))
+    except Exception as error:
+        return _selenium_error("element", f"set window rect: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_maximize_window(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.maximize_window()
+    except Exception as error:
+        return _selenium_error("element", f"maximize window: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_element_state(element_handle, kind):
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        if kind == "displayed":
+            return _Result.from_ok(bool(element.is_displayed()))
+        if kind == "enabled":
+            return _Result.from_ok(bool(element.is_enabled()))
+        if kind == "selected":
+            return _Result.from_ok(bool(element.is_selected()))
+        if kind == "tag":
+            return _Result.from_ok(str(element.tag_name))
+        if kind == "rect":
+            rect = element.rect
+            return _Result.from_ok(
+                [
+                    int(rect.get("x", 0)),
+                    int(rect.get("y", 0)),
+                    int(rect.get("width", 0)),
+                    int(rect.get("height", 0)),
+                ]
+            )
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"{kind}: {error}")
+    return _selenium_error("element", f"unknown element state {kind!r}")
+
+
+def _host_selenium_element_is_displayed(element_handle):
+    return _host_selenium_element_state(element_handle, "displayed")
+
+
+def _host_selenium_element_is_enabled(element_handle):
+    return _host_selenium_element_state(element_handle, "enabled")
+
+
+def _host_selenium_element_is_selected(element_handle):
+    return _host_selenium_element_state(element_handle, "selected")
+
+
+def _host_selenium_element_tag_name(element_handle):
+    return _host_selenium_element_state(element_handle, "tag")
+
+
+def _host_selenium_element_rect(element_handle):
+    return _host_selenium_element_state(element_handle, "rect")
+
+
+def _host_selenium_actions(element_handle, kind):
+    driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    try:
+        from selenium.webdriver.common.action_chains import ActionChains
+
+        actions = ActionChains(driver)
+        if kind == "hover":
+            actions.move_to_element(element).perform()
+        elif kind == "double":
+            actions.double_click(element).perform()
+        elif kind == "submit":
+            element.submit()
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"{kind}: {error}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_hover(element_handle):
+    return _host_selenium_actions(element_handle, "hover")
+
+
+def _host_selenium_double_click(element_handle):
+    return _host_selenium_actions(element_handle, "double")
+
+
+def _host_selenium_submit(element_handle):
+    return _host_selenium_actions(element_handle, "submit")
+
+
+def _selenium_alert(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return None, _selenium_error(
+            "detached", f"no open browser for handle {int(handle)}"
+        )
+    return driver, None
+
+
+def _host_selenium_alert_text(handle):
+    driver, error = _selenium_alert(handle)
+    if error is not None:
+        return error
+    try:
+        return _Result.from_ok(str(driver.switch_to.alert.text))
+    except Exception as failure:
+        return _selenium_error("element", f"alert: {failure}")
+
+
+def _host_selenium_alert_accept(handle):
+    driver, error = _selenium_alert(handle)
+    if error is not None:
+        return error
+    try:
+        driver.switch_to.alert.accept()
+    except Exception as failure:
+        return _selenium_error("element", f"alert accept: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_alert_dismiss(handle):
+    driver, error = _selenium_alert(handle)
+    if error is not None:
+        return error
+    try:
+        driver.switch_to.alert.dismiss()
+    except Exception as failure:
+        return _selenium_error("element", f"alert dismiss: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_alert_send_keys(handle, text):
+    driver, error = _selenium_alert(handle)
+    if error is not None:
+        return error
+    try:
+        driver.switch_to.alert.send_keys(str(text))
+    except Exception as failure:
+        return _selenium_error("element", f"alert send keys: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_frame_count(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        count = driver.execute_script(
+            "return document.querySelectorAll('iframe,frame').length;"
+        )
+    except Exception as failure:
+        return _selenium_error("element", f"frames: {failure}")
+    return _Result.from_ok(int(count))
+
+
+def _host_selenium_switch_frame(handle, index):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if int(index) < 0:
+        return _selenium_error("invalid", "the frame index cannot be negative")
+    try:
+        driver.switch_to.frame(int(index))
+    except Exception as failure:
+        return _selenium_error("element", f"switch frame: {failure}")
+    return _Result.from_ok(int(index))
+
+
+def _host_selenium_default_content(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.switch_to.default_content()
+    except Exception as failure:
+        return _selenium_error("element", f"default content: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_parent_frame(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.switch_to.parent_frame()
+    except Exception as failure:
+        return _selenium_error("element", f"parent frame: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_window_handles(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        return _Result.from_ok("\n".join(str(item) for item in driver.window_handles))
+    except Exception as failure:
+        return _selenium_error("element", f"window handles: {failure}")
+
+
+def _host_selenium_current_window(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        return _Result.from_ok(str(driver.current_window_handle))
+    except Exception as failure:
+        return _selenium_error("element", f"current window: {failure}")
+
+
+def _host_selenium_switch_window(handle, window_handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    if not str(window_handle):
+        return _selenium_error("invalid", "the window handle is empty")
+    try:
+        driver.switch_to.window(str(window_handle))
+    except Exception as failure:
+        return _selenium_error("element", f"switch window: {failure}")
+    return _Result.from_ok(None)
+
+
+def _host_selenium_new_tab(handle, url):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.switch_to.new_window("tab")
+        if str(url):
+            driver.get(str(url))
+        return _Result.from_ok(str(driver.current_window_handle))
+    except Exception as failure:
+        return _selenium_error("element", f"new tab: {failure}")
+
+
+def _host_selenium_close_window(handle):
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        driver.close()
+        if driver.window_handles:
+            driver.switch_to.window(driver.window_handles[-1])
+    except Exception as failure:
+        return _selenium_error("element", f"close window: {failure}")
+    return _Result.from_ok(None)
+
+
+_selenium_expansion = {
+    "__selenium_find": _host_selenium_find,
+    "__selenium_find_all": _host_selenium_find_all,
+    "__selenium_find_in": _host_selenium_find_in,
+    "__selenium_find_all_in": _host_selenium_find_all_in,
+    "__selenium_capabilities": _host_selenium_capabilities,
+    "__selenium_get_cookies": _host_selenium_get_cookies,
+    "__selenium_add_cookie": _host_selenium_add_cookie,
+    "__selenium_delete_cookie": _host_selenium_delete_cookie,
+    "__selenium_delete_all_cookies": _host_selenium_delete_all_cookies,
+    "__selenium_get_storage": _host_selenium_get_storage,
+    "__selenium_set_storage": _host_selenium_set_storage,
+    "__selenium_remove_storage": _host_selenium_remove_storage,
+    "__selenium_window_rect": _host_selenium_window_rect,
+    "__selenium_set_window_rect": _host_selenium_set_window_rect,
+    "__selenium_maximize_window": _host_selenium_maximize_window,
+    "__selenium_element_is_displayed": _host_selenium_element_is_displayed,
+    "__selenium_element_is_enabled": _host_selenium_element_is_enabled,
+    "__selenium_element_is_selected": _host_selenium_element_is_selected,
+    "__selenium_element_tag_name": _host_selenium_element_tag_name,
+    "__selenium_element_rect": _host_selenium_element_rect,
+    "__selenium_hover": _host_selenium_hover,
+    "__selenium_double_click": _host_selenium_double_click,
+    "__selenium_submit": _host_selenium_submit,
+    "__selenium_alert_text": _host_selenium_alert_text,
+    "__selenium_alert_accept": _host_selenium_alert_accept,
+    "__selenium_alert_dismiss": _host_selenium_alert_dismiss,
+    "__selenium_alert_send_keys": _host_selenium_alert_send_keys,
+    "__selenium_frame_count": _host_selenium_frame_count,
+    "__selenium_switch_frame": _host_selenium_switch_frame,
+    "__selenium_default_content": _host_selenium_default_content,
+    "__selenium_parent_frame": _host_selenium_parent_frame,
+    "__selenium_window_handles": _host_selenium_window_handles,
+    "__selenium_current_window": _host_selenium_current_window,
+    "__selenium_switch_window": _host_selenium_switch_window,
+    "__selenium_new_tab": _host_selenium_new_tab,
+    "__selenium_close_window": _host_selenium_close_window,
+}
+_FS_HOST_FUNCTIONS.update(_selenium_expansion)
