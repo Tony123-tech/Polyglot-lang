@@ -138,6 +138,21 @@ _F64_LIBM_CALLS: dict[str, str] = {
     "atanh": "atanh",
 }
 
+_BOUNDS_PRELUDE = (
+    # Fixed-length arrays are C arrays, so `v[i]` reads whatever sits past the
+    # end. The python lane raises `IndexError` and the rust lane panics; a C
+    # program paginating through a stale heap tail is the one answer the
+    # reference never gives, and the value it invents changes per platform.
+    "static inline long long pg_check_index(long long len, long long i) {",
+    "    if (i < 0) i += len;",
+    "    if (i < 0 || i >= len) {",
+    '        fprintf(stderr, "index out of bounds: len=%lld index=%lld\\n", len, i);',
+    "        exit(1);",
+    "    }",
+    "    return i;",
+    "}",
+)
+
 _MATH_PRELUDE = (
     "static double pg_num_round(double x) { return floor(x + 0.5); }",
     "static double pg_num_clamp_f64(double v, double lo, double hi) "
@@ -641,6 +656,8 @@ class CCodeGen:
             "#include <math.h>",
             "",
             *_MATH_PRELUDE,
+            "",
+            *_BOUNDS_PRELUDE,
             "",
             *self._vec_prelude(),
         ]
@@ -4673,19 +4690,29 @@ class CCodeGen:
     def _vec_index(self, node: A.Index) -> str:
         receiver_type = self._infer(node.receiver)
         if self._is_array_type(receiver_type):
-            return f"({self._expr(node.receiver)}[{self._expr(node.index)}])"
+            length = self._array_length_of(receiver_type)
+            receiver = self._expr(node.receiver)
+            # A literal inside the declared length is already known to be in
+            # range, and keeping the direct spelling keeps the emitted C of the
+            # many `a[0]`/`a[1]` accesses readable. Anything else -- a dynamic
+            # index, or a literal that falls off the end -- goes through the
+            # same check the Vec path uses, because a raw C read past the array
+            # returns whatever followed it in memory.
+            if isinstance(node.index, A.LitInt) and 0 <= node.index.value < length:
+                return f"({receiver}[{self._expr(node.index)}])"
+            return f"({receiver}[pg_check_index({length}LL, {self._expr(node.index)})])"
         if not self._is_vec_type(receiver_type):
             raise C99UnsupportedError("indexing", node.line)
         vec_name = receiver_type
         access = "->" if self._vec_ref_kind(node.receiver) is not None else "."
         receiver = self._expr(node.receiver)
-        # A non-negative literal is already in range for the buffer the literal
-        # itself built; keep the direct spelling so generated snapshots stay
-        # stable. A dynamic or negative index counts from the end, like the
-        # Python lane, and is bounded on both sides: a raw `data[i]` let a
-        # negative index read before the buffer (ASan heap-buffer-overflow).
-        if isinstance(node.index, A.LitInt) and node.index.value >= 0:
-            return f"({receiver}{access}data[{node.index.value}LL])"
+        # Every index goes through the check, including a literal one. A
+        # `v[3]` on a three-element `Vec` used to be emitted as `data[3LL]`
+        # because a non-negative literal was assumed to be in range; it read
+        # the heap tail instead, and the number it returned changed with the
+        # allocator (3206 on one machine, 11 on another, 0 on a third). A
+        # dynamic or negative index counts from the end, like the Python lane,
+        # and is bounded on both sides.
         call_receiver = f"(*{receiver})" if access == "->" else receiver
         return (
             f"({receiver}{access}data["

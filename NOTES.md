@@ -9441,3 +9441,20 @@ the same program twice, once plain and once with `-D__APPLE__`, and requires bot
 to equal the reference. The `__APPLE__` branch is reachable on Linux on purpose —
 a bug that only reproduces on the one machine you are not testing on is a bug you
 find once a week.
+
+**A literal index is not an in-bounds index.** The c99 lane emitted `v[3]` and
+`a[3]` as bare C subscripts in two places: for a fixed array (which has always
+been a real C array), and for a `Vec` whose index happened to be a non-negative
+literal. The second was reasoning from the wrong premise — "the buffer was built
+from a literal, so a literal index must fit it" — which only holds for a literal
+that the same expression just built. `let v = vec![1, 5, 9]; v[3]` reads the word
+after the three allocations, and that word is whatever the allocator left there.
+The test that caught it only asked for a non-zero exit, so on Linux it passed for
+the wrong reason — the read returned a stale word and `main` returned non-zero —
+and on macOS the same read returned 0, which is how the hole surfaced. A raw C
+read never fails loudly, so whatever followed the buffer was taken as the answer.
+
+Both paths now go through a check. Fixed arrays call `pg_check_index(3LL, i)`;
+`Vec` indexing always calls its per-instantiation `<name>_index`. A literal that
+is provably inside a fixed array keeps the direct spelling, because that one is
+checked by the length in its own type.
