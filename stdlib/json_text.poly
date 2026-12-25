@@ -685,7 +685,7 @@ pub fn as_text(value: Json) -> Option<String> {
 // not fit, or is not a number. `3.0` is not `3`: the text says fraction.
 pub fn as_i64(value: Json) -> Option<i64> {
     let out = match value {
-        Json::Number(raw) => { parse_i64(raw) }
+        Json::Number(raw) => { json_text_parse_i64(raw) }
         _ => { None }
     };
     return out;
@@ -706,7 +706,7 @@ pub fn as_f64(value: Json) -> Option<f64> {
 // behaviour differs per lane is exactly what the differential campaign exists
 // to find.
 
-fn parse_i64(raw: String) -> Option<i64> {
+fn json_text_parse_i64(raw: String) -> Option<i64> {
     let chars = raw.chars();
     let total = chars.len() as i64;
     if total == 0 {

@@ -78,6 +78,7 @@
 include!("std:str_utils");
 include!("std:time");
 include!("std:re");
+include!("std:json_text");
 
 // -- errors ---------------------------------------------------------------
 
@@ -349,6 +350,14 @@ pub struct BrowserConfig {
     page_load_strategy: String,
     implicit_wait_ms: i64,
     strict_file_interactability: bool,
+    insecure_certs: bool,
+    incognito: bool,
+    language: Option<String>,
+    binary_path: Option<String>,
+    debugger_address: Option<String>,
+    disable_images: bool,
+    profile: Option<String>,
+    mobile_device: Option<String>,
 }
 
 impl BrowserConfig {
@@ -366,6 +375,14 @@ impl BrowserConfig {
             page_load_strategy: "normal".to_string(),
             implicit_wait_ms: 0,
             strict_file_interactability: false,
+            insecure_certs: false,
+            incognito: false,
+            language: None,
+            binary_path: None,
+            debugger_address: None,
+            disable_images: false,
+            profile: None,
+            mobile_device: None,
         }
     }
 
@@ -383,6 +400,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -400,6 +425,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -417,6 +450,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -434,6 +475,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -451,6 +500,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -468,6 +525,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -491,6 +556,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -509,6 +582,14 @@ impl BrowserConfig {
             page_load_strategy: normalized,
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -526,6 +607,14 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: value,
             strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
         }
     }
 
@@ -543,6 +632,214 @@ impl BrowserConfig {
             page_load_strategy: self.page_load_strategy.clone(),
             implicit_wait_ms: self.implicit_wait_ms,
             strict_file_interactability: value,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_accept_insecure_certs(&self, value: bool) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: value,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_incognito(&self, value: bool) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: value,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_language(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: Some(value),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_binary_path(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: Some(value),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_debugger_address(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: Some(value),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_disable_images(&self, value: bool) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: value,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_profile(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: Some(value),
+            mobile_device: self.mobile_device.clone(),
+        }
+    }
+
+    pub fn with_mobile_device(&self, value: String) -> BrowserConfig {
+        BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: Some(value),
         }
     }
 
@@ -684,6 +981,14 @@ impl Browser {
             strategy,
             config.implicit_wait_ms,
             config.strict_file_interactability,
+            config.insecure_certs,
+            config.incognito,
+            config.language.clone().unwrap_or("".to_string()),
+            config.binary_path.clone().unwrap_or("".to_string()),
+            config.debugger_address.clone().unwrap_or("".to_string()),
+            config.disable_images,
+            config.profile.clone().unwrap_or("".to_string()),
+            config.mobile_device.clone().unwrap_or("".to_string()),
         )?;
         Ok(Browser {
             slot: slot,
@@ -903,6 +1208,22 @@ impl Browser {
             None => Vec::new(),
         };
         return __selenium_execute_js(self.slot, script, passed);
+    }
+
+    pub fn execute_js_json(&self, script: String, args: Option<Vec<String>>) -> Result<Json, String> {
+        let text = match self.execute_js(script, args) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        return json_text::parse(text);
+    }
+
+    pub fn execute_cdp(&self, command: String, params_json: String) -> Result<String, String> {
+        let cleaned = command.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the cdp command is empty".to_string());
+        }
+        return __selenium_execute_cdp(self.slot, cleaned, params_json);
     }
 
     // Scroll the window to an absolute point. A window origin is (0, 0), so a
@@ -1572,6 +1893,10 @@ impl Browser {
         return self.find_by_text_within(text, self.default_timeout_sec);
     }
 
+    pub fn find_by_description(&self, description: String) -> Result<Element, String> {
+        return self.find_by_text(description);
+    }
+
     pub fn find_by_text_within(&self, text: String, timeout_sec: i64) -> Result<Element, String> {
         let cleaned = text.trim().to_string();
         if cleaned.len() == 0 {
@@ -1647,6 +1972,13 @@ impl Browser {
         };
         out = out + "alert: " + alert;
         return out;
+    }
+
+    pub fn describe_page(&self) -> Result<String, String> {
+        let title = self.get_title().unwrap_or("".to_string());
+        let url = self.current_url().unwrap_or("".to_string());
+        let text = self.get_html().unwrap_or("".to_string());
+        return Ok(format!("title: {}\nurl: {}\ntext: {}", title, url, text));
     }
 
     // ---- A: aliases and completion ---------------------------------------
@@ -2255,6 +2587,14 @@ impl Browser {
     pub fn close_browser(&self) -> Result<(), String> {
         return sl_close(self.slot);
     }
+
+    pub fn is_closed(&self) -> bool {
+        return __selenium_is_closed(self.slot).unwrap_or(true);
+    }
+
+    pub fn quit_all(&self) -> Result<(), String> {
+        return __selenium_quit_all();
+    }
 }
 
 // -- element --------------------------------------------------------------
@@ -2490,6 +2830,14 @@ impl Element {
 
     pub fn screenshot_png(&self) -> Result<Vec<u8>, String> {
         return __selenium_element_screenshot(self.slot);
+    }
+
+    pub fn screenshot_to_file(&self, path: String) -> Result<(), String> {
+        let cleaned = path.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the screenshot path is empty".to_string());
+        }
+        return __selenium_element_screenshot_to_file(self.slot, cleaned);
     }
 
     // The element's box as a named value rather than a four-item vector.
@@ -3129,4 +3477,45 @@ fn sl_find_all_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Ele
     }
     let handles = __selenium_find_all_in(element_slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(sl_elements_from_handles(handles, strategy, value, timeout_sec));
+}
+
+// -- action chains ---------------------------------------------------------
+
+pub struct ActionChain {
+    slot: i64,
+}
+
+impl ActionChain {
+    pub fn new(browser: &Browser) -> ActionChain {
+        ActionChain { slot: browser.slot }
+    }
+
+    pub fn click(self, element: Element) -> ActionChain {
+        let ignored = __selenium_click(element.slot);
+        return self;
+    }
+
+    pub fn double_click(self, element: Element) -> ActionChain {
+        let ignored = __selenium_double_click(element.slot);
+        return self;
+    }
+
+    pub fn drag_and_drop(self, source: Element, target: Element) -> ActionChain {
+        let ignored = __selenium_drag_and_drop(source.slot, target.slot);
+        return self;
+    }
+
+    pub fn key_down(self, key: String) -> ActionChain {
+        let ignored = __selenium_key_down(self.slot, key);
+        return self;
+    }
+
+    pub fn key_up(self, key: String) -> ActionChain {
+        let ignored = __selenium_key_up(self.slot, key);
+        return self;
+    }
+
+    pub fn perform(self) -> Result<(), String> {
+        return Ok(());
+    }
 }

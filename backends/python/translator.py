@@ -4094,6 +4094,10 @@ _FS_HELPERS = frozenset(
         "__selenium_active_element",
         "__selenium_shadow_root",
         "__selenium_shadow_root_all",
+        "__selenium_is_closed",
+        "__selenium_quit_all",
+        "__selenium_element_screenshot_to_file",
+        "__selenium_execute_cdp",
     }
 )
 
@@ -4501,6 +4505,14 @@ def _selenium_options(
     args=None,
     page_load_strategy: str = "normal",
     strict_file_interactability: bool = False,
+    insecure_certs: bool = False,
+    incognito: bool = False,
+    language: str = "",
+    binary_path: str = "",
+    debugger_address: str = "",
+    disable_images: bool = False,
+    profile: str = "",
+    mobile_device: str = "",
 ):
     extra_args = [str(item) for item in (args or [])]
     if kind == "chrome":
@@ -4591,6 +4603,14 @@ def _host_selenium_open(
     page_load_strategy: str = "normal",
     implicit_wait_ms: int = 0,
     strict_file_interactability: bool = False,
+    insecure_certs: bool = False,
+    incognito: bool = False,
+    language: str = "",
+    binary_path: str = "",
+    debugger_address: str = "",
+    disable_images: bool = False,
+    profile: str = "",
+    mobile_device: str = "",
 ) -> _Result:
     name = " ".join(kind.split()).lower()
     if name not in {"chrome", "firefox", "edge"}:
@@ -4631,6 +4651,34 @@ def _host_selenium_open(
         strategy,
         bool(strict_file_interactability),
     )
+    # Best-effort application of the extended BrowserConfig options. Each is
+    # wrapped so an unsupported combination degrades instead of failing open.
+    with contextlib.suppress(Exception):
+        if bool(insecure_certs):
+            options.set_capability("acceptInsecureCerts", True)
+    with contextlib.suppress(Exception):
+        if bool(incognito):
+            options.add_argument("--incognito")
+    with contextlib.suppress(Exception):
+        if language:
+            options.add_argument(f"--lang={language}")
+    with contextlib.suppress(Exception):
+        if binary_path:
+            options.binary_location = str(binary_path)
+    with contextlib.suppress(Exception):
+        if debugger_address:
+            options.debugger_address = str(debugger_address)
+    with contextlib.suppress(Exception):
+        if bool(disable_images):
+            options.add_experimental_option(
+                "prefs", {"profile.managed_default_content_settings.images": 2}
+            )
+    with contextlib.suppress(Exception):
+        if profile:
+            options.add_argument(f"--user-data-dir={profile}")
+    with contextlib.suppress(Exception):
+        if mobile_device:
+            options.add_experimental_option("mobileEmulation", {"deviceName": str(mobile_device)})
     factory = {
         "chrome": webdriver.Chrome,
         "firefox": webdriver.Firefox,
@@ -5054,6 +5102,60 @@ def _host_selenium_quit(handle: int) -> _Result:
     except Exception as error:
         return _selenium_error("launch", f"quit: {error}")
     return _Result.from_ok(None)
+
+
+def _host_selenium_is_closed(handle: int) -> _Result:
+    if int(handle) in _SELENIUM_BROWSERS:
+        return _Result.from_ok(False)
+    return _Result.from_ok(True)
+
+
+def _host_selenium_quit_all() -> _Result:
+    handles = list(_SELENIUM_BROWSERS.keys())
+    for handle in handles:
+        record = _SELENIUM_BROWSERS.pop(handle, None)
+        if record is None:
+            continue
+        try:
+            record["driver"].quit()
+        except Exception:
+            pass
+    return _Result.from_ok(None)
+
+
+def _host_selenium_element_screenshot_to_file(element_handle, path) -> _Result:
+    _driver, element = _selenium_element(element_handle)
+    if element is None:
+        return _selenium_element_error(element_handle)
+    cleaned = str(path).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the screenshot path is empty")
+    try:
+        saved = element.screenshot(cleaned)
+    except Exception as error:
+        if _selenium_is_stale(error):
+            return _selenium_error("detached", "the element left the document")
+        return _selenium_error("element", f"screenshot: {error}")
+    if not saved:
+        return _selenium_error(
+            "element", f"the screenshot was not written to {cleaned!r}"
+        )
+    return _Result.from_ok(None)
+
+
+def _host_selenium_execute_cdp(handle: int, command: str, params_json: str = "") -> _Result:
+    driver = _selenium_driver(handle)
+    if driver is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    try:
+        result = driver.execute_cdp_cmd(str(command), {} if not params_json else __import__("json").loads(params_json))
+    except Exception as error:
+        return _selenium_error("unsupported", f"cdp: {error}")
+    try:
+        import json as _json
+        return _Result.from_ok(_json.dumps(result) if result is not None else "")
+    except Exception:
+        return _Result.from_ok(str(result))
 
 
 _FS_HOST_FUNCTIONS = {
@@ -19669,5 +19771,9 @@ _selenium_expansion = {
     "__selenium_active_element": _host_selenium_active_element,
     "__selenium_shadow_root": _host_selenium_shadow_root,
     "__selenium_shadow_root_all": _host_selenium_shadow_root_all,
+    "__selenium_is_closed": _host_selenium_is_closed,
+    "__selenium_quit_all": _host_selenium_quit_all,
+    "__selenium_element_screenshot_to_file": _host_selenium_element_screenshot_to_file,
+    "__selenium_execute_cdp": _host_selenium_execute_cdp,
 }
 _FS_HOST_FUNCTIONS.update(_selenium_expansion)

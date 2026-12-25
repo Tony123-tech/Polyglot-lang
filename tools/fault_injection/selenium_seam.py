@@ -298,6 +298,14 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         page_load_strategy,
         implicit_wait_ms,
         strict_file_interactability,
+        insecure_certs=False,
+        incognito=False,
+        language="",
+        binary_path="",
+        debugger_address="",
+        disable_images=False,
+        profile="",
+        mobile_device="",
     ):
         fake.calls.append(
             (
@@ -1090,6 +1098,30 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err("detached", f"no open element for handle {element}")
         return ok(list(fake.element_png))
 
+    def element_screenshot_to_file(element, path):
+        fake.calls.append(("element_screenshot_to_file", element, path))
+        fault = fake._take_fault("element_screenshot_to_file")
+        if fault is not None:
+            return err(fault, "screenshot refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        return ok(None)
+
+    def is_closed(handle):
+        fake.calls.append(("is_closed", handle))
+        return ok(False)
+
+    def quit_all():
+        fake.calls.append(("quit_all",))
+        return ok(None)
+
+    def execute_cdp(handle, command, params_json=""):
+        fake.calls.append(("execute_cdp", handle, command))
+        fault = fake._take_fault("execute_cdp")
+        if fault is not None:
+            return err(fault, "cdp refused")
+        return ok("{}")
+
     def _handle_text(element):
         if element in fake.group_texts:
             return fake.group_texts[element]
@@ -1489,6 +1521,10 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_css_value"] = css_value
     namespace["__selenium_get_property"] = get_property
     namespace["__selenium_element_screenshot"] = element_screenshot
+    namespace["__selenium_element_screenshot_to_file"] = element_screenshot_to_file
+    namespace["__selenium_is_closed"] = is_closed
+    namespace["__selenium_quit_all"] = quit_all
+    namespace["__selenium_execute_cdp"] = execute_cdp
     namespace["__selenium_add_cookie_full"] = add_cookie_full
     namespace["__selenium_back"] = back
     namespace["__selenium_forward"] = forward
