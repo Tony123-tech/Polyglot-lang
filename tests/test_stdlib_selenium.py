@@ -16,12 +16,14 @@ Two halves, and the split is the point of the module:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from backends.python import translator as translator_module
 from backends.python.translator import (
     _Option,
     _selenium_css_attr_literal,
@@ -1833,29 +1835,367 @@ def test_wait_for_download_edges(namespace, fake, tmp_path) -> None:
     assert _error(browser.wait_for_download(str(folder), 1)).startswith("timeout: ")
 
 
-def test_save_and_load_session_file_round_trip(namespace, fake, tmp_path) -> None:
+def test_save_and_load_session_uses_cookie_api_and_origin(
+    namespace, fake, tmp_path
+) -> None:
     browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    fake.cookies["sid"] = "s3cret"
+    fake.cookie_details["sid"] = {
+        "domain": "example.test",
+        "path": "/app",
+        "secure": True,
+        "http_only": True,
+        "expiry": 1700000000,
+    }
     session = tmp_path / "session.json"
     browser.save_session(str(session)).unwrap()
     script, args = fake.ran_scripts[-1]
-    assert args == []
-    assert "document.cookie" in script
-    assert "localStorage" in script
-    assert "sessionStorage" in script
-    saved = '{"cookies":"sid=1","localStorage":{"k":"v"},"sessionStorage":{}}'
+    assert args == [
+        "sid",
+        "s3cret",
+        "example.test",
+        "/app",
+        "true",
+        "true",
+        "1700000000",
+    ]
+    assert "document.cookie" not in script
+    assert "location.origin" in script
+    assert "localStorage" in script and "sessionStorage" in script
+    saved = (
+        '{"origin":"http://example.test","cookies":[{"name":"sid",'
+        '"value":"s3cret","domain":"example.test","path":"/app",'
+        '"secure":true,"httpOnly":true,"expiry":1700000000}],'
+        '"localStorage":{"k":"v"},"sessionStorage":{"s":"w"}}'
+    )
     fake.scripts[script] = saved
     browser.save_session(str(session)).unwrap()
     assert session.read_text(encoding="utf-8") == saved
-    session.write_text('{"cookies":"sid=2"}', encoding="utf-8")
+    fake.cookies.clear()
+    fake.cookie_details.clear()
     fake.calls.clear()
     browser.load_session(str(session)).unwrap()
-    call = [item for item in fake.calls if item[0] == "execute_js"][-1]
-    assert call[3] == ['{"cookies":"sid=2"}']
-    assert "JSON.parse(arguments[0])" in call[2]
-    assert "localStorage.setItem" in call[2]
+    assert fake.cookies["sid"] == "s3cret"
+    assert fake.cookie_details["sid"] == {
+        "domain": "example.test",
+        "path": "/app",
+        "secure": True,
+        "http_only": True,
+        "expiry": 1700000000,
+    }
+    restored = [item for item in fake.calls if item[0] == "execute_js"]
+    assert any(
+        "localStorage.setItem" in item[2] and '{"k":"v"}' in item[3][0]
+        for item in restored
+    )
+    assert any(
+        "sessionStorage.setItem" in item[2] and '{"s":"w"}' in item[3][0]
+        for item in restored
+    )
     assert _error(browser.save_session("   ")).startswith("invalid: ")
     assert _error(browser.load_session("   ")).startswith("invalid: ")
     assert browser.load_session(str(tmp_path / "missing.json")).is_err()
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text('{"cookies":"sid=1"}', encoding="utf-8")
+    assert "old cookie string format" in _error(browser.load_session(str(legacy)))
+    not_array = tmp_path / "not-array.json"
+    not_array.write_text('{"cookies":42}', encoding="utf-8")
+    assert "must be an array" in _error(browser.load_session(str(not_array)))
+    nameless = tmp_path / "nameless.json"
+    nameless.write_text('{"cookies":[{"value":"x"}]}', encoding="utf-8")
+    assert "no name" in _error(browser.load_session(str(nameless)))
+    broken = tmp_path / "broken.json"
+    broken.write_text("not json", encoding="utf-8")
+    assert browser.load_session(str(broken)).is_err()
+    browser.navigate_to("http://other.test/").unwrap()
+    message = _error(browser.load_session(str(session)))
+    assert message.startswith("invalid: ")
+    assert "http://example.test" in message and "http://other.test" in message
+
+
+def test_wait_for_ajax_propagates_script_errors(namespace, fake) -> None:
+    browser = _open(namespace)
+    ajax_script = "if(window.jQuery){return window.jQuery.active;} return 0;"
+    fake.scripts[ajax_script] = "0"
+    assert browser.wait_for_ajax(1).is_ok()
+    fake.queue_fault("execute_js", "element")
+    assert _error(browser.wait_for_ajax(1)).startswith("element: ")
+    assert _error(browser.wait_for_ajax(0)).startswith("invalid: ")
+
+
+def test_wait_for_network_idle_requires_stable_resource_count(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert browser.wait_for_network_idle(1).is_ok()
+    script = fake.ran_scripts[-1][0]
+    fake.scripts[script] = "busy"
+    assert _error(browser.wait_for_network_idle(1)).startswith("timeout: ")
+    fake.queue_fault("execute_js", "detached")
+    assert _error(browser.wait_for_network_idle(1)).startswith("detached: ")
+    assert _error(browser.wait_for_network_idle(0)).startswith("invalid: ")
+
+
+def test_wait_for_js_true_polls_and_keeps_last_result(namespace, fake) -> None:
+    browser = _open(namespace)
+    script = "return window.ready === true;"
+    fake.scripts[script] = "true"
+    assert browser.wait_for_js_true(script, _Option.none()).is_ok()
+    fake.scripts[script] = "1"
+    assert browser.wait_for_js_true_within(script, _Option.none(), 1).is_ok()
+    fake.scripts[script] = "false"
+    message = _error(browser.wait_for_js_true_within(script, _Option.none(), 1))
+    assert message.startswith("timeout: ")
+    assert "false" in message
+    fake.scripts[script] = "maybe"
+    assert "maybe" in _error(browser.wait_for_js_true_within(script, _Option.none(), 1))
+    fake.calls.clear()
+    script_args = "return arguments[0] === 'yes' && true;"
+    fake.scripts[script_args] = "true"
+    assert browser.wait_for_js_true_within(
+        script_args, _Option.some(["yes"]), 1
+    ).is_ok()
+    call = [item for item in fake.calls if item[0] == "execute_js"][-1]
+    assert call[3] == ["yes"]
+    fake.scripts[script] = "true"
+    fake.queue_fault("execute_js", "timeout")
+    assert browser.wait_for_js_true_within(script, _Option.none(), 1).is_ok()
+    fake.queue_fault("execute_js", "invalid")
+    assert _error(
+        browser.wait_for_js_true_within(script, _Option.none(), 1)
+    ).startswith("invalid: ")
+    assert _error(browser.wait_for_js_true_within("   ", _Option.none(), 1)).startswith(
+        "invalid: "
+    )
+    assert _error(
+        browser.wait_for_js_true_within(script, _Option.none(), 0)
+    ).startswith("invalid: ")
+
+
+def test_cdp_decimal_precision_firefox_and_capability(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert (
+        browser.cdp_emulate_device_ex(390, 844, "1.5", False, 'Pixel "X"').unwrap()
+        == "{}"
+    )
+    assert (
+        browser.cdp_set_geolocation_precise("37.7749", "-122.4194", "12.5").unwrap()
+        == "{}"
+    )
+    assert fake.cdp_calls[-2:] == [
+        (
+            "Emulation.setDeviceMetricsOverride",
+            '{"width":390,"height":844,"deviceScaleFactor":1.5,'
+            '"mobile":false,"userAgent":"Pixel \\"X\\""}',
+        ),
+        (
+            "Emulation.setGeolocationOverride",
+            '{"latitude":37.7749,"longitude":-122.4194,"accuracy":12.5}',
+        ),
+    ]
+    assert browser.supports("cdp") is True
+    for scale in ("0", "-1.5", "1.5.2", "abc", "1.", ""):
+        assert _error(
+            browser.cdp_emulate_device_ex(390, 844, scale, True, "")
+        ).startswith("invalid: ")
+    assert _error(browser.cdp_emulate_device_ex(0, 844, "1", True, "")).startswith(
+        "invalid: "
+    )
+    for lat, lon, accuracy in (
+        ("abc", "0", "1"),
+        ("0", "1.2.3", "1"),
+        ("0", "0", "-1"),
+        ("0", "0", "5."),
+    ):
+        assert _error(
+            browser.cdp_set_geolocation_precise(lat, lon, accuracy)
+        ).startswith("invalid: ")
+    firefox = _open(namespace, "firefox")
+    assert firefox.supports("cdp") is False
+    assert "unsupported" in _error(firefox.execute_cdp("Page.reload", "{}"))
+    edge = _open(namespace, "edge")
+    assert edge.supports("cdp") is True
+
+
+def test_with_frame_and_with_window_restore_context(namespace, fake) -> None:
+    browser = _open(namespace)
+    result = namespace["_Result"]
+    browser.with_frame(2, lambda: result.from_ok(None)).unwrap()
+    assert fake.frames_switched == [2]
+    assert fake.default_content_calls == 1
+    message = _error(
+        browser.with_frame(3, lambda: result.from_err("element: op failed"))
+    )
+    assert message.startswith("element: ")
+    assert fake.frames_switched == [2, 3]
+    assert fake.default_content_calls == 2
+    before = fake.default_content_calls
+    assert _error(browser.with_frame(-1, lambda: result.from_ok(None))).startswith(
+        "invalid: "
+    )
+    assert fake.default_content_calls == before
+    fake.queue_fault("default_content", "element")
+    assert _error(browser.with_frame(4, lambda: result.from_ok(None))).startswith(
+        "element: "
+    )
+    handles = browser.window_handles().unwrap()
+    second = browser.new_tab("http://example.test/").unwrap()
+    first = handles[0]
+    browser.with_window(first, lambda: result.from_ok(None)).unwrap()
+    assert fake.current_window_id == second.handle_id()
+    assert fake.window_switches[-2:] == [first.handle_id(), second.handle_id()]
+    message = _error(
+        browser.with_window(first, lambda: result.from_err("element: op failed"))
+    )
+    assert message.startswith("element: ")
+    assert fake.current_window_id == second.handle_id()
+
+
+def test_find_retry_refind_and_retry_action(namespace, fake) -> None:
+    browser = _open(namespace)
+    By = namespace["By"]
+    fake.queue_fault("find", "timeout")
+    fake.queue_fault("find", "timeout")
+    element = browser.find_retry(By.css("#search"), 4, 2).unwrap()
+    assert element.get_text().unwrap() == "search box"
+    assert len([item for item in fake.calls if item[0] == "find"]) == 3
+    fake.calls.clear()
+    fake.queue_fault("find", "element")
+    assert _error(browser.find_retry(By.css("#search"), 4, 2)).startswith("element: ")
+    assert len([item for item in fake.calls if item[0] == "find"]) == 1
+    assert _error(browser.find_retry(By.css("#search"), 0, 2)).startswith("invalid: ")
+    assert _error(browser.find_retry(By.css("#search"), 2, 0)).startswith("invalid: ")
+    element = browser.wait_for_css("#search").unwrap()
+    again = browser.refind(element).unwrap()
+    assert again.get_text().unwrap() == "search box"
+    fake.calls.clear()
+    fake.queue_fault("click", "detached")
+    outcome = browser.retry_action(By.css("#search"), 3, 2, lambda node: node.click())
+    assert outcome.is_ok(), outcome.unwrap_err()
+    assert len(fake.clicked) == 1
+    assert len([item for item in fake.calls if item[0] == "find"]) == 2
+    fake.queue_fault("click", "element")
+    assert _error(
+        browser.retry_action(By.css("#search"), 3, 2, lambda node: node.click())
+    ).startswith("element: ")
+    assert _error(
+        browser.retry_action(By.css("#search"), 0, 2, lambda node: node.click())
+    ).startswith("invalid: ")
+
+
+def test_shadow_locator_walks_open_shadow_roots(namespace, fake) -> None:
+    browser = _open(namespace)
+    By = namespace["By"]
+    fake.shadow_children["#search"] = {
+        "button": ["Shadow button"],
+        ".row": ["r1", "r2"],
+        "inner-host": ["inner"],
+    }
+    fake.shadow_children["#search >>> inner-host"] = {"button": ["Nested"]}
+    element = browser.find(By.shadow("#search >>> button")).unwrap()
+    assert element.get_text().unwrap() == "Shadow button"
+    assert element.strategy_name() == "shadow"
+    assert element.selector_value() == "#search >>> button"
+    nested = browser.find(By.shadow("#search >>> inner-host >>> button")).unwrap()
+    assert nested.get_text().unwrap() == "Nested"
+    rows = browser.find_all(By.shadow("#search >>> .row")).unwrap()
+    assert [row.get_text().unwrap() for row in rows] == ["r1", "r2"]
+    assert By.from_name("shadow_css", "a >>> b").unwrap().strategy_name() == "shadow"
+    for bad in ("   ", " >>> button", "host >>>   ", "only-one"):
+        assert _error(browser.find(By.shadow(bad))).startswith("invalid: ")
+    base = browser.wait_for_css("#go").unwrap()
+    fake.children["101:host"] = ["host"]
+    fake.shadow_children["host"] = {"button": ["Base shadow"]}
+    scoped = base.find(By.shadow("host >>> button")).unwrap()
+    assert scoped.get_text().unwrap() == "Base shadow"
+    fake.queue_fault("shadow_root", "element")
+    assert _error(browser.find(By.shadow("#search >>> button"))).startswith("element: ")
+
+
+def test_console_errors_and_failed_requests(namespace, fake) -> None:
+    browser = _open(namespace)
+    fake.logs = [
+        "SEVERE\tUncaught TypeError: boom",
+        "INFO\tsome note",
+        "ERROR\trequest failed",
+        "WARNING\tcareful",
+    ]
+    assert browser.console_errors().unwrap() == [
+        "Uncaught TypeError: boom",
+        "request failed",
+    ]
+    fake.logs = [
+        'INFO\t{"message":{"method":"Network.responseReceived","params":'
+        '{"response":{"url":"http://example.test/missing","status":404}}}}',
+        'INFO\t{"message":{"method":"Network.responseReceived","params":'
+        '{"response":{"url":"http://example.test/ok","status":200}}}}',
+        "INFO\tnot json",
+    ]
+    assert browser.failed_requests().unwrap() == ["404 http://example.test/missing"]
+    fake.logs = ["SEVERE\tnew error"]
+    assert browser.wait_for_console_error(1).unwrap() == "new error"
+    fake.queue_fault("get_log", "element")
+    assert _error(browser.console_errors()).startswith("element: ")
+    assert _error(browser.wait_for_console_error(0)).startswith("invalid: ")
+    fake.logs = ["INFO\tcalm"]
+    assert _error(browser.wait_for_console_error(1)).startswith("timeout: ")
+
+
+def test_seam_names_match_docs_translator_fake_and_module() -> None:
+    pattern = r"__selenium_[a-z0-9_]+"
+    used = set(re.findall(pattern, SELENIUM_SOURCE.read_text(encoding="utf-8")))
+    docs = set(
+        re.findall(pattern, (ROOT / "docs" / "stdlib.md").read_text(encoding="utf-8"))
+    )
+    host = {
+        name
+        for name in translator_module._FS_HOST_FUNCTIONS
+        if name.startswith("__selenium_")
+    }
+    installed: dict = {"_Result": translator_module._Result}
+    install_into_namespace(installed, FakeBrowser())
+    fake = {name for name in installed if name.startswith("__selenium_")}
+    assert used == host
+    assert used == fake
+    assert used == docs, f"docs seam list differs: {sorted(used ^ docs)}"
+
+
+def test_host_exit_cleanup_quits_remaining_browsers(monkeypatch) -> None:
+    class Driver:
+        def __init__(self) -> None:
+            self.quits = 0
+
+        def quit(self) -> None:
+            self.quits += 1
+            raise RuntimeError("already gone")
+
+    first, second = Driver(), Driver()
+    monkeypatch.setattr(translator_module, "_SELENIUM_BROWSERS", {})
+    translator_module._SELENIUM_BROWSERS[9001] = {
+        "driver": first,
+        "kind": "chrome",
+        "elements": {},
+    }
+    translator_module._SELENIUM_BROWSERS[9002] = {
+        "driver": second,
+        "kind": "firefox",
+        "elements": {},
+    }
+    translator_module._selenium_close_remaining_browsers()
+    assert translator_module._SELENIUM_BROWSERS == {}
+    assert first.quits == 1 and second.quits == 1
+    translator_module._selenium_close_remaining_browsers()
+    assert first.quits == 1 and second.quits == 1
+
+
+def test_host_exit_cleanup_registers_once(monkeypatch) -> None:
+    calls: list = []
+    monkeypatch.setattr(
+        translator_module.atexit, "register", lambda function: calls.append(function)
+    )
+    monkeypatch.setattr(translator_module, "_SELENIUM_EXIT_CLEANUP_REGISTERED", [False])
+    translator_module._selenium_register_exit_cleanup()
+    translator_module._selenium_register_exit_cleanup()
+    assert calls == [translator_module._selenium_close_remaining_browsers]
 
 
 def test_diagnose_truncates_long_html_and_survives_seam_faults(namespace, fake) -> None:

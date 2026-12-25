@@ -37,6 +37,8 @@ class FakeBrowser:
     group_texts: dict[int, str] = field(default_factory=dict)
     #: `"<parent handle>:<selector>" -> texts`, for the element-scoped lookup.
     children: dict[str, list[str]] = field(default_factory=dict)
+    #: `host path -> selector -> texts`, for lookups inside open shadow roots.
+    shadow_children: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     #: How many batch handles have been handed out.
     group_next: int = 0
     #: `handle -> selector`, so an attribute can be looked up per element.
@@ -166,6 +168,8 @@ class FakeBrowser:
     drags_by_offset: list[tuple[int, int, int]] = field(default_factory=list)
     #: CDP commands with their raw parameter JSON (`command, params_json`).
     cdp_calls: list[tuple[str, str]] = field(default_factory=list)
+    #: Log lines returned by `get_log`, as `level<TAB>message` text.
+    logs: list[str] = field(default_factory=lambda: ["INFO\tbrowser"])
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -274,6 +278,15 @@ class FakeBrowser:
             "element_is_stale",
             "alert_present",
             "capabilities_detailed",
+            "get_log",
+            "log_types",
+            "clear_console_log",
+            "screenshot_base64",
+            "get_pdf",
+            "element_screenshot_to_file",
+            "switch_frame_by_element",
+            "shadow_root",
+            "shadow_root_all",
         }:
             raise ValueError(f"unsupported seam operation {operation!r}")
         self.faults.append((operation, kind))
@@ -284,6 +297,18 @@ class FakeBrowser:
                 self.faults.pop(index)
                 return kind
         return None
+
+
+def _descendant_texts(
+    fake: FakeBrowser, parent: int, selector: str
+) -> tuple[list[str] | None, str]:
+    """Texts and the child path for a lookup inside an element or shadow root."""
+    parent_selector = fake.handle_selectors.get(parent, "")
+    if parent_selector.startswith("shadow:"):
+        host_path = parent_selector[len("shadow:") :]
+        texts = fake.shadow_children.get(host_path, {}).get(selector)
+        return texts, f"{host_path} >>> {selector}"
+    return fake.children.get(f"{parent}:{selector}"), selector
 
 
 def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None:
@@ -383,7 +408,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("query_all_css_in")
         if fault is not None:
             return err(fault, f"no descendant matched {selector!r}")
-        texts = fake.children.get(f"{element}:{selector}")
+        texts, child_selector = _descendant_texts(fake, element, selector)
         if not texts:
             return err("timeout", f"no descendant matched {selector!r}")
         handles = []
@@ -391,7 +416,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             fake.group_next += 1
             element_handle = 1000 + fake.group_next
             fake.group_texts[element_handle] = text
-            fake.handle_selectors[element_handle] = selector
+            fake.handle_selectors[element_handle] = child_selector
             handles.append(element_handle)
         return ok(handles)
 
@@ -570,13 +595,13 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("find_in")
         if fault is not None:
             return err(fault, f"no descendant matched {value!r}")
-        texts = fake.children.get(f"{element}:{value}")
+        texts, child_selector = _descendant_texts(fake, element, value)
         if not texts:
             return err("timeout", f"no descendant matched {value!r}")
         fake.group_next += 1
         element_handle = 1000 + fake.group_next
         fake.group_texts[element_handle] = texts[0]
-        fake.handle_selectors[element_handle] = value
+        fake.handle_selectors[element_handle] = child_selector
         return ok(element_handle)
 
     def find_all_in(element, strategy, value, timeout_ms):
@@ -584,7 +609,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fault = fake._take_fault("find_all_in")
         if fault is not None:
             return err(fault, f"no descendant matched {value!r}")
-        texts = fake.children.get(f"{element}:{value}")
+        texts, child_selector = _descendant_texts(fake, element, value)
         if not texts:
             return err("timeout", f"no descendant matched {value!r}")
         handles = []
@@ -592,7 +617,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             fake.group_next += 1
             element_handle = 1000 + fake.group_next
             fake.group_texts[element_handle] = text
-            fake.handle_selectors[element_handle] = value
+            fake.handle_selectors[element_handle] = child_selector
             handles.append(element_handle)
         return ok(handles)
 
@@ -1507,7 +1532,8 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.group_next += 1
         eh = 1000 + fake.group_next
         fake.group_texts[eh] = "shadow"
-        fake.handle_selectors[eh] = f"shadow:{element}"
+        host = fake.handle_selectors.get(element, "")
+        fake.handle_selectors[eh] = f"shadow:{host}"
         return ok(eh)
 
     def shadow_root_all(handle, element):
@@ -1520,7 +1546,8 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.group_next += 1
         eh = 1000 + fake.group_next
         fake.group_texts[eh] = "shadow"
-        fake.handle_selectors[eh] = f"shadow:{element}"
+        host = fake.handle_selectors.get(element, "")
+        fake.handle_selectors[eh] = f"shadow:{host}"
         return ok([eh])
 
     namespace["__selenium_screenshot_base64"] = screenshot_base64

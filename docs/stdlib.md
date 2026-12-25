@@ -765,6 +765,11 @@ __selenium_text(element)                           -> Result<String, String>
 __selenium_get_attr(element, name)                 -> Result<String, String>
 __selenium_get_property(element, name)             -> Result<String, String>
 __selenium_get_attributes(element)                 -> Result<String, String>
+__selenium_shadow_root(handle, element_handle)     -> Result<i64, String>
+__selenium_shadow_root_all(handle, element_handle) -> Result<Vec<i64>, String>
+__selenium_active_element(handle)                  -> Result<i64, String>
+__selenium_element_screenshot_to_file(element_handle, path)
+                                                   -> Result<(), String>
 __selenium_css_value(element, name)                -> Result<String, String>
 __selenium_element_is_stale(element)               -> Result<bool, String>
 __selenium_clear(element)                          -> Result<(), String>
@@ -774,6 +779,10 @@ __selenium_double_click(element)                   -> Result<(), String>
 __selenium_submit(element)                         -> Result<(), String>
 __selenium_right_click(element)                    -> Result<(), String>
 __selenium_click_and_hold(element)                 -> Result<(), String>
+__selenium_context_click(element_handle)           -> Result<(), String>
+__selenium_move_to_element(element_handle)         -> Result<(), String>
+__selenium_move_by_offset(handle, x, y)            -> Result<(), String>
+__selenium_pause(handle, milliseconds)             -> Result<(), String>
 __selenium_upload(element, path)                   -> Result<(), String>
 __selenium_element_is_displayed(element)           -> Result<bool, String>
 __selenium_element_is_enabled(element)             -> Result<bool, String>
@@ -796,9 +805,21 @@ __selenium_execute_async_js(handle, script, args, timeout_ms)
 __selenium_drag_and_drop_offset(source, x, y)      -> Result<(), String>
 __selenium_screenshot_to_file(handle, path)        -> Result<(), String>
 __selenium_print_pdf(handle, path)                 -> Result<(), String>
+__selenium_screenshot_base64(handle)               -> Result<String, String>
+__selenium_get_pdf(handle)                         -> Result<Vec<u8>, String>
+__selenium_log_types(handle)                       -> Result<Vec<String>, String>
+__selenium_get_log(handle, log_type)               -> Result<Vec<String>, String>
+__selenium_clear_console_log(handle)               -> Result<(), String>
+__selenium_network_conditions(handle)              -> Result<Vec<String>, String>
+__selenium_set_network_conditions(handle, offline, latency, download, upload)
+                                                   -> Result<(), String>
+__selenium_execute_cdp(handle, command, params_json)
+                                                   -> Result<String, String>
 __selenium_set_download_dir(handle, path)          -> Result<(), String>
 __selenium_scroll_to(handle, x, y)                 -> Result<(), String>
 __selenium_quit(handle)                            -> Result<(), String>
+__selenium_is_closed(handle)                       -> Result<bool, String>
+__selenium_quit_all()                              -> Result<(), String>
 __selenium_capabilities(handle)                    -> Result<String, String>
 __selenium_capabilities_detailed(handle)           -> Result<String, String>
 __selenium_alert_present(handle)                   -> Result<bool, String>
@@ -811,6 +832,11 @@ __selenium_delete_all_cookies(handle)              -> Result<(), String>
 __selenium_get_storage(handle, area, key)          -> Result<String, String>
 __selenium_set_storage(handle, area, key, value)   -> Result<(), String>
 __selenium_remove_storage(handle, area, key)       -> Result<(), String>
+__selenium_storage_keys(handle, area)              -> Result<Vec<String>, String>
+__selenium_storage_contains(handle, area, key)     -> Result<bool, String>
+__selenium_storage_size(handle, area)              -> Result<i64, String>
+__selenium_storage_all(handle, area)               -> Result<Vec<String>, String>
+__selenium_clear_storage(handle, area)             -> Result<(), String>
 __selenium_window_rect(handle)                     -> Result<Vec<i64>, String>
 __selenium_set_window_rect(handle, x, y, width, height)
                                                    -> Result<(), String>
@@ -821,6 +847,8 @@ __selenium_alert_dismiss(handle)                   -> Result<(), String>
 __selenium_alert_send_keys(handle, text)           -> Result<(), String>
 __selenium_frame_count(handle)                     -> Result<i64, String>
 __selenium_switch_frame(handle, index)             -> Result<i64, String>
+__selenium_switch_frame_by_element(handle, element_handle)
+                                                   -> Result<i64, String>
 __selenium_default_content(handle)                 -> Result<(), String>
 __selenium_parent_frame(handle)                    -> Result<(), String>
 __selenium_window_handles(handle)                  -> Result<String, String>
@@ -842,7 +870,22 @@ milliseconds, which element handle) and on every failure path, none of which a
 live browser can be made to produce on demand.
 
 Lookups use a `By` value (`css`, `xpath`, `link_text`, `partial_link_text`,
-`tag_name`, `name`, `class_name`, `id`) so one code path handles every strategy.
+`tag_name`, `name`, `class_name`, `id`, `role`, `label`, `placeholder`,
+`test_id`, and `shadow`) so one code path handles every strategy. `By::shadow`
+crosses open shadow roots with `>>>`: `my-card >>> button`.
+
+`save_session` reads cookies through the real cookie list, so HttpOnly cookies
+and their attributes survive, and it stores the page origin. `load_session`
+refuses a file from another origin and refuses the old string-cookie format.
+`wait_for_js_true` polls any script for a true result.
+`wait_for_network_idle` waits for a complete document and a stable resource
+count; a request with no entry yet is not visible to it. `find_retry`,
+`refind` and `retry_action` re-find elements with growing delays and a total
+deadline. `with_frame` always returns to the top-level document and
+`with_window` restores the previous window, even on failure. `console_errors`,
+`wait_for_console_error` and `failed_requests` summarize the browser and
+performance logs. `cdp_emulate_device_ex` and `cdp_set_geolocation_precise`
+accept decimal text, and CDP calls on Firefox fail early with `unsupported`.
 Frames, alerts and window handles have handle types, `capabilities` returns the
 feature names as a `Vec<String>`, and `supports` checks that list. What is
 deliberately absent: Safari (`sel-4`). Lane status: the reference lane's, because the seam lives in

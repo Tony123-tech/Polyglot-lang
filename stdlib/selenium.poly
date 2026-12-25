@@ -212,6 +212,233 @@ fn sl_parse_i64(text: String) -> i64 {
     return str_utils::parse_i64(text);
 }
 
+// A plain decimal number: optional leading minus, digits, optional fraction.
+// Used for CDP coordinates and device scale, which need values such as
+// 37.7749 and 2.625 that an i64 cannot carry.
+fn sl_is_decimal(text: String) -> bool {
+    let cleaned = text.trim().to_string();
+    if cleaned.len() == 0 || cleaned.len() > 32 {
+        return false;
+    }
+    let chars = cleaned.chars();
+    let mut index: i64 = 0;
+    if chars[0] == '-' {
+        if chars.len() <= 1 {
+            return false;
+        }
+        index = 1;
+    }
+    let mut digits: i64 = 0;
+    let mut dots: i64 = 0;
+    let mut after_dot: i64 = 0;
+    while index < chars.len() as i64 {
+        let piece = chars[index as usize];
+        if piece == '.' {
+            dots = dots + 1;
+            if dots > 1 {
+                return false;
+            }
+        } else if piece >= '0' && piece <= '9' {
+            digits = digits + 1;
+            if dots > 0 {
+                after_dot = after_dot + 1;
+            }
+        } else {
+            return false;
+        }
+        index = index + 1;
+    }
+    if digits == 0 {
+        return false;
+    }
+    if dots > 0 && after_dot == 0 {
+        return false;
+    }
+    return true;
+}
+
+fn sl_is_positive_decimal(text: String) -> bool {
+    if !sl_is_decimal(text.clone()) {
+        return false;
+    }
+    let cleaned = text.trim().to_string();
+    if sl_starts_with(cleaned.clone(), "-".to_string()) {
+        return false;
+    }
+    for piece in cleaned.chars() {
+        if piece >= '1' && piece <= '9' {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn sl_json_escape(text: String) -> String {
+    let mut out = "\"".to_string();
+    for piece in text.chars() {
+        if piece == '"' {
+            out = format!("{}{}", out, "\\\"");
+            continue;
+        }
+        if piece == '\\' {
+            out = format!("{}{}", out, "\\\\");
+            continue;
+        }
+        if piece == '\n' {
+            out = format!("{}{}", out, "\\n");
+            continue;
+        }
+        if piece == '\r' {
+            out = format!("{}{}", out, "\\r");
+            continue;
+        }
+        if piece == '\t' {
+            out = format!("{}{}", out, "\\t");
+            continue;
+        }
+        out = format!("{}{}", out, piece);
+    }
+    return format!("{}{}", out, "\"");
+}
+
+// The scheme://authority part of a url, or an empty string when there is none.
+fn sl_origin(url: String) -> String {
+    let cleaned = url.trim().to_string();
+    let marker = str_utils::find_char_index(cleaned.clone(), "://".to_string());
+    let start = match marker {
+        Some(index) => index,
+        None => return String::new(),
+    };
+    let total = str_utils::char_count(cleaned.clone());
+    let rest = str_utils::char_slice(cleaned.clone(), start + 3, total);
+    let slash = str_utils::find_char_index(rest.clone(), "/".to_string());
+    let authority = match slash {
+        Some(index) => str_utils::char_slice(rest.clone(), 0, index),
+        None => rest,
+    };
+    return format!(
+        "{}://{}",
+        str_utils::char_slice(cleaned, 0, start),
+        authority
+    );
+}
+
+fn sl_json_opt_text(value: Option<Json>, key: String) -> String {
+    match value {
+        Some(object) => match json_text::get(object, key) {
+            Some(item) => match json_text::as_text(item) {
+                Some(text) => text,
+                None => String::new(),
+            },
+            None => String::new(),
+        },
+        None => String::new(),
+    }
+}
+
+fn sl_json_opt_bool(value: Option<Json>, key: String) -> bool {
+    match value {
+        Some(object) => match json_text::get(object, key) {
+            Some(item) => match json_text::as_bool(item) {
+                Some(flag) => flag,
+                None => false,
+            },
+            None => false,
+        },
+        None => false,
+    }
+}
+
+fn sl_json_opt_i64(value: Option<Json>, key: String) -> i64 {
+    match value {
+        Some(object) => match json_text::get(object, key) {
+            Some(item) => match json_text::as_i64(item) {
+                Some(number) => number,
+                None => 0,
+            },
+            None => 0,
+        },
+        None => 0,
+    }
+}
+
+fn sl_cookie_items(value: Option<Json>) -> Result<Vec<Json>, String> {
+    if value.is_none() {
+        return Ok(Vec::new());
+    }
+    let inner = value.unwrap();
+    let kind = json_text::value_name(inner.clone());
+    if kind == "array" {
+        match inner {
+            Json::Array(items) => { return Ok(items); }
+            _ => { return Ok(Vec::new()); }
+        }
+    }
+    if kind == "string" {
+        return Err(
+            "invalid: the session file uses the old cookie string format; save the session again".to_string()
+        );
+    }
+    return Err("invalid: session cookies must be an array".to_string());
+}
+
+fn sl_storage_payload(value: Option<Json>) -> String {
+    if value.is_none() {
+        return String::new();
+    }
+    let inner = value.unwrap();
+    if json_text::value_name(inner.clone()) == "object" {
+        return json_text::stringify(inner);
+    }
+    return String::new();
+}
+
+// One failed request summary from a browser performance log entry, or empty
+// when the entry is not a failed HTTP response. Malformed entries are skipped.
+fn sl_perf_failed_request(message: String) -> String {
+    let document = match json_text::parse(message) {
+        Ok(value) => value,
+        Err(_) => return String::new(),
+    };
+    let envelope = json_text::get(document, "message".to_string());
+    let method = sl_json_opt_text(envelope.clone(), "method".to_string());
+    if method != "Network.responseReceived" {
+        return String::new();
+    }
+    let params = match envelope {
+        Some(value) => json_text::get(value, "params".to_string()),
+        None => None,
+    };
+    let response = match params {
+        Some(value) => json_text::get(value, "response".to_string()),
+        None => None,
+    };
+    let status = sl_json_opt_i64(response.clone(), "status".to_string());
+    if status < 400 {
+        return String::new();
+    }
+    let url = sl_json_opt_text(response, "url".to_string());
+    return format!("{} {}", status, url);
+}
+
+fn sl_shadow_segments(value: String) -> Result<Vec<String>, String> {
+    let raw = str_utils::split(value, ">>>".to_string());
+    let mut out: Vec<String> = Vec::new();
+    for part in raw {
+        let cleaned = part.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: each shadow selector step must be non-empty".to_string());
+        }
+        out.push(cleaned);
+    }
+    if out.len() < 2 {
+        return Err(
+            "invalid: a shadow locator needs a host and an inner selector, such as `my-card >>> button`".to_string()
+        );
+    }
+    return Ok(out);
+}
+
 // -- lookup strategies ----------------------------------------------------
 
 // One lookup strategy: a name (`css`, `xpath`, ...) and the value to look for.
@@ -271,6 +498,13 @@ impl By {
         return By { strategy: "test_id".to_string(), value: value };
     }
 
+    // A selector chain that crosses open shadow roots, with `>>>` between each
+    // host selector and the next step: `my-card >>> button` finds `my-card` in
+    // the current context, enters its shadow root, then finds `button` there.
+    pub fn shadow(value: String) -> By {
+        return By { strategy: "shadow".to_string(), value: value };
+    }
+
     pub fn strategy_name(&self) -> String {
         return self.strategy.clone();
     }
@@ -320,8 +554,11 @@ impl By {
         if key == "test_id" || key == "testid" {
             return Ok(By::test_id(value.clone()));
         }
+        if key == "shadow" || key == "shadow_css" {
+            return Ok(By::shadow(value.clone()));
+        }
         return Err(format!(
-            "invalid: unknown selector strategy `{}`; use css, xpath, link_text, partial_link_text, tag_name, name, class_name, id, role, label, placeholder or test_id",
+            "invalid: unknown selector strategy `{}`; use css, xpath, link_text, partial_link_text, tag_name, name, class_name, id, role, label, placeholder, test_id or shadow",
             key
         ));
     }
@@ -1284,6 +1521,9 @@ impl Browser {
         if cleaned.len() == 0 {
             return Err("invalid: the cdp command is empty".to_string());
         }
+        if self.browser_kind == "firefox" {
+            return Err("unsupported: CDP is not available on firefox".to_string());
+        }
         return __selenium_execute_cdp(self.slot, cleaned, params_json);
     }
 
@@ -1311,14 +1551,75 @@ impl Browser {
         return self.execute_cdp("Page.enable".to_string(), "{}".to_string());
     }
 
-    pub fn cdp_emulate_device(&self, width: i64, height: i64, scale: i64) -> Result<String, String> {
-        let params = format!("{{\"width\":{},\"height\":{},\"deviceScaleFactor\":{},\"mobile\":true}}", width, height, scale);
+    // Emulate a device viewport. `scale` and the other values accept decimal
+    // text: 1.5 and 2.625 are real device pixel ratios. `user_agent` is sent
+    // only when it is non-empty.
+    pub fn cdp_emulate_device_ex(
+        &self,
+        width: i64,
+        height: i64,
+        scale: String,
+        mobile: bool,
+        user_agent: String,
+    ) -> Result<String, String> {
+        if width <= 0 || height <= 0 {
+            return Err("invalid: device width and height must be positive".to_string());
+        }
+        let clean_scale = scale.trim().to_string();
+        if !sl_is_positive_decimal(clean_scale.clone()) {
+            return Err("invalid: device scale must be a positive decimal number".to_string());
+        }
+        let mobile_text = if mobile { "true" } else { "false" };
+        let mut params = format!(
+            "{{\"width\":{},\"height\":{},\"deviceScaleFactor\":{},\"mobile\":{}",
+            width, height, clean_scale, mobile_text
+        );
+        if user_agent.trim().len() > 0 {
+            params = format!("{},\"userAgent\":{}", params, sl_json_escape(user_agent));
+        }
+        params = format!("{}}}", params);
         return self.execute_cdp("Emulation.setDeviceMetricsOverride".to_string(), params);
     }
 
-    pub fn cdp_set_geolocation(&self, latitude: i64, longitude: i64, accuracy: i64) -> Result<String, String> {
-        let params = format!("{{\"latitude\":{},\"longitude\":{},\"accuracy\":{}}}", latitude, longitude, accuracy);
+    pub fn cdp_emulate_device(&self, width: i64, height: i64, scale: i64) -> Result<String, String> {
+        return self.cdp_emulate_device_ex(
+            width,
+            height,
+            scale.to_string(),
+            true,
+            String::new(),
+        );
+    }
+
+    // Geolocation in decimal text: 37.7749 and -122.4194, not rounded ints.
+    pub fn cdp_set_geolocation_precise(
+        &self,
+        latitude: String,
+        longitude: String,
+        accuracy: String,
+    ) -> Result<String, String> {
+        let clean_lat = latitude.trim().to_string();
+        let clean_lon = longitude.trim().to_string();
+        let clean_acc = accuracy.trim().to_string();
+        if !sl_is_decimal(clean_lat.clone()) || !sl_is_decimal(clean_lon.clone()) {
+            return Err("invalid: latitude and longitude must be decimal numbers".to_string());
+        }
+        if !sl_is_decimal(clean_acc.clone()) || sl_starts_with(clean_acc.clone(), "-".to_string()) {
+            return Err("invalid: accuracy must be a non-negative decimal number".to_string());
+        }
+        let params = format!(
+            "{{\"latitude\":{},\"longitude\":{},\"accuracy\":{}}}",
+            clean_lat, clean_lon, clean_acc
+        );
         return self.execute_cdp("Emulation.setGeolocationOverride".to_string(), params);
+    }
+
+    pub fn cdp_set_geolocation(&self, latitude: i64, longitude: i64, accuracy: i64) -> Result<String, String> {
+        return self.cdp_set_geolocation_precise(
+            latitude.to_string(),
+            longitude.to_string(),
+            accuracy.to_string(),
+        );
     }
 
     pub fn cdp_set_throttle(&self, download: i64, upload: i64, latency: i64) -> Result<String, String> {
@@ -1463,6 +1764,9 @@ impl Browser {
     // is case-insensitive, so `"Select"` and `"select"` agree.
     pub fn supports(&self, feature: String) -> bool {
         let wanted = sl_lower(feature.trim().to_string());
+        if wanted == "cdp" {
+            return self.browser_kind == "chrome" || self.browser_kind == "edge";
+        }
         match self.capabilities() {
             Ok(caps) => {
                 for item in caps {
@@ -1807,6 +2111,164 @@ impl Browser {
             }
         }
         return Err("timeout: retry exhausted".to_string());
+    }
+
+    // Run an operation inside a frame, then always return to the top-level
+    // document, even when the operation fails. A nested parent frame is not
+    // restored; use explicit switches when nesting matters.
+    pub fn with_frame(
+        &self,
+        index: i64,
+        op: fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.switch_to_frame(index)?;
+        let outcome = op();
+        let restored = self.switch_to_default_content();
+        match outcome {
+            Ok(_) => return restored,
+            Err(error) => return Err(error),
+        }
+    }
+
+    // Run an operation in another window, then switch back to the window that
+    // was current before the call, even when the operation fails.
+    pub fn with_window(
+        &self,
+        window: WindowHandle,
+        op: fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let previous = self.current_window()?;
+        self.switch_to_window(window)?;
+        let outcome = op();
+        let restored = self.switch_to_window(previous);
+        match outcome {
+            Ok(_) => return restored,
+            Err(error) => return Err(error),
+        }
+    }
+
+    // Find an element again by its stored strategy and selector. Useful after
+    // a handle goes stale because the page re-rendered.
+    pub fn refind(&self, element: Element) -> Result<Element, String> {
+        let by = By::from_name(element.strategy.clone(), element.selector.clone())?;
+        return self.find_within(by, element.timeout_sec);
+    }
+
+    // Retry a lookup until it returns an element, with growing delays and a
+    // total deadline. Only retryable error kinds are tried again.
+    pub fn find_retry(&self, by: By, attempts: i64, total_sec: i64) -> Result<Element, String> {
+        if attempts <= 0 {
+            return Err("invalid: attempts must be positive".to_string());
+        }
+        if total_sec <= 0 {
+            return Err("invalid: the total timeout must be a positive number of seconds".to_string());
+        }
+        if total_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = time::now_ms() + total_sec * 1000;
+        let strategy = by.strategy_name();
+        let value = by.selector_value();
+        let mut attempt: i64 = 0;
+        let mut delay: i64 = 100;
+        let mut last = "".to_string();
+        while attempt < attempts {
+            attempt = attempt + 1;
+            if attempt > 1 && time::now_ms() >= deadline {
+                return Err(format!("timeout: find_retry ran out of time after {} attempt(s); last error: {}", attempt - 1, last));
+            }
+            let next_by = By::from_name(strategy.clone(), value.clone())?;
+            let looked = sl_find(self.slot, next_by, 1);
+            if looked.is_ok() {
+                return Ok(looked.unwrap());
+            }
+            let error = looked.unwrap_err();
+            last = error.clone();
+            if !is_retryable_error(error_kind(error)) {
+                return Err(last.clone());
+            }
+            if attempt >= attempts {
+                return Err(format!("timeout: find_retry gave up after {} attempt(s); last error: {}", attempt, last));
+            }
+            let remaining = deadline - time::now_ms();
+            if remaining <= 0 {
+                return Err(format!("timeout: find_retry ran out of time after {} attempt(s); last error: {}", attempt, last));
+            }
+            let wait_ms = if delay < remaining { delay } else { remaining };
+            time::sleep_blocking_ms(wait_ms);
+            delay = delay * 2;
+            if delay > 1000 {
+                delay = 1000;
+            }
+        }
+        return Err(format!("timeout: find_retry gave up after {} attempt(s); last error: {}", attempt, last));
+    }
+
+    // Find an element again before each attempt, then run an action on the
+    // fresh handle. A stale or detached failure re-finds and retries with
+    // growing delays until the attempt count or total deadline runs out.
+    pub fn retry_action(
+        &self,
+        by: By,
+        attempts: i64,
+        total_sec: i64,
+        op: fn(Element) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if attempts <= 0 {
+            return Err("invalid: attempts must be positive".to_string());
+        }
+        if total_sec <= 0 {
+            return Err("invalid: the total timeout must be a positive number of seconds".to_string());
+        }
+        if total_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = time::now_ms() + total_sec * 1000;
+        let strategy = by.strategy_name();
+        let value = by.selector_value();
+        let mut attempt: i64 = 0;
+        let mut delay: i64 = 100;
+        let mut last = "".to_string();
+        while attempt < attempts {
+            attempt = attempt + 1;
+            if attempt > 1 && time::now_ms() >= deadline {
+                return Err(format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt - 1, last));
+            }
+            let next_by = By::from_name(strategy.clone(), value.clone())?;
+            let looked = sl_find(self.slot, next_by, 1);
+            if looked.is_err() {
+                let error = looked.unwrap_err();
+                last = error.clone();
+                if !is_retryable_error(error_kind(error)) {
+                    return Err(last.clone());
+                }
+            } else {
+                let element = looked.unwrap();
+                let acted = op(element);
+                if acted.is_ok() {
+                    return Ok(());
+                }
+                let error = acted.unwrap_err();
+                last = error.clone();
+                if !is_retryable_error(error_kind(error)) {
+                    return Err(last.clone());
+                }
+            }
+            if attempt >= attempts {
+                return Err(format!("timeout: retry_action gave up after {} attempt(s); last error: {}", attempt, last));
+            }
+            let remaining = deadline - time::now_ms();
+            if remaining <= 0 {
+                return Err(format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt, last));
+            }
+            let wait_ms = if delay < remaining { delay } else { remaining };
+            time::sleep_blocking_ms(wait_ms);
+            delay = delay * 2;
+            if delay > 1000 {
+                delay = 1000;
+            }
+        }
+        return Err(format!("timeout: retry_action gave up after {} attempt(s); last error: {}", attempt, last));
     }
 
     // -- waits for url and title --------------------------------------------
@@ -2448,24 +2910,120 @@ impl Browser {
         return self.wait_for_ready_state("complete".to_string(), timeout_sec);
     }
 
+    // Wait until jQuery reports no active requests. A script failure is an
+    // error, not success: a detached page must not look like a finished one.
     pub fn wait_for_ajax(&self, timeout_sec: i64) -> Result<(), String> {
         if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC { return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC)); }
         let deadline = timeout_sec * 1000;
         let mut elapsed: i64 = 0;
         while elapsed < deadline {
             let script = "if(window.jQuery){return window.jQuery.active;} return 0;".to_string();
             match self.execute_js(script, None) {
                 Ok(text) => { if sl_parse_i64(text.trim().to_string()) == 0 { return Ok(()); } }
-                Err(_) => { return Ok(()); }
+                Err(error) => { return Err(error); }
             }
             time::sleep_blocking_ms(100);
             elapsed = elapsed + 100;
         }
-        return Err("timeout: ajax did not finish".to_string());
+        return Err(format!("timeout: ajax did not finish within {} seconds", timeout_sec));
     }
 
+    // Wait until the document is complete and the resource count stops growing.
+    // This sees finished resource entries and images; an in-flight request that
+    // has no entry yet is not visible to it.
     pub fn wait_for_network_idle(&self, timeout_sec: i64) -> Result<(), String> {
-        return self.wait_for_load_complete(timeout_sec);
+        if timeout_sec <= 0 { return Err("invalid: the timeout must be a positive number of seconds".to_string()); }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC { return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC)); }
+        let script = "if(document.readyState!=='complete') return 'busy'; var n=0; try { n = performance.getEntriesByType('resource').length; } catch(e) { n = 0; } return String(n);".to_string();
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        let mut last_count: i64 = -1;
+        let mut stable: i64 = 0;
+        while elapsed < deadline {
+            let text = self.execute_js(script.clone(), None)?;
+            let trimmed = text.trim().to_string();
+            if trimmed == "busy" {
+                last_count = -1;
+                stable = 0;
+            } else {
+                let count = sl_parse_i64(trimmed);
+                if count == last_count {
+                    stable = stable + 1;
+                } else {
+                    last_count = count;
+                    stable = 0;
+                }
+                if stable >= 2 {
+                    return Ok(());
+                }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err(format!("timeout: the network did not become idle within {} seconds", timeout_sec));
+    }
+
+    // Poll a script until it returns true (or 1). Use it for a page condition
+    // the fixed waits do not cover. A timeout keeps the last value or error.
+    pub fn wait_for_js_true(
+        &self,
+        script: String,
+        args: Option<Vec<String>>,
+    ) -> Result<(), String> {
+        return self.wait_for_js_true_within(script, args, self.default_timeout_sec);
+    }
+
+    pub fn wait_for_js_true_within(
+        &self,
+        script: String,
+        args: Option<Vec<String>>,
+        timeout_sec: i64,
+    ) -> Result<(), String> {
+        if script.trim().len() == 0 {
+            return Err("invalid: the script is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        let mut last = "no result".to_string();
+        while elapsed < deadline {
+            let passed: Vec<String> = match args.clone() {
+                Some(values) => values,
+                None => Vec::new(),
+            };
+            match self.execute_js(script.clone(), Some(passed)) {
+                Ok(text) => {
+                    let verdict = sl_lower(text.trim().to_string());
+                    if verdict == "true" || verdict == "1" {
+                        return Ok(());
+                    }
+                    if text.trim().len() == 0 {
+                        last = "(empty)".to_string();
+                    } else {
+                        last = str_utils::truncate_chars(text, 200);
+                    }
+                }
+                Err(error) => {
+                    let kind = error_kind(error.clone());
+                    if kind == "invalid" || kind == "unsupported" || kind == "not-installed" || kind == "detached" {
+                        return Err(error);
+                    }
+                    last = str_utils::truncate_chars(format!("error: {}", error), 200);
+                }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err(format!(
+            "timeout: wait_for_js_true did not see true within {} seconds; last result: {}",
+            timeout_sec, last
+        ));
     }
 
     // ---- D: find_by aliases ----------------------------------------------
@@ -2741,28 +3299,147 @@ impl Browser {
         return Err("timeout: the download did not appear".to_string());
     }
 
-    // Save cookies and web storage to a JSON file for later reuse.
+    // Save every cookie through the real cookie list, so HttpOnly cookies and
+    // their domain, path, secure flag and expiry survive. Web storage and the
+    // page origin go in the same JSON file.
     pub fn save_session(&self, path: String) -> Result<(), String> {
         let cleaned = path.trim().to_string();
         if cleaned.len() == 0 {
             return Err("invalid: the session path is empty".to_string());
         }
-        let script = "var out={cookies:document.cookie,localStorage:{},sessionStorage:{}};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
-        let text = self.execute_js(script, None)?;
+        let cookies = self.cookies()?;
+        let mut args: Vec<String> = Vec::new();
+        for cookie in cookies {
+            args.push(cookie.name());
+            args.push(cookie.value());
+            args.push(cookie.domain());
+            args.push(cookie.path());
+            if cookie.is_secure() {
+                args.push("true".to_string());
+            } else {
+                args.push("false".to_string());
+            }
+            if cookie.is_http_only() {
+                args.push("true".to_string());
+            } else {
+                args.push("false".to_string());
+            }
+            args.push(cookie.expiry_sec().to_string());
+        }
+        let script = "var out={origin:location.origin,cookies:[],localStorage:{},sessionStorage:{}};for(var i=0;i+6<arguments.length;i+=7){out.cookies.push({name:arguments[i],value:arguments[i+1],domain:arguments[i+2],path:arguments[i+3],secure:arguments[i+4]==='true',httpOnly:arguments[i+5]==='true',expiry:Number(arguments[i+6])});}for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
+        let text = self.execute_js(script, Some(args))?;
         fs::write_text(cleaned, text)?;
         return Ok(());
     }
 
     // Restore cookies and web storage from a file written by `save_session`.
+    // Refuses a file from another origin, and refuses the old string-cookie
+    // format instead of guessing what it meant.
     pub fn load_session(&self, path: String) -> Result<(), String> {
         let cleaned = path.trim().to_string();
         if cleaned.len() == 0 {
             return Err("invalid: the session path is empty".to_string());
         }
         let text = fs::read_text(cleaned)?;
-        let script = "var d=JSON.parse(arguments[0]);if(d.cookies){document.cookie=d.cookies;}if(d.localStorage){for(var k in d.localStorage){localStorage.setItem(k,d.localStorage[k]);}}if(d.sessionStorage){for(var k in d.sessionStorage){sessionStorage.setItem(k,d.sessionStorage[k]);}}return '';".to_string();
-        let ignored = self.execute_js(script, Some(vec![text]))?;
+        let document = json_text::parse(text.clone())?;
+        let origin_value = match json_text::get(document.clone(), "origin".to_string()) {
+            Some(value) => match json_text::as_text(value) {
+                Some(found) => found,
+                None => String::new(),
+            },
+            None => String::new(),
+        };
+        if origin_value.trim().len() > 0 {
+            let current_origin = sl_origin(self.current_url()?);
+            if current_origin.len() > 0 && current_origin != origin_value {
+                return Err(format!(
+                    "invalid: session was saved for origin {} but the current origin is {}",
+                    origin_value, current_origin
+                ));
+            }
+        }
+        let items = sl_cookie_items(json_text::get(document.clone(), "cookies".to_string()))?;
+        for item in items {
+            let name = sl_json_opt_text(Some(item.clone()), "name".to_string());
+            if name.len() == 0 {
+                return Err("invalid: session file has a cookie with no name".to_string());
+            }
+            let cookie_value = sl_json_opt_text(Some(item.clone()), "value".to_string());
+            let domain = sl_json_opt_text(Some(item.clone()), "domain".to_string());
+            let cookie_path = sl_json_opt_text(Some(item.clone()), "path".to_string());
+            let secure = sl_json_opt_bool(Some(item.clone()), "secure".to_string());
+            let http_only = sl_json_opt_bool(Some(item.clone()), "httpOnly".to_string());
+            let expiry = sl_json_opt_i64(Some(item), "expiry".to_string());
+            self.add_cookie_full(
+                name, cookie_value, domain, cookie_path, secure, http_only, expiry,
+            )?;
+        }
+        let local_script = "var d=JSON.parse(arguments[0]);for(var k in d){localStorage.setItem(k,d[k]);}return '';".to_string();
+        let local_payload = sl_storage_payload(json_text::get(document.clone(), "localStorage".to_string()));
+        if local_payload.len() > 0 {
+            let ignored = self.execute_js(local_script, Some(vec![local_payload]))?;
+        }
+        let session_script = "var d=JSON.parse(arguments[0]);for(var k in d){sessionStorage.setItem(k,d[k]);}return '';".to_string();
+        let session_payload = sl_storage_payload(json_text::get(document.clone(), "sessionStorage".to_string()));
+        if session_payload.len() > 0 {
+            let ignored = self.execute_js(session_script, Some(vec![session_payload]))?;
+        }
         return Ok(());
+    }
+
+    // Console error messages from the browser log: entries whose level is
+    // SEVERE or ERROR. Other levels are ignored.
+    pub fn console_errors(&self) -> Result<Vec<String>, String> {
+        let lines = self.get_console_log()?;
+        let mut out: Vec<String> = Vec::new();
+        for line in lines {
+            let parts = sl_split_tabs_keep(line);
+            if parts.len() >= 2 {
+                let level = sl_lower(parts[0].trim().to_string());
+                if level == "severe" || level == "error" {
+                    out.push(parts[1].clone());
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    // Wait for a console error and return its text. Existing errors count too.
+    pub fn wait_for_console_error(&self, timeout_sec: i64) -> Result<String, String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        while elapsed < deadline {
+            let errors = self.console_errors()?;
+            for error in errors {
+                return Ok(error);
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err(format!("timeout: no console error appeared within {} seconds", timeout_sec));
+    }
+
+    // Failed HTTP responses (status 400 or higher) from the performance log, as
+    // `status url` lines. Malformed or unrelated log entries are skipped.
+    pub fn failed_requests(&self) -> Result<Vec<String>, String> {
+        let lines = self.get_performance_log()?;
+        let mut out: Vec<String> = Vec::new();
+        for line in lines {
+            let parts = sl_split_tabs_keep(line);
+            if parts.len() >= 2 {
+                let summary = sl_perf_failed_request(parts[1].clone());
+                if summary.len() > 0 {
+                    out.push(summary);
+                }
+            }
+        }
+        return Ok(out);
     }
 
     // A short diagnostic string: url, title and a snippet of the page source.
@@ -3633,11 +4310,67 @@ fn sl_close(slot: i64) -> Result<(), String> {
     return __selenium_quit(slot);
 }
 
+// Walk `A >>> B >>> C` through open shadow roots. `base` is an element handle
+// for an element-scoped lookup, or -1 to start at the current document.
+fn sl_find_shadow(
+    slot: i64,
+    base: i64,
+    value: String,
+    timeout_sec: i64,
+    all: bool,
+) -> Result<Vec<Element>, String> {
+    let parts = sl_shadow_segments(value.clone())?;
+    let timeout_ms = timeout_sec * 1000;
+    let last_index = (parts.len() as i64) - 1;
+    let mut shadow_handle: i64 = -1;
+    let mut index: i64 = 0;
+    while index < last_index {
+        let segment = parts[index as usize].clone();
+        let host_handle = if index == 0 && shadow_handle < 0 && base >= 0 {
+            __selenium_find_in(base, "css".to_string(), segment, timeout_ms)?
+        } else if shadow_handle < 0 {
+            __selenium_find(slot, "css".to_string(), segment, timeout_ms)?
+        } else {
+            __selenium_find_in(shadow_handle, "css".to_string(), segment, timeout_ms)?
+        };
+        shadow_handle = __selenium_shadow_root(slot, host_handle)?;
+        index = index + 1;
+    }
+    let last = parts[last_index as usize].clone();
+    let mut handles: Vec<i64> = Vec::new();
+    if all {
+        if shadow_handle < 0 && base >= 0 {
+            handles = __selenium_find_all_in(base, "css".to_string(), last, timeout_ms)?;
+        } else if shadow_handle < 0 {
+            handles = __selenium_find_all(slot, "css".to_string(), last, timeout_ms)?;
+        } else {
+            handles = __selenium_find_all_in(shadow_handle, "css".to_string(), last, timeout_ms)?;
+        }
+    } else {
+        let found = if shadow_handle < 0 && base >= 0 {
+            __selenium_find_in(base, "css".to_string(), last, timeout_ms)?
+        } else if shadow_handle < 0 {
+            __selenium_find(slot, "css".to_string(), last, timeout_ms)?
+        } else {
+            __selenium_find_in(shadow_handle, "css".to_string(), last, timeout_ms)?
+        };
+        handles.push(found);
+    }
+    return Ok(sl_elements_from_handles(handles, "shadow".to_string(), value, timeout_sec));
+}
+
 fn sl_find(slot: i64, by: By, timeout_sec: i64) -> Result<Element, String> {
     let strategy = by.strategy_name().trim().to_string();
     let value = by.selector_value().trim().to_string();
     if value.len() == 0 {
         return Err("invalid: the selector is empty".to_string());
+    }
+    if strategy == "shadow" {
+        let found = sl_find_shadow(slot, -1, value.clone(), timeout_sec, false)?;
+        for item in found {
+            return Ok(item);
+        }
+        return Err("timeout: no element matched the shadow locator".to_string());
     }
     let element_handle = __selenium_find(slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(Element {
@@ -3654,6 +4387,9 @@ fn sl_find_all(slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Element>, Stri
     if value.len() == 0 {
         return Err("invalid: the selector is empty".to_string());
     }
+    if strategy == "shadow" {
+        return sl_find_shadow(slot, -1, value.clone(), timeout_sec, true);
+    }
     let handles = __selenium_find_all(slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(sl_elements_from_handles(handles, strategy, value, timeout_sec));
 }
@@ -3663,6 +4399,13 @@ fn sl_find_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Element, St
     let value = by.selector_value().trim().to_string();
     if value.len() == 0 {
         return Err("invalid: the selector is empty".to_string());
+    }
+    if strategy == "shadow" {
+        let found = sl_find_shadow(element_slot, element_slot, value.clone(), timeout_sec, false)?;
+        for item in found {
+            return Ok(item);
+        }
+        return Err("timeout: no element matched the shadow locator".to_string());
     }
     let element_handle = __selenium_find_in(element_slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(Element {
@@ -3678,6 +4421,9 @@ fn sl_find_all_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Ele
     let value = by.selector_value().trim().to_string();
     if value.len() == 0 {
         return Err("invalid: the selector is empty".to_string());
+    }
+    if strategy == "shadow" {
+        return sl_find_shadow(element_slot, element_slot, value.clone(), timeout_sec, true);
     }
     let handles = __selenium_find_all_in(element_slot, strategy.clone(), value.clone(), timeout_sec * 1000)?;
     return Ok(sl_elements_from_handles(handles, strategy, value, timeout_sec));

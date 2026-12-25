@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import atexit
 import builtins
 import contextlib
 import dataclasses
@@ -4483,6 +4484,26 @@ def _host_time_sleep_ms(millis: int) -> None:
 
 _SELENIUM_BROWSERS: dict[int, dict] = {}
 _SELENIUM_NEXT_HANDLE = [0]
+_SELENIUM_EXIT_CLEANUP_REGISTERED = [False]
+
+
+def _selenium_close_remaining_browsers() -> None:
+    """Close every browser still open when the program exits."""
+    for handle in list(_SELENIUM_BROWSERS.keys()):
+        record = _SELENIUM_BROWSERS.pop(handle, None)
+        if not record:
+            continue
+        driver = record.get("driver")
+        if driver is None:
+            continue
+        with contextlib.suppress(Exception):
+            driver.quit()
+
+
+def _selenium_register_exit_cleanup() -> None:
+    if not _SELENIUM_EXIT_CLEANUP_REGISTERED[0]:
+        atexit.register(_selenium_close_remaining_browsers)
+        _SELENIUM_EXIT_CLEANUP_REGISTERED[0] = True
 
 
 def _selenium_error(kind: str, detail: str) -> _Result:
@@ -4703,6 +4724,7 @@ def _host_selenium_open(
         with contextlib.suppress(Exception):
             driver.implicitly_wait(int(implicit_wait_ms) / 1000.0)
 
+    _selenium_register_exit_cleanup()
     _SELENIUM_NEXT_HANDLE[0] += 1
     handle = _SELENIUM_NEXT_HANDLE[0]
     _SELENIUM_BROWSERS[handle] = {"driver": driver, "kind": name, "elements": {}}
