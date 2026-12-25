@@ -4123,6 +4123,17 @@ impl Cookie {
 
 // -- convenience ----------------------------------------------------------
 
+// Build lookup values from outside this module. A three-segment path such as
+// `selenium::By::css` does not resolve today, so these two-segment functions
+// are the public way to make a `By` for `find`, `find_retry` or `retry_action`.
+pub fn by_css(value: String) -> By {
+    return By::css(value);
+}
+
+pub fn by_shadow(value: String) -> By {
+    return By::shadow(value);
+}
+
 // The one-liner: chrome with the defaults. Everything else is one `with_*` away.
 pub fn open_browser(kind: String) -> Result<Browser, String> {
     return Browser::open(BrowserConfig::new(kind));

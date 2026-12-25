@@ -15,10 +15,13 @@ Two halves, and the split is the point of the module:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -43,6 +46,8 @@ PUBLIC_FUNCTIONS = (
     "open_browser",
     "open_browser_with",
     "open_with_config",
+    "by_css",
+    "by_shadow",
 )
 
 
@@ -2313,3 +2318,147 @@ def test_real_browser_round_trip_when_available(tmp_path) -> None:
     if lines and lines[0].startswith("unavailable:"):
         pytest.skip(f"real browser unavailable: {lines[0]}")
     assert lines == ["title=Probe", "clicked=true"], lines
+
+
+def test_real_browser_round_trip_new_helpers_when_available(tmp_path) -> None:
+    try:
+        import selenium  # noqa: F401
+    except Exception:
+        pytest.skip("selenium is not installed")
+    page = (
+        b"<html><head><title>Smoke</title>"
+        b"<link rel='icon' href='data:,'></head><body>"
+        b"<div id='shadow-host'></div>"
+        b"<button id='retry-target'>one</button>"
+        b"<script>"
+        b"var root = document.getElementById('shadow-host').attachShadow({mode:'open'});"
+        b"root.innerHTML = '<button id=\"shadow-button\">Shadow</button>';"
+        b"setTimeout(function(){"
+        b"var b = document.createElement('button');"
+        b"b.id = 'late'; b.textContent = 'Late';"
+        b"document.body.appendChild(b);"
+        b"}, 1200);"
+        b"setTimeout(function(){"
+        b"var b = document.createElement('button');"
+        b"b.id = 'late-action'; b.textContent = 'Act';"
+        b"b.onclick = function(){ window.late_action = true; };"
+        b"document.body.appendChild(b);"
+        b"}, 3200);"
+        b"</script>"
+        b"<img src='/missing' alt=''>"
+        b"</body></html>"
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    session = tmp_path / "session.json"
+    try:
+        lines = _run_program(
+            tmp_path,
+            '    match selenium::open_browser_with("chrome".to_string(), true, 20) {\n'
+            "        Ok(br) => {\n"
+            f"            match br.navigate_to({json.dumps(url)}.to_string()) {{\n"
+            "                Ok(_done) => {\n"
+            "                    let shadow = br.find(\n"
+            '                        selenium::by_shadow("#shadow-host >>> #shadow-button".to_string())'
+            "                    ).unwrap();\n"
+            '                    println!("shadow={}", shadow.get_text().unwrap());\n'
+            '                    let old = br.wait_for_css("#retry-target".to_string()).unwrap();\n'
+            "                    let ignored = br.execute_js(\n"
+            "                        \"var e=document.getElementById('retry-target');e.parentNode.removeChild(e);var b=document.createElement('button');b.id='retry-target';b.textContent='Retry';document.body.appendChild(b);return 'ok';\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            "                    let fresh = br.refind(old).unwrap();\n"
+            '                    println!("refind={}", fresh.get_text().unwrap());\n'
+            "                    let late = br.find_retry(\n"
+            '                        selenium::by_css("#late".to_string()), 30, 8\n'
+            "                    ).unwrap();\n"
+            '                    println!("retry={}", late.get_text().unwrap());\n'
+            "                    br.retry_action(\n"
+            '                        selenium::by_css("#late-action".to_string()), 30, 8,\n'
+            "                        |node| node.click()\n"
+            "                    ).unwrap();\n"
+            "                    let acted = br.execute_js(\n"
+            '                        "return String(window.late_action === true);".to_string(),\n'
+            "                        None\n"
+            "                    ).unwrap();\n"
+            '                    println!("action={}", acted);\n'
+            '                    br.add_cookie("sid".to_string(), "abc".to_string()).unwrap();\n'
+            "                    let ignored = br.execute_js(\n"
+            "                        \"localStorage.setItem('smoke-local','yes');sessionStorage.setItem('smoke-session','yes');return 'ok';\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            f"                    br.save_session({json.dumps(str(session))}.to_string()).unwrap();\n"
+            "                    br.delete_all_cookies().unwrap();\n"
+            "                    let ignored = br.execute_js(\n"
+            "                        \"localStorage.removeItem('smoke-local');sessionStorage.removeItem('smoke-session');return 'ok';\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            f"                    br.load_session({json.dumps(str(session))}.to_string()).unwrap();\n"
+            "                    let cookie = br.execute_js(\n"
+            '                        "return document.cookie;".to_string(),\n'
+            "                        None\n"
+            "                    ).unwrap();\n"
+            "                    let local = br.execute_js(\n"
+            "                        \"return localStorage.getItem('smoke-local');\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            "                    let stored = br.execute_js(\n"
+            "                        \"return sessionStorage.getItem('smoke-session');\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            '                    println!("session={};{};{}", cookie, local, stored);\n'
+            "                    br.clear_console_log().unwrap();\n"
+            "                    let ignored = br.execute_js(\n"
+            "                        \"console.error('smoke-console-error'); return 'ok';\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            "                    let console = br.wait_for_console_error(5).unwrap();\n"
+            '                    println!("console={}", console);\n'
+            "                    br.wait_for_network_idle(5).unwrap();\n"
+            "                    let failed = br.failed_requests().unwrap();\n"
+            '                    println!("failed={}", failed[0]);\n'
+            "                    br.close_browser().unwrap();\n"
+            "                }\n"
+            '                Err(problem) => { println!("navigation:{}", selenium::error_kind(problem)); }\n'
+            "            }\n"
+            "        }\n"
+            '        Err(problem) => { println!("unavailable:{}", selenium::error_kind(problem)); }\n'
+            "    }",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    if lines and lines[0].startswith("unavailable:"):
+        pytest.skip(f"real browser unavailable: {lines[0]}")
+    assert len(lines) == 7, lines
+    assert lines[:5] == [
+        "shadow=Shadow",
+        "refind=Retry",
+        "retry=Late",
+        "action=true",
+        "session=sid=abc;yes;yes",
+    ], lines
+    assert lines[5].startswith("console="), lines
+    assert "smoke-console-error" in lines[5], lines
+    assert lines[6].startswith("failed=404 "), lines
+    assert lines[6].endswith("/missing"), lines

@@ -4561,6 +4561,12 @@ def _selenium_options(
         if strict_file_interactability:
             with contextlib.suppress(Exception):
                 options.set_capability("strictFileInteractability", True)
+        # Let get_log("browser") and get_log("performance") work, so
+        # console_errors and failed_requests see real entries.
+        with contextlib.suppress(Exception):
+            options.set_capability(
+                "goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"}
+            )
         return options
     if kind == "firefox":
         options = webdriver.FirefoxOptions()
@@ -4606,6 +4612,10 @@ def _selenium_options(
     if strict_file_interactability:
         with contextlib.suppress(Exception):
             options.set_capability("strictFileInteractability", True)
+    with contextlib.suppress(Exception):
+        options.set_capability(
+            "goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"}
+        )
     return options
 
 

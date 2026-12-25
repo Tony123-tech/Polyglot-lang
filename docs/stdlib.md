@@ -872,7 +872,9 @@ live browser can be made to produce on demand.
 Lookups use a `By` value (`css`, `xpath`, `link_text`, `partial_link_text`,
 `tag_name`, `name`, `class_name`, `id`, `role`, `label`, `placeholder`,
 `test_id`, and `shadow`) so one code path handles every strategy. `By::shadow`
-crosses open shadow roots with `>>>`: `my-card >>> button`.
+crosses open shadow roots with `>>>`: `my-card >>> button`. From another
+module, `selenium::by_css` and `selenium::by_shadow` build a `By` to pass to
+`find`, `find_retry` or `retry_action`.
 
 `save_session` reads cookies through the real cookie list, so HttpOnly cookies
 and their attributes survive, and it stores the page origin. `load_session`
