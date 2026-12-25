@@ -9673,3 +9673,79 @@ that landed on `main` (`a115f9b`) left `backends/python/translator.py` with one
 unformatted. It now uses `contextlib.suppress`, with the reason stated: a browser
 that already died is the case `quit_all` exists for, so one failing `quit()` must
 not stop the others from closing.
+
+## Zero-width assertions, and the sub-program they needed: `std:re` v0.5
+
+`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`, `\b`, `\B` and `(?#…)`. Four of those need
+something the program did not have: the ability to run a *second* program at a
+position and come back to it. A jump cannot do that, because the assertion's
+body has to fail back into the instruction that called it, and has to leave the
+cursor where it was.
+
+**Sub-programs, sharing the capture slots.** Each assertion body is compiled
+into a program of its own, held in a table on `Regex`, and the instruction
+carries its index. They share the main program's `caps` vector, so a group
+inside `(?=(a))` is group 1 of the whole pattern — which is what Python does,
+and what the alternative (a separate slot space merged back afterwards) would
+have made harder rather than easier. `build_sub` sets the outer program aside
+while the inner one is emitted, which is also how nesting works: `(?=(?=a))`
+compiles the inner assertion as a sub-program of the sub-program.
+
+The VM runs a sub-program by swapping `self.insts` for the duration of the call
+and swapping it back after:
+
+    let outer = self.insts.clone();
+    self.insts = self.subs[slot].clone();
+    let out = self.run_prog(at, caps);
+    self.insts = outer;
+    return out;
+
+`out` is captured before the restore, so a `runtime:` error leaves the machine
+holding its own program rather than an assertion's — the one place this design
+could corrupt a machine, so the swap is undone on both paths and there is no
+`?` between the two assignments. The cost is two program copies per assertion
+evaluation; measured on this 3GB VM, `(?<=word )w` over 20,000 characters and
+3,999 matches takes 1.4 s, against 0.13 s for `\bword\b`. That is a price worth
+paying for a design with one loop body instead of two.
+
+**Lookbehind has to know its width before it matches.** It starts the body
+`width` characters to the left, so `width` has to be a number at compile time:
+`re_node_width` walks the subtree and answers -1 for anything whose length is a
+run-time fact — a `*`, a `+`, a `{2,4}`, a backreference, or an alternation
+whose branches disagree. `(?<=ab|cd)` is two characters either way and is
+accepted; `(?<=a+)` and `(?<=a{3,4})` are `compile: lookbehind requires a fixed
+width`, the same answer Python gives. A counted repetition of one exact count is
+fixed (`a{2}` is 2), which is why that case is allowed.
+
+The sub-program is required to *end* exactly where the assertion stood
+(`done.end == sp`). With a fixed width a successful match always would, so the
+check is redundant — but it is the property that makes the width correct, and
+the day someone relaxes the width rule it is the check that keeps a short match
+from passing as a full one.
+
+**`\b` is a position test, so it cannot be a class.** `\b` and `\B` became
+tokens of their own rather than another entry in `re_shorthand_class`, because a
+shorthand is a member of the character alphabet and a boundary is not: it reads
+the characters on both sides of the cursor and consumes neither. Python reads
+`\b` inside a class as backspace; that is refused here instead of being
+silently the boundary, because a class is a set of characters and this is not
+one.
+
+**A repetition of an assertion still loops.** `(?=a)*` spends the 2,000,000-step
+budget and reports `runtime:`, exactly as `(a*)*` does. Nothing detects a
+zero-width loop, and adding that detection is a change to the repetition
+instructions rather than to assertions, so it is not this version's business.
+Both cases are documented.
+
+**Verification.** 900 randomly generated patterns over 60 subjects, 2,700
+comparisons of `find_all` spans and every group's text against Python's `re`:
+zero differences. 18 hand-written edge cases — a capture inside a lookahead, a
+nested lookahead, a backreference naming a group captured in an assertion,
+`(?<=a|b)`, `(?=(AB))` under the `i` flag, a lookbehind around another
+assertion, `(?#…)` holding brackets — all agree. `tests/test_stdlib_re.py` went
+from 144 to 173.
+
+**Two test-authoring traps, again.** `\Bfoo\B` on `"xfooy"` ends at 4, not 5:
+the non-boundary is between `o` and `y`, so the match stops before `y`. And
+`(?<=(ab))c` returns group 1 `"ab"`, because the lookbehind keeps what it
+captured — which is the whole reason sub-programs share the slot vector.

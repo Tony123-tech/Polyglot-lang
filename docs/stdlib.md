@@ -63,6 +63,13 @@ counterpart for `MapI64`.
 already parser aliases for the built-in `HashSet` and `HashMap`; `Stack` and
 `Queue` hold `i64` too but their names were free.
 
+`re` (v0.5): the four zero-width assertions `(?=…)` `(?!…)` `(?<=…)` `(?<!…)`,
+the word boundaries `\b` and `\B`, and `(?#…)` comments. A lookbehind must be
+of fixed width, so `(?<=ab|cd)` is accepted and `(?<=a+)` is a `compile:`
+error. Assertion bodies are compiled as separate programs that share the main
+program's capture slots, which is why a group captured inside `(?=…)` is
+visible afterwards. v0.4 patterns are unchanged.
+
 `re` (v0.4): counted repetition `a{3}` `a{2,4}` `a{3,}` and its lazy form
 `a{2,4}?`, and backreferences `\1`..`\9` and `(?P=name)`, which compare against
 the text an earlier group captured in the same attempt. This release also fixes
@@ -356,6 +363,23 @@ match found {
   `compile:` errors, not a group that quietly stays empty.
 - Plain grouping `(?:…)`: it groups for precedence and gives a repetition
   something to hang on, and takes no capture slot.
+- Lookahead `(?=…)` and `(?!…)`: the body has to match (or must not match)
+  starting at the current position, and the match then continues from that same
+  position. `Isaac (?=Asimov)` consumes the space and the name, not the word
+  after it.
+- Lookbehind `(?<=…)` and `(?<!…)`: the body has to match the text that ends at
+  the current position. The body must be of fixed width — `(?<=ab|cd)` is two
+  characters either way and is accepted, `(?<=a+)` and `(?<=a{2,3})` are
+  `compile: lookbehind requires a fixed width` — because the engine starts the
+  body that many characters to the left and requires it to end exactly where the
+  assertion stood.
+- The word boundaries `\b` and `\B`: a position test that is true (respectively
+  false) when exactly one of the two neighbouring characters is a word
+  character. A word character here is ASCII: letters, digits and `_`, the same
+  set `\w` matches.
+- `(?#…)` comments: the text is skipped by the tokenizer, so it costs no
+  instruction and cannot affect the match. Unlike `x`-mode `#` comments it works
+  with or without `flag_ignore_whitespace()`.
 - The shorthand classes `\d` `\w` `\s` and their negations `\D` `\W` `\S`.
   `\w` is ASCII word characters — letters, digits and `_` — and `\s` is space,
   tab, newline and carriage return. A shorthand may join a class (`[\d_]`),
@@ -451,6 +475,18 @@ take part), and `describe(source)`, one line naming the span and the groups.
   captured, and under `flag_case_insensitive()` it folds both sides. If the group
   did not take part in the attempt, the backreference fails rather than matching
   an empty string: `(a)?\1` does not match `"a"`, and does match `"aa"`.
+- An assertion consumes nothing, so `a(?=b)` on `"ab"` matches the single
+  character `"a"` and a pattern that is only an assertion matches at every
+  position. `find_all` therefore steps one character forward after a zero-width
+  match rather than reporting the same position forever.
+- A capture inside an assertion is kept when the assertion succeeds, and a
+  capture inside a lookahead is a group of the whole pattern like any other:
+  `(?=(a))\w` on `"abc"` has group 1 `"a"`. A failed assertion keeps nothing —
+  `(?!(a))b` on `"b"` leaves group 1 unset.
+- A repetition whose body can only match nothing still loops: `(?=a)*` spends
+  the step budget and reports `runtime:`, exactly as `(a*)*` does. Nothing in
+  the engine detects a zero-width loop, so a pattern that repeats an assertion
+  is a pattern that will run out of budget.
 - Every index in this module counts characters, not bytes: `..` on `"日本"` is a
   two-character match.
 - Without `flag_multiline()`, `$` is the end of the subject and nothing else:
@@ -484,13 +520,22 @@ take part), and `describe(source)`, one line naming the span and the groups.
 
 ### What is deliberately absent
 
-Lookaround, POSIX classes `[[:alpha:]]`, `\p{…}` script and category classes,
-and case folding outside ASCII. Lookaround needs a sub-machine that runs without
-consuming, and a Unicode property test needs tables this module does not carry.
+POSIX classes `[[:alpha:]]`, `\p{…}` script and category classes, `s`/dotall
+(a flag that changes nothing, because `.` already matches a newline), variable
+width lookbehind, and case folding outside ASCII. A Unicode property test needs
+tables this module does not carry; a variable-width lookbehind needs a
+sub-machine that can run backwards and stop at a set of positions rather than
+one, which is a different machine from the one here.
+
 The list is in `docs/skipped-items.md`, where `re-2` is now empty: named groups
-landed in v0.3, backreferences and counted repetition in v0.4. `(?=a)` is
-refused by name — `compile: (? opens only (?: and (?P<name>; lookaround is not available` —
-rather than read as a plain group.
+landed in v0.3, backreferences and counted repetition in v0.4, lookaround and
+word boundaries in v0.5. An extension this engine does not have is refused by
+name rather than read as a plain group:
+
+    compile: (? opens only (?:, (?P<name>, (?=, (?!, (?<=, (?<! and (?#
+
+and `(?<` with anything after it but `=` or `!` is
+`compile: (?< opens only (?<= and (?<!`.
 
 The reference lane rewrites every `x.find(y)` to one helper before it knows the
 receiver's type, so `Regex::find` relies on that helper handing a non-`str`
