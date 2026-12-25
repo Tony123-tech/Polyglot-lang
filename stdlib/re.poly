@@ -785,6 +785,7 @@ impl Match {
 // would copy the whole prefix on every step, which is what made a long subject
 // quadratic.
 fn slice_chars(chars: &Vec<char>, from_pos: i64, to_pos: i64) -> String {
+    let chars = (*chars).clone();
     if from_pos < 0 {
         return "".to_string();
     }
@@ -801,10 +802,17 @@ fn slice_chars(chars: &Vec<char>, from_pos: i64, to_pos: i64) -> String {
 }
 
 fn re_in_range(value: char, lo: String, hi: String) -> bool {
-    if value < lo {
+    let lo_chars = lo.chars();
+    let hi_chars = hi.chars();
+    if lo_chars.len() == 0 || hi_chars.len() == 0 {
         return false;
     }
-    if value > hi {
+    let lo_c = lo_chars[0];
+    let hi_c = hi_chars[0];
+    if value < lo_c {
+        return false;
+    }
+    if value > hi_c {
         return false;
     }
     return true;
@@ -866,6 +874,7 @@ fn expand_replacement(
     groups: i64,
     repl: String,
 ) -> String {
+    let bounds = (*bounds).clone();
     let chars = repl.chars();
     let count = chars.len() as i64;
     let mut pieces: Vec<String> = Vec::new();
@@ -1396,7 +1405,7 @@ pub fn escape(text: String) -> String {
         if re_is_meta(value) {
             out = out + "\\";
         }
-        out = out + &value.to_string();
+        out = out + value.to_string();
         i = i + 1;
     }
     return out;
@@ -1408,7 +1417,7 @@ pub fn is_valid(pattern: String) -> bool {
     return result.is_ok();
 }
 
-fn re_check_flags(flags: i64) -> Result<(), String> {
+fn re_check_flags(flags: i64) -> Result<i64, String> {
     let known = FLAG_CASE_INSENSITIVE + FLAG_MULTILINE;
     if flags < 0 {
         return Err("invalid: the flag word cannot be negative".to_string());
@@ -1419,7 +1428,7 @@ fn re_check_flags(flags: i64) -> Result<(), String> {
                 .to_string(),
         );
     }
-    return Ok(());
+    return Ok(0);
 }
 
 pub fn flag_none() -> i64 {
@@ -1459,7 +1468,10 @@ pub fn compile_with_flags(pattern: String, flags: i64) -> Result<Regex, String> 
 }
 
 pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, String> {
-    re_check_flags(flags)?;
+    match re_check_flags(flags) {
+        Ok(_) => {}
+        Err(problem) => return Err(problem),
+    }
     if budget < 1000 {
         return Err("invalid: the step budget must be at least 1000".to_string());
     }
