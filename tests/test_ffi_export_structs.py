@@ -35,7 +35,11 @@ def _compile_and_run(result, tmp_path: Path, main_source: str) -> str:
         [
             compiler,
             "-std=c99",
-            f"-I{tmp_path}",
+            # `-iquote`, not `-I`: the export directory holds the generated
+            # `math.h`, and `-I` would make the emitted `#include <math.h>`
+            # resolve to it, so `floor` becomes an implicit declaration and
+            # clang refuses the file.
+            f"-iquote{tmp_path}",
             str(main),
             str(result.written["c99"]),
             "-lm",

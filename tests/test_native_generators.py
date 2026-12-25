@@ -1,22 +1,38 @@
 """`yield` generators across the four lanes.
 
 The suspend-frame planner (item 244) landed first. This file pins the emission
-that sits on top of it: C99 uses a `ucontext` stackful coroutine, Zig uses a
-thread handshake, the python lane uses native generators, and the wasm lane
-lowers each generator to a suspended frame with a pc dispatch loop, so a
-`for` loop advances one `yield` at a time and an infinite generator is
-observable through `break`.
+that sits on top of it: C99 uses a `ucontext` stackful coroutine (a pthread on
+macOS), Zig lowers each generator to a frame plus a `pc` switch, the python lane
+uses native generators, and the wasm lane lowers each generator to a suspended
+frame with a pc dispatch loop, so a `for` loop advances one `yield` at a time and
+an infinite generator is observable through `break`.
 """
 
 from __future__ import annotations
 
 import shutil
+import sys
 
 import pytest
 
 from backends import get_backend
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
+
+#: LeakSanitizer exists on Linux and on nothing else, and ASan refuses to start
+#: when `detect_leaks=1` names a feature it does not have: on macOS the whole run
+#: aborts with `detect_leaks is not supported on this platform` instead of
+#: reporting anything about the program. Memory errors are still caught there;
+#: only the leak half of the check is off, so the answer is still honest.
+
+
+def _asan_env() -> dict[str, str]:
+    """ASan options, with leak detection only where LSan exists."""
+    options = "abort_on_error=1"
+    if sys.platform != "darwin":
+        options = "detect_leaks=1:" + options
+    return {"ASAN_OPTIONS": options, "PATH": "/usr/bin:/bin"}
+
 
 GENERATOR = """
 fn numbers(n: i64) -> Iterator<i64> {
@@ -658,10 +674,7 @@ def test_c99_generator_is_asan_clean(tmp_path) -> None:
         check=False,
         capture_output=True,
         text=True,
-        env={
-            "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
-            "PATH": "/usr/bin:/bin",
-        },
+        env=_asan_env(),
     )
     assert run.returncode == 11, run.stderr
     assert "ERROR: AddressSanitizer" not in run.stderr
@@ -758,10 +771,7 @@ def test_c99_yield_from_and_break_are_asan_clean(tmp_path) -> None:
         check=False,
         capture_output=True,
         text=True,
-        env={
-            "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
-            "PATH": "/usr/bin:/bin",
-        },
+        env=_asan_env(),
     )
     assert run.returncode == 40, run.stderr
     assert "ERROR: AddressSanitizer" not in run.stderr
