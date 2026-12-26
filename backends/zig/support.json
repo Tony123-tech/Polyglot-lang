@@ -1,0 +1,15 @@
+{
+  "backend": "zig",
+  "tier": 3,
+  "features": {
+    "scalars": true,
+    "strings": "partial",
+    "vec": "partial",
+    "structs": "partial",
+    "enums": false,
+    "traits": false,
+    "generators": false,
+    "async": false,
+    "ffi": true
+  }
+}

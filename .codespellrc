@@ -1,0 +1,3 @@
+[codespell]
+skip = .git,*.lock,build,dist,.venv,*.min.js
+ignore-words-list = ba,fo,hist,nd,te,ue,wan

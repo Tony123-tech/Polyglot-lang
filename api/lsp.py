@@ -2082,6 +2082,11 @@ def _serve_tcp(port: int, log: TextIO | None) -> int:
 
 
 def main(port: int | None = None, log_path: str | None = None) -> int:
+    if log_path == "-":
+        if port is not None:
+            return _serve_tcp(port, sys.stderr)
+        serve(sys.stdin.buffer, sys.stdout.buffer, sys.stderr)
+        return 0
     if log_path:
         with open(log_path, "a", encoding="utf-8") as log:
             if port is not None:

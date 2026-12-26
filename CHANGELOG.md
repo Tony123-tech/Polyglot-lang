@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Breaking Changes
+
+- No breaking language changes.
+
+### Migration Guide
+
+- Existing commands keep their flags. New flags are additive.
+- `polyglot version` and `polyglot self-update` are new helper commands.
+
+### Added
+
+- SARIF 2.1.0 output, baselines, ignore rules, `reproduce`, and diagnostic
+  statistics.
+- New CLI helpers: `init`, `clean`, `shell-completions`, `man`, `self-update`
+  and `version`.
+- Generated stdlib docs under `docs/stdlib/` and per-code error docs.
+- More docs, release workflows, SBOM and signing workflow steps.
+
 The fuzzer measures and reaches more, and costs less per case:
 
 - Coverage can credit `zig:*` labels: they join the denominator only when zig

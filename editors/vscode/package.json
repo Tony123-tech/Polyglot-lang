@@ -1,8 +1,8 @@
 {
   "name": "polyglot-lang",
   "displayName": "Polyglot",
-  "description": "Syntax highlighting, snippets and line comments for Polyglot (.poly)",
-  "version": "0.1.0",
+  "description": "Polyglot language support: syntax highlighting, snippets and LSP client",
+  "version": "0.2.0",
   "publisher": "polyglot-lang",
   "license": "MIT",
   "engines": {
@@ -11,7 +11,39 @@
   "categories": [
     "Programming Languages"
   ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:polyglot"
+  ],
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
   "contributes": {
+    "commands": [
+      {
+        "command": "polyglot.restartLsp",
+        "title": "Polyglot: Restart Language Server"
+      },
+      {
+        "command": "polyglot.startLsp",
+        "title": "Polyglot: Start Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Polyglot",
+      "properties": {
+        "polyglot.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the language server when a .poly file opens."
+        },
+        "polyglot.lsp.command": {
+          "type": "string",
+          "default": "polyglot",
+          "description": "Command used to launch `polyglot lsp`."
+        }
+      }
+    },
     "languages": [
       {
         "id": "polyglot",

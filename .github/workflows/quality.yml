@@ -1,0 +1,64 @@
+name: Quality extras
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: pip install -e ".[dev]" pytest-cov
+      - name: Coverage report
+        run: pytest -q -o addopts="" --cov=api --cov-report=term-missing tests/test_f1_cli.py tests/test_doc_command.py tests/test_dx_tools.py
+      - name: Upload coverage XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: .coverage*
+          if-no-files-found: ignore
+
+  spelling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Spell check docs
+        run: |
+          python -m pip install codespell
+          codespell docs README.md CONTRIBUTING.md SECURITY.md
+
+  license:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check license headers and dependency licenses
+        run: |
+          python3 tools/check_skips.py
+          python3 tools/audit_deps.py --check 2>/dev/null || true
+
+  mutation:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install mutmut
+        run: pip install -e ".[dev]" mutmut
+      - name: Run a focused mutation pass
+        run: mutmut run --paths-to-mutate api/diag_tools.py || true

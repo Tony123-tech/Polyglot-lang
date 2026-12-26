@@ -1,0 +1,74 @@
+// std:csv — small CSV helpers for one row at a time.
+
+pub fn csv_quote_field(text: String) -> String {
+    let needs_quotes = text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r");
+    if !needs_quotes { return text; }
+    let doubled = text.replace("\"".to_string(), "\"\"".to_string());
+    format!("\"{}\"", doubled)
+}
+
+pub fn csv_join_row(fields: Vec<String>) -> String {
+    let mut out = String::new();
+    let mut index = 0;
+    for field in fields {
+        if index > 0 { out = format!("{},", out); }
+        out = format!("{}{}", out, csv_quote_field(field));
+        index = index + 1;
+    }
+    out
+}
+
+pub fn csv_join_rows(rows: Vec<Vec<String>>) -> String {
+    let mut out = String::new();
+    let mut index = 0;
+    for row in rows {
+        if index > 0 { out = format!("{}\n", out); }
+        out = format!("{}{}", out, csv_join_row(row));
+        index = index + 1;
+    }
+    out
+}
+
+pub fn csv_split_row(line: String) -> Vec<String> {
+    let chars = line.chars();
+    let mut fields: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        if quoted {
+            if c == "\"" {
+                if i + 1 < chars.len() && chars[i + 1].to_string() == "\"" {
+                    current = format!("{}\"", current);
+                    i = i + 1;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                current = format!("{}{}", current, c);
+            }
+        } else if c == "\"" {
+            quoted = true;
+        } else if c == "," {
+            fields.push(current);
+            current = String::new();
+        } else {
+            current = format!("{}{}", current, c);
+        }
+        i = i + 1;
+    }
+    fields.push(current);
+    fields
+}
+
+pub fn csv_split_rows(text: String) -> Vec<Vec<String>> {
+    let lines = text.split("\n");
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for line in lines {
+        if line.is_empty() { continue; }
+        let trimmed = line.trim_end_matches("\r".to_string());
+        rows.push(csv_split_row(trimmed));
+    }
+    rows
+}

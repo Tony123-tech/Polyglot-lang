@@ -29,6 +29,15 @@ MODULES = (
     "hash",
     "gui",
     "prelude",
+    "num",
+    "log",
+    "test",
+    "hex",
+    "base64",
+    "url",
+    "csv",
+    "tcp",
+    "crypto",
 )
 
 

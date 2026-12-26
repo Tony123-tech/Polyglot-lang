@@ -6,6 +6,26 @@ to tell when a change crosses it, and the order in which a real split would
 happen. It is a boundary document, not a refactor: no module physically moves
 until the criteria below are met.
 
+## Diagram
+
+```mermaid
+flowchart LR
+  Source[.poly source] --> Core[compiler/core: lexer, parser, AST]
+  Core --> Analysis[compiler/analysis: checks]
+  Analysis --> Python[backends/python]
+  Analysis --> Native[backends/rust]
+  Analysis --> C99[backends/c99]
+  Analysis --> Zig[zig]
+  Analysis --> WASM[backends/wasm]
+  Analysis --> JIT[backends/jit]
+  Python --> CLI[api/cli.py]
+  Native --> CLI
+  C99 --> CLI
+  Zig --> CLI
+  WASM --> CLI
+  JIT --> CLI
+```
+
 ## What is core
 
 Core is everything a program's meaning depends on, in the order the compiler

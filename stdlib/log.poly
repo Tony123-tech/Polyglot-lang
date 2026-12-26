@@ -1,0 +1,29 @@
+// std:log — formatted log lines without a global logger.
+
+pub fn log_level_prefix(level: String) -> String {
+    format!("[{}]", level.to_uppercase())
+}
+
+pub fn log_debug(message: String) -> String {
+    format!("{} {}", log_level_prefix("debug".to_string()), message)
+}
+
+pub fn log_info(message: String) -> String {
+    format!("{} {}", log_level_prefix("info".to_string()), message)
+}
+
+pub fn log_warn(message: String) -> String {
+    format!("{} {}", log_level_prefix("warn".to_string()), message)
+}
+
+pub fn log_error(message: String) -> String {
+    format!("{} {}", log_level_prefix("error".to_string()), message)
+}
+
+pub fn log_key_value(key: String, value: String) -> String {
+    format!("{}={}", key, value)
+}
+
+pub fn log_join_fields(fields: Vec<String>, separator: String) -> String {
+    fields.join(separator)
+}

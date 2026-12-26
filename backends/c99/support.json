@@ -1,0 +1,16 @@
+{
+  "backend": "c99",
+  "tier": 3,
+  "features": {
+    "scalars": true,
+    "strings": true,
+    "vec": true,
+    "structs": true,
+    "enums": "partial",
+    "traits": false,
+    "generators": true,
+    "async": false,
+    "ffi": true,
+    "wasm": false
+  }
+}

@@ -127,3 +127,19 @@ The Zig artifact is written but not compiled on this VM because there is no
 
 A red gate is not a reason to skip the slow lane. The C99 leak check and the
 mutation gate live there; a fast-only green run does not prove them.
+
+## Coverage, mutation and flaky policy
+
+- Coverage runs in `.github/workflows/quality.yml` with `pytest-cov`. The local
+  equivalent is `pytest -q -o addopts="" --cov=api tests/test_f1_cli.py`.
+- Mutation testing is opt-in. Run `make mutation` or the `mutation` job by hand.
+  A surviving mutant is a prompt to add a focused test, not a hard gate.
+- A flaky test is a bug. Fix the race, the time assumption or the shared state.
+  Do not retry it. If retry is impossible to avoid, mark it with a comment that
+  links the issue.
+- New tests use `test_a_<behavior>_when_<condition>`. A regression test names
+  the error code or issue number in its docstring.
+- `xfail` and `skip` need a reason string. `tools/check_skips.py` enforces the
+  allowlist for unconditional skips.
+- `pytest -n auto --dist worksteal` is the default parallel layout. Use
+  `--durations=20` in the nightly workflow to find slow cases.

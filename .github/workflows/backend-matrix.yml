@@ -1,0 +1,35 @@
+name: Backend matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: python
+            extra: ""
+          - name: native
+            extra: "cargo"
+          - name: c99
+            extra: "cc"
+          - name: wasm
+            extra: "wasmtime"
+          - name: zig
+            extra: "zig"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: pip install -e ".[dev,wasm]"
+      - name: Report backend availability
+        run: python3 -m api.cli parity --matrix
+      - name: Run backend-relevant tests
+        run: pytest -q -k "${{ matrix.name }} or parity" --maxfail=5

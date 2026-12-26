@@ -1,0 +1,24 @@
+{
+  "name": "tree-sitter-polyglot",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for Polyglot (.poly)",
+  "main": "bindings/node",
+  "keywords": ["tree-sitter", "polyglot"],
+  "license": "MIT",
+  "dependencies": {
+    "nan": "^2.18.0"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.24.0"
+  },
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.polyglot",
+      "file-types": ["poly"]
+    }
+  ]
+}

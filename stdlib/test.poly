@@ -1,0 +1,43 @@
+// std:test — small assertion helpers that return None on success.
+
+pub fn test_check_true(value: bool, label: String) -> Option<String> {
+    if value { None } else { Some(format!("{}: expected true", label)) }
+}
+
+pub fn test_check_false(value: bool, label: String) -> Option<String> {
+    if value { Some(format!("{}: expected false", label)) } else { None }
+}
+
+pub fn test_check_eq_i64(actual: i64, expected: i64, label: String) -> Option<String> {
+    if actual == expected {
+        None
+    } else {
+        Some(format!("{}: expected {}, got {}", label, expected, actual))
+    }
+}
+
+pub fn test_check_eq_str(actual: String, expected: String, label: String) -> Option<String> {
+    if actual == expected {
+        None
+    } else {
+        Some(format!("{}: expected \"{}\", got \"{}\"", label, expected, actual))
+    }
+}
+
+pub fn test_check_eq_bool(actual: bool, expected: bool, label: String) -> Option<String> {
+    if actual == expected {
+        None
+    } else {
+        Some(format!("{}: expected {}, got {}", label, expected, actual))
+    }
+}
+
+pub fn test_all_ok(results: Vec<Option<String>>) -> bool {
+    for item in results {
+        match item {
+            Some(_) => return false,
+            None => continue,
+        }
+    }
+    true
+}

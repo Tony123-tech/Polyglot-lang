@@ -1,0 +1,75 @@
+name: C99 sanitizers and toolchains
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  c99-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: pip install -e ".[dev]"
+      - name: Run C99 tests with sanitizers enabled
+        env:
+          CC: gcc
+          CFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer
+          LDFLAGS: -fsanitize=address,undefined
+        run: pytest -q -o addopts="" tests/test_c99_backend.py tests/test_tier3_language_edges.py
+
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - name: Install package and build native wheel tools
+        run: |
+          pip install -e ".[dev]" maturin
+          python -m pip list
+      - name: Run native tests
+        run: pytest -q -o addopts="" -m native --maxfail=5
+
+  zig:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install Zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o "${RUNNER_TEMP}/zig.tar.xz"
+          mkdir -p "${RUNNER_TEMP}/zig"
+          tar -xJf "${RUNNER_TEMP}/zig.tar.xz" -C "${RUNNER_TEMP}/zig" --strip-components=1
+          echo "${RUNNER_TEMP}/zig" >> "${GITHUB_PATH}"
+      - name: Install package
+        run: pip install -e ".[dev]"
+      - name: Run Zig tests
+        run: pytest -q -o addopts="" tests/test_zig_backend.py --maxfail=5
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install package with wasmtime
+        run: pip install -e ".[dev,wasm]"
+      - name: Run WASM tests
+        run: pytest -q -o addopts="" tests/test_wasm_backend.py --maxfail=5

@@ -1,0 +1,81 @@
+// std:tcp — text TCP client over the host socket seams.
+//
+// `tcp_exchange` is a one-shot connect, write, read to EOF and close. It uses
+// the `__tcp_exchange` seam, which exists on the Python and Rust lanes.
+//
+// `TcpConnection` exposes the step-by-step seams (`__tcp_connect`,
+// `__tcp_send`, `__tcp_recv`, `__tcp_close`). Those exist on the Python lane.
+// Other lanes refuse the module with `unknown function`, as `std:http_connection`
+// does today.
+
+pub fn tcp_exchange(host: String, port: i64, request: String, timeout_ms: i64) -> Result<String, String> {
+    if port <= 0 || port > 65535 {
+        return Err("port must be between 1 and 65535".to_string());
+    }
+    if timeout_ms <= 0 {
+        return Err("timeout_ms must be positive".to_string());
+    }
+    let raw = __tcp_exchange(host, port, request, timeout_ms);
+    return raw;
+}
+
+pub struct TcpConnection {
+    socket: i64,
+    timeout_ms: i64,
+    max_bytes: i64,
+    closed: bool,
+}
+
+pub fn tcp_open(host: String, port: i64, timeout_ms: i64) -> Result<TcpConnection, String> {
+    if port <= 0 || port > 65535 {
+        return Err("port must be between 1 and 65535".to_string());
+    }
+    if timeout_ms <= 0 {
+        return Err("timeout_ms must be positive".to_string());
+    }
+    let socket = __tcp_connect(host, port, timeout_ms)?;
+    return Ok(TcpConnection {
+        socket: socket,
+        timeout_ms: timeout_ms,
+        max_bytes: 65536,
+        closed: false,
+    });
+}
+
+impl TcpConnection {
+    pub fn socket_handle(&self) -> i64 {
+        return self.socket;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        return self.closed;
+    }
+
+    pub fn tcp_send_text(&mut self, text: String) -> Result<i64, String> {
+        if self.closed {
+            return Err("connection is closed".to_string());
+        }
+        let written = __tcp_send(self.socket, text)?;
+        return Ok(written);
+    }
+
+    pub fn tcp_recv_text(&mut self) -> Result<String, String> {
+        if self.closed {
+            return Ok("".to_string());
+        }
+        let chunk = __tcp_recv(self.socket, self.max_bytes, self.timeout_ms)?;
+        return Ok(chunk);
+    }
+
+    pub fn tcp_close(&mut self) -> i64 {
+        if self.closed {
+            return 0;
+        }
+        self.closed = true;
+        let code = match __tcp_close(self.socket) {
+            Ok(value) => value,
+            Err(_detail) => 0,
+        };
+        return code;
+    }
+}

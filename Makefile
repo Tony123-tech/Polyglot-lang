@@ -26,7 +26,7 @@ endif
 BUILD ?= build
 ARTIFACTS ?= .artifacts
 
-.PHONY: help core test test-slow lint lint-errors lint-comments format \
+.PHONY: help setup core test test-fast test-slow docs-serve release lint lint-errors lint-comments format \
         format-check matrix docs-sync skip-check cross-consistency check check-fast finish \
         clean clean-all distclean list-skipped bench antibug bug-index boundaries \
         corner-cases corner-cases-check lowering-diff check-lowering check-shared-lowering \
@@ -363,3 +363,20 @@ fuzz-backends:
 # budget rather than part of the loop above.
 fuzz-hypofuzz:
 	$(FUZZ_PY) tools/fuzz_engines.py hypofuzz --seconds $(FUZZ_BACKEND_SECONDS)
+
+setup:
+	$(UV) sync --extra dev
+
+.PHONY: test-fast docs-serve release mutation
+
+test-fast:
+	$(PYTEST) -q -m "not slow"
+
+docs-serve:
+	$(PYTHON) -m api.cli docs --serve
+
+release:
+	$(UV) build
+
+mutation:
+	$(PYTHON) -m mutmut run --paths-to-mutate api/diag_tools.py

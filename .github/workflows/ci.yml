@@ -76,6 +76,9 @@ jobs:
       - name: Check stdlib references
         run: python3 tools/check_stdlib_refs.py
 
+      - name: Check translation coverage
+        run: python3 tools/i18n_coverage.py --check --min 90
+
       - name: Run fast tests (skip allowlist enforced)
         run: python3 tools/check_skips.py
 
@@ -200,6 +203,9 @@ jobs:
 
       - name: Check stdlib references
         run: python3 tools/check_stdlib_refs.py
+
+      - name: Check translation coverage
+        run: python3 tools/i18n_coverage.py --check --min 90
 
       - name: Run fast tests (skip allowlist enforced)
         run: python3 tools/check_skips.py

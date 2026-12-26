@@ -21,6 +21,7 @@ import hashlib
 import re
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -58,6 +59,11 @@ def file_sha256(path: Path) -> str:
 
 def archive_sha256(url: str) -> str:
     """Download a URL just far enough to hash it."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != "github.com":
+        raise SystemExit(
+            "update_homebrew: archive URL must be an https://github.com URL"
+        )
     with tempfile.TemporaryDirectory() as scratch:
         target = Path(scratch) / "archive"
         with urllib.request.urlopen(url) as response, target.open("wb") as handle:

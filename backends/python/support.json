@@ -1,0 +1,16 @@
+{
+  "backend": "python",
+  "tier": 1,
+  "features": {
+    "scalars": true,
+    "strings": true,
+    "vec": true,
+    "structs": true,
+    "enums": true,
+    "traits": true,
+    "generators": true,
+    "async": true,
+    "ffi": false,
+    "wasm": false
+  }
+}

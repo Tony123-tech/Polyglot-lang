@@ -86,7 +86,9 @@ def profile_hotspots(source: str = SAMPLE, *, limit: int = 12) -> list[str]:
     return render(run, limit, hotspots=True)
 
 
-def compare(samples: list[Sample], baseline_path: str) -> list[str]:
+def compare(
+    samples: list[Sample], baseline_path: str, *, threshold: float | None = None
+) -> list[str]:
     """Compare this run with a `bench --json` file; informational, no verdict."""
     try:
         payload = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
@@ -109,7 +111,14 @@ def compare(samples: list[Sample], baseline_path: str) -> list[str]:
         before = baseline[sample.name]
         now = sample.time_ns / 1_000_000
         ratio = now / before if before else float("inf")
-        lines.append(f"  {sample.name:<22}{before:>12.3f}{now:>10.3f}{ratio:>8.2f}x")
+        marker = ""
+        if threshold is not None and before > 0:
+            slowdown = (now - before) / before * 100.0
+            if slowdown > threshold:
+                marker = f"  regression: +{slowdown:.1f}% exceeds {threshold:g}%"
+        lines.append(
+            f"  {sample.name:<22}{before:>12.3f}{now:>10.3f}{ratio:>8.2f}x{marker}"
+        )
     lines.append("")
     lines.append(
         "a ratio between two runs is a hint, not a verdict; different machines "

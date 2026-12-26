@@ -1,0 +1,16 @@
+{
+  "backend": "wasm",
+  "tier": 2,
+  "features": {
+    "scalars": true,
+    "strings": true,
+    "vec": false,
+    "structs": false,
+    "enums": false,
+    "traits": false,
+    "generators": true,
+    "async": false,
+    "ffi": false,
+    "host_io": false
+  }
+}

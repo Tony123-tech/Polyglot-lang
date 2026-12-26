@@ -1,0 +1,16 @@
+{
+  "backend": "jit",
+  "tier": 3,
+  "features": {
+    "scalars": true,
+    "strings": false,
+    "vec": false,
+    "structs": false,
+    "enums": false,
+    "traits": false,
+    "generators": false,
+    "async": false,
+    "ffi": false,
+    "platform": "macOS arm64"
+  }
+}

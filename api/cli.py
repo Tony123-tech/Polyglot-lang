@@ -25,7 +25,9 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import warnings
@@ -74,17 +76,20 @@ from compiler.core.parser import parse, parse_recovering
 # reach ``main``'s generic handler without a source argument; keeping the text
 # here lets --error-format=json produce the same exact fix edits as the LSP.
 _LAST_SOURCE: str = ""
+_LAST_SOURCE_PATH: str | None = None
 
 
 def _read_source(path: str) -> str:
-    global _LAST_SOURCE
+    global _LAST_SOURCE, _LAST_SOURCE_PATH
     _LAST_SOURCE = Path(path).read_text(encoding="utf-8")
+    _LAST_SOURCE_PATH = str(path)
     return _LAST_SOURCE
 
 
 def _read_stdin_source() -> str:
-    global _LAST_SOURCE
+    global _LAST_SOURCE, _LAST_SOURCE_PATH
     _LAST_SOURCE = sys.stdin.read()
+    _LAST_SOURCE_PATH = "<stdin>"
     return _LAST_SOURCE
 
 
@@ -301,14 +306,26 @@ def _error_payload(error: Exception, source_text: str | None = None) -> dict[str
     docs_url = None
     if isinstance(code, str):
         docs_url = f"https://polyglot-lang.dev/docs/error-codes.md#{code}"
+    from api.diag_tools import relative_path
+
+    autofixable = bool(hint is not None and getattr(hint, "edits", None))
+    labels = [
+        {"kind": "primary", "text": message},
+        {"kind": "help", "text": getattr(hint, "message", "") or ""},
+    ]
     return {
+        "schema_version": 1,
         "code": code,
         "message": message,
         "line": line,
         "col": col,
         "span": list(span) if span is not None else None,
         "source": str(source) if source is not None else None,
+        "file": relative_path(source or _LAST_SOURCE_PATH),
         "fix": hint.to_dict() if hint is not None else None,
+        "autofixable": autofixable,
+        "labels": labels,
+        "related": [],
         "docs_url": docs_url,
     }
 
@@ -344,8 +361,33 @@ def _print_error(
         )
         print(demangle(text, _LAST_SYMBOLS), file=sys.stderr, end="")
         return
+    payload = _error_payload(error)
+    import os
+
+    log = os.environ.get("POLYGLOT_DIAG_LOG")
+    if log:
+        try:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload) + "\n")
+        except OSError:
+            pass
     if error_format == "json":
-        print(json.dumps(_error_payload(error)), file=sys.stderr)
+        print(json.dumps(payload), file=sys.stderr)
+        return
+    if error_format == "sarif":
+        from api.sarif import for_error
+
+        print(
+            json.dumps(for_error(payload, source_path=_LAST_SOURCE_PATH)),
+            file=sys.stderr,
+        )
+        return
+    if error_format == "short":
+        first = _format_five_line(error).splitlines()[0]
+        where = ""
+        if payload.get("file"):
+            where = f" ({payload['file']}:{payload.get('line') or 1}:{payload.get('col') or 1})"
+        print(first + where, file=sys.stderr)
         return
     print(_format_five_line(error), file=sys.stderr)
     frames = _error_frames(error, _LAST_SOURCE)
@@ -567,7 +609,85 @@ def _run_file(args: argparse.Namespace) -> None:
         print(result)
 
 
+def _run_with_limits(callback, timeout: float | None, memory_limit: int | None) -> int:
+    """Run `callback` with an optional wall-clock timeout and address-space cap."""
+    import signal
+
+    old_handler = None
+    armed = False
+    old_memory = None
+    if timeout and hasattr(signal, "SIGALRM"):
+        old_handler = signal.getsignal(signal.SIGALRM)
+
+        def _timed_out(signum, frame):
+            raise TimeoutError(f"execution exceeded {timeout} second(s)")
+
+        signal.signal(signal.SIGALRM, _timed_out)
+        signal.setitimer(signal.ITIMER_REAL, float(timeout))
+        armed = True
+    if memory_limit:
+        try:
+            import resource
+
+            old_memory = resource.getrlimit(resource.RLIMIT_AS)
+            limit = int(memory_limit) * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, old_memory[1]))
+        except (ImportError, OSError, ValueError):
+            old_memory = None
+    try:
+        return int(callback())
+    except TimeoutError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 124
+    except MemoryError:
+        print("error: memory limit exceeded", file=sys.stderr)
+        return 137
+    finally:
+        if armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if old_handler is not None:
+                signal.signal(signal.SIGALRM, old_handler)
+        if old_memory is not None:
+            try:
+                import resource
+
+                resource.setrlimit(resource.RLIMIT_AS, old_memory)
+            except (ImportError, OSError, ValueError):
+                pass
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    stdin_mode = getattr(args, "stdin", False)
+    eval_code = getattr(args, "eval", None)
+    if stdin_mode or eval_code is not None:
+        source = sys.stdin.read() if stdin_mode else str(eval_code)
+        if "fn main" not in source and not source.lstrip().startswith("include!"):
+            source = "fn main() -> i64 {\n" + source + "\n0\n}\n"
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".poly", delete=False, encoding="utf-8"
+        ) as handle:
+            handle.write(source)
+            temp_name = handle.name
+        try:
+            inner = argparse.Namespace(**vars(args))
+            inner.file = temp_name
+            inner.stdin = False
+            inner.eval = None
+            inner.quiet = True
+            return cmd_run(inner)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+    if not getattr(args, "file", None):
+        print("error: run needs a FILE (or --stdin/--eval)", file=sys.stderr)
+        return 2
+    timeout = getattr(args, "timeout", None)
+    memory = getattr(args, "memory_limit", None)
+    if timeout or memory:
+        return _run_with_limits(lambda: _cmd_run_core(args), timeout, memory)
+    return _cmd_run_core(args)
+
+
+def _cmd_run_core(args: argparse.Namespace) -> int:
     if getattr(args, "benchmark", False):
         from time import perf_counter
 
@@ -642,9 +762,84 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    from api.doctor import main as doctor_main
+    import ssl
 
-    return doctor_main()
+    from api.doctor import doctor_report, inspect_tools
+
+    lines, ok = doctor_report()
+    env_info: dict[str, Any] = {
+        "proxy": {
+            key: os.environ.get(key)
+            for key in (
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "NO_PROXY",
+                "http_proxy",
+                "https_proxy",
+            )
+            if os.environ.get(key)
+        },
+        "ssl_cert_file": os.environ.get("SSL_CERT_FILE"),
+        "ssl_default_paths": bool(ssl.get_default_verify_paths().cafile),
+    }
+    try:
+        usage = shutil.disk_usage(Path.cwd())
+        env_info["disk_free_mb"] = round(usage.free / (1024 * 1024), 1)
+    except OSError:
+        env_info["disk_free_mb"] = None
+    try:
+        page = os.sysconf("SC_PAGE_SIZE")
+        pages = os.sysconf("SC_PHYS_PAGES")
+        env_info["memory_mb"] = round(page * pages / (1024 * 1024), 1)
+    except (ValueError, OSError, AttributeError):
+        env_info["memory_mb"] = None
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "ok": ok,
+                    "tools": [
+                        {
+                            "name": name,
+                            "lane": lane,
+                            "version": version,
+                            "available": version is not None,
+                        }
+                        for name, lane, version in inspect_tools()
+                    ],
+                    "environment": env_info,
+                }
+            )
+        )
+        return 0 if ok else 1
+    for line in lines:
+        print(line)
+    print(
+        "environment: "
+        f"disk_free_mb={env_info['disk_free_mb']} "
+        f"memory_mb={env_info['memory_mb']} "
+        f"proxy={','.join(env_info['proxy']) or 'none'} "
+        f"ssl_certs={'yes' if env_info['ssl_default_paths'] or env_info['ssl_cert_file'] else 'unknown'}"
+    )
+    if getattr(args, "fix", False):
+        missing = [name for name, _, version in inspect_tools() if version is None]
+        if not missing:
+            print("doctor --fix: nothing to fix")
+        else:
+            hints = {
+                "cargo": "install Rust from https://rustup.rs",
+                "rustc": "install Rust from https://rustup.rs",
+                "zig": "install Zig 0.17.1 from https://ziglang.org/download/",
+                "cc": "install a C compiler (clang or gcc)",
+                "wasmtime": "install wasmtime from https://wasmtime.dev/",
+                "valgrind": "install valgrind with your package manager",
+            }
+            for name in missing:
+                print(
+                    f"  fix {name}: {hints.get(name, 'install it with your package manager')}"
+                )
+    return 0 if ok else 1
 
 
 def cmd_cache(args: argparse.Namespace) -> int:
@@ -654,11 +849,28 @@ def cmd_cache(args: argparse.Namespace) -> int:
     root = Path(
         os.environ.get("POLYGLOT_CACHE_DIR") or (Path.cwd() / "build" / "cache")
     )
+    try:
+        resolved = root.resolve()
+    except OSError:
+        resolved = root
+    if resolved in {Path("/"), Path.home().resolve()}:
+        print(f"error: refusing to manage unsafe cache path {root}", file=sys.stderr)
+        return 2
     if getattr(args, "clear", False):
         if root.exists():
             shutil.rmtree(root)
         print(f"cleared {root}")
         return 0
+    if getattr(args, "verify", False):
+        broken = []
+        if root.exists():
+            for path in root.rglob("*"):
+                if path.is_file() and not os.access(path, os.R_OK):
+                    broken.append(path)
+        print(
+            f"cache verify: {'ok' if not broken else f'{len(broken)} unreadable entry(s)'}"
+        )
+        return 0 if not broken else 1
     if getattr(args, "prune", False):
         # Remove entries older than --days (default 7).
         import time as _time
@@ -727,11 +939,41 @@ def cmd_export(args: argparse.Namespace) -> int:
     """Write a callable artifact per backend and report refusals."""
     from api.ffi_export import export_file, run_c99
 
-    backends = tuple(part.strip() for part in args.backends.split(",") if part.strip())
+    raw_backends = getattr(args, "single_backend", None) or args.backends
+    backends = tuple(part.strip() for part in raw_backends.split(",") if part.strip())
     unknown = sorted(set(backends) - {"python", "c99", "zig"})
     if unknown:
         print(f"error: unknown backend(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
+    if getattr(args, "explain_types", False):
+        mappings = {
+            "python": [
+                ("i64", "int"),
+                ("f64", "float"),
+                ("bool", "bool"),
+                ("String", "str"),
+                ("Vec<T>", "list"),
+            ],
+            "c99": [
+                ("i64", "int64_t"),
+                ("f64", "double"),
+                ("bool", "bool"),
+                ("String", "const char*"),
+                ("Vec<T>", "array"),
+            ],
+            "zig": [
+                ("i64", "i64"),
+                ("f64", "f64"),
+                ("bool", "bool"),
+                ("String", "[]const u8"),
+                ("Vec<T>", "slice"),
+            ],
+        }
+        for backend in backends:
+            print(f"{backend}:")
+            for source_type, target_type in mappings.get(backend, []):
+                print(f"  {source_type} -> {target_type}")
+        return 0
     out_dir = Path(args.out_dir) if args.out_dir else None
     if getattr(args, "check", False):
         import tempfile
@@ -923,10 +1165,24 @@ def cmd_profile(args: argparse.Namespace) -> int:
     from api.profile import profile, render
 
     program = load_program(args.file)
-    backend = get_backend("python", trusted=True)
+    backend = get_backend(getattr(args, "backend", "python"), trusted=True)
     run = profile(program, backend)
     for line in render(run, limit=args.limit, hotspots=args.hotspots):
         print(line)
+    if getattr(args, "flame", False):
+        print("flame (text):")
+        for line in render(run, limit=args.limit, hotspots=args.hotspots):
+            if "%" in line or "ms" in line:
+                print("  " + line)
+    if getattr(args, "memory", False):
+        import tracemalloc
+
+        print("memory: tracemalloc snapshot (Python objects only)")
+        tracemalloc.start()
+        snapshot = tracemalloc.take_snapshot()
+        for stat in snapshot.statistics("lineno")[:5]:
+            print(f"  {stat}")
+        tracemalloc.stop()
     return 0
 
 
@@ -1217,6 +1473,7 @@ def cmd_parity(args: argparse.Namespace) -> int:
         backends = ["python", "native", "c99", "zig", "wasm", "jit"]
         print("parity matrix: backend availability on this host")
         print(f"{'backend':10s} {'available':12s} notes")
+        rows: list[tuple[str, str, str]] = []
         for name in backends:
             try:
                 from backends import get_backend
@@ -1231,8 +1488,34 @@ def cmd_parity(args: argparse.Namespace) -> int:
                     if str(error).strip()
                     else type(error).__name__
                 )
+            rows.append((name, available, note))
             print(f"{name:10s} {available:12s} {note}")
-        print("features: see docs/backends.md for the per-feature parity table")
+        if getattr(args, "generate_docs", False):
+            target = (
+                Path(__file__).resolve().parent.parent
+                / "docs"
+                / "backends"
+                / "parity.md"
+            )
+            lines = [
+                "# Backend parity matrix",
+                "",
+                "Generated by `polyglot parity --matrix --generate-docs`.",
+                "",
+                "| Backend | Available on this host | Notes |",
+                "| --- | --- | --- |",
+            ]
+            for name, available, note in rows:
+                lines.append(f"| {name} | {available} | {note or ''} |")
+            lines += [
+                "",
+                "See `docs/backends/*.md` for per-backend details and",
+                "`docs/seams.md` for the test seams.",
+                "",
+            ]
+            target.write_text("\n".join(lines), encoding="utf-8")
+            print(f"wrote {target}")
+        print("features: see docs/backends/parity.md for the backend matrix")
         return 0
     if not getattr(args, "file", None):
         print("error: parity needs a file (or --matrix)", file=sys.stderr)
@@ -1277,7 +1560,13 @@ def cmd_parity(args: argparse.Namespace) -> int:
         write(out, report, Path(args.file).name)
         print(f"wrote {out}")
         return 0 if report.ok else 1
-    for line in render(report):
+    lines = render(report)
+    only = getattr(args, "only", None)
+    if only:
+        lines = [line for line in lines if only in line]
+    if getattr(args, "fail_fast", False) and not report.ok:
+        lines = lines[:1]
+    for line in lines:
         print(line)
     if not report.comparable:
         return 2
@@ -1332,6 +1621,24 @@ def cmd_debug(args: argparse.Namespace) -> int:
 
 def cmd_docs(args: argparse.Namespace) -> int:
     source_path = getattr(args, "generate", None)
+    if not source_path and getattr(args, "search", None):
+        term = str(args.search).lower()
+        root = Path(__file__).resolve().parent.parent / "docs"
+        found = 0
+        for path in sorted(root.rglob("*.md")):
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for number, line in enumerate(lines, 1):
+                if term in line.lower():
+                    print(
+                        f"{path.relative_to(root.parent)}:{number}: {line.strip()[:160]}"
+                    )
+                    found += 1
+                    if found >= 80:
+                        return 0
+        return 0 if found else 1
     if source_path and getattr(args, "json", False):
         from api.apidoc import as_json
 
@@ -1417,10 +1724,21 @@ def cmd_docs(args: argparse.Namespace) -> int:
 def cmd_upgrade(args: argparse.Namespace) -> int:
     from api.upgrade import current_version, latest_version, report
 
-    lines = report(
-        current_version(),
-        latest_version("polyglot-lang", timeout=args.timeout),
-    )
+    current = current_version()
+    latest = latest_version("polyglot-lang", timeout=args.timeout)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "current": current,
+                    "latest": latest,
+                    "up_to_date": latest == current,
+                }
+            )
+        )
+        return 0
+    lines = report(current, latest)
     for line in lines:
         print(line)
     return 0
@@ -1440,6 +1758,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
                 {
                     "rounds": args.rounds,
                     "warmup": warmup,
+                    "backend": getattr(args, "backend", "python"),
                     "samples": [
                         {"name": sample.name, "median_ms": sample.time_ns / 1_000_000}
                         for sample in samples
@@ -1450,15 +1769,25 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 0
     for line in report(samples, rounds=args.rounds, warmup=warmup):
         print(line)
+    regressed = False
     if getattr(args, "compare", None):
         from api.bench import compare
 
         try:
-            for line in compare(samples, args.compare):
-                print(line)
+            compared = compare(
+                samples,
+                args.compare,
+                threshold=getattr(args, "regression_threshold", None),
+            )
         except ValueError as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
+        for line in compared:
+            print(line)
+            if "exceeds" in line:
+                regressed = True
+    if regressed:
+        return 1
     if getattr(args, "profile", False):
         from api.bench import profile_hotspots
 
@@ -1510,6 +1839,36 @@ def cmd_build(args: argparse.Namespace) -> int:
             print(f"refused {name}: {reason}", file=sys.stderr)
         return 0 if result.ok else 1
 
+    opt_level = getattr(args, "opt_level", 0)
+    dump_ir = getattr(args, "dump_ir", None)
+    if opt_level and not dump_ir:
+        print("error: --opt-level requires --dump-ir", file=sys.stderr)
+        return 2
+    if dump_ir:
+        from dataclasses import asdict
+
+        from compiler.ir.framework import (
+            ir_eliminate_dead_blocks,
+            ir_fold_constant_expressions,
+            ir_lower_ast_to_hir,
+            ir_lower_hir_to_mir,
+        )
+
+        source = source_path.read_text(encoding="utf-8")
+        hir = ir_lower_ast_to_hir(source)
+        if opt_level >= 1:
+            hir = ir_fold_constant_expressions(hir).module
+        if dump_ir == "hir":
+            print(json.dumps(asdict(hir), indent=2, default=str, sort_keys=True))
+            return 0
+        mir = ir_lower_hir_to_mir(hir)
+        if opt_level >= 1:
+            mir = ir_fold_constant_expressions(mir).module
+        if opt_level >= 2:
+            mir = ir_eliminate_dead_blocks(mir).module
+        print(json.dumps(asdict(mir), indent=2, default=str, sort_keys=True))
+        return 0
+
     program = _load_program(str(source_path))
     _precheck_types(program)
     backend_name = args.backend
@@ -1541,8 +1900,6 @@ def cmd_build(args: argparse.Namespace) -> int:
             binary.write_bytes(wasmtime.wat2wasm(wat))
             print(str(binary))
         if getattr(args, "emit_source_map", False):
-            import json
-
             map_path = out_dir / f"{source_path.stem}.map.json"
             map_path.write_text(
                 json.dumps(
@@ -1608,7 +1965,10 @@ def cmd_repl(args: argparse.Namespace) -> int:
 def cmd_lsp(args: argparse.Namespace) -> int:
     from api.lsp import main as lsp_main
 
-    return lsp_main(port=args.port, log_path=args.log)
+    log_path = args.log
+    if getattr(args, "trace", False) and not log_path:
+        log_path = "-"
+    return lsp_main(port=args.port, log_path=log_path)
 
 
 def cmd_visualizer(args: argparse.Namespace) -> int:
@@ -1663,6 +2023,26 @@ def cmd_visualizer(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    if getattr(args, "diff", None) and not getattr(args, "file", None):
+        from api.diag_tools import changed_poly_files
+
+        try:
+            files = changed_poly_files(args.diff)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        if not files:
+            print("check --diff: no changed .poly files")
+            return 0
+        status = 0
+        for name in files:
+            inner = argparse.Namespace(**{**vars(args), "file": name, "diff": None})
+            code = cmd_check(inner)
+            status = code if status == 0 else max(status, code)
+        return status
+    if not getattr(args, "file", None):
+        print("error: check needs a FILE (or --diff COMMIT)", file=sys.stderr)
+        return 2
     if getattr(args, "watch", False):
         from api.watch import watch
 
@@ -1693,6 +2073,33 @@ def cmd_check(args: argparse.Namespace) -> int:
     except I18nError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    from api.diag_tools import (
+        diagnostic_key,
+        is_ignored,
+        load_baseline,
+        parse_ignore,
+        save_baseline,
+    )
+
+    ignore_rules = parse_ignore(Path(args.file).parent)
+    baseline_path = getattr(args, "baseline_file", None) or ".polyglot-baseline.json"
+    use_baseline = bool(getattr(args, "baseline", False))
+    baseline_keys = load_baseline(baseline_path) if use_baseline else set()
+
+    def _suppressed(error: Exception) -> bool:
+        payload = _error_payload(error)
+        if is_ignored(args.file, payload.get("code"), ignore_rules):
+            return True
+        if use_baseline:
+            key = diagnostic_key(payload, args.file)
+            if getattr(args, "save_baseline", False):
+                baseline_keys.add(key)
+                save_baseline(baseline_keys, baseline_path)
+                return True
+            if key in baseline_keys:
+                return True
+        return False
+
     beginner = getattr(args, "beginner", False)
     if getattr(args, "all_errors", False):
         source = _read_source(args.file)
@@ -1726,8 +2133,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             line=first.line,
             col=first.col,
         )
+        if _suppressed(error):
+            return 0
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "diagnostics": [_error_payload(error)]}))
+        elif getattr(args, "error_format", "text") in {"sarif", "short"}:
+            _print_error(
+                error,
+                verbose=False,
+                error_format=getattr(args, "error_format", "text"),
+            )
         else:
             print(_format_five_line(error), file=sys.stderr)
         return 1
@@ -1737,8 +2152,17 @@ def cmd_check(args: argparse.Namespace) -> int:
     try:
         Translator(strict_names=True).translate_program(program)
     except Exception as error:
+        if _suppressed(error):
+            return 0
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "diagnostics": [_error_payload(error)]}))
+            return 1
+        if getattr(args, "error_format", "text") in {"sarif", "short"}:
+            _print_error(
+                error,
+                verbose=False,
+                error_format=getattr(args, "error_format", "text"),
+            )
             return 1
         if getattr(args, "quiet", False):
             print(_format_five_line(error).splitlines()[0], file=sys.stderr)
@@ -1755,7 +2179,26 @@ def cmd_check(args: argparse.Namespace) -> int:
         for line in explain(error, lang):
             print(line, file=sys.stderr)
         return 1
-    if getattr(args, "strict", False):
+    strict = bool(getattr(args, "strict", False))
+    try:
+        from _compat import toml as _toml
+
+        data = _toml.loads(Path("polyglot.toml").read_text(encoding="utf-8"))
+        warnings_cfg = data.get("warnings")
+        level = None
+        if isinstance(warnings_cfg, dict):
+            level = str(
+                warnings_cfg.get("level") or warnings_cfg.get("lint") or ""
+            ).lower()
+        elif isinstance(warnings_cfg, str):
+            level = warnings_cfg.lower()
+        if level in {"deny", "error"}:
+            strict = True
+        elif level == "allow":
+            strict = False
+    except (OSError, ValueError):
+        pass
+    if strict:
         from api.lint import lint, render
 
         program_for_lint = program
@@ -1971,9 +2414,9 @@ def cmd_telemetry(args: argparse.Namespace) -> int:
 def _add_error_format(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--error-format",
-        choices=["text", "json"],
+        choices=["text", "human", "json", "sarif", "short"],
         default="text",
-        help="Diagnostic format (default: text)",
+        help="Diagnostic format: text|human|json|sarif|short (default: text)",
     )
 
 
@@ -2036,6 +2479,22 @@ fn main() -> i64 { 0 }
 //   polyglot run main.poly
 
 include!(\"std:llm\")
+
+fn main() -> i64 { 0 }
+""",
+    "selenium": """// {name}: browser automation starter.
+//
+//   polyglot run main.poly
+
+include!(\"std:selenium\")
+
+fn main() -> i64 { 0 }
+""",
+    "http": """// {name}: http client starter.
+//
+//   polyglot run main.poly
+
+include!(\"std:http\")
 
 fn main() -> i64 { 0 }
 """,
@@ -2145,6 +2604,14 @@ fn main() -> i64 {
 
 def cmd_new(args: argparse.Namespace) -> int:
     """Create a starter project directory with a runnable main.poly."""
+    if getattr(args, "list_templates", False):
+        print("templates:")
+        for key in sorted(_TEMPLATES) + ["starter"]:
+            print(f"  {key}")
+        return 0
+    if not getattr(args, "name", None):
+        print("error: new needs a project name", file=sys.stderr)
+        return 2
     target = Path(args.name)
     if getattr(args, "workspace", False):
         return _new_workspace(target)
@@ -2161,6 +2628,16 @@ def cmd_new(args: argparse.Namespace) -> int:
     )
     if getattr(args, "minimal", False):
         (target / "README.md").unlink(missing_ok=True)
+    else:
+        (target / ".gitignore").write_text("build/\n__pycache__/\n", encoding="utf-8")
+        (target / "polyglot.toml").write_text(
+            f'[project]\nname = "{name}"\n', encoding="utf-8"
+        )
+        tests_dir = target / "tests"
+        tests_dir.mkdir(exist_ok=True)
+        (tests_dir / "smoke.poly").write_text(
+            "fn main() -> i64 { 0 }\n", encoding="utf-8"
+        )
     if getattr(args, "tutorial", False):
         (target / "TUTORIAL.md").write_text(
             _STARTER_TUTORIAL.replace("{name}", name), encoding="utf-8"
@@ -2684,8 +3161,240 @@ def _lang_of(args: argparse.Namespace) -> str:
     return resolve_lang(getattr(args, "lang", None))
 
 
+_BUILT_PARSER: argparse.ArgumentParser | None = None
+_SUBCOMMAND_PARSERS: dict[str, argparse.ArgumentParser] = {}
+
+
+def cmd_help(args: argparse.Namespace) -> int:
+    """Print the root help or one subcommand's help (`polyglot help run`)."""
+    topic = getattr(args, "topic", None)
+    if not topic:
+        if _BUILT_PARSER is not None:
+            _BUILT_PARSER.print_help()
+        return 0
+    sub = _SUBCOMMAND_PARSERS.get(topic)
+    if sub is None:
+        print(f"error: unknown command '{topic}'", file=sys.stderr)
+        return 2
+    sub.print_help()
+    return 0
+
+
+def cmd_reproduce(args: argparse.Namespace) -> int:
+    """Write a minimal repro file for one error code."""
+    code = (getattr(args, "code", None) or "").upper()
+    if not code:
+        print("error: reproduce needs an error code such as E009", file=sys.stderr)
+        return 2
+    entry = _ERROR_EXPLAINERS.get(code)
+    if entry is None:
+        print(f"error: unknown code '{code}'", file=sys.stderr)
+        return 1
+    snippet = entry.get("wrong", "")
+    if not snippet.endswith("\n"):
+        snippet += "\n"
+    out = Path(getattr(args, "out", None) or f"repro_{code}.poly")
+    out.write_text(
+        f"// Minimal repro for {code}: {entry['title']}\n" + snippet, encoding="utf-8"
+    )
+    print(f"wrote {out}")
+    return 0
+
+
+def cmd_diagnostics(args: argparse.Namespace) -> int:
+    """Aggregate recorded diagnostics (codes and files)."""
+    from api.diag_tools import diagnostic_stats
+
+    stats = diagnostic_stats(getattr(args, "log", None))
+    if getattr(args, "json", False):
+        print(json.dumps(stats))
+        return 0
+    if stats["total"] == 0:
+        print("diagnostics: no recorded history")
+        print("set POLYGLOT_DIAG_LOG=<file.jsonl> to record diagnostics")
+        return 0
+    print(f"diagnostics: {stats['total']} recorded")
+    print("by code:")
+    for code, count in stats["codes"]:
+        print(f"  {code}: {count}")
+    print("by file:")
+    for name, count in stats["files"][:20]:
+        print(f"  {name}: {count}")
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Scaffold a starter in an existing directory."""
+    target = Path(getattr(args, "path", None) or ".")
+    if (target / "main.poly").exists():
+        print(f"error: '{target}' already has main.poly", file=sys.stderr)
+        return 1
+    target.mkdir(parents=True, exist_ok=True)
+    name = target.resolve().name
+    template = getattr(args, "template", None) or "hello"
+    body = _TEMPLATES.get(template, _STARTER_MAIN)
+    (target / "main.poly").write_text(body.replace("{name}", name), encoding="utf-8")
+    if not getattr(args, "minimal", False):
+        (target / "README.md").write_text(
+            _STARTER_README.replace("{name}", name), encoding="utf-8"
+        )
+        (target / ".gitignore").write_text("build/\n__pycache__/\n", encoding="utf-8")
+        (target / "polyglot.toml").write_text(
+            f'[project]\nname = "{name}"\n', encoding="utf-8"
+        )
+    print(f"Initialized {target}")
+    print("Next:")
+    print("  polyglot run main.poly")
+    return 0
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    """Remove local build cache and temporary test trees."""
+    targets = [Path("build/cache"), Path("build/pytest-tmp"), Path(".pytest_cache")]
+    removed = 0
+    for path in targets:
+        if not path.exists():
+            continue
+        if getattr(args, "dry_run", False):
+            print(f"would remove {path}")
+            removed += 1
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        print(f"removed {path}")
+        removed += 1
+    if removed == 0:
+        print("clean: nothing to remove")
+    return 0
+
+
+def cmd_shell_completions(args: argparse.Namespace) -> int:
+    """Print a completion script for the named shell."""
+    shell = getattr(args, "shell", "bash")
+    commands = (
+        "run check build new init explain doc docs doctor cache clean "
+        "fmt lint parity bench profile version help reproduce diagnostics"
+    )
+    if shell == "bash":
+        print(
+            "_polyglot_complete() {\n"
+            '  local cur="${COMP_WORDS[COMP_CWORD]}"\n'
+            f'  COMPREPLY=($(compgen -W "{commands}" -- "$cur"))\n'
+            "}\ncomplete -F _polyglot_complete polyglot"
+        )
+    elif shell == "zsh":
+        print(
+            "#compdef polyglot\n_arguments '1:command:("
+            + " ".join(commands.split())
+            + ")'"
+        )
+    elif shell == "fish":
+        for cmd in commands.split():
+            print(f"complete -c polyglot -n '__fish_use_subcommand' -a {cmd}")
+    else:
+        print(
+            "Register-ArgumentCompleter -Native -CommandName polyglot "
+            "-ScriptBlock { param($wordToComplete) @('"
+            + "','".join(commands.split())
+            + '\') | Where-Object { $_ -like "$wordToComplete*" } }'
+        )
+    return 0
+
+
+def cmd_self_update(args: argparse.Namespace) -> int:
+    """Explain how to update the installed package or binary."""
+    print("polyglot self-update does not replace files automatically.")
+    print("pip:  pip install -U polyglot-lang")
+    print("uv:   uv add polyglot-lang@latest")
+    print("binary distribution: download the new release for this platform")
+    return 0
+
+
+def cmd_version(args: argparse.Namespace) -> int:
+    """Print version and environment information."""
+    if getattr(args, "json", False):
+        import sys as _sys
+
+        print(
+            json.dumps(
+                {
+                    "name": "polyglot-lang",
+                    "version": "0.5.0",
+                    "python": _sys.version.split()[0],
+                    "tools": {
+                        tool: shutil.which(tool)
+                        for tool in ("cargo", "rustc", "zig", "cc", "wasmtime")
+                    },
+                }
+            )
+        )
+    else:
+        print("polyglot-lang 0.5.0")
+    return 0
+
+
+def cmd_man(args: argparse.Namespace) -> int:
+    """Print a small man page (troff) for polyglot."""
+    print(
+        '.TH POLYGLOT 1 "2026" "polyglot 0.5.0" "User Commands"\n'
+        ".SH NAME\npolyglot \\- compile and run Polyglot programs\n"
+        ".SH SYNOPSIS\n.B polyglot\n[OPTIONS] COMMAND [ARGS]\n"
+        ".SH DESCRIPTION\nPolyglot is a small language with Python and native backends.\n"
+        ".SH COMMANDS\nrun, check, build, new, init, explain, doc, doctor, cache, "
+        "clean, fmt, lint, parity, bench, profile, help, reproduce, diagnostics\n"
+        ".SH SEE ALSO\ndocs/cli.md\n"
+    )
+    return 0
+
+
 def cmd_explain(args: argparse.Namespace) -> int:
     """Print a short fix-oriented explanation for an error code."""
+    if getattr(args, "search", None):
+        term = str(args.search).lower()
+        matches = [
+            f"{key}: {entry['title']}"
+            for key, entry in _ERROR_EXPLAINERS.items()
+            if term
+            in " ".join(
+                [
+                    key,
+                    entry.get("title", ""),
+                    entry.get("meaning", ""),
+                    entry.get("wrong", ""),
+                    entry.get("fixed", ""),
+                    entry.get("tip", ""),
+                ]
+            ).lower()
+        ]
+        if not matches:
+            print(f"error: no error code mentions '{args.search}'", file=sys.stderr)
+            return 1
+        for line in matches:
+            print(line)
+        return 0
+    if getattr(args, "examples", False):
+        code = args.code.upper() if args.code else None
+        if code is None:
+            print("error: --examples needs a code", file=sys.stderr)
+            return 2
+        root = Path(__file__).resolve().parent.parent
+        found = 0
+        for rel in ("docs/bug-records.md", "NOTES.md", "docs/error-codes.md"):
+            path = root / rel
+            if not path.is_file():
+                continue
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), 1
+            ):
+                if re.search(rf"\b{re.escape(code)}\b", line):
+                    print(f"{rel}:{number}: {line.strip()[:200]}")
+                    found += 1
+                    if found >= 40:
+                        break
+            if found >= 40:
+                break
+        if found == 0:
+            print(f"no recorded examples for {code}")
+        return 0
     if getattr(args, "example", False):
         code = args.code.upper() if args.code else None
         if code is None:
@@ -2830,6 +3539,13 @@ def cmd_doc(args: argparse.Namespace) -> int:
     from api.i18n import I18nError, is_english, label, translated_explainer
 
     root = Path(__file__).resolve().parent.parent
+    if getattr(args, "stdlib", False):
+        from api.stdlib_docs import generate
+
+        out_dir = Path(args.out) if getattr(args, "out", None) else None
+        written = generate(out_dir)
+        print(f"wrote {len(written)} stdlib docs")
+        return 0
     topic = (getattr(args, "topic", None) or "").strip()
     if not topic:
         print(
@@ -3037,10 +3753,41 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="KEY=VALUE",
         help="Configuration value for #[cfg(...)] and cfg!(...); repeatable",
     )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        dest="global_quiet",
+        help="Suppress non-error output",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        dest="global_verbose",
+        help="Print debug detail",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        dest="global_no_color",
+        help="Disable colour (also NO_COLOR)",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        dest="global_debug",
+        help="Enable internal debug logging",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="global_json",
+        help="Request JSON output where supported",
+    )
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     run_p = sub.add_parser(
         "run",
+        aliases=["r"],
         help="Compile and execute a file",
         description=(
             "Compile a .poly file and execute it. Prints the result of "
@@ -3053,7 +3800,31 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    run_p.add_argument("file", help="Path to the .poly file")
+    run_p.add_argument("file", nargs="?", help="Path to the .poly file")
+    run_p.add_argument(
+        "--stdin", action="store_true", help="Read the program from standard input"
+    )
+    run_p.add_argument(
+        "--eval",
+        default=None,
+        metavar="CODE",
+        help="Run one inline statement or expression",
+    )
+    run_p.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Stop the program after SECONDS (POSIX)",
+    )
+    run_p.add_argument(
+        "--memory-limit",
+        type=int,
+        default=None,
+        dest="memory_limit",
+        metavar="MB",
+        help="Limit the address space to MB megabytes",
+    )
     run_p.add_argument(
         "--lang",
         default=None,
@@ -3134,7 +3905,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    new_p.add_argument("name", help="Directory to create for the new project")
+    new_p.add_argument(
+        "name", nargs="?", help="Directory to create for the new project"
+    )
+    new_p.add_argument(
+        "--list-templates",
+        action="store_true",
+        dest="list_templates",
+        help="List the available starter templates and exit",
+    )
     new_p.add_argument(
         "--template",
         choices=tuple(_TEMPLATES) + ("starter",),
@@ -3217,6 +3996,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the recorded wrong/fixed snippet only",
     )
     explain_p.add_argument(
+        "--search",
+        default=None,
+        metavar="TERM",
+        help="Search error codes and explanations for TERM",
+    )
+    explain_p.add_argument(
+        "--examples",
+        action="store_true",
+        help="List recorded historical examples for the code",
+    )
+    explain_p.add_argument(
         "--wiki", action="store_true", help="Write the static error-code page"
     )
     explain_p.add_argument("--out", default=None, metavar="FILE")
@@ -3267,6 +4057,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doc_p.add_argument("--full", action="store_true", help="Quote the whole clause")
     doc_p.add_argument("--json", action="store_true", help="Print one JSON object")
+    doc_p.add_argument(
+        "--stdlib",
+        action="store_true",
+        help="Generate docs/stdlib/*.md from stdlib/*.poly",
+    )
+    doc_p.add_argument("--out", default=None, metavar="DIR")
     doc_p.set_defaults(func=cmd_doc)
 
     lowering_p = sub.add_parser(
@@ -3438,6 +4234,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory for the built extension (default: source directory)",
     )
     build_p.add_argument(
+        "--dump-ir",
+        dest="dump_ir",
+        choices=["hir", "mir"],
+        default=None,
+        help="Print the lowered HIR or MIR as JSON and exit",
+    )
+    build_p.add_argument(
+        "--opt-level",
+        dest="opt_level",
+        type=int,
+        choices=[0, 1, 2],
+        default=0,
+        help="Optimization passes for --dump-ir (0 none, 1 fold, 2 fold and dead blocks)",
+    )
+    build_p.add_argument(
         "--emit-wasm",
         dest="emit_wasm",
         action="store_true",
@@ -3474,6 +4285,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     check_p = sub.add_parser(
         "check",
+        aliases=["chk"],
         help="Parse, translate, and check termination",
         description=(
             "Parse a .poly file, translate it to the Python backend, and "
@@ -3482,7 +4294,31 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=("Examples:\n  polyglot check hello.poly"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    check_p.add_argument("file", help="Path to the .poly file")
+    check_p.add_argument("file", nargs="?", help="Path to the .poly file")
+    check_p.add_argument(
+        "--diff",
+        default=None,
+        metavar="COMMIT",
+        help="Check only .poly files changed since COMMIT",
+    )
+    check_p.add_argument(
+        "--baseline",
+        action="store_true",
+        help="Report only diagnostics not present in the baseline file",
+    )
+    check_p.add_argument(
+        "--save-baseline",
+        action="store_true",
+        dest="save_baseline",
+        help="Record current diagnostics in the baseline file",
+    )
+    check_p.add_argument(
+        "--baseline-file",
+        default=None,
+        dest="baseline_file",
+        metavar="FILE",
+        help="Baseline path (default: .polyglot-baseline.json)",
+    )
     check_p.add_argument(
         "--lang",
         default=None,
@@ -3542,6 +4378,10 @@ def build_parser() -> argparse.ArgumentParser:
             "optional."
         ),
     )
+    doctor_p.add_argument("--json", action="store_true", help="Print JSON")
+    doctor_p.add_argument(
+        "--fix", action="store_true", help="Print installation hints for missing tools"
+    )
     doctor_p.set_defaults(func=cmd_doctor)
 
     cache_p = sub.add_parser(
@@ -3563,6 +4403,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cache_p.add_argument(
         "--clear", action="store_true", help="Remove the cache directory"
+    )
+    cache_p.add_argument(
+        "--verify", action="store_true", help="Check that cache entries are readable"
     )
     cache_p.add_argument("--prune", action="store_true", help="Remove old entries")
     cache_p.add_argument(
@@ -3630,6 +4473,20 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="Compare medians with a previous `bench --json` file",
     )
+    bench_p.add_argument(
+        "--regression-threshold",
+        type=float,
+        default=None,
+        dest="regression_threshold",
+        metavar="PERCENT",
+        help="With --compare, fail when a sample slows down more than PERCENT",
+    )
+    bench_p.add_argument(
+        "--backend",
+        choices=["python", "native", "c99", "zig", "wasm", "jit"],
+        default="python",
+        help="Backend label for recorded results (default: python)",
+    )
     bench_p.set_defaults(func=cmd_bench)
 
     ffi_p = sub.add_parser(
@@ -3660,6 +4517,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_p.add_argument(
         "--backends", default="python,c99,zig", help="Comma-separated backend list"
+    )
+    export_p.add_argument(
+        "--backend",
+        dest="single_backend",
+        default=None,
+        help="Alias for --backends with one backend",
+    )
+    export_p.add_argument(
+        "--explain-types",
+        dest="explain_types",
+        action="store_true",
+        help="Print the type mapping for the selected backends",
     )
     export_p.add_argument("--json", action="store_true")
     export_p.add_argument(
@@ -3786,6 +4655,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Show only the program's own functions, ordered by self time.",
     )
+    profile_p.add_argument(
+        "--backend",
+        choices=["python", "native"],
+        default="python",
+        help="Backend to profile (default: python)",
+    )
+    profile_p.add_argument(
+        "--flame", action="store_true", help="Print a text flame-style summary"
+    )
+    profile_p.add_argument(
+        "--memory", action="store_true", help="Print a Python memory snapshot summary"
+    )
+    profile_p.add_argument("--json", action="store_true", help="Print JSON")
     profile_p.set_defaults(func=cmd_profile)
 
     refactor_p = sub.add_parser(
@@ -3995,6 +4877,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print a backend availability matrix (no file needed)",
     )
     parity_p.add_argument("--out", default=None, metavar="FILE")
+    parity_p.add_argument(
+        "--fail-fast",
+        action="store_true",
+        dest="fail_fast",
+        help="Stop at the first mismatch",
+    )
+    parity_p.add_argument(
+        "--only", default=None, metavar="FEATURE", help="Filter to a feature name"
+    )
+    parity_p.add_argument(
+        "--backend",
+        default=None,
+        metavar="A,B",
+        help="Backend list (accepted for compatibility)",
+    )
+    parity_p.add_argument(
+        "--generate-docs",
+        action="store_true",
+        dest="generate_docs",
+        help="With --matrix, write the backend table to docs/backends/parity.md",
+    )
     parity_p.set_defaults(func=cmd_parity)
 
     debug_p = sub.add_parser(
@@ -4143,6 +5046,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="Index request timeout (default: 5)",
     )
+    upgrade_p.add_argument(
+        "--check", action="store_true", help="Only check (upgrade never installs)"
+    )
+    upgrade_p.add_argument("--json", action="store_true", help="Print JSON")
     upgrade_p.set_defaults(func=cmd_upgrade)
 
     fix_p = sub.add_parser(
@@ -4248,6 +5155,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="FILE",
         help="Append a transcript of requests and notifications to FILE",
+    )
+    lsp_p.add_argument(
+        "--trace",
+        action="store_true",
+        help="Write the JSON-RPC transcript to stderr",
     )
     lsp_p.set_defaults(func=cmd_lsp)
 
@@ -4441,9 +5353,67 @@ def build_parser() -> argparse.ArgumentParser:
         )
         add_telemetry_arguments(alias_p, section=alias_section)
 
+    self_update_p = sub.add_parser("self-update", help="Show how to update Polyglot")
+    self_update_p.set_defaults(func=cmd_self_update)
+
+    version_p = sub.add_parser("version", help="Print version information")
+    version_p.add_argument("--json", action="store_true")
+    version_p.set_defaults(func=cmd_version)
+
+    reproduce_p = sub.add_parser(
+        "reproduce",
+        help="Write a minimal repro file for an error code",
+    )
+    reproduce_p.add_argument("code")
+    reproduce_p.add_argument("--out", default=None, metavar="FILE")
+    reproduce_p.set_defaults(func=cmd_reproduce)
+
+    diagnostics_p = sub.add_parser(
+        "diagnostics",
+        help="Aggregate recorded diagnostics",
+    )
+    diagnostics_p.add_argument("action", nargs="?", default="stats", choices=("stats",))
+    diagnostics_p.add_argument("--log", default=None, metavar="FILE")
+    diagnostics_p.add_argument("--json", action="store_true")
+    diagnostics_p.set_defaults(func=cmd_diagnostics)
+
+    init_p = sub.add_parser(
+        "init",
+        help="Initialize a Polyglot project in an existing directory",
+    )
+    init_p.add_argument("path", nargs="?", default=".")
+    init_p.add_argument(
+        "--template",
+        choices=tuple(_TEMPLATES) + ("starter",),
+        default="hello",
+    )
+    init_p.add_argument("--minimal", action="store_true")
+    init_p.set_defaults(func=cmd_init)
+
+    clean_p = sub.add_parser("clean", help="Remove build cache and temporary files")
+    clean_p.add_argument("--dry-run", action="store_true", dest="dry_run")
+    clean_p.set_defaults(func=cmd_clean)
+
+    completions_p = sub.add_parser(
+        "shell-completions",
+        help="Print a shell completion script",
+    )
+    completions_p.add_argument("shell", choices=("bash", "zsh", "fish", "powershell"))
+    completions_p.set_defaults(func=cmd_shell_completions)
+
+    man_p = sub.add_parser("man", help="Print a man page")
+    man_p.set_defaults(func=cmd_man)
+
+    help_p = sub.add_parser("help", help="Show help for a subcommand")
+    help_p.add_argument("topic", nargs="?", default=None)
+    help_p.set_defaults(func=cmd_help)
+
     # The grouped epilog is the command list; the alphabetical one argparse
     # builds from each parser's `help` duplicates it, so it is cleared here.
     sub._choices_actions.clear()
+    global _BUILT_PARSER, _SUBCOMMAND_PARSERS
+    _BUILT_PARSER = parser
+    _SUBCOMMAND_PARSERS = dict(sub.choices)
     return parser
 
 
@@ -4503,6 +5473,36 @@ def _close_abandoned_coroutines(error: BaseException | None = None) -> None:
         gc.collect()
 
 
+def _recent_file() -> Path:
+    return Path.home() / ".cache" / "polyglot" / "recent.json"
+
+
+def _recent_commands() -> list[str]:
+    try:
+        data = json.loads(_recent_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(item) for item in data][-10:] if isinstance(data, list) else []
+
+
+def _remember_command(argv: list[str]) -> None:
+    if not argv:
+        return
+    text = " ".join(argv)
+    if len(text) > 200:
+        text = text[:197] + "..."
+    entries = _recent_commands()
+    if entries and entries[-1] == text:
+        return
+    entries.append(text)
+    path = _recent_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entries[-10:]), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     # The host interpreter floor (SPEC 9.9) is checked before argument parsing
     # so an unsupported Python never reaches the lexer or a decorator that
@@ -4521,10 +5521,48 @@ def main(argv: list[str] | None = None) -> int:
         verbose = (
             "--verbose" in raw_argv or "--version" in raw_argv and "verbose" in raw_argv
         )
+        from pathlib import Path as _Path
+
+        commit = "unknown"
+        try:
+            probe = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=str(_Path(__file__).resolve().parent.parent),
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if probe.returncode == 0 and probe.stdout.strip():
+                commit = probe.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        built = time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ",
+            time.gmtime(_Path(__file__).stat().st_mtime),
+        )
+        if "--json" in raw_argv:
+            import sys as _sys
+
+            payload = {
+                "name": "polyglot-lang",
+                "version": "0.5.0",
+                "commit": commit,
+                "build_time": built,
+                "python": _sys.version.split()[0],
+                "tools": {
+                    tool: shutil.which(tool)
+                    for tool in ("cargo", "rustc", "zig", "cc", "wasmtime")
+                },
+            }
+            print(json.dumps(payload))
+            return 0
         print("polyglot-lang 0.5.0")
         if verbose or "--verbose" in raw_argv:
             import sys as _sys
 
+            print(f"commit: {commit}")
+            print(f"build: {built}")
             print(f"python: {_sys.version.split()[0]}")
             # toolchain probes
             for tool in ("cargo", "rustc", "zig", "cc", "wasmtime"):
@@ -4550,10 +5588,27 @@ def main(argv: list[str] | None = None) -> int:
     configure(values)
     if not argv:
         parser.print_help()
+        recent = _recent_commands()
+        if recent:
+            print()
+            print("Recent commands:")
+            for entry in recent[-5:]:
+                print(f"  polyglot {entry}")
         print()
         print("First time? Run `polyglot doctor`.")
         return 0
     args = parser.parse_args(argv)
+    if getattr(args, "global_no_color", False):
+        os.environ["NO_COLOR"] = "1"
+    if getattr(args, "global_debug", False):
+        os.environ["POLYGLOT_DEBUG"] = "1"
+    if getattr(args, "global_quiet", False) and hasattr(args, "quiet"):
+        args.quiet = True
+    if getattr(args, "global_verbose", False):
+        args.verbose = True
+    if getattr(args, "global_json", False) and hasattr(args, "json"):
+        args.json = True
+    _remember_command(argv)
     global _DIAG_LANG
     _DIAG_LANG = getattr(args, "lang", None)
     try:

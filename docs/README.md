@@ -2,6 +2,7 @@
 
 One line per file. See also `docs/cli.md` for command reference.
 
+- `adr/` — Architecture decision records.
 - `actor_otp.md` — Actor model and OTP-style supervisors.
 - `advanced.md` — Advanced language features.
 - `antibug/` — Antibug rules and tooling.
@@ -19,7 +20,11 @@ One line per file. See also `docs/cli.md` for command reference.
 - `cli.md` — CLI command reference.
 - `cluster.md` — Clustering.
 - `compatibility_plan.md` — Compatibility plan.
+- `comparison.md` — Comparison with other languages.
+- `contributing-issues.md` — Issue labels and first contributions.
 - `diagnostic-spec.md` — Diagnostic specification.
+- `errors/` — Per-code pages E001-E019.
+- `faq.md` — Frequently asked questions.
 - `distributed.md` — Distributed execution.
 - `dst.md` — DST.
 - `error-codes.md` — Error code table.
@@ -32,6 +37,7 @@ One line per file. See also `docs/cli.md` for command reference.
 - `gleam_style.md` — Gleam-style features.
 - `glossary.md` — Glossary.
 - `i18n/` — Translations.
+- `i18n-vocabulary.md` — Translation vocabulary.
 - `ipc_arena.md` — IPC arena.
 - `language-edges.md` — Language edge cases.
 - `lifetime-and-borrow-check.md` — Lifetimes and borrow check.
@@ -44,13 +50,20 @@ One line per file. See also `docs/cli.md` for command reference.
 - `quantum_hotpatch.md` — Quantum hotpatch.
 - `r2/` — Round 2.
 - `reference-lane.md` — Reference lane.
+- `release-process.md` — Release process.
+- `roadmap.md` — Project roadmap.
+- `seams.md` — Host seam matrix.
+- `todos.md` — Collected follow-ups.
 - `remaining-work.md` — Remaining work.
 - `round1/` — Round 1.
 - `rust_ergonomics.md` — Rust ergonomics.
 - `skipped-items.md` — Skipped items (known limits).
 - `spec-16-region-gc.md` — Region GC spec.
+- `spec-diff-v0.4-v0.5.md` — SPEC version history and diffs.
 - `std-gui.md` — std:gui.
 - `stdlib.md` — Stdlib reference.
+- `success-stories.md` — User success stories.
+- `telemetry.md` — Telemetry policy.
 - `test-guide.md` — Test guide.
 - `third_party_audit.md` — Third-party audit.
 - `tour.md` — Five-minute tour.

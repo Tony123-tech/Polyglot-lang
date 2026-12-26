@@ -193,8 +193,14 @@ def resolve_lang(requested: str | None) -> str:
     so the caller can turn that into exit 2 instead of silently falling back.
     """
     pick = (requested or "").strip()
-    if not pick:
-        pick = default_lang()
+    if not pick or pick.lower() == "auto":
+        from_locale = locale_lang()
+        if pick.lower() == "auto" and from_locale:
+            pick = from_locale
+        else:
+            pick = default_lang()
+            if pick.lower() == "auto":
+                pick = from_locale or DEFAULT_LANG
     pick = ALIASES.get(pick.lower(), pick)
     load(pick)
     return pick

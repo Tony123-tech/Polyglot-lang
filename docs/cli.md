@@ -239,3 +239,30 @@ unchecked slice indexing, labeled-block `break <value>`, and
 `Result<T, PillarError>` → `PillarError!T`), and three pure-Python language/
 runtime models were added: `compiler/gleam_style/`, `runtime/actor_otp/`, and
 `compiler/mojo_bridge/`.
+
+## Newer flags and helpers
+
+- `polyglot check --strict` treats lint warnings as errors. A project file can
+  set the same default: `[warnings] level = "deny"`, `"warn"` or `"allow"`.
+- `polyglot check FILE --baseline` saves or reads a baseline; add
+  `.polyglotignore` rules to hide files and codes.
+- `polyglot lint --fix` applies safe lint fixes; `polyglot check --fix` applies
+  safe diagnostic fixes. Review the diff before you commit either one.
+- `polyglot export FILE --backend python --explain-types` prints the type
+  mapping and writes nothing.
+- `polyglot parity --matrix --generate-docs` writes
+  `docs/backends/parity.md`. `--fail-fast` and `--only TERM` filter the text
+  report.
+- `polyglot bench --compare OLD.json --regression-threshold 5` marks samples
+  that slowed by more than the percent and exits 1 when any sample regresses.
+- `polyglot docs --search TERM` searches `docs/*.md`.
+- `polyglot version [--json]` and `polyglot self-update` print version and
+  update hints.
+- `polyglot doctor --json` includes proxy, disk, memory and CA certificate
+  facts under `environment`.
+- No telemetry is sent. See [telemetry.md](telemetry.md).
+- `polyglot lsp --trace` writes the JSON-RPC transcript to stderr.
+- `python3 tools/check_secrets.py` scans for common credential shapes.
+- `polyglot build FILE --dump-ir hir|mir` prints lowered IR as JSON.
+  Add `--opt-level 1` for constant folding or `--opt-level 2` for folding
+  and dead-block removal. The dump does not write a backend artifact.

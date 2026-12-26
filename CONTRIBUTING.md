@@ -291,6 +291,40 @@ Read [SECURITY.md](SECURITY.md) before claiming a feature makes anything safe:
 the checker is bounded, `#[terminates]` is conservative, and the sandbox is not
 an isolation boundary.
 
+## First contribution (10 minutes)
+
+1. `make setup` installs the development environment.
+2. Run `make test-fast` to see the fast suite pass.
+3. Pick a `good first issue` and ask on the issue before starting.
+4. Make a small change with one test, run `make check`, and open a PR.
+
+## Writing tests
+
+- Put tests under `tests/` and name them `test_<module>_<function>_<behavior>`.
+- Prefer `tmp_path` and `monkeypatch`; do not touch the network outside
+  integration tests.
+- Every bug fix gets a regression test named for the issue.
+- Skips need a reason and a link to `docs/skipped-items.md` or the toolchain
+  explanation.
+
+## Changing documentation
+
+- Update the closest `docs/*.md` page and `docs/README.md` when adding a page.
+- Keep code examples runnable; check them with `polyglot check`.
+- Run `python3 tools/check_docs_sync.py` and `python3 tools/lint_docs.py`.
+
+## Commit messages
+
+Use a short imperative subject (under 72 characters), then a blank line and a
+short explanation of why. Reference the issue or error code when relevant.
+
+## Code review standards
+
+- Behaviour changes need a test that fails before the fix.
+- Diagnostics must keep the five-line shape and a stable E001-E019 code.
+- Do not add a new dependency without a note in the PR description.
+- Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Pull request process
 
 1. Fork and branch from main.

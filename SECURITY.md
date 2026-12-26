@@ -142,6 +142,43 @@ CI never uses `trigger: pull_request_target`; external pull requests run under
 secrets. Generated or downloaded artefacts are not executed by the workflow
 files, and the native/wasm lanes run only the tests this repository ships.
 
+## Threat model (current)
+
+In scope:
+
+- Compiler crashes or hangs on malformed `.poly` input.
+- Generated Python/Rust escaping its intended seam without a diagnostic.
+- Path traversal in build cache and artifact replacement.
+- Command injection through tool invocations or environment values.
+
+Out of scope:
+
+- Running untrusted programs without an external sandbox (see above).
+- Vulnerabilities in optional user-installed toolchains (cargo, zig, cc).
+- Denial of service by design in the fuzzers and benchmarks.
+
+## Snyk finding status
+
+No reviewed finding currently has an ignore entry in `.snyk`. When a scan is
+run, record each finding here with its category (fuzzer exec, non-password
+SHA-1, test-only, or product fix) and the date it was triaged.
+
+## Known unsafe usage
+
+- Do not run `polyglot run` on untrusted files without an external sandbox.
+- Do not put secrets in `.poly` source or in environment variables passed to
+  the compiler; errors and telemetry may include source lines.
+- Do not trust `--backend wasm` as an isolation boundary.
+
+## Private disclosure process
+
+1. Do not open a public issue for a suspected vulnerability.
+2. Use GitHub private vulnerability reporting (Security tab) or contact the
+   maintainer directly.
+3. Include the source, backend, observed behaviour and reproduction steps.
+4. The maintainer acknowledges within 7 days and coordinates a fix and
+   disclosure date.
+
 ## Reporting
 
 Report a suspected security issue privately to the maintainer rather than in a

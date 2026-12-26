@@ -1,0 +1,77 @@
+// std:base64 — standard RFC 4648 base64 encoding and decoding.
+
+fn b64_alphabet() -> Vec<char> {
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".chars()
+}
+
+pub fn base64_encode(data: Vec<u8>) -> String {
+    let chars = b64_alphabet();
+    let mut out = String::new();
+    let mut i = 0;
+    while i + 2 < data.len() {
+        let value = (data[i] as i64) * 65536 + (data[i + 1] as i64) * 256 + (data[i + 2] as i64);
+        out = format!(
+            "{}{}{}{}{}",
+            out,
+            chars[(value / 262144) as usize].to_string(),
+            chars[((value / 4096) % 64) as usize].to_string(),
+            chars[((value / 64) % 64) as usize].to_string(),
+            chars[(value % 64) as usize].to_string()
+        );
+        i = i + 3;
+    }
+    if i < data.len() {
+        let first = data[i] as i64;
+        if i + 1 < data.len() {
+            let value = first * 65536 + (data[i + 1] as i64) * 256;
+            out = format!(
+                "{}{}{}{}=",
+                out,
+                chars[(value / 262144) as usize].to_string(),
+                chars[((value / 4096) % 64) as usize].to_string(),
+                chars[((value / 64) % 64) as usize].to_string()
+            );
+        } else {
+            let value = first * 65536;
+            out = format!(
+                "{}{}{}==",
+                out,
+                chars[(value / 262144) as usize].to_string(),
+                chars[((value / 4096) % 64) as usize].to_string()
+            );
+        }
+    }
+    out
+}
+
+fn base64_value(c: char) -> i64 {
+    let text = c.to_string();
+    let alphabet_chars = b64_alphabet();
+    let mut i = 0;
+    while i < alphabet_chars.len() {
+        if alphabet_chars[i].to_string() == text { return i as i64; }
+        i = i + 1;
+    }
+    -1
+}
+
+pub fn base64_decode(text: String) -> Vec<u8> {
+    let chars = text.chars();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i + 3 < chars.len() {
+        let a = base64_value(chars[i]);
+        let b = base64_value(chars[i + 1]);
+        let c_char = chars[i + 2].to_string();
+        let d_char = chars[i + 3].to_string();
+        let c = if c_char == "=" { 0 } else { base64_value(chars[i + 2]) };
+        let d = if d_char == "=" { 0 } else { base64_value(chars[i + 3]) };
+        if a < 0 || b < 0 || c < 0 || d < 0 { return out; }
+        let value = a * 262144 + b * 4096 + c * 64 + d;
+        out.push((value / 65536) as u8);
+        if c_char != "=" { out.push(((value / 256) % 256) as u8); }
+        if d_char != "=" { out.push((value % 256) as u8); }
+        i = i + 4;
+    }
+    out
+}

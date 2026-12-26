@@ -1,0 +1,52 @@
+// std:crypto — small byte helpers for protocol code.
+//
+// This module has no cipher and no hash function. It provides constant-time
+// equality and XOR over bytes so callers can compare tags without an early
+// exit. Use a host library or a dedicated module when you need AES, TLS or a
+// hash.
+
+pub fn crypto_constant_time_eq_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0;
+    let mut i = 0;
+    while i < a.len() {
+        let left = a[i] as i64;
+        let right = b[i] as i64;
+        if left > right {
+            diff = diff | (left - right);
+        } else {
+            diff = diff | (right - left);
+        }
+        i = i + 1;
+    }
+    diff == 0
+}
+
+pub fn crypto_constant_time_eq_string(a: String, b: String) -> bool {
+    crypto_constant_time_eq_bytes(a.as_bytes(), b.as_bytes())
+}
+
+pub fn crypto_xor_bytes(a: Vec<u8>, b: Vec<u8>) -> Result<Vec<u8>, String> {
+    if a.len() != b.len() {
+        return Err("byte vectors must have the same length".to_string());
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < a.len() {
+        out.push((a[i] as u8) ^ (b[i] as u8));
+        i = i + 1;
+    }
+    Ok(out)
+}
+
+pub fn crypto_zero_bytes(data: Vec<u8>) -> bool {
+    let mut seen = 0;
+    let mut i = 0;
+    while i < data.len() {
+        seen = seen | (data[i] as i64);
+        i = i + 1;
+    }
+    seen == 0
+}

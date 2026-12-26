@@ -23,10 +23,18 @@ stands, but packaging is not required and not part of the test suite.
 | `syntaxes/polyglot.tmLanguage.json` | TextMate grammar: keywords, builtin types, attributes, macros, strings with `{}` placeholders, numbers, operators |
 | `snippets/polyglot.json` | `main`, `fn`, `fnterminates`, `let`, `letmut`, `for`, `while`, `match`, `iflet`, `struct`, `enum`, `impl`, `println`, `test` |
 
-## Not included
+## Language server
 
-No language server wiring. `polyglot lsp` speaks LSP over stdio and serves
-diagnostics, hover, definition, document symbols, semantic tokens, and code
-actions; a client that launches it would be a `vscode-languageclient`
-dependency, which this skeleton deliberately does not carry. The grammar and
-snippets are the part that needs no dependency at all.
+`extension.js` starts `polyglot lsp` over stdio when a `.poly` file opens. It
+uses `vscode-languageclient`, so run `npm install` in this folder first if you
+want the client. Without that step, the grammar and snippets still work, and
+the client shows a warning instead of failing.
+
+Settings: `polyglot.lsp.enabled` (default `true`) and `polyglot.lsp.command`
+(default `polyglot`). Commands: `Polyglot: Restart Language Server` and
+`Polyglot: Start Language Server`.
+
+## Tree-sitter
+
+The separate `editors/tree-sitter-polyglot` folder has a tree-sitter grammar
+and highlight query for editors that use tree-sitter.
