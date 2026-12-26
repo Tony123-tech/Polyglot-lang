@@ -18993,9 +18993,9 @@ def _host_selenium_switch_frame_by_element(handle, element_handle):
         return _selenium_error(
             "detached", f"no open element for handle {int(element_handle)}"
         )
-    driver = _selenium_driver(owner)
+    driver = owner["driver"]
     if driver is None:
-        return _selenium_error("detached", f"no open browser for handle {int(owner)}")
+        return _selenium_error("detached", f"no open browser for handle {int(element_handle)}")
     try:
         element = owner["elements"][int(element_handle)]
         index = -1
@@ -20200,16 +20200,16 @@ def _host_selenium_shadow_root(handle, element_handle):
         return _selenium_error(
             "detached", f"no open element for handle {int(element_handle)}"
         )
-    driver = _selenium_driver(owner)
+    driver = owner["driver"]
     if driver is None:
-        return _selenium_error("detached", f"no open browser for handle {int(owner)}")
+        return _selenium_error("detached", f"no open browser for handle {int(element_handle)}")
     try:
         element = driver.execute_script(
             "return arguments[0].shadowRoot;", _selenium_element(element_handle)[1]
         )
         if element is None:
             return _selenium_error("element", "no shadow root")
-        record = _SELENIUM_BROWSERS.get(int(owner))
+        record = owner
         _SELENIUM_NEXT_HANDLE[0] += 1
         eh = _SELENIUM_NEXT_HANDLE[0]
         record["elements"][eh] = element
@@ -20224,15 +20224,15 @@ def _host_selenium_shadow_root_all(handle, element_handle):
         return _selenium_error(
             "detached", f"no open element for handle {int(element_handle)}"
         )
-    driver = _selenium_driver(owner)
+    driver = owner["driver"]
     if driver is None:
-        return _selenium_error("detached", f"no open browser for handle {int(owner)}")
+        return _selenium_error("detached", f"no open browser for handle {int(element_handle)}")
     try:
         elements = driver.execute_script(
             "return arguments[0].shadowRoot ? Array.from(arguments[0].shadowRoot.children) : [];",
             _selenium_element(element_handle)[1],
         )
-        record = _SELENIUM_BROWSERS.get(int(owner))
+        record = owner
         handles = _selenium_store_elements(record, elements or [])
         return _Result.from_ok(handles)
     except Exception as error:
