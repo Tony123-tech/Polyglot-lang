@@ -7,6 +7,17 @@
 Thanks for your interest. This document explains how to set up
 the project, run tests, and submit changes.
 
+## Your first PR in 10 minutes
+
+1. Clone and create a branch: `git clone ... && cd polyglot-lang && git switch -c fix/my-change`.
+2. Install: `python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"` (Python 3.10+).
+3. Run one test to confirm setup: `make core` (about 20 seconds).
+4. Edit one file, add a test if behaviour changed.
+5. Run the quick gate: `make core` (front end, analysis, diagnostics, CLI).
+6. Run lint: `make lint` (ruff).
+7. Commit per [COMMIT_GUIDE.md](COMMIT_GUIDE.md), staging explicit paths.
+8. Open a pull request naming the changed SPEC clause if any.
+
 ## Quick start (new contributors)
 
 The short version, for someone who has ten minutes and has not read the rest of
@@ -19,8 +30,10 @@ this file. The long form of every step is below.
    (Python 3.10 or later — see below.)
 3. Make the change. If behaviour changed, add a test in the same commit; a fix
    without a covering test has to say so in `NOTES.md`.
-4. Run the quick gate: `make core` — the front end, analysis, diagnostics and
-   CLI, no Rust or Zig toolchain, about twenty seconds.
+4. Run the quick gate: `make core` (front end, analysis, diagnostics, CLI, no
+   toolchain, ~20s). First-time contributors may also run `make test-fast`
+   (static half of the gate) or `make test-native` / `make test-slow` for the
+   native lanes; see `make help`.
 5. Run the full gate before pushing: `make check` — format, ruff, docs-sync,
    cross-backend diagnostic parity, `pylint -E` and the skip gate. A pull
    request is expected to pass it.

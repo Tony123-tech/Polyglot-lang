@@ -60,6 +60,30 @@ def main() -> int:
         f"{deselected} deselected; "
         f"pytest -m slow: {slow_passed} passed, {slow_deselected} deselected)"
     )
+
+    # Cross-link check: every E001-E019 cited in the docs must be documented
+    # in docs/error-codes.md.
+    error_codes = (ROOT / "docs" / "error-codes.md").read_text(encoding="utf-8")
+    documented = set(re.findall(r"E0(?:0[1-9]|1[0-9])", error_codes))
+    cited: set[str] = set()
+    for path in list((ROOT / "docs").glob("*.md")) + [
+        ROOT / "README.md",
+        ROOT / "SPECIFICATION.md",
+    ]:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        cited.update(re.findall(r"E0(?:0[1-9]|1[0-9])", text))
+    missing = sorted(cited - documented)
+    if missing:
+        print(
+            "docs-sync: error codes cited in docs but missing from "
+            f"docs/error-codes.md: {', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"docs-sync: cross-links ok ({len(cited)} error codes cited)")
     return 0
 
 

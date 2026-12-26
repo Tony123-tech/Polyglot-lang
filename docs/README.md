@@ -1,0 +1,62 @@
+# Polyglot documentation index
+
+One line per file. See also `docs/cli.md` for command reference.
+
+- `actor_otp.md` — Actor model and OTP-style supervisors.
+- `advanced.md` — Advanced language features.
+- `antibug/` — Antibug rules and tooling.
+- `architecture-boundaries.md` — Core vs experiment module boundaries.
+- `architecture.md` — Overall architecture.
+- `autofix-bot.md` — Autofix bot workflow.
+- `backend-exclusions.md` — Backend exclusion list.
+- `backend-matrix.md` — Backend feature matrix.
+- `backend_gaps.md` — Per-backend gaps.
+- `backends.md` — Backend overview and parity.
+- `bootstrap.md` — Bootstrap process.
+- `bug-records.md` — Bug records.
+- `c99_boundary_round2_plan.md` — C99 boundary plan.
+- `cheatsheet.md` — Quick syntax cheatsheet.
+- `cli.md` — CLI command reference.
+- `cluster.md` — Clustering.
+- `compatibility_plan.md` — Compatibility plan.
+- `diagnostic-spec.md` — Diagnostic specification.
+- `distributed.md` — Distributed execution.
+- `dst.md` — DST.
+- `error-codes.md` — Error code table.
+- `experimental_pillars.md` — Experimental pillars.
+- `ffi.md` — FFI export contract.
+- `framework.py` — Framework helper.
+- `framework_functions.md` — Framework functions.
+- `fuzzing.md` — Fuzzing guide.
+- `generators.md` — Generators.
+- `gleam_style.md` — Gleam-style features.
+- `glossary.md` — Glossary.
+- `i18n/` — Translations.
+- `ipc_arena.md` — IPC arena.
+- `language-edges.md` — Language edge cases.
+- `lifetime-and-borrow-check.md` — Lifetimes and borrow check.
+- `lowering-coverage.md` — Lowering coverage.
+- `lowering-ir-spec.md` — Lowering IR spec.
+- `macros.md` — Macros.
+- `mojo_bridge.md` — Mojo bridge.
+- `native_distribution.md` — Native distribution.
+- `overview.md` — Project overview.
+- `quantum_hotpatch.md` — Quantum hotpatch.
+- `r2/` — Round 2.
+- `reference-lane.md` — Reference lane.
+- `remaining-work.md` — Remaining work.
+- `round1/` — Round 1.
+- `rust_ergonomics.md` — Rust ergonomics.
+- `skipped-items.md` — Skipped items (known limits).
+- `spec-16-region-gc.md` — Region GC spec.
+- `std-gui.md` — std:gui.
+- `stdlib.md` — Stdlib reference.
+- `test-guide.md` — Test guide.
+- `third_party_audit.md` — Third-party audit.
+- `tour.md` — Five-minute tour.
+- `traits-and-bounds.md` — Traits and bounds.
+- `triage.md` — Triage.
+- `unified_pillars.md` — Unified pillars.
+- `visualizer.md` — Visualizer.
+- `zig.md` — Zig backend.
+- `SPECIFICATION.md` (root) — Language specification.
