@@ -31,7 +31,7 @@ jobs:
           format: cyclonedx-json
           output-file: dist/sbom.cdx.json
       - name: Sign artifacts with Sigstore
-        uses: sigstore/gh-action-sigstore-python@v3.0.0
+        uses: sigstore/gh-action-sigstore-python@v3.5.0
         with:
           inputs: dist/*.whl dist/*.tar.gz dist/sbom.cdx.json
       - name: Attest build provenance
