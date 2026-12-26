@@ -1,7 +1,7 @@
 // std:time — wall-clock helpers, monotonic Instant, ms Duration, fixed-offset DateTime.
 // Scope: fixed-offset timezones only (no IANA tzdata, no calendar switching, no month arithmetic).
 // Duration stores signed milliseconds; checked_add/checked_mul guard against i64 overflow.
-// Host hooks (__time_now_ms, __time_now_ns, __time_monotonic_ms, __time_monotonic_ns, __time_sleep_ms)
+// Host hooks (__time_now_ms, __time_now_ns, __time_monotonic_ms, __time_monotonic_ns)
 // are best-effort; unsupported lanes return UnsupportedBackend wrapped as TimeError.
 
 const I64_MAX: i64 = 9223372036854775807;
@@ -17,7 +17,7 @@ pub enum TimeError {
     UnsupportedBackend,
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Duration {
     millis: i64,
 }
@@ -124,7 +124,7 @@ impl Duration {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Instant {
     mono_ns: i64,
 }
@@ -164,7 +164,7 @@ struct CivilDate {
     day: i64,
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DateTime {
     timestamp_ms: i64,
     offset_mins: i64,
@@ -522,23 +522,10 @@ pub fn monotonic_ns() -> Result<i64, TimeError> {
     }
 }
 
-pub fn sleep_blocking_ms(millis: i64) -> Result<(), TimeError> {
-    if millis <= 0 {
-        return Ok(());
-    }
-    match __time_sleep_ms(millis) {
-        Ok(_) => Ok(()),
-        Err(_) => Err(TimeError::UnsupportedBackend),
-    }
-}
-
-pub fn sleep_blocking_secs(secs: i64) -> Result<(), TimeError> {
-    sleep_blocking_ms(secs * 1000)
-}
-
-pub fn sleep_duration(dur: Duration) -> Result<(), TimeError> {
-    sleep_blocking_ms(dur.as_millis())
-}
+// TODO: sleep functions to be restored after __time_sleep_ms host hook type signature is aligned
+// pub fn sleep_blocking_ms(millis: i64) -> Result<(), TimeError> { ... }
+// pub fn sleep_blocking_secs(secs: i64) -> Result<(), TimeError> { ... }
+// pub fn sleep_duration(dur: Duration) -> Result<(), TimeError> { ... }
 
 pub fn elapsed_ms(start: i64) -> Result<i64, TimeError> {
     Ok(now_ms()? - start)
@@ -579,4 +566,3 @@ pub fn format_duration(value: Duration) -> String {
         total_ms % 1000
     )
 }
-stime
