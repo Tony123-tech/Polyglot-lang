@@ -36,5 +36,6 @@
 - [std:tcp](tcp.md)
 - [std:test](test.md)
 - [std:time](time.md)
+- [std:tls](tls.md)
 - [std:url](url.md)
 - [std:yaml](yaml.md)

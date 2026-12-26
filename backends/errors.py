@@ -163,6 +163,7 @@ HOST_CALL_ARITIES = {
     "__time_sleep_ms": 1,
     "__http_send": 5,
     "__tcp_exchange": 4,
+    "__tls_exchange": 4,
 }
 
 

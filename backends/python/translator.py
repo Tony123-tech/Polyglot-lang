@@ -3982,6 +3982,7 @@ _FS_HELPERS = frozenset(
         "__fs_is_dir",
         "__http_send",
         "__tcp_exchange",
+        "__tls_exchange",
         "__tcp_connect",
         "__tcp_send",
         "__tcp_recv",
@@ -4214,6 +4215,35 @@ def _host_tcp_exchange(host: str, port: int, request: str, timeout_ms: int) -> _
     except TimeoutError:
         return _Result.from_err("timeout")
     except (OSError, UnicodeError, ValueError) as error:
+        return _Result.from_err(str(error))
+    return _Result.from_ok(bytes(received).decode("utf-8", "replace"))
+
+
+def _host_tls_exchange(host: str, port: int, request: str, timeout_ms: int) -> _Result:
+    import socket
+    import ssl
+
+    seconds = max(timeout_ms, 1) / 1000.0
+    payload = request.encode("utf-8")
+    received = bytearray()
+    try:
+        with socket.create_connection((host, int(port)), timeout=seconds) as raw:
+            raw.settimeout(seconds)
+            context = ssl.create_default_context()
+            with context.wrap_socket(raw, server_hostname=host) as sock:
+                sock.sendall(payload)
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    received.extend(chunk)
+                    if len(received) > _TCP_RESPONSE_LIMIT:
+                        return _Result.from_err(
+                            f"the reply exceeded {_TCP_RESPONSE_LIMIT} bytes"
+                        )
+    except TimeoutError:
+        return _Result.from_err("timeout")
+    except (OSError, UnicodeError, ValueError, ssl.SSLError) as error:
         return _Result.from_err(str(error))
     return _Result.from_ok(bytes(received).decode("utf-8", "replace"))
 
@@ -5349,6 +5379,7 @@ _FS_HOST_FUNCTIONS = {
     "__time_sleep_ms": _host_time_sleep_ms,
     "__http_send": _host_http_send,
     "__tcp_exchange": _host_tcp_exchange,
+    "__tls_exchange": _host_tls_exchange,
     "__tcp_connect": _host_tcp_connect,
     "__tcp_send": _host_tcp_send,
     "__tcp_recv": _host_tcp_recv,

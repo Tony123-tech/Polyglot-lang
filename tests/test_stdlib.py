@@ -38,6 +38,7 @@ MODULES = (
     "csv",
     "tcp",
     "crypto",
+    "tls",
 )
 
 
