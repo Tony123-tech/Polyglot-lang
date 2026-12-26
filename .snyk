@@ -1,0 +1,28 @@
+# Snyk policy for polyglot-lang.
+#
+# Snyk writes the ignore entries below this header once a finding is triaged;
+# add the real `SNYK-*` issue id Snyk reports, never a guessed one. Every entry
+# must carry a reason and an expiry date so a temporary exemption is revisited.
+#
+# Triage classes (see SECURITY.md, "Snyk findings and the ignore policy"):
+#
+# 1. ignore (by design)
+#    - the fuzzer executes generated programs on purpose
+#    - SHA-1 is used for non-cryptographic cache keys only
+#
+# 2. ignore (test-only)
+#    - Path Traversal / Command Injection findings under tests/ where the
+#      test builds its own temporary path or fixed command line. Confirm the
+#      test does not read arbitrary values from the environment before ignoring.
+#
+# 3. fix (product path)
+#    - runtime/gui_presenter.py: no shell=True; presenters are built with an
+#      argument list (fixed).
+#    - backends/rust/compiler.py: shutil.rmtree / os.replace act on paths built
+#      from the build and cache roots; keep those guards when the file changes.
+#
+# This file is intentionally empty until the scan ids are attached; a policy
+# that invents ids hides findings instead of explaining them.
+
+version: v1.25.0
+ignore: {}

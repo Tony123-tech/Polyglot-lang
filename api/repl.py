@@ -140,6 +140,27 @@ def _rebase(error: BaseException, head_len: int, text: str) -> None:
             error.move_span = start, end
 
 
+def _type_name(value: object) -> str:
+    """Name a runtime value's Polyglot type as closely as Python can see it."""
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "i64"
+    if isinstance(value, float):
+        return "f64"
+    if isinstance(value, str):
+        return "String"
+    if isinstance(value, list):
+        return "Vec"
+    if isinstance(value, dict):
+        return "HashMap"
+    if isinstance(value, tuple):
+        return "tuple"
+    if isinstance(value, (bytes, bytearray)):
+        return "Vec<u8>"
+    return type(value).__name__
+
+
 class ReplSession:
     """Compile one line at a time into a namespace that keeps its bindings."""
 
@@ -427,10 +448,42 @@ class ReplSession:
         self.lines.append(line)
         return True
 
+    def _type_of(self, expression: str) -> bool:
+        """Print the type name of an expression without echoing its value."""
+        if self.backend != "python":
+            self.err("error: :type is available on the python backend only")
+            return False
+        try:
+            module = self._translate(expression)
+        except Exception as error:
+            _rebase(error, len(_WRAPPER_HEAD), expression)
+            self._report(error, expression)
+            return False
+        try:
+            self._execute(module)
+        except Exception as error:
+            self.err(f"runtime error: {type(error).__name__}: {error}")
+            return False
+        value = self.namespace.pop(_VALUE_NAME, None)
+        self.out(_type_name(value))
+        self.lines.append(f":type {expression}")
+        return True
+
     def feed(self, line: str) -> bool:
         """Compile and run one line. Return False only when it failed."""
         if not line.strip():
             return True
+        stripped = line.strip()
+        if stripped.startswith(":type "):
+            expression = stripped[len(":type ") :].strip()
+            refused_type = _refused_name(expression)
+            if refused_type is not None:
+                self.err(
+                    f"error: `{refused_type}` is not available in the session; "
+                    "the repl only runs Polyglot"
+                )
+                return False
+            return self._type_of(expression)
         refused = _refused_name(line)
         if refused is not None and self.backend == "python":
             self.err(

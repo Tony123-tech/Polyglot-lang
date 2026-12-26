@@ -67,6 +67,9 @@ jobs:
       - name: Check docs sync
         run: python3 tools/check_docs_sync.py
 
+      - name: Check stdlib references
+        run: python3 tools/check_stdlib_refs.py
+
       - name: Run fast tests (skip allowlist enforced)
         run: python3 tools/check_skips.py
 
@@ -115,6 +118,43 @@ jobs:
         timeout-minutes: 10
         run: pytest -q -m jit
 
+  properties:
+    name: Hypothesis properties
+    runs-on: ubuntu-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Run Hypothesis property tests
+        run: pytest -q tests/fuzz_properties/
+
+  fuzz-smoke:
+    name: Atheris fuzz smoke (Linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install package and Atheris
+        run: |
+          pip install -e .
+          pip install atheris
+
+      - name: Fuzz the lexer and parser for 60 seconds
+        run: python tools/atheris_parser.py -max_total_time=60
+
   linux-test:
     name: Linux fast tests
     runs-on: ubuntu-latest
@@ -151,6 +191,9 @@ jobs:
 
       - name: Install package
         run: pip install -e ".[dev,wasm]"
+
+      - name: Check stdlib references
+        run: python3 tools/check_stdlib_refs.py
 
       - name: Run fast tests (skip allowlist enforced)
         run: python3 tools/check_skips.py

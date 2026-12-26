@@ -1,3 +1,5 @@
+include!("std:str_utils");
+
 // std:http_core — the HTTP/1.1 framing machine, with no socket in it.
 //
 // What this module is: a parser you push bytes into, and a request head you pull
@@ -285,21 +287,10 @@ fn hc_parse_hex(text: String) -> i64 {
 // `0123456789` into an i64, or -1. Used only for `Content-Length`, where a sign
 // would be a frame of a different length than the sender thinks.
 fn hc_parse_count(text: String) -> i64 {
-    let chars = text.chars();
-    let total = chars.len() as i64;
-    if total == 0 {
-        return -1;
+    match str_utils::parse_digits_i64(text) {
+        Some(value) => value,
+        None => -1,
     }
-    let mut value = 0;
-    let mut i = 0;
-    while i < total {
-        if !hc_is_digit(chars[i as usize].clone()) {
-            return -1;
-        }
-        value = value * 10 + hc_digit_value(chars[i as usize].clone());
-        i = i + 1;
-    }
-    return value;
 }
 
 // RFC 9110 `tchar`: what may appear in a header name.

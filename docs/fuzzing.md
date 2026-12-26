@@ -440,7 +440,19 @@ verdict with a re-run on a quiet machine, and a second, weaker verdict would
 produce noise nobody can defend.
 
 The property suite is `tests/fuzz_properties/`, marked `fuzz_property`, and is
-cheap enough to run on every `pytest` (25 examples per property). The `fuzz`
+cheap enough to run on every `pytest` (25 examples per property). CI also runs
+it as its own `properties` job (`pytest -q tests/fuzz_properties/`).
+
+Atheris is the coverage-guided parser fuzzer. Its harness is
+`tools/atheris_parser.py` (deliberately not `test_*.py`):
+
+```sh
+pip install atheris
+python tools/atheris_parser.py -max_total_time=60
+```
+
+The Atheris wheel exists for Linux x86_64 only, so CI runs the harness in the
+`fuzz-smoke` job on `ubuntu-latest`. The `fuzz`
 profile raises that to 500 and turns on the example database under
 `build/fuzz/hypothesis-examples/`. Each property records its own case directory
 when it fails, so the failure Hypothesis shrinks is the program that replays.

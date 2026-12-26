@@ -218,7 +218,9 @@ NOTES entry.
 - **AB-080 A fixed bug gets a test in the same commit.** A fix without a test
   reopens the defect at the next refactor. 〔review〕
 - **AB-081 Tests assert values, not shapes alone.** A test that only checks
-  "compiled" does not notice a wrong answer. 〔review〕
+  "compiled" does not notice a wrong answer. Every `parse_*` contract test must
+  assert the returned value for a valid input and the refusal for an invalid
+  one; a parse that always answers `Some(0)` must fail the suite. 〔review〕
 - **AB-082 Negative tests assert the code and the span.** Error text, error
   code, line and column. 〔review〕
 - **AB-083 Tests do not depend on host state.** No wall clock, no network, no

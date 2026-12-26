@@ -114,6 +114,34 @@ tool is absent the test **skips** and the gate reports "explained by the missing
 toolchain". A skip is not a pass. A green run on a machine without cargo proves
 the Python lane and the shared analyses, and says nothing about the native lane.
 
+## Snyk findings and the ignore policy
+
+The repository keeps a `.snyk` policy file. Every finding in a Snyk scan falls
+into one of three groups, and the group decides whether it is ignored or fixed:
+
+- **Ignore, by design.** The differential fuzzer runs generated programs in a
+  subprocess on purpose, and SHA-1 appears only as a non-cryptographic cache or
+  fingerprint key. Neither is a credential or a security boundary.
+- **Ignore, test-only.** Path Traversal and Command Injection findings under
+  `tests/` come from tests that build their own temporary path or run a fixed
+  command line. Before ignoring one, confirm the test does not read arbitrary
+  paths or environment variables from the host.
+- **Fix, product path.** `runtime/gui_presenter.py` builds the presenter with an
+  argument list; it does not use `shell=True`. `backends/rust/compiler.py`
+  removes only its own build seed and atomically replaces its own artifact;
+  both paths are derived from the build directory and cache root, never from
+  user input. Keep that property when the file changes.
+
+`.snyk` holds only real scan ids with a reason and an expiry date. A finding
+without a scan id is reported in SECURITY.md rather than hidden in the policy.
+
+## Workflow trust
+
+CI never uses `trigger: pull_request_target`; external pull requests run under
+`pull_request` with a read-only token, so a fork cannot reach repository
+secrets. Generated or downloaded artefacts are not executed by the workflow
+files, and the native/wasm lanes run only the tests this repository ships.
+
 ## Reporting
 
 Report a suspected security issue privately to the maintainer rather than in a

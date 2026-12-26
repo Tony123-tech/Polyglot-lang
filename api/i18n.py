@@ -125,14 +125,69 @@ def _parse_catalog(text: str, path: Path) -> dict[str, str]:
     return entries
 
 
+#: System locales that select a catalog when nothing else names one.
+LOCALE_ALIASES = {
+    "zh_tw": "zh-Hant",
+    "zh_hk": "zh-Hant",
+    "zh_hant": "zh-Hant",
+    "zh_cn": "zh-Hans",
+    "zh_sg": "zh-Hans",
+    "zh_hans": "zh-Hans",
+    "ja_jp": "ja",
+    "ja": "ja",
+}
+
+
+def locale_lang() -> str | None:
+    """Catalog named by the system locale, or ``None`` when it is unspecified."""
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name, "").strip()
+        if not value:
+            continue
+        base = value.split(".", 1)[0].split("@", 1)[0].replace("-", "_").lower()
+        if base in LOCALE_ALIASES:
+            return LOCALE_ALIASES[base]
+        return None
+    return None
+
+
+def project_lang(root: Path | None = None) -> str | None:
+    """Catalog named by ``lang = "..."`` in the project's ``polyglot.toml``."""
+    try:
+        from _compat import toml as tomllib
+    except ImportError:  # pragma: no cover - tomli is a declared dependency
+        return None
+    manifest = Path(root or Path.cwd()) / "polyglot.toml"
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = data.get("lang")
+    if value is None:
+        project = data.get("project")
+        if isinstance(project, dict):
+            value = project.get("lang")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def default_lang() -> str:
-    """The catalog used when nothing on the command line names one."""
+    """Catalog used when the flag names none: env, project, locale, English."""
     env = os.environ.get(ENV_VAR, "").strip()
-    return env or DEFAULT_LANG
+    if env:
+        return env
+    from_project = project_lang()
+    if from_project:
+        return from_project
+    from_locale = locale_lang()
+    if from_locale:
+        return from_locale
+    return DEFAULT_LANG
 
 
 def resolve_lang(requested: str | None) -> str:
-    """Flag, then ``POLYGLOT_LANG``, then :data:`DEFAULT_LANG`.
+    """Flag, then ``POLYGLOT_LANG``, project ``polyglot.toml``, locale, English.
 
     Unknown spellings raise :class:`I18nError` naming the catalogs that exist,
     so the caller can turn that into exit 2 instead of silently falling back.

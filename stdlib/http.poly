@@ -45,6 +45,8 @@
 // `.chars()` (see `zig-1` in docs/skipped-items.md), the same gap that keeps
 // `std:llm` off that lane.
 
+include!("std:str_utils");
+
 // -- types ----------------------------------------------------------------
 
 struct Header {
@@ -86,23 +88,7 @@ fn text_len(text: String) -> i64 {
 }
 
 fn slice_text(text: String, start: i64, end: i64) -> String {
-    let chars = text.chars();
-    // `chars` is a `Vec<char>` on the native lane, so `len()` is a `usize`
-    // and cannot meet an `i64` counter; count once, in the counter's type.
-    let total = chars.len() as i64;
-    let mut out = "".to_string();
-    let mut index = 0;
-    while index < total {
-        // The counter is a `usize` on the native lane while the bounds are
-        // `i64`, so compare in `i64` rather than relying on the counter's type.
-        if (index as i64) >= start {
-            if (index as i64) < end {
-                out = format!("{}{}", out, chars[index]);
-            }
-        }
-        index = index + 1;
-    }
-    out
+    str_utils::char_slice(text, start, end)
 }
 
 fn slice_from(text: String, start: i64) -> String {

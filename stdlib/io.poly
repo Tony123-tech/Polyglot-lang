@@ -2,8 +2,12 @@
 //
 // This module has no traits and no path type. It exposes text whole-file
 // helpers, a typed `Cursor` over a byte vector, and chunked `BufReader` /
-// `BufWriter` file types plus `copy`. All four types are real declarations;
+// `BufWriter` file types plus `copy`. All three types are real declarations;
 // there are no placeholder functions.
+//
+// What this version deliberately does not do: no directory operations, no
+// rename or remove, no metadata or permission calls, and no append mode. A
+// writer creates or truncates on `new` and flushes on `close`.
 //
 // Errors are returned as Result<T, String> with stable codes E001..E008:
 //   E001 NotFound, E002 PermissionDenied, E003 InvalidInput,

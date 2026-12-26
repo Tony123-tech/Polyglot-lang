@@ -70,6 +70,35 @@ disable list is not accepted (SPEC 9.24).
   are cheaper to enforce than to review. Run it directly when you touched a
   Markdown file outside the README family.
 
+## Property, fuzz and stdlib checks
+
+Hypothesis properties live in `tests/fuzz_properties/` and carry the
+`fuzz_property` marker. Run them on their own (CI does the same in the
+`properties` job):
+
+```sh
+.venv/bin/python -m pytest -q tests/fuzz_properties/
+.venv/bin/python -m pytest -q -m fuzz_property
+```
+
+A plain `pytest` also runs them at 25 examples per property. Set
+`POLYGLOT_HYPOTHESIS_PROFILE=fuzz` or
+`POLYGLOT_FUZZ_EXAMPLES=500` for a longer run; `python tools/fuzz_engines.py
+hypothesis` is the larger campaign. Failures record a replayable case under
+`build/fuzz/`.
+
+The Atheris harness is `tools/atheris_parser.py` (not `test_*.py`, so pytest
+never collects it). It needs Linux x86_64:
+
+```sh
+pip install atheris
+python tools/atheris_parser.py -max_total_time=60
+```
+
+`python tools/check_stdlib_refs.py` fails when a `stdlib/*.poly` module is not
+in `tests/test_stdlib.py` `MODULES`, not included by `std:prelude` or another
+module, and not named by any test. CI runs it on both Linux and macOS.
+
 ## Running the examples
 
 ```sh

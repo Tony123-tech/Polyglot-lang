@@ -386,7 +386,40 @@ def fix_hint(error: BaseException, source: str) -> FixHint | None:
     help_text = getattr(error, "help_text", None)
     if isinstance(help_text, str) and help_text.strip():
         return FixHint(message=help_text.strip())
-    return None
+    return _fallback_hint(code)
+
+
+#: One next move per code, used when the error itself carries no written help.
+#: The advice stays generic on purpose: a wrong specific edit is worse than
+#: asking the reader to run `polyglot explain <code>`.
+_FALLBACK_HINTS = {
+    "E001": "Change the value or the annotation so both types match.",
+    "E002": "Make the recursive argument smaller, or drop #[terminates].",
+    "E003": "Rewrite with a supported construct; `polyglot explain E003` lists the shapes.",
+    "E004": "Check the native lowering; `polyglot explain E004` shows a smaller form.",
+    "E005": "Remove the include! cycle so the include graph is one-directional.",
+    "E006": "Name the include path relative to the including file.",
+    "E007": "Rewrite the pattern in the form the native backend lowers.",
+    "E008": "Put separators between digits only, then retry.",
+    "E009": "Clone the moved value, borrow it, or shorten the borrow's live range.",
+    "E010": "Use a name that does not conflict with an existing declaration.",
+    "E011": "Make the item `pub` or move the use into its defining module.",
+    "E012": "Fix the module path or add the missing file.",
+    "E013": "Use the Python or native backend for this construct.",
+    "E014": "Match the declaration's arity and argument types.",
+    "E015": "Give the value a concrete type the backend can lower.",
+    "E016": "Check the attribute placement against the language reference.",
+    "E017": "Convert both quantities to the same unit before combining them.",
+    "E018": "Keep the value inside the region its annotation names.",
+    "E019": "Check the configuration predicate and the value it expects.",
+}
+
+
+def _fallback_hint(code: str | None) -> FixHint | None:
+    message = _FALLBACK_HINTS.get(code or "")
+    if message is None:
+        return None
+    return FixHint(message=message)
 
 
 def diagnostic(

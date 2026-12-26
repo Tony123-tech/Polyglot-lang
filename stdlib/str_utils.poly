@@ -313,6 +313,53 @@ pub fn parse_i64(text: String) -> i64 {
     return value;
 }
 
+// Strict decimal integer: optional sign, then one or more digits, nothing
+// else. Whitespace is not trimmed and overflow returns None instead of
+// saturating, so a protocol token like `1e3` or `12x` is refused rather than
+// guessed.
+pub fn parse_i64_strict(text: String) -> Option<i64> {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    if total == 0 { return None; }
+    let mut index = 0;
+    let mut negative = false;
+    if chars[0] == '-' || chars[0] == '+' {
+        negative = chars[0] == '-';
+        index = 1;
+    }
+    if index >= total { return None; }
+    let mut value: i64 = 0;
+    while index < total {
+        let digit = digit_value(chars[index]);
+        if digit < 0 { return None; }
+        if value > 922337203685477580 { return None; }
+        if value == 922337203685477580 && digit > 7 { return None; }
+        value = value * 10 + digit;
+        index = index + 1;
+    }
+    if negative { return Some(0 - value); }
+    Some(value)
+}
+
+// Unsigned decimal integer: digits only, no sign, `None` otherwise. Used for
+// `Content-Length`, where a sign would frame a different length.
+pub fn parse_digits_i64(text: String) -> Option<i64> {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    if total == 0 { return None; }
+    let mut index = 0;
+    let mut value: i64 = 0;
+    while index < total {
+        let digit = digit_value(chars[index]);
+        if digit < 0 { return None; }
+        if value > 922337203685477580 { return None; }
+        if value == 922337203685477580 && digit > 7 { return None; }
+        value = value * 10 + digit;
+        index = index + 1;
+    }
+    Some(value)
+}
+
 // Characters from `start` (inclusive) to `stop` (exclusive), clamped to the
 // text. Counting is by character, not byte, so a multi-byte character before
 // the range does not shorten it.

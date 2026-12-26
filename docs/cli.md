@@ -4,6 +4,19 @@ Every command, its flags and what it does. Error format and backend
 requirements sit at the end of the reference; verification commands
 follow below.
 
+## First run
+
+`polyglot` with no arguments prints a short guide instead of an argparse
+error. Commands are grouped into Core (`new`, `run`, `check`, `doctor`),
+Tools, Backends/exports, and Experimental/maintenance; the same groups are in
+`polyglot --help`. The first-run output ends with `polyglot doctor`, which
+checks the interpreter and the optional toolchains.
+
+The naming differences are stated in the help text: `doc` looks up a topic,
+`docs` serves or generates the manual; `window` opens a GUI app while
+`visualizer`/`gui` opens the AST web UI; `build` produces an artifact and
+`compile` is the compatibility entry used by `api.executor`.
+
 ## First file, no project
 
 ```rust
@@ -82,6 +95,7 @@ polyglot migrate <file>                [--from V] [--to V] [--rule ID] [--list] 
 polyglot parity <file>                 [--json] [--report] [--out FILE]
 polyglot debug <file>                  [--break FN] [--commands FILE] [--watch] [--break-on-panic] [--watch-locals] [--trace-calls] [--profile] [--record FILE] [--replay FILE]
 polyglot repl                          [--load FILE] [--history [FILE]] [--backend python|native]
+polyglot tour                          run each step in docs/tour.md and compare output
 polyglot doctor
 polyglot bench                        [--rounds N] [--json]
 polyglot docs                         [--serve [--port N] [--host ADDR]]
@@ -192,12 +206,16 @@ pytest -q tests/test_mojo_bridge.py
   test checks that every code has a title, meaning and tip in both catalogs.
 - The diagnostic block is localised at the printing boundary, not at the raise
   site: the catalog supplies the head, `api/diag_lang` supplies the frame, and
-  the compiler's sentence is reproduced verbatim under `原文`. English is the
-  default, so the block is byte-for-byte what the compiler raised until a flag
-  asks otherwise: `--lang zh-Hant` on `explain`, `check`, `run`, `build` and
-  `fix`, or `POLYGLOT_LANG` for a whole shell. Any catalog without an envelope
-  keeps the English block, and a diagnostic with no stable code stays English
-  because no catalog entry can head it.
+  the compiler's sentence is reproduced verbatim under `原文`. The language is
+  chosen in this order: `--lang`, then `POLYGLOT_LANG`, then `lang = "..."` in
+  the project's `polyglot.toml`, then the system locale (`zh_TW`/`zh_HK` select
+  `zh-Hant`), then English. A flag always overrides the project and locale.
+  Any catalog without an envelope keeps the English block, and a diagnostic
+  with no stable code stays English because no catalog entry can head it.
+- A diagnostic printed as text ends with `next: polyglot explain <code>`. An
+  `E009` ownership error also prints a suggested patch (for example
+  `take(text.clone())`) without applying it; `polyglot fix` applies that edit
+  only when the compiler produced a safe one.
 - `python tools/release_gate.py --quick` (or `--full`, `--jobs N`) runs the
   unified 14-stage release gate (lint, drift, pytest, hard-frames-parity,
   research-frames, fuzz, cargo checks, docs, distribution, benchmarks) and emits

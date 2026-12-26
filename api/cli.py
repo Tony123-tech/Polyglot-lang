@@ -347,6 +347,40 @@ def _print_error(
     frames = _error_frames(error, _LAST_SOURCE)
     if frames:
         print(frames, file=sys.stderr)
+    _print_next_step(error)
+
+
+def _print_next_step(error: Exception) -> None:
+    """Print the next command and, for E009, the suggested patch without applying it."""
+    code = getattr(error, "code", None)
+    if not isinstance(code, str) or not re.fullmatch(r"E0(?:0[1-9]|1[0-9])", code):
+        return
+    print(
+        f"  next: polyglot explain {code}  (wrong and fixed example)", file=sys.stderr
+    )
+    if code != "E009" or not _LAST_SOURCE:
+        return
+    hint = fix_hint(error, _LAST_SOURCE)
+    if hint is None or not hint.edits:
+        return
+    import difflib
+
+    try:
+        fixed = apply_edits(_LAST_SOURCE, hint.edits)
+    except Exception:
+        return
+    if fixed == _LAST_SOURCE:
+        return
+    print("  suggested patch (not applied):", file=sys.stderr)
+    for line in difflib.unified_diff(
+        _LAST_SOURCE.splitlines(),
+        fixed.splitlines(),
+        fromfile="before",
+        tofile="after",
+        lineterm="",
+        n=1,
+    ):
+        print(f"    {line}", file=sys.stderr)
 
 
 def _run_main(namespace: dict[str, Any]) -> Any:
@@ -1589,6 +1623,13 @@ def _check_only(path: str) -> Exception | None:
     return None
 
 
+def cmd_tour(args: argparse.Namespace) -> int:
+    """Run the documented five-minute tour and compare each expected output."""
+    from api.tour import run as run_tour
+
+    return run_tour()
+
+
 def cmd_fix(args: argparse.Namespace) -> int:
     """Apply the edits the compiler produced for the first error in a file."""
     if getattr(args, "cross_backend", False):
@@ -1628,6 +1669,12 @@ def cmd_fix(args: argparse.Namespace) -> int:
             f"{path}: no safe edit for this error; the message above is the suggestion",
             file=sys.stderr,
         )
+        code = getattr(error, "code", None)
+        if code:
+            print(
+                f"  next: polyglot explain {code}  (wrong and fixed example)",
+                file=sys.stderr,
+            )
         return 1
 
     try:
@@ -2685,6 +2732,59 @@ def cmd_doc(args: argparse.Namespace) -> int:
     return 0
 
 
+_COMMAND_GROUPS = """\
+Core:
+  new          Create a starter project
+  run          Compile and execute a file
+  check        Parse, translate and check without running
+  doctor       Check that the toolchain and environment are ready
+
+Tools:
+  build        Compile a file to an artifact (`compile` is the compatibility form)
+  fmt          Format .poly source files (conservative Tier 1 formatter)
+  lint         Report dead code and inline suggestions
+  fix          Apply the compiler's fix hint (never a guess)
+  explain      Explain an error code with a wrong/right example
+  why          Explain a diagnostic or a typed binding
+  doc          Look up an error code, SPEC clause or word in the docs
+  docs         Browse, serve or generate the documentation
+  test         Generate boundary cases or coverage for a file
+  profile      Profile main() and its callees
+  graph        Print the call graph
+  diff         Compare two files by declaration shape
+  parity       Compare backends on one file
+  debug        Step through a program with breakpoints
+  repl         Interactive prompt (`:type expr` shows a type)
+  tour         Run the five-minute tour from docs/tour.md
+  migrate      Migrate a file between language versions
+  rename       Lexical cross-file rename
+  refactor     Safe extraction suggestions
+  hoist        Suggest loop-invariant let hoists
+
+Backends and exports:
+  exec         Compile and execute with JSON metadata
+  export       Write Python/C99/Zig bindings for the pub surface
+  ffi          Check the FFI export surface
+  window       Open a std:gui App in a native OS window
+  visualizer   Serve the AST/monomorphization web UI (alias: gui)
+  lowering     Observe or emit the shared IR
+  symbols      List imported symbols and their source names
+  workspace    List or check polyglot.toml workspace members
+  bench        Run the benchmark workloads
+
+Experimental and maintenance:
+  lsp          Start the language server
+  telemetry    Show session telemetry (aliases: timings, cache, hotpatch)
+  game         Run the bundled game demo
+  upgrade      Check the package index for a newer version
+
+Naming: `doc` looks up a topic; `docs` serves or generates the manual.
+`window` opens a GUI app; `visualizer`/`gui` opens the AST web UI.
+`build` produces an artifact; `compile` is the compatibility entry used by
+`api.executor`.
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="polyglot",
@@ -2694,11 +2794,13 @@ def build_parser() -> argparse.ArgumentParser:
             "PyO3/Rust extension backend (requires a Rust toolchain)."
         ),
         epilog=(
-            "Examples:\n"
+            "Command groups:\n\n" + _COMMAND_GROUPS + "\nExamples:\n"
             "  polyglot run hello.poly\n"
             "  polyglot run hello.poly --backend native\n"
             "  polyglot build hello.poly --out-dir out/\n"
-            "  polyglot check hello.poly"
+            "  polyglot check hello.poly\n"
+            "  polyglot doctor\n"
+            "\nFirst time? Run `polyglot doctor`."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2709,7 +2811,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="KEY=VALUE",
         help="Configuration value for #[cfg(...)] and cfg!(...); repeatable",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     run_p = sub.add_parser(
         "run",
@@ -3779,6 +3881,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fix_p.set_defaults(func=cmd_fix)
 
+    tour_p = sub.add_parser(
+        "tour",
+        help="Run the five-minute tour step by step",
+        description=(
+            "Run each runnable program in docs/tour.md on the Python backend "
+            "and compare its output with the expected block."
+        ),
+    )
+    tour_p.set_defaults(func=cmd_tour)
+
     repl_p = sub.add_parser(
         "repl",
         help="Start an interactive session",
@@ -4028,6 +4140,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
         add_telemetry_arguments(alias_p, section=alias_section)
 
+    # The grouped epilog is the command list; the alphabetical one argparse
+    # builds from each parser's `help` duplicates it, so it is cleared here.
+    sub._choices_actions.clear()
     return parser
 
 
@@ -4109,6 +4224,11 @@ def main(argv: list[str] | None = None) -> int:
         key, value = parse_assignment(text)
         values[key] = value
     configure(values)
+    if not argv:
+        parser.print_help()
+        print()
+        print("First time? Run `polyglot doctor`.")
+        return 0
     args = parser.parse_args(argv)
     global _DIAG_LANG
     _DIAG_LANG = getattr(args, "lang", None)

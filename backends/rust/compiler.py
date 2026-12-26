@@ -38,6 +38,15 @@ from backends.errors import InvalidIntegerParseLiteralError
 from backends.rust.codegen import InvalidCastError, RustCodegen
 from compiler.core.ast_nodes import Program
 
+
+def _require_within(path: Path, root: Path, label: str) -> None:
+    """Refuse a destructive build action on a path outside its own root."""
+    resolved = path.resolve()
+    base = root.resolve()
+    if resolved != base and base not in resolved.parents:
+        raise RuntimeError(f"refusing {label} outside {base}: {resolved}")
+
+
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
@@ -447,6 +456,8 @@ class NativeBackend(BackendBase):
             build_dir.mkdir(parents=True, exist_ok=True)
             artifact = build_dir / extension.name
             temporary = build_dir / f".{extension.name}.{os.getpid()}.tmp"
+            _require_within(temporary, build_dir, "artifact replace")
+            _require_within(artifact, build_dir, "artifact replace")
             shutil.copy2(extension, temporary)
             os.replace(temporary, artifact)
 
@@ -559,6 +570,7 @@ class NativeBackend(BackendBase):
             except OSError:
                 pass
         seed = scope_dir / ".target-seed"
+        _require_within(seed, scope_dir, "target seed cleanup")
         shutil.rmtree(seed, ignore_errors=True)
         try:
             if sys.platform == "darwin":
@@ -578,11 +590,13 @@ class NativeBackend(BackendBase):
                 text=True,
             )
         except (OSError, subprocess.CalledProcessError):
+            _require_within(seed, scope_dir, "target seed cleanup")
             shutil.rmtree(seed, ignore_errors=True)
             return
         if seed.is_dir() and not target.exists():
             seed.rename(target)
         else:
+            _require_within(seed, scope_dir, "target seed cleanup")
             shutil.rmtree(seed, ignore_errors=True)
 
     def _build(

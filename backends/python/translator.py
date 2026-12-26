@@ -7892,7 +7892,9 @@ class Translator:
         if "Debug" in manual:
             # The written `fmt` is the `{:?}` text, exactly as the Rust side
             # forwards it through a real `Debug` implementation.
-            body.extend(ast.parse("def __repr__(self):\n    return self.to_debug()\n").body)
+            body.extend(
+                ast.parse("def __repr__(self):\n    return self.to_debug()\n").body
+            )
         if any(
             isinstance(impl.trait, TypeName) and impl.trait.name == "Iterator"
             for impl in impls
@@ -18995,7 +18997,9 @@ def _host_selenium_switch_frame_by_element(handle, element_handle):
         )
     driver = owner["driver"]
     if driver is None:
-        return _selenium_error("detached", f"no open browser for handle {int(element_handle)}")
+        return _selenium_error(
+            "detached", f"no open browser for handle {int(element_handle)}"
+        )
     try:
         element = owner["elements"][int(element_handle)]
         index = -1
@@ -20202,7 +20206,9 @@ def _host_selenium_shadow_root(handle, element_handle):
         )
     driver = owner["driver"]
     if driver is None:
-        return _selenium_error("detached", f"no open browser for handle {int(element_handle)}")
+        return _selenium_error(
+            "detached", f"no open browser for handle {int(element_handle)}"
+        )
     try:
         element = driver.execute_script(
             "return arguments[0].shadowRoot;", _selenium_element(element_handle)[1]
@@ -20226,7 +20232,9 @@ def _host_selenium_shadow_root_all(handle, element_handle):
         )
     driver = owner["driver"]
     if driver is None:
-        return _selenium_error("detached", f"no open browser for handle {int(element_handle)}")
+        return _selenium_error(
+            "detached", f"no open browser for handle {int(element_handle)}"
+        )
     try:
         elements = driver.execute_script(
             "return arguments[0].shadowRoot ? Array.from(arguments[0].shadowRoot.children) : [];",
