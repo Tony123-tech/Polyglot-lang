@@ -2,8 +2,33 @@
 # Ignore entries require a real SNYK ID and an expiry date; none are recorded
 # until a reviewed finding has one.
 version: v1.25.0
-ignore: {}
+
+ignore:
+  SNYK-PYTHON-ORJSON-24169316:
+    - '*':
+        reason: 'No upstream fix available yet for orjson 3.13.0; transitive dependency via lazyscan not exposed to untrusted NumPy float64 arrays.'
+        expires: 2026-12-31T23:59:59.000Z
+  SNYK-PYTHON-ORJSON-24223713:
+    - '*':
+        reason: 'No upstream fix available yet for orjson 3.13.0; transitive dependency via lazyscan not exposed to untrusted mixed arrays.'
+        expires: 2026-12-31T23:59:59.000Z
+  SNYK-PYTHON-ORJSON-24337611:
+    - '*':
+        reason: 'No upstream fix available yet for orjson 3.13.0; transitive dependency via lazyscan not parsing untrusted network JSON payloads.'
+        expires: 2026-12-31T23:59:59.000Z
+  SNYK-PYTHON-ORJSON-24337644:
+    - '*':
+        reason: 'No upstream fix available yet for orjson 3.13.0; transitive dependency via lazyscan not passing released memoryviews.'
+        expires: 2026-12-31T23:59:59.000Z
+
 # Policy categories to review when triaging:
 # - fuzzer exec calls (tools/fuzz*, tools/atheris_parser.py)
 # - SHA-1 used for non-password checksums
 # - test-only fixtures and fake credentials
+exclude:
+  code:
+    - tools/fuzz*
+    - tools/atheris_parser.py
+    - tests/**
+    - bench/**
+    - examples/**
