@@ -131,7 +131,7 @@ pub struct Instant {
 
 impl Instant {
     pub fn now() -> Result<Instant, TimeError> {
-        match __time_monotonic_ns() {
+        match monotonic_ns() {
             Ok(v) => Ok(Instant { mono_ns: v }),
             Err(_) => Err(TimeError::UnsupportedBackend),
         }
@@ -142,7 +142,7 @@ impl Instant {
     }
 
     pub fn elapsed_ns(&self) -> Result<i64, TimeError> {
-        match __time_monotonic_ns() {
+        match monotonic_ns() {
             Ok(now) => Ok(now - self.mono_ns),
             Err(_) => Err(TimeError::UnsupportedBackend),
         }
@@ -172,7 +172,7 @@ pub struct DateTime {
 
 impl DateTime {
     pub fn now_utc() -> Result<DateTime, TimeError> {
-        match __time_now_ms() {
+        match now_ms() {
             Ok(ms) => Ok(DateTime { timestamp_ms: ms, offset_mins: 0 }),
             Err(_) => Err(TimeError::UnsupportedBackend),
         }
@@ -182,7 +182,7 @@ impl DateTime {
         if offset_mins < -840 || offset_mins > 840 {
             return Err(TimeError::InvalidOffset);
         }
-        match __time_now_ms() {
+        match now_ms() {
             Ok(ms) => Ok(DateTime { timestamp_ms: ms, offset_mins: offset_mins }),
             Err(_) => Err(TimeError::UnsupportedBackend),
         }
@@ -495,37 +495,35 @@ pub fn is_leap_year(year: i64) -> bool {
 }
 
 pub fn now_ms() -> Result<i64, TimeError> {
-    match __time_now_ms() {
-        Ok(v) => Ok(v),
-        Err(_) => Err(TimeError::UnsupportedBackend),
-    }
+    Ok(__time_now_ms())
 }
 
 pub fn now_ns() -> Result<i64, TimeError> {
-    match __time_now_ns() {
-        Ok(v) => Ok(v),
-        Err(_) => Err(TimeError::UnsupportedBackend),
-    }
+    Ok(__time_now_ns())
 }
 
 pub fn monotonic_ms() -> Result<i64, TimeError> {
-    match __time_monotonic_ms() {
-        Ok(v) => Ok(v),
-        Err(_) => Err(TimeError::UnsupportedBackend),
-    }
+    Ok(__time_monotonic_ms())
 }
 
 pub fn monotonic_ns() -> Result<i64, TimeError> {
-    match __time_monotonic_ns() {
-        Ok(v) => Ok(v),
-        Err(_) => Err(TimeError::UnsupportedBackend),
-    }
+    Ok(__time_monotonic_ns())
 }
 
-// TODO: sleep functions to be restored after __time_sleep_ms host hook type signature is aligned
-// pub fn sleep_blocking_ms(millis: i64) -> Result<(), TimeError> { ... }
-// pub fn sleep_blocking_secs(secs: i64) -> Result<(), TimeError> { ... }
-// pub fn sleep_duration(dur: Duration) -> Result<(), TimeError> { ... }
+pub fn sleep_blocking_ms(millis: i64) -> Result<(), TimeError> {
+    __time_sleep_ms(millis);
+    Ok(())
+}
+
+pub fn sleep_blocking_secs(secs: i64) -> Result<(), TimeError> {
+    __time_sleep_ms(secs * 1000);
+    Ok(())
+}
+
+pub fn sleep_duration(dur: Duration) -> Result<(), TimeError> {
+    __time_sleep_ms(dur.as_millis());
+    Ok(())
+}
 
 pub fn elapsed_ms(start: i64) -> Result<i64, TimeError> {
     Ok(now_ms()? - start)

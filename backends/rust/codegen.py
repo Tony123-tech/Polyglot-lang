@@ -327,7 +327,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, OnceLock};
-use std::time::{Duration as StdDuration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration as StdDuration, Instant as StdInstant, SystemTime, UNIX_EPOCH};
 
 // The text queries answer -1 when the needle is absent, which is what the
 // python lane does; Rust's `find` answers Option<usize>.
@@ -420,6 +420,17 @@ fn __time_now_ns() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or(StdDuration::ZERO)
         .as_nanos() as i64
+}
+
+#[allow(dead_code)]
+fn __time_monotonic_ms() -> i64 {
+    __time_monotonic_ns() / 1_000_000
+}
+
+#[allow(dead_code)]
+fn __time_monotonic_ns() -> i64 {
+    static START: OnceLock<StdInstant> = OnceLock::new();
+    START.get_or_init(StdInstant::now).elapsed().as_nanos() as i64
 }
 
 #[allow(dead_code)]
@@ -1173,7 +1184,7 @@ static POLYGLOT_TASK_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
 );
 
 struct PolyglotTimer {
-    deadline: Instant,
+    deadline: StdInstant,
     waker: Waker,
 }
 
@@ -1296,7 +1307,7 @@ impl PolyglotReactor {
         }
     }
 
-    fn add_timer(&self, deadline: Instant, waker: Waker) {
+    fn add_timer(&self, deadline: StdInstant, waker: Waker) {
         self.state
             .lock()
             .unwrap()
@@ -1307,7 +1318,7 @@ impl PolyglotReactor {
 
     fn fire_timers(&self) {
         loop {
-            let now = Instant::now();
+            let now = StdInstant::now();
             let waker = {
                 let mut state = self.state.lock().unwrap();
                 match state.timers.peek() {
@@ -1414,7 +1425,7 @@ impl PolyglotReactor {
                     state.timers.peek().map(|timer| {
                         timer
                             .deadline
-                            .saturating_duration_since(Instant::now())
+                            .saturating_duration_since(StdInstant::now())
                     })
                 }
             };
@@ -1449,7 +1460,7 @@ impl PolyglotReactor {
 
 struct PolyglotSleep {
     delay: StdDuration,
-    deadline: Option<Instant>,
+    deadline: Option<StdInstant>,
 }
 
 impl Future for PolyglotSleep {
@@ -1457,7 +1468,7 @@ impl Future for PolyglotSleep {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
-        let now = Instant::now();
+        let now = StdInstant::now();
         if let Some(deadline) = this.deadline {
             if now >= deadline {
                 return Poll::Ready(());
@@ -1817,7 +1828,7 @@ fn await_with_timeout(
     } else {
         0.0
     };
-    let deadline = Instant::now() + StdDuration::from_secs_f64(seconds);
+    let deadline = StdInstant::now() + StdDuration::from_secs_f64(seconds);
     let wake = Arc::new(PolyglotSyncWake {
         flag: Mutex::new(false),
         condvar: Condvar::new(),
@@ -1831,7 +1842,7 @@ fn await_with_timeout(
             Poll::Ready(Ok(value)) => return Ok(value),
             Poll::Ready(Err(e)) => return Err(e),
             Poll::Pending => {
-                let now = Instant::now();
+                let now = StdInstant::now();
                 if now >= deadline {
                     return Err(PyTimeoutError::new_err(format!(
                         "future did not complete within {seconds} seconds"

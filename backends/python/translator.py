@@ -4471,6 +4471,18 @@ def _host_time_now_ns() -> int:
     return time.time_ns()
 
 
+def _host_time_monotonic_ms() -> int:
+    import time
+
+    return time.monotonic_ns() // 1_000_000
+
+
+def _host_time_monotonic_ns() -> int:
+    import time
+
+    return time.monotonic_ns()
+
+
 def _host_time_sleep_ms(millis: int) -> None:
     import time
 
@@ -5332,6 +5344,8 @@ _FS_HOST_FUNCTIONS = {
     "__fs_is_dir": _host_fs_is_dir,
     "__time_now_ms": _host_time_now_ms,
     "__time_now_ns": _host_time_now_ns,
+    "__time_monotonic_ms": _host_time_monotonic_ms,
+    "__time_monotonic_ns": _host_time_monotonic_ns,
     "__time_sleep_ms": _host_time_sleep_ms,
     "__http_send": _host_http_send,
     "__tcp_exchange": _host_tcp_exchange,

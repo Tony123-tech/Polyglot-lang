@@ -158,6 +158,8 @@ HOST_CALL_ARITIES = {
     "__fs_is_dir": 1,
     "__time_now_ms": 0,
     "__time_now_ns": 0,
+    "__time_monotonic_ms": 0,
+    "__time_monotonic_ns": 0,
     "__time_sleep_ms": 1,
     "__http_send": 5,
     "__tcp_exchange": 4,
