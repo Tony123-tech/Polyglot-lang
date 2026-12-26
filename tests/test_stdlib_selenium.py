@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -49,12 +50,20 @@ PUBLIC_FUNCTIONS = (
     "by_css",
     "by_shadow",
     "by_text",
+    "by_text_matches",
     "by_role",
     "by_role_name",
     "by_label",
     "redact_cookie",
     "error_info",
     "error_detail",
+    "support_level",
+    "support_matrix",
+    "deadline",
+    "deadline_from_ms",
+    "retry_policy",
+    "inspect_session",
+    "browser_pool",
 )
 
 
@@ -655,6 +664,11 @@ def _run_program(tmp_path: Path, body: str) -> list[str]:
     if lines and lines[-1].strip() == "0":
         lines.pop()
     return lines
+
+
+def _real_kind() -> str:
+    value = os.environ.get("SELENIUM_BROWSER", "chrome").strip().lower()
+    return value or "chrome"
 
 
 def test_real_seam_reports_a_missing_browser_instead_of_hanging(tmp_path) -> None:
@@ -2557,6 +2571,382 @@ def test_value_settled_element_waits_and_multi_upload(namespace, fake) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Support matrix, deadlines, retry reports, diagnostics and new helpers
+# ---------------------------------------------------------------------------
+
+
+def test_support_matrix_and_feature_levels(namespace, fake) -> None:
+    support_level = namespace["support_level"]
+    assert support_level("chrome", "url_blocking") == "full"
+    assert support_level("firefox", "block_urls") == "unsupported"
+    assert support_level("firefox", "console_logs") == "partial"
+    assert support_level("edge", "cdp") == "full"
+    assert support_level("chrome", "not-a-feature") == "unknown"
+    assert support_level("safari", "cookies") == "unknown"
+    rows = namespace["support_matrix"]()
+    assert len(rows) == 45
+    firefox_block = [
+        row
+        for row in rows
+        if row.browser() == "firefox" and row.feature() == "url_blocking"
+    ]
+    assert len(firefox_block) == 1
+    assert firefox_block[0].level() == "unsupported"
+    assert "Chromium only" in firefox_block[0].note()
+    chrome = _open(namespace, "chrome")
+    firefox_browser = _open(namespace, "firefox")
+    assert chrome.feature_support("network_idle") == "full"
+    assert firefox_browser.feature_support("network_idle") == "partial"
+    assert firefox_browser.supports("url_blocking") is False
+
+
+def test_deadline_shared_waits_and_retry_until(namespace, fake) -> None:
+    browser = _open(namespace)
+    assert _error(namespace["deadline"](0)).startswith("invalid: ")
+    assert _error(namespace["deadline_from_ms"](0)).startswith("invalid: ")
+    until = namespace["deadline"](2).unwrap()
+    assert until.remaining_ms() > 0
+    assert until.remaining_sec() >= 1
+    assert until.is_expired() is False
+    found = browser.wait_for_css_until(
+        "#search", namespace["deadline"](2).unwrap()
+    ).unwrap()
+    assert found.get_text().unwrap() == "search box"
+    browser.wait_for_url_contains_until(
+        "example", namespace["deadline"](2).unwrap()
+    ).unwrap()
+    browser.wait_for_title_contains_until(
+        "Example", namespace["deadline"](2).unwrap()
+    ).unwrap()
+    fake.scripts["return true;"] = "true"
+    browser.wait_for_js_true_until(
+        "return true;", _Option.none(), namespace["deadline"](2).unwrap()
+    ).unwrap()
+    expired = namespace["deadline_from_ms"](25).unwrap()
+    time.sleep(0.04)
+    assert expired.is_expired() is True
+    assert _error(browser.wait_for_css_until("#search", expired)).startswith(
+        "timeout: "
+    )
+    fake.queue_fault("find", "timeout")
+    retried = browser.find_retry_until(
+        namespace["by_css"]("#go"), 3, namespace["deadline"](2).unwrap()
+    ).unwrap()
+    assert retried.get_text().unwrap() == "go"
+    fake.queue_fault("click", "intercepted")
+    element = browser.wait_for_css("#go").unwrap()
+    browser.retry_action_until(
+        namespace["by_css"]("#go"),
+        3,
+        namespace["deadline"](2).unwrap(),
+        lambda node: node.click(),
+    ).unwrap()
+    assert fake.clicked[-1] == element.slot
+
+
+def test_retry_policy_and_report(namespace, fake) -> None:
+    browser = _open(namespace)
+    policy = namespace["retry_policy"](3, 2).with_delay(0, 0)
+    assert policy.max_attempts() == 3
+    assert policy.total_sec() == 2
+    assert policy.initial_delay_ms() == 0
+    assert policy.max_delay_ms() == 0
+    assert _error(
+        browser.retry_action_report(
+            namespace["by_css"]("#go"),
+            namespace["retry_policy"](0, 1),
+            lambda node: node.click(),
+        )
+    ).startswith("invalid: ")
+    assert _error(
+        browser.retry_action_report(
+            namespace["by_css"]("#go"),
+            namespace["retry_policy"](2, 1).with_delay(10, 5),
+            lambda node: node.click(),
+        )
+    ).startswith("invalid: ")
+    fake.queue_fault("find", "timeout")
+    report = browser.retry_action_report(
+        namespace["by_css"]("#go"), policy, lambda node: node.click()
+    ).unwrap()
+    assert report.succeeded() is True
+    assert report.attempts() == 2
+    assert report.last_error() == ""
+    assert report.elapsed_ms() >= 0
+    assert report.message().startswith("succeeded after 2 attempt(s)")
+    fake.queue_fault("click", "element")
+    failed = browser.retry_action_report(
+        namespace["by_css"]("#go"), policy, lambda node: node.click()
+    ).unwrap()
+    assert failed.succeeded() is False
+    assert failed.attempts() == 1
+    assert failed.last_error().startswith("element: ")
+    assert failed.error_info().kind() == "element"
+    assert failed.error_info().is_retryable() is False
+    assert "failed after 1 attempt(s)" in failed.message()
+    browser.retry_action_with_policy(
+        namespace["by_css"]("#go"),
+        namespace["retry_policy"](1, 1).with_delay(0, 0),
+        lambda node: node.click(),
+    ).unwrap()
+
+
+def test_diagnostics_bundle_writes_private_artifacts(namespace, fake, tmp_path) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    fake.logs = ["INFO\tboot", "ERROR\tboom"]
+    fake.aria_lines = ['- button "Go"', '- textbox "Search"']
+    out_dir = tmp_path / "diag"
+    bundle = browser.diagnostics_bundle(str(out_dir), " fail ").unwrap()
+    assert bundle.directory() == str(out_dir)
+    assert bundle.prefix() == "fail"
+    assert bundle.url() == "http://example.test/"
+    assert bundle.title() == "Example Domain"
+    assert bundle.errors() == []
+    assert len(bundle.files()) == 7
+    assert "prefix=fail" in bundle.summary()
+    state = Path(bundle.state_path()).read_text(encoding="utf-8")
+    assert "url: http://example.test/" in state
+    assert "title: Example Domain" in state
+    assert "alert:" in state
+    html = Path(bundle.html_path()).read_text(encoding="utf-8")
+    assert "hello" in html
+    aria = Path(bundle.aria_path()).read_text(encoding="utf-8")
+    assert 'button "Go"' in aria
+    console = Path(bundle.console_path()).read_text(encoding="utf-8")
+    assert "ERROR\tboom" in console
+    perf = Path(bundle.performance_path()).read_text(encoding="utf-8")
+    assert "INFO\tboot" in perf
+    actions = Path(bundle.actions_path()).read_text(encoding="utf-8")
+    assert "goto http://example.test/" in actions
+    assert bundle.screenshot_path() in fake.screenshot_files
+    for path in [
+        bundle.html_path(),
+        bundle.state_path(),
+        bundle.aria_path(),
+        bundle.console_path(),
+        bundle.performance_path(),
+        bundle.actions_path(),
+    ]:
+        assert path in fake.private_files
+    assert _error(browser.diagnostics_bundle("   ", "x")).startswith("invalid: ")
+
+
+def test_actionability_diagnosis_and_ready_actions(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.wait_for_css("#go").unwrap()
+    state = element.actionability().unwrap()
+    assert state.is_visible() is True
+    assert state.is_enabled() is True
+    assert state.is_clickable() is True
+    assert state.why_not_clickable() == "clickable"
+    assert element.why_not_clickable().unwrap() == "clickable"
+    fake.actionability[element.slot] = {"covered": True, "covering": "div#overlay"}
+    covered = element.actionability().unwrap()
+    assert covered.is_covered() is True
+    assert covered.covering() == "div#overlay"
+    assert covered.is_clickable() is False
+    assert "covered by another element" in covered.why_not_clickable()
+    assert "div#overlay" in element.why_not_clickable().unwrap()
+    fake.actionability[element.slot] = {
+        "visible": False,
+        "enabled": False,
+        "in_viewport": False,
+    }
+    hidden = element.actionability().unwrap()
+    reason = hidden.why_not_clickable()
+    assert "not visible" in reason
+    assert "outside the viewport" in reason
+    assert "disabled" in reason
+    fake.actionability.pop(element.slot)
+    element.click_when_ready(1).unwrap()
+    assert fake.clicked[-1] == element.slot
+    element.type_when_ready("hello", 1).unwrap()
+    assert fake.typed[-1] == "hello"
+    fake.queue_fault("actionability", "detached")
+    assert _error(element.why_not_clickable()).startswith("detached: ")
+    assert _error(element.click_when_ready(0)).startswith("invalid: ")
+    assert _error(element.type_when_ready("x", 0)).startswith("invalid: ")
+
+
+def test_element_scoped_text_matches(namespace, fake) -> None:
+    browser = _open(namespace)
+    element = browser.wait_for_css("#search").unwrap()
+    fake.children[f"{element.slot}:#search"] = ["Alpha", "Beta 42"]
+    by_pattern = namespace["by_text_matches"]
+    found = element.find(by_pattern("Beta\\s+\\d+")).unwrap()
+    assert found.get_text().unwrap() == "Beta 42"
+    assert found.strategy_name() == "text_matches"
+    every = element.find_all(by_pattern("a")).unwrap()
+    assert [item.get_text().unwrap() for item in every] == ["Alpha", "Beta 42"]
+    assert _error(element.find(by_pattern("["))).startswith("invalid: ")
+    fake.queue_fault("find_by_text_matches_in", "timeout")
+    assert _error(element.find(by_pattern("Beta"))).startswith("timeout: ")
+    fake.queue_fault("find_all_by_text_matches_in", "timeout")
+    assert _error(element.find_all(by_pattern("Beta"))).startswith("timeout: ")
+
+
+def test_session_version_inspect_and_validation(namespace, fake, tmp_path) -> None:
+    browser = _open(namespace)
+    browser.navigate_to("http://example.test/").unwrap()
+    snapshot = {
+        "version": 1,
+        "origin": "http://example.test",
+        "cookies": [
+            {
+                "name": "sid",
+                "value": "v",
+                "domain": "example.test",
+                "path": "/",
+                "secure": False,
+                "httpOnly": False,
+                "expiry": 0,
+                "sameSite": "Lax",
+            }
+        ],
+        "localStorage": {"a": "1", "b": "2"},
+        "sessionStorage": {"s": "3"},
+    }
+    single = tmp_path / "single.json"
+    single.write_text(json.dumps(snapshot), encoding="utf-8")
+    info = namespace["inspect_session"](str(single)).unwrap()
+    assert info.version() == 1
+    assert info.format() == "single"
+    assert info.origins() == ["http://example.test"]
+    assert info.cookie_count() == 1
+    assert info.local_storage_count() == 2
+    assert info.session_storage_count() == 1
+    assert info.page_count() == 1
+    assert "version=1" in info.summary()
+    assert browser.session_info(str(single)).unwrap().version() == 1
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text('{"origin":"http://example.test","cookies":[]}', encoding="utf-8")
+    assert namespace["inspect_session"](str(legacy)).unwrap().version() == 0
+    future = tmp_path / "future.json"
+    future.write_text('{"version":2,"cookies":[]}', encoding="utf-8")
+    assert "unsupported session version 2" in _error(browser.load_session(str(future)))
+    assert _error(namespace["inspect_session"](str(future))).startswith("invalid: ")
+    multi = tmp_path / "multi.json"
+    multi.write_text(
+        json.dumps(
+            {
+                "format": "polyglot-session-multi",
+                "version": 1,
+                "pages": [
+                    {"url": "http://a.test/", "snapshot": json.dumps(snapshot)},
+                    {
+                        "url": "http://b.test/",
+                        "snapshot": json.dumps(
+                            {
+                                "version": 1,
+                                "origin": "http://b.test",
+                                "cookies": [],
+                                "localStorage": {},
+                                "sessionStorage": {},
+                            }
+                        ),
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    multi_info = namespace["inspect_session"](str(multi)).unwrap()
+    assert multi_info.version() == 1
+    assert multi_info.format() == "polyglot-session-multi"
+    assert multi_info.page_count() == 2
+    assert multi_info.origins() == ["http://example.test", "http://b.test"]
+    assert multi_info.cookie_count() == 1
+    assert _error(browser.load_session(str(multi))).startswith("invalid: ")
+    browser.save_session(str(tmp_path / "saved.json")).unwrap()
+    assert "version:1" in fake.ran_scripts[-1][0]
+
+
+def test_download_result_and_new_download_detection(namespace, fake, tmp_path) -> None:
+    browser = _open(namespace)
+    file_path = tmp_path / "report.bin"
+    file_path.write_bytes(b"abc")
+    download = browser.wait_for_download_result(" " + str(file_path) + " ", 1).unwrap()
+    assert download.path() == str(file_path)
+    assert download.name() == "report.bin"
+    assert download.size() == 3
+    assert download.is_complete() is True
+    assert _error(browser.wait_for_download_result("  ", 1)).startswith("invalid: ")
+    assert _error(browser.wait_for_download_result(str(file_path), 0)).startswith(
+        "invalid: "
+    )
+    new_dir = tmp_path / "downloads"
+    new_dir.mkdir()
+    new_file = new_dir / "new.txt"
+    new_file.write_text("hellodata", encoding="utf-8")
+    fake.dir_listings[str(new_dir)] = [[], ["new.txt"], ["new.txt"]]
+    fresh = browser.wait_for_new_download(" " + str(new_dir) + " ", 1).unwrap()
+    assert fresh.name() == "new.txt"
+    assert fresh.path() == str(new_file)
+    assert fresh.size() == 9
+    assert fresh.is_complete() is True
+    assert _error(browser.wait_for_new_download("  ", 1)).startswith("invalid: ")
+    assert _error(browser.wait_for_new_download(str(new_dir), 0)).startswith(
+        "invalid: "
+    )
+
+
+def test_keyboard_press_and_shortcut_helpers(namespace, fake) -> None:
+    browser = _open(namespace)
+    browser.press_key(" ENTER ").unwrap()
+    assert fake.keys_down[-1] == "ENTER"
+    assert fake.keys_up[-1] == "ENTER"
+    browser.shortcut("CONTROL", "a").unwrap()
+    assert fake.keys_down[-3:] == ["ENTER", "CONTROL", "a"]
+    assert fake.keys_up[-3:] == ["ENTER", "a", "CONTROL"]
+    assert _error(browser.press_key("  ")).startswith("invalid: ")
+    assert _error(browser.shortcut("", "a")).startswith("invalid: ")
+    assert _error(browser.shortcut("CONTROL", "")).startswith("invalid: ")
+
+
+def test_browser_pool_reuses_resets_and_closes(namespace, fake) -> None:
+    cfg = namespace["config"]("chrome").with_headless(True)
+    pool = namespace["browser_pool"](cfg, 1).unwrap()
+    assert pool.max_size() == 1
+    assert pool.idle_count() == 0
+    assert pool.created_count() == 0
+    assert _error(namespace["browser_pool"](cfg, 0)).startswith("invalid: ")
+    assert _error(
+        namespace["browser_pool"](namespace["config"]("safari"), 1)
+    ).startswith("unsupported: ")
+    first = pool.checkout().unwrap()
+    assert pool.created_count() == 1
+    assert pool.checked_out_count() == 1
+    fake.cookies["sid"] = "secret"
+    fake.local_storage["k"] = "v"
+    fake.session_storage["s"] = "w"
+    pool.release(first).unwrap()
+    assert pool.idle_count() == 1
+    assert pool.checked_out_count() == 0
+    assert fake.cookies == {}
+    assert fake.local_storage == {}
+    assert fake.session_storage == {}
+    assert fake.visited[-1] == "about:blank"
+    second = pool.checkout().unwrap()
+    assert pool.created_count() == 1
+    assert pool.idle_count() == 0
+    assert pool.checked_out_count() == 1
+    third = pool.checkout().unwrap()
+    assert pool.created_count() == 2
+    assert pool.checked_out_count() == 2
+    pool.release(second).unwrap()
+    assert pool.idle_count() == 1
+    closed_before = fake.close_calls
+    pool.release(third).unwrap()
+    assert pool.idle_count() == 1
+    assert fake.close_calls == closed_before + 1
+    pool.close_all().unwrap()
+    assert pool.idle_count() == 0
+    assert pool.checked_out_count() == 0
+    assert fake.close_calls == closed_before + 2
+
+
+# ---------------------------------------------------------------------------
 # Real browser round trip, when selenium and a browser are present
 # ---------------------------------------------------------------------------
 
@@ -2574,9 +2964,10 @@ def test_real_browser_round_trip_when_available(tmp_path) -> None:
         encoding="utf-8",
     )
     url = page.as_uri()
+    kind = _real_kind()
     lines = _run_program(
         tmp_path,
-        '    match selenium::open_browser_with("chrome".to_string(), true, 10) {\n'
+        f'    match selenium::open_browser_with("{kind}".to_string(), true, 10) {{\n'
         "        Ok(br) => {\n"
         f'            let moved = br.navigate_to("{url}".to_string());\n'
         "            match moved {\n"
@@ -2602,14 +2993,15 @@ def test_real_browser_round_trip_when_available(tmp_path) -> None:
     assert lines == ["title=Probe", "clicked=true"], lines
 
 
-def test_real_browser_round_trip_firefox_when_available(tmp_path) -> None:
+def test_real_browser_round_trip_second_browser_when_available(tmp_path) -> None:
     try:
         import selenium  # noqa: F401
     except Exception:
         pytest.skip("selenium is not installed")
+    kind = _real_kind()
     lines = _run_program(
         tmp_path,
-        '    match selenium::open_browser_with("firefox".to_string(), true, 10) {\n'
+        f'    match selenium::open_browser_with("{kind}".to_string(), true, 10) {{\n'
         "        Ok(br) => {\n"
         '            let moved = br.navigate_to("about:blank".to_string());\n'
         "            match moved {\n"
@@ -2625,7 +3017,7 @@ def test_real_browser_round_trip_firefox_when_available(tmp_path) -> None:
         "    }",
     )
     if lines and lines[0].startswith("unavailable:"):
-        pytest.skip(f"real firefox unavailable: {lines[0]}")
+        pytest.skip(f"real {kind} unavailable: {lines[0]}")
     assert lines == ["title=blank", "js=5"], lines
 
 
@@ -2679,10 +3071,25 @@ def test_real_browser_round_trip_new_helpers_when_available(tmp_path) -> None:
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     session = tmp_path / "session.json"
+    kind = _real_kind()
+    console_steps = ""
+    if kind != "firefox":
+        console_steps = (
+            "                    br.clear_console_log().unwrap();\n"
+            "                    let ignored = br.execute_js(\n"
+            "                        \"console.error('smoke-console-error'); return 'ok';\".to_string(),\n"
+            "                        None\n"
+            "                    ).unwrap();\n"
+            "                    let console = br.wait_for_console_error(5).unwrap();\n"
+            '                    println!("console={}", console);\n'
+            "                    br.wait_for_network_idle(5).unwrap();\n"
+            "                    let failed = br.failed_requests().unwrap();\n"
+            '                    println!("failed={}", failed[0]);\n'
+        )
     try:
         lines = _run_program(
             tmp_path,
-            '    match selenium::open_browser_with("chrome".to_string(), true, 20) {\n'
+            f'    match selenium::open_browser_with("{kind}".to_string(), true, 20) {{\n'
             "        Ok(br) => {\n"
             f"            match br.navigate_to({json.dumps(url)}.to_string()) {{\n"
             "                Ok(_done) => {\n"
@@ -2735,17 +3142,8 @@ def test_real_browser_round_trip_new_helpers_when_available(tmp_path) -> None:
             "                        None\n"
             "                    ).unwrap();\n"
             '                    println!("session={};{};{}", cookie, local, stored);\n'
-            "                    br.clear_console_log().unwrap();\n"
-            "                    let ignored = br.execute_js(\n"
-            "                        \"console.error('smoke-console-error'); return 'ok';\".to_string(),\n"
-            "                        None\n"
-            "                    ).unwrap();\n"
-            "                    let console = br.wait_for_console_error(5).unwrap();\n"
-            '                    println!("console={}", console);\n'
-            "                    br.wait_for_network_idle(5).unwrap();\n"
-            "                    let failed = br.failed_requests().unwrap();\n"
-            '                    println!("failed={}", failed[0]);\n'
-            "                    br.close_browser().unwrap();\n"
+            + console_steps
+            + "                    br.close_browser().unwrap();\n"
             "                }\n"
             '                Err(problem) => { println!("navigation:{}", selenium::error_kind(problem)); }\n'
             "            }\n"
@@ -2759,7 +3157,6 @@ def test_real_browser_round_trip_new_helpers_when_available(tmp_path) -> None:
         thread.join(timeout=5)
     if lines and lines[0].startswith("unavailable:"):
         pytest.skip(f"real browser unavailable: {lines[0]}")
-    assert len(lines) == 7, lines
     assert lines[:5] == [
         "shadow=Shadow",
         "refind=Retry",
@@ -2767,7 +3164,62 @@ def test_real_browser_round_trip_new_helpers_when_available(tmp_path) -> None:
         "action=true",
         "session=sid=abc;yes;yes",
     ], lines
-    assert lines[5].startswith("console="), lines
-    assert "smoke-console-error" in lines[5], lines
-    assert lines[6].startswith("failed=404 "), lines
-    assert lines[6].endswith("/missing"), lines
+    if kind == "firefox":
+        assert len(lines) == 5, lines
+    else:
+        assert len(lines) == 7, lines
+        assert lines[5].startswith("console="), lines
+        assert "smoke-console-error" in lines[5], lines
+        assert lines[6].startswith("failed=404 "), lines
+        assert lines[6].endswith("/missing"), lines
+
+
+def test_real_browser_round_trip_new_surfaces_when_available(tmp_path) -> None:
+    try:
+        import selenium  # noqa: F401
+    except Exception:
+        pytest.skip("selenium is not installed")
+    kind = _real_kind()
+    page = tmp_path / "surfaces.html"
+    page.write_text(
+        "<html><head><title>Surfaces</title></head><body>"
+        "<div id='wrap'><button id='go'>Go</button><span>Beta 42</span></div>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+    url = page.as_uri()
+    diag = tmp_path / "diag"
+    lines = _run_program(
+        tmp_path,
+        f'    match selenium::open_browser_with("{kind}".to_string(), true, 15) {{\n'
+        "        Ok(br) => {\n"
+        f"            match br.navigate_to({json.dumps(url)}.to_string()) {{\n"
+        "                Ok(_done) => {\n"
+        f'                    println!("level={{}}", selenium::support_level("{kind}".to_string(), "url_blocking".to_string()));\n'
+        '                    let button = br.wait_for_css("#go".to_string()).unwrap();\n'
+        "                    let state = button.actionability().unwrap();\n"
+        '                    println!("clickable={}", state.is_clickable());\n'
+        '                    println!("why={}", button.why_not_clickable().unwrap());\n'
+        '                    let wrap = br.wait_for_css("#wrap".to_string()).unwrap();\n'
+        '                    let scoped = wrap.find(selenium::by_text_matches("Beta\\s+\\d+".to_string())).unwrap();\n'
+        '                    println!("scoped={}", scoped.get_text().unwrap());\n'
+        f'                    let bundle = br.diagnostics_bundle({json.dumps(str(diag))}.to_string(), "smoke".to_string()).unwrap();\n'
+        '                    println!("bundle={}", bundle.files().len());\n'
+        "                    br.close_browser().unwrap();\n"
+        "                }\n"
+        '                Err(problem) => { println!("navigation:{}", selenium::error_kind(problem)); }\n'
+        "            }\n"
+        "        }\n"
+        '        Err(problem) => { println!("unavailable:{}", selenium::error_kind(problem)); }\n'
+        "    }",
+    )
+    if lines and lines[0].startswith("unavailable:"):
+        pytest.skip(f"real {kind} unavailable: {lines[0]}")
+    assert lines[0] == ("level=unsupported" if kind == "firefox" else "level=full")
+    assert lines[1:] == [
+        "clickable=true",
+        "why=clickable",
+        "scoped=Beta 42",
+        "bundle=7",
+    ], lines
+    assert (diag / "smoke-state.txt").is_file()

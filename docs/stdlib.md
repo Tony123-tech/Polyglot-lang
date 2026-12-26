@@ -688,6 +688,60 @@ actions for an error report, and `release_all_elements()` / `element.release()`
 free handles before the browser closes (a released handle is `detached`;
 handles are also cleared by navigation).
 
+`support_level(kind, feature)` returns `full`, `partial`, `unsupported` or
+`unknown` for a browser and feature, and `support_matrix()` returns every row
+as a `SupportEntry` with `browser()`, `feature()`, `level()` and `note()`.
+Known features are `url_blocking`, `network_conditions`, `performance_logs`,
+`console_logs`, `cdp`, `network_idle`, `downloads`, `print_pdf`, `a11y`,
+`text_matches`, `same_site_cookies`, `session_files`, `diagnostics`,
+`upload_files` and `frames`; `block_urls` is an alias for `url_blocking`.
+`browser.feature_support(feature)` gives the same answer for the open browser.
+Firefox reports `unsupported` for CDP, URL blocking, network conditions and
+performance logs, and `partial` for browser logs, network idle and print-to-pdf.
+
+`deadline(seconds)` and `deadline_from_ms(ms)` return a `Deadline` with
+`remaining_ms()`, `remaining_sec()` and `is_expired()`. `wait_for_css_until`,
+`wait_for_css_visible_until`, `wait_for_url_contains_until`,
+`wait_for_title_contains_until`, `wait_for_js_true_until`, `find_retry_until`
+and `retry_action_until` share that deadline instead of taking a new timeout
+per call. `retry_policy(attempts, total_sec)` returns a `RetryPolicy` with
+`with_delay(initial_ms, max_ms)`, `max_attempts()`, `total_sec()`,
+`initial_delay_ms()` and `max_delay_ms()`. `retry_action_report` returns a
+`RetryReport` (`succeeded()`, `attempts()`, `last_error()`, `elapsed_ms()`,
+`error_info()`, `message()`) for both success and failure;
+`retry_action_with_policy` returns the failure string as usual.
+
+`element.actionability()` returns an `Actionability` with `is_visible()`,
+`is_in_viewport()`, `is_enabled()`, `is_covered()`, `covering()`, `reason()`,
+`is_clickable()` and `why_not_clickable()`. `element.why_not_clickable()`
+returns `clickable` or the reason it is blocked. `element.click_when_ready(sec)`
+and `element.type_when_ready(text, sec)` wait on actionability before acting.
+`browser.diagnostics_bundle(dir, prefix)` writes a private bundle to `dir`:
+screenshot, page HTML, state, ARIA snapshot, console log, performance log and
+recent actions. It returns a `DiagnosticsBundle` with the file paths, `files()`,
+`errors()`, `url()`, `title()` and `summary()`. A part that cannot be read is
+recorded in the errors list and state file while the other parts are still written.
+
+`Browser` methods `press_key(key)` hold and release one key, and
+`shortcut(modifier, key)` holds a modifier around a key. `wait_for_download_result`
+returns a `Download` (`path()`, `name()`, `size()`, `is_complete()`) after the
+file size stops changing. `wait_for_new_download(dir, sec)` watches a directory
+for a new non-partial file and returns the same type.
+
+`inspect_session(path)` validates a session file without changing the browser
+and returns a `SessionInfo` (`version()`, `format()`, `origins()`, `cookie_count()`,
+`local_storage_count()`, `session_storage_count()`, `page_count()`, `summary()`).
+New session files write `version: 1`; files with no version are read as legacy
+version `0`, and versions above `1` are refused with `invalid`. `load_session`
+validates the file before restoring it.
+
+`browser_pool(config, max_size)` returns a `BrowserPool` with `checkout()`,
+`release(browser)`, `close_all()`, `idle_count()`, `max_size()`, `created_count()`
+and `checked_out_count()`. `release` resets cookies and web storage and returns
+the browser to a blank page; if the pool is full or the reset fails the browser
+is closed instead of reused. A pool created with an unsupported browser name is
+refused with `unsupported`.
+
 `capabilities()` returns a `Vec<String>` of feature names, `supports(name)`
 checks that list (case-insensitively; a seam failure reads as `false`), and
 `capabilities_detailed()` returns the raw name/value pairs.
@@ -711,10 +765,12 @@ path (`saved_path()`), can `restore()` itself later, and `browser.frame_path()`,
 `frame_depth()` and `restore_frame_path(path)` save and restore nested frame
 context; `with_frame` restores the previous path, even when nested.
 
-The real seam is exercised only when `selenium` and a browser are installed. One
-test opens headless chrome on a local `file://` page and checks the title, a
-lookup, a click and a script; it skips when `selenium` is absent or the browser
-does not start. The rest of the suite uses the fake seam.
+The real seam is exercised only when `selenium` and a browser are installed.
+Tests open headless chrome, firefox or edge on local pages, selected by
+`SELENIUM_BROWSER`, and check the title, lookup, click, script, new script
+bridges, sessions, actionability, text matches and diagnostics. They skip when
+`selenium` is absent or the browser does not start. CI has a browser matrix for
+chrome, firefox and edge. The rest of the suite uses the fake seam.
 
 Every failure is a `String` of the form `kind: detail`, and `error_kind` splits
 the kind back out so a caller branches on behaviour instead of on prose:
@@ -925,6 +981,12 @@ __selenium_restore_frame_path(handle, path)        -> Result<i64, String>
 __selenium_switch_frame_name(handle, name)         -> Result<i64, String>
 __selenium_recent_actions(handle, limit)           -> Result<Vec<String>, String>
 __selenium_block_urls(handle, patterns)            -> Result<(), String>
+__selenium_actionability(element)                  -> Result<String, String>
+__selenium_find_by_text_matches_in(element, pattern, timeout_ms)
+                                                   -> Result<i64, String>
+__selenium_find_all_by_text_matches_in(element, pattern, timeout_ms)
+                                                   -> Result<Vec<i64>, String>
+__selenium_list_dir(handle, path)                  -> Result<Vec<String>, String>
 ```
 
 A missing `selenium` package is a failed *call*, not an import error: the module

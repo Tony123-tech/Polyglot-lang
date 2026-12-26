@@ -155,6 +155,464 @@ pub fn is_retryable_error(kind: String) -> bool {
         || k == "launch" || k == "intercepted";
 }
 
+// -- support matrix, deadlines, retry reports and result types -------------
+
+// One row of the browser support matrix.
+pub struct SupportEntry {
+    entry_browser: String,
+    entry_feature: String,
+    entry_level: String,
+    entry_note: String,
+}
+
+impl SupportEntry {
+    pub fn browser(&self) -> String { return self.entry_browser.clone(); }
+    pub fn feature(&self) -> String { return self.entry_feature.clone(); }
+    pub fn level(&self) -> String { return self.entry_level.clone(); }
+    pub fn note(&self) -> String { return self.entry_note.clone(); }
+}
+
+fn sl_support_note(feature: String, level: String) -> String {
+    if feature == "url_blocking" {
+        return "Chromium only; Firefox returns unsupported.".to_string();
+    }
+    if feature == "network_conditions" {
+        return "Chromium only; Firefox returns unsupported.".to_string();
+    }
+    if feature == "performance_logs" {
+        return "Chromium only; Firefox returns unsupported.".to_string();
+    }
+    if feature == "cdp" {
+        return "Chromium only; Firefox has no CDP.".to_string();
+    }
+    if feature == "console_logs" {
+        if level == "partial" {
+            return "Firefox log retrieval depends on driver support.".to_string();
+        }
+        return "Full browser log access.".to_string();
+    }
+    if feature == "network_idle" {
+        if level == "partial" {
+            return "Firefox waits for resource count only; no in-flight fetch count.".to_string();
+        }
+        return "Resource count plus in-flight fetch and XHR count.".to_string();
+    }
+    if feature == "print_pdf" {
+        if level == "partial" {
+            return "Firefox support depends on the driver and version.".to_string();
+        }
+        return "Full print-to-pdf support.".to_string();
+    }
+    return "Supported on this browser.".to_string();
+}
+
+// The honest support level of a feature on one browser: full, partial,
+// unsupported or unknown. Matrix names are stable; block_urls is an alias for
+// url_blocking.
+pub fn support_level(kind: String, feature: String) -> String {
+    let browser = sl_lower(kind.trim().to_string());
+    let mut name = sl_lower(feature.trim().to_string());
+    if name == "block_urls" {
+        name = "url_blocking".to_string();
+    }
+    if name == "network_idle_inflight" {
+        name = "network_idle".to_string();
+    }
+    if !sl_is_supported(browser.clone()) {
+        return "unknown".to_string();
+    }
+    if name == "url_blocking" || name == "network_conditions"
+        || name == "performance_logs" || name == "cdp"
+    {
+        if browser == "firefox" {
+            return "unsupported".to_string();
+        }
+        return "full".to_string();
+    }
+    if name == "console_logs" || name == "network_idle" || name == "print_pdf" {
+        if browser == "firefox" {
+            return "partial".to_string();
+        }
+        return "full".to_string();
+    }
+    if name == "downloads" || name == "a11y" || name == "text_matches"
+        || name == "same_site_cookies" || name == "session_files"
+        || name == "diagnostics" || name == "upload_files" || name == "frames"
+        || name == "windows" || name == "alerts" || name == "actions"
+        || name == "select" || name == "screenshots"
+    {
+        return "full".to_string();
+    }
+    return "unknown".to_string();
+}
+
+// All rows of the support matrix for chrome, firefox and edge.
+pub fn support_matrix() -> Vec<SupportEntry> {
+    let mut browsers: Vec<String> = Vec::new();
+    browsers.push("chrome".to_string());
+    browsers.push("firefox".to_string());
+    browsers.push("edge".to_string());
+    let mut features: Vec<String> = Vec::new();
+    features.push("url_blocking".to_string());
+    features.push("network_conditions".to_string());
+    features.push("performance_logs".to_string());
+    features.push("console_logs".to_string());
+    features.push("cdp".to_string());
+    features.push("network_idle".to_string());
+    features.push("downloads".to_string());
+    features.push("print_pdf".to_string());
+    features.push("a11y".to_string());
+    features.push("text_matches".to_string());
+    features.push("same_site_cookies".to_string());
+    features.push("session_files".to_string());
+    features.push("diagnostics".to_string());
+    features.push("upload_files".to_string());
+    features.push("frames".to_string());
+    let mut out: Vec<SupportEntry> = Vec::new();
+    for browser in browsers {
+        for feature in features.clone() {
+            let level = support_level(browser.clone(), feature.clone());
+            out.push(SupportEntry {
+                entry_browser: browser.clone(),
+                entry_feature: feature.clone(),
+                entry_level: level.clone(),
+                entry_note: sl_support_note(feature.clone(), level.clone()),
+            });
+        }
+    }
+    return out;
+}
+
+// A shared time budget for several waits and retries.
+pub struct Deadline {
+    deadline_ms: i64,
+}
+
+impl Deadline {
+    pub fn remaining_ms(&self) -> i64 {
+        let left = self.deadline_ms - time::now_ms();
+        if left < 0 {
+            return 0;
+        }
+        return left;
+    }
+
+    pub fn remaining_sec(&self) -> i64 {
+        let left = self.remaining_ms();
+        if left <= 0 {
+            return 0;
+        }
+        return (left + 999) / 1000;
+    }
+
+    pub fn is_expired(&self) -> bool {
+        return self.remaining_ms() <= 0;
+    }
+}
+
+pub fn deadline(seconds: i64) -> Result<Deadline, String> {
+    if seconds <= 0 {
+        return Err("invalid: the deadline must be a positive number of seconds".to_string());
+    }
+    if seconds > SL_MAX_TIMEOUT_SEC {
+        return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+    }
+    return Ok(Deadline { deadline_ms: time::now_ms() + seconds * 1000 });
+}
+
+pub fn deadline_from_ms(milliseconds: i64) -> Result<Deadline, String> {
+    if milliseconds <= 0 {
+        return Err("invalid: the deadline must be positive milliseconds".to_string());
+    }
+    if milliseconds > SL_MAX_TIMEOUT_SEC * 1000 {
+        return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+    }
+    return Ok(Deadline { deadline_ms: time::now_ms() + milliseconds });
+}
+
+// Retry settings shared by the report and policy helpers.
+pub struct RetryPolicy {
+    policy_attempts: i64,
+    policy_total_sec: i64,
+    policy_initial_delay_ms: i64,
+    policy_max_delay_ms: i64,
+}
+
+impl RetryPolicy {
+    pub fn new(attempts: i64, total_sec: i64) -> RetryPolicy {
+        return RetryPolicy {
+            policy_attempts: attempts,
+            policy_total_sec: total_sec,
+            policy_initial_delay_ms: 100,
+            policy_max_delay_ms: 1000,
+        };
+    }
+
+    pub fn with_delay(&self, initial_delay_ms: i64, max_delay_ms: i64) -> RetryPolicy {
+        return RetryPolicy {
+            policy_attempts: self.policy_attempts,
+            policy_total_sec: self.policy_total_sec,
+            policy_initial_delay_ms: initial_delay_ms,
+            policy_max_delay_ms: max_delay_ms,
+        };
+    }
+
+    pub fn max_attempts(&self) -> i64 { return self.policy_attempts; }
+    pub fn total_sec(&self) -> i64 { return self.policy_total_sec; }
+    pub fn initial_delay_ms(&self) -> i64 { return self.policy_initial_delay_ms; }
+    pub fn max_delay_ms(&self) -> i64 { return self.policy_max_delay_ms; }
+}
+
+pub fn retry_policy(attempts: i64, total_sec: i64) -> RetryPolicy {
+    return RetryPolicy::new(attempts, total_sec);
+}
+
+fn sl_check_retry_policy(policy: &RetryPolicy) -> Result<bool, String> {
+    if policy.max_attempts() <= 0 {
+        return Err("invalid: attempts must be positive".to_string());
+    }
+    if policy.total_sec() <= 0 {
+        return Err("invalid: the total timeout must be a positive number of seconds".to_string());
+    }
+    if policy.total_sec() > SL_MAX_TIMEOUT_SEC {
+        return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+    }
+    if policy.initial_delay_ms() < 0 || policy.max_delay_ms() < 0 {
+        return Err("invalid: retry delays cannot be negative".to_string());
+    }
+    if policy.initial_delay_ms() > policy.max_delay_ms() {
+        return Err("invalid: the initial retry delay cannot exceed the maximum delay".to_string());
+    }
+    return Ok(true);
+}
+
+// What happened during one retried operation.
+pub struct RetryReport {
+    report_succeeded: bool,
+    report_attempts: i64,
+    report_last_error: String,
+    report_elapsed_ms: i64,
+}
+
+impl RetryReport {
+    pub fn succeeded(&self) -> bool { return self.report_succeeded; }
+    pub fn attempts(&self) -> i64 { return self.report_attempts; }
+    pub fn last_error(&self) -> String { return self.report_last_error.clone(); }
+    pub fn elapsed_ms(&self) -> i64 { return self.report_elapsed_ms; }
+
+    pub fn error_info(&self) -> ErrorInfo {
+        return error_info(self.report_last_error.clone());
+    }
+
+    pub fn message(&self) -> String {
+        if self.report_succeeded {
+            return format!("succeeded after {} attempt(s) in {} ms", self.report_attempts, self.report_elapsed_ms);
+        }
+        return format!("failed after {} attempt(s) in {} ms: {}", self.report_attempts, self.report_elapsed_ms, self.report_last_error);
+    }
+}
+
+// Why an element can or cannot be clicked right now.
+pub struct Actionability {
+    act_visible: bool,
+    act_in_viewport: bool,
+    act_enabled: bool,
+    act_covered: bool,
+    act_covering: String,
+    act_reason: String,
+}
+
+impl Actionability {
+    pub fn is_visible(&self) -> bool { return self.act_visible; }
+    pub fn is_in_viewport(&self) -> bool { return self.act_in_viewport; }
+    pub fn is_enabled(&self) -> bool { return self.act_enabled; }
+    pub fn is_covered(&self) -> bool { return self.act_covered; }
+    pub fn covering(&self) -> String { return self.act_covering.clone(); }
+    pub fn reason(&self) -> String { return self.act_reason.clone(); }
+
+    pub fn is_clickable(&self) -> bool {
+        return self.act_visible && self.act_in_viewport && self.act_enabled
+            && !self.act_covered && self.act_reason.trim().len() == 0;
+    }
+
+    pub fn why_not_clickable(&self) -> String {
+        if self.is_clickable() {
+            return "clickable".to_string();
+        }
+        if self.act_reason.trim().len() > 0 {
+            return self.act_reason.clone();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if !self.act_visible { parts.push("not visible".to_string()); }
+        if !self.act_in_viewport { parts.push("outside the viewport".to_string()); }
+        if !self.act_enabled { parts.push("disabled".to_string()); }
+        if self.act_covered {
+            let mut text = "covered by another element".to_string();
+            if self.act_covering.trim().len() > 0 {
+                text = text + " (" + self.act_covering.clone() + ")";
+            }
+            parts.push(text);
+        }
+        return str_utils::join(parts, "; ".to_string());
+    }
+}
+
+// A completed download and its file details.
+pub struct Download {
+    download_path: String,
+    download_name: String,
+    download_size: i64,
+    download_complete: bool,
+}
+
+impl Download {
+    pub fn path(&self) -> String { return self.download_path.clone(); }
+    pub fn name(&self) -> String { return self.download_name.clone(); }
+    pub fn size(&self) -> i64 { return self.download_size; }
+    pub fn is_complete(&self) -> bool { return self.download_complete; }
+}
+
+// A summary of a saved session file.
+pub struct SessionInfo {
+    session_version: i64,
+    session_format: String,
+    session_origins: Vec<String>,
+    session_cookie_count: i64,
+    session_local_count: i64,
+    session_session_count: i64,
+    session_page_count: i64,
+}
+
+impl SessionInfo {
+    pub fn version(&self) -> i64 { return self.session_version; }
+    pub fn format(&self) -> String { return self.session_format.clone(); }
+    pub fn origins(&self) -> Vec<String> { return self.session_origins.clone(); }
+    pub fn cookie_count(&self) -> i64 { return self.session_cookie_count; }
+    pub fn local_storage_count(&self) -> i64 { return self.session_local_count; }
+    pub fn session_storage_count(&self) -> i64 { return self.session_session_count; }
+    pub fn page_count(&self) -> i64 { return self.session_page_count; }
+
+    pub fn summary(&self) -> String {
+        return format!(
+            "format={} version={} pages={} origins={} cookies={} localStorage={} sessionStorage={}",
+            self.session_format, self.session_version, self.session_page_count,
+            self.session_origins.len(), self.session_cookie_count,
+            self.session_local_count, self.session_session_count
+        );
+    }
+}
+
+// Files written by one diagnostics bundle call.
+pub struct DiagnosticsBundle {
+    bundle_dir: String,
+    bundle_prefix: String,
+    bundle_url: String,
+    bundle_title: String,
+    bundle_screenshot: String,
+    bundle_html: String,
+    bundle_state: String,
+    bundle_aria: String,
+    bundle_console: String,
+    bundle_performance: String,
+    bundle_actions: String,
+    bundle_errors: Vec<String>,
+}
+
+impl DiagnosticsBundle {
+    pub fn directory(&self) -> String { return self.bundle_dir.clone(); }
+    pub fn prefix(&self) -> String { return self.bundle_prefix.clone(); }
+    pub fn url(&self) -> String { return self.bundle_url.clone(); }
+    pub fn title(&self) -> String { return self.bundle_title.clone(); }
+    pub fn screenshot_path(&self) -> String { return self.bundle_screenshot.clone(); }
+    pub fn html_path(&self) -> String { return self.bundle_html.clone(); }
+    pub fn state_path(&self) -> String { return self.bundle_state.clone(); }
+    pub fn aria_path(&self) -> String { return self.bundle_aria.clone(); }
+    pub fn console_path(&self) -> String { return self.bundle_console.clone(); }
+    pub fn performance_path(&self) -> String { return self.bundle_performance.clone(); }
+    pub fn actions_path(&self) -> String { return self.bundle_actions.clone(); }
+    pub fn errors(&self) -> Vec<String> { return self.bundle_errors.clone(); }
+
+    pub fn files(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        out.push(self.bundle_screenshot.clone());
+        out.push(self.bundle_html.clone());
+        out.push(self.bundle_state.clone());
+        out.push(self.bundle_aria.clone());
+        out.push(self.bundle_console.clone());
+        out.push(self.bundle_performance.clone());
+        out.push(self.bundle_actions.clone());
+        return out;
+    }
+
+    pub fn summary(&self) -> String {
+        return format!(
+            "diagnostics prefix={} url={} title={} files={} errors={}",
+            self.bundle_prefix, self.bundle_url, self.bundle_title,
+            self.files().len(), self.bundle_errors.len()
+        );
+    }
+}
+
+// A small reusable pool of browser instances. Release resets cookies and web
+// storage, returns the current tab to about:blank, and reuses the browser.
+pub struct BrowserPool {
+    pool_config: BrowserConfig,
+    pool_idle: Vec<Browser>,
+    pool_max_size: i64,
+    pool_created: i64,
+    pool_checked_out: i64,
+}
+
+impl BrowserPool {
+    pub fn checkout(&mut self) -> Result<Browser, String> {
+        if self.pool_idle.len() > 0 {
+            let maybe = self.pool_idle.pop();
+            let browser = maybe.unwrap();
+            self.pool_checked_out = self.pool_checked_out + 1;
+            return Ok(browser);
+        }
+        let opened = Browser::open(self.pool_config.copy())?;
+        self.pool_created = self.pool_created + 1;
+        self.pool_checked_out = self.pool_checked_out + 1;
+        return Ok(opened);
+    }
+
+    pub fn release(&mut self, browser: Browser) -> Result<(), String> {
+        if self.pool_checked_out > 0 {
+            self.pool_checked_out = self.pool_checked_out - 1;
+        }
+        match sl_reset_browser(&browser) {
+            Ok(_) => {
+                if self.pool_idle.len() < self.pool_max_size {
+                    self.pool_idle.push(browser.clone());
+                } else {
+                    let ignored = browser.close_browser();
+                }
+                return Ok(());
+            }
+            Err(problem) => {
+                let ignored = browser.close_browser();
+                return Err(problem);
+            }
+        }
+    }
+
+    pub fn close_all(&mut self) -> Result<(), String> {
+        while self.pool_idle.len() > 0 {
+            let maybe = self.pool_idle.pop();
+            let browser = maybe.unwrap();
+            let ignored = browser.close_browser();
+        }
+        self.pool_checked_out = 0;
+        return Ok(());
+    }
+
+    pub fn idle_count(&self) -> i64 { return self.pool_idle.len() as i64; }
+    pub fn max_size(&self) -> i64 { return self.pool_max_size; }
+    pub fn created_count(&self) -> i64 { return self.pool_created; }
+    pub fn checked_out_count(&self) -> i64 { return self.pool_checked_out; }
+}
+
 // Undo `sl_json_escape`-style field escaping used by the cookie seam for
 // backslash, tab, newline and carriage return.
 fn sl_unescape_field(text: String) -> String {
@@ -607,6 +1065,10 @@ impl By {
         return By { strategy: "text_exact".to_string(), value: value };
     }
 
+    pub fn text_matches(pattern: String) -> By {
+        return By { strategy: "text_matches".to_string(), value: pattern };
+    }
+
     // Accessible role plus accessible name, separated by a tab in the value.
     pub fn role_name(role: String, name: String) -> By {
         return By {
@@ -669,6 +1131,9 @@ impl By {
         }
         if key == "text" || key == "text_exact" {
             return Ok(By::text(value.clone()));
+        }
+        if key == "text_matches" {
+            return Ok(By::text_matches(value.clone()));
         }
         if key == "role_name" {
             let tab = str_utils::find_char_index(value.clone(), "\t".to_string());
@@ -776,6 +1241,32 @@ impl BrowserConfig {
             mobile_device: None,
             unhandled_prompt: "".to_string(),
         }
+    }
+
+    pub fn copy(&self) -> BrowserConfig {
+        return BrowserConfig {
+            browser_kind: self.browser_kind.clone(),
+            headless: self.headless,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            timeout_sec: self.timeout_sec,
+            proxy: self.proxy.clone(),
+            user_agent: self.user_agent.clone(),
+            download_dir: self.download_dir.clone(),
+            args: self.args.clone(),
+            page_load_strategy: self.page_load_strategy.clone(),
+            implicit_wait_ms: self.implicit_wait_ms,
+            strict_file_interactability: self.strict_file_interactability,
+            insecure_certs: self.insecure_certs,
+            incognito: self.incognito,
+            language: self.language.clone(),
+            binary_path: self.binary_path.clone(),
+            debugger_address: self.debugger_address.clone(),
+            disable_images: self.disable_images,
+            profile: self.profile.clone(),
+            mobile_device: self.mobile_device.clone(),
+            unhandled_prompt: self.unhandled_prompt.clone(),
+        };
     }
 
     pub fn with_headless(&self, value: bool) -> BrowserConfig {
@@ -3870,7 +4361,7 @@ impl Browser {
             }
             entries = entries + "{\"url\":" + sl_json_escape(target.clone()) + ",\"snapshot\":" + sl_json_escape(snapshot) + "}";
         }
-        let body = "{\"format\":\"polyglot-session-multi\",\"pages\":[" + entries + "]}";
+        let body = "{\"format\":\"polyglot-session-multi\",\"version\":1,\"pages\":[" + entries + "]}";
         return __selenium_write_private(cleaned, body);
     }
 
@@ -3882,6 +4373,7 @@ impl Browser {
         if cleaned.len() == 0 {
             return Err("invalid: the session path is empty".to_string());
         }
+        let _validated = inspect_session(cleaned.clone())?;
         let text = fs::read_text(cleaned)?;
         let document = json_text::parse(text.clone())?;
         let pages = json_text::get(document.clone(), "pages".to_string());
@@ -3972,6 +4464,524 @@ impl Browser {
         let html = self.get_html().unwrap_or("".to_string());
         let snippet = if html.len() > 240 { str_utils::char_slice(html, 0, 240) } else { html };
         return format!("{}\nurl: {}\ntitle: {}\nsnippet: {}", problem, url, title, snippet);
+    }
+
+    // -- support matrix, deadlines, retry reports and diagnostics -------------
+    pub fn feature_support(&self, feature: String) -> String {
+        return support_level(self.browser_kind.clone(), feature);
+    }
+
+    pub fn wait_for_css_until(&self, selector: String, until: Deadline) -> Result<Element, String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the css selector is empty".to_string());
+        }
+        let remaining = until.remaining_ms();
+        if remaining <= 0 {
+            return Err("timeout: the deadline expired before the lookup".to_string());
+        }
+        let element_handle = __selenium_wait_css(self.slot, cleaned.clone(), remaining)?;
+        let secs = if remaining < 1000 { 1 } else { (remaining + 999) / 1000 };
+        return Ok(Element {
+            slot: element_handle,
+            selector: cleaned,
+            strategy: "css".to_string(),
+            timeout_sec: secs,
+        });
+    }
+
+    pub fn wait_for_css_visible_until(&self, selector: String, until: Deadline) -> Result<Element, String> {
+        let cleaned = selector.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the css selector is empty".to_string());
+        }
+        let remaining = until.remaining_ms();
+        if remaining <= 0 {
+            return Err("timeout: the deadline expired before the lookup".to_string());
+        }
+        let element_handle = __selenium_wait_css_condition(
+            self.slot, cleaned.clone(), "visible".to_string(), remaining,
+        )?;
+        let secs = if remaining < 1000 { 1 } else { (remaining + 999) / 1000 };
+        return Ok(Element {
+            slot: element_handle,
+            selector: cleaned,
+            strategy: "css".to_string(),
+            timeout_sec: secs,
+        });
+    }
+
+    pub fn wait_for_url_contains_until(&self, fragment: String, until: Deadline) -> Result<(), String> {
+        let cleaned = fragment.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the url fragment is empty".to_string());
+        }
+        let remaining = until.remaining_ms();
+        if remaining <= 0 {
+            return Err("timeout: the deadline expired before the wait".to_string());
+        }
+        return __selenium_wait_url(self.slot, cleaned, remaining);
+    }
+
+    pub fn wait_for_title_contains_until(&self, fragment: String, until: Deadline) -> Result<(), String> {
+        let cleaned = fragment.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the title fragment is empty".to_string());
+        }
+        let remaining = until.remaining_ms();
+        if remaining <= 0 {
+            return Err("timeout: the deadline expired before the wait".to_string());
+        }
+        return __selenium_wait_title(self.slot, cleaned, remaining);
+    }
+
+    pub fn wait_for_js_true_until(
+        &self,
+        script: String,
+        args: Option<Vec<String>>,
+        until: Deadline,
+    ) -> Result<(), String> {
+        if script.trim().len() == 0 {
+            return Err("invalid: the script is empty".to_string());
+        }
+        let mut last = "no result".to_string();
+        while until.remaining_ms() > 0 {
+            let passed: Vec<String> = match args.clone() {
+                Some(values) => values,
+                None => Vec::new(),
+            };
+            match self.execute_js(script.clone(), Some(passed)) {
+                Ok(text) => {
+                    let verdict = sl_lower(text.trim().to_string());
+                    if verdict == "true" || verdict == "1" {
+                        return Ok(());
+                    }
+                    if text.trim().len() == 0 {
+                        last = "(empty)".to_string();
+                    } else {
+                        last = str_utils::truncate_chars(text, 200);
+                    }
+                }
+                Err(error) => {
+                    last = error;
+                }
+            }
+            let left = until.remaining_ms();
+            if left <= 0 {
+                break;
+            }
+            let nap = if left < 100 { left } else { 100 };
+            time::sleep_blocking_ms(nap);
+        }
+        return Err(format!("timeout: script never returned true; last result: {}", last));
+    }
+
+    pub fn find_retry_until(
+        &self,
+        by: By,
+        attempts: i64,
+        until: Deadline,
+    ) -> Result<Element, String> {
+        if attempts <= 0 {
+            return Err("invalid: attempts must be positive".to_string());
+        }
+        let strategy = by.strategy_name();
+        let value = by.selector_value();
+        let mut attempt: i64 = 0;
+        let mut delay: i64 = 100;
+        let mut last = "".to_string();
+        while attempt < attempts {
+            if until.remaining_ms() <= 0 {
+                return Err(format!("timeout: find_retry ran out of time after {} attempt(s); last error: {}", attempt, last));
+            }
+            attempt = attempt + 1;
+            let next_by = By::from_name(strategy.clone(), value.clone())?;
+            match sl_find(self.slot, next_by, 1) {
+                Ok(found) => return Ok(found),
+                Err(error) => {
+                    last = error.clone();
+                    if !is_retryable_error(error_kind(error)) {
+                        return Err(last.clone());
+                    }
+                }
+            }
+            if attempt >= attempts || until.remaining_ms() <= 0 {
+                break;
+            }
+            let left = until.remaining_ms();
+            let nap = if delay < left { delay } else { left };
+            time::sleep_blocking_ms(nap);
+            delay = delay * 2;
+            if delay > 1000 { delay = 1000; }
+        }
+        return Err(format!("timeout: find_retry gave up after {} attempt(s); last error: {}", attempt, last));
+    }
+
+    pub fn retry_action_until(
+        &self,
+        by: By,
+        attempts: i64,
+        until: Deadline,
+        op: fn(Element) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if attempts <= 0 {
+            return Err("invalid: attempts must be positive".to_string());
+        }
+        let strategy = by.strategy_name();
+        let value = by.selector_value();
+        let mut attempt: i64 = 0;
+        let mut delay: i64 = 100;
+        let mut last = "".to_string();
+        while attempt < attempts {
+            if until.remaining_ms() <= 0 {
+                return Err(format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt, last));
+            }
+            attempt = attempt + 1;
+            let next_by = By::from_name(strategy.clone(), value.clone())?;
+            let looked = sl_find(self.slot, next_by, 1);
+            if looked.is_ok() {
+                let element = looked.unwrap();
+                let acted = op(element);
+                if acted.is_ok() {
+                    return Ok(());
+                }
+                let error = acted.unwrap_err();
+                last = error.clone();
+                if !is_retryable_error(error_kind(error)) {
+                    return Err(last.clone());
+                }
+            } else {
+                let error = looked.unwrap_err();
+                last = error.clone();
+                if !is_retryable_error(error_kind(error)) {
+                    return Err(last.clone());
+                }
+            }
+            if attempt >= attempts || until.remaining_ms() <= 0 {
+                break;
+            }
+            let left = until.remaining_ms();
+            let nap = if delay < left { delay } else { left };
+            time::sleep_blocking_ms(nap);
+            delay = delay * 2;
+            if delay > 1000 { delay = 1000; }
+        }
+        return Err(format!("timeout: retry_action gave up after {} attempt(s); last error: {}", attempt, last));
+    }
+
+    // Run an action with a policy and return a report whether it worked or not.
+    pub fn retry_action_report(
+        &self,
+        by: By,
+        policy: RetryPolicy,
+        op: fn(Element) -> Result<(), String>,
+    ) -> Result<RetryReport, String> {
+        let _checked = sl_check_retry_policy(&policy)?;
+        let started = time::now_ms();
+        let deadline_ms = started + policy.total_sec() * 1000;
+        let strategy = by.strategy_name();
+        let value = by.selector_value();
+        let mut attempt: i64 = 0;
+        let mut delay: i64 = policy.initial_delay_ms();
+        let mut last = "".to_string();
+        let mut succeeded = false;
+        while attempt < policy.max_attempts() {
+            if attempt > 0 && time::now_ms() >= deadline_ms {
+                break;
+            }
+            attempt = attempt + 1;
+            let next_by = By::from_name(strategy.clone(), value.clone())?;
+            let looked = sl_find(self.slot, next_by, 1);
+            let mut stop = false;
+            if looked.is_ok() {
+                let element = looked.unwrap();
+                let acted = op(element);
+                if acted.is_ok() {
+                    succeeded = true;
+                    last = "".to_string();
+                    stop = true;
+                } else {
+                    let error = acted.unwrap_err();
+                    last = error.clone();
+                    if !is_retryable_error(error_kind(error)) {
+                        stop = true;
+                    }
+                }
+            } else {
+                let error = looked.unwrap_err();
+                last = error.clone();
+                if !is_retryable_error(error_kind(error)) {
+                    stop = true;
+                }
+            }
+            if stop {
+                break;
+            }
+            if attempt >= policy.max_attempts() {
+                last = format!("timeout: retry_action gave up after {} attempt(s); last error: {}", attempt, last);
+                break;
+            }
+            let remaining = deadline_ms - time::now_ms();
+            if remaining <= 0 {
+                last = format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt, last);
+                break;
+            }
+            let wait_ms = if delay < remaining { delay } else { remaining };
+            if wait_ms > 0 {
+                time::sleep_blocking_ms(wait_ms);
+            }
+            delay = delay * 2;
+            if delay > policy.max_delay_ms() {
+                delay = policy.max_delay_ms();
+            }
+        }
+        return Ok(RetryReport {
+            report_succeeded: succeeded,
+            report_attempts: attempt,
+            report_last_error: last,
+            report_elapsed_ms: time::now_ms() - started,
+        });
+    }
+
+    pub fn retry_action_with_policy(
+        &self,
+        by: By,
+        policy: RetryPolicy,
+        op: fn(Element) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let report = self.retry_action_report(by, policy, op)?;
+        if report.succeeded() {
+            return Ok(());
+        }
+        return Err(report.last_error());
+    }
+
+    // Write a diagnostic bundle to `dir`: screenshot, page source, ARIA snapshot,
+    // state, console log, performance log and recent actions. A part that cannot
+    // be read is recorded in the state file and does not stop the other parts.
+    pub fn diagnostics_bundle(&self, dir: String, prefix: String) -> Result<DiagnosticsBundle, String> {
+        let base = dir.trim().to_string();
+        if base.len() == 0 {
+            return Err("invalid: the diagnostics directory is empty".to_string());
+        }
+        let mut tag = prefix.trim().to_string();
+        if tag.len() == 0 {
+            tag = "failure".to_string();
+        }
+        if !fs::is_dir(base.clone()) {
+            let created = fs::create_dir(base.clone());
+            if created.is_err() && !fs::is_dir(base.clone()) {
+                return Err("element: could not create the diagnostics directory".to_string());
+            }
+        }
+        let mut errors: Vec<String> = Vec::new();
+        let url = match self.current_url() {
+            Ok(value) => value,
+            Err(problem) => {
+                errors.push(format!("url: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let title = match self.get_title() {
+            Ok(value) => value,
+            Err(problem) => {
+                errors.push(format!("title: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let html = match self.get_html() {
+            Ok(value) => value,
+            Err(problem) => {
+                errors.push(format!("html: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let aria = match self.aria_snapshot() {
+            Ok(lines) => str_utils::join(lines, "\n".to_string()),
+            Err(problem) => {
+                errors.push(format!("aria: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let console = match self.get_console_log() {
+            Ok(lines) => str_utils::join(lines, "\n".to_string()),
+            Err(problem) => {
+                errors.push(format!("console: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let performance = match self.get_performance_log() {
+            Ok(lines) => str_utils::join(lines, "\n".to_string()),
+            Err(problem) => {
+                errors.push(format!("performance: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let actions = match self.recent_actions(100) {
+            Ok(lines) => str_utils::join(lines, "\n".to_string()),
+            Err(problem) => {
+                errors.push(format!("actions: {}", problem));
+                format!("unavailable ({})", error_kind(problem))
+            }
+        };
+        let screenshot_path = sl_join_path(base.clone(), tag.clone() + "-screenshot.png");
+        let html_path = sl_join_path(base.clone(), tag.clone() + "-page.html");
+        let state_path = sl_join_path(base.clone(), tag.clone() + "-state.txt");
+        let aria_path = sl_join_path(base.clone(), tag.clone() + "-aria.txt");
+        let console_path = sl_join_path(base.clone(), tag.clone() + "-console.log");
+        let performance_path = sl_join_path(base.clone(), tag.clone() + "-performance.log");
+        let actions_path = sl_join_path(base.clone(), tag.clone() + "-actions.log");
+        match self.screenshot_to_file(screenshot_path.clone()) {
+            Ok(_) => {}
+            Err(problem) => { errors.push(format!("screenshot: {}", problem)); }
+        }
+        let _ignored = __selenium_write_private(html_path.clone(), html)?;
+        let _ignored = __selenium_write_private(aria_path.clone(), aria)?;
+        let _ignored = __selenium_write_private(console_path.clone(), console)?;
+        let _ignored = __selenium_write_private(performance_path.clone(), performance)?;
+        let _ignored = __selenium_write_private(actions_path.clone(), actions)?;
+        let mut state = format!("url: {}\ntitle: {}\ntimestamp_ms: {}\n{}\n", url, title, time::now_ms(), self.debug_state());
+        if errors.len() > 0 {
+            state = state + "errors:\n" + str_utils::join(errors.clone(), "\n".to_string()) + "\n";
+        }
+        let _ignored = __selenium_write_private(state_path.clone(), state)?;
+        return Ok(DiagnosticsBundle {
+            bundle_dir: base,
+            bundle_prefix: tag,
+            bundle_url: url,
+            bundle_title: title,
+            bundle_screenshot: screenshot_path,
+            bundle_html: html_path,
+            bundle_state: state_path,
+            bundle_aria: aria_path,
+            bundle_console: console_path,
+            bundle_performance: performance_path,
+            bundle_actions: actions_path,
+            bundle_errors: errors,
+        });
+    }
+
+    // Keyboard helpers: press and release one key, or hold a modifier around it.
+    pub fn press_key(&self, key: String) -> Result<(), String> {
+        let cleaned = key.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the key is empty".to_string());
+        }
+        self.key_down(cleaned.clone())?;
+        return self.key_up(cleaned);
+    }
+
+    pub fn shortcut(&self, modifier: String, key: String) -> Result<(), String> {
+        let held = modifier.trim().to_string();
+        let cleaned = key.trim().to_string();
+        if held.len() == 0 {
+            return Err("invalid: the modifier key is empty".to_string());
+        }
+        if cleaned.len() == 0 {
+            return Err("invalid: the key is empty".to_string());
+        }
+        self.key_down(held.clone())?;
+        let pressed = self.press_key(cleaned);
+        let released = self.key_up(held);
+        match pressed {
+            Ok(_) => return released,
+            Err(problem) => return Err(problem),
+        }
+    }
+
+    // Wait for one file and return its details after its size stops changing.
+    pub fn wait_for_download_result(&self, path: String, timeout_sec: i64) -> Result<Download, String> {
+        let cleaned = path.trim().to_string();
+        if cleaned.len() == 0 {
+            return Err("invalid: the download path is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        let mut last_size: i64 = -1;
+        while elapsed < deadline {
+            if fs::is_file(cleaned.clone()) {
+                let size = fs::metadata_size(cleaned.clone()).unwrap_or(0);
+                if last_size >= 0 && size == last_size {
+                    return Ok(Download {
+                        download_path: cleaned.clone(),
+                        download_name: sl_download_name(cleaned.clone()),
+                        download_size: size,
+                        download_complete: true,
+                    });
+                }
+                last_size = size;
+            } else {
+                last_size = -1;
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: the download did not appear or did not finish".to_string());
+    }
+
+    // Wait for a new file to appear in a directory and finish writing.
+    pub fn wait_for_new_download(&self, dir: String, timeout_sec: i64) -> Result<Download, String> {
+        let base = dir.trim().to_string();
+        if base.len() == 0 {
+            return Err("invalid: the download directory is empty".to_string());
+        }
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        let baseline = __selenium_list_dir(self.slot, base.clone())?;
+        let deadline = timeout_sec * 1000;
+        let mut elapsed: i64 = 0;
+        let mut candidate = "".to_string();
+        let mut last_size: i64 = -1;
+        while elapsed < deadline {
+            let names = __selenium_list_dir(self.slot, base.clone())?;
+            let mut newest = "".to_string();
+            for name in names {
+                if sl_name_in(baseline.clone(), name.clone()) {
+                    continue;
+                }
+                if sl_ends_with(name.clone(), ".crdownload".to_string())
+                    || sl_ends_with(name.clone(), ".tmp".to_string())
+                {
+                    continue;
+                }
+                if newest.len() == 0 {
+                    newest = name;
+                }
+            }
+            if newest.len() == 0 {
+                candidate = "".to_string();
+                last_size = -1;
+            } else {
+                let path = sl_join_path(base.clone(), newest.clone());
+                if newest != candidate {
+                    candidate = newest.clone();
+                    last_size = -1;
+                }
+                if fs::is_file(path.clone()) {
+                    let size = fs::metadata_size(path.clone()).unwrap_or(0);
+                    if last_size >= 0 && size == last_size {
+                        return Ok(Download {
+                            download_path: path,
+                            download_name: newest,
+                            download_size: size,
+                            download_complete: true,
+                        });
+                    }
+                    last_size = size;
+                }
+            }
+            time::sleep_blocking_ms(100);
+            elapsed = elapsed + 100;
+        }
+        return Err("timeout: no new download appeared or finished".to_string());
+    }
+
+    pub fn session_info(&self, path: String) -> Result<SessionInfo, String> {
+        return inspect_session(path);
     }
 }
 
@@ -4473,6 +5483,112 @@ impl Element {
         };
         return format!("<{} {}={}>", tag, self.strategy, self.selector);
     }
+
+    // Explain why this element can or cannot be clicked right now.
+    pub fn actionability(&self) -> Result<Actionability, String> {
+        let text = __selenium_actionability(self.slot)?;
+        return Ok(sl_actionability_from_text(text));
+    }
+
+    pub fn why_not_clickable(&self) -> Result<String, String> {
+        let state = self.actionability()?;
+        return Ok(state.why_not_clickable());
+    }
+
+    // Wait for the element to become clickable, then click it. The loop shares
+    // one deadline between actionability checks and click retries.
+    pub fn click_when_ready(&self, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = time::now_ms() + timeout_sec * 1000;
+        let mut last = "".to_string();
+        while time::now_ms() < deadline {
+            let checked = self.actionability();
+            if checked.is_ok() {
+                let state = checked.unwrap();
+                if state.is_clickable() {
+                    let clicked = self.click();
+                    if clicked.is_ok() {
+                        return Ok(());
+                    }
+                    let problem = clicked.unwrap_err();
+                    last = problem.clone();
+                    if !is_retryable_error(error_kind(problem)) {
+                        return Err(last.clone());
+                    }
+                } else {
+                    last = state.why_not_clickable();
+                }
+            } else {
+                let problem = checked.unwrap_err();
+                if error_kind(problem.clone()) == "detached" {
+                    return Err(problem);
+                }
+                last = problem;
+            }
+            let left = deadline - time::now_ms();
+            if left <= 0 {
+                break;
+            }
+            let nap = if left < 100 { left } else { 100 };
+            time::sleep_blocking_ms(nap);
+        }
+        if last.len() == 0 {
+            last = "not clickable".to_string();
+        }
+        return Err(format!("timeout: element was not clickable within {} seconds: {}", timeout_sec, last));
+    }
+
+    // Wait for actionability, then type into the element.
+    pub fn type_when_ready(&self, text: String, timeout_sec: i64) -> Result<(), String> {
+        if timeout_sec <= 0 {
+            return Err("invalid: the timeout must be a positive number of seconds".to_string());
+        }
+        if timeout_sec > SL_MAX_TIMEOUT_SEC {
+            return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
+        }
+        let deadline = time::now_ms() + timeout_sec * 1000;
+        let mut last = "".to_string();
+        while time::now_ms() < deadline {
+            let checked = self.actionability();
+            if checked.is_ok() {
+                let state = checked.unwrap();
+                if state.is_clickable() {
+                    let typed = self.type_text(text.clone());
+                    if typed.is_ok() {
+                        return Ok(());
+                    }
+                    let problem = typed.unwrap_err();
+                    last = problem.clone();
+                    if !is_retryable_error(error_kind(problem)) {
+                        return Err(last.clone());
+                    }
+                } else {
+                    last = state.why_not_clickable();
+                }
+            } else {
+                let problem = checked.unwrap_err();
+                if error_kind(problem.clone()) == "detached" {
+                    return Err(problem);
+                }
+                last = problem;
+            }
+            let left = deadline - time::now_ms();
+            if left <= 0 {
+                break;
+            }
+            let nap = if left < 100 { left } else { 100 };
+            time::sleep_blocking_ms(nap);
+        }
+        if last.len() == 0 {
+            last = "not actionable".to_string();
+        }
+        return Err(format!("timeout: element was not ready within {} seconds: {}", timeout_sec, last));
+    }
 }
 
 // -- alerts, frames and windows -------------------------------------------
@@ -4829,7 +5945,7 @@ fn sl_session_snapshot(browser: &Browser) -> Result<String, String> {
         args.push(cookie.expiry_sec().to_string());
         args.push(cookie.same_site());
     }
-    let script = "var out={origin:location.origin,cookies:[],localStorage:{},sessionStorage:{}};for(var i=0;i+7<arguments.length;i+=8){out.cookies.push({name:arguments[i],value:arguments[i+1],domain:arguments[i+2],path:arguments[i+3],secure:arguments[i+4]==='true',httpOnly:arguments[i+5]==='true',expiry:Number(arguments[i+6]),sameSite:arguments[i+7]});}for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
+    let script = "var out={version:1,origin:location.origin,cookies:[],localStorage:{},sessionStorage:{}};for(var i=0;i+7<arguments.length;i+=8){out.cookies.push({name:arguments[i],value:arguments[i+1],domain:arguments[i+2],path:arguments[i+3],secure:arguments[i+4]==='true',httpOnly:arguments[i+5]==='true',expiry:Number(arguments[i+6]),sameSite:arguments[i+7]});}for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k);}for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);out.sessionStorage[k]=sessionStorage.getItem(k);}return JSON.stringify(out);".to_string();
     return browser.execute_js(script, Some(args));
 }
 
@@ -4895,6 +6011,212 @@ fn sl_apply_session_snapshot(browser: &Browser, document: Json) -> Result<bool, 
     return Ok(true);
 }
 
+// -- shared helpers for new result types ----------------------------------
+
+fn sl_join_path(dir: String, name: String) -> String {
+    if str_utils::ends_with(dir.clone(), "/".to_string()) {
+        return dir + name;
+    }
+    return dir + "/" + name;
+}
+
+fn sl_ends_with(text: String, suffix: String) -> bool {
+    return str_utils::ends_with(text, suffix);
+}
+
+fn sl_name_in(names: Vec<String>, wanted: String) -> bool {
+    for item in names {
+        if item == wanted {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn sl_download_name(path: String) -> String {
+    let chars = path.chars();
+    let mut last: i64 = -1;
+    let mut index: i64 = 0;
+    while index < chars.len() as i64 {
+        if chars[index as usize] == '/' {
+            last = index;
+        }
+        index = index + 1;
+    }
+    if last < 0 {
+        return path;
+    }
+    return str_utils::char_slice(path, last + 1, chars.len() as i64);
+}
+
+fn sl_actionability_from_text(text: String) -> Actionability {
+    let fields = sl_split_tabs_keep(text);
+    let visible = if fields.len() > 0 { fields[0].trim() == "true" } else { false };
+    let in_viewport = if fields.len() > 1 { fields[1].trim() == "true" } else { false };
+    let enabled = if fields.len() > 2 { fields[2].trim() == "true" } else { false };
+    let covered = if fields.len() > 3 { fields[3].trim() == "true" } else { true };
+    let covering = if fields.len() > 4 { fields[4].clone() } else { String::new() };
+    let reason = if fields.len() > 5 { fields[5].clone() } else { String::new() };
+    return Actionability {
+        act_visible: visible,
+        act_in_viewport: in_viewport,
+        act_enabled: enabled,
+        act_covered: covered,
+        act_covering: covering,
+        act_reason: reason,
+    };
+}
+
+fn sl_reset_browser(browser: &Browser) -> Result<bool, String> {
+    browser.delete_all_cookies()?;
+    browser.clear_local_storage()?;
+    browser.clear_session_storage()?;
+    browser.navigate_to("about:blank".to_string())?;
+    return Ok(true);
+}
+
+fn sl_json_len(value: Option<Json>) -> i64 {
+    if value.is_none() {
+        return 0;
+    }
+    let inner: Json = value.unwrap();
+    let kind = json_text::value_name(inner.clone());
+    if kind == "array" {
+        let mut count: i64 = 0;
+        let mut more = true;
+        while more {
+            let maybe = json_text::at(inner.clone(), count);
+            if maybe.is_some() {
+                count = count + 1;
+            } else {
+                more = false;
+            }
+        }
+        return count;
+    }
+    if kind == "object" {
+        return json_text::keys(inner).len() as i64;
+    }
+    return 0;
+}
+
+struct SessionStats {
+    stat_version: i64,
+    stat_cookies: i64,
+    stat_local: i64,
+    stat_session: i64,
+    stat_origin: String,
+}
+
+fn sl_session_stats(document: Json) -> Result<SessionStats, String> {
+    let version = sl_json_opt_i64(Some(document.clone()), "version".to_string());
+    if version < 0 || version > 1 {
+        return Err(format!(
+            "invalid: unsupported session version {}; this module reads version 1",
+            version
+        ));
+    }
+    let items = sl_cookie_items(json_text::get(document.clone(), "cookies".to_string()))?;
+    for item in items.clone() {
+        let name = sl_json_opt_text(Some(item), "name".to_string());
+        if name.len() == 0 {
+            return Err("invalid: session file has a cookie with no name".to_string());
+        }
+    }
+    let local = sl_json_len(json_text::get(document.clone(), "localStorage".to_string()));
+    let session = sl_json_len(json_text::get(document.clone(), "sessionStorage".to_string()));
+    let origin = sl_json_opt_text(Some(document), "origin".to_string());
+    return Ok(SessionStats {
+        stat_version: version,
+        stat_cookies: items.len() as i64,
+        stat_local: local,
+        stat_session: session,
+        stat_origin: origin,
+    });
+}
+
+// Read and validate a saved session file without changing the browser. The
+// version is 0 for legacy files with no version field and 1 for current files.
+pub fn inspect_session(path: String) -> Result<SessionInfo, String> {
+    let cleaned = path.trim().to_string();
+    if cleaned.len() == 0 {
+        return Err("invalid: the session path is empty".to_string());
+    }
+    let text = fs::read_text(cleaned)?;
+    let document = json_text::parse(text)?;
+    let pages = json_text::get(document.clone(), "pages".to_string());
+    match pages {
+        Some(value) => {
+            if json_text::value_name(value.clone()) == "array" {
+                let top_version = sl_json_opt_i64(Some(document.clone()), "version".to_string());
+                if top_version < 0 || top_version > 1 {
+                    return Err(format!(
+                        "invalid: unsupported session version {}; this module reads version 1",
+                        top_version
+                    ));
+                }
+                let mut origins: Vec<String> = Vec::new();
+                let mut cookies: i64 = 0;
+                let mut local: i64 = 0;
+                let mut session: i64 = 0;
+                let mut count: i64 = 0;
+                let mut more = true;
+                while more {
+                    let maybe = json_text::at(value.clone(), count);
+                    if maybe.is_none() {
+                        more = false;
+                        continue;
+                    }
+                    let page = maybe.unwrap();
+                    let url = sl_json_opt_text(Some(page.clone()), "url".to_string());
+                    let snapshot = sl_json_opt_text(Some(page), "snapshot".to_string());
+                    if url.trim().len() == 0 || snapshot.trim().len() == 0 {
+                        return Err("invalid: a session page entry is incomplete".to_string());
+                    }
+                    let inner = json_text::parse(snapshot)?;
+                    let stats = sl_session_stats(inner)?;
+                    cookies = cookies + stats.stat_cookies;
+                    local = local + stats.stat_local;
+                    session = session + stats.stat_session;
+                    if stats.stat_origin.trim().len() > 0 {
+                        origins.push(stats.stat_origin);
+                    } else {
+                        origins.push(sl_origin(url));
+                    }
+                    count = count + 1;
+                }
+                if count == 0 {
+                    return Err("invalid: the session file has no pages".to_string());
+                }
+                return Ok(SessionInfo {
+                    session_version: top_version,
+                    session_format: "polyglot-session-multi".to_string(),
+                    session_origins: origins,
+                    session_cookie_count: cookies,
+                    session_local_count: local,
+                    session_session_count: session,
+                    session_page_count: count,
+                });
+            }
+        }
+        None => {}
+    }
+    let stats = sl_session_stats(document)?;
+    let mut origins: Vec<String> = Vec::new();
+    if stats.stat_origin.trim().len() > 0 {
+        origins.push(stats.stat_origin);
+    }
+    return Ok(SessionInfo {
+        session_version: stats.stat_version,
+        session_format: "single".to_string(),
+        session_origins: origins,
+        session_cookie_count: stats.stat_cookies,
+        session_local_count: stats.stat_local,
+        session_session_count: stats.stat_session,
+        session_page_count: 1,
+    });
+}
+
 // -- convenience ----------------------------------------------------------
 
 // Build lookup values from outside this module. A three-segment path such as
@@ -4910,6 +6232,10 @@ pub fn by_shadow(value: String) -> By {
 
 pub fn by_text(value: String) -> By {
     return By::text(value);
+}
+
+pub fn by_text_matches(pattern: String) -> By {
+    return By::text_matches(pattern);
 }
 
 pub fn by_role(value: String) -> By {
@@ -4946,6 +6272,26 @@ pub fn open_with_config(config: BrowserConfig) -> Result<Browser, String> {
 // path, which does not resolve today, so the constructor is exposed here.
 pub fn action_chain(browser: &Browser) -> ActionChain {
     return ActionChain::new(browser);
+}
+
+// Create a browser pool. The config is copied, so later changes to the original
+// config do not change browsers the pool opens. A failed release closes the
+// browser instead of returning it to the pool.
+pub fn browser_pool(config: BrowserConfig, max_size: i64) -> Result<BrowserPool, String> {
+    if max_size <= 0 {
+        return Err("invalid: the pool size must be positive".to_string());
+    }
+    let kind = sl_lower(config.browser_kind.trim().to_string());
+    if !sl_is_supported(kind.clone()) {
+        return Err(format!("unsupported: unknown browser `{}`; use chrome, firefox or edge", kind));
+    }
+    return Ok(BrowserPool {
+        pool_config: config.copy(),
+        pool_idle: Vec::new(),
+        pool_max_size: max_size,
+        pool_created: 0,
+        pool_checked_out: 0,
+    });
 }
 
 pub fn new_action_chain(browser: &Browser) -> ActionChain {
@@ -5256,7 +6602,13 @@ fn sl_find_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Element, St
         return Err("timeout: no element matched the shadow locator".to_string());
     }
     if strategy == "text_matches" {
-        return Err("unsupported: text_matches is not available inside an element; use find_by_text_matches on the browser".to_string());
+        let element_handle = __selenium_find_by_text_matches_in(element_slot, value.clone(), timeout_sec * 1000)?;
+        return Ok(Element {
+            slot: element_handle,
+            selector: value.clone(),
+            strategy: "text_matches".to_string(),
+            timeout_sec: timeout_sec,
+        });
     }
     if strategy == "text_exact" {
         let literal = sl_xpath_literal_text(value.clone());
@@ -5291,7 +6643,8 @@ fn sl_find_all_in(element_slot: i64, by: By, timeout_sec: i64) -> Result<Vec<Ele
         return sl_find_shadow(element_slot, element_slot, value.clone(), timeout_sec, true);
     }
     if strategy == "text_matches" {
-        return Err("unsupported: text_matches is not available inside an element; use find_all_by_text_matches on the browser".to_string());
+        let handles = __selenium_find_all_by_text_matches_in(element_slot, value.clone(), timeout_sec * 1000)?;
+        return Ok(sl_elements_from_handles(handles, "text_matches".to_string(), value.clone(), timeout_sec));
     }
     if strategy == "text_exact" {
         let literal = sl_xpath_literal_text(value.clone());

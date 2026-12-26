@@ -257,10 +257,15 @@ jobs:
         run: python tools/release_gate.py --quick
 
   selenium-smoke:
-    name: Selenium smoke (real browser)
+    name: Selenium smoke (${{ matrix.browser }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox, edge]
     env:
       PYTHONFAULTHANDLER: "1"
+      SELENIUM_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@v5
 
@@ -269,10 +274,19 @@ jobs:
           python-version: "3.14"
 
       - name: Install Chromium and driver
+        if: matrix.browser == 'chrome'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends chromium-browser chromium-chromedriver
+
+      - name: Install Firefox
+        if: matrix.browser == 'firefox'
+        uses: browser-actions/setup-firefox@v1
+
+      - name: Install Edge
+        if: matrix.browser == 'edge'
+        uses: browser-actions/setup-edge@v1
 
       - name: Install package
         run: pip install -e ".[dev]"

@@ -204,6 +204,10 @@ class FakeBrowser:
     named_frames_switched: list[str] = field(default_factory=list)
     #: Blocked url pattern lists.
     blocked_urls: list[list[str]] = field(default_factory=list)
+    #: Actionability overrides keyed by element handle.
+    actionability: dict[int, dict[str, Any]] = field(default_factory=dict)
+    #: Directory listings: path -> queued listings; the last repeats.
+    dir_listings: dict[str, list[list[str]]] = field(default_factory=dict)
 
     # -- fault plumbing ---------------------------------------------------
 
@@ -339,6 +343,10 @@ class FakeBrowser:
             "switch_frame_name",
             "recent_actions",
             "block_urls",
+            "actionability",
+            "find_by_text_matches_in",
+            "find_all_by_text_matches_in",
+            "list_dir",
         }:
             raise ValueError(f"unsupported seam operation {operation!r}")
         self.faults.append((operation, kind))
@@ -1870,6 +1878,110 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
         fake.calls.append(("find_all_by_text_matches", handle, pattern, timeout_ms))
         return _find_text(handle, pattern, timeout_ms, True, False, True)
 
+    def _descendant_groups(element):
+        parent_selector = fake.handle_selectors.get(element, "")
+        groups = []
+        if parent_selector.startswith("shadow:"):
+            host_path = parent_selector[len("shadow:") :]
+            for selector, texts in fake.shadow_children.get(host_path, {}).items():
+                groups.append((f"{host_path} >>> {selector}", selector, texts))
+            return groups
+        prefix = f"{element}:"
+        for key, texts in fake.children.items():
+            if key.startswith(prefix):
+                selector = key[len(prefix) :]
+                groups.append((selector, selector, texts))
+        return groups
+
+    def _find_text_in(element, pattern, timeout_ms, all_elements):
+        fault = fake._take_fault(
+            "find_by_text_matches_in"
+            if not all_elements
+            else "find_all_by_text_matches_in"
+        )
+        if fault is not None:
+            return err(fault, f"no descendant matched {pattern!r}")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        try:
+            matcher = re.compile(str(pattern))
+        except re.error as failure:
+            return err(
+                "invalid", f"{pattern!r} is not a valid regular expression: {failure}"
+            )
+        matches = []
+        for handle_selector, selector, texts in _descendant_groups(element):
+            for body in texts:
+                if matcher.search(body):
+                    matches.append((handle_selector, selector, body))
+        if not matches:
+            return err("timeout", f"no descendant matched {pattern!r}")
+        handles = []
+        for handle_selector, selector, body in matches:
+            fake.group_next += 1
+            element_handle = 1000 + fake.group_next
+            fake.group_texts[element_handle] = body
+            fake.handle_selectors[element_handle] = handle_selector
+            handles.append(element_handle)
+            if not all_elements:
+                break
+        if all_elements:
+            return ok(handles)
+        return ok(handles[0])
+
+    def find_by_text_matches_in(element, pattern, timeout_ms):
+        fake.calls.append(("find_by_text_matches_in", element, pattern, timeout_ms))
+        return _find_text_in(element, pattern, timeout_ms, False)
+
+    def find_all_by_text_matches_in(element, pattern, timeout_ms):
+        fake.calls.append(("find_all_by_text_matches_in", element, pattern, timeout_ms))
+        return _find_text_in(element, pattern, timeout_ms, True)
+
+    def actionability(element):
+        fake.calls.append(("actionability", element))
+        fault = fake._take_fault("actionability")
+        if fault is not None:
+            return err(fault, "actionability refused")
+        if element not in fake.handle_selectors:
+            return err("detached", f"no open element for handle {element}")
+        meta = fake.actionability.get(element, {})
+        visible = bool(meta.get("visible", fake.displayed.get(element, True)))
+        in_viewport = bool(meta.get("in_viewport", True))
+        enabled = bool(meta.get("enabled", fake.enabled.get(element, True)))
+        covered = bool(meta.get("covered", False))
+        covering = str(meta.get("covering", ""))
+        reason = str(meta.get("reason", ""))
+        return ok(
+            "\t".join(
+                [
+                    "true" if visible else "false",
+                    "true" if in_viewport else "false",
+                    "true" if enabled else "false",
+                    "true" if covered else "false",
+                    covering,
+                    reason,
+                ]
+            )
+        )
+
+    def list_dir(handle, path):
+        fake.calls.append(("list_dir", handle, path))
+        fault = fake._take_fault("list_dir")
+        if fault is not None:
+            return err(fault, "list directory refused")
+        key = str(path)
+        queued = fake.dir_listings.get(key)
+        if queued:
+            if len(queued) > 1:
+                names = queued.pop(0)
+            else:
+                names = queued[0]
+            return ok(list(names))
+        target = Path(key)
+        if target.is_dir():
+            return ok(sorted(item.name for item in target.iterdir()))
+        return ok([])
+
     def accessible_name(element):
         fake.calls.append(("accessible_name", element))
         fault = fake._take_fault("accessible_name")
@@ -2012,6 +2124,10 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
     namespace["__selenium_switch_frame_name"] = switch_frame_name
     namespace["__selenium_recent_actions"] = recent_actions
     namespace["__selenium_block_urls"] = block_urls
+    namespace["__selenium_actionability"] = actionability
+    namespace["__selenium_find_by_text_matches_in"] = find_by_text_matches_in
+    namespace["__selenium_find_all_by_text_matches_in"] = find_all_by_text_matches_in
+    namespace["__selenium_list_dir"] = list_dir
     namespace["__selenium_get_pdf"] = get_pdf
     namespace["__selenium_log_types"] = log_types
     namespace["__selenium_get_log"] = get_log

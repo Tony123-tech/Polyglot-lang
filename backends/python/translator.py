@@ -4126,6 +4126,10 @@ _FS_HELPERS = frozenset(
         "__selenium_switch_frame_name",
         "__selenium_recent_actions",
         "__selenium_block_urls",
+        "__selenium_actionability",
+        "__selenium_find_by_text_matches_in",
+        "__selenium_find_all_by_text_matches_in",
+        "__selenium_list_dir",
     }
 )
 
@@ -20430,6 +20434,147 @@ def _host_selenium_find_all_by_text_matches(handle, pattern, timeout_ms):
     return _selenium_find_text_regex(handle, pattern, timeout_ms, True)
 
 
+_SELENIUM_TEXT_REGEX_IN_SCRIPT = r"""
+var root = arguments[0];
+var re = new RegExp(arguments[1]);
+var all = arguments[2];
+var nodes = root.querySelectorAll('*');
+var out = [];
+for (var i=0;i<nodes.length;i++){
+  var el=nodes[i];
+  var tag=(el.tagName||'').toLowerCase();
+  if(tag==='script'||tag==='style'||tag==='noscript') continue;
+  var text=(el.innerText||el.textContent||'').replace(/\s+/g,' ').trim();
+  if(!text || !re.test(text)) continue;
+  var child=false;
+  for(var c=0;c<el.children.length;c++){
+    var ce=el.children[c];
+    var ct=(ce.innerText||ce.textContent||'').replace(/\s+/g,' ').trim();
+    if(ct && re.test(ct)){ child=true; break; }
+  }
+  if(!child) out.push(el);
+}
+return all ? out : (out[0]||null);
+"""
+
+
+def _selenium_find_text_regex_in(element_handle, pattern, timeout_ms, all_elements):
+    import re as _re
+
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    cleaned = str(pattern).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the text pattern is empty")
+    try:
+        _re.compile(cleaned)
+    except _re.error as failure:
+        return _selenium_error(
+            "invalid", f"{pattern!r} is not a valid regular expression: {failure}"
+        )
+    imports = _selenium_wait_imports()
+    if imports is None:
+        return _selenium_error("not-installed", "selenium is unusable: import failed")
+    _Invalid, _TimeoutException, _Stale, _By, _EC, WebDriverWait = imports
+    seconds = max(int(timeout_ms), 1) / 1000.0
+    driver = owner["driver"]
+
+    def probe(_driver):
+        result = driver.execute_script(
+            _SELENIUM_TEXT_REGEX_IN_SCRIPT, element, cleaned, bool(all_elements)
+        )
+        if all_elements:
+            return result or False
+        return result if result else False
+
+    try:
+        found = WebDriverWait(driver, seconds).until(probe)
+    except Exception as failure:
+        return _selenium_find_error(imports, failure, cleaned, timeout_ms)
+    if all_elements:
+        return _Result.from_ok(_selenium_store_elements(owner, found))
+    _SELENIUM_NEXT_HANDLE[0] += 1
+    element_handle = _SELENIUM_NEXT_HANDLE[0]
+    owner["elements"][element_handle] = found
+    _selenium_trace(owner, f"find_text_matches_in {cleaned}")
+    return _Result.from_ok(element_handle)
+
+
+def _host_selenium_find_by_text_matches_in(element_handle, pattern, timeout_ms):
+    return _selenium_find_text_regex_in(element_handle, pattern, timeout_ms, False)
+
+
+def _host_selenium_find_all_by_text_matches_in(element_handle, pattern, timeout_ms):
+    return _selenium_find_text_regex_in(element_handle, pattern, timeout_ms, True)
+
+
+_SELENIUM_ACTIONABILITY_SCRIPT = r"""
+var el = arguments[0];
+var style = window.getComputedStyle(el);
+var r = el.getBoundingClientRect();
+var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+var visible = style.display !== 'none' && style.visibility !== 'hidden'
+  && r.width > 0 && r.height > 0
+  && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+var in_viewport = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+var enabled = !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+var covering = '';
+var covered = false;
+var reason = '';
+if (visible && in_viewport) {
+  var cx = r.left + r.width / 2;
+  var cy = r.top + r.height / 2;
+  if (cx >= 0 && cy >= 0 && cx < vw && cy < vh) {
+    var top = document.elementFromPoint(cx, cy);
+    if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+      covered = true;
+      covering = (top.tagName || '').toLowerCase();
+      if (top.id) covering += '#' + top.id;
+      else if (top.className && typeof top.className === 'string') {
+        var cls = top.className.trim().split(/\s+/);
+        if (cls.length && cls[0]) covering += '.' + cls[0];
+      }
+    }
+  }
+}
+if (!visible) reason = 'not visible';
+else if (!in_viewport) reason = 'outside the viewport';
+else if (!enabled) reason = 'disabled';
+else if (covered) reason = 'covered by ' + covering;
+return [visible ? 'true' : 'false', in_viewport ? 'true' : 'false',
+  enabled ? 'true' : 'false', covered ? 'true' : 'false', covering, reason].join('\t');
+"""
+
+
+def _host_selenium_actionability(element_handle):
+    owner, element, error = _selenium_element_or_error(element_handle)
+    if error is not None:
+        return error
+    try:
+        text = owner["driver"].execute_script(_SELENIUM_ACTIONABILITY_SCRIPT, element)
+    except Exception as failure:
+        return _selenium_action_error(failure, "actionability")
+    return _Result.from_ok(str(text or ""))
+
+
+def _host_selenium_list_dir(handle, path):
+    import os
+
+    record = _SELENIUM_BROWSERS.get(int(handle))
+    if record is None:
+        return _selenium_error("detached", f"no open browser for handle {int(handle)}")
+    cleaned = str(path).strip()
+    if not cleaned:
+        return _selenium_error("invalid", "the directory is empty")
+    try:
+        names = sorted(os.listdir(cleaned))
+    except Exception as failure:
+        return _selenium_error("element", f"list directory: {failure}")
+    return _Result.from_ok(names)
+
+
 def _host_selenium_a11y_value(element_handle, which):
     owner, element, error = _selenium_element_or_error(element_handle)
     if error is not None:
@@ -20791,5 +20936,9 @@ _selenium_expansion = {
     "__selenium_switch_frame_name": _host_selenium_switch_frame_name,
     "__selenium_recent_actions": _host_selenium_recent_actions,
     "__selenium_block_urls": _host_selenium_block_urls,
+    "__selenium_actionability": _host_selenium_actionability,
+    "__selenium_find_by_text_matches_in": _host_selenium_find_by_text_matches_in,
+    "__selenium_find_all_by_text_matches_in": _host_selenium_find_all_by_text_matches_in,
+    "__selenium_list_dir": _host_selenium_list_dir,
 }
 _FS_HOST_FUNCTIONS.update(_selenium_expansion)
