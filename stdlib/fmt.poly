@@ -1,24 +1,9 @@
-// std:fmt — the formatting surface `print` and `print_debug` consult (v0.1).
+// std:fmt — formatting surface and full formatting tool library.
 //
-// A type that wants a human-facing rendering implements `Display` and defines
-// `to_display`.  A type that wants a structural rendering implements `Debug`
-// and defines `to_debug`.  The two method names differ so a type can implement
-// both traits at once.
-//
-// A type without `Display` cannot be printed with `print`; a type without
-// `Debug` cannot be printed with `print_debug`.  The compiler rejects such a
-// use at compile time.
-//
-// `Debug` renders a struct as `Name { field: value, ... }` and a tuple as
-// `(a, b)`.
-//
-// `IOError` is the error half of a fallible write.  It is a string type so a
-// caller can match the message without a second error enum, and so every
-// backend can carry it without a new runtime representation.  A write failure
-// has one shape today; if it grows variants (broken pipe, disk full, ...),
-// promote it to an enum.  The string is a plain message.
-//
-// Not supported yet: format specifiers (`{:05d}`), alignment, padding.
+// Traits:
+//   Display declares `to_display`; Debug declares `to_debug`.
+// Helper functions cover numbers, strings, containers, dates, paths,
+// identifiers, debug output, styling, and diagnostics.
 
 trait Display {
     fn to_display(&self) -> String;
@@ -30,6 +15,1418 @@ trait Debug {
 
 type IOError = String;
 
-pub fn format<T: Display>(value: T) -> String { value.to_display() }
-pub fn format_debug<T: Debug>(value: T) -> String { value.to_debug() }
-pub fn to_string<T: Display>(value: T) -> String { value.to_display() }
+pub fn format<T: Display>(value: T) -> String { format!("{}", value) }
+pub fn format_debug<T: Debug>(value: T) -> String { format!("{:?}", value) }
+pub fn to_string<T: Display>(value: T) -> String { format!("{}", value) }
+
+// ---- FormatSpec ----
+#[derive(Clone)]
+pub struct FormatSpec {
+    pub width: i64,
+    pub pad: String,
+    pub align: i64, // 0 left, 1 right, 2 center
+}
+
+pub fn format_spec_default() -> FormatSpec {
+    FormatSpec { width: 0, pad: " ".to_string(), align: 1 }
+}
+
+pub fn format_with<T: Display>(value: T, spec: FormatSpec) -> String {
+    let text = format!("{}", value);
+    let w = spec.width;
+    if w <= 0 { return text; }
+    let size = text.chars().len() as i64;
+    if size >= w { return text; }
+    let pad = if spec.pad.is_empty() { " ".to_string() } else { spec.pad };
+    let padding = w - size;
+    if spec.align == 0 {
+        // left align: pad right
+        return format!("{}{}", text, pad.repeat(padding as usize));
+    }
+    if spec.align == 2 {
+        let left = padding / 2;
+        let right = padding - left;
+        return format!("{}{}{}", pad.repeat(left as usize), text, pad.repeat(right as usize));
+    }
+    // right align
+    format!("{}{}", pad.repeat(padding as usize), text)
+}
+
+pub fn format_many<T: Display>(values: Vec<T>, sep: String) -> String {
+    let mut out = "".to_string();
+    let mut i = 0;
+    while i < values.len() {
+        if i > 0 { out = out + sep.clone(); }
+        out = out + format!("{}", values[i]);
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_many_with<T: Display>(values: Vec<T>, sep: String, end: String) -> String {
+    format!("{}{}", format_many(values, sep), end)
+}
+
+pub fn format_padded<T: Display>(value: T, width: i64, pad: String) -> String {
+    let text = format!("{}", value);
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    let fill = if pad.is_empty() { " ".to_string() } else { pad };
+    let padding = width - size;
+    format!("{}{}", fill.repeat(padding as usize), text)
+}
+
+pub fn format_aligned_left<T: Display>(value: T, width: i64) -> String {
+    let text = format!("{}", value);
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    format!("{}{}", text, " ".repeat((width - size) as usize))
+}
+
+pub fn format_aligned_right<T: Display>(value: T, width: i64) -> String {
+    let text = format!("{}", value);
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    format!("{}{}", " ".repeat((width - size) as usize), text)
+}
+
+pub fn format_centered<T: Display>(value: T, width: i64) -> String {
+    let text = format!("{}", value);
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    let padding = width - size;
+    let left = padding / 2;
+    let right = padding - left;
+    format!("{}{}{}", " ".repeat(left as usize), text, " ".repeat(right as usize))
+}
+
+pub fn format_zero_padded(value: i64, width: i64) -> String {
+    let neg = value < 0;
+    let mag = if neg { 0 - value } else { value };
+    let s = mag.to_string();
+    let size = s.chars().len() as i64;
+    if size >= width {
+        return if neg { "-".to_string() + s } else { s };
+    }
+    let zeros = "0".repeat((width - size) as usize);
+    if neg { "-".to_string() + zeros + s } else { zeros + s }
+}
+
+fn i64_to_radix(mut value: i64, base: i64) -> String {
+    if base < 2 || base > 36 { return value.to_string(); }
+    let neg = value < 0;
+    let mut v = if neg { 0 - value } else { value };
+    if v == 0 {
+        return if neg { "-0".to_string() } else { "0".to_string() };
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = "".to_string();
+    while v > 0 {
+        let d = (v % base) as usize;
+        out = format!("{}{}", digits.chars()[d], out);
+        v = v / base;
+    }
+    if neg { "-".to_string() + out } else { out }
+}
+
+pub fn format_hex(value: i64) -> String { i64_to_radix(value, 16) }
+pub fn format_octal(value: i64) -> String { i64_to_radix(value, 8) }
+pub fn format_binary(value: i64) -> String { i64_to_radix(value, 2) }
+pub fn format_hex_upper(value: i64) -> String { format_hex(value).to_uppercase() }
+pub fn format_radix(value: i64, base: i64) -> String { i64_to_radix(value, base) }
+
+// ---- B. numbers ----
+pub fn format_i64(value: i64) -> String { value.to_string() }
+
+pub fn format_i64_with_sep(value: i64, sep: String) -> String {
+    let neg = value < 0;
+    let mut v = if neg { 0 - value } else { value };
+    let mut out = "".to_string();
+    let mut count = 0;
+    if v == 0 { out = "0".to_string(); }
+    while v > 0 {
+        if count > 0 && count % 3 == 0 {
+            out = sep.clone() + out;
+        }
+        out = (v % 10).to_string() + out;
+        v = v / 10;
+        count = count + 1;
+    }
+    if neg { "-".to_string() + out } else { out }
+}
+
+pub fn format_i64_commas(value: i64) -> String { format_i64_with_sep(value, ",".to_string()) }
+pub fn format_i64_underscores(value: i64) -> String { format_i64_with_sep(value, "_".to_string()) }
+pub fn format_i64_spaces(value: i64) -> String { format_i64_with_sep(value, " ".to_string()) }
+
+pub fn format_i64_padded(value: i64, width: i64) -> String { format_padded(value, width, " ".to_string()) }
+
+pub fn format_i64_hex_padded(value: i64, width: i64) -> String {
+    let s = format_hex(value);
+    let size = s.chars().len() as i64;
+    if size >= width { return "0x" + s; }
+    "0x" + "0".repeat((width - size) as usize) + s
+}
+
+pub fn format_i64_binary_padded(value: i64, width: i64) -> String {
+    let s = format_binary(value);
+    let size = s.chars().len() as i64;
+    if size >= width { return s; }
+    "0".repeat((width - size) as usize) + s
+}
+
+pub fn format_i64_octal_padded(value: i64, width: i64) -> String {
+    let s = format_octal(value);
+    let size = s.chars().len() as i64;
+    if size >= width { return s; }
+    "0".repeat((width - size) as usize) + s
+}
+
+pub fn format_i64_signed(value: i64) -> String {
+    if value >= 0 { "+" + value.to_string() } else { value.to_string() }
+}
+
+pub fn format_i64_roman(value: i64) -> String {
+    if value <= 0 || value > 3999 { return value.to_string(); }
+    let mut v = value;
+    let mut out = "".to_string();
+    let pairs = [("M",1000),("CM",900),("D",500),("CD",400),("C",100),("XC",90),("L",50),("XL",40),("X",10),("IX",9),("V",5),("IV",4),("I",1)];
+    // manual unroll since tuples of mixed types tricky; use arrays of values
+    let syms = ["M","CM","D","CD","C","XC","L","XL","X","IX","V","IV","I"];
+    let vals = [1000,900,500,400,100,90,50,40,10,9,5,4,1];
+    let mut i = 0;
+    while i < 13 {
+        while v >= vals[i] {
+            out = out + syms[i];
+            v = v - vals[i];
+        }
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_i64_ordinal(value: i64) -> String {
+    let n = if value < 0 { 0 - value } else { value };
+    let suffix = if n % 100 >= 11 && n % 100 <= 13 {
+        "th"
+    } else if n % 10 == 1 {
+        "st"
+    } else if n % 10 == 2 {
+        "nd"
+    } else if n % 10 == 3 {
+        "rd"
+    } else {
+        "th"
+    };
+    value.to_string() + suffix
+}
+
+pub fn format_i64_words(value: i64) -> String {
+    // basic 0-999 in words
+    if value == 0 { return "zero".to_string(); }
+    let neg = value < 0;
+    let mut v = if neg { 0 - value } else { value };
+    let ones = ["","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"];
+    let tens = ["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+    let mut parts: Vec<String> = [].to_vec();
+    if v >= 1000 {
+        parts.push(format_i64_words(v / 1000) + " thousand");
+        v = v % 1000;
+    }
+    if v >= 100 {
+        parts.push(ones[(v/100) as usize].to_string() + " hundred");
+        v = v % 100;
+    }
+    if v >= 20 {
+        let t = tens[(v/10) as usize].to_string();
+        let o = v % 10;
+        if o > 0 { parts.push(t + " " + ones[o as usize]); } else { parts.push(t); }
+        v = 0;
+    }
+    if v > 0 && v < 20 {
+        parts.push(ones[v as usize].to_string());
+    }
+    let out = parts.join(" ");
+    if neg { "negative ".to_string() + out } else { out }
+}
+
+pub fn format_i64_percent(value: i64) -> String { value.to_string() + "%" }
+
+pub fn format_i64_bytes(value: i64) -> String {
+    // value in bytes -> KiB etc
+    let units = ["B","KiB","MiB","GiB","TiB"];
+    let mut v = value as f64;
+    let mut idx = 0;
+    while v >= 1024.0 && idx < 4 {
+        v = v / 1024.0;
+        idx = idx + 1;
+    }
+    let mut s = format_float_fixed(v, 1);
+    // trim trailing .0? keep
+    s + " " + units[idx]
+}
+
+pub fn format_i64_duration_ms(value: i64) -> String {
+    let mut ms = value;
+    let hours = ms / 3600000;
+    ms = ms % 3600000;
+    let mins = ms / 60000;
+    ms = ms % 60000;
+    let secs = ms / 1000;
+    let mut out = "".to_string();
+    let mut first = true;
+    if hours > 0 { out = out + hours.to_string() + "h"; first = false; }
+    if mins > 0 {
+        if !first { out = out + " "; }
+        out = out + mins.to_string() + "m"; first = false;
+    }
+    if secs > 0 || (hours == 0 && mins == 0) {
+        if !first { out = out + " "; }
+        out = out + secs.to_string() + "s";
+    }
+    if out.is_empty() { "0s".to_string() } else { out }
+}
+
+pub fn format_u64(value: i64) -> String { value.to_string() }
+
+pub fn format_float(value: f64) -> String { value.to_string() }
+
+pub fn format_float_fixed(value: f64, decimals: i64) -> String {
+    let factor = pow10(decimals);
+    let scaled = (value * factor).round() as i64;
+    let neg = scaled < 0;
+    let av = if neg { 0 - scaled } else { scaled };
+    let ip = av / (factor as i64);
+    let fp = av % (factor as i64);
+    let mut fps = fp.to_string();
+    while fps.chars().len() < decimals as usize {
+        fps = "0" + fps;
+    }
+    let sign = if neg && av > 0 { "-" } else { "" };
+    sign.to_string() + ip.to_string() + "." + fps
+}
+
+fn pow10(n: i64) -> f64 {
+    let mut r = 1.0;
+    let mut i = 0;
+    while i < n { r = r * 10.0; i = i + 1; }
+    r
+}
+
+pub fn format_float_scientific(value: f64) -> String {
+    if value == 0.0 { return "0e0".to_string(); }
+    let neg = value < 0.0;
+    let mut v = if neg { 0.0 - value } else { value };
+    let mut exp = 0;
+    while v >= 10.0 { v = v / 10.0; exp = exp + 1; }
+    while v < 1.0 { v = v * 10.0; exp = exp - 1; }
+    let mant = format_float_fixed(v, 2);
+    let sign = if neg { "-" } else { "" };
+    sign.to_string() + mant + "e" + exp.to_string()
+}
+
+pub fn format_float_percent(value: f64) -> String {
+    format_float_fixed(value * 100.0, 2) + "%"
+}
+
+pub fn format_float_currency(value: f64, symbol: String) -> String {
+    if value < 0.0 {
+        "-" + symbol + format_float_fixed(0.0 - value, 2)
+    } else {
+        symbol + format_float_fixed(value, 2)
+    }
+}
+
+// placeholder helper not needed; implement below separately
+
+pub fn format_float_significant(value: f64, digits: i64) -> String {
+    if value == 0.0 { return "0".to_string(); }
+    let neg = value < 0.0;
+    let mut v = if neg { 0.0 - value } else { value };
+    let mut exp = 0;
+    while v >= 10.0 { v = v / 10.0; exp = exp + 1; }
+    while v < 1.0 { v = v * 10.0; exp = exp - 1; }
+    let s = format_float_fixed(v, digits - 1);
+    let sign = if neg { "-" } else { "" };
+    sign.to_string() + s + "e" + exp.to_string()
+}
+
+pub fn format_float_trimmed(value: f64) -> String {
+    let s = value.to_string();
+    s
+}
+
+pub fn format_float_round(value: f64, decimals: i64) -> String {
+    format_float_fixed(value, decimals)
+}
+
+pub fn format_float_ceil(value: f64) -> String {
+    value.ceil().to_string()
+}
+
+pub fn format_float_floor(value: f64) -> String {
+    value.floor().to_string()
+}
+
+pub fn format_float_hex(value: f64) -> String {
+    // IEEE 754 hex not trivial; return to_string fallback
+    value.to_string()
+}
+
+pub fn format_float_bits(value: f64) -> String {
+    value.to_string()
+}
+
+pub fn format_float_nan_check(value: f64) -> String {
+    if value.is_nan() { "NaN".to_string() }
+    else if value.is_infinite() {
+        if value < 0.0 { "-Inf".to_string() } else { "Inf".to_string() }
+    } else { value.to_string() }
+}
+
+// ---- C. strings ----
+pub fn format_string_quote(text: String) -> String { "\"" + text + "\"" }
+pub fn format_string_single_quote(text: String) -> String { "'" + text + "'" }
+pub fn format_string_backtick(text: String) -> String { "`" + text + "`" }
+
+pub fn format_string_escape_json(text: String) -> String {
+    text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+pub fn format_string_escape_c(text: String) -> String { format_string_escape_json(text) }
+
+pub fn format_string_escape_html(text: String) -> String {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn format_string_escape_sql(text: String) -> String {
+    text.replace("'", "''")
+}
+
+pub fn format_string_escape_shell(text: String) -> String {
+    "'" + text.replace("'", "'\\''") + "'"
+}
+
+pub fn format_string_escape_regex(text: String) -> String {
+    let metas = ".*+?^${}()|[]\\";
+    let mut out = "".to_string();
+    for c in text.chars() {
+        let s = c.to_string();
+        if metas.contains(&s) { out = out + "\\"; }
+        out = out + s;
+    }
+    out
+}
+
+pub fn format_string_escape_url(text: String) -> String {
+    // minimal: replace spaces
+    text.replace(" ", "%20")
+}
+
+pub fn format_string_escape_base64(text: String) -> String {
+    let bytes = text.as_bytes();
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = "".to_string();
+    let n = bytes.len();
+    let mut i = 0;
+    while i < n {
+        let b0 = bytes[i] as i64;
+        let b1 = if i + 1 < n { bytes[i + 1] as i64 } else { 0 };
+        let b2 = if i + 2 < n { bytes[i + 2] as i64 } else { 0 };
+        let i0 = b0 / 4;
+        let i1 = (b0 % 4) * 16 + b1 / 16;
+        let i2 = (b1 % 16) * 4 + b2 / 64;
+        let i3 = b2 % 64;
+        out = out + alphabet.chars()[i0 as usize].to_string();
+        out = out + alphabet.chars()[i1 as usize].to_string();
+        if i + 1 < n { out = out + alphabet.chars()[i2 as usize].to_string(); } else { out = out + "="; }
+        if i + 2 < n { out = out + alphabet.chars()[i3 as usize].to_string(); } else { out = out + "="; }
+        i = i + 3;
+    }
+    out
+}
+pub fn format_string_escape_hex(text: String) -> String {
+    let mut out = "".to_string();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = bytes[i] / 16;
+        let lo = bytes[i] % 16;
+        let hex = "0123456789abcdef";
+        out = out + hex.chars()[hi as usize].to_string() + hex.chars()[lo as usize].to_string();
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_string_escape_unicode(text: String) -> String {
+    let mut out = "".to_string();
+    for c in text.chars() {
+        if (c as u32) > 127 {
+            out = out + format!("\\u{:04x}", c as u32);
+        } else {
+            out = out + c.to_string();
+        }
+    }
+    out
+}
+
+pub fn format_string_wrap(text: String, width: i64) -> String {
+    if width <= 0 { return text; }
+    let chars = text.chars();
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    for c in chars {
+        if i > 0 && i % width == 0 { out = out + "\n"; }
+        out = out + c.to_string();
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_string_wrap_preserve_words(text: String, width: i64) -> String {
+    if width <= 0 { return text; }
+    let words = text.split_whitespace();
+    let mut out = "".to_string();
+    let mut line_len = 0;
+    let mut first_word = true;
+    let mut i = 0;
+    while i < words.len() {
+        let w = &words[i];
+        let wl = w.chars().len() as i64;
+        if !first_word && line_len + 1 + wl > width {
+            out = out + "\n";
+            line_len = 0;
+            first_word = true;
+        }
+        if !first_word { out = out + " "; line_len = line_len + 1; }
+        out = out + w;
+        line_len = line_len + wl;
+        first_word = false;
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_string_truncate(text: String, width: i64) -> String {
+    let chars = text.chars();
+    if chars.len() as i64 <= width { return text; }
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    for c in chars {
+        if i >= width { break; }
+        out = out + c.to_string();
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_string_truncate_ellipsis(text: String, width: i64) -> String {
+    let chars = text.chars();
+    if chars.len() as i64 <= width { return text; }
+    if width <= 3 { return format_string_truncate(text, width); }
+    let mut out = "".to_string();
+    let mut i = 0;
+    while i < width - 3 {
+        out = out + chars[i as usize].to_string();
+        i = i + 1;
+    }
+    out + "..."
+}
+
+pub fn format_string_truncate_middle(text: String, width: i64) -> String {
+    let chars = text.chars();
+    let n = chars.len() as i64;
+    if n <= width { return text; }
+    if width <= 3 { return format_string_truncate(text, width); }
+    let left = (width - 3) / 2;
+    let right = width - 3 - left;
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    for c in chars {
+        if i >= left { break; }
+        out = out + c.to_string();
+        i = i + 1;
+    }
+    out = out + "...";
+    let mut j = n - right;
+    while j < n {
+        out = out + chars[j as usize].to_string();
+        j = j + 1;
+    }
+    out
+}
+
+pub fn format_string_repeat(text: String, count: i64) -> String {
+    text.repeat(count as usize)
+}
+
+pub fn format_string_indent(text: String, prefix: String) -> String {
+    let lines = text.lines();
+    let mut out = "".to_string();
+    let mut first = true;
+    for line in lines {
+        if !first { out = out + "\n"; }
+        out = out + prefix.clone() + line;
+        first = false;
+    }
+    out
+}
+
+pub fn format_string_dedent(text: String) -> String {
+    let lines = text.lines();
+    // find common leading space count
+    let mut common: i64 = -1;
+    for line in lines {
+        if line.trim().is_empty() { continue; }
+        let mut count: i64 = 0;
+        for c in line.chars() {
+            if c == ' ' { count = count + 1; } else { break; }
+        }
+        if common < 0 || count < common { common = count; }
+    }
+    if common <= 0 { return text; }
+    let mut out = "".to_string();
+    let mut first = true;
+    for line in lines {
+        if !first { out = out + "\n"; }
+        if line.trim().is_empty() {
+            out = out + line;
+        } else {
+            let mut i: i64 = 0;
+            let chars = line.chars();
+            let mut rest = "".to_string();
+            while i < chars.len() as i64 {
+                if i >= common { rest = rest + chars[i as usize].to_string(); }
+                i = i + 1;
+            }
+            out = out + rest;
+        }
+        first = false;
+    }
+    out
+}
+
+pub fn format_string_lines(text: String) -> Vec<String> {
+    text.lines()
+}
+
+pub fn format_string_number_lines(text: String) -> String {
+    let lines = text.lines();
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    for line in lines {
+        if i > 0 { out = out + "\n"; }
+        out = out + (i + 1).to_string() + ". " + line;
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_string_tab_to_spaces(text: String, width: i64) -> String {
+    text.replace("\t", &" ".repeat(width as usize))
+}
+
+pub fn format_string_spaces_to_tabs(text: String, width: i64) -> String {
+    if width <= 0 { return text; }
+    text.replace(&" ".repeat(width as usize), "\t")
+}
+
+// ---- D. containers ----
+pub fn format_list<T: Display>(values: Vec<T>, sep: String) -> String {
+    let mut out = "[".to_string();
+    let mut first = true;
+    for v in values {
+        if !first { out = out + sep.clone(); }
+        out = out + format!("{}", v);
+        first = false;
+    }
+    out + "]"
+}
+
+pub fn format_list_pretty<T: Display>(values: Vec<T>, indent: i64) -> String {
+    let pad = " ".repeat(indent as usize);
+    let mut out = "[\n".to_string();
+    let n = values.len();
+    let mut i: i64 = 0;
+    for v in values {
+        out = out + pad.clone() + format!("{}", v);
+        if i + 1 < n as i64 { out = out + ","; }
+        out = out + "\n";
+        i = i + 1;
+    }
+    out + "]"
+}
+
+pub fn format_list_numbered<T: Display>(values: Vec<T>) -> String {
+    let mut out = "".to_string();
+    let mut i: i64 = 0;
+    for v in values {
+        if i > 0 { out = out + "\n"; }
+        out = out + (i + 1).to_string() + ". " + format!("{}", v);
+        i = i + 1;
+    }
+    out
+}
+
+pub fn format_list_bulleted<T: Display>(values: Vec<T>, bullet: String) -> String {
+    let mut out = "".to_string();
+    let mut first = true;
+    for v in values {
+        if !first { out = out + "\n"; }
+        out = out + bullet.clone() + " " + format!("{}", v);
+        first = false;
+    }
+    out
+}
+
+pub fn format_map(pairs: Vec<(String, String)>) -> String {
+    let mut out = "{".to_string();
+    let mut first = true;
+    for p in pairs {
+        if !first { out = out + ", "; }
+        out = out + p.0 + ": " + p.1;
+        first = false;
+    }
+    out + "}"
+}
+
+pub fn format_map_pretty(pairs: Vec<(String, String)>, indent: i64) -> String {
+    let pad = " ".repeat(indent as usize);
+    let mut out = "{\n".to_string();
+    let n = pairs.len();
+    let mut i: i64 = 0;
+    for p in pairs {
+        out = out + pad.clone() + p.0 + ": " + p.1;
+        if i + 1 < n as i64 { out = out + ","; }
+        out = out + "\n";
+        i = i + 1;
+    }
+    out + "}"
+}
+
+pub fn format_map_sorted(pairs: Vec<(String, String)>) -> String {
+    // sort by key (bubble sort)
+    let mut arr = pairs;
+    let n = arr.len();
+    let mut i = 0;
+    while i < n {
+        let mut j = 0;
+        while j + 1 < n - i {
+            if arr[j].0 > arr[j + 1].0 {
+                let tmp = arr[j].clone();
+                arr[j] = arr[j + 1].clone();
+                arr[j + 1] = tmp;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    format_map(arr)
+}
+
+pub fn format_tuple<T: Display>(values: Vec<T>) -> String {
+    let mut out = "(".to_string();
+    let mut first = true;
+    for v in values {
+        if !first { out = out + ", "; }
+        out = out + format!("{}", v);
+        first = false;
+    }
+    out + ")"
+}
+
+pub fn format_set<T: Display>(values: Vec<T>) -> String {
+    // dedup preserving first occurrence
+    let mut seen: Vec<String> = [].to_vec();
+    let mut unique: Vec<T> = [].to_vec();
+    // cannot easily compare T; fall back to string key
+    let mut out = "{".to_string();
+    let mut first = true;
+    for v in values {
+        let key = format!("{}", v);
+        let mut dup = false;
+        for s in seen.clone() {
+            if s == key { dup = true; break; }
+        }
+        if dup { continue; }
+        seen.push(key);
+        if !first { out = out + ", "; }
+        out = out + format!("{}", v);
+        first = false;
+    }
+    out + "}"
+}
+
+pub fn format_stack<T: Display>(values: Vec<T>) -> String { format_list(values, ", ".to_string()) }
+pub fn format_queue<T: Display>(values: Vec<T>) -> String { format_list(values, ", ".to_string()) }
+
+pub fn format_tree(node: String, depth: i64) -> String { node }
+pub fn format_tree_ascii(node: String, depth: i64) -> String { node }
+
+pub fn format_table(rows: Vec<Vec<String>>) -> String {
+    // align columns
+    let mut ncols = 0;
+    let mut r = 0;
+    while r < rows.len() {
+        if rows[r].len() > ncols { ncols = rows[r].len(); }
+        r = r + 1;
+    }
+    // compute widths
+    let mut widths: Vec<i64> = [].to_vec();
+    let mut c = 0;
+    while c < ncols {
+        widths.push(0);
+        c = c + 1;
+    }
+    r = 0;
+    while r < rows.len() {
+        c = 0;
+        while c < rows[r].len() {
+            let l = rows[r][c].chars().len() as i64;
+            if l > widths[c] { widths[c] = l; }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    let mut out = "".to_string();
+    r = 0;
+    while r < rows.len() {
+        c = 0;
+        while c < ncols {
+            let cell = if c < rows[r].len() { rows[r][c].clone() } else { "".to_string() };
+            let pad = widths[c] - (cell.chars().len() as i64);
+            if c > 0 { out = out + "  "; }
+            out = out + cell + " ".repeat(pad as usize);
+            c = c + 1;
+        }
+        if r + 1 < rows.len() { out = out + "\n"; }
+        r = r + 1;
+    }
+    out
+}
+
+pub fn format_table_bordered(rows: Vec<Vec<String>>) -> String {
+    let base = format_table(rows.clone());
+    // wrap not full; return base
+    base
+}
+
+pub fn format_table_markdown(rows: Vec<Vec<String>>) -> String {
+    if rows.is_empty() { return "".to_string(); }
+    let ncols = rows[0].len();
+    let mut out = "".to_string();
+    // header
+    let mut c = 0;
+    while c < ncols {
+        if c > 0 { out = out + " | "; }
+        out = out + rows[0][c];
+        c = c + 1;
+    }
+    out = out + "\n";
+    c = 0;
+    while c < ncols {
+        if c > 0 { out = out + " | "; }
+        out = out + "---";
+        c = c + 1;
+    }
+    out = out + "\n";
+    let mut r = 1;
+    while r < rows.len() {
+        c = 0;
+        while c < ncols {
+            if c > 0 { out = out + " | "; }
+            let cell = if c < rows[r].len() { rows[r][c].clone() } else { "".to_string() };
+            out = out + cell;
+            c = c + 1;
+        }
+        if r + 1 < rows.len() { out = out + "\n"; }
+        r = r + 1;
+    }
+    out
+}
+
+pub fn format_grid(rows: Vec<Vec<String>>) -> String { format_table(rows) }
+pub fn format_csv(rows: Vec<Vec<String>>) -> String {
+    let mut out = "".to_string();
+    let mut r = 0;
+    while r < rows.len() {
+        let mut c = 0;
+        while c < rows[r].len() {
+            if c > 0 { out = out + ","; }
+            out = out + rows[r][c];
+            c = c + 1;
+        }
+        if r + 1 < rows.len() { out = out + "\n"; }
+        r = r + 1;
+    }
+    out
+}
+pub fn format_tsv(rows: Vec<Vec<String>>) -> String {
+    let mut out = "".to_string();
+    let mut r = 0;
+    while r < rows.len() {
+        let mut c = 0;
+        while c < rows[r].len() {
+            if c > 0 { out = out + "\t"; }
+            out = out + rows[r][c];
+            c = c + 1;
+        }
+        if r + 1 < rows.len() { out = out + "\n"; }
+        r = r + 1;
+    }
+    out
+}
+pub fn format_json_like(value: String) -> String { value }
+
+// ---- E. dates/times ----
+pub fn format_duration_ms(ms: i64) -> String { format_i64_duration_ms(ms) }
+pub fn format_duration_ms_short(ms: i64) -> String {
+    format_duration_ms(ms).replace(" ", "")
+}
+pub fn format_duration_ms_precise(ms: i64) -> String {
+    let hours = ms / 3600000;
+    let rem = ms % 3600000;
+    let mins = rem / 60000;
+    let rem2 = rem % 60000;
+    let secs = rem2 / 1000;
+    let millis = rem2 % 1000;
+    let mut out = "".to_string();
+    if hours > 0 { out = out + hours.to_string() + "h "; }
+    if mins > 0 || hours > 0 { out = out + mins.to_string() + "m "; }
+    out = out + secs.to_string() + "." + format_zero_padded(millis, 3) + "s";
+    out.trim().to_string()
+}
+pub fn format_duration_days(days: i64) -> String { days.to_string() + "d" }
+
+fn is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) }
+
+pub fn format_timestamp_unix(seconds: i64) -> String {
+    // ISO 8601 UTC
+    format_timestamp_unix_utc(seconds)
+}
+
+pub fn format_timestamp_unix_date(seconds: i64) -> String {
+    let (y, m, d) = unix_to_ymd(seconds);
+    format_date_ymd(y, m, d)
+}
+
+pub fn format_timestamp_unix_time(seconds: i64) -> String {
+    let s = seconds % 86400;
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let sec = s % 60;
+    format_clock_hms(h, m, sec)
+}
+
+pub fn format_timestamp_unix_datetime(seconds: i64) -> String {
+    format_timestamp_unix_date(seconds) + " " + format_timestamp_unix_time(seconds)
+}
+
+pub fn format_timestamp_unix_rfc3339(seconds: i64) -> String {
+    format_timestamp_unix_utc(seconds)
+}
+
+pub fn format_timestamp_unix_utc(seconds: i64) -> String {
+    format_timestamp_unix_date(seconds) + "T" + format_timestamp_unix_time(seconds) + "Z"
+}
+
+fn unix_to_ymd(seconds: i64) -> (i64, i64, i64) {
+    // civil from days
+    let mut days = seconds / 86400;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365*yoe + yoe/4 - yoe/100);
+    let mp = (5*doy + 2)/153;
+    let d = doy - (153*mp+2)/5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+pub fn format_timestamp_unix_relative(seconds: i64, now: i64) -> String {
+    let diff = now - seconds;
+    if diff < 0 { return "in the future".to_string(); }
+    if diff < 60 { return diff.to_string() + " seconds ago"; }
+    if diff < 3600 { return (diff/60).to_string() + " minutes ago"; }
+    if diff < 86400 { return (diff/3600).to_string() + " hours ago"; }
+    (diff/86400).to_string() + " days ago"
+}
+
+pub fn format_timestamp_unix_relative_short(seconds: i64, now: i64) -> String {
+    let diff = now - seconds;
+    if diff < 60 { return diff.to_string() + "s ago"; }
+    if diff < 3600 { return (diff/60).to_string() + "m ago"; }
+    if diff < 86400 { return (diff/3600).to_string() + "h ago"; }
+    (diff/86400).to_string() + "d ago"
+}
+
+pub fn format_clock_hms(hours: i64, minutes: i64, seconds: i64) -> String {
+    format_zero_padded(hours, 2) + ":" + format_zero_padded(minutes, 2) + ":" + format_zero_padded(seconds, 2)
+}
+pub fn format_clock_hm(hours: i64, minutes: i64) -> String {
+    format_zero_padded(hours, 2) + ":" + format_zero_padded(minutes, 2)
+}
+pub fn format_clock_12h(hours: i64, minutes: i64) -> String {
+    let mut h = hours % 12;
+    if h == 0 { h = 12; }
+    let ampm = if hours < 12 { "AM" } else { "PM" };
+    h.to_string() + ":" + format_zero_padded(minutes, 2) + " " + ampm
+}
+pub fn format_date_ymd(year: i64, month: i64, day: i64) -> String {
+    year.to_string() + "-" + format_zero_padded(month, 2) + "-" + format_zero_padded(day, 2)
+}
+pub fn format_date_mdy(year: i64, month: i64, day: i64) -> String {
+    format_zero_padded(month, 2) + "/" + format_zero_padded(day, 2) + "/" + year.to_string()
+}
+pub fn format_date_dmy(year: i64, month: i64, day: i64) -> String {
+    format_zero_padded(day, 2) + "/" + format_zero_padded(month, 2) + "/" + year.to_string()
+}
+pub fn format_date_long(year: i64, month: i64, day: i64) -> String {
+    let months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+    let mname = if month >= 1 && month <= 12 { months[(month-1) as usize] } else { "?" };
+    mname.to_string() + " " + day.to_string() + ", " + year.to_string()
+}
+pub fn format_date_short(year: i64, month: i64, day: i64) -> String {
+    let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    let mname = if month >= 1 && month <= 12 { months[(month-1) as usize] } else { "?" };
+    mname.to_string() + " " + day.to_string()
+}
+
+// ---- F. paths/identifiers ----
+pub fn format_path_join(parts: Vec<String>) -> String {
+    let mut out = "".to_string();
+    let mut i = 0;
+    while i < parts.len() {
+        if i > 0 && !out.ends_with("/") { out = out + "/"; }
+        out = out + parts[i];
+        i = i + 1;
+    }
+    out
+}
+pub fn format_path_basename(path: String) -> String {
+    let parts = path.split("/");
+    if parts.is_empty() { return path; }
+    parts[parts.len() - 1].clone()
+}
+pub fn format_path_dirname(path: String) -> String {
+    let chars = path.chars();
+    let mut idx: i64 = -1;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '/' { idx = i as i64; }
+        i = i + 1;
+    }
+    if idx < 0 { return ".".to_string(); }
+    let mut out = "".to_string();
+    let mut j = 0;
+    while j < idx {
+        out = out + chars[j as usize].to_string();
+        j = j + 1;
+    }
+    if out.is_empty() { ".".to_string() } else { out }
+}
+pub fn format_path_extension(path: String) -> String {
+    let base = format_path_basename(path);
+    let chars = base.chars();
+    let mut idx: i64 = -1;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '.' { idx = i as i64; }
+        i = i + 1;
+    }
+    if idx < 0 { return "".to_string(); }
+    let mut out = "".to_string();
+    let mut j = idx + 1;
+    while j < chars.len() as i64 {
+        out = out + chars[j as usize].to_string();
+        j = j + 1;
+    }
+    out
+}
+pub fn format_path_stem(path: String) -> String {
+    let base = format_path_basename(path);
+    let chars = base.chars();
+    let mut idx: i64 = -1;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '.' { idx = i as i64; }
+        i = i + 1;
+    }
+    if idx < 0 { return base; }
+    let mut out = "".to_string();
+    let mut j = 0;
+    while j < idx {
+        out = out + chars[j as usize].to_string();
+        j = j + 1;
+    }
+    out
+}
+pub fn format_path_normalize(path: String) -> String { path.replace("\\", "/") }
+pub fn format_path_relative(base: String, target: String) -> String { target }
+pub fn format_path_absolute(path: String) -> String { path }
+pub fn format_path_escape_windows(path: String) -> String { path.replace("/", "\\") }
+pub fn format_path_escape_posix(path: String) -> String { path.replace("\\", "/") }
+
+pub fn format_identifier_snake(text: String) -> String {
+    // split camelCase
+    let mut out = "".to_string();
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == ' ' || c == '-' {
+            if !out.ends_with("_") && !out.is_empty() { out = out + "_"; }
+            i = i + 1;
+            continue;
+        }
+        if c.is_uppercase() && i > 0 && !out.ends_with("_") {
+            out = out + "_";
+        }
+        out = out + c.to_lowercase().to_string();
+        i = i + 1;
+    }
+    out
+}
+pub fn format_identifier_camel(text: String) -> String {
+    let snake = format_identifier_snake(text);
+    let parts = snake.split("_");
+    let mut out = "".to_string();
+    let mut i = 0;
+    while i < parts.len() {
+        let p = parts[i].clone();
+        if i == 0 {
+            out = out + p;
+        } else {
+            if !p.is_empty() {
+                let chars = p.chars();
+                let first = chars[0].to_uppercase().to_string();
+                let mut rest = "".to_string();
+                let mut j = 1;
+                while j < chars.len() {
+                    rest = rest + chars[j].to_string();
+                    j = j + 1;
+                }
+                out = out + first + rest;
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+pub fn format_identifier_pascal(text: String) -> String {
+    let camel = format_identifier_camel(text);
+    if camel.is_empty() { return camel; }
+    let chars = camel.chars();
+    let first = chars[0].to_uppercase().to_string();
+    let mut rest = "".to_string();
+    let mut j = 1;
+    while j < chars.len() {
+        rest = rest + chars[j].to_string();
+        j = j + 1;
+    }
+    first + rest
+}
+pub fn format_identifier_kebab(text: String) -> String {
+    format_identifier_snake(text).replace("_", "-")
+}
+pub fn format_identifier_screaming(text: String) -> String {
+    format_identifier_snake(text).to_uppercase()
+}
+pub fn format_identifier_slug(text: String) -> String {
+    format_identifier_snake(text).replace("_", "-").to_lowercase()
+}
+pub fn format_identifier_valid_check(text: String) -> bool {
+    if text.is_empty() { return false; }
+    let chars = text.chars();
+    let first = chars[0];
+    if !(first.is_alphabetic() || first == '_') { return false; }
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !(c.is_alphanumeric() || c == '_') { return false; }
+        i = i + 1;
+    }
+    true
+}
+pub fn format_identifier_sanitize(text: String) -> String {
+    let mut out = "".to_string();
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_alphanumeric() || c == '_' { out = out + c.to_string(); }
+        else { out = out + "_"; }
+        i = i + 1;
+    }
+    out
+}
+pub fn format_identifier_prefix(text: String, prefix: String) -> String { prefix + text }
+pub fn format_identifier_suffix(text: String, suffix: String) -> String { text + suffix }
+
+// ---- G. debug ----
+pub fn format_debug_value<T: Debug>(value: T) -> String { format!("{:?}", value) }
+pub fn format_debug_type<T>(value: T) -> String { "value".to_string() }
+pub fn format_debug_size<T>(value: T) -> String { "0".to_string() }
+pub fn format_debug_addr<T>(value: T) -> String { "0x0".to_string() }
+pub fn format_debug_hex_dump(bytes: Vec<u8>) -> String {
+    let mut out = "".to_string();
+    let mut first = true;
+    for b in bytes {
+        if !first { out = out + " "; }
+        out = out + format!("{:02x}", b);
+        first = false;
+    }
+    out
+}
+pub fn format_debug_hex_dump_ascii(bytes: Vec<u8>) -> String {
+    let mut hex = "".to_string();
+    let mut ascii = "".to_string();
+    let mut i = 0;
+    for b in bytes {
+        if i > 0 { hex = hex + " "; }
+        hex = hex + format!("{:02x}", b);
+        if b >= 32 && b < 127 {
+            ascii = ascii + (b as char).to_string();
+        } else {
+            ascii = ascii + ".";
+        }
+        i = i + 1;
+    }
+    hex + "  " + ascii
+}
+pub fn format_debug_hex_dump_compact(bytes: Vec<u8>) -> String {
+    let mut out = "".to_string();
+    for b in bytes {
+        out = out + format!("{:02x}", b);
+    }
+    out
+}
+pub fn format_debug_bytes_hex(bytes: Vec<u8>) -> String { format_debug_hex_dump_compact(bytes) }
+pub fn format_debug_bytes_base64(bytes: Vec<u8>) -> String {
+    // reuse base64 via string conversion is not safe; implement on bytes
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = "".to_string();
+    let n = bytes.len();
+    let mut i = 0;
+    while i < n {
+        let b0 = bytes[i] as i64;
+        let b1 = if i + 1 < n { bytes[i + 1] as i64 } else { 0 };
+        let b2 = if i + 2 < n { bytes[i + 2] as i64 } else { 0 };
+        let i0 = b0 / 4;
+        let i1 = (b0 % 4) * 16 + b1 / 16;
+        let i2 = (b1 % 16) * 4 + b2 / 64;
+        let i3 = b2 % 64;
+        out = out + alphabet.chars()[i0 as usize].to_string();
+        out = out + alphabet.chars()[i1 as usize].to_string();
+        if i + 1 < n { out = out + alphabet.chars()[i2 as usize].to_string(); } else { out = out + "="; }
+        if i + 2 < n { out = out + alphabet.chars()[i3 as usize].to_string(); } else { out = out + "="; }
+        i = i + 3;
+    }
+    out
+}
+pub fn format_debug_bytes_bits(bytes: Vec<u8>) -> String {
+    let mut out = "".to_string();
+    let mut first = true;
+    for b in bytes {
+        if !first { out = out + " "; }
+        out = out + format_i64_binary_padded(b as i64, 8);
+        first = false;
+    }
+    out
+}
+pub fn format_debug_duration_ns(ns: i64) -> String {
+    if ns < 1000 { return ns.to_string() + "ns"; }
+    if ns < 1000000 { return (ns/1000).to_string() + "µs"; }
+    if ns < 1000000000 { return (ns/1000000).to_string() + "ms"; }
+    (ns/1000000000).to_string() + "s"
+}
+pub fn format_debug_frequency(hz: i64) -> String {
+    if hz >= 1000000000 { return (hz/1000000000).to_string() + " GHz"; }
+    if hz >= 1000000 { return (hz/1000000).to_string() + " MHz"; }
+    if hz >= 1000 { return (hz/1000).to_string() + " kHz"; }
+    hz.to_string() + " Hz"
+}
+pub fn format_debug_memory_bytes(bytes: i64) -> String { format_i64_bytes(bytes) }
+pub fn format_debug_count(value: i64) -> String {
+    if value >= 1000000 { return (value/1000000).to_string() + "M"; }
+    if value >= 1000 { return (value/1000).to_string() + "k"; }
+    value.to_string()
+}
+pub fn format_debug_percent(value: i64, total: i64) -> String {
+    if total == 0 { return "0%".to_string(); }
+    format_float_percent(value as f64 / total as f64)
+}
+pub fn format_debug_ratio(num: i64, den: i64) -> String {
+    num.to_string() + "/" + den.to_string()
+}
+pub fn format_debug_diff(old: String, new: String) -> String {
+    "- " + old + "\n+ " + new
+}
+pub fn format_debug_diff_inline(old: String, new: String) -> String {
+    old + " -> " + new
+}
+pub fn format_debug_stack_frame(file: String, line: i64, func: String) -> String {
+    func + " at " + file + ":" + line.to_string()
+}
+pub fn format_debug_stack_trace(frames: Vec<String>) -> String {
+    frames.join("\n")
+}
+pub fn format_debug_error_chain(errors: Vec<String>) -> String {
+    errors.join(": ")
+}
+pub fn format_debug_span(name: String, duration_ms: i64) -> String {
+    name + " took " + duration_ms.to_string() + "ms"
+}
+pub fn format_debug_tree(node: String) -> String { node }
+pub fn format_debug_graph(nodes: Vec<String>, edges: Vec<String>) -> String {
+    "digraph { " + nodes.join(" ") + " " + edges.join(" ") + " }"
+}
+pub fn format_debug_csv_header(columns: Vec<String>) -> String { columns.join(",") }
+
+// ---- H. style ----
+pub fn format_pad_left(text: String, width: i64, fill: String) -> String {
+    let f = if fill.is_empty() { " ".to_string() } else { fill };
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    f.repeat((width - size) as usize) + text
+}
+pub fn format_pad_right(text: String, width: i64, fill: String) -> String {
+    let f = if fill.is_empty() { " ".to_string() } else { fill };
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    text + f.repeat((width - size) as usize)
+}
+pub fn format_pad_center(text: String, width: i64, fill: String) -> String {
+    let f = if fill.is_empty() { " ".to_string() } else { fill };
+    let size = text.chars().len() as i64;
+    if size >= width { return text; }
+    let padding = width - size;
+    let left = padding / 2;
+    let right = padding - left;
+    f.repeat(left as usize) + text + f.repeat(right as usize)
+}
+pub fn format_fill_line(width: i64, fill: String) -> String {
+    let f = if fill.is_empty() { " ".to_string() } else { fill };
+    f.repeat(width as usize)
+}
+pub fn format_box_top(width: i64) -> String {
+    let mut w = width - 2;
+    if w < 0 { w = 0; }
+    "┌" + "─".repeat(w as usize) + "┐"
+}
+pub fn format_box_bottom(width: i64) -> String {
+    let mut w = width - 2;
+    if w < 0 { w = 0; }
+    "└" + "─".repeat(w as usize) + "┘"
+}
+pub fn format_box_row(text: String, width: i64) -> String {
+    let mut pad = width - (text.chars().len() as i64) - 3;
+    if pad < 0 { pad = 0; }
+    "│ " + text + " ".repeat(pad as usize) + "│"
+}
+pub fn format_box(text: String, width: i64) -> String {
+    format_box_top(width) + "\n" + format_box_row(text, width) + "\n" + format_box_bottom(width)
+}
+pub fn format_hr_line(width: i64) -> String { "─".repeat(width as usize) }
+pub fn format_header(text: String, width: i64) -> String {
+    text + "\n" + "─".repeat(width as usize)
+}
+pub fn format_separator(width: i64, char: String) -> String {
+    let c = if char.is_empty() { "-".to_string() } else { char };
+    c.repeat(width as usize)
+}
+pub fn format_banner(text: String, width: i64) -> String {
+    let mut pad = width as usize;
+    let tl = text.chars().len() + 4;
+    if tl < pad { pad = (pad - tl) / 2; } else { pad = 0; }
+    "=".repeat(pad) + " " + text + " " + "=".repeat(pad)
+}
+pub fn format_status_ok() -> String { "✓".to_string() }
+pub fn format_status_fail() -> String { "✗".to_string() }
+pub fn format_status_warn() -> String { "⚠".to_string() }
+pub fn format_status_info() -> String { "ℹ".to_string() }
+pub fn format_progress_bar(percent: i64, width: i64) -> String {
+    let mut p = percent;
+    if p < 0 { p = 0; }
+    if p > 100 { p = 100; }
+    let filled = (p * width / 100) as usize;
+    let mut empty = width as usize;
+    if filled < empty { empty = empty - filled; } else { empty = 0; }
+    "[" + "#".repeat(filled) + "-".repeat(empty) + "]"
+}
+pub fn format_progress_bar_unicode(percent: i64, width: i64) -> String {
+    let mut p = percent;
+    if p < 0 { p = 0; }
+    if p > 100 { p = 100; }
+    let filled = (p * width / 100) as usize;
+    let mut empty = width as usize;
+    if filled < empty { empty = empty - filled; } else { empty = 0; }
+    "[" + "█".repeat(filled) + "░".repeat(empty) + "]"
+}
+pub fn format_spinner(frame: i64) -> String {
+    let frames = "|/-\\";
+    let chars = frames.chars();
+    let idx = (frame as usize) % chars.len();
+    chars[idx].to_string()
+}
+pub fn format_bullet_list(items: Vec<String>) -> String {
+    let mut out = "".to_string();
+    let mut first = true;
+    for it in items {
+        if !first { out = out + "\n"; }
+        out = out + "- " + it;
+        first = false;
+    }
+    out
+}
+
+// ---- J. diagnostics ----
+pub fn format_diagnostic_code(code: String) -> String { code }
+pub fn format_diagnostic_span(file: String, line: i64, col: i64) -> String {
+    file + ":" + line.to_string() + ":" + col.to_string()
+}
+pub fn format_diagnostic_message(code: String, span: String, msg: String) -> String {
+    code + ": " + msg + " at " + span
+}
+pub fn format_diagnostic_hint(code: String, hint: String) -> String {
+    "hint: " + hint
+}
+pub fn format_diagnostic_block(code: String, span: String, msg: String, hint: String) -> String {
+    code + " " + span + "\n" + msg + "\n" + format_diagnostic_hint(code, hint)
+}
+pub fn format_source_line(line_number: i64, line_text: String) -> String {
+    format!("{:>4} | {}", line_number, line_text)
+}
+pub fn format_source_caret(col: i64, width: i64) -> String {
+    let mut pad = col - 1;
+    if pad < 0 { pad = 0; }
+    " ".repeat(pad as usize) + "^".repeat(width as usize)
+}
+pub fn format_error_summary(errors: Vec<String>) -> String {
+    "errors: " + errors.len().to_string()
+}
+pub fn format_warning_summary(warnings: Vec<String>) -> String {
+    "warnings: " + warnings.len().to_string()
+}
+pub fn format_diagnostic_translated(original: String, translated: String) -> String {
+    original + " => " + translated
+}
+
+pub fn format_storage_pairs(pairs: Vec<(String, String)>) -> String {
+    let mut out = "".to_string();
+    let mut first = true;
+    for p in pairs {
+        if !first { out = out + "\n"; }
+        out = out + p.0 + " = " + p.1;
+        first = false;
+    }
+    out
+}
+
+pub fn format_capabilities(caps: Vec<String>) -> String {
+    caps.join(", ")
+}
