@@ -3596,7 +3596,8 @@ class RustCodegen:
                 "fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {"
             )
             self.indent()
-            self.emit('write!(f, "{}", self.fmt())')
+            method = "to_debug" if trait_name == "Debug" else "to_display"
+            self.emit(f'write!(f, "{{}}", self.{method}())')
             self.dedent()
             self.emit("}")
             self.dedent()

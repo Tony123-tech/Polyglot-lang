@@ -1,20 +1,35 @@
-// std:fmt — the formatting surface `print` and `print_debug` consult.
+// std:fmt — the formatting surface `print` and `print_debug` consult (v0.1).
 //
-// A type that wants a human-facing rendering implements `Display`; a type
-// that wants a structural rendering implements `Debug`.  Both use the method
-// name `fmt` because the two backends dispatch on that name, and a type
-// normally implements one of them rather than both.
+// A type that wants a human-facing rendering implements `Display` and defines
+// `to_display`.  A type that wants a structural rendering implements `Debug`
+// and defines `to_debug`.  The two method names differ so a type can implement
+// both traits at once.
+//
+// A type without `Display` cannot be printed with `print`; a type without
+// `Debug` cannot be printed with `print_debug`.  The compiler rejects such a
+// use at compile time.
+//
+// `Debug` renders a struct as `Name { field: value, ... }` and a tuple as
+// `(a, b)`.
 //
 // `IOError` is the error half of a fallible write.  It is a string type so a
 // caller can match the message without a second error enum, and so every
-// backend can carry it without a new runtime representation.
+// backend can carry it without a new runtime representation.  A write failure
+// has one shape today; if it grows variants (broken pipe, disk full, ...),
+// promote it to an enum.  The string is a plain message.
+//
+// Not supported yet: format specifiers (`{:05d}`), alignment, padding.
 
 trait Display {
-    fn fmt(&self) -> String;
+    fn to_display(&self) -> String;
 }
 
 trait Debug {
-    fn fmt(&self) -> String;
+    fn to_debug(&self) -> String;
 }
 
 type IOError = String;
+
+pub fn format<T: Display>(value: T) -> String { value.to_display() }
+pub fn format_debug<T: Debug>(value: T) -> String { value.to_debug() }
+pub fn to_string<T: Display>(value: T) -> String { value.to_display() }

@@ -800,9 +800,9 @@ def _runtime_debug(value) -> str:
     # A written `impl Debug` supply the `{:?}` text: the Rust side forwards it
     # through a real `Debug` implementation, so the interpreter must not print
     # its own struct shape on top of the user's string.
-    written_fmt = getattr(type(value), "__dict__", {}).get("fmt")
+    written_fmt = getattr(type(value), "__dict__", {}).get("to_debug")
     if callable(written_fmt):
-        return value.fmt()
+        return value.to_debug()
     fields = getattr(type(value), "__dataclass_fields__", None)
     if fields:
         parts = ", ".join(
@@ -2983,9 +2983,9 @@ def _runtime_print_text(value, debug=False):
         )
     if debug:
         return _runtime_debug(value)
-    written = getattr(type(value), "__dict__", {}).get("fmt")
+    written = getattr(type(value), "__dict__", {}).get("to_display")
     if callable(written):
-        return str(value.fmt())
+        return str(value.to_display())
     if isinstance(value, (list, tuple, dict, set, frozenset)):
         return _runtime_debug(value)
     fields = getattr(type(value), "__dataclass_fields__", None)
@@ -7892,7 +7892,7 @@ class Translator:
         if "Debug" in manual:
             # The written `fmt` is the `{:?}` text, exactly as the Rust side
             # forwards it through a real `Debug` implementation.
-            body.extend(ast.parse("def __repr__(self):\n    return self.fmt()\n").body)
+            body.extend(ast.parse("def __repr__(self):\n    return self.to_debug()\n").body)
         if any(
             isinstance(impl.trait, TypeName) and impl.trait.name == "Iterator"
             for impl in impls

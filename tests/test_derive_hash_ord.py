@@ -43,7 +43,7 @@ struct Note {
 }
 
 impl Debug for Note {
-    fn fmt(&self) -> String { "note" }
+    fn to_debug(&self) -> String { "note" }
 }
 
 fn main() -> i64 {

@@ -28,7 +28,7 @@ def test_display_trait_feeds_print(tmp_path: Path) -> None:
     source = """struct P { x: i64 }
 
 impl Display for P {
-    fn fmt(&self) -> String {
+    fn to_display(&self) -> String {
         return "P!";
     }
 }
@@ -48,7 +48,7 @@ def test_debug_trait_feeds_print_debug(tmp_path: Path) -> None:
     source = """struct P { x: i64 }
 
 impl Debug for P {
-    fn fmt(&self) -> String {
+    fn to_debug(&self) -> String {
         return "P-debug";
     }
 }
