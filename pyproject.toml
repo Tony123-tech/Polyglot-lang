@@ -25,6 +25,7 @@ dev = [
     "pytest>=9.0",
     "pytest-xdist>=3.0",
     "ruff>=0.8",
+    "testcost>=0.1.0",
 ]
 wasm = [
     "wasmtime>=20.0",
@@ -160,3 +161,8 @@ target-version = "py310"
 
 [tool.ruff.lint]
 ignore = ["ISC004", "BLE001", "B017"]
+
+[dependency-groups]
+dev = [
+    "testcost>=0.1.0",
+]
