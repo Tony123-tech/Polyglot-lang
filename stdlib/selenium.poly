@@ -290,7 +290,7 @@ pub struct Deadline {
 
 impl Deadline {
     pub fn remaining_ms(&self) -> i64 {
-        let left = self.deadline_ms - time::now_ms();
+        let left = self.deadline_ms - time::now_ms().unwrap();
         if left < 0 {
             return 0;
         }
@@ -317,7 +317,7 @@ pub fn deadline(seconds: i64) -> Result<Deadline, String> {
     if seconds > SL_MAX_TIMEOUT_SEC {
         return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
     }
-    return Ok(Deadline { deadline_ms: time::now_ms() + seconds * 1000 });
+    return Ok(Deadline { deadline_ms: time::now_ms().unwrap() + seconds * 1000 });
 }
 
 pub fn deadline_from_ms(milliseconds: i64) -> Result<Deadline, String> {
@@ -327,7 +327,7 @@ pub fn deadline_from_ms(milliseconds: i64) -> Result<Deadline, String> {
     if milliseconds > SL_MAX_TIMEOUT_SEC * 1000 {
         return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
     }
-    return Ok(Deadline { deadline_ms: time::now_ms() + milliseconds });
+    return Ok(Deadline { deadline_ms: time::now_ms().unwrap() + milliseconds });
 }
 
 // Retry settings shared by the report and policy helpers.
@@ -2990,7 +2990,7 @@ impl Browser {
         if total_sec > SL_MAX_TIMEOUT_SEC {
             return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
         }
-        let deadline = time::now_ms() + total_sec * 1000;
+        let deadline = time::now_ms().unwrap() + total_sec * 1000;
         let strategy = by.strategy_name();
         let value = by.selector_value();
         let mut attempt: i64 = 0;
@@ -2998,7 +2998,7 @@ impl Browser {
         let mut last = "".to_string();
         while attempt < attempts {
             attempt = attempt + 1;
-            if attempt > 1 && time::now_ms() >= deadline {
+            if attempt > 1 && time::now_ms().unwrap() >= deadline {
                 return Err(format!("timeout: find_retry ran out of time after {} attempt(s); last error: {}", attempt - 1, last));
             }
             let next_by = By::from_name(strategy.clone(), value.clone())?;
@@ -3014,7 +3014,7 @@ impl Browser {
             if attempt >= attempts {
                 return Err(format!("timeout: find_retry gave up after {} attempt(s); last error: {}", attempt, last));
             }
-            let remaining = deadline - time::now_ms();
+            let remaining = deadline - time::now_ms().unwrap();
             if remaining <= 0 {
                 return Err(format!("timeout: find_retry ran out of time after {} attempt(s); last error: {}", attempt, last));
             }
@@ -3047,7 +3047,7 @@ impl Browser {
         if total_sec > SL_MAX_TIMEOUT_SEC {
             return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
         }
-        let deadline = time::now_ms() + total_sec * 1000;
+        let deadline = time::now_ms().unwrap() + total_sec * 1000;
         let strategy = by.strategy_name();
         let value = by.selector_value();
         let mut attempt: i64 = 0;
@@ -3055,7 +3055,7 @@ impl Browser {
         let mut last = "".to_string();
         while attempt < attempts {
             attempt = attempt + 1;
-            if attempt > 1 && time::now_ms() >= deadline {
+            if attempt > 1 && time::now_ms().unwrap() >= deadline {
                 return Err(format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt - 1, last));
             }
             let next_by = By::from_name(strategy.clone(), value.clone())?;
@@ -3081,7 +3081,7 @@ impl Browser {
             if attempt >= attempts {
                 return Err(format!("timeout: retry_action gave up after {} attempt(s); last error: {}", attempt, last));
             }
-            let remaining = deadline - time::now_ms();
+            let remaining = deadline - time::now_ms().unwrap();
             if remaining <= 0 {
                 return Err(format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt, last));
             }
@@ -4677,7 +4677,7 @@ impl Browser {
         op: fn(Element) -> Result<(), String>,
     ) -> Result<RetryReport, String> {
         let _checked = sl_check_retry_policy(&policy)?;
-        let started = time::now_ms();
+        let started = time::now_ms().unwrap();
         let deadline_ms = started + policy.total_sec() * 1000;
         let strategy = by.strategy_name();
         let value = by.selector_value();
@@ -4686,7 +4686,7 @@ impl Browser {
         let mut last = "".to_string();
         let mut succeeded = false;
         while attempt < policy.max_attempts() {
-            if attempt > 0 && time::now_ms() >= deadline_ms {
+            if attempt > 0 && time::now_ms().unwrap() >= deadline_ms {
                 break;
             }
             attempt = attempt + 1;
@@ -4721,7 +4721,7 @@ impl Browser {
                 last = format!("timeout: retry_action gave up after {} attempt(s); last error: {}", attempt, last);
                 break;
             }
-            let remaining = deadline_ms - time::now_ms();
+            let remaining = deadline_ms - time::now_ms().unwrap();
             if remaining <= 0 {
                 last = format!("timeout: retry_action ran out of time after {} attempt(s); last error: {}", attempt, last);
                 break;
@@ -4739,7 +4739,7 @@ impl Browser {
             report_succeeded: succeeded,
             report_attempts: attempt,
             report_last_error: last,
-            report_elapsed_ms: time::now_ms() - started,
+            report_elapsed_ms: time::now_ms().unwrap() - started,
         });
     }
 
@@ -4840,7 +4840,7 @@ impl Browser {
         let _ignored = __selenium_write_private(console_path.clone(), console)?;
         let _ignored = __selenium_write_private(performance_path.clone(), performance)?;
         let _ignored = __selenium_write_private(actions_path.clone(), actions)?;
-        let mut state = format!("url: {}\ntitle: {}\ntimestamp_ms: {}\n{}\n", url, title, time::now_ms(), self.debug_state());
+        let mut state = format!("url: {}\ntitle: {}\ntimestamp_ms: {}\n{}\n", url, title, time::now_ms().unwrap(), self.debug_state());
         if errors.len() > 0 {
             state = state + "errors:\n" + str_utils::join(errors.clone(), "\n".to_string()) + "\n";
         }
@@ -5504,9 +5504,9 @@ impl Element {
         if timeout_sec > SL_MAX_TIMEOUT_SEC {
             return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
         }
-        let deadline = time::now_ms() + timeout_sec * 1000;
+        let deadline = time::now_ms().unwrap() + timeout_sec * 1000;
         let mut last = "".to_string();
-        while time::now_ms() < deadline {
+        while time::now_ms().unwrap() < deadline {
             let checked = self.actionability();
             if checked.is_ok() {
                 let state = checked.unwrap();
@@ -5530,7 +5530,7 @@ impl Element {
                 }
                 last = problem;
             }
-            let left = deadline - time::now_ms();
+            let left = deadline - time::now_ms().unwrap();
             if left <= 0 {
                 break;
             }
@@ -5551,9 +5551,9 @@ impl Element {
         if timeout_sec > SL_MAX_TIMEOUT_SEC {
             return Err(format!("invalid: the timeout cannot exceed {} seconds", SL_MAX_TIMEOUT_SEC));
         }
-        let deadline = time::now_ms() + timeout_sec * 1000;
+        let deadline = time::now_ms().unwrap() + timeout_sec * 1000;
         let mut last = "".to_string();
-        while time::now_ms() < deadline {
+        while time::now_ms().unwrap() < deadline {
             let checked = self.actionability();
             if checked.is_ok() {
                 let state = checked.unwrap();
@@ -5577,7 +5577,7 @@ impl Element {
                 }
                 last = problem;
             }
-            let left = deadline - time::now_ms();
+            let left = deadline - time::now_ms().unwrap();
             if left <= 0 {
                 break;
             }
