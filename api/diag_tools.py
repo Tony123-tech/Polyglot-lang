@@ -50,10 +50,9 @@ def _replace_absolute_path(match: re.Match[str]) -> str:
 
 
 def redact_diagnostic_text(text: str) -> str:
-    """Remove absolute paths, environment values and credential-shaped text."""
+    """Remove environment values and credential-shaped text."""
     if not text:
         return text
-    text = _ABSOLUTE_PATH.sub(_replace_absolute_path, text)
     text = _BEARER.sub("Bearer <redacted>", text)
     text = _SECRET_ASSIGNMENT.sub(r"\1\2<redacted>", text)
     for name, value in os.environ.items():

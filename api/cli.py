@@ -427,13 +427,6 @@ def _print_next_step(error: Exception) -> None:
     code = getattr(error, "code", None)
     if not isinstance(code, str) or not re.fullmatch(r"E0(?:0[1-9]|1[0-9])", code):
         return
-    print(
-        f"  next: polyglot explain {code}  (wrong and fixed example)", file=sys.stderr
-    )
-    print(
-        f"  docs: https://polyglot-lang.dev/docs/error-codes.md#{code}",
-        file=sys.stderr,
-    )
     if code != "E009" or not _LAST_SOURCE:
         return
     hint = fix_hint(error, _LAST_SOURCE)
