@@ -89,7 +89,7 @@ def _probe(expression: str) -> object:
     names: dict[str, object] = {"len": len}
     for alias, dotted in PROBE_MODULES.items():
         names[alias] = importlib.import_module(dotted)
-    return eval(expression, {"__builtins__": {}}, names)  # pylint: disable=eval-used
+    return eval(expression, {"__builtins__": {}}, names)  # pylint: disable=eval-used  # test-only
 
 
 def _code_of(error: BaseException) -> str | None:

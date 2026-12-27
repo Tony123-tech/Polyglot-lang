@@ -115,3 +115,19 @@ asks the same gate, so they are not edges.
 What the rule does not cover yet: a lowering path branching on an experiment's
 feature flag, which is question 3 in the list above. That one needs a check on
 behaviour rather than on imports, and no such check exists.
+
+## Borrow checker status
+
+The shared ownership/borrow pass (`compiler/analysis`/`backends/borrow_checker.py`)
+now checks: use-after-move, double drop, borrow-vs-move, partial moves out of
+struct fields, reborrow of `&mut`, shared-vs-mutable conflicts, nested field
+borrows, NLL last-use, branch-merged borrows, loop-carried borrows, borrow
+passed to/returned from/stored in functions and structs, explicit and elided
+lifetimes, lifetime mismatch, and dangling references to locals. Every rejection
+raises `E009` with borrow and use spans plus a fix hint.
+
+Still refused (not modelled): interior mutability (`Cell`/`RefCell`/`UnsafeCell`
+are runtime rules, see SPEC 10.46/10.55), Send/Sync and thread boundaries
+(textual check in async pass), higher-ranked lifetimes, and aliasing of two
+references to one value (no `E0499`-style exclusivity). These stay out of scope
+by SPEC and are not silently accepted as sound.

@@ -184,3 +184,20 @@ def test_new_without_tutorial_writes_only_the_starter(tmp_path: Path):
 @pytest.mark.parametrize("flag", ["--tutorial"])
 def test_tutorial_flag_is_documented_in_help(flag: str):
     assert flag in _run("new", "--help").stdout
+
+
+def test_doctor_json_masks_environment_values(monkeypatch, capsys):
+    import json
+
+    from api.cli import main
+
+    monkeypatch.setenv("HTTP_PROXY", "http://user:supersecret@proxy.test:8080")
+    monkeypatch.setenv("SSL_CERT_FILE", "/home/private/ca.pem")
+    assert main(["doctor", "--json"]) == 0
+    output = capsys.readouterr().out
+    assert "supersecret" not in output
+    assert "/home/private" not in output
+    payload = json.loads(output)
+    environment = payload["environment"]
+    assert environment["proxy"]["HTTP_PROXY"] == "<redacted>"
+    assert environment["ssl_cert_file"] is True

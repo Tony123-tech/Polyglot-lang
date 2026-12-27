@@ -25,12 +25,29 @@ import cProfile
 import io
 import json
 import pstats
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
 PROGRAM_FILE = "<polyglot>"
 TRACE_FORMAT = "polyglot-trace/v1"
+_SENSITIVE_NAME = re.compile(
+    r"(?i)(pass(word|wd)?|secret|token|api[_-]?key|auth|credential|cookie|private[_-]?key)"
+)
+
+
+def _trace_text(name: str, value: Any) -> str:
+    """Render a trace value, hiding sensitive arguments and results."""
+    if _SENSITIVE_NAME.search(str(name)):
+        return "<redacted>"
+    return repr(value)
+
+
+def _trace_arguments(args: Mapping[str, Any]) -> str:
+    return ", ".join(
+        f"{name}={_trace_text(name, value)}" for name, value in args.items()
+    )
 
 HELP = """commands:
   break <fn>     stop when <fn> is entered
@@ -288,9 +305,7 @@ class Debugger:
 
     def _trace_call(self, frame) -> None:
         depth = max(0, len(self._stack(frame)) - 1)
-        args = ", ".join(
-            f"{name}={value!r}" for name, value in self._program_args(frame).items()
-        )
+        args = _trace_arguments(self._program_args(frame))
         self._write(f"{'  ' * depth}call {frame.f_code.co_name}({args})")
 
     def _trace_return(self, frame, value) -> None:
@@ -430,8 +445,7 @@ def replay_trace(path: str | Path, out: TextIO | None = None) -> list[str]:
         where = f" at line {line}" if line else ""
         if event == "call":
             args = entry.get("args") or {}
-            rendered = ", ".join(f"{k}={v!r}" for k, v in args.items())
-            lines.append(f"call {function}({rendered}){where}")
+            lines.append(f"call {function}({_trace_arguments(args)}){where}")
         elif event == "return":
             lines.append(f"return {function} -> {entry.get('value')!r}{where}")
         elif event == "line":
@@ -443,7 +457,8 @@ def replay_trace(path: str | Path, out: TextIO | None = None) -> list[str]:
         elif event == "panic":
             lines.append(f"panic in {function}{where}: {entry.get('message')}")
         elif event == "watch":
-            lines.append(f"watch: {entry.get('name')} = {entry.get('value')!r}")
+            name = entry.get("name")
+            lines.append(f"watch: {name} = {_trace_text(str(name), entry.get('value'))}")
     for line in lines:
         print(line, file=stream)
     return lines

@@ -40,6 +40,12 @@ Complexity: every function is O(n) in the characters it examines, except
 `split_at` and `inner_text`, which rebuild strings and are O(n²) on one
 line. Config lines are short; this is not built for megabyte strings.
 
+Sensitive config values: a mapping can hold API keys, tokens or passwords.
+Do not log values from this module directly. `sensitive_keys(entries)` returns
+the keys whose lowercased name contains `key`, `secret` or `token` so a caller
+can warn about them; on the Python side, wrap those values with
+`security.sandbox.SecretDrop` before logging or storing them.
+
 ## Public API
 
 - `Entry` (struct)
@@ -48,6 +54,7 @@ line. Config lines are short; this is not built for megabyte strings.
 - `parse` (fn)
 - `lookup` (fn)
 - `has_key` (fn)
+- `sensitive_keys` (fn)
 - `parse_scalar` (fn)
 - `stringify_scalar` (fn)
 - `stringify_entries` (fn)

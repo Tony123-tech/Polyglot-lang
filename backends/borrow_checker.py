@@ -4,24 +4,29 @@ import threading
 from dataclasses import fields, is_dataclass
 from typing import Any
 
+import backends.cfg as _cfg_mod
 from backends.move_check import BORROWING_CALLS, BORROWING_MACROS, MoveError
 from compiler.core.ast_nodes import (
     ArrayExpr,
     Assign,
     Block,
     Call,
+    Closure,
+    CompoundAssign,
     ExprStmt,
     Field,
     FnDecl,
     For,
     Ident,
     IfExpr,
+    IfLet,
     ImplBlock,
     Index,
     LetStmt,
     LitStr,
     Loop,
     MacroCall,
+    MatchExpr,
     MethodCall,
     Node,
     OptionSome,
@@ -95,6 +100,104 @@ _COPY_TYPES = frozenset(
         "()",
     }
 )
+
+
+
+
+def _pattern_bindings(pat: Any) -> list[str]:
+    names: list[str] = []
+    stack = [pat]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, (PatIdent, PatBinding)):
+            names.append(node.name)
+        if is_dataclass(node):
+            for f in fields(node):
+                if f.name in {"line", "col", "span"}:
+                    continue
+                value = getattr(node, f.name)
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, Node):
+                        stack.append(item)
+    return names
+
+
+def _collect_idents(node: Any, out: set[str]) -> None:
+    """Collect every ``Ident`` name anywhere under ``node``."""
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _collect_idents(item, out)
+        return
+    if not isinstance(node, Node):
+        return
+    if isinstance(node, Ident):
+        out.add(node.name)
+        return
+    from dataclasses import fields, is_dataclass
+
+    if is_dataclass(node) and not isinstance(node, type):
+        for f in fields(node):
+            if f.name in {"line", "col", "span"}:
+                continue
+            _collect_idents(getattr(node, f.name), out)
+
+
+def _collect_let_bindings(node: Any, out: set[str]) -> None:
+    """Collect names bound by ``let`` anywhere under ``node``."""
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _collect_let_bindings(item, out)
+        return
+    if not isinstance(node, Node):
+        return
+    if isinstance(node, LetStmt) and isinstance(
+        node.pattern, (PatIdent, PatBinding)
+    ):
+        out.add(node.pattern.name)
+    from dataclasses import fields, is_dataclass
+
+    if is_dataclass(node) and not isinstance(node, type):
+        for f in fields(node):
+            if f.name in {"line", "col", "span"}:
+                continue
+            _collect_let_bindings(getattr(node, f.name), out)
+
+
+def _closure_captures(c: Closure) -> set[str]:
+    """Names a closure reads from its enclosing scope."""
+    used: set[str] = set()
+    _collect_idents(c.body, used)
+    bound: set[str] = set()
+    for pat, _ty in c.params:
+        bound |= set(_pattern_bindings(pat))
+    _collect_let_bindings(c.body, bound)
+    # Nested closures bind their own params; conservatively drop names that
+    # are params of a nested closure by scanning for Closure nodes.
+    stack: list[Any] = [c.body]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, Closure) and node is not c:
+            for pat, _ty in node.params:
+                bound |= set(_pattern_bindings(pat))
+        if is_dataclass(node) and not isinstance(node, type):
+            from dataclasses import fields
+
+            for f in fields(node):
+                if f.name in {"line", "col", "span"}:
+                    continue
+                val = getattr(node, f.name)
+                for item in val if isinstance(val, list) else [val]:
+                    if isinstance(item, Node):
+                        stack.append(item)
+    return used - bound
 
 
 class BorrowError(MoveError):
@@ -335,14 +438,26 @@ def _let_bound_names(block: Any) -> set[str]:
     return bound
 
 
-def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) -> None:
+def check_function_borrows(
+    fn: FnDecl,
+    ret_types: dict[str, Any] | None = None,
+    struct_fields: dict[str, dict[str, Any]] | None = None,
+) -> None:
     if fn.body is None:
         return
+    _cfg_mod.CURRENT_LIVE_AFTER.clear()
+    try:
+        _cfg_mod.CURRENT_LIVE_AFTER.update(_cfg_mod.compute_node_live_after(fn))
+    except Exception as exc:  # pragma: no cover - defensive
+        _cfg_mod.CFG_LAST_ERROR = str(exc)
     ret_types = ret_types or {}
+    struct_fields = struct_fields or {}
     states: dict[str, str] = {}
     state_at: dict[str, int] = {}
     state_span: dict[str, tuple[int, int]] = {}
     owned: set[str] = set()
+    types: dict[str, Any] = {}
+    moved_fields: dict[str, set[str]] = {}
     borrows: dict[str, list[str]] = {}
     holder_of: dict[str, str] = {}
     borrow_mut: dict[str, bool] = {}
@@ -355,6 +470,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         n = p.pattern.name if isinstance(p.pattern, (PatIdent, PatBinding)) else None
         if n and n != "self":
             states[n] = "alive"
+            types[n] = p.ty
             # `own s: String` takes ownership even when the type itself is
             # Copy-shaped; the callee still destroys it at the end.
             if p.is_owned or (p.ty is not None and not _is_copy(p.ty)):
@@ -391,7 +507,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             name=name,
             moved_at=moved_at,
             headline=headline,
-            move_span=move_span,
+            move_span=move_span or getattr(node, "span", None),
         )
 
     def place_path(expr: Any) -> str | None:
@@ -401,6 +517,13 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         if isinstance(expr, Field):
             base = place_path(expr.receiver)
             return f"{base}.{expr.name}" if base else None
+        if isinstance(expr, Index):
+            # `v[i] = ...` mutates the container, so it conflicts with any
+            # borrow of `v` (or of a field of `v`).
+            return place_path(expr.receiver)
+        if isinstance(expr, Unary) and expr.op == "*":
+            # `*p = ...` writes through `p`, so it conflicts with borrows of `p`.
+            return place_path(expr.operand)
         return None
 
     def path_conflicts(left: str, right: str) -> bool:
@@ -418,13 +541,53 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             or right.startswith(left + ".")
         )
 
-    def live_borrows(n: str, at: int) -> list[str]:
+    def live_borrows(n: str, node: Any) -> list[str]:
         result: list[str] = []
+        live_set = _cfg_mod.CURRENT_LIVE_AFTER.get(id(node))
         for path, holders in borrows.items():
             if not path_conflicts(n, path):
                 continue
-            result.extend(h for h in holders if last_use.get(h, 0) > at)
+            if live_set is not None:
+                chosen = []
+                for h in holders:
+                    if h.startswith("__for_borrow_"):
+                        if last_use.get(h, 0) > getattr(node, "line", 0):
+                            chosen.append(h)
+                    elif h in live_set:
+                        chosen.append(h)
+                result.extend(chosen)
+            else:
+                result.extend(h for h in holders if last_use.get(h, 0) > getattr(node, "line", 0))
         return result
+
+    def check_target_borrow(place: str, node: Node) -> None:
+        """Raise if `place` is borrowed while being mutated."""
+        live = live_borrows(place, node)
+        if not live:
+            return
+        holder = live[0]
+        until = last_use.get(holder, 0)
+        fail(
+            f"`{place}` is borrowed by `{holder}`, which is still live here "
+            f"(last use at line {until})",
+            f"assign to `{place}` after line {until}, once `{holder}` is no "
+            f"longer used",
+            node,
+            name=place,
+            moved_at=getattr(node, "line", 0),
+            headline=f"cannot assign to `{place}` while it is borrowed",
+        )
+
+    def mark_partial_move(base: str, field: str) -> None:
+        if base not in owned or base not in types:
+            return
+        base_ty = types.get(base)
+        if not isinstance(base_ty, TypeName) or base_ty.name not in struct_fields:
+            return
+        ft = struct_fields[base_ty.name].get(field)
+        if ft is None or _is_copy(ft):
+            return
+        moved_fields.setdefault(base, set()).add(field)
 
     def release(h: str) -> None:
         borrow_mut.pop(h, None)
@@ -442,6 +605,17 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         new_borrow: bool = False,
         check_borrows: bool = True,
     ) -> None:
+        if moved_fields.get(n):
+            fail(
+                f"`{n}` was partially moved and is used as a whole value",
+                f"use a field of `{n}` that was not moved, or clone before "
+                f"the move",
+                node,
+                kind="moved",
+                name=n,
+                moved_at=state_at.get(n, 0),
+                headline=f"use of partially moved value: `{n}`",
+            )
         state = states.get(n)
         moved_line = state_at.get(n, 0)
         if state == "dropped":
@@ -479,7 +653,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         # alone borrowing it again, is the conflict rustc calls E0499/E0502.
         # `new_borrow` marks the creation site (`&mut v`), where the headline
         # has to say "cannot borrow twice" rather than "cannot use".
-        for holder in live_borrows(n, node.line):
+        for holder in live_borrows(n, node):
             if borrow_mut.get(holder, False) and holder != n:
                 if holder.startswith("__for_borrow_"):
                     loop_line = holder.rsplit("_", 1)[-1]
@@ -533,7 +707,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 move_span=state_span.get(n),
             )
         readable(n, node)
-        live = live_borrows(n, node.line)
+        live = live_borrows(n, node)
         if live:
             holder = live[0]
             until = last_use.get(holder, 0)
@@ -565,11 +739,63 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             state_span[n] = (int(span[0]), int(span[1])) if span else None
 
     def v_expr(e: Any) -> None:
-        nonlocal loop_reentry
+        nonlocal loop_reentry, owned, borrows, holder_of, borrow_mut, states
         if not isinstance(e, Node):
             return
         if isinstance(e, Paren):
             return v_expr(e.inner)
+        if isinstance(e, Field):
+            base = place_path(e.receiver)
+            if base is not None:
+                if states.get(base) == "moved":
+                    fail(
+                        f"`{base}` was moved and is used again at line {e.line}",
+                        f"clone `{base}` before the move, or reorder the use",
+                        e,
+                        kind="moved",
+                        name=base,
+                        moved_at=state_at.get(base, 0),
+                        headline=f"use of moved value: `{base}`",
+                    )
+                if states.get(base) == "dropped":
+                    fail(
+                        f"`{base}` was dropped and is used again at line {e.line}",
+                        f"delete the use or move `drop({base})` later",
+                        e,
+                        kind="drop",
+                        name=base,
+                        moved_at=state_at.get(base, 0),
+                        headline=f"use of dropped value: `{base}`",
+                    )
+                if base in moved_fields and e.name in moved_fields[base]:
+                    fail(
+                        f"field `{e.name}` of `{base}` was moved",
+                        "clone the field before the move, or reorder the use",
+                        e,
+                        kind="moved",
+                        name=base,
+                        moved_at=state_at.get(base, 0),
+                        headline=f"use of moved value: `{base}.{e.name}`",
+                    )
+                # Borrows of the base conflict with reading a field.
+                for holder in live_borrows(base, e):
+                    if borrow_mut.get(holder, False):
+                        fail(
+                            f"`{base}` is mutably borrowed by `{holder}`",
+                            f"end the borrow before reading `{base}.{e.name}`",
+                            e,
+                            name=base,
+                            moved_at=e.line,
+                            headline=f"cannot read `{base}.{e.name}` while "
+                            f"mutably borrowed",
+                        )
+            if isinstance(e.receiver, Ident):
+                # State already checked above; skip readable() to avoid
+                # rejecting a partially moved base.
+                pass
+            else:
+                v_expr(e.receiver)
+            return
         if isinstance(e, Ident):
             return readable(e.name, e)
         if isinstance(e, Unary):
@@ -611,6 +837,11 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             for a in e.args:
                 if isinstance(a, Unary) and a.op in {"&", "&mut"}:
                     v_expr(a)
+                elif isinstance(a, Field):
+                    v_expr(a)
+                    base = place_path(a.receiver)
+                    if base is not None:
+                        mark_partial_move(base, a.name)
                 elif isinstance(a, Ident) and a.name in owned:
                     consume(a.name, "move", a)
                 else:
@@ -650,6 +881,11 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             for a in e.args:
                 if isinstance(a, Unary) and a.op in {"&", "&mut"}:
                     v_expr(a)
+                elif isinstance(a, Field):
+                    v_expr(a)
+                    base = place_path(a.receiver)
+                    if base is not None and not borrow:
+                        mark_partial_move(base, a.name)
                 elif isinstance(a, Ident) and a.name in owned and not borrow:
                     consume(a.name, "move", a)
                 else:
@@ -661,7 +897,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 if place is not None:
                     shared = [
                         h
-                        for h in live_borrows(place, e.line)
+                        for h in live_borrows(place, e)
                         if not borrow_mut.get(h, False)
                     ]
                     if shared:
@@ -698,6 +934,11 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
             for a in e.args:
                 if isinstance(a, Unary) and a.op in {"&", "&mut"}:
                     v_expr(a)
+                elif isinstance(a, Field):
+                    v_expr(a)
+                    base = place_path(a.receiver)
+                    if base is not None:
+                        mark_partial_move(base, a.name)
                 elif isinstance(a, Ident) and a.name in owned:
                     consume(a.name, "move", a)
                 else:
@@ -708,24 +949,35 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 e.receiver, Ident
             ) else v_expr(e.receiver)
             return v_expr(e.index)
-        if isinstance(e, Assign):
+        if isinstance(e, CompoundAssign):
             v_expr(e.value)
             if isinstance(e.target, Ident):
                 n = e.target.name
-                live = live_borrows(n, e.line)
-                if live:
-                    holder = live[0]
-                    until = last_use.get(holder, 0)
-                    fail(
-                        f"`{n}` is borrowed by `{holder}`, which is still live "
-                        f"here (last use at line {until})",
-                        f"assign to `{n}` after line {until}, once `{holder}` is "
-                        f"no longer used",
-                        e,
-                        name=n,
-                        moved_at=e.line,
-                        headline=f"cannot assign to `{n}` while it is borrowed",
-                    )
+                check_target_borrow(n, e)
+                # Compound assignment reads the old value, so an owned RHS
+                # that is itself moved would already have been consumed above.
+                if isinstance(e.value, Ident) and e.value.name in owned:
+                    consume(e.value.name, "move", e.value)
+                release(n)
+                if n in states:
+                    states[n] = "alive"
+            else:
+                place = place_path(e.target)
+                if place is not None:
+                    check_target_borrow(place, e)
+                v_expr(e.target)
+            return
+        if isinstance(e, Assign):
+            v_expr(e.value)
+            if isinstance(e.value, Ident) and e.value.name in owned:
+                consume(e.value.name, "move", e.value)
+            if isinstance(e.value, Field):
+                base = place_path(e.value.receiver)
+                if base is not None:
+                    mark_partial_move(base, e.value.name)
+            if isinstance(e.target, Ident):
+                n = e.target.name
+                check_target_borrow(n, e)
                 release(n)
                 if n in states:
                     states[n] = "alive"
@@ -734,26 +986,355 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     else:
                         owned.discard(n)
             else:
+                place = place_path(e.target)
+                if place is not None:
+                    check_target_borrow(place, e)
                 v_expr(e.target)
             return
-        if isinstance(e, IfExpr):
-            v_expr(e.cond)
+        if isinstance(e, IfLet):
+            v_expr(e.value)
             base = dict(states)
-            v_blk(e.then_block)
-            ts = dict(states)
+            base_owned = set(owned)
+            base_borrows = {k: list(v) for k, v in borrows.items()}
+            base_holder = dict(holder_of)
+            base_mut = dict(borrow_mut)
+            # then branch with pattern bindings
             states.clear()
             states.update(base)
+            owned.clear()
+            owned.update(base_owned)
+            borrows.clear()
+            borrows.update(base_borrows)
+            holder_of.clear()
+            holder_of.update(base_holder)
+            borrow_mut.clear()
+            borrow_mut.update(base_mut)
+            bindings = _pattern_bindings(e.pattern)
+            for name in bindings:
+                release(name)
+                states[name] = "alive"
+                owned.discard(name)
+            v_blk(e.then_block)
+            for name in bindings:
+                release(name)
+                states.pop(name, None)
+                owned.discard(name)
+            ts = dict(states)
+            ts_owned = set(owned)
+            ts_borrows = {k: list(v) for k, v in borrows.items()}
+            ts_holder = dict(holder_of)
+            ts_mut = dict(borrow_mut)
+            # else branch
+            states.clear()
+            states.update(base)
+            owned.clear()
+            owned.update(base_owned)
+            borrows.clear()
+            borrows.update(base_borrows)
+            holder_of.clear()
+            holder_of.update(base_holder)
+            borrow_mut.clear()
+            borrow_mut.update(base_mut)
             if isinstance(e.else_branch, Block):
                 v_blk(e.else_branch)
             elif e.else_branch is not None:
                 v_expr(e.else_branch)
             es = dict(states)
+            es_owned = set(owned)
+            es_borrows = {k: list(v) for k, v in borrows.items()}
+            es_holder = dict(holder_of)
+            es_mut = dict(borrow_mut)
+            # join
+            states.clear()
+            states.update(base)
             for k in base:
                 states[k] = (
                     "dropped"
                     if "dropped" in (ts.get(k), es.get(k))
                     else ("moved" if "moved" in (ts.get(k), es.get(k)) else "alive")
                 )
+            owned.clear()
+            owned.update(base_owned & ts_owned & es_owned)
+            borrows.clear()
+            all_places = set(base_borrows) | set(ts_borrows) | set(es_borrows)
+            for place in all_places:
+                holders = []
+                for src in (base_borrows, ts_borrows, es_borrows):
+                    for h in src.get(place, []):
+                        if h not in holders:
+                            holders.append(h)
+                if holders:
+                    borrows[place] = holders
+            merged_holder = {}
+            merged_mut = {}
+            for src in (base_holder, ts_holder, es_holder):
+                for h, p in src.items():
+                    merged_holder[h] = p
+            for src in (base_mut, ts_mut, es_mut):
+                for h, m in src.items():
+                    merged_mut[h] = m
+            holder_of.clear()
+            borrow_mut.clear()
+            for h, p in merged_holder.items():
+                if p in borrows and h in borrows[p]:
+                    holder_of[h] = p
+                    if h in merged_mut:
+                        borrow_mut[h] = merged_mut[h]
+            return
+        if isinstance(e, IfExpr):
+            v_expr(e.cond)
+            base = dict(states)
+            base_owned = set(owned)
+            base_borrows = {k: list(v) for k, v in borrows.items()}
+            base_holder = dict(holder_of)
+            base_mut = dict(borrow_mut)
+            v_blk(e.then_block)
+            ts = dict(states)
+            ts_owned = set(owned)
+            ts_borrows = {k: list(v) for k, v in borrows.items()}
+            ts_holder = dict(holder_of)
+            ts_mut = dict(borrow_mut)
+            states.clear()
+            states.update(base)
+            owned.clear()
+            owned.update(base_owned)
+            borrows.clear()
+            borrows.update(base_borrows)
+            holder_of.clear()
+            holder_of.update(base_holder)
+            borrow_mut.clear()
+            borrow_mut.update(base_mut)
+            if isinstance(e.else_branch, Block):
+                v_blk(e.else_branch)
+            elif e.else_branch is not None:
+                v_expr(e.else_branch)
+            es = dict(states)
+            es_owned = set(owned)
+            es_borrows = {k: list(v) for k, v in borrows.items()}
+            es_holder = dict(holder_of)
+            es_mut = dict(borrow_mut)
+            states.clear()
+            states.update(base)
+            for k in base:
+                states[k] = (
+                    "dropped"
+                    if "dropped" in (ts.get(k), es.get(k))
+                    else ("moved" if "moved" in (ts.get(k), es.get(k)) else "alive")
+                )
+            # Join ownership conservatively.
+            owned.clear()
+            owned.update(base_owned & ts_owned & es_owned)
+            # Join borrows conservatively: a borrow live on any path
+            # keeps the place borrowed after the if.
+            borrows.clear()
+            all_places = set(base_borrows) | set(ts_borrows) | set(es_borrows)
+            for place in all_places:
+                holders = []
+                for src in (base_borrows, ts_borrows, es_borrows):
+                    for h in src.get(place, []):
+                        if h not in holders:
+                            holders.append(h)
+                if holders:
+                    borrows[place] = holders
+            merged_holder = {}
+            merged_mut = {}
+            for src in (base_holder, ts_holder, es_holder):
+                for h, p in src.items():
+                    merged_holder[h] = p
+            for src in (base_mut, ts_mut, es_mut):
+                for h, m in src.items():
+                    merged_mut[h] = m
+            holder_of.clear()
+            borrow_mut.clear()
+            for h, p in merged_holder.items():
+                if p in borrows and h in borrows[p]:
+                    holder_of[h] = p
+                    if h in merged_mut:
+                        borrow_mut[h] = merged_mut[h]
+            return
+        if isinstance(e, MatchExpr):
+            v_expr(e.scrutinee)
+            base = dict(states)
+            base_owned = set(owned)
+            base_borrows = {k: list(v) for k, v in borrows.items()}
+            base_holder = dict(holder_of)
+            base_mut = dict(borrow_mut)
+            arm_states: list[dict[str, str]] = []
+            arm_owned: list[set[str]] = []
+            arm_borrows: list[dict[str, list[str]]] = []
+            arm_holders: list[dict[str, str]] = []
+            arm_muts: list[dict[str, bool]] = []
+            for arm in e.arms:
+                states.clear()
+                states.update(base)
+                owned.clear()
+                owned.update(base_owned)
+                borrows.clear()
+                borrows.update(base_borrows)
+                holder_of.clear()
+                holder_of.update(base_holder)
+                borrow_mut.clear()
+                borrow_mut.update(base_mut)
+                bindings = _pattern_bindings(arm.pattern)
+                for name in bindings:
+                    release(name)
+                    states[name] = "alive"
+                    owned.discard(name)
+                if arm.guard is not None:
+                    v_expr(arm.guard)
+                if isinstance(arm.body, Block):
+                    v_blk(arm.body)
+                else:
+                    v_expr(arm.body)
+                for name in bindings:
+                    release(name)
+                    states.pop(name, None)
+                    owned.discard(name)
+                arm_states.append(dict(states))
+                arm_owned.append(set(owned))
+                arm_borrows.append({k: list(v) for k, v in borrows.items()})
+                arm_holders.append(dict(holder_of))
+                arm_muts.append(dict(borrow_mut))
+            states.clear()
+            states.update(base)
+            owned.clear()
+            owned.update(base_owned)
+            borrows.clear()
+            borrows.update(base_borrows)
+            holder_of.clear()
+            holder_of.update(base_holder)
+            borrow_mut.clear()
+            borrow_mut.update(base_mut)
+            if arm_states:
+                for k in base:
+                    vals = [s.get(k, base[k]) for s in arm_states]
+                    states[k] = (
+                        "dropped"
+                        if "dropped" in vals
+                        else ("moved" if "moved" in vals else "alive")
+                    )
+                # Ownership: only if owned on every arm.
+                for v in arm_owned:
+                    owned &= v
+                # Borrows: conservative union across arms.
+                all_places = set(base_borrows)
+                for ab in arm_borrows:
+                    all_places |= set(ab)
+                borrows.clear()
+                for place in all_places:
+                    holders = []
+                    for src in [base_borrows] + arm_borrows:
+                        for h in src.get(place, []):
+                            if h not in holders:
+                                holders.append(h)
+                    if holders:
+                        borrows[place] = holders
+                # Rebuild holder_of/borrow_mut as a conservative union.
+                merged_holder = {}
+                merged_mut = {}
+                for src in [base_holder] + arm_holders:
+                    for h, pl in src.items():
+                        merged_holder[h] = pl
+                for src in [base_mut] + arm_muts:
+                    for h, m in src.items():
+                        merged_mut[h] = m
+                holder_of.clear()
+                borrow_mut.clear()
+                for h, pl in merged_holder.items():
+                    if pl in borrows and h in borrows[pl]:
+                        holder_of[h] = pl
+                        if h in merged_mut:
+                            borrow_mut[h] = merged_mut[h]
+            return
+        if isinstance(e, Closure):
+            # Save the enclosing scope: a closure body is checked in its own
+            # scope and must not mutate the caller's borrow/ownership state.
+            saved_states = dict(states)
+            saved_state_at = dict(state_at)
+            saved_state_span = dict(state_span)
+            saved_owned = set(owned)
+            saved_borrows = {k: list(v) for k, v in borrows.items()}
+            saved_holder = dict(holder_of)
+            saved_mut = dict(borrow_mut)
+            saved_moved = {k: set(v) for k, v in moved_fields.items()}
+            saved_types = dict(types)
+            captures = _closure_captures(e)
+            # Bind the closure's own parameters.
+            states.clear()
+            states.update(saved_states)
+            state_at.clear()
+            state_at.update(saved_state_at)
+            state_span.clear()
+            state_span.update(saved_state_span)
+            owned.clear()
+            owned.update(saved_owned)
+            borrows.clear()
+            borrows.update(saved_borrows)
+            holder_of.clear()
+            holder_of.update(saved_holder)
+            borrow_mut.clear()
+            borrow_mut.update(saved_mut)
+            moved_fields.clear()
+            moved_fields.update({k: set(v) for k, v in saved_moved.items()})
+            types.clear()
+            types.update(saved_types)
+            for pat, ty in e.params:
+                for name in _pattern_bindings(pat):
+                    release(name)
+                    states[name] = "alive"
+                    if ty is not None and not _is_copy(ty):
+                        owned.add(name)
+                    else:
+                        owned.discard(name)
+            if isinstance(e.body, Block):
+                v_blk(e.body)
+            else:
+                v_expr(e.body)
+            # A closure that hands back a reference to one of its own
+            # locals dangles once the closure is called later.
+            if isinstance(e.body, Unary) and e.body.op in {"&", "&mut"}:
+                place = place_path(e.body.operand)
+                if place is not None:
+                    root = place.split(".", 1)[0]
+                    locals_: set[str] = set()
+                    _collect_let_bindings(e.body, locals_)
+                    if root in locals_:
+                        fail(
+                            f"`{e.body.op} {place}` returns a reference to "
+                            f"`{root}`, which stops existing when the "
+                            f"closure returns",
+                            "return a value the caller owns, or a reference "
+                            "that was passed in",
+                            e.body,
+                            name=root,
+                            moved_at=e.body.line,
+                            headline="cannot return a reference to a local",
+                        )
+            # Restore the caller's scope.
+            states.clear()
+            states.update(saved_states)
+            state_at.clear()
+            state_at.update(saved_state_at)
+            state_span.clear()
+            state_span.update(saved_state_span)
+            owned.clear()
+            owned.update(saved_owned)
+            borrows.clear()
+            borrows.update(saved_borrows)
+            holder_of.clear()
+            holder_of.update(saved_holder)
+            borrow_mut.clear()
+            borrow_mut.update(saved_mut)
+            moved_fields.clear()
+            moved_fields.update({k: set(v) for k, v in saved_moved.items()})
+            types.clear()
+            types.update(saved_types)
+            # A `move` closure snapshots its captures at creation, so the
+            # captured bindings become moved in the caller.
+            if e.is_move:
+                for name in captures:
+                    if name in owned:
+                        consume(name, "move", e)
             return
         if isinstance(e, (While, WhileLet, For, Loop)):
             if isinstance(e, While):
@@ -772,12 +1353,15 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 # The loop variable is bound by the pattern on every
                 # iteration; without registering it a `drop(x)` inside the
                 # body looked like an unknown name.
-                pattern = e.pattern
-                if isinstance(pattern, (PatIdent, PatBinding)):
-                    n = pattern.name
-                    release(n)
-                    states[n] = "alive"
-                    owned.discard(n)
+                for name in _pattern_bindings(e.pattern):
+                    release(name)
+                    states[name] = "alive"
+                    owned.discard(name)
+            if isinstance(e, WhileLet):
+                for name in _pattern_bindings(e.pattern):
+                    release(name)
+                    states[name] = "alive"
+                    owned.discard(name)
             for_holder: str | None = None
             if (
                 isinstance(e, For)
@@ -795,6 +1379,10 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     # the body needs one extra to still count as live there.
                     last_use[for_holder] = (_max_line(e.body) or e.line) + 1
             pre = dict(states)
+            pre_owned = set(owned)
+            pre_borrows = {k: list(v) for k, v in borrows.items()}
+            pre_holder = dict(holder_of)
+            pre_mut = dict(borrow_mut)
             v_blk(e.body)
             tail = dict(states)
             header: dict[str, str] = {}
@@ -820,6 +1408,16 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 loop_reentry = False
                 if for_holder is not None:
                     release(for_holder)
+            # Restore borrow state: borrows/ownership created inside the loop
+            # do not survive it; only ownership loss (moved) propagates.
+            owned.clear()
+            owned.update(pre_owned & owned)
+            borrows.clear()
+            borrows.update(pre_borrows)
+            holder_of.clear()
+            holder_of.update(pre_holder)
+            borrow_mut.clear()
+            borrow_mut.update(pre_mut)
             return
         if isinstance(e, Block):
             return v_blk(e)
@@ -834,7 +1432,19 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         before = set(states)
         outer_states = dict(states)
         outer_owned = set(owned)
-        shadowed: dict[str, tuple[str, int, tuple[int, int] | None, bool]] = {}
+        shadowed: dict[
+            str,
+            tuple[
+                str,
+                int,
+                tuple[int, int] | None,
+                bool,
+                str | None,
+                bool,
+                Any,
+                set[str] | None,
+            ],
+        ] = {}
         for s in blk.stmts:
             if isinstance(s, LetStmt):
                 n = (
@@ -852,6 +1462,10 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                         state_at.get(n, 0),
                         state_span.get(n),
                         n in outer_owned,
+                        holder_of.get(n),
+                        borrow_mut.get(n, False),
+                        types.get(n),
+                        moved_fields.get(n),
                     )
                 if (
                     n
@@ -866,7 +1480,7 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     readable(root, v, new_borrow=True, check_borrows=False)
                     held = [
                         h
-                        for h in live_borrows(place, v.line)
+                        for h in live_borrows(place, v)
                         if v.op == "&mut" or borrow_mut.get(h, False)
                     ]
                     if held:
@@ -884,12 +1498,14 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     borrow_mut[n] = v.op == "&mut"
                     borrows.setdefault(place, []).append(n)
                     states[n] = "alive"
+                    types[n] = s.ty
                     continue
                 if isinstance(v, Ident) and v.name in owned:
                     consume(v.name, "move", v)
                     if n:
                         states[n] = "alive"
                         owned.add(n)
+                        types[n] = types.get(v.name) if s.ty is None else s.ty
                     continue
                 v_expr(v)
                 if n:
@@ -903,7 +1519,18 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                     # binding is owned exactly when its type is not `Copy`; an
                     # unannotated one is owned exactly when its initialiser
                     # definitely produces an owned value.
-                    if s.ty is None:
+                    if isinstance(v, Field):
+                        base = place_path(v.receiver)
+                        if base is not None and base in owned:
+                            base_ty = types.get(base)
+                            if isinstance(base_ty, TypeName) and base_ty.name in struct_fields:
+                                ft = struct_fields[base_ty.name].get(v.name)
+                                is_owned = ft is not None and not _is_copy(ft)
+                            else:
+                                is_owned = False
+                        else:
+                            is_owned = False
+                    elif s.ty is None:
                         is_owned = _is_owned(v, owned, ret_types)
                     else:
                         is_owned = not _is_copy(s.ty)
@@ -911,6 +1538,21 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                         owned.add(n)
                     else:
                         owned.discard(n)
+                    if isinstance(v, Field) and is_owned:
+                        base = place_path(v.receiver)
+                        base_ty = types.get(base) if base else None
+                        ft = None
+                        if isinstance(base_ty, TypeName) and base_ty.name in struct_fields:
+                            ft = struct_fields[base_ty.name].get(v.name)
+                        types[n] = ft if ft is not None else s.ty
+                    else:
+                        types[n] = s.ty
+                    # Partial move: moving one field out of an owned struct
+                    # leaves the whole value unusable.
+                    if is_owned and isinstance(v, Field):
+                        base = place_path(v.receiver)
+                        if base is not None:
+                            mark_partial_move(base, v.name)
             elif isinstance(s, ExprStmt):
                 v_expr(s.expr)
         if blk.tail is not None:
@@ -922,7 +1564,9 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 state_at.pop(k, None)
                 state_span.pop(k, None)
                 owned.discard(k)
-        for k, (state, at, span, was_owned) in shadowed.items():
+                types.pop(k, None)
+                moved_fields.pop(k, None)
+        for k, (state, at, span, was_owned, holder_place, was_mut, saved_type, saved_moved) in shadowed.items():
             states[k] = state
             if at:
                 state_at[k] = at
@@ -936,6 +1580,25 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
                 owned.add(k)
             else:
                 owned.discard(k)
+            if saved_type is not None:
+                types[k] = saved_type
+            else:
+                types.pop(k, None)
+            if saved_moved is not None:
+                moved_fields[k] = set(saved_moved)
+            else:
+                moved_fields.pop(k, None)
+            # Restore any borrow the outer binding held, which the inner
+            # shadowing binding released when it was created.
+            if holder_place is not None:
+                holder_of[k] = holder_place
+                borrow_mut[k] = was_mut
+                borrows.setdefault(holder_place, [])
+                if k not in borrows[holder_place]:
+                    borrows[holder_place].append(k)
+            else:
+                holder_of.pop(k, None)
+                borrow_mut.pop(k, None)
 
     # A returned reference has to outlive the call. Two shapes break that
     # rule and neither used to reach a diagnostic: `&local` hands back a
@@ -957,7 +1620,17 @@ def check_function_borrows(fn: FnDecl, ret_types: dict[str, Any] | None = None) 
         for value in values:
             if isinstance(value, Unary) and value.op in {"&", "&mut"}:
                 inner = value.operand
-                place = place_path(inner)
+                # Only a direct reference to a local/param (or its field) is a
+                # dangling-return risk. A slice or deref (`&x[i..]`, `&*x`)
+                # is a reborrow whose lifetime is checked separately, so do
+                # not treat it as a reference to the whole binding.
+                if isinstance(inner, Ident):
+                    place = inner.name
+                elif isinstance(inner, Field):
+                    base = inner.receiver.name if isinstance(inner.receiver, Ident) else None
+                    place = f"{base}.{inner.name}" if base else None
+                else:
+                    place = None
                 if place is None:
                     continue
                 root = place.split(".", 1)[0]
@@ -1050,6 +1723,10 @@ def _derived_copy_types(program: Program) -> frozenset[str]:
 def check_program_borrows(program: Program) -> None:
     _derived_copy_types(program)
     ret_types: dict[str, Any] = {}
+    struct_fields: dict[str, dict[str, Any]] = {}
+    for it in program.items:
+        if isinstance(it, StructDecl):
+            struct_fields[it.name] = {name: ty for name, ty, _ in it.fields}
     for it in program.items:
         if isinstance(it, FnDecl):
             ret_types[it.name] = it.ret
@@ -1064,8 +1741,8 @@ def check_program_borrows(program: Program) -> None:
                     ret_types.setdefault(m.name, m.ret)
     for it in program.items:
         if isinstance(it, FnDecl):
-            check_function_borrows(it, ret_types)
+            check_function_borrows(it, ret_types, struct_fields)
         elif isinstance(it, ImplBlock):
             for m in it.items:
                 if isinstance(m, FnDecl):
-                    check_function_borrows(m, ret_types)
+                    check_function_borrows(m, ret_types, struct_fields)

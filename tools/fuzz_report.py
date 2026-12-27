@@ -92,7 +92,7 @@ def _split_walls(
     other: list[tuple[str, int]] = []
     for key, count in sorted(stats.walls.items(), key=lambda item: -item[1]):
         if key.startswith(LOWERING_PREFIX):
-            lowering.append((key[len(LOWERING_PREFIX) :], count))
+            lowering.append((key.removeprefix(LOWERING_PREFIX), count))
         else:
             other.append((key, count))
     return lowering, other
@@ -101,8 +101,9 @@ def _split_walls(
 def _coverage_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
     front = cache.coverage(stats.scope)
     verified = cache.verified_coverage(stats.scope)
-    reached = len(cache.select(stats.scope)) - len(
-        [t for t in cache.select(stats.scope) if t.state == fuzz_state.UNCOVERED]
+    in_scope_targets = cache.select(stats.scope)
+    reached = len(in_scope_targets) - len(
+        [t for t in in_scope_targets if t.state == fuzz_state.UNCOVERED]
     )
     lines = [
         "",
@@ -148,6 +149,8 @@ def _gap_kind(node: str, detail: str) -> tuple[str, str]:
     Everything else is a real emitter hole, and the three named kinds are work
     items in three different files.
     """
+    # Order matters: a detail that names a missing lowering wins over a
+    # by-design tail, because the missing lowering is the actionable hole.
     if "reached the lane unsupported" in detail:
         return "lowering", LOWERING_FILE
     if "never resolved" in detail:
@@ -206,6 +209,8 @@ def _backlog_section(cache: fuzz_state.Cache, stats: RunStats) -> list[str]:
         for rank, (node, count) in enumerate(lowering[:12], start=1):
             key = f"{LOWERING_PREFIX}{node}"
             detail, mix = _dominant_reason(stats, key)
+            # Heuristic: detail is "<kind> at <location>: <message>"; keep
+            # the message part for the table cell.
             reason = detail.split(" at ", 1)[-1]
             reason = reason.split(": ", 1)[-1] if ": " in reason else reason
             category, path = _gap_kind(node, detail)
@@ -313,7 +318,10 @@ def render(cache: fuzz_state.Cache, stats: RunStats, artifacts: Path) -> str:
     lines += _energy_section(cache)
     pending = cache.pending()
     lines += ["", f"## Owed verifications ({len(pending)})", ""]
-    lines.append(", ".join(f"`{key}`" for key in pending[:12]) if pending else "none")
+    shown = ", ".join(f"`{key}`" for key in pending[:12])
+    if pending and len(pending) > 12:
+        shown += f" (and {len(pending) - 12} more)"
+    lines.append(shown if pending else "none")
     lines += ["", f"Artifacts: `{artifacts}`", ""]
     return "\n".join(lines)
 
@@ -338,7 +346,9 @@ def _load_runs(path: Path) -> tuple[list[dict[str, Any]], str]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         return [], f"report runs unreadable ({error}); starting a new page"
-    if not isinstance(data, dict) or data.get("schema") != RUNS_SCHEMA:
+    if not isinstance(data, dict):
+        return [], "report runs are not a JSON object; starting a new page"
+    if data.get("schema") != RUNS_SCHEMA:
         return [], "report runs were written by another schema; starting a new page"
     runs = data.get("runs")
     if not isinstance(runs, list):
@@ -350,7 +360,8 @@ def _demote(body: str) -> list[str]:
     """One heading level down, so a run sits under the page's own headings."""
     lines: list[str] = []
     for line in body.strip().splitlines():
-        if line.startswith("#"):
+        # Markdown only defines six heading levels; do not grow past H6.
+        if line.startswith("#") and not line.startswith("######"):
             line = "#" + line
         lines.append(line)
     return lines
@@ -373,7 +384,7 @@ def _run_record(
     statuses = dict(sorted(stats.statuses.items(), key=lambda item: -item[1]))
     return {
         "number": number,
-        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "mode": stats.mode + (" (hot round)" if stats.hot_round else ""),
         "cases": stats.cases,
         "seconds": round(stats.seconds, 1),
@@ -393,6 +404,17 @@ def _run_record(
     }
 
 
+def _format_duration(seconds: float) -> str:
+    """Human-readable duration; avoids `0m` for short runs."""
+    if seconds < 60:
+        return f"{seconds:.0f}s"
+    minutes = int(seconds // 60)
+    remainder = int(seconds % 60)
+    if remainder:
+        return f"{minutes}m {remainder}s"
+    return f"{minutes}m"
+
+
 def _totals(runs: list[dict[str, Any]]) -> list[str]:
     cases = sum(int(run.get("cases", 0)) for run in runs)
     seconds = sum(float(run.get("seconds", 0.0)) for run in runs)
@@ -406,9 +428,9 @@ def _totals(runs: list[dict[str, Any]]) -> list[str]:
     return [
         "## Totals",
         "",
-        "| runs | cases | time | labels (covered / known) | distinct bugs | harvested seeds |",
+        "| runs | cases | time | latest labels (covered / known) | distinct bugs | harvested seeds |",
         "| --- | --- | --- | --- | --- | --- |",
-        f"| {len(runs)} | {cases} | {seconds / 60:.0f}m | "
+        f"| {len(runs)} | {cases} | {_format_duration(seconds)} | "
         f"{labels.get('covered', 0)} / {labels.get('known', 0)} | {len(bugs)} | {harvested} |",
         "",
         "Label states are the store's own tallies after the newest run: "
@@ -503,6 +525,7 @@ def write(
         problem = ""
         if page_path.is_file():
             page_path.replace(page_path.with_suffix(".md.bak"))
+            note = "the previous page was kept as `report.md.bak`"
     elif problem:
         note = problem
         if page_path.is_file():

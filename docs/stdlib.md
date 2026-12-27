@@ -119,7 +119,9 @@ I/O. The module is tested with the fault-injection seam in
 `yaml` reads the shape of YAML that config files use — a mapping, or a block
 sequence of scalars, one entry per line — and returns canonical text.
 `parse_map` gives `Vec<Entry>` in file order, `parse_seq` gives `Vec<String>`,
-`lookup`/`has_key` answer for a key (last occurrence wins), and
+`lookup`/`has_key` answer for a key (last occurrence wins),
+`sensitive_keys` names keys whose lowercased name contains `key`, `secret` or
+`token` so a caller can warn before printing them, and
 `stringify_entries`/`stringify_seq` write the canonical form back.
 `parse_scalar` normalises one value: `+007` and `007` become `7`, `-0` becomes
 `0`, `TRUE` becomes `true`, `~`/`null`/`NULL` become `null`, quoted strings are
@@ -208,10 +210,10 @@ Status classification is the five classes plus the one exception that matters:
 takes the attempt count (the first call counts as one) and returns the last
 outcome, so a deterministic transport terminates instead of spinning.
 
-Credentials: `redacted_url` drops the query string, `is_sensitive_header` names
-the headers whose values are never rendered, and `describe_request` prints the
-method, the redacted url, the timeout, the header count and the body size —
-never a header value at all, sensitive or not.
+Credentials: `redacted_url` drops userinfo, the query string and the fragment,
+`is_sensitive_header` names the headers whose values are never rendered, and
+`describe_request` prints the method, the redacted url, the timeout, the header
+count and the body size — never a header value at all, sensitive or not.
 
 Lane status: pure Polyglot, so it builds wherever `text.chars()` lowers — the
 reference lane and the native lane. The native build keeps `Result<_, HttpError>`

@@ -96,10 +96,9 @@ storage with a mutable `static mut` on the python, native and c99 lanes,
 `BTreeMap`, and `OnceLock`. Native stores a `static mut` in a
 `std::sync::Mutex<T>`; c99 emits a file-scope `static`. Zig still names it and
 wasm still names the global it cannot resolve.
-Open on purpose: a `move` closure does not make the moved binding unusable
-afterwards (there is no `E009` for that yet), `OnceLock` has no lowering on
-zig, wasm or c99, and a `static mut` written from two threads is not
-modelled. Earlier items stay open too: a format specification inside a hole
+A `move` closure now consumes its captured owned bindings (E009), so a captured
+value is moved at creation. `OnceLock` has no lowering on zig, wasm or c99, and
+a `static mut` written from two threads is not modelled. Earlier items stay open too: a format specification inside a hole
 (`{x:>5}`), a `Drop`-on-cancel path for a cancelled async arm, and exception
 lowering on any lane but python. Still open in the tooling: the debugger tranche (attach, break on
 panic, watch, trace, profile/record) has no source-line map, and the visualizer

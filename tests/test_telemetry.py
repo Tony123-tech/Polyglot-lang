@@ -577,3 +577,20 @@ def test_cli_baseline_flags_json_and_text(baseline_dir, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["comparison"]["found"] is True
     assert payload["comparison"]["deltas"]["timings.codegen_fragments"]["delta"] == 2
+
+
+def test_disable_telemetry_env_drops_events(monkeypatch):
+    monkeypatch.setenv(telemetry_module.DISABLE_ENV, "1")
+    collector().record_compile(backend="python", samples={"lex": 0.01})
+    data = snapshot()
+    assert data["available"] is False
+    assert data["note"] == "telemetry collection is disabled"
+    assert collector().events() == []
+
+
+def test_global_disable_telemetry_flag(monkeypatch, capsys):
+    monkeypatch.setenv(telemetry_module.DISABLE_ENV, "0")
+    assert main(["telemetry", "--disable-telemetry", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["available"] is False
+    assert payload["note"] == "telemetry collection is disabled"

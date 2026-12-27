@@ -177,6 +177,14 @@ def test_upgrade_command_reports_offline_and_exits_zero(monkeypatch):
     assert "pip install -U polyglot-lang" in result.stdout
 
 
+def test_upgrade_offline_skips_the_index_request():
+    result = _run_cli("upgrade", "--offline", "--json")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["latest"] is None
+    assert "project" not in payload
+
+
 # -- editor skeleton ------------------------------------------------------
 
 

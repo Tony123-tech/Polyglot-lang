@@ -37,6 +37,12 @@
 // Complexity: every function is O(n) in the characters it examines, except
 // `split_at` and `inner_text`, which rebuild strings and are O(n²) on one
 // line. Config lines are short; this is not built for megabyte strings.
+//
+// Sensitive config values: a mapping can hold API keys, tokens or passwords.
+// Do not log values from this module directly. `sensitive_keys(entries)` returns
+// the keys whose lowercased name contains `key`, `secret` or `token` so a caller
+// can warn about them; on the Python side, wrap those values with
+// `security.sandbox.SecretDrop` before logging or storing them.
 
 // One `key: value` pair. Both sides are canonical scalar text.
 pub struct Entry {
@@ -179,6 +185,26 @@ pub fn lookup(entries: Vec<Entry>, key: String) -> Option<String> {
 // Whether *key* appears at least once.
 pub fn has_key(entries: Vec<Entry>, key: String) -> bool {
     lookup(entries, key).is_some()
+}
+
+// Keys whose lowercased name contains `key`, `secret` or `token`. These are
+// names that usually hold credentials; callers should warn before printing
+// their values.
+pub fn sensitive_keys(entries: Vec<Entry>) -> Vec<String> {
+    let mut out: Vec<String> = [].to_vec();
+    let mut i = 0;
+    while i < entries.len() {
+        let name = entries[i].key();
+        let lower = name.to_lowercase();
+        if lower.contains("key".to_string())
+            || lower.contains("secret".to_string())
+            || lower.contains("token".to_string())
+        {
+            out.push(name);
+        }
+        i = i + 1;
+    }
+    out
 }
 
 // One scalar, normalised. Accepts an unquoted plain scalar, a double-quoted

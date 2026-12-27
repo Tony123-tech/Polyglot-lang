@@ -35,6 +35,18 @@ from runtime.hotpatch.events import subscribe
 
 _SCHEMA = "polyglot-telemetry/v1"
 _EMPTY_NOTE = "no telemetry recorded in this session"
+_DISABLED_NOTE = "telemetry collection is disabled"
+DISABLE_ENV = "POLYGLOT_DISABLE_TELEMETRY"
+
+
+def telemetry_disabled() -> bool:
+    """True when the user disabled session telemetry collection."""
+    return os.environ.get(DISABLE_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 _DEFAULT_CAPACITY = 200
 _RECENT_LIMIT = 20
 _CAPABILITY_FIELDS = ("mechanism", "boundary", "diagnostic")
@@ -343,6 +355,8 @@ class TelemetryCollector:
         return self._max_events
 
     def _record(self, kind: str, backend: str, payload: Mapping[str, Any]) -> None:
+        if telemetry_disabled():
+            return
         with self._lock:
             self._sequence += 1
             event = TelemetryEvent(
@@ -471,17 +485,26 @@ class TelemetryCollector:
 
     def snapshot(self, *, redact: bool = True) -> dict[str, Any]:
         """Build a deterministic, JSON-safe view of everything recorded so far."""
-        with self._lock:
-            events = list(self._events)
+        if telemetry_disabled():
+            with self._lock:
+                events = []
+        else:
+            with self._lock:
+                events = list(self._events)
         compile_events = [event for event in events if event.kind == "compile"]
         benchmark_events = [event for event in events if event.kind == "benchmark"]
         cache_events = [event for event in events if event.kind == "cache"]
         hotpatch_events = [event for event in events if event.kind == "hotpatch"]
         monomorph_events = [event for event in events if event.kind == "monomorph"]
+        note = (
+            _DISABLED_NOTE
+            if telemetry_disabled()
+            else ("" if events else _EMPTY_NOTE)
+        )
         payload: dict[str, Any] = {
             "schema": _SCHEMA,
             "available": bool(events),
-            "note": "" if events else _EMPTY_NOTE,
+            "note": note,
             "timings": _build_timings(compile_events + benchmark_events),
             "cache": _build_cache(cache_events),
             "monomorph": _build_monomorph(monomorph_events + compile_events),

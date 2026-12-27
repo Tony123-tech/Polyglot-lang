@@ -8,5 +8,15 @@
     "path": "backends/wasm/framework.py",
     "rule": "AB-061",
     "reason": "line 934 probes whether the engine lets us declare linear memory; a refusal is a capability fact, and the fallback is recorded on the context"
+  },
+  {
+    "path": "backends/borrow_checker.py",
+    "rule": "AB-061",
+    "reason": "line ~451: CFG live-after computation is best-effort; failure is recorded on _cfg_mod.CFG_LAST_ERROR and analysis continues"
+  },
+  {
+    "path": "backends/python/translator.py",
+    "rule": "AB-061",
+    "reason": "selenium capability probes ignore driver errors and return a typed failure result"
   }
 ]

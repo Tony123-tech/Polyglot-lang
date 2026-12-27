@@ -1,0 +1,25 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let cfg = LlmConfig::new("http://localhost:11434/v1/chat/completions".to_string(), "llama3".to_string())
+        .with_temperature(700)
+        .with_max_tokens(64);
+
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::system("be brief".to_string()));
+    messages.push(Message::user("hello".to_string()));
+
+    // Offline mock provider: no network call is made.
+    let provider = MockProvider::new("hi there".to_string());
+    let transport = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Err(HttpError::UnsupportedBackend)
+    };
+    match provider.chat(cfg.clone(), messages.clone(), transport) {
+        Ok(reply) => println!("{}", reply.text()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+
+    // Token estimate for a prompt.
+    println!("estimated tokens: {}", estimate_tokens("hello world".to_string()));
+    0
+}

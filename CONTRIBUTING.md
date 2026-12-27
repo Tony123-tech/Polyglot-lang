@@ -416,3 +416,15 @@ records the new fingerprint in one line and touches nothing else.
 - Wondering why the floor is 3.10 and how it got there? See
   [docs/compatibility_plan.md](docs/compatibility_plan.md) — the record of the
   change, with the interpreter matrix attached.
+
+## First contributions
+
+Start with `good first issue` labeled issues.
+
+## Writing tests
+
+Add regression tests for bug fixes. Use `test_<module>_<function>_<behavior>`.
+
+## Commit messages
+
+Use concise messages. No AI attribution.

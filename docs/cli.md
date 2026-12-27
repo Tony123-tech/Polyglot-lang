@@ -99,12 +99,12 @@ polyglot tour                          run each step in docs/tour.md and compare
 polyglot doctor
 polyglot bench                        [--rounds N] [--json]
 polyglot docs                         [--serve [--port N] [--host ADDR]]
-polyglot upgrade                      [--timeout SECONDS]
+polyglot upgrade                      [--timeout SECONDS] [--offline] [--json]
 polyglot lsp
 polyglot compile --backend python|native|wasm|jit|zig|c99 (--file <path> | --stdin) [--trusted] [--error-format text|json] [--verbose]
 polyglot exec (<file> | --stdin)       [--backend python|native|wasm|jit|zig|c99] [--target-width N] [--result-file <path>] [--error-format text|json] [--verbose]
 polyglot visualizer [--host 127.0.0.1] [--port 8765] [--no-open] [--verbose] [--theme dark|light|auto] [FILE --export svg] [--diff BEFORE AFTER] [--explain] [--out FILE]   (alias: gui)
-polyglot telemetry [--section all|telemetry|cache|hotpatch] [--json] [--color] [--save-as NAME] [--compare NAME]
+polyglot telemetry [--section all|telemetry|cache|hotpatch] [--json] [--color] [--save-as NAME] [--compare NAME] [--disable-telemetry]
 polyglot timings [--json] [--color] [--save-as NAME] [--compare NAME]
 polyglot cache   [--json] [--color] [--save-as NAME] [--compare NAME]
 polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
@@ -141,15 +141,16 @@ polyglot hotpatch[--json] [--color] [--save-as NAME] [--compare NAME]
 | `doctor` | Probes the interpreter and the optional toolchains (`cargo`, `rustc`, `zig`, `wasmtime`, `cc`, `valgrind`) and prints the version it found, or `not found`. Exit 0 when the Python lane works; a missing tool disables that backend, not the language. |
 | `bench` | Times lex, parse, translation, and compile+run over a 21-line sample and prints the median. Informational only: no threshold, no pass/fail, and the output says so. |
 | `docs` | Lists `docs/*.md`; `--generate PATH --out FILE` builds a Markdown API reference from `///` blocks (a blank line ends a block, as in rustdoc) and lists undocumented public items; with `--serve`, serves that directory over loopback `http.server` (`--port 0` picks a free port and the chosen URL is printed). It never leaves the docs directory. With `--generate PATH`, five read-only views are available: `--json` prints the collected items as JSON, `--coverage` counts documented declarations, `--index` prints one line per documented item, `--search TERM` filters documented items by doc text (exit 1 when nothing matches), and `--test` runs the ` ```polyglot ` examples in `///` blocks, reporting which line failed and exiting 1 if any did. |
-| `upgrade` | Reads the version from `pyproject.toml`, asks the package index once with a timeout, and prints the exact `pip install -U` line — or an offline message. It never installs anything. |
+| `upgrade` | Reads the version from `pyproject.toml`, asks the package index once with a timeout, and prints the exact `pip install -U` line — or an offline message. `--offline` skips the request. It sends no project information and never installs anything. |
 | `lsp` | Starts the stdio language server: diagnostics on open/change/save, completion, code actions — `quickfix` from the published fix hints and `refactor.extract` for a selection that is provably self-contained — hover, go-to-definition, document symbols, and semantic tokens. Completion lists the enclosing function's locals, parameters, catch names and type parameters first — each with `local: i64`-style detail, filtered to the same function and to declarations above the cursor — then module symbols, then type-aware snippets: `vpush` on a `Vec<i64>` receiver becomes `v.push($1)`, and a receiver whose type is not visible in the same function gets nothing; a path that names a declared enum expands to its variants (`Color::Re` → `Color::Red`), while an unknown path expands to nothing. Signature help answers for free and associated function calls with the argument under the cursor; a method is resolved by name across every `impl`, since the server has no type checker. Inlay hints mark an unannotated `let` with the type the narrow reconstruction walk derives, and show no hint when the walk cannot. Formatting covers whole documents and ranges with the same whitespace rules; rename rewrites the declaration and every identifier token in the document, and folding groups import runs. Document highlight lists every token with the identifier under the cursor, and selection ranges nest word, line and document. Workspace symbols, call hierarchy and type hierarchy search the open buffers. Hover, definition and symbols share one index over items, fields, variants, methods, parameters and `let` bindings; semantic tokens declare nine types and emit keyword, function, type, variable, property, string, number and comment — `operator` is declared but not emitted yet. Cross-function scope resolution is not attempted. `--port N` serves the same protocol over one loopback TCP connection (port 0 picks a free port, reported on stderr), and `--log FILE` appends one line per request and notification. |
 | `compile` | Compatibility command used by the HTTP executor; prints exported top-level names. |
 | `exec` | Compiles and executes like `run`, prints program output only, and — with `--result-file` — writes JSON with compile/run timings, peak RSS, return value, and structured `E001`–`E009` diagnostics. |
 | `visualizer` (`gui`) | Local dependency-free web UI for the AST, monomorphization diff, error spans, and side-by-side Python/native output. Binds to `127.0.0.1` by default; runs submitted code as trusted local code. `--export svg FILE --out PATH` writes a static tree drawing (240-node cap, footer names a cut tree, parse errors exit 1 and write nothing), `--diff BEFORE AFTER --out PATH` writes the AST diff page for two programs in one page, and `--explain FILE --out PATH` pairs each diagnostic with the nodes on its line. The exports need no JavaScript, server or rasteriser. |
-| `telemetry`/`timings`/`cache`/`hotpatch` | Print compile-phase timings, cache hit rates, monomorphization counts, and hot-patch status. `--save-as NAME` and `--compare NAME` persist and diff baselines outside the workspace. |
+| `telemetry`/`timings`/`cache`/`hotpatch` | Print compile-phase timings, cache hit rates, monomorphization counts, and hot-patch status. `--save-as NAME` and `--compare NAME` persist and diff baselines outside the workspace. `--disable-telemetry` drops recorded events for the run. |
 
 Errors use the toolchain five-line format (six lines when a span is available);
-pass `--verbose` for a full traceback. After that block, `check` and `run`
+pass `--verbose` or global `--debug` for a full traceback. Diagnostics redact
+absolute paths, environment variable values and credential-shaped text. After that block, `check` and `run`
 print a source frame: the offending lines with a caret run under the span, and
 for `E009` the whole ownership path — `moved here` at the move and
 `used after move` at the use, or `released here` for a `drop`, in one excerpt
@@ -258,9 +259,11 @@ runtime models were added: `compiler/gleam_style/`, `runtime/actor_otp/`, and
 - `polyglot docs --search TERM` searches `docs/*.md`.
 - `polyglot version [--json]` and `polyglot self-update` print version and
   update hints.
-- `polyglot doctor --json` includes proxy, disk, memory and CA certificate
-  facts under `environment`.
-- No telemetry is sent. See [telemetry.md](telemetry.md).
+- `polyglot doctor --json` includes proxy names, disk, memory and CA certificate
+  presence under `environment`. Proxy values and certificate paths are masked.
+- No telemetry is sent. Local session collection can be turned off with
+  `--disable-telemetry` or `POLYGLOT_DISABLE_TELEMETRY=1`. See
+  [telemetry.md](telemetry.md).
 - `polyglot lsp --trace` writes the JSON-RPC transcript to stderr.
 - `python3 tools/check_secrets.py` scans for common credential shapes.
 - `polyglot build FILE --dump-ir hir|mir` prints lowered IR as JSON.

@@ -5910,7 +5910,9 @@ impl Cookie {
         return self.cookie_same_site.clone();
     }
 
-    // Copy with the value hidden, for logs and error reports.
+    // Copy with the value hidden, for logs and error reports. On the Python
+    // side, wrap a raw cookie or storage value in `security.sandbox.SecretDrop`
+    // before storing or printing it.
     pub fn redacted(&self) -> Cookie {
         let mut copy = self.clone();
         copy.cookie_value = "<redacted>".to_string();

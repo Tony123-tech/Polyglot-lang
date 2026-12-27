@@ -4,24 +4,67 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 DEFAULT_BASELINE = ".polyglot-baseline.json"
 
+_SENSITIVE_ENV_NAME = re.compile(
+    r"(?i)(secret|token|password|passwd|api[_-]?key|credential|auth|private)"
+)
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|credential)"
+    r"\b(\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_ABSOLUTE_PATH = re.compile(
+    r"(?<![A-Za-z0-9_./:-])"
+    r"((?:/Users|/home|/private|/tmp|/var|/workspace|/opt|/etc|/usr|/root|/srv|/mnt)"
+    r"(?:/[^\s\"'`,;:)\]}]*)?|[A-Za-z]:\\[^\s\"'`,;:)\]}]*)"
+)
+
 
 def relative_path(path: str | Path | None) -> str | None:
-    """Return a path relative to the current directory when possible."""
+    """Return a path relative to the current directory, else its file name."""
     if path is None:
         return None
     text = str(path)
     if not text or text.startswith("<"):
         return text
+    candidate = Path(text)
     try:
-        return str(Path(text).resolve().relative_to(Path.cwd().resolve()))
+        return str(candidate.resolve().relative_to(Path.cwd().resolve()))
     except (OSError, ValueError):
+        return candidate.name if candidate.is_absolute() else text
+
+
+def _replace_absolute_path(match: re.Match[str]) -> str:
+    raw = match.group(1)
+    try:
+        return str(Path(raw).resolve().relative_to(Path.cwd().resolve()))
+    except (OSError, ValueError):
+        return "<path>"
+
+
+def redact_diagnostic_text(text: str) -> str:
+    """Remove absolute paths, environment values and credential-shaped text."""
+    if not text:
         return text
+    text = _ABSOLUTE_PATH.sub(_replace_absolute_path, text)
+    text = _BEARER.sub("Bearer <redacted>", text)
+    text = _SECRET_ASSIGNMENT.sub(r"\1\2<redacted>", text)
+    for name, value in os.environ.items():
+        if not value:
+            continue
+        sensitive_name = bool(_SENSITIVE_ENV_NAME.search(name))
+        if len(value) < 4 or (len(value) < 8 and not sensitive_name):
+            continue
+        if value in text:
+            text = text.replace(value, "<redacted-env>")
+    return text
 
 
 def parse_ignore(root: Path | None = None) -> list[tuple[str, str | None]]:

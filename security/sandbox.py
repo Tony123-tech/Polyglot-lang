@@ -20,9 +20,12 @@ import array
 import builtins
 import hashlib
 import operator
+import os
 import re
+import sys
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Final, NoReturn
 
 from _compat import Self
@@ -37,6 +40,33 @@ ZEROIZATION_CAVEAT: Final[str] = (
     "and dead-storage elimination are not controlled."
 )
 DYNAMIC_CODE_SINKS: Final[frozenset[str]] = frozenset({"exec", "eval", "compile"})
+POLICY_SINKS: Final[frozenset[str]] = frozenset(
+    {
+        "path",
+        "url",
+        "sql",
+        "shell",
+        "html",
+        "json",
+        "js",
+        "regex",
+        "log",
+        "module",
+        "ffi",
+        "deserialize",
+        "exception",
+        "panic",
+        "debug",
+        "fuzz",
+        "tool",
+    }
+)
+TAINT_SOURCE_KINDS: Final[frozenset[str]] = frozenset(
+    {"env", "argv", "file", "http", "llm", "browser", "user", "secret", "generic"}
+)
+TAINT_RISKS: Final[tuple[str, ...]] = ("low", "medium", "high", "critical")
+DEFAULT_TAINT_BUDGET: Final[int] = 64
+SECURITY_DOC: Final[str] = "SECURITY.md#hardware-plan-reference-modules"
 
 _VALID_PERMISSIONS: Final[frozenset[str]] = frozenset({"rw", "ro", "none"})
 _RECOVERY_STRATEGIES: Final[frozenset[str]] = frozenset(
@@ -48,6 +78,7 @@ _SPECTRE_PLACEMENTS: Final[dict[str, str]] = {
     "store-to-load": "between-store-and-load",
     "load-value": "after-load",
 }
+_VALID_BARRIERS: Final[frozenset[str]] = frozenset({"lfence", "sfence", "mfence"})
 _CONSTRAINT_RE: Final[re.Pattern[str]] = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*\s*(?:==|!=|<=|>=|<|>)\s*(?:-?\d+|[A-Za-z_][A-Za-z0-9_]*)$"
 )
@@ -194,7 +225,7 @@ def _require_str(
 
 
 def _require_iterable(value: Any, name: str, loc: SourceLocation) -> tuple[Any, ...]:
-    if isinstance(value, (str, bytes, bytearray)):
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
         _fail(
             "E003",
             f"{name} must be a non-string iterable",
@@ -254,6 +285,52 @@ def _digest(*parts: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+class SandboxPlan:
+    """Shared surface for declarative hardware plans.
+
+    Every plan carries ``location`` and ``caveat`` and refuses real execution
+    through ``execute()`` with ``E007``.  ``executable`` is always false: a
+    plan is documentation for a future native implementation, not enforcement.
+    """
+
+    __slots__ = ()
+    location: SourceLocation
+    caveat: str
+
+    @property
+    def executable(self) -> bool:
+        return False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dict of this plan's recorded fields."""
+        return asdict(self)
+
+    def execute(self) -> NoReturn:  # pragma: no cover - overridden by plans
+        raise NotImplementedError
+
+    def validate(self) -> None:
+        """Re-check invariants independently of the factory functions."""
+        return
+
+    def explain(self) -> str:
+        """Say why real execution is refused and where the limits are written."""
+        return (
+            f"{type(self).__name__} is declarative only: execution is refused "
+            f"with E007. {self.caveat} See {SECURITY_DOC}."
+        )
+
+    def native_requirements(self) -> tuple[str, ...]:
+        """List what a native implementation needs to enforce this plan."""
+        return ()
+
+    def python_limitations(self) -> tuple[str, ...]:
+        """List what this pure-Python module cannot enforce."""
+        return (
+            "Python code runs inside the same address space and cannot install "
+            "this boundary by itself",
+        )
+
+
 # ---------------------------------------------------------------------------
 # 71. mprotect heap isolation plan
 # ---------------------------------------------------------------------------
@@ -264,6 +341,7 @@ class HeapRegionSpec:
     name: str
     size: int
     permissions: str = "rw"
+    alignment: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,20 +354,98 @@ class MprotectRegion:
     guard_after: tuple[int, int] | None
 
 
-@dataclass(frozen=True, slots=True)
-class MprotectIsolationPlan:
+@dataclass(frozen=True, slots=True, repr=False)
+class MprotectIsolationPlan(SandboxPlan):
     regions: tuple[MprotectRegion, ...]
     page_size: int
     guard_pages: int
     total_layout: int
     location: SourceLocation
     caveat: str = REFERENCE_CAVEAT
+    max_layout: int = 1 << 48
+
+    def summary(self) -> str:
+        return (
+            f"MprotectIsolationPlan({len(self.regions)} regions, "
+            f"{self.total_layout} bytes)"
+        )
+
+    __repr__ = summary
 
     def execute(self) -> NoReturn:
         _reject_hardware("mprotect guard pages", self.location)
 
     def apply(self) -> NoReturn:
         self.execute()
+
+    def __post_init__(self) -> None:
+        if self.caveat != REFERENCE_CAVEAT:
+            _fail(
+                "E003",
+                "caveat must equal REFERENCE_CAVEAT",
+                span=self.location.span,
+                line=self.location.line,
+                col=self.location.col,
+            )
+
+    def validate(self) -> None:
+        loc = self.location
+        if type(self.page_size) is not int or self.page_size < 1 or self.page_size & (self.page_size - 1):
+            _fail("E003", "page_size must be a power of two", span=loc.span, line=loc.line, col=loc.col)
+        if type(self.guard_pages) is not int or self.guard_pages < 1:
+            _fail("E003", "guard_pages must be >= 1", span=loc.span, line=loc.line, col=loc.col)
+        if not self.regions:
+            _fail("E003", "regions must not be empty", span=loc.span, line=loc.line, col=loc.col)
+        names = [region.name for region in self.regions]
+        if len(set(names)) != len(names):
+            _fail("E003", "region names must be unique", span=loc.span, line=loc.line, col=loc.col)
+        for region in self.regions:
+            if not isinstance(region.permissions, str) or region.permissions not in _VALID_PERMISSIONS:
+                _fail("E003", f"unknown permissions {region.permissions!r}", span=loc.span, line=loc.line, col=loc.col)
+            if type(region.size) is not int or region.size < 1 or region.size % self.page_size:
+                _fail("E003", "region size must be a positive page multiple", span=loc.span, line=loc.line, col=loc.col)
+        if type(self.total_layout) is not int or self.total_layout < sum(region.size for region in self.regions):
+            _fail("E003", "total_layout is smaller than the sum of regions", span=loc.span, line=loc.line, col=loc.col)
+        if type(self.max_layout) is not int or self.max_layout < 1:
+            _fail("E001", "max_layout must be a positive integer", span=loc.span, line=loc.line, col=loc.col)
+        if self.total_layout > self.max_layout:
+            _fail(
+                "E001",
+                "layout exceeds max_layout",
+                reason=f"total_layout {self.total_layout} exceeds {self.max_layout}",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+
+    def native_requirements(self) -> tuple[str, ...]:
+        return (
+            "an OS virtual-memory API such as mmap/mprotect with page alignment",
+            "guard pages placed before and after each region with no access",
+            "a fault handler for accesses into a guard page",
+        )
+
+    def python_limitations(self) -> tuple[str, ...]:
+        return (
+            "Python cannot reserve or protect virtual memory",
+            "Python cannot make a guard-page fault terminate the process safely",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        loc = SourceLocation(**data["location"])
+        regions = tuple(MprotectRegion(**item) for item in data["regions"])
+        plan = cls(
+            regions=regions,
+            page_size=data["page_size"],
+            guard_pages=data["guard_pages"],
+            total_layout=data["total_layout"],
+            location=loc,
+            caveat=data.get("caveat", REFERENCE_CAVEAT),
+            max_layout=data.get("max_layout", 1 << 48),
+        )
+        plan.validate()
+        return plan
 
 
 def _coerce_heap_region(item: Any, loc: SourceLocation, index: int) -> HeapRegionSpec:
@@ -299,9 +455,10 @@ def _coerce_heap_region(item: Any, loc: SourceLocation, index: int) -> HeapRegio
             "name": item.name,
             "size": item.size,
             "permissions": item.permissions,
+            "alignment": item.alignment,
         }
     if isinstance(item, Mapping):
-        allowed = {"name", "size", "permissions"}
+        allowed = {"name", "size", "permissions", "alignment"}
         unknown = set(item) - allowed
         if unknown:
             _fail(
@@ -312,22 +469,26 @@ def _coerce_heap_region(item: Any, loc: SourceLocation, index: int) -> HeapRegio
                 col=loc.col,
             )
         name = _require_str(item.get("name"), f"{label}.name", loc, identifier=True)
+        # A missing required key arrives as None and is rejected by the same
+        # field validator, so it reports that field's code (E001 for size).
         size = _require_int(
             item.get("size"), f"{label}.size", loc, minimum=1, code="E001"
         )
         permissions = item.get("permissions", "rw")
+        alignment = item.get("alignment", 1)
     elif isinstance(item, (tuple, list)):
-        if not 2 <= len(item) <= 3:
+        if not 2 <= len(item) <= 4:
             _fail(
                 "E003",
-                f"{label} must be (name, size) or (name, size, permissions)",
+                f"{label} must be (name, size[, permissions[, alignment]])",
                 span=loc.span,
                 line=loc.line,
                 col=loc.col,
             )
         name = _require_str(item[0], f"{label}.name", loc, identifier=True)
         size = _require_int(item[1], f"{label}.size", loc, minimum=1, code="E001")
-        permissions = item[2] if len(item) == 3 else "rw"
+        permissions = item[2] if len(item) >= 3 else "rw"
+        alignment = item[3] if len(item) == 4 else 1
     else:
         _fail(
             "E003",
@@ -345,7 +506,18 @@ def _coerce_heap_region(item: Any, loc: SourceLocation, index: int) -> HeapRegio
             line=loc.line,
             col=loc.col,
         )
-    return HeapRegionSpec(name=name, size=size, permissions=permissions)
+    alignment = _require_int(alignment, f"{label}.alignment", loc, minimum=1, code="E001")
+    if alignment & (alignment - 1):
+        _fail(
+            "E001",
+            f"{label}.alignment must be a power of two",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+    return HeapRegionSpec(
+        name=name, size=size, permissions=permissions, alignment=alignment
+    )
 
 
 def sandbox_mprotect_heap_isolate(
@@ -417,6 +589,8 @@ def sandbox_mprotect_heap_isolate(
                 col=loc.col,
             )
         base = cursor
+        if spec.alignment > 1:
+            base = ((base + spec.alignment - 1) // spec.alignment) * spec.alignment
         size = ((spec.size + page_size - 1) // page_size) * page_size
         end = base + size
         if end > max_layout:
@@ -463,6 +637,7 @@ def sandbox_mprotect_heap_isolate(
         guard_pages=guard_pages,
         total_layout=cursor,
         location=loc,
+        max_layout=max_layout,
     )
     if execute:
         plan.execute()
@@ -486,13 +661,21 @@ class SyscallRule:
         return f"{self.action}:{self.name}:{number}:{','.join(self.constraints)}"
 
 
-@dataclass(frozen=True, slots=True)
-class SyscallAllowlistPlan:
+@dataclass(frozen=True, slots=True, repr=False)
+class SyscallAllowlistPlan(SandboxPlan):
     rules: tuple[SyscallRule, ...]
     default_action: str
     digest: str
     location: SourceLocation
     caveat: str = REFERENCE_CAVEAT
+
+    def summary(self) -> str:
+        return (
+            f"SyscallAllowlistPlan({len(self.rules)} rules, "
+            f"default={self.default_action})"
+        )
+
+    __repr__ = summary
 
     def emit(self) -> tuple[SyscallRule, ...]:
         """Return the portable declarative allowlist; no bytecode is produced."""
@@ -514,6 +697,70 @@ class SyscallAllowlistPlan:
 
     def execute(self) -> NoReturn:
         self.to_bpf()
+
+    def __post_init__(self) -> None:
+        if self.caveat != REFERENCE_CAVEAT:
+            _fail(
+                "E003",
+                "caveat must equal REFERENCE_CAVEAT",
+                span=self.location.span,
+                line=self.location.line,
+                col=self.location.col,
+            )
+
+    def validate(self) -> None:
+        loc = self.location
+        if not isinstance(self.default_action, str) or self.default_action not in {"allow", "deny"}:
+            _fail("E003", "default_action must be 'allow' or 'deny'", span=loc.span, line=loc.line, col=loc.col)
+        names = [rule.name for rule in self.rules]
+        if len(set(names)) != len(names):
+            _fail("E003", "rule names must be unique", span=loc.span, line=loc.line, col=loc.col)
+        for rule in self.rules:
+            if not isinstance(rule.name, str) or not rule.name.isidentifier():
+                _fail("E003", "rule name must be an identifier", span=loc.span, line=loc.line, col=loc.col)
+            if not isinstance(rule.action, str) or rule.action not in {"allow", "deny"}:
+                _fail("E003", "rule action must be 'allow' or 'deny'", span=loc.span, line=loc.line, col=loc.col)
+            if rule.number is not None and (type(rule.number) is not int or rule.number < 0):
+                _fail("E003", "rule number must be a non-negative integer", span=loc.span, line=loc.line, col=loc.col)
+            for index, constraint in enumerate(rule.constraints):
+                if not isinstance(constraint, str) or not _CONSTRAINT_RE.fullmatch(constraint):
+                    _fail(
+                        "E003",
+                        f"constraints[{index}] is not a portable predicate",
+                        span=loc.span,
+                        line=loc.line,
+                        col=loc.col,
+                    )
+        expected = _digest(self.default_action, *(rule.render() for rule in self.rules))
+        if self.digest != expected:
+            _fail("E003", "digest does not match the recorded rules", span=loc.span, line=loc.line, col=loc.col)
+
+    def native_requirements(self) -> tuple[str, ...]:
+        return (
+            "a seccomp-bpf compiler and loader on Linux, or a Seatbelt profile compiler on macOS",
+            "a syscall-number table for the target architecture",
+            "an installed filter that survives execve with no_new_privs",
+        )
+
+    def python_limitations(self) -> tuple[str, ...]:
+        return (
+            "Python cannot generate or load eBPF bytecode",
+            "Python cannot install a process-wide syscall filter",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        loc = SourceLocation(**data["location"])
+        rules = tuple(SyscallRule(**item) for item in data["rules"])
+        plan = cls(
+            rules=rules,
+            default_action=data["default_action"],
+            digest=data["digest"],
+            location=loc,
+            caveat=data.get("caveat", REFERENCE_CAVEAT),
+        )
+        plan.validate()
+        return plan
 
 
 def _coerce_constraints(value: Any, loc: SourceLocation) -> tuple[str, ...]:
@@ -584,6 +831,15 @@ def _coerce_syscall_rule(
                 action = second
             elif type(second) is int:
                 number = second
+                if len(item) > 2:
+                    _fail(
+                        "E003",
+                        f"{label} cannot combine a syscall number with later "
+                        "fields; write (name, action, number[, constraints])",
+                        span=loc.span,
+                        line=loc.line,
+                        col=loc.col,
+                    )
             else:
                 _fail(
                     "E003",
@@ -636,9 +892,10 @@ def sandbox_ebpf_syscall_synthesize(
 ) -> SyscallAllowlistPlan:
     """Synthesize a deterministic, architecture-independent allowlist plan.
 
-    Items in ``deny`` default to deny rules, and explicit deny rules override
-    allow rules.  Real eBPF or Seatbelt emission is rejected with ``E007``;
-    only the declarative rules are produced here.
+    Items in ``deny`` default to deny rules, and any explicit deny rule (in
+    either ``allow`` or ``deny``) overrides an allow rule of the same name.
+    Real eBPF or Seatbelt emission is rejected with ``E007``; only the
+    declarative rules are produced here.
     """
     loc = _location(span, line, col)
     _require_bool(execute, "execute", loc)
@@ -666,11 +923,7 @@ def sandbox_ebpf_syscall_synthesize(
         if prior is None:
             by_name[rule.name] = rule
             continue
-        if (
-            prior.number != rule.number
-            or prior.constraints != rule.constraints
-            or (prior.action != rule.action and rule.action == "allow")
-        ):
+        if prior.number != rule.number or prior.constraints != rule.constraints:
             _fail(
                 "E002",
                 f"conflicting syscall rules for {rule.name!r}",
@@ -679,6 +932,8 @@ def sandbox_ebpf_syscall_synthesize(
                 line=loc.line,
                 col=loc.col,
             )
+        # A deny rule always wins over an allow rule for the same call,
+        # regardless of which list came first.
         if rule.action == "deny":
             by_name[rule.name] = rule
 
@@ -724,13 +979,21 @@ class PkuTransition:
     token: PkuDomainToken
 
 
-@dataclass(frozen=True, slots=True)
-class PkuDomainPlan:
+@dataclass(frozen=True, slots=True, repr=False)
+class PkuDomainPlan(SandboxPlan):
     tokens: tuple[PkuDomainToken, ...]
     current: str
     transitions: tuple[PkuTransition, ...]
     location: SourceLocation
     caveat: str = REFERENCE_CAVEAT
+
+    def summary(self) -> str:
+        return (
+            f"PkuDomainPlan({len(self.tokens)} domains, "
+            f"{len(self.transitions)} transitions, current={self.current})"
+        )
+
+    __repr__ = summary
 
     def activate(self) -> NoReturn:
         _reject_hardware(
@@ -741,6 +1004,79 @@ class PkuDomainPlan:
 
     def execute(self) -> NoReturn:
         self.activate()
+
+    def __post_init__(self) -> None:
+        if self.caveat != REFERENCE_CAVEAT:
+            _fail(
+                "E003",
+                "caveat must equal REFERENCE_CAVEAT",
+                span=self.location.span,
+                line=self.location.line,
+                col=self.location.col,
+            )
+
+    def validate(self) -> None:
+        loc = self.location
+        if not self.tokens:
+            _fail("E003", "domains must not be empty", span=loc.span, line=loc.line, col=loc.col)
+        names = [token.name for token in self.tokens]
+        keys = [token.pkey for token in self.tokens]
+        if len(set(names)) != len(names) or len(set(keys)) != len(keys):
+            _fail("E003", "domain names and pkeys must be unique", span=loc.span, line=loc.line, col=loc.col)
+        for token in self.tokens:
+            if type(token.pkey) is not int or not 0 <= token.pkey <= 15:
+                _fail("E003", "pkey must be an integer in 0..15", span=loc.span, line=loc.line, col=loc.col)
+            if not isinstance(token.permissions, str) or token.permissions not in _VALID_PERMISSIONS:
+                _fail("E003", f"unknown permissions {token.permissions!r}", span=loc.span, line=loc.line, col=loc.col)
+        if self.current not in names:
+            _fail("E003", f"current domain {self.current!r} is not declared", span=loc.span, line=loc.line, col=loc.col)
+        active = names[0] if not self.transitions else self.transitions[0].source
+        for index, transition in enumerate(self.transitions):
+            if transition.index != index:
+                _fail("E003", "transition indexes must be sequential", span=loc.span, line=loc.line, col=loc.col)
+            if transition.source != active or transition.source not in names:
+                _fail("E003", "transition chain does not line up", span=loc.span, line=loc.line, col=loc.col)
+            if transition.target not in names or transition.token.name != transition.target:
+                _fail("E003", "transition target is not declared or does not match its token", span=loc.span, line=loc.line, col=loc.col)
+            active = transition.target
+        if active != self.current and self.transitions:
+            _fail("E003", "current domain does not match the final transition", span=loc.span, line=loc.line, col=loc.col)
+
+    def native_requirements(self) -> tuple[str, ...]:
+        return (
+            "CPU support for memory protection keys and per-thread PKRU state",
+            "a WRPKRU/POE register write and a thread-local pkey allocation",
+            "a trap for accesses that violate the active domain permissions",
+        )
+
+    def python_limitations(self) -> tuple[str, ...]:
+        return (
+            "Python cannot write PKRU or POE registers",
+            "Python cannot switch hardware protection-key domains",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        loc = SourceLocation(**data["location"])
+        tokens = tuple(PkuDomainToken(**item) for item in data["tokens"])
+        transitions = tuple(
+            PkuTransition(
+                index=item["index"],
+                source=item["source"],
+                target=item["target"],
+                token=PkuDomainToken(**item["token"]),
+            )
+            for item in data["transitions"]
+        )
+        plan = cls(
+            tokens=tokens,
+            current=data["current"],
+            transitions=transitions,
+            location=loc,
+            caveat=data.get("caveat", REFERENCE_CAVEAT),
+        )
+        plan.validate()
+        return plan
 
 
 def _coerce_pku_domain(item: Any, loc: SourceLocation, index: int) -> PkuDomainSpec:
@@ -913,6 +1249,8 @@ def sandbox_pku_mpk_domain_switch(
                 line=loc.line,
                 col=loc.col,
             )
+        # An empty allowed_edges means all edges are permitted; pass a
+        # non-empty list to restrict transitions to the listed edges.
         if allowed_set and (source, target) not in allowed_set:
             _fail(
                 "E002",
@@ -949,12 +1287,20 @@ def sandbox_pku_mpk_domain_switch(
 
 @dataclass(frozen=True, slots=True)
 class TaggedCapability:
+    """Fat pointer: allocation base, size, position, tag, and permissions.
+
+    ``offset`` is a byte offset inside the allocation, or an element index when
+    a caller uses the array-access path of ``sandbox_fat_pointer_bounds_verify``.
+    ``permissions`` is one of ``rw``, ``ro``, or ``none``.
+    """
+
     object_id: str
     base: int
     size: int
     offset: int = 0
     generation: int = 1
     alignment: int = 1
+    permissions: str = "rw"
 
     def address(self) -> int:
         return self.base + self.offset
@@ -1000,6 +1346,261 @@ class TaggedCapability:
             offset=value,
             generation=self.generation,
             alignment=self.alignment,
+            permissions=self.permissions,
+        )
+
+    def subslice(
+        self,
+        start: int,
+        length: int,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int = 0,
+        col: int = 0,
+    ) -> TaggedCapability:
+        """Return a re-based capability for ``[start, start + length)``.
+
+        A subslice can only shrink the allocation, never widen it, and the new
+        base address must keep the original alignment tag.
+        """
+        loc = _location(span, line, col)
+        start = _require_int(start, "subslice start", loc, minimum=0, code="E001")
+        length = _require_int(length, "subslice length", loc, minimum=1, code="E001")
+        if start + length > self.size:
+            _fail(
+                "E002",
+                "subslice exceeds the tagged allocation",
+                reason=(
+                    f"start {start} + length {length} exceeds {self.size}"
+                ),
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        new_base = self.base + start
+        if self.alignment > 1 and new_base % self.alignment:
+            _fail(
+                "E001",
+                "subslice address violates its alignment tag",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        return TaggedCapability(
+            object_id=self.object_id,
+            base=new_base,
+            size=length,
+            offset=0,
+            generation=self.generation,
+            alignment=self.alignment,
+            permissions=self.permissions,
+        )
+
+    def check_tag(
+        self,
+        epoch: CapabilityEpoch,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int = 0,
+        col: int = 0,
+    ) -> None:
+        """Tag check before any get: object, liveness, and generation must match."""
+        loc = _location(span, line, col)
+        if epoch.object_id != self.object_id:
+            _fail(
+                "E002",
+                "capability refers to a different object than its epoch",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if not epoch.alive:
+            _fail(
+                "E002",
+                "capability refers to a retired object",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if epoch.generation != self.generation:
+            _fail(
+                "E002",
+                "capability generation is stale",
+                reason=(
+                    f"capability {self.generation} versus epoch {epoch.generation}"
+                ),
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+
+    def reborrow(self) -> TaggedCapability:
+        """Return a temporary borrow with the same address and generation."""
+        return TaggedCapability(
+            object_id=self.object_id,
+            base=self.base,
+            size=self.size,
+            offset=self.offset,
+            generation=self.generation,
+            alignment=self.alignment,
+            permissions=self.permissions,
+        )
+
+    def move(
+        self,
+        new_object_id: str,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int = 0,
+        col: int = 0,
+    ) -> TaggedCapability:
+        """Change the owning object id without moving the address or generation."""
+        loc = _location(span, line, col)
+        _require_str(
+            new_object_id, "capability.object_id", loc, identifier=True, code="E001"
+        )
+        return TaggedCapability(
+            object_id=new_object_id,
+            base=self.base,
+            size=self.size,
+            offset=self.offset,
+            generation=self.generation,
+            alignment=self.alignment,
+            permissions=self.permissions,
+        )
+
+    def split(
+        self,
+        split_offset: int,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int = 0,
+        col: int = 0,
+    ) -> tuple[TaggedCapability, TaggedCapability]:
+        """Split an unmoved allocation into two non-overlapping sub-capabilities."""
+        loc = _location(span, line, col)
+        if self.offset != 0:
+            _fail(
+                "E002",
+                "cannot split a capability that has been moved",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        split_offset = _require_int(
+            split_offset, "split offset", loc, minimum=1, code="E001"
+        )
+        if split_offset >= self.size:
+            _fail(
+                "E002",
+                "split offset must be inside the tagged allocation",
+                reason=f"split offset {split_offset} versus size {self.size}",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        left = self.subslice(0, split_offset, span=loc.span, line=loc.line, col=loc.col)
+        right = self.subslice(
+            split_offset,
+            self.size - split_offset,
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+        return left, right
+
+    def merge(
+        self,
+        other: TaggedCapability,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int = 0,
+        col: int = 0,
+    ) -> TaggedCapability:
+        """Merge two adjacent capabilities of the same object and generation."""
+        loc = _location(span, line, col)
+        if not isinstance(other, TaggedCapability):
+            _fail(
+                "E003",
+                "merge requires a TaggedCapability",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if self.object_id != other.object_id:
+            _fail(
+                "E002",
+                "cannot merge capabilities of different objects",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if self.generation != other.generation:
+            _fail(
+                "E002",
+                "cannot merge capabilities with different generations",
+                reason=(
+                    f"capability {self.generation} versus {other.generation}"
+                ),
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if self.alignment != other.alignment or self.permissions != other.permissions:
+            _fail(
+                "E002",
+                "cannot merge capabilities with different tags or permissions",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if self.offset != 0 or other.offset != 0:
+            _fail(
+                "E002",
+                "cannot merge capabilities that have been moved",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if self.base + self.size == other.base:
+            base = self.base
+        elif other.base + other.size == self.base:
+            base = other.base
+        else:
+            _fail(
+                "E002",
+                "capabilities are not adjacent and cannot be merged",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        if self.alignment > 1 and base % self.alignment:
+            _fail(
+                "E001",
+                "merged capability base violates its alignment tag",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        return TaggedCapability(
+            object_id=self.object_id,
+            base=base,
+            size=self.size + other.size,
+            offset=0,
+            generation=self.generation,
+            alignment=self.alignment,
+            permissions=self.permissions,
+        )
+
+    def compare(self, other: TaggedCapability) -> bool:
+        """Return True when both capabilities refer to the same live object."""
+        if not isinstance(other, TaggedCapability):
+            return False
+        return (
+            self.object_id == other.object_id
+            and self.base == other.base
+            and self.size == other.size
+            and self.generation == other.generation
         )
 
 
@@ -1009,6 +1610,21 @@ class CapabilityEpoch:
     generation: int
     alive: bool = True
 
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def retire(self) -> CapabilityEpoch:
+        """Mark the object as freed while keeping its last generation."""
+        return CapabilityEpoch(
+            object_id=self.object_id, generation=self.generation, alive=False
+        )
+
+    def increment(self) -> CapabilityEpoch:
+        """Return a reused object's epoch with a new generation."""
+        return CapabilityEpoch(
+            object_id=self.object_id, generation=self.generation + 1, alive=True
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class BoundsVerification:
@@ -1017,6 +1633,13 @@ class BoundsVerification:
     address: int
     access_size: int
     result: str = "proved"
+
+    def render(self) -> str:
+        return (
+            f"{self.capability.object_id}@{self.address}+{self.capability.size}"
+            f" (gen {self.epoch.generation}) access {self.access_size} bytes: "
+            f"{self.result}"
+        )
 
 
 def _validate_capability(
@@ -1040,6 +1663,15 @@ def _validate_capability(
             line=loc.line,
             col=loc.col,
         )
+    _require_str(cap.permissions, "capability.permissions", loc, code="E003")
+    if cap.permissions not in _VALID_PERMISSIONS:
+        _fail(
+            "E003",
+            f"capability.permissions must be one of {sorted(_VALID_PERMISSIONS)}",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
     if cap.base + cap.size > max_address:
         _fail(
             "E001",
@@ -1054,7 +1686,15 @@ def _coerce_capability(item: Any, loc: SourceLocation) -> TaggedCapability:
     if isinstance(item, TaggedCapability):
         return item
     if isinstance(item, Mapping):
-        allowed = {"object_id", "base", "size", "offset", "generation", "alignment"}
+        allowed = {
+            "object_id",
+            "base",
+            "size",
+            "offset",
+            "generation",
+            "alignment",
+            "permissions",
+        }
         unknown = set(item) - allowed
         if unknown:
             _fail(
@@ -1071,18 +1711,27 @@ def _coerce_capability(item: Any, loc: SourceLocation) -> TaggedCapability:
             offset=item.get("offset", 0),
             generation=item.get("generation", 1),
             alignment=item.get("alignment", 1),
+            permissions=item.get("permissions", "rw"),
         )
-    if isinstance(item, (tuple, list)) and 3 <= len(item) <= 6:
+    if isinstance(item, (tuple, list)) and 3 <= len(item) <= 7:
         fields = dict(
             zip(
-                ("object_id", "base", "size", "offset", "generation", "alignment"),
+                (
+                    "object_id",
+                    "base",
+                    "size",
+                    "offset",
+                    "generation",
+                    "alignment",
+                    "permissions",
+                ),
                 item,
             )
         )
         return TaggedCapability(**fields)
     _fail(
         "E003",
-        "capability must be a TaggedCapability, mapping, or 3-6 field tuple",
+        "capability must be a TaggedCapability, mapping, or 3-7 field tuple",
         span=loc.span,
         line=loc.line,
         col=loc.col,
@@ -1124,62 +1773,106 @@ def sandbox_fat_pointer_bounds_verify(
     *,
     access_size: int = 1,
     max_address: int = 1 << 64,
+    access_mode: str = "read",
+    element_size: int | None = None,
+    field_alignment: int = 1,
     span: tuple[int, int] | None = None,
     line: int = 0,
     col: int = 0,
 ) -> BoundsVerification:
-    """Verify spatial and temporal safety of a tagged capability.
+    """Verify spatial, temporal, and permission safety of a tagged capability.
 
-    Spatial failures (out-of-bounds, alignment, overflow) and temporal failures
-    (stale generation, retired object, wrong object) are reported with
-    ``PillarError``.  Unlike the hardware pillars, these checks are real.
+    Spatial failures (out-of-bounds, alignment, overflow), temporal failures
+    (stale generation, retired object, wrong object), and permission failures
+    (read-only write, no-access capability) are reported with ``PillarError``.
+    Unlike the hardware pillars, these checks are real.
+
+    Extra access modes:
+
+    * Array access: pass ``element_size`` so ``capability.offset`` is an element
+      index and ``access_size`` is the element size in bytes.
+    * Struct field access: set ``capability.offset`` to the field offset and pass
+      ``field_alignment`` to check the field's alignment requirement.
+    * Slice access: verify a capability returned by ``TaggedCapability.subslice``;
+      its ``size`` is the slice length.  ``access_size=0`` is allowed.
     """
     loc = _location(span, line, col)
     cap = _coerce_capability(capability, loc)
     current_epoch = _coerce_epoch(epoch, loc)
-    access_size = _require_int(access_size, "access_size", loc, minimum=1)
+    access_size = _require_int(access_size, "access_size", loc, minimum=0)
     max_address = _require_int(max_address, "max_address", loc, minimum=1, code="E001")
+    _require_str(access_mode, "access_mode", loc, code="E003")
+    if access_mode not in {"read", "write"}:
+        _fail(
+            "E003",
+            "access_mode must be 'read' or 'write'",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+    field_alignment = _require_int(
+        field_alignment, "field_alignment", loc, minimum=1, code="E001"
+    )
+    if field_alignment & (field_alignment - 1):
+        _fail(
+            "E001",
+            "field_alignment must be a power of two",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+    element_size_value = None
+    if element_size is not None:
+        element_size_value = _require_int(
+            element_size, "element_size", loc, minimum=1, code="E001"
+        )
     _validate_capability(cap, loc, max_address)
 
-    address = cap.address()
+    if cap.permissions == "none":
+        _fail(
+            "E002",
+            "capability has no access permissions",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+    if access_mode == "write" and cap.permissions == "ro":
+        _fail(
+            "E002",
+            "capability is read-only",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+
+    cap.check_tag(
+        current_epoch, span=loc.span, line=loc.line, col=loc.col
+    )
+
+    if element_size_value is None:
+        effective_offset = cap.offset
+    else:
+        effective_offset = cap.offset * element_size_value
+    address = cap.base + effective_offset
     if address + access_size > max_address:
         _fail(
             "E001",
             "access exceeds max_address",
+            reason=(
+                f"base {cap.base} + offset {effective_offset} + size "
+                f"{access_size} exceeds {max_address}"
+            ),
             span=loc.span,
             line=loc.line,
             col=loc.col,
         )
-    if current_epoch.object_id != cap.object_id:
-        _fail(
-            "E002",
-            "capability refers to a different object than its epoch",
-            span=loc.span,
-            line=loc.line,
-            col=loc.col,
-        )
-    if not current_epoch.alive:
-        _fail(
-            "E002",
-            "capability refers to a retired object",
-            span=loc.span,
-            line=loc.line,
-            col=loc.col,
-        )
-    if current_epoch.generation != cap.generation:
-        _fail(
-            "E002",
-            "capability generation is stale",
-            reason=f"capability {cap.generation} versus epoch {current_epoch.generation}",
-            span=loc.span,
-            line=loc.line,
-            col=loc.col,
-        )
-    if cap.offset + access_size > cap.size:
+    if effective_offset + access_size > cap.size:
         _fail(
             "E002",
             "capability access is outside the tagged allocation",
-            reason=f"offset {cap.offset} + size {access_size} exceeds {cap.size}",
+            reason=(
+                f"offset {effective_offset} + size {access_size} exceeds {cap.size}"
+            ),
             span=loc.span,
             line=loc.line,
             col=loc.col,
@@ -1188,6 +1881,14 @@ def sandbox_fat_pointer_bounds_verify(
         _fail(
             "E001",
             "capability address violates its alignment tag",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+    if field_alignment > 1 and address % field_alignment:
+        _fail(
+            "E001",
+            "field offset violates its alignment",
             span=loc.span,
             line=loc.line,
             col=loc.col,
@@ -1222,14 +1923,22 @@ class ShadowStackSlot:
     depth: int
 
 
-@dataclass(frozen=True, slots=True)
-class CfiShadowStackPlan:
+@dataclass(frozen=True, slots=True, repr=False)
+class CfiShadowStackPlan(SandboxPlan):
     mode: str
     targets: tuple[CfiTargetSpec, ...]
     slots: tuple[ShadowStackSlot, ...]
     digest: str
     location: SourceLocation
     caveat: str = REFERENCE_CAVEAT
+
+    def summary(self) -> str:
+        return (
+            f"CfiShadowStackPlan(mode={self.mode}, {len(self.targets)} targets, "
+            f"{len(self.slots)} slots)"
+        )
+
+    __repr__ = summary
 
     def install(self) -> NoReturn:
         _reject_hardware(
@@ -1240,6 +1949,64 @@ class CfiShadowStackPlan:
 
     def execute(self) -> NoReturn:
         self.install()
+
+    def __post_init__(self) -> None:
+        if self.caveat != REFERENCE_CAVEAT:
+            _fail(
+                "E003",
+                "caveat must equal REFERENCE_CAVEAT",
+                span=self.location.span,
+                line=self.location.line,
+                col=self.location.col,
+            )
+
+    def validate(self) -> None:
+        loc = self.location
+        if self.mode not in {"forward", "return", "both"}:
+            _fail("E003", "mode must be 'forward', 'return', or 'both'", span=loc.span, line=loc.line, col=loc.col)
+        if not self.targets:
+            _fail("E003", "targets must not be empty", span=loc.span, line=loc.line, col=loc.col)
+        names = [target.name for target in self.targets]
+        if len(set(names)) != len(names):
+            _fail("E003", "target names must be unique", span=loc.span, line=loc.line, col=loc.col)
+        for target in self.targets:
+            if type(target.return_sites) is not int or target.return_sites < 0:
+                _fail("E003", "return_sites must be a non-negative integer", span=loc.span, line=loc.line, col=loc.col)
+        expected_slots = sum(target.return_sites for target in self.targets)
+        if len(self.slots) != expected_slots:
+            _fail("E003", "slot count does not match return sites", span=loc.span, line=loc.line, col=loc.col)
+        expected = _digest(self.mode, *(target.render() for target in self.targets))
+        if self.digest != expected:
+            _fail("E003", "digest does not match the recorded targets", span=loc.span, line=loc.line, col=loc.col)
+
+    def native_requirements(self) -> tuple[str, ...]:
+        return (
+            "hardware shadow-stack or CET support and a kernel setup call",
+            "compiler-inserted call/return markers for every protected target",
+            "a control-protection fault handler for a shadow-stack mismatch",
+        )
+
+    def python_limitations(self) -> tuple[str, ...]:
+        return (
+            "Python cannot enable or configure a hardware shadow stack",
+            "Python cannot add call/return checks to compiled code",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        loc = SourceLocation(**data["location"])
+        targets = tuple(CfiTargetSpec(**item) for item in data["targets"])
+        slots = tuple(ShadowStackSlot(**item) for item in data["slots"])
+        plan = cls(
+            mode=data["mode"],
+            targets=targets,
+            slots=slots,
+            digest=data["digest"],
+            location=loc,
+            caveat=data.get("caveat", REFERENCE_CAVEAT),
+        )
+        plan.validate()
+        return plan
 
 
 def _coerce_cfi_target(item: Any, loc: SourceLocation, index: int) -> CfiTargetSpec:
@@ -1368,11 +2135,16 @@ class BarrierAnnotation:
     placement: str
 
 
-@dataclass(frozen=True, slots=True)
-class SpectreBarrierPlan:
+@dataclass(frozen=True, slots=True, repr=False)
+class SpectreBarrierPlan(SandboxPlan):
     annotations: tuple[BarrierAnnotation, ...]
     location: SourceLocation
     caveat: str = REFERENCE_CAVEAT
+
+    def summary(self) -> str:
+        return f"SpectreBarrierPlan({len(self.annotations)} annotations)"
+
+    __repr__ = summary
 
     def inject(self) -> NoReturn:
         _reject_hardware(
@@ -1383,6 +2155,60 @@ class SpectreBarrierPlan:
 
     def execute(self) -> NoReturn:
         self.inject()
+
+    def __post_init__(self) -> None:
+        if self.caveat != REFERENCE_CAVEAT:
+            _fail(
+                "E003",
+                "caveat must equal REFERENCE_CAVEAT",
+                span=self.location.span,
+                line=self.location.line,
+                col=self.location.col,
+            )
+
+    def validate(self) -> None:
+        loc = self.location
+        if not self.annotations:
+            _fail("E003", "annotations must not be empty", span=loc.span, line=loc.line, col=loc.col)
+        sites = [annotation.site for annotation in self.annotations]
+        if len(set(sites)) != len(sites):
+            _fail("E003", "site names must be unique", span=loc.span, line=loc.line, col=loc.col)
+        for index, annotation in enumerate(self.annotations):
+            if annotation.index != index:
+                _fail("E003", "annotation indexes must be sequential", span=loc.span, line=loc.line, col=loc.col)
+            if not isinstance(annotation.barrier, str) or annotation.barrier not in _VALID_BARRIERS:
+                _fail("E003", f"unknown barrier {annotation.barrier!r}", span=loc.span, line=loc.line, col=loc.col)
+            if not isinstance(annotation.pattern, str) or annotation.pattern not in _SPECTRE_PLACEMENTS:
+                _fail("E003", f"unknown pattern {annotation.pattern!r}", span=loc.span, line=loc.line, col=loc.col)
+            if annotation.placement != _SPECTRE_PLACEMENTS[annotation.pattern]:
+                _fail("E003", "placement does not match the pattern", span=loc.span, line=loc.line, col=loc.col)
+
+    def native_requirements(self) -> tuple[str, ...]:
+        return (
+            "a CPU instruction set with architecture-specific speculation barriers",
+            "code generation that inserts the selected barrier at each recorded placement",
+            "a microarchitectural test that shows the gadget no longer speculates",
+        )
+
+    def python_limitations(self) -> tuple[str, ...]:
+        return (
+            "Python cannot emit or execute a CPU barrier instruction",
+            "Python cannot change speculation state in another code path",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        loc = SourceLocation(**data["location"])
+        annotations = tuple(
+            BarrierAnnotation(**item) for item in data["annotations"]
+        )
+        plan = cls(
+            annotations=annotations,
+            location=loc,
+            caveat=data.get("caveat", REFERENCE_CAVEAT),
+        )
+        plan.validate()
+        return plan
 
 
 def _coerce_spectre_site(item: Any, loc: SourceLocation, index: int) -> SpectreSite:
@@ -1433,7 +2259,15 @@ def sandbox_spectre_lfence_inject(
     """
     loc = _location(span, line, col)
     _require_bool(execute, "execute", loc)
-    barrier = _require_str(barrier, "barrier", loc, identifier=True)
+    barrier = _require_str(barrier, "barrier", loc)
+    if barrier not in _VALID_BARRIERS:
+        _fail(
+            "E003",
+            f"barrier must be one of {sorted(_VALID_BARRIERS)}",
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
     specs = tuple(
         _coerce_spectre_site(item, loc, index)
         for index, item in enumerate(_require_iterable(sites, "sites", loc))
@@ -1540,6 +2374,32 @@ class FuelMeter:
         self._used += value
         return self.snapshot()
 
+    def consume_many(
+        self,
+        costs: Iterable[int],
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> FuelSnapshot:
+        """Atomically charge a batch of costs; a failure charges nothing."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        total = 0
+        for index, cost in enumerate(_require_iterable(costs, "costs", loc)):
+            total += _require_int(cost, f"costs[{index}]", loc, minimum=0)
+        if total > self.remaining:
+            _fail(
+                "E002",
+                "fuel exhausted",
+                reason=f"cost {total} exceeds remaining fuel {self.remaining}",
+                help_text="reduce the loop bound or supply a larger fuel limit",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        self._used += total
+        return self.snapshot()
+
     def reset(
         self,
         *,
@@ -1577,6 +2437,7 @@ def sandbox_deterministic_fuel_meter(
 class TaintedValue:
     value: Any
     taint: int = 0
+    origins: tuple[str, ...] = ()
 
     @property
     def clean(self) -> bool:
@@ -1588,6 +2449,61 @@ class TaintSinkCheck:
     sink: str
     labels: tuple[str, ...]
     result: str = "allowed"
+
+
+@dataclass(frozen=True, slots=True)
+class TaintSourceSpec:
+    name: str
+    bit: int
+    kind: str
+    risk: str
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TaintReport:
+    sources: tuple[TaintSourceSpec, ...]
+    checks: tuple[TaintSinkCheck, ...]
+    blocked: tuple[tuple[str, tuple[str, ...]], ...]
+    budget: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "budget": self.budget,
+            "sources": [asdict(source) for source in self.sources],
+            "checks": [asdict(check) for check in self.checks],
+            "blocked": [
+                {"sink": sink, "labels": list(labels)} for sink, labels in self.blocked
+            ],
+        }
+
+    def render(self) -> str:
+        lines = [
+            f"TaintReport: {len(self.sources)} sources, {len(self.checks)} allowed, "
+            f"{len(self.blocked)} blocked, budget={self.budget}"
+        ]
+        for source in self.sources:
+            lines.append(
+                f"  source {source.name} bit={source.bit} "
+                f"kind={source.kind} risk={source.risk}"
+            )
+        for check in self.checks:
+            labels = ", ".join(check.labels)
+            lines.append(f"  allowed {check.sink} [{labels}]")
+        for sink, labels in self.blocked:
+            names = ", ".join(labels)
+            lines.append(f"  blocked {sink} <- [{names}]")
+        return "\n".join(lines)
+
+
+def _merge_origins(*groups: Iterable[str]) -> tuple[str, ...]:
+    """Join provenance labels in order, without duplicates."""
+    result: list[str] = []
+    for group in groups:
+        for name in group:
+            if name not in result:
+                result.append(name)
+    return tuple(result)
 
 
 def _add_all(*values: Any) -> Any:
@@ -1632,13 +2548,6 @@ _OPERATORS: Final[dict[str, tuple[Callable[..., Any], int]]] = {
 
 
 def _taint_bits(value: Any, loc: SourceLocation, seen: set[int] | None = None) -> int:
-    if isinstance(value, TaintedValue):
-        bits = _require_int(value.taint, "taint", loc, minimum=0, code="E008")
-        return bits | _taint_bits(value.value, loc, seen)
-    if value is None or isinstance(
-        value, (str, bytes, bytearray, int, float, complex, bool)
-    ):
-        return 0
     active = set() if seen is None else seen
     identity = id(value)
     if identity in active:
@@ -1649,6 +2558,17 @@ def _taint_bits(value: Any, loc: SourceLocation, seen: set[int] | None = None) -
             line=loc.line,
             col=loc.col,
         )
+    if isinstance(value, TaintedValue):
+        bits = _require_int(value.taint, "taint", loc, minimum=0, code="E008")
+        active.add(identity)
+        try:
+            return bits | _taint_bits(value.value, loc, active)
+        finally:
+            active.discard(identity)
+    if value is None or isinstance(
+        value, (str, bytes, bytearray, int, float, complex, bool)
+    ):
+        return 0
     if isinstance(value, Mapping):
         active.add(identity)
         bits = 0
@@ -1673,9 +2593,19 @@ class TaintEngine:
         self,
         labels: Mapping[str, int] | None = None,
         location: SourceLocation | None = None,
+        *,
+        policies: Mapping[str, Iterable[str]] | None = None,
+        budget: int = DEFAULT_TAINT_BUDGET,
     ) -> None:
         self.location = location or SourceLocation()
+        self._budget = _require_int(
+            budget, "budget", self.location, minimum=1, code="E003"
+        )
         self._labels: dict[str, int] = {}
+        self._specs: dict[str, TaintSourceSpec] = {}
+        self._policies: dict[str, frozenset[str]] = {}
+        self._checks: list[TaintSinkCheck] = []
+        self._blocked: list[tuple[str, tuple[str, ...]]] = []
         if labels is not None:
             mapping = _require_mapping(labels, "sources", self.location)
             for label, bit in mapping.items():
@@ -1702,15 +2632,407 @@ class TaintEngine:
                         col=self.location.col,
                     )
                 self._labels[name] = value
+                self._specs[name] = TaintSourceSpec(
+                    name=name, bit=value, kind="generic", risk="high"
+                )
+        if policies is not None:
+            mapping = _require_mapping(policies, "policies", self.location)
+            for sink, allowed in mapping.items():
+                name = self._sink_name(sink, self.location)
+                if name in DYNAMIC_CODE_SINKS:
+                    _fail(
+                        "E003",
+                        f"dynamic-code sink {name!r} cannot be relaxed by policy",
+                        span=self.location.span,
+                        line=self.location.line,
+                        col=self.location.col,
+                    )
+                if name in self._policies:
+                    _fail(
+                        "E003",
+                        f"duplicate sink policy for {name!r}",
+                        span=self.location.span,
+                        line=self.location.line,
+                        col=self.location.col,
+                    )
+                entries = _require_iterable(
+                    allowed, f"policies[{name!r}]", self.location
+                )
+                self._policies[name] = frozenset(
+                    _require_str(
+                        entry,
+                        f"policies[{name!r}] label",
+                        self.location,
+                        identifier=True,
+                    )
+                    for entry in entries
+                )
         # Taint sources are bit masks, so the next free bit must be a power of
         # two; `max + 1` hands out 3 after a source with bit 2, which overlaps
         # bits 0 and 1 and corrupts attribution.
+        # Invariant: _next_bit is always a power of two greater than every
+        # assigned source bit, so `source()` never reuses a bit.
         highest = max(self._labels.values(), default=0)
         self._next_bit = 1 << highest.bit_length() if highest else 1
 
     @property
     def sources(self) -> tuple[tuple[str, int], ...]:
         return tuple(sorted(self._labels.items(), key=lambda item: item[1]))
+
+    @property
+    def budget(self) -> int:
+        return self._budget
+
+    def _alloc_bit(self) -> int:
+        used = set(self._labels.values())
+        bit = self._next_bit
+        while bit in used:
+            bit <<= 1
+        self._next_bit = bit << 1
+        return bit
+
+    def _auto_source(
+        self, name: str, *, kind: str, risk: str, description: str
+    ) -> int:
+        existing = self._specs.get(name)
+        if existing is not None:
+            return existing.bit
+        bit = self._labels.get(name)
+        if bit is None:
+            bit = self._alloc_bit()
+            self._labels[name] = bit
+        self._specs[name] = TaintSourceSpec(
+            name=name, bit=bit, kind=kind, risk=risk, description=description
+        )
+        return bit
+
+    def register_source(
+        self,
+        name: str,
+        *,
+        kind: str = "generic",
+        risk: str = "high",
+        description: str = "",
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> int:
+        """Register a taint source with kind, risk level and description."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        label = _require_str(name, "name", loc, identifier=True)
+        kind_value = _require_str(kind, "kind", loc)
+        if kind_value not in TAINT_SOURCE_KINDS:
+            _fail(
+                "E003",
+                f"unknown taint source kind {kind_value!r}",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        risk_value = _require_str(risk, "risk", loc)
+        if risk_value not in TAINT_RISKS:
+            _fail(
+                "E003",
+                f"unknown taint risk {risk_value!r}",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        text = _require_str(description, "description", loc, nonempty=False)
+        existing = self._specs.get(label)
+        if existing is not None:
+            if (
+                existing.kind,
+                existing.risk,
+                existing.description,
+            ) != (kind_value, risk_value, text):
+                _fail(
+                    "E003",
+                    f"taint source {label!r} is already registered with other metadata",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            return existing.bit
+        return self._auto_source(
+            label, kind=kind_value, risk=risk_value, description=text
+        )
+
+    def source_specs(self) -> tuple[TaintSourceSpec, ...]:
+        return tuple(sorted(self._specs.values(), key=lambda item: item.bit))
+
+    def sink_policies(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        return tuple(
+            (name, tuple(sorted(labels)))
+            for name, labels in sorted(self._policies.items())
+        )
+
+    def report(self) -> TaintReport:
+        """Return the registered sources, allowed checks and blocked sinks."""
+        return TaintReport(
+            sources=self.source_specs(),
+            checks=tuple(self._checks),
+            blocked=tuple(self._blocked),
+            budget=self._budget,
+        )
+
+    def _check_budget(self, bits: int, loc: SourceLocation) -> None:
+        count = bits.bit_count()
+        if count > self._budget:
+            _fail(
+                "E008",
+                "taint budget exceeded",
+                reason=f"taint carries {count} bits, budget is {self._budget}",
+                help_text="raise the taint budget or split the analysis",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+
+    def combine_bits(
+        self,
+        *taints: int,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> int:
+        """OR several taint bit masks into one mask."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        if not taints:
+            _fail(
+                "E003",
+                "combine_bits needs at least one taint",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        bits = 0
+        for index, item in enumerate(taints):
+            bits |= _require_int(
+                item, f"taints[{index}]", loc, minimum=0, code="E008"
+            )
+        return bits
+
+    def split_bits(
+        self,
+        bits: int,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> tuple[int, ...]:
+        """Split a taint mask into its single-bit values, lowest first."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        value = _require_int(bits, "bits", loc, minimum=0, code="E008")
+        return tuple(
+            1 << index
+            for index in range(value.bit_length())
+            if value & (1 << index)
+        )
+
+    def declassify(
+        self,
+        value: Any,
+        label: str,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Remove one registered source label from a value's taint."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        name = _require_str(label, "label", loc, identifier=True)
+        bit = self._labels.get(name)
+        if bit is None:
+            _fail(
+                "E008",
+                f"unknown taint label {name!r}",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        bits = self.taint_of(value, span=loc.span, line=loc.line, col=loc.col)
+        prior = value.origins if isinstance(value, TaintedValue) else ()
+        raw = value.value if isinstance(value, TaintedValue) else value
+        return TaintedValue(
+            value=raw,
+            taint=bits & ~bit,
+            origins=tuple(origin for origin in prior if origin != name),
+        )
+
+    def from_env(
+        self,
+        name: str,
+        *,
+        environ: Mapping[str, str] | None = None,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Read one environment variable and mark it with the ``env`` label."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        key = _require_str(name, "name", loc)
+        source = (
+            os.environ
+            if environ is None
+            else _require_mapping(environ, "environ", loc)
+        )
+        if key not in source:
+            _fail(
+                "E001",
+                f"environment variable {key!r} is not set",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        value = _require_str(source[key], f"environ[{key!r}]", loc, nonempty=False)
+        self._auto_source(
+            "env", kind="env", risk="medium", description="Environment variable input"
+        )
+        return self.source("env", value, span=loc.span, line=loc.line, col=loc.col)
+
+    def from_argv(
+        self,
+        index: int = 1,
+        *,
+        argv: Iterable[str] | None = None,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Read one process argument and mark it with the ``argv`` label."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        position = _require_int(index, "index", loc, minimum=0)
+        tokens = _require_iterable(sys.argv if argv is None else argv, "argv", loc)
+        if position >= len(tokens):
+            _fail(
+                "E001",
+                f"argv index {position} is out of range",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        for item_index, item in enumerate(tokens):
+            _require_str(item, f"argv[{item_index}]", loc, nonempty=False)
+        self._auto_source(
+            "argv", kind="argv", risk="high", description="Process argument input"
+        )
+        return self.source(
+            "argv", tokens[position], span=loc.span, line=loc.line, col=loc.col
+        )
+
+    def from_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        encoding: str = "utf-8",
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Read a text file and mark its contents with the ``file`` label."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        if not isinstance(path, (str, os.PathLike)):
+            _fail(
+                "E003",
+                "path must be a str or path-like object",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        codec = _require_str(encoding, "encoding", loc)
+        try:
+            value = Path(path).read_text(encoding=codec)
+        except (OSError, UnicodeError) as error:
+            _fail(
+                "E001",
+                "cannot read tainted file",
+                reason=f"{type(error).__name__}: {error}",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        self._auto_source(
+            "file", kind="file", risk="high", description="File contents"
+        )
+        return self.source("file", value, span=loc.span, line=loc.line, col=loc.col)
+
+    def from_http(
+        self,
+        body: str | bytes,
+        *,
+        headers: Mapping[str, str] | None = None,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Mark an HTTP body and optional headers with the ``http`` label."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        if type(body) is not str and not isinstance(body, (bytes, bytearray)):
+            _fail(
+                "E003",
+                "body must be a str or bytes",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
+        header_map: dict[str, str] = {}
+        if headers is not None:
+            mapping = _require_mapping(headers, "headers", loc)
+            for key, item in mapping.items():
+                header_name = _require_str(key, "header name", loc)
+                header_map[header_name] = _require_str(
+                    item, f"headers[{header_name!r}]", loc, nonempty=False
+                )
+        self._auto_source(
+            "http", kind="http", risk="high", description="HTTP request input"
+        )
+        return self.source(
+            "http",
+            {"body": body, "headers": header_map},
+            span=loc.span,
+            line=loc.line,
+            col=loc.col,
+        )
+
+    def from_llm(
+        self,
+        text: str,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Mark model output with the ``llm`` label (prompt injection risk)."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        value = _require_str(text, "text", loc, nonempty=False)
+        self._auto_source(
+            "llm", kind="llm", risk="critical", description="Model output"
+        )
+        return self.source("llm", value, span=loc.span, line=loc.line, col=loc.col)
+
+    def from_browser(
+        self,
+        text: str,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> TaintedValue:
+        """Mark page or DOM text with the ``browser`` label."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        value = _require_str(text, "text", loc, nonempty=False)
+        self._auto_source(
+            "browser", kind="browser", risk="high", description="Browser DOM text"
+        )
+        return self.source(
+            "browser", value, span=loc.span, line=loc.line, col=loc.col
+        )
+
+    def _allowed_labels(self, name: str) -> frozenset[str]:
+        if name in DYNAMIC_CODE_SINKS:
+            return frozenset()
+        return self._policies.get(name, frozenset())
 
     def taint_of(
         self,
@@ -1747,6 +3069,23 @@ class TaintEngine:
             bit <<= 1
         return tuple(labels)
 
+    def trace(
+        self,
+        value: Any,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> tuple[str, ...]:
+        """Return the source labels recorded on a tainted value's path."""
+        loc = self.location.resolve(span=span, line=line, col=col)
+        if isinstance(value, TaintedValue) and value.origins:
+            return value.origins
+        bits = self.taint_of(value, span=loc.span, line=loc.line, col=loc.col)
+        if not bits:
+            return ()
+        return self.labels_for(bits, span=loc.span, line=loc.line, col=loc.col)
+
     def source(
         self,
         label: str,
@@ -1759,14 +3098,18 @@ class TaintEngine:
         loc = self.location.resolve(span=span, line=line, col=col)
         name = _require_str(label, "label", loc, identifier=True)
         if name not in self._labels:
-            bit = self._next_bit
-            used = set(self._labels.values())
-            while bit in used:
-                bit <<= 1
-            self._labels[name] = bit
-            self._next_bit = bit << 1
+            self._auto_source(
+                name, kind="generic", risk="high", description=""
+            )
         bits = self.taint_of(value, span=loc.span, line=loc.line, col=loc.col)
-        return TaintedValue(value=value, taint=bits | self._labels[name])
+        bits |= self._labels[name]
+        self._check_budget(bits, loc)
+        prior = value.origins if isinstance(value, TaintedValue) else ()
+        return TaintedValue(
+            value=value,
+            taint=bits,
+            origins=_merge_origins(prior, (name,)),
+        )
 
     def combine(
         self,
@@ -1810,6 +3153,10 @@ class TaintEngine:
         for value in values:
             bits |= self.taint_of(value, span=loc.span, line=loc.line, col=loc.col)
             raw.append(value.value if isinstance(value, TaintedValue) else value)
+        self._check_budget(bits, loc)
+        origins = _merge_origins(
+            *(value.origins if isinstance(value, TaintedValue) else () for value in values)
+        )
         try:
             result = function(*raw)
         except Exception as error:
@@ -1821,7 +3168,7 @@ class TaintEngine:
                 line=loc.line,
                 col=loc.col,
             )
-        return TaintedValue(value=result, taint=bits)
+        return TaintedValue(value=result, taint=bits, origins=origins)
 
     def project(
         self,
@@ -1836,6 +3183,7 @@ class TaintEngine:
         loc = self.location.resolve(span=span, line=line, col=col)
         bits = self.taint_of(container, span=loc.span, line=loc.line, col=loc.col)
         bits |= self.taint_of(key, span=loc.span, line=loc.line, col=loc.col)
+        self._check_budget(bits, loc)
         base = container.value if isinstance(container, TaintedValue) else container
         index = key.value if isinstance(key, TaintedValue) else key
         try:
@@ -1849,7 +3197,11 @@ class TaintEngine:
                 line=loc.line,
                 col=loc.col,
             )
-        return TaintedValue(value=result, taint=bits)
+        origins = _merge_origins(
+            container.origins if isinstance(container, TaintedValue) else (),
+            key.origins if isinstance(key, TaintedValue) else (),
+        )
+        return TaintedValue(value=result, taint=bits, origins=origins)
 
     def _sink_name(self, sink: Any, loc: SourceLocation) -> str:
         if isinstance(sink, str):
@@ -1876,10 +3228,10 @@ class TaintEngine:
                 line=loc.line,
                 col=loc.col,
             )
-        if name not in DYNAMIC_CODE_SINKS:
+        if name not in DYNAMIC_CODE_SINKS and name not in POLICY_SINKS:
             _fail(
                 "E003",
-                f"sink {name!r} is not a dynamic-code sink",
+                f"sink {name!r} is not a known sink",
                 span=loc.span,
                 line=loc.line,
                 col=loc.col,
@@ -1896,34 +3248,86 @@ class TaintEngine:
         col: int | None = None,
     ) -> TaintSinkCheck:
         """Block tainted input to exec/eval/compile; never execute the sink."""
+        return self.enforce_sinks((sink,), value, span=span, line=line, col=col)[0]
+
+    def enforce_sinks(
+        self,
+        sinks: Iterable[Any],
+        value: Any,
+        *,
+        span: tuple[int, int] | None = None,
+        line: int | None = None,
+        col: int | None = None,
+    ) -> tuple[TaintSinkCheck, ...]:
+        """Check one value against several sinks at once.
+
+        Every sink name is validated before the value is inspected.  Dynamic
+        code sinks reject every tainted label.  Policy sinks (path, url, sql,
+        shell, html, json, js, regex, log, module, ffi, deserialize, exception,
+        panic, debug, fuzz, tool) reject taint by default; a sink policy can
+        allow named labels for that sink only.  If any sink is blocked, the
+        batch fails with ``E008`` and no check is returned; otherwise one
+        allowed check is returned per sink.
+        """
         loc = self.location.resolve(span=span, line=line, col=col)
-        name = self._sink_name(sink, loc)
+        names = tuple(
+            self._sink_name(sink, loc)
+            for sink in _require_iterable(sinks, "sinks", loc)
+        )
         bits = self.taint_of(value, span=loc.span, line=loc.line, col=loc.col)
-        if bits:
-            labels = self.labels_for(bits, span=loc.span, line=loc.line, col=loc.col)
+        labels = (
+            self.labels_for(bits, span=loc.span, line=loc.line, col=loc.col)
+            if bits
+            else ()
+        )
+        checks: list[TaintSinkCheck] = []
+        blocked: list[tuple[str, tuple[str, ...]]] = []
+        for name in names:
+            if set(labels) <= self._allowed_labels(name):
+                check = TaintSinkCheck(sink=name, labels=labels)
+                checks.append(check)
+                self._checks.append(check)
+            else:
+                blocked.append((name, labels))
+        if blocked:
+            self._blocked.extend(blocked)
+            name, labels = blocked[0]
+            if name in DYNAMIC_CODE_SINKS:
+                help_text = "do not pass tainted data to a dynamic-code sink"
+                note = "dynamic code sink boundary"
+            else:
+                help_text = (
+                    "sanitize the value or declassify the listed labels "
+                    f"before the {name} sink"
+                )
+                note = "taint sink boundary"
             _fail(
                 "E008",
                 f"{name} sink received tainted input",
                 reason=f"taint bits {bits:#x} originate from {list(labels)}",
-                help_text="do not pass tainted data to a dynamic-code sink",
-                note="dynamic code sink boundary",
+                help_text=help_text,
+                note=note,
                 span=loc.span,
                 line=loc.line,
                 col=loc.col,
             )
-        return TaintSinkCheck(sink=name, labels=())
+        return tuple(checks)
 
 
 def sandbox_taint_flow_enforce(
     sources: Mapping[str, int] | None = None,
     *,
+    policies: Mapping[str, Iterable[str]] | None = None,
+    budget: int = DEFAULT_TAINT_BUDGET,
     span: tuple[int, int] | None = None,
     line: int = 0,
     col: int = 0,
 ) -> TaintEngine:
-    """Create a taint engine with optional preassigned single-bit sources."""
+    """Create a taint engine with optional sources, sink policies and budget."""
     loc = _location(span, line, col)
-    return TaintEngine(labels=sources, location=loc)
+    return TaintEngine(
+        labels=sources, location=loc, policies=policies, budget=budget
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1973,8 +3377,31 @@ class SecretDrop:
         return self._reason
 
     @property
+    def kind(self) -> str:
+        return self._kind
+
+    @property
+    def length(self) -> int:
+        return self._length
+
+    @property
     def receipt(self) -> ZeroizationReceipt | None:
         return self._receipt
+
+    def is_dropped(self) -> bool:
+        return self._receipt is not None
+
+    def __str__(self) -> str:
+        return "<redacted>"
+
+    def __repr__(self) -> str:
+        return (
+            f"SecretDrop(kind={self._kind!r}, length={self._length}, "
+            f"dropped={self.is_dropped()})"
+        )
+
+    def __format__(self, format_spec: str) -> str:
+        return "<redacted>"
 
     def drop(
         self,
@@ -2210,6 +3637,14 @@ class ViolationJournal:
     def pending(self) -> tuple[ViolationRecord, ...]:
         return tuple(entry for entry in self._records if not entry.recovered)
 
+    def summary(self) -> str:
+        pending = sum(1 for entry in self._records if not entry.recovered)
+        return f"ViolationJournal({len(self._records)} records, {pending} pending)"
+
+    def export(self) -> list[dict[str, Any]]:
+        """Return JSON-serializable record dictionaries in journal order."""
+        return [asdict(entry) for entry in self._records]
+
     def install_signal_handlers(
         self,
         *,
@@ -2269,8 +3704,12 @@ def sandbox_violation_trap_recover(
 
 
 __all__ = [
+    "DEFAULT_TAINT_BUDGET",
     "DYNAMIC_CODE_SINKS",
+    "POLICY_SINKS",
     "REFERENCE_CAVEAT",
+    "TAINT_RISKS",
+    "TAINT_SOURCE_KINDS",
     "ZEROIZATION_CAVEAT",
     "BarrierAnnotation",
     "BoundsVerification",
@@ -2286,6 +3725,7 @@ __all__ = [
     "PkuDomainSpec",
     "PkuDomainToken",
     "PkuTransition",
+    "SandboxPlan",
     "SecretDrop",
     "ShadowStackSlot",
     "SourceLocation",
@@ -2295,7 +3735,9 @@ __all__ = [
     "SyscallRule",
     "TaggedCapability",
     "TaintEngine",
+    "TaintReport",
     "TaintSinkCheck",
+    "TaintSourceSpec",
     "TaintedValue",
     "ViolationJournal",
     "ViolationRecord",

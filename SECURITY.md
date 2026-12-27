@@ -105,7 +105,37 @@ If you must run untrusted source, put the boundary outside:
 - a separate unprivileged user with no network
 - a hard timeout and an output cap on the process
 
-None of these are provided by this repository.
+None of these are provided by this repository. In one sentence: the built-in
+sandbox is not an isolation boundary.
+
+## Hardware plan reference modules
+
+`security/sandbox.py` exposes five declarative plans. Each plan validates its
+inputs, can be serialized with `to_dict()` and rebuilt with `from_dict()`, and
+re-checks its invariants with `validate()`. Each plan also answers three
+questions:
+
+- `explain()` says why real execution is refused with `E007`.
+- `native_requirements()` says what a native implementation needs.
+- `python_limitations()` says what pure Python cannot enforce.
+
+Every plan has `executable == False` and a `caveat` fixed to
+`REFERENCE_CAVEAT`. A plan is documentation for a future native backend, not
+enforcement. The plans are:
+
+| Plan | Python cannot enforce | What a native implementation would need |
+| --- | --- | --- |
+| `MprotectIsolationPlan` | Reserving memory, setting page permissions, catching guard-page faults | `mmap`/`mprotect` with page alignment, before/after guard pages and a fault handler |
+| `SyscallAllowlistPlan` | Generating or loading eBPF, installing a syscall filter | A seccomp-bpf or Seatbelt compiler/loader and an architecture syscall table |
+| `PkuDomainPlan` | Writing PKRU/POE registers, switching protection keys | Memory protection keys, per-thread PKRU state and WRPKRU/POE writes |
+| `CfiShadowStackPlan` | Forcing a hardware shadow stack, instrumenting compiled calls | CET/shadow-stack setup and compiler-inserted call/return markers |
+| `SpectreBarrierPlan` | Emitting or executing a CPU barrier instruction | Architecture-specific fence instructions and code generation at the recorded placement |
+
+The factories (`sandbox_mprotect_heap_isolate`, `sandbox_ebpf_syscall_synthesize`,
+`sandbox_pku_mpk_domain_switch`, `sandbox_cfi_shadow_stack_emit`,
+`sandbox_spectre_lfence_inject`) refuse `execute=True` and output methods such
+as `apply()`, `to_bpf()`, `to_seatbelt()`, `activate()`, `install()` and
+`inject()` with `E007`. See `docs/security.md` for the short index.
 
 ## Optional tools and skipped tests
 
@@ -184,3 +214,9 @@ SHA-1, test-only, or product fix) and the date it was triaged.
 Report a suspected security issue privately to the maintainer rather than in a
 public issue. A report is most useful with: the source, the backend, the
 observed behaviour, and whether the process was inside any external boundary.
+
+## Snyk status
+
+- `.snyk` policy present.
+- No real SNYK IDs recorded until reviewed findings.
+- Scan unavailable without credentials/manifest.

@@ -1,8 +1,5 @@
-# Open TODOs and FIXMEs
+# TODOs
 
-This file collects follow-up work that is intentionally not implemented yet.
+Central list of TODO/FIXME items.
 
-- Add remaining stdlib modules (`num`, `base64`, `hex`, `url`, `csv`, `tcp`).
-- Publish SBOM and signed release artifacts.
-- Expand editor integration beyond the current VS Code/LSP basics.
-- Add determinism checks for timezone/locale in CI.
+- Track in issues.

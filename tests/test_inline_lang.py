@@ -81,7 +81,7 @@ def test_compile_error_wrapped():
 
 def test_uninspectable_source_rejected():
     with pytest.raises(InlineLangError):
-        inline_lang("rust", trusted=True)(eval("lambda: None"))
+        inline_lang("rust", trusted=True)(eval("lambda: None"))  # test-only
 
 
 def test_compile_inline_source_error_maps_to_python_line():

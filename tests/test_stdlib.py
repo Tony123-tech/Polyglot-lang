@@ -928,6 +928,24 @@ def test_yaml_parses_flat_documents(tmp_path: Path) -> None:
     assert "document boundary" in rejected[6]
 
 
+def test_yaml_sensitive_keys_names_credential_fields(tmp_path: Path) -> None:
+    result = _run_python(
+        tmp_path,
+        r"""include!("std:yaml");
+
+fn main() -> i64 {
+    let entries = parse_map("name: app\napi_key: abc\nSECRET_TOKEN: xyz\nport: 80\n".to_string()).unwrap();
+    let keys = sensitive_keys(entries);
+    println!("{}", keys.join(",".to_string()));
+    0
+}
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.strip().split("\n")
+    assert lines[0] == "api_key,SECRET_TOKEN"
+
+
 def test_yaml_scalars_are_normalised(tmp_path: Path) -> None:
     ns = _extra_module_ns(tmp_path, "yaml")
     scalar = ns["parse_scalar"]

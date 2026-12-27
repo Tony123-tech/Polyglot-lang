@@ -18,13 +18,31 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import stat
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from api.diag_tools import redact_diagnostic_text
+from diagnostics.framework import diag_redact_sensitive_paths
 
 _NUMBER = re.compile(r"(?<![\w.])\d+\b")
 _COMMENT = re.compile(r"//.*$")
+
+#: Keep one artifact directory below this size after cleanup.
+ARTIFACT_MAX_BYTES = 256 * 1024
+MAX_ARTIFACT_BYTES = ARTIFACT_MAX_BYTES
+OUTPUT_CAP = 64 * 1024
+MAX_OUTPUT_BYTES = OUTPUT_CAP
+_CREDENTIAL_RE = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|credential)"
+    r"\b(\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
 @dataclass
@@ -53,53 +71,105 @@ def write_case(
 ) -> Path:
     """Create the case directory and return it."""
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "source.poly").write_text(source, encoding="utf-8")
+    (directory / "source.poly").write_text(
+        cap_text(redact_text(source), limit=ARTIFACT_MAX_BYTES), encoding="utf-8"
+    )
     (directory / "manifest.json").write_text(
         json.dumps(
-            {
-                "fingerprint": case.fingerprint,
-                "kind": case.kind,
-                "status": verdict["status"],
-                "layer": verdict["layer"],
-                "detail": verdict["detail"],
-                "seed": case.name,
-                "feature": case.feature,
-                "index": case.index,
-                "mutations": list(case.mutations),
-                "compiler_hash": case.compiler_hash,
-                "targets_hash": case.targets_hash,
-                "run": case.run,
-                "deep": bool(verdict.get("deep", False)),
-                "sanitize": bool(verdict.get("sanitize", False)),
-                "origin": list(verdict.get("origin", ())),
-                "extra": verdict.get("extra", {}),
-            },
+            redact(
+                {
+                    "fingerprint": case.fingerprint,
+                    "kind": case.kind,
+                    "status": verdict["status"],
+                    "layer": verdict["layer"],
+                    "detail": verdict["detail"],
+                    "seed": case.name,
+                    "feature": case.feature,
+                    "index": case.index,
+                    "mutations": list(case.mutations),
+                    "compiler_hash": case.compiler_hash,
+                    "targets_hash": case.targets_hash,
+                    "run": case.run,
+                    "deep": bool(verdict.get("deep", False)),
+                    "sanitize": bool(verdict.get("sanitize", False)),
+                    "origin": list(verdict.get("origin", ())),
+                    "extra": verdict.get("extra", {}),
+                }
+            ),
             indent=2,
             sort_keys=True,
         )
         + "\n",
         encoding="utf-8",
     )
-    (directory / "lane.log").write_text(_side_log(verdict["lane"]), encoding="utf-8")
+    (directory / "lane.log").write_text(
+        cap_text(_side_log(verdict["lane"]), limit=ARTIFACT_MAX_BYTES),
+        encoding="utf-8",
+    )
     (directory / "reference.log").write_text(
-        _side_log(verdict["reference"]), encoding="utf-8"
+        cap_text(_side_log(verdict["reference"]), limit=ARTIFACT_MAX_BYTES),
+        encoding="utf-8",
     )
     if minimized is not None:
-        (directory / "minimized.poly").write_text(minimized, encoding="utf-8")
+        (directory / "minimized.poly").write_text(
+            cap_text(redact_text(minimized), limit=ARTIFACT_MAX_BYTES),
+            encoding="utf-8",
+        )
     script = directory / "reproduce.sh"
     script.write_text(_reproduce_script(directory, reproduce), encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
     return directory
 
 
+def redact_text(text: str) -> str:
+    """Remove paths, credentials, e-mail addresses and IP addresses from text."""
+    if not isinstance(text, str):
+        text = str(text)
+    text = redact_diagnostic_text(text)
+    text = diag_redact_sensitive_paths(text)
+    text = _CREDENTIAL_RE.sub(r"\1\2<redacted>", text)
+    text = re.sub(r"(?i)\bBearer\s+\S+", "Bearer <redacted>", text)
+    text = _EMAIL_RE.sub("<email>", text)
+    text = _IPV4_RE.sub("<ip>", text)
+    return text
+
+
+def redact(value: Any) -> Any:
+    """Redact strings recursively while preserving JSON-like structure."""
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, dict):
+        return {redact(key): redact(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return tuple(redact(item) for item in value)
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
+
+
+def cap_text(text: str, limit: int = ARTIFACT_MAX_BYTES) -> str:
+    """Truncate *text* to *limit* bytes, keeping the result readable."""
+    if not isinstance(text, str):
+        text = str(text)
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= limit:
+        return text
+    clipped = encoded[: max(0, limit - 32)].decode("utf-8", errors="ignore")
+    return clipped + "\n...[truncated]\n"
+
+
+def cap_output(text: str, limit: int = OUTPUT_CAP) -> str:
+    return cap_text(text, limit=limit)
+
+
 def _side_log(side: dict) -> str:
     lines = [
-        f"kind: {side.get('kind', '')}",
-        f"error_type: {side.get('error_type', '')}",
-        f"detail: {side.get('detail', '')}",
-        f"value: {side.get('value', '')}",
+        f"kind: {redact_text(str(side.get('kind', '')))}",
+        f"error_type: {redact_text(str(side.get('error_type', '')))}",
+        f"detail: {redact_text(str(side.get('detail', '')))}",
+        f"value: {redact_text(str(side.get('value', '')))}",
         "stdout:",
-        side.get("stdout", ""),
+        cap_text(redact_text(str(side.get('stdout', ''))), limit=OUTPUT_CAP),
     ]
     return "\n".join(lines) + "\n"
 
@@ -300,6 +370,65 @@ def source_digest(text: str) -> str:
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
 
+def _directory_size(directory: Path) -> int:
+    total = 0
+    for path in directory.rglob("*"):
+        if path.is_file():
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def cleanup_artifacts(
+    directory: Path,
+    *,
+    max_bytes: int = ARTIFACT_MAX_BYTES,
+    max_cases: int | None = None,
+    max_age_days: float | None = None,
+) -> int:
+    """Remove old or oversized case directories. Return how many were removed."""
+    if not directory.is_dir():
+        return 0
+    now = time.time()
+    cases = sorted(
+        (path for path in directory.iterdir() if path.is_dir()),
+        key=lambda path: path.stat().st_mtime,
+    )
+    removed = 0
+    if max_age_days is not None:
+        cutoff = now - max_age_days * 86400
+        for path in list(cases):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    shutil.rmtree(path, ignore_errors=True)
+                    cases.remove(path)
+                    removed += 1
+            except OSError:
+                pass
+    if max_cases is not None:
+        while len(cases) > max_cases:
+            shutil.rmtree(cases.pop(0), ignore_errors=True)
+            removed += 1
+    while cases and _directory_size(directory) > max_bytes:
+        shutil.rmtree(cases.pop(0), ignore_errors=True)
+        removed += 1
+    return removed
+
+
+def prune_artifacts(*args: Any, **kwargs: Any) -> int:
+    return cleanup_artifacts(*args, **kwargs)
+
+
+def trim_artifacts(*args: Any, **kwargs: Any) -> int:
+    return cleanup_artifacts(*args, **kwargs)
+
+
+def cleanup(*args: Any, **kwargs: Any) -> int:
+    return cleanup_artifacts(*args, **kwargs)
+
+
 def prune_duplicates(directory: Path, *, keep: Path | None = None) -> int:
     """Delete byte-identical seeds, keeping the oldest. Returns how many went.
 
@@ -349,11 +478,23 @@ def corpus_report(directory: Path) -> dict[str, int]:
 
 
 __all__ = [
+    "ARTIFACT_MAX_BYTES",
+    "MAX_ARTIFACT_BYTES",
+    "MAX_OUTPUT_BYTES",
+    "OUTPUT_CAP",
     "Case",
+    "cap_output",
+    "cap_text",
+    "cleanup",
+    "cleanup_artifacts",
     "corpus_report",
     "minimize",
+    "prune_artifacts",
     "prune_duplicates",
+    "redact",
+    "redact_text",
     "slug",
     "source_digest",
+    "trim_artifacts",
     "write_case",
 ]

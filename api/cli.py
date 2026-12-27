@@ -149,6 +149,13 @@ def _format_five_line(error: Exception) -> str:
 
 
 def _format_five_line_english(error: Exception) -> str:
+    """Format an error with disclosure redaction applied."""
+    from api.diag_tools import redact_diagnostic_text
+
+    return redact_diagnostic_text(_format_five_line_english_raw(error))
+
+
+def _format_five_line_english_raw(error: Exception) -> str:
     """Format an error using the toolchain five-line/six-line format."""
     if isinstance(error, (TerminationError, IncludeCycleError, IncludeNotFoundError)):
         return error.format()
@@ -264,6 +271,20 @@ def _format_five_line_english(error: Exception) -> str:
         # Runtime guards ship their own fix hint and a stable note.
         help_text = getattr(error, "help_text", help_text)
         note = "runtime failure"
+    elif code is None and error.__class__.__name__ in {
+        "AssertionError",
+        "KeyError",
+        "IndexError",
+        "MemoryError",
+        "NotImplementedError",
+        "RecursionError",
+    }:
+        reason = "internal compiler error: the compiler stopped unexpectedly"
+        help_text = (
+            "attach a minimal reproduction: the smallest .poly file and the "
+            "exact command that failed"
+        )
+        note = "internal error; no internal state is shown"
 
     loc = (
         f"at: line {line}, column {col}"
@@ -306,13 +327,18 @@ def _error_payload(error: Exception, source_text: str | None = None) -> dict[str
     docs_url = None
     if isinstance(code, str):
         docs_url = f"https://polyglot-lang.dev/docs/error-codes.md#{code}"
-    from api.diag_tools import relative_path
+    from api.diag_tools import redact_diagnostic_text, relative_path
 
+    message = redact_diagnostic_text(message)
     autofixable = bool(hint is not None and getattr(hint, "edits", None))
     labels = [
         {"kind": "primary", "text": message},
-        {"kind": "help", "text": getattr(hint, "message", "") or ""},
+        {
+            "kind": "help",
+            "text": redact_diagnostic_text(getattr(hint, "message", "") or ""),
+        },
     ]
+    shown_source = relative_path(source) if source is not None else None
     return {
         "schema_version": 1,
         "code": code,
@@ -320,7 +346,7 @@ def _error_payload(error: Exception, source_text: str | None = None) -> dict[str
         "line": line,
         "col": col,
         "span": list(span) if span is not None else None,
-        "source": str(source) if source is not None else None,
+        "source": shown_source,
         "file": relative_path(source or _LAST_SOURCE_PATH),
         "fix": hint.to_dict() if hint is not None else None,
         "autofixable": autofixable,
@@ -769,7 +795,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     lines, ok = doctor_report()
     env_info: dict[str, Any] = {
         "proxy": {
-            key: os.environ.get(key)
+            key: "<redacted>"
             for key in (
                 "HTTP_PROXY",
                 "HTTPS_PROXY",
@@ -779,7 +805,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
             if os.environ.get(key)
         },
-        "ssl_cert_file": os.environ.get("SSL_CERT_FILE"),
+        "ssl_cert_file": bool(os.environ.get("SSL_CERT_FILE")),
         "ssl_default_paths": bool(ssl.get_default_verify_paths().cafile),
     }
     try:
@@ -1725,7 +1751,11 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     from api.upgrade import current_version, latest_version, report
 
     current = current_version()
-    latest = latest_version("polyglot-lang", timeout=args.timeout)
+    latest = (
+        None
+        if getattr(args, "offline", False)
+        else latest_version("polyglot-lang", timeout=args.timeout)
+    )
     if getattr(args, "json", False):
         print(
             json.dumps(
@@ -3775,7 +3805,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--debug",
         action="store_true",
         dest="global_debug",
-        help="Enable internal debug logging",
+        help="Enable internal debug logging and full tracebacks",
+    )
+    parser.add_argument(
+        "--disable-telemetry",
+        action="store_true",
+        dest="global_disable_telemetry",
+        help="Disable session telemetry collection",
     )
     parser.add_argument(
         "--json",
@@ -5046,8 +5082,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="Index request timeout (default: 5)",
     )
+    upgrade_p.add_argument("--check", action="store_true", help="Only check (upgrade never installs)")
     upgrade_p.add_argument(
-        "--check", action="store_true", help="Only check (upgrade never installs)"
+        "--offline",
+        action="store_true",
+        help="Do not contact the package index",
     )
     upgrade_p.add_argument("--json", action="store_true", help="Print JSON")
     upgrade_p.set_defaults(func=cmd_upgrade)
@@ -5341,6 +5380,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     add_telemetry_arguments(telemetry_p, section="all")
+    telemetry_p.add_argument(
+        "--disable-telemetry",
+        action="store_true",
+        dest="disable_telemetry",
+        help="Disable session telemetry collection",
+    )
 
     for alias, alias_section in (
         ("timings", "telemetry"),
@@ -5602,6 +5647,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["NO_COLOR"] = "1"
     if getattr(args, "global_debug", False):
         os.environ["POLYGLOT_DEBUG"] = "1"
+        args.verbose = True
+    if getattr(args, "global_disable_telemetry", False) or getattr(
+        args, "disable_telemetry", False
+    ):
+        os.environ["POLYGLOT_DISABLE_TELEMETRY"] = "1"
     if getattr(args, "global_quiet", False) and hasattr(args, "quiet"):
         args.quiet = True
     if getattr(args, "global_verbose", False):

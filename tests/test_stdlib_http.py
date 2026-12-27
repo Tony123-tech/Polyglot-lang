@@ -664,9 +664,16 @@ def test_redacted_url_drops_the_query_string(tmp_path: Path):
         """
     println!("{}", redacted_url("https://a.test/v1/chat?api_key=secret".to_string()));
     println!("{}", redacted_url("https://a.test/v1/chat".to_string()));
+    println!("{}", redacted_url("https://user:pass@a.test/v1/chat#frag".to_string()));
+    println!("{}", redacted_url("https://a.test/u@x?q=1#frag".to_string()));
 """,
     )
-    assert lines == ["https://a.test/v1/chat", "https://a.test/v1/chat"]
+    assert lines == [
+        "https://a.test/v1/chat",
+        "https://a.test/v1/chat",
+        "https://a.test/v1/chat",
+        "https://a.test/u@x",
+    ]
 
 
 def test_describe_request_never_prints_a_credential(tmp_path: Path):
@@ -701,9 +708,21 @@ def test_sensitive_header_names_are_named(tmp_path: Path):
     println!("{}", is_sensitive_header("Cookie".to_string()));
     println!("{}", is_sensitive_header("Content-Type".to_string()));
     println!("{}", is_sensitive_header("X-Trace".to_string()));
+    println!("{}", is_sensitive_header("X-Auth-Token".to_string()));
+    println!("{}", is_sensitive_header("Proxy-Authorization".to_string()));
+    println!("{}", is_sensitive_header("Set-Cookie".to_string()));
 """,
     )
-    assert lines == ["true", "true", "true", "false", "false"]
+    assert lines == [
+        "true",
+        "true",
+        "true",
+        "false",
+        "false",
+        "true",
+        "true",
+        "true",
+    ]
 
 
 def test_describe_covers_every_error_variant(tmp_path: Path):

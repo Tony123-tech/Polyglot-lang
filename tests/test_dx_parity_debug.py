@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from api.beginner import explain
 from api.cli import load_program
 from api.codelens import caller_tests_counts, lenses, resolve_lens
-from api.debugger import Debugger
+from api.debugger import Debugger, replay_trace
 from api.lsp import ServerState, handle_request
 from api.parity import Outcome, capture, compare
 from api.parity import render as render_parity
@@ -329,3 +330,29 @@ def test_debug_command_reads_a_script_file(tmp_path: Path):
     )
     assert result.returncode == 0
     assert "base = 1" in result.stdout
+
+
+def test_replay_redacts_sensitive_trace_arguments(tmp_path: Path):
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(
+        json.dumps(
+            {
+                "event": "call",
+                "function": "login",
+                "args": {"password": "hunter2", "user": "ada"},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {"event": "watch", "name": "api_token", "value": "zZ9secret"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    lines = replay_trace(trace, io.StringIO())
+    text = "\n".join(lines)
+    assert "password=<redacted>" in lines[0]
+    assert "user='ada'" in lines[0]
+    assert "hunter2" not in text
+    assert "api_token = <redacted>" in lines[1]
+    assert "zZ9secret" not in text

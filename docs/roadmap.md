@@ -1,15 +1,16 @@
 # Roadmap
 
-## Shipped
+## Near term
 
-- E001-E019 diagnostics with stable codes.
-- Python, native Rust, C99, Zig, WASM and JIT lanes.
-- Standard library modules: `re`, `http`, `llm`, `selenium`, `io`, `fmt`, `time`.
+- Complete stdlib string/number/path APIs.
+- Improve diagnostics and editor integration.
+- Expand backend parity tests.
 
-## Next
+## Mid term
 
-- SARIF and baseline workflows in CI.
-- More standard library modules (`num`, `base64`, `hex`, `url`, `csv`).
-- Editor integration beyond LSP basics.
+- Full borrow checker and lifetimes.
+- Package manager and publishing.
 
-See also [remaining-work.md](remaining-work.md) and [skipped-items.md](skipped-items.md).
+## Long term
+
+- Self-hosting compiler.

@@ -234,3 +234,31 @@ def test_every_awaitable_misuse_reports_one_clean_block(
     assert "coroutine object" not in captured.out + captured.err
     assert "RuntimeWarning" not in captured.err
     assert "never awaited" not in captured.err
+
+
+def test_diagnostics_redact_paths_environment_and_credentials(monkeypatch) -> None:
+    monkeypatch.setenv("POLYGLOT_TEST_SECRET", "s3cr3t-value")
+
+    class LeakyError(Exception):
+        pass
+
+    error = LeakyError(
+        "failed at /workspace/chats/private/x.poly "
+        "token=s3cr3t-value password: swordfish env s3cr3t-value"
+    )
+    block = _format_five_line_english(error)
+    assert "/workspace" not in block
+    assert "s3cr3t-value" not in block
+    assert "swordfish" not in block
+    payload = _error_payload(error)
+    text = json.dumps(payload)
+    assert "s3cr3t-value" not in text
+    assert "swordfish" not in text
+    assert "/workspace" not in text
+
+
+def test_internal_panic_message_is_friendly_and_asks_for_minimal_repro() -> None:
+    block = _format_five_line_english(KeyError("secret-state-xyz"))
+    assert "internal compiler error" in block
+    assert "minimal reproduction" in block
+    assert "secret-state-xyz" not in block

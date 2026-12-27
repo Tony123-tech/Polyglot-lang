@@ -36,9 +36,12 @@
 //     request; the caller has to supply one or pick another lane.
 //
 // Credentials: `describe_request` and `redacted_url` exist so a log line cannot
-// leak a key. `redacted_url` drops the query string, because `?api_key=…` is a
-// common shape, and `is_sensitive_header` names the headers whose values are
-// never rendered. Nothing in this file prints a header value at all.
+// leak a key. `redacted_url` drops userinfo, the query string and the fragment,
+// because `?api_key=…` and `user:pass@` are common shapes, and
+// `is_sensitive_header` names the headers whose values are never rendered.
+// Nothing in this file prints a header value at all. On the Python side, wrap
+// an `Authorization` value or any header value with `security.sandbox.SecretDrop`
+// before logging or storing it.
 //
 // Lane status: this module is pure Polyglot and builds wherever `text.chars()`
 // lowers — the reference Python lane today. The Zig lane has no lowering for
@@ -536,14 +539,37 @@ pub fn send_with_retry(
 
 // -- describing, without leaking a credential -----------------------------
 
-// Drop the query string. A url is the one place a key most often ends up by
-// accident (`?api_key=…`), and the query is never needed to identify a call.
+// Drop userinfo, the query string and the fragment. A url is the one place a
+// key most often ends up by accident (`?api_key=…`, `user:pass@host`), and none
+// of these parts is needed to identify a call.
 pub fn redacted_url(url: String) -> String {
-    let question = index_of(url.clone(), "?".to_string());
-    if question.is_none() {
-        return url;
+    let mut end = text_len(url.clone());
+    let fragment = index_of(url.clone(), "#".to_string());
+    if fragment.is_some() {
+        end = fragment.unwrap();
     }
-    slice_text(url, 0, question.unwrap())
+    let question = index_of(url.clone(), "?".to_string());
+    if question.is_some() && question.unwrap() < end {
+        end = question.unwrap();
+    }
+    let head = slice_text(url.clone(), 0, end);
+    let scheme = index_of(head.clone(), "://".to_string());
+    if scheme.is_none() {
+        return head;
+    }
+    let authority_start = scheme.unwrap() + 3;
+    let rest = slice_from(head.clone(), authority_start);
+    let at = index_of(rest.clone(), "@".to_string());
+    if at.is_none() {
+        return head;
+    }
+    let slash = index_of(rest.clone(), "/".to_string());
+    if slash.is_some() && at.unwrap() > slash.unwrap() {
+        return head;
+    }
+    let prefix = slice_text(head, 0, authority_start);
+    let after_at = slice_from(rest, at.unwrap() + 1);
+    format!("{}{}", prefix, after_at)
 }
 
 pub fn is_sensitive_header(name: String) -> bool {
@@ -552,6 +578,9 @@ pub fn is_sensitive_header(name: String) -> bool {
         return true;
     }
     if target == "proxy-authorization".to_string() {
+        return true;
+    }
+    if target == "x-auth-token".to_string() {
         return true;
     }
     if target == "api-key".to_string() {

@@ -33,10 +33,12 @@ is what keeps a plain ``pytest`` run from needing Atheris installed.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -54,6 +56,73 @@ from tools import fuzz_artifacts, fuzz_state, fuzz_targets
 
 REPO = Path(__file__).resolve().parent.parent
 BUILD = REPO / "build" / "fuzz"
+
+#: Keep fuzz subprocesses away from the caller's secret-bearing environment.
+SAFE_ENV_KEYS = ("PATH", "PYTHONPATH", "LANG", "LC_ALL", "TMPDIR")
+MEMORY_LIMIT_MB = 2048
+CPU_LIMIT_SECONDS = 120
+FILE_SIZE_LIMIT_MB = 64
+SUBPROCESS_OUTPUT_CAP = 64 * 1024
+
+
+def safe_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """A minimal environment for a fuzz subprocess."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": str(REPO),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
+    }
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir:
+        env["TMPDIR"] = tmpdir
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _apply_resource_limits(timeout: float) -> None:
+    """Best-effort resource limits for a forked fuzz child."""
+    try:
+        resource.setrlimit(
+            resource.RLIMIT_CPU,
+            (max(1, int(timeout) + 30), max(2, int(timeout) + 60)),
+        )
+    except (OSError, ValueError):
+        pass
+    try:
+        resource.setrlimit(
+            resource.RLIMIT_AS,
+            (MEMORY_LIMIT_MB * 1024 * 1024, MEMORY_LIMIT_MB * 1024 * 1024),
+        )
+    except (OSError, ValueError):
+        pass
+    try:
+        resource.setrlimit(
+            resource.RLIMIT_FSIZE,
+            (FILE_SIZE_LIMIT_MB * 1024 * 1024, FILE_SIZE_LIMIT_MB * 1024 * 1024),
+        )
+    except (OSError, ValueError):
+        pass
+
+
+def cap_output(text: str, limit: int = SUBPROCESS_OUTPUT_CAP) -> str:
+    """Truncate captured subprocess output."""
+    if not isinstance(text, str):
+        text = str(text)
+    if len(text.encode("utf-8", errors="replace")) <= limit:
+        return text
+    return text[: max(0, limit - 32)] + "\n...[truncated]\n"
+
+
+def _kill_process_group(process: subprocess.Popen) -> None:
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            process.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 PYTHON = Path(sys.executable)
 
 
@@ -609,14 +678,33 @@ def _run(
     timeout: float,
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    """Run one subprocess with a timeout, safe env and output cap."""
+    env = safe_env(extra_env)
+    process = subprocess.Popen(
         list(command),
-        check=False,
         cwd=REPO,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
         text=True,
-        timeout=timeout,
-        env={**os.environ, "PYTHONPATH": str(REPO), **(extra_env or {})},
+        start_new_session=True,
+        env=env,
+        preexec_fn=functools.partial(_apply_resource_limits, timeout),  # noqa: PLW1509
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(process)
+        try:
+            stdout, stderr = process.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(process)
+            stdout, stderr = "", ""
+    return subprocess.CompletedProcess(
+        args=list(command),
+        returncode=process.returncode if process.returncode is not None else 124,
+        stdout=cap_output(stdout or ""),
+        stderr=cap_output(stderr or ""),
     )
 
 
@@ -742,7 +830,8 @@ def _run_bounded(
             stdin=subprocess.DEVNULL,
             text=True,
             start_new_session=True,
-            env={**os.environ, "PYTHONPATH": str(REPO), **(extra_env or {})},
+            env=safe_env(extra_env),
+            preexec_fn=functools.partial(_apply_resource_limits, seconds),  # noqa: PLW1509
         )
         try:
             process.wait(timeout=seconds)
@@ -764,7 +853,8 @@ def _run_bounded(
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     pass
-    return process.returncode or 0, log.read_text(encoding="utf-8", errors="replace")
+    output = log.read_text(encoding="utf-8", errors="replace")
+    return process.returncode or 0, cap_output(output, limit=SUBPROCESS_OUTPUT_CAP * 4)
 
 
 # ---------------------------------------------------------------------------

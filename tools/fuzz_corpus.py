@@ -31,6 +31,8 @@ from pathlib import Path
 from tools import fuzz_artifacts, fuzz_state, fuzz_targets
 
 CORPUS_CAP = 256
+CORPUS_MAX_BYTES = 1024 * 1024
+MAX_CORPUS_BYTES = CORPUS_MAX_BYTES
 #: One case in this many mutates a bug template instead of a hand-written seed.
 TEMPLATE_WINDOW = 5
 #: Reading every bug case on every case would be worse than the fuzzing.
@@ -184,6 +186,19 @@ def load(repo: Path) -> list[Path]:
     return sorted(directory.glob("*.poly"))[:CORPUS_CAP]
 
 
+def sanitize_source(text: str) -> str:
+    """Redact paths and credentials before a seed is stored."""
+    return fuzz_artifacts.redact_text(text)
+
+
+def redact_text(text: str) -> str:
+    return fuzz_artifacts.redact_text(text)
+
+
+def cap_text(text: str, limit: int = CORPUS_MAX_BYTES) -> str:
+    return fuzz_artifacts.cap_text(text, limit=limit)
+
+
 def harvest(repo: Path, source: str, stamp: str) -> Path:
     """Keep a program that reached new ground, then prune the oldest over the cap.
 
@@ -195,11 +210,15 @@ def harvest(repo: Path, source: str, stamp: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{stamp}.poly"
     if not path.exists():
-        path.write_text(source, encoding="utf-8")
+        path.write_text(sanitize_source(source), encoding="utf-8")
     fuzz_artifacts.prune_duplicates(directory, keep=path)
     existing = sorted(directory.glob("*.poly"))
     for old in existing[: max(0, len(existing) - CORPUS_CAP)]:
         old.unlink(missing_ok=True)
+    # Keep the harvested corpus below its byte cap as well as its file cap.
+    while existing and fuzz_artifacts._directory_size(directory) > CORPUS_MAX_BYTES:
+        oldest = existing.pop(0)
+        oldest.unlink(missing_ok=True)
     return path
 
 
@@ -425,16 +444,21 @@ def by_labels(repo: Path, keys: Iterable[str]) -> list[Case]:
 
 __all__ = [
     "CORPUS_CAP",
+    "CORPUS_MAX_BYTES",
+    "MAX_CORPUS_BYTES",
     "TEMPLATE_CAP",
     "TEMPLATE_WINDOW",
     "Case",
     "by_labels",
     "by_target",
+    "cap_text",
     "corpus_dir",
     "generate",
     "generate_for",
     "harvest",
     "load",
+    "redact_text",
+    "sanitize_source",
     "template_seeds",
     "weights",
 ]

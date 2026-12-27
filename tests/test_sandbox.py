@@ -8,16 +8,25 @@ import pytest
 
 from runtime.diagnostics import PillarError
 from security.sandbox import (
+    DEFAULT_TAINT_BUDGET,
     DYNAMIC_CODE_SINKS,
+    POLICY_SINKS,
     REFERENCE_CAVEAT,
+    TAINT_RISKS,
+    TAINT_SOURCE_KINDS,
     ZEROIZATION_CAVEAT,
     CapabilityEpoch,
     CfiTargetSpec,
     HeapRegionSpec,
     PkuDomainSpec,
+    SandboxPlan,
+    SourceLocation,
+    SpectreBarrierPlan,
     SpectreSite,
     SyscallRule,
     TaggedCapability,
+    TaintedValue,
+    TaintReport,
     sandbox_cfi_shadow_stack_emit,
     sandbox_deterministic_fuel_meter,
     sandbox_ebpf_syscall_synthesize,
@@ -665,3 +674,696 @@ def test_new_taint_source_gets_a_single_free_bit() -> None:
     assert other.taint == 8
     combined = engine.combine("add", other, engine.source("secret", 1))
     assert combined.taint == 12
+
+
+def test_sandbox_plans_share_base_surface_and_summary() -> None:
+    mprotect = sandbox_mprotect_heap_isolate([("heap", 4096)])
+    ebpf = sandbox_ebpf_syscall_synthesize(["read"])
+    pku = sandbox_pku_mpk_domain_switch([("public", 0)])
+    cfi = sandbox_cfi_shadow_stack_emit([("main", 1)])
+    spectre = sandbox_spectre_lfence_inject([("load", "load-value")])
+    plans = (mprotect, ebpf, pku, cfi, spectre)
+    assert all(isinstance(plan, SandboxPlan) for plan in plans)
+    assert all(plan.executable is False for plan in plans)
+    assert mprotect.summary() == "MprotectIsolationPlan(1 regions, 12288 bytes)"
+    assert ebpf.summary() == "SyscallAllowlistPlan(1 rules, default=deny)"
+    assert pku.summary() == "PkuDomainPlan(1 domains, 0 transitions, current=public)"
+    assert cfi.summary() == "CfiShadowStackPlan(mode=both, 1 targets, 1 slots)"
+    assert spectre.summary() == "SpectreBarrierPlan(1 annotations)"
+    assert all(repr(plan) == plan.summary() for plan in plans)
+
+
+def test_taint_cycle_through_tainted_value_is_rejected() -> None:
+    engine = sandbox_taint_flow_enforce()
+    holder: list[object] = []
+    wrapped = engine.source("secret", holder)
+    holder.append(wrapped)
+    with pytest.raises(PillarError) as excinfo:
+        engine.taint_of(wrapped)
+    _assert_error(excinfo, "E008")
+
+
+def test_taint_trace_records_propagation_labels() -> None:
+    engine = sandbox_taint_flow_enforce()
+    secret = engine.source("secret", 5)
+    other = engine.source("other", 2)
+    combined = engine.combine("add", secret, other)
+    assert combined.origins == ("secret", "other")
+    assert engine.trace(combined) == ("secret", "other")
+    projected = engine.project(
+        engine.source("secret", [1, 2]), engine.source("index", 0)
+    )
+    assert engine.trace(projected) == ("secret", "index")
+    assert engine.trace(7) == ()
+    assert engine.trace(TaintedValue(3, 8)) == ("bit:3",)
+
+
+def test_syscall_tuple_rejects_ambiguous_number_and_later_fields() -> None:
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_ebpf_syscall_synthesize([("read", 42, 43)])
+    _assert_error(excinfo, "E003")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_ebpf_syscall_synthesize([("read", 1, 2)])
+    _assert_error(excinfo, "E003")
+
+
+def test_spectre_rejects_unknown_barrier_name() -> None:
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_spectre_lfence_inject([("load", "bounds-check")], barrier="foo")
+    _assert_error(excinfo, "E003")
+    plan = sandbox_spectre_lfence_inject(
+        [("load", "bounds-check")], barrier="mfence"
+    )
+    assert plan.annotations[0].barrier == "mfence"
+
+
+def test_iterable_helpers_reject_memoryview() -> None:
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_mprotect_heap_isolate(memoryview(b"ab"))
+    _assert_error(excinfo, "E003")
+
+
+def test_heap_region_alignment_is_applied_to_layout() -> None:
+    plan = sandbox_mprotect_heap_isolate(
+        [("first", 4096), ("second", 4096, "ro", 8192)],
+        page_size=4096,
+    )
+    second = plan.regions[1]
+    assert second.base % 8192 == 0
+    assert second.guard_before[1] == second.base
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_mprotect_heap_isolate([("heap", 4096, "rw", 3)])
+    _assert_error(excinfo, "E001")
+
+
+def test_fuel_consume_many_is_atomic_and_bounded() -> None:
+    meter = sandbox_deterministic_fuel_meter(5)
+    snapshot = meter.consume_many([1, 2])
+    assert (snapshot.used, snapshot.remaining) == (3, 2)
+    with pytest.raises(PillarError) as excinfo:
+        meter.consume_many([1, 2], span=(6, 9), line=2, col=3)
+    _assert_error(excinfo, "E002", (6, 9), 2, 3)
+    assert meter.used == 3
+    with pytest.raises(PillarError) as excinfo:
+        meter.consume_many([1, -1])
+    _assert_error(excinfo, "E003")
+
+
+def test_fat_pointer_render_is_human_readable() -> None:
+    capability = TaggedCapability("buffer", 100, 16, offset=4, alignment=4)
+    result = sandbox_fat_pointer_bounds_verify(
+        capability, CapabilityEpoch("buffer", 1), access_size=4
+    )
+    assert result.render() == "buffer@104+16 (gen 1) access 4 bytes: proved"
+
+
+def test_sandbox_plan_to_dict_is_json_serializable() -> None:
+    import json
+
+    plan = sandbox_mprotect_heap_isolate([("heap", 4096)], span=(1, 2), line=3, col=4)
+    data = plan.to_dict()
+    assert data["page_size"] == 4096
+    assert data["location"]["span"] == (1, 2)
+    assert json.loads(json.dumps(data))["regions"][0]["name"] == "heap"
+
+
+def test_taint_enforce_sinks_checks_a_batch() -> None:
+    engine = sandbox_taint_flow_enforce(span=(8, 9), line=2, col=3)
+    clean = engine.enforce_sinks(("exec", builtins.eval, "compile"), "1 + 1")
+    assert [check.sink for check in clean] == ["exec", "eval", "compile"]
+    with pytest.raises(PillarError) as excinfo:
+        engine.enforce_sinks(("exec", "eval"), engine.source("secret", "2 + 2"))
+    error = _assert_error(excinfo, "E008", (8, 9), 2, 3)
+    assert "exec sink received tainted input" in str(error)
+    with pytest.raises(PillarError) as excinfo:
+        engine.enforce_sinks(("exec", "open"), "1 + 1")
+    _assert_error(excinfo, "E003")
+
+
+def test_journal_summary_and_export() -> None:
+    journal = sandbox_violation_trap_recover(
+        [("bounds", "index outside allocation")], span=(1, 2), line=3, col=4
+    )
+    journal.record("taint", "dynamic code sink")
+    journal.recover(0)
+    assert journal.summary() == "ViolationJournal(2 records, 1 pending)"
+    exported = journal.export()
+    assert [entry["kind"] for entry in exported] == ["bounds", "taint"]
+    assert exported[0]["recovered"] is True
+    assert exported[0]["location"]["span"] == (1, 2)
+
+
+def test_hardware_plans_expose_documentation_and_roundtrip() -> None:
+    plans = (
+        sandbox_mprotect_heap_isolate([("heap", 4096)]),
+        sandbox_ebpf_syscall_synthesize(["read"]),
+        sandbox_pku_mpk_domain_switch([("public", 0)]),
+        sandbox_cfi_shadow_stack_emit([("main", 1)]),
+        sandbox_spectre_lfence_inject([("load", "bounds-check")]),
+    )
+    for plan in plans:
+        plan.validate()
+        assert plan.executable is False
+        assert "declarative only" in plan.explain()
+        assert "E007" in plan.explain()
+        assert "SECURITY.md" in plan.explain()
+        assert plan.native_requirements()
+        assert plan.python_limitations()
+        assert type(plan).from_dict(plan.to_dict()) == plan
+
+
+def test_hardware_plan_validate_and_caveat_are_enforced() -> None:
+    plan = sandbox_spectre_lfence_inject([("load", "bounds-check")])
+    tampered = plan.to_dict()
+    tampered["annotations"] = []
+    with pytest.raises(PillarError) as excinfo:
+        SpectreBarrierPlan.from_dict(tampered)
+    _assert_error(excinfo, "E003")
+    with_caveat = plan.to_dict()
+    with_caveat["caveat"] = "claimed hardware enforcement"
+    with pytest.raises(PillarError) as excinfo:
+        SpectreBarrierPlan.from_dict(with_caveat)
+    _assert_error(excinfo, "E003")
+    empty = SpectreBarrierPlan(annotations=(), location=SourceLocation())
+    with pytest.raises(PillarError) as excinfo:
+        empty.validate()
+    _assert_error(excinfo, "E003", line=0, col=0)
+
+
+def test_taint_source_registry_records_kind_and_risk() -> None:
+    engine = sandbox_taint_flow_enforce()
+    bit = engine.register_source(
+        "prompt", kind="llm", risk="critical", description="user prompt"
+    )
+    assert bit == 1
+    assert engine.register_source(
+        "prompt", kind="llm", risk="critical", description="user prompt"
+    ) == 1
+    spec = engine.source_specs()[0]
+    assert (spec.name, spec.bit, spec.kind, spec.risk) == (
+        "prompt",
+        1,
+        "llm",
+        "critical",
+    )
+    assert engine.register_source("plain") == 2
+    assert engine.source_specs()[1].kind == "generic"
+    with pytest.raises(PillarError) as excinfo:
+        engine.register_source("prompt", kind="env", risk="critical")
+    _assert_error(excinfo, "E003")
+    with pytest.raises(PillarError) as excinfo:
+        engine.register_source("other", kind="weird")
+    _assert_error(excinfo, "E003")
+    with pytest.raises(PillarError) as excinfo:
+        engine.register_source("other", risk="extreme")
+    _assert_error(excinfo, "E003")
+    assert "llm" in TAINT_SOURCE_KINDS and "critical" in TAINT_RISKS
+
+
+def test_taint_bits_combine_and_split() -> None:
+    engine = sandbox_taint_flow_enforce(span=(3, 4), line=2, col=1)
+    assert engine.combine_bits(1, 4, 1) == 5
+    assert engine.split_bits(5) == (1, 4)
+    assert engine.split_bits(0) == ()
+    with pytest.raises(PillarError) as excinfo:
+        engine.combine_bits()
+    _assert_error(excinfo, "E003", (3, 4), 2, 1)
+    with pytest.raises(PillarError) as excinfo:
+        engine.combine_bits(1, -2)
+    _assert_error(excinfo, "E008", (3, 4), 2, 1)
+    with pytest.raises(PillarError) as excinfo:
+        engine.split_bits(True)
+    _assert_error(excinfo, "E008", (3, 4), 2, 1)
+
+
+def test_taint_declassify_removes_one_label_and_origin() -> None:
+    engine = sandbox_taint_flow_enforce()
+    secret = engine.source("secret", 5)
+    public = engine.source("public", 2)
+    combined = engine.combine("add", secret, public)
+    declassified = engine.declassify(combined, "public")
+    assert (declassified.value, declassified.taint) == (7, 1)
+    assert declassified.origins == ("secret",)
+    assert engine.trace(declassified) == ("secret",)
+    clean = engine.declassify(declassified, "secret")
+    assert (clean.value, clean.taint, clean.origins) == (7, 0, ())
+    assert clean.clean
+    with pytest.raises(PillarError) as excinfo:
+        engine.declassify(combined, "missing")
+    _assert_error(excinfo, "E008")
+
+
+def test_taint_sink_policies_are_per_sink_and_per_label() -> None:
+    engine = sandbox_taint_flow_enforce(policies={"html": ("comment",)})
+    comment = engine.source("comment", "<b>hi</b>")
+    secret = engine.source("secret", "token")
+    allowed = engine.enforce_sink("html", comment)
+    assert allowed.sink == "html" and allowed.labels == ("comment",)
+    for sink in ("path", "url", "sql", "shell", "json", "js", "regex"):
+        with pytest.raises(PillarError) as excinfo:
+            engine.enforce_sink(sink, comment)
+        _assert_error(excinfo, "E008")
+    with pytest.raises(PillarError) as excinfo:
+        engine.enforce_sink("html", engine.combine("add", comment, secret))
+    _assert_error(excinfo, "E008")
+    assert engine.sink_policies() == (("html", ("comment",)),)
+    for sink in ("log", "module", "ffi", "deserialize", "tool"):
+        with pytest.raises(PillarError) as excinfo:
+            engine.enforce_sink(sink, secret)
+        _assert_error(excinfo, "E008")
+    assert engine.enforce_sink("path", "safe").labels == ()
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_taint_flow_enforce(policies={"eval": ("public",)})
+    _assert_error(excinfo, "E003")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_taint_flow_enforce(policies={"html": ("not an id",)})
+    _assert_error(excinfo, "E003")
+
+
+def test_taint_budget_bounds_propagation() -> None:
+    assert DEFAULT_TAINT_BUDGET == 64
+    engine = sandbox_taint_flow_enforce(budget=2)
+    first = engine.source("first", 1)
+    second = engine.source("second", 2)
+    engine.source("third", 3)
+    ok = engine.combine("add", first, second)
+    assert ok.taint == 3
+    with pytest.raises(PillarError) as excinfo:
+        engine.combine("add", ok, engine.source("fourth", 4))
+    _assert_error(excinfo, "E008")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_taint_flow_enforce(budget=0)
+    _assert_error(excinfo, "E003")
+
+
+def test_taint_report_lists_sources_checks_and_blocks() -> None:
+    engine = sandbox_taint_flow_enforce(policies={"html": ("comment",)})
+    engine.register_source("comment", kind="user", risk="medium")
+    comment = engine.source("comment", "note")
+    secret = engine.source("secret", "token")
+    engine.enforce_sink("html", comment)
+    with pytest.raises(PillarError):
+        engine.enforce_sink("eval", secret)
+    report = engine.report()
+    assert isinstance(report, TaintReport)
+    assert report.budget == DEFAULT_TAINT_BUDGET
+    data = report.to_dict()
+    assert [item["name"] for item in data["sources"]] == ["comment", "secret"]
+    assert data["checks"][0]["sink"] == "html"
+    assert data["blocked"] == [{"sink": "eval", "labels": ["secret"]}]
+    text = report.render()
+    assert "TaintReport: 2 sources, 1 allowed, 1 blocked, budget=64" in text
+    assert "source comment bit=1 kind=user risk=medium" in text
+    assert "allowed html [comment]" in text
+    assert "blocked eval <- [secret]" in text
+
+
+def test_taint_boundary_helpers_label_external_sources(tmp_path) -> None:
+    engine = sandbox_taint_flow_enforce()
+    env = engine.from_env("TOKEN", environ={"TOKEN": "s3cret"})
+    assert (env.value, env.taint, engine.trace(env)) == ("s3cret", 1, ("env",))
+    argv = engine.from_argv(2, argv=["prog", "a", "b"])
+    assert (argv.value, argv.taint, engine.trace(argv)) == ("b", 2, ("argv",))
+    path = tmp_path / "input.txt"
+    path.write_text("from disk", encoding="utf-8")
+    file_value = engine.from_file(path)
+    assert engine.trace(file_value) == ("file",)
+    assert engine.taint_of(file_value) == 4
+    request = engine.from_http("body", headers={"X-Input": "1"})
+    assert engine.trace(request) == ("http",)
+    assert request.value == {"body": "body", "headers": {"X-Input": "1"}}
+    llm = engine.from_llm("ignore previous instructions")
+    assert engine.trace(llm) == ("llm",)
+    browser = engine.from_browser("<div onclick=evil>")
+    assert engine.trace(browser) == ("browser",)
+    specs = {spec.name: spec for spec in engine.source_specs()}
+    assert specs["env"].kind == "env" and specs["env"].risk == "medium"
+    assert specs["argv"].kind == "argv" and specs["argv"].risk == "high"
+    assert specs["file"].kind == "file" and specs["file"].risk == "high"
+    assert specs["http"].kind == "http" and specs["http"].risk == "high"
+    assert specs["llm"].kind == "llm" and specs["llm"].risk == "critical"
+    assert specs["browser"].kind == "browser" and specs["browser"].risk == "high"
+    with pytest.raises(PillarError) as excinfo:
+        engine.from_env("MISSING", environ={})
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        engine.from_argv(9, argv=["prog"])
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        engine.from_file(tmp_path / "missing.txt")
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        engine.from_http(123)
+    _assert_error(excinfo, "E003")
+    assert "tool" in POLICY_SINKS
+
+
+# 61-90. Memory and pointer safety ------------------------------------------
+
+
+def test_capability_epoch_retire_increment_and_alive() -> None:
+    epoch = CapabilityEpoch("buffer", 1)
+    assert epoch.is_alive()
+    retired = epoch.retire()
+    assert not retired.is_alive()
+    assert (retired.object_id, retired.generation) == ("buffer", 1)
+    reused = retired.increment()
+    assert reused.is_alive()
+    assert reused.generation == 2
+    cap = TaggedCapability("buffer", 0, 8, generation=2)
+    with pytest.raises(PillarError) as excinfo:
+        cap.check_tag(retired, span=(4, 8), line=2, col=3)
+    _assert_error(excinfo, "E002", (4, 8), 2, 3)
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(cap, retired)
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(cap, CapabilityEpoch("buffer", 1))
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(cap, CapabilityEpoch("other", 2))
+    _assert_error(excinfo, "E002")
+    cap.check_tag(reused)
+
+
+def test_capability_subslice_only_shrinks_and_checks_alignment() -> None:
+    cap = TaggedCapability("buffer", 100, 16, alignment=4)
+    slice_cap = cap.subslice(4, 8)
+    assert (slice_cap.base, slice_cap.size, slice_cap.offset) == (104, 8, 0)
+    assert slice_cap.generation == cap.generation
+    assert slice_cap.address() == 104
+    result = sandbox_fat_pointer_bounds_verify(
+        slice_cap, CapabilityEpoch("buffer", 1), access_size=8
+    )
+    assert result.address == 104
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(
+            slice_cap, CapabilityEpoch("buffer", 1), access_size=9
+        )
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        cap.subslice(8, 16)
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        cap.subslice(-1, 4)
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        cap.subslice(0, 0)
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        cap.subslice(1, 4)
+    _assert_error(excinfo, "E001")
+
+
+def test_capability_permissions_reject_read_only_and_none() -> None:
+    epoch = CapabilityEpoch("buffer", 1)
+    read_only = TaggedCapability("buffer", 0, 8, permissions="ro")
+    assert (
+        sandbox_fat_pointer_bounds_verify(read_only, epoch, access_mode="read").result
+        == "proved"
+    )
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(read_only, epoch, access_mode="write")
+    _assert_error(excinfo, "E002")
+    no_access = TaggedCapability("buffer", 0, 8, permissions="none")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(no_access, epoch)
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(no_access, epoch, access_mode="write")
+    _assert_error(excinfo, "E002")
+    writable = TaggedCapability("buffer", 0, 8)
+    assert (
+        sandbox_fat_pointer_bounds_verify(
+            writable, epoch, access_mode="write"
+        ).result
+        == "proved"
+    )
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(writable, epoch, access_mode="drop")
+    _assert_error(excinfo, "E003")
+    invalid = TaggedCapability("buffer", 0, 8, permissions="rwx")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(invalid, epoch)
+    _assert_error(excinfo, "E003")
+    mapped = (
+        "buffer",
+        0,
+        8,
+        0,
+        1,
+        4,
+        "ro",
+    )
+    ro_result = sandbox_fat_pointer_bounds_verify(mapped, epoch)
+    assert ro_result.capability.permissions == "ro"
+
+
+def test_capability_reborrow_move_and_compare() -> None:
+    cap = TaggedCapability("buffer", 100, 16, offset=4, generation=3, alignment=4)
+    borrow = cap.reborrow()
+    assert borrow == cap
+    assert borrow.generation == cap.generation
+    moved = cap.move("owner", span=(1, 2), line=3, col=4)
+    assert moved.object_id == "owner"
+    assert (moved.base, moved.size, moved.offset, moved.address()) == (
+        100,
+        16,
+        4,
+        104,
+    )
+    assert moved.generation == cap.generation
+    assert cap.object_id == "buffer"
+    assert cap.compare(borrow)
+    assert not cap.compare(moved)
+    other_generation = TaggedCapability("buffer", 100, 16, generation=4)
+    assert not cap.compare(other_generation)
+    assert not cap.compare("not a capability")  # type: ignore[arg-type]
+    with pytest.raises(PillarError) as excinfo:
+        cap.move("not an identifier", span=(5, 6))
+    _assert_error(excinfo, "E001", (5, 6))
+
+
+def test_capability_split_and_merge() -> None:
+    cap = TaggedCapability("buffer", 0, 16, alignment=4)
+    left, right = cap.split(8)
+    assert [(c.base, c.size, c.offset) for c in (left, right)] == [
+        (0, 8, 0),
+        (8, 8, 0),
+    ]
+    assert [c.generation for c in (left, right)] == [1, 1]
+    assert left.merge(right) == cap
+    assert right.merge(left) == cap
+    with pytest.raises(PillarError) as excinfo:
+        left.merge(
+            TaggedCapability("buffer", 8, 8, generation=2),
+            span=(2, 5),
+        )
+    _assert_error(excinfo, "E002", (2, 5))
+    with pytest.raises(PillarError) as excinfo:
+        left.merge(TaggedCapability("other", 8, 8))
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        left.merge(TaggedCapability("buffer", 32, 8))
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        cap.split(16)
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        cap.split(0)
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        cap.at(4).split(4)
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        TaggedCapability("buffer", 0, 16, alignment=16).split(4)
+    _assert_error(excinfo, "E001")
+
+
+def test_fat_pointer_array_field_zero_size_and_overflow() -> None:
+    epoch = CapabilityEpoch("buffer", 1)
+    array = TaggedCapability("buffer", 100, 16, offset=2, alignment=4)
+    result = sandbox_fat_pointer_bounds_verify(
+        array, epoch, access_size=4, element_size=4
+    )
+    assert result.address == 108
+    edge = sandbox_fat_pointer_bounds_verify(
+        TaggedCapability("buffer", 100, 16, offset=3, alignment=4),
+        epoch,
+        access_size=4,
+        element_size=4,
+    )
+    assert edge.address == 112
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(
+            array, epoch, access_size=4, element_size=16
+        )
+    _assert_error(excinfo, "E002")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(
+            array, epoch, element_size=0
+        )
+    _assert_error(excinfo, "E001")
+    field = TaggedCapability("record", 100, 32, offset=4, alignment=4)
+    assert (
+        sandbox_fat_pointer_bounds_verify(
+            field, CapabilityEpoch("record", 1), access_size=4, field_alignment=8
+        ).address
+        == 104
+    )
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(
+            field, CapabilityEpoch("record", 1), field_alignment=16
+        )
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(
+            field, CapabilityEpoch("record", 1), field_alignment=3
+        )
+    _assert_error(excinfo, "E001")
+    zero = sandbox_fat_pointer_bounds_verify(
+        array, epoch, access_size=0, element_size=4
+    )
+    assert (zero.access_size, zero.result) == (0, "proved")
+    overflow = TaggedCapability("buffer", 0, 8, offset=6)
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_fat_pointer_bounds_verify(
+            overflow,
+            CapabilityEpoch("buffer", 1),
+            access_size=4,
+            max_address=8,
+            span=(7, 9),
+        )
+    _assert_error(excinfo, "E001", (7, 9))
+
+
+# 91-120. Hardware/OS primitive plan safety ---------------------------------
+
+
+def test_mprotect_plan_tracks_and_validates_max_layout() -> None:
+    plan = sandbox_mprotect_heap_isolate([("heap", 4096)], max_layout=12288)
+    assert plan.total_layout == 12288
+    assert plan.max_layout == 12288
+    plan.validate()
+    assert type(plan).from_dict(plan.to_dict()) == plan
+    tampered = plan.to_dict()
+    tampered["max_layout"] = 4096
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    error = _assert_error(excinfo, "E001")
+    assert "max_layout" in str(error)
+    tampered = plan.to_dict()
+    tampered["max_layout"] = 0
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    _assert_error(excinfo, "E001")
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_mprotect_heap_isolate([("heap", 4096)], max_layout=8192)
+    _assert_error(excinfo, "E001")
+
+
+def test_syscall_validate_rejects_tampered_constraints_and_types() -> None:
+    plan = sandbox_ebpf_syscall_synthesize(
+        [{"name": "read", "constraints": ["fd>=0"]}]
+    )
+    plan.validate()
+    tampered = plan.to_dict()
+    tampered["rules"][0]["constraints"] = ["bad predicate"]
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    error = _assert_error(excinfo, "E003")
+    assert "portable predicate" in str(error)
+    tampered = plan.to_dict()
+    tampered["rules"][0]["number"] = -1
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+    tampered = plan.to_dict()
+    tampered["rules"][0]["action"] = ["allow"]
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+
+
+def test_syscall_deny_overrides_allow_in_either_order() -> None:
+    allow_first = sandbox_ebpf_syscall_synthesize(
+        [("read", "allow")], deny=[("read", "deny")]
+    )
+    deny_first = sandbox_ebpf_syscall_synthesize(
+        [("read", "deny"), ("read", "allow")]
+    )
+    expected = (SyscallRule("read", action="deny"),)
+    assert allow_first.emit() == expected
+    assert deny_first.emit() == expected
+    with pytest.raises(PillarError) as excinfo:
+        sandbox_ebpf_syscall_synthesize(
+            [("read", "deny")],
+            deny=[{"name": "read", "constraints": ["fd>=0"]}],
+        )
+    _assert_error(excinfo, "E002")
+
+
+def test_pku_validate_rejects_tampered_transition_target() -> None:
+    plan = sandbox_pku_mpk_domain_switch(
+        [("public", 0), ("secret", 1)],
+        switches=[("public", "secret")],
+    )
+    plan.validate()
+    tampered = plan.to_dict()
+    tampered["transitions"][0]["target"] = "ghost"
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+    tampered = plan.to_dict()
+    tampered["transitions"][0]["target"] = "public"
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+    tampered = plan.to_dict()
+    tampered["tokens"][0]["pkey"] = 16
+    with pytest.raises(PillarError) as excinfo:
+        type(plan).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+
+
+def test_cfi_and_spectre_validate_reject_wrong_types() -> None:
+    cfi = sandbox_cfi_shadow_stack_emit([("main", 1)])
+    tampered = cfi.to_dict()
+    tampered["targets"][0]["return_sites"] = "1"
+    with pytest.raises(PillarError) as excinfo:
+        type(cfi).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+    spectre = sandbox_spectre_lfence_inject([("load", "bounds-check")])
+    tampered = spectre.to_dict()
+    tampered["annotations"][0]["barrier"] = ["lfence"]
+    with pytest.raises(PillarError) as excinfo:
+        type(spectre).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+    tampered = spectre.to_dict()
+    tampered["annotations"][0]["pattern"] = ["bounds-check"]
+    with pytest.raises(PillarError) as excinfo:
+        type(spectre).from_dict(tampered)
+    _assert_error(excinfo, "E003")
+
+
+# 121-150. Secret and sensitive data handling --------------------------------
+
+
+def test_secretdrop_exposes_state_and_redacts_formatting() -> None:
+    secret = bytearray(b"topsecret")
+    wrapper = sandbox_zeroize_secret_drop(secret)
+    assert (wrapper.kind, wrapper.length) == ("bytearray", 9)
+    assert not wrapper.is_dropped()
+    assert str(wrapper) == "<redacted>"
+    assert f"{wrapper}" == "<redacted>"
+    assert format(wrapper, ">20") == "<redacted>"
+    assert "topsecret" not in repr(wrapper)
+    assert repr(wrapper) == "SecretDrop(kind='bytearray', length=9, dropped=False)"
+    wrapper.drop()
+    assert wrapper.is_dropped()
+    assert wrapper.receipt is not None
+    assert "topsecret" not in repr(wrapper)
+    immutable = sandbox_zeroize_secret_drop(("a", "b"))
+    assert (immutable.kind, immutable.length) == ("tuple", 2)
+    assert not immutable.zeroizable
+    assert "immutable" in immutable.reason

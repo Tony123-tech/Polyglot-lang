@@ -109,7 +109,14 @@ pub struct LlmConfig {
     model_text: String,
     key_text: Option<String>,
     temperature_milli: i64,
+    top_p_milli: i64,
     max_tokens: i64,
+    stop_texts: Vec<String>,
+    stream: bool,
+    retry_count: i64,
+    connect_timeout_ms: i64,
+    request_timeout_ms: i64,
+    proxy_url: Option<String>,
 }
 
 impl LlmConfig {
@@ -119,7 +126,14 @@ impl LlmConfig {
             model_text: model,
             key_text: None,
             temperature_milli: 0,
+            top_p_milli: 0,
             max_tokens: 0,
+            stop_texts: Vec::new(),
+            stream: false,
+            retry_count: 0,
+            connect_timeout_ms: 5000,
+            request_timeout_ms: 30000,
+            proxy_url: None,
         }
     }
 
@@ -129,7 +143,14 @@ impl LlmConfig {
             model_text: self.model_text.clone(),
             key_text: Some(key),
             temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
             max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
         }
     }
 
@@ -142,7 +163,31 @@ impl LlmConfig {
             model_text: self.model_text.clone(),
             key_text: self.key_text.clone(),
             temperature_milli: milli,
+            top_p_milli: self.top_p_milli,
             max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_top_p(&self, milli: i64) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: milli,
+            max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
         }
     }
 
@@ -152,7 +197,135 @@ impl LlmConfig {
             model_text: self.model_text.clone(),
             key_text: self.key_text.clone(),
             temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
             max_tokens: tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_stop(&self, sequence: String) -> LlmConfig {
+        let mut stops = self.stop_texts.clone();
+        stops.push(sequence);
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: stops,
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_stop_sequences(&self, sequences: Vec<String>) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: sequences,
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_stream(&self, enabled: bool) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: enabled,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_retries(&self, count: i64) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_connect_timeout(&self, milliseconds: i64) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: milliseconds,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_request_timeout(&self, milliseconds: i64) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: milliseconds,
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    pub fn with_proxy(&self, url: String) -> LlmConfig {
+        LlmConfig {
+            endpoint_text: self.endpoint_text.clone(),
+            model_text: self.model_text.clone(),
+            key_text: self.key_text.clone(),
+            temperature_milli: self.temperature_milli,
+            top_p_milli: self.top_p_milli,
+            max_tokens: self.max_tokens,
+            stop_texts: self.stop_texts.clone(),
+            stream: self.stream,
+            retry_count: self.retry_count,
+            connect_timeout_ms: self.connect_timeout_ms,
+            request_timeout_ms: self.request_timeout_ms,
+            proxy_url: Some(url),
         }
     }
 
@@ -165,7 +338,9 @@ impl LlmConfig {
     }
 
     // The key, when one was set. `None` is not an error: a local endpoint has
-    // no key, and `build_chat_request` simply omits the field.
+    // no key, and `build_chat_request` simply omits the field. The returned
+    // value is a credential: never log it, and on the Python side wrap it in
+    // `security.sandbox.SecretDrop` before storing or printing it.
     pub fn key(&self) -> Option<String> {
         self.key_text.clone()
     }
@@ -178,6 +353,34 @@ impl LlmConfig {
 
     pub fn token_limit(&self) -> i64 {
         self.max_tokens
+    }
+
+    pub fn top_p(&self) -> i64 {
+        self.top_p_milli
+    }
+
+    pub fn stop_sequences(&self) -> Vec<String> {
+        self.stop_texts.clone()
+    }
+
+    pub fn is_stream(&self) -> bool {
+        self.stream
+    }
+
+    pub fn retries(&self) -> i64 {
+        self.retry_count
+    }
+
+    pub fn connect_timeout(&self) -> i64 {
+        self.connect_timeout_ms
+    }
+
+    pub fn request_timeout(&self) -> i64 {
+        self.request_timeout_ms
+    }
+
+    pub fn proxy(&self) -> Option<String> {
+        self.proxy_url.clone()
     }
 }
 
@@ -522,10 +725,25 @@ pub fn build_chat_request(config: LlmConfig, messages: Vec<Message>) -> String {
     if config.temperature() != 0 {
         parts.push(format!("\"temperature\":{}", render_milli(config.temperature())));
     }
+    if config.top_p() != 0 {
+        parts.push(format!("\"top_p\":{}", render_milli(config.top_p())));
+    }
     if config.token_limit() > 0 {
         parts.push(format!("\"max_tokens\":{}", config.token_limit()));
     }
-    parts.push("\"stream\":false".to_string());
+    let stops = config.stop_sequences();
+    if !stops.is_empty() {
+        let mut rendered: Vec<String> = Vec::new();
+        for stop in stops {
+            rendered.push(quote(stop));
+        }
+        parts.push(format!("\"stop\":[{}]", join_text(rendered, ",".to_string())));
+    }
+    if config.is_stream() {
+        parts.push("\"stream\":true".to_string());
+    } else {
+        parts.push("\"stream\":false".to_string());
+    }
     format!("{}}}", join_text(parts, ",".to_string()))
 }
 
@@ -919,8 +1137,11 @@ fn http_problem(problem: HttpError) -> LlmError {
 pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest {
     let endpoint = config.endpoint();
     let key = config.key();
-    let body = build_chat_request(config, messages);
-    let posted = with_json_body(post(endpoint, body.clone()), body);
+    let body = build_chat_request(config.clone(), messages);
+    let posted = with_timeout(
+        with_json_body(post(endpoint, body.clone()), body),
+        config.request_timeout(),
+    );
     if key.is_none() {
         return posted;
     }
@@ -939,8 +1160,8 @@ pub fn chat_over_http(
     if messages.is_empty() {
         return Err(LlmError::BadRequest("no messages to send".to_string()));
     }
-    let built = chat_request(config, messages);
-    let sent = send(built, transport);
+    let built = chat_request(config.clone(), messages);
+    let sent = send_with_retry(built, config.retries() + 1, transport);
     if sent.is_err() {
         return Err(http_problem(sent.unwrap_err()));
     }
@@ -963,3 +1184,327 @@ pub fn complete_over_http(
     messages.push(Message::user(prompt));
     chat_over_http(config, messages, transport)
 }
+
+// -- provider abstraction -------------------------------------------------
+
+pub trait LlmProvider {
+    fn name(&self) -> String;
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError>;
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError>;
+}
+
+pub struct OpenAiProvider {}
+
+impl OpenAiProvider {
+    pub fn new() -> OpenAiProvider {
+        OpenAiProvider {}
+    }
+}
+
+impl LlmProvider for OpenAiProvider {
+    fn name(&self) -> String {
+        "openai".to_string()
+    }
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        chat_over_http(config, messages, transport)
+    }
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        complete_over_http(config, prompt, transport)
+    }
+}
+
+pub struct OllamaProvider {}
+
+impl OllamaProvider {
+    pub fn new() -> OllamaProvider {
+        OllamaProvider {}
+    }
+}
+
+impl LlmProvider for OllamaProvider {
+    fn name(&self) -> String {
+        "ollama".to_string()
+    }
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        chat_over_http(config, messages, transport)
+    }
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        complete_over_http(config, prompt, transport)
+    }
+}
+
+pub struct MockProvider {
+    reply_text: String,
+    model_text: String,
+}
+
+impl MockProvider {
+    pub fn new(reply: String) -> MockProvider {
+        MockProvider {
+            reply_text: reply,
+            model_text: "mock".to_string(),
+        }
+    }
+    pub fn with_model(&self, model: String) -> MockProvider {
+        MockProvider {
+            reply_text: self.reply_text.clone(),
+            model_text: model,
+        }
+    }
+    pub fn reply(&self) -> String {
+        self.reply_text.clone()
+    }
+}
+
+impl LlmProvider for MockProvider {
+    fn name(&self) -> String {
+        "mock".to_string()
+    }
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        Ok(LlmResponse {
+            body_text: self.reply_text.clone(),
+            model_name: self.model_text.clone(),
+            reason_text: Some("stop".to_string()),
+            prompt_count: 0,
+            completion_count: estimate_tokens(self.reply_text.clone()),
+            raw_body: self.reply_text.clone(),
+        })
+    }
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        self.chat(config, Vec::new(), transport)
+    }
+}
+
+pub struct MockLlmProvider {
+    reply_text: String,
+    model_text: String,
+}
+
+impl MockLlmProvider {
+    pub fn new(reply: String) -> MockLlmProvider {
+        MockLlmProvider {
+            reply_text: reply,
+            model_text: "mock".to_string(),
+        }
+    }
+    pub fn with_model(&self, model: String) -> MockLlmProvider {
+        MockLlmProvider {
+            reply_text: self.reply_text.clone(),
+            model_text: model,
+        }
+    }
+}
+
+impl LlmProvider for MockLlmProvider {
+    fn name(&self) -> String {
+        "mock".to_string()
+    }
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        Ok(LlmResponse {
+            body_text: self.reply_text.clone(),
+            model_name: self.model_text.clone(),
+            reason_text: Some("stop".to_string()),
+            prompt_count: 0,
+            completion_count: estimate_tokens(self.reply_text.clone()),
+            raw_body: self.reply_text.clone(),
+        })
+    }
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        self.chat(config, Vec::new(), transport)
+    }
+}
+
+pub fn mock_provider(reply: String) -> MockProvider {
+    MockProvider::new(reply)
+}
+
+pub fn mock_llm_provider(reply: String) -> MockLlmProvider {
+    MockLlmProvider::new(reply)
+}
+
+// -- streaming response support ------------------------------------------
+
+pub struct LlmStreamChunk {
+    delta_text: String,
+    reason_text: Option<String>,
+    done: bool,
+}
+
+impl LlmStreamChunk {
+    pub fn delta(&self) -> String {
+        self.delta_text.clone()
+    }
+    pub fn finish_reason(&self) -> Option<String> {
+        self.reason_text.clone()
+    }
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+}
+
+pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmError> {
+    let trimmed = line.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !trimmed.starts_with("data:".to_string()) {
+        return Ok(None);
+    }
+    let data_len: i64 = "data:".chars().len() as i64;
+    let total: i64 = trimmed.chars().len() as i64;
+    let mut payload = slice_text(trimmed.clone(), data_len, total).trim().to_string();
+    if payload.starts_with(" ".to_string()) {
+        payload = payload.trim().to_string();
+    }
+    if payload == "[DONE]".to_string() {
+        return Ok(Some(LlmStreamChunk {
+            delta_text: "".to_string(),
+            reason_text: None,
+            done: true,
+        }));
+    }
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    let content = find_field(payload.clone(), "content".to_string());
+    let finish = find_field(payload.clone(), "finish_reason".to_string());
+    let done = match finish.clone() {
+        Some(reason) => reason != "null".to_string() && !reason.is_empty(),
+        None => false,
+    };
+    let delta = match content {
+        Some(value) => value,
+        None => "".to_string(),
+    };
+    let finish_reason = match finish {
+        Some(value) => {
+            if value == "null".to_string() {
+                None
+            } else {
+                Some(value)
+            }
+        }
+        None => None,
+    };
+    Ok(Some(LlmStreamChunk {
+        delta_text: delta,
+        reason_text: finish_reason,
+        done: done,
+    }))
+}
+
+pub fn parse_stream_response(body: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
+    let mut chunks: Vec<LlmStreamChunk> = Vec::new();
+    for line in body.lines() {
+        match parse_stream_chunk(line.to_string()) {
+            Ok(Some(chunk)) => chunks.push(chunk),
+            Ok(None) => {}
+            Err(problem) => return Err(problem),
+        }
+    }
+    Ok(chunks)
+}
+
+pub fn parse_sse_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmError> {
+    parse_stream_chunk(line)
+}
+
+pub fn collect_stream_text(chunks: Vec<LlmStreamChunk>) -> String {
+    let mut out = "".to_string();
+    for chunk in chunks {
+        out = format!("{}{}", out, chunk.delta());
+    }
+    out
+}
+
+pub fn build_stream_request(config: LlmConfig, messages: Vec<Message>) -> String {
+    build_chat_request(config.with_stream(true), messages)
+}
+
+pub fn build_chat_request_stream(config: LlmConfig, messages: Vec<Message>) -> String {
+    build_chat_request(config.with_stream(true), messages)
+}
+
+// -- token estimation -----------------------------------------------------
+
+pub fn estimate_tokens(text: String) -> i64 {
+    let chars = text.chars().len() as i64;
+    if chars == 0 {
+        return 0;
+    }
+    chars / 4 + 1
+}
+
+pub fn estimate_message_tokens(message: Message) -> i64 {
+    estimate_tokens(message.content()) + 4
+}
+
+pub fn estimate_messages_tokens(messages: Vec<Message>) -> i64 {
+    let mut total: i64 = 0;
+    for message in messages {
+        total = total + estimate_message_tokens(message);
+    }
+    total
+}
+
+pub fn count_tokens(text: String) -> i64 {
+    estimate_tokens(text)
+}
+
+pub fn token_estimate(text: String) -> i64 {
+    estimate_tokens(text)
+}
+
+// -- http bridge with retry/timeout --------------------------------------
+
+// Override chat_request to apply request timeout from config.

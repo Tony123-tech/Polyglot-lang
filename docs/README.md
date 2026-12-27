@@ -36,6 +36,19 @@ One line per file. See also `docs/cli.md` for command reference.
 - `generators.md` — Generators.
 - `gleam_style.md` — Gleam-style features.
 - `glossary.md` — Glossary.
+- `abi-reference.md` — ABI reference.
+- `ci.md` — CI guide.
+- `compiler-pipeline.md` — Compiler pipeline.
+- `design-decisions.md` — Design decisions (ADR).
+- `ffi-reference.md` — FFI reference.
+- `internals.md` — Internals.
+- `language-reference.md` — Language reference.
+- `local-dev.md` — Local development.
+- `migration.md` — Migration guide.
+- `performance.md` — Performance guide.
+- `security.md` — Security guide.
+- `testing.md` — Testing guide.
+- `troubleshooting.md` — Troubleshooting.
 - `i18n/` — Translations.
 - `i18n-vocabulary.md` — Translation vocabulary.
 - `ipc_arena.md` — IPC arena.

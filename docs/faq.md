@@ -1,23 +1,13 @@
 # FAQ
 
-## Which backend should I use?
+## What is Polyglot?
 
-Use `python` while developing. Use `native` when you need a compiled extension.
+A multi-backend language with six targets.
 
-## Why does `polyglot check` fail while `polyglot run` works?
+## How do I run tests?
 
-They share the same front end; a failure in `check` is a real diagnostic. Run
-`polyglot explain <code>` for a fix example.
+`pytest -q`.
 
-## Does `polyglot upgrade` install anything?
+## Where are docs?
 
-No. It only checks the package index and prints the command to run.
-
-## How do I ignore a diagnostic?
-
-Add a `.polyglotignore` line with a glob and optional code, for example
-`tests/legacy/*.poly E003`.
-
-## How do I report a security issue?
-
-Follow [SECURITY.md](../SECURITY.md).
+`docs/` and `docs/stdlib/`.

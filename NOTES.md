@@ -15,7 +15,7 @@
 - F1: Deliverable CLI
 - Zig (experimental): saturating ops, arbitrary-width integers, `#[parallel]`, SIMD, C-ABI boundaries, intrinsics, `#[packed]`, `#[unchecked]`, overflow reports/rotations/conversions/buffers
 - Runtime failures: located `E002` guards on both backends, IEEE 754 float division
-- Ownership: explicit `drop(x)`, borrow-vs-move conflicts, bounded NLL, loop fixpoint
+- Ownership: explicit `drop(x)`, borrow-vs-move conflicts, partial moves out of struct fields, reborrow rules, NLL last-use/branch/loop, borrow across calls, lifetime elision/mismatch, dangling-reference checks, E009 two-span diagnostics
 - Rust ergonomics: trait coherence/composition/dispatch plans, arena handles, async boundaries
 - Repository root cleanup: stage modules into `compiler/core/` and `compiler/analysis/`, shims removed, string-embedded imports swept
 - Host interpreter: 3.10 floor checked at the CLI door, refusal as `error:`/`help:`, `from __future__ import annotations` as the deferral

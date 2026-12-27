@@ -38,9 +38,12 @@ separate from `Transport` because it is the one failure worth retrying.
 request; the caller has to supply one or pick another lane.
 
 Credentials: `describe_request` and `redacted_url` exist so a log line cannot
-leak a key. `redacted_url` drops the query string, because `?api_key=…` is a
-common shape, and `is_sensitive_header` names the headers whose values are
-never rendered. Nothing in this file prints a header value at all.
+leak a key. `redacted_url` drops userinfo, the query string and the fragment,
+because `?api_key=…` and `user:pass@` are common shapes, and
+`is_sensitive_header` names the headers whose values are never rendered.
+Nothing in this file prints a header value at all. On the Python side, wrap
+an `Authorization` value or any header value with `security.sandbox.SecretDrop`
+before logging or storing it.
 
 Lane status: this module is pure Polyglot and builds wherever `text.chars()`
 lowers — the reference Python lane today. The Zig lane has no lowering for

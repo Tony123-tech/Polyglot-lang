@@ -9,8 +9,12 @@ hardware/OS primitives are emitted as declarative plans and rejected with
 from __future__ import annotations
 
 from .sandbox import (
+    DEFAULT_TAINT_BUDGET,
     DYNAMIC_CODE_SINKS,
+    POLICY_SINKS,
     REFERENCE_CAVEAT,
+    TAINT_RISKS,
+    TAINT_SOURCE_KINDS,
     ZEROIZATION_CAVEAT,
     BarrierAnnotation,
     BoundsVerification,
@@ -26,6 +30,7 @@ from .sandbox import (
     PkuDomainSpec,
     PkuDomainToken,
     PkuTransition,
+    SandboxPlan,
     SecretDrop,
     ShadowStackSlot,
     SourceLocation,
@@ -36,7 +41,9 @@ from .sandbox import (
     TaggedCapability,
     TaintedValue,
     TaintEngine,
+    TaintReport,
     TaintSinkCheck,
+    TaintSourceSpec,
     ViolationJournal,
     ViolationRecord,
     ZeroizationReceipt,
@@ -53,8 +60,12 @@ from .sandbox import (
 )
 
 __all__ = [
+    "DEFAULT_TAINT_BUDGET",
     "DYNAMIC_CODE_SINKS",
+    "POLICY_SINKS",
     "REFERENCE_CAVEAT",
+    "TAINT_RISKS",
+    "TAINT_SOURCE_KINDS",
     "ZEROIZATION_CAVEAT",
     "BarrierAnnotation",
     "BoundsVerification",
@@ -70,6 +81,7 @@ __all__ = [
     "PkuDomainSpec",
     "PkuDomainToken",
     "PkuTransition",
+    "SandboxPlan",
     "SecretDrop",
     "ShadowStackSlot",
     "SourceLocation",
@@ -79,7 +91,9 @@ __all__ = [
     "SyscallRule",
     "TaggedCapability",
     "TaintEngine",
+    "TaintReport",
     "TaintSinkCheck",
+    "TaintSourceSpec",
     "TaintedValue",
     "ViolationJournal",
     "ViolationRecord",
