@@ -1630,7 +1630,9 @@ class C99Lane(Lane):
             f"{self.c_type(expr.scrutinee.ty, 'match subject')} {subject} = {self.expr(expr.scrutinee)};"
         )
         if ty.kind != "unit":
-            lines.append(f"{self.c_type(ty, 'match result')} {tmp};")
+            lines.append(
+                f"{self.c_type(ty, 'match result')} {tmp} = {self.zero(ty)};"
+            )
         first = True
         for arm in expr.arms:
             cond = self.test(arm.pattern, subject)
