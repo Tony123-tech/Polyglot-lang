@@ -31,6 +31,7 @@ polyglot run examples/hello.poly
 | `csv_sum.poly` | Writes a small CSV, reads it back, sums a numeric column with `Result` |
 | `word_count.poly` | Counts word frequencies with two parallel `Vec`s |
 | `cli_report.poly` | A tiny report tool: file stats, line count, longest line |
+| `llm_mock.poly` | Offline LLM mock example |
 
 ## Experimental backends
 

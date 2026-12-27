@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=f0fddee83ef3 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=e5810137a899 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->

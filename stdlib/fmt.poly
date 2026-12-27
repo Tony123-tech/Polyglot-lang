@@ -539,24 +539,26 @@ pub fn format_string_truncate_ellipsis(text: String, width: i64) -> String {
 }
 
 pub fn format_string_truncate_middle(text: String, width: i64) -> String {
-    let chars = text.chars();
-    let n = chars.len() as i64;
+    let n = text.clone().chars().len() as i64;
     if n <= width { return text; }
-    if width <= 3 { return format_string_truncate(text, width); }
+    if width <= 3 { return format_string_truncate(text.clone(), width); }
     let left = (width - 3) / 2;
     let right = width - 3 - left;
     let mut out = "".to_string();
     let mut i: i64 = 0;
-    for c in chars {
+    for c in text.clone().chars() {
         if i >= left { break; }
         out = out + c.to_string();
         i = i + 1;
     }
     out = out + "...";
-    let mut j = n - right;
-    while j < n {
-        out = out + chars[j as usize].to_string();
-        j = j + 1;
+    let mut idx: i64 = 0;
+    let start = n - right;
+    for c in text.clone().chars() {
+        if idx >= start {
+            out = out + c.to_string();
+        }
+        idx = idx + 1;
     }
     out
 }
@@ -581,7 +583,7 @@ pub fn format_string_dedent(text: String) -> String {
     let lines = text.lines();
     // find common leading space count
     let mut common: i64 = -1;
-    for line in lines {
+    for line in lines.clone() {
         if line.trim().is_empty() { continue; }
         let mut count: i64 = 0;
         for c in line.chars() {
@@ -633,7 +635,7 @@ pub fn format_string_tab_to_spaces(text: String, width: i64) -> String {
 
 pub fn format_string_spaces_to_tabs(text: String, width: i64) -> String {
     if width <= 0 { return text; }
-    text.replace(&" ".repeat(width as usize), "\t")
+    text.replace(" ".repeat(width as usize), "\t")
 }
 
 // ---- D. containers ----
@@ -991,12 +993,12 @@ pub fn format_date_dmy(year: i64, month: i64, day: i64) -> String {
 }
 pub fn format_date_long(year: i64, month: i64, day: i64) -> String {
     let months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-    let mname = if month >= 1 && month <= 12 { months[(month-1) as usize] } else { "?" };
+    let mname = if month >= 1 && month <= 12 { months[(month-1) as usize].clone() } else { "?".to_string() };
     mname.to_string() + " " + day.to_string() + ", " + year.to_string()
 }
 pub fn format_date_short(year: i64, month: i64, day: i64) -> String {
     let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-    let mname = if month >= 1 && month <= 12 { months[(month-1) as usize] } else { "?" };
+    let mname = if month >= 1 && month <= 12 { months[(month-1) as usize].clone() } else { "?".to_string() };
     mname.to_string() + " " + day.to_string()
 }
 

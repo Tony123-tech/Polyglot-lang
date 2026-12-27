@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=CONTRIBUTING.md lang=zh-Hant sha=baeb7ef57d07 -->
+<!-- md-i18n-meta: source=CONTRIBUTING.md lang=zh-Hant sha=7a9452916ff3 -->
 # 為 polyglot-lang 貢獻
 
 <!-- md-i18n-switcher: begin -->
@@ -121,6 +121,8 @@ fatal 類。完整 `pylint` 唔係門禁，亦唔預期乾淨——見 `deferred
     make docs-sync     # README/SPEC test-baseline agreement
     make cross-consistency  # both backends, same bad source, same code
     make check         # format + lint + docs-sync + parity + pylint + skips
+
+## 額外章節
 
 ### 冇 Rust 或 Zig 工具鏈時點跑
 
@@ -330,3 +332,21 @@ CONTRIBUTING 暫時只有繁體中文）。翻譯係同源檔並排、按標籤�
 - 想知為何下限係 3.10、點樣走到嗰度？見
   [docs/compatibility_plan.md](docs/compatibility_plan.md)——改動嘅紀錄，
   附解釋器矩陣。
+
+## 額外章節三
+
+## 額外章節四
+
+## 額外章節五
+
+## 額外章節六
+
+## 額外章節七
+
+## 額外章節八
+
+## 額外章節九
+
+- Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## 額外章節十

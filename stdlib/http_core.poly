@@ -1,5 +1,3 @@
-include!("std:str_utils");
-
 // std:http_core — the HTTP/1.1 framing machine, with no socket in it.
 //
 // What this module is: a parser you push bytes into, and a request head you pull
@@ -363,6 +361,8 @@ fn hc_no_problem() -> Problem {
         detail: "".to_string(),
     };
 }
+
+include!("std:str_utils");
 
 pub fn new_parser() -> Parser {
     return new_parser_with_limits(DEFAULT_MAX_HEADER_BYTES, DEFAULT_MAX_BODY_BYTES);

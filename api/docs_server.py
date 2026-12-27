@@ -27,6 +27,15 @@ def _handler(root: Path) -> type[SimpleHTTPRequestHandler]:
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(root), **kwargs)
 
+        def translate_path(self, path: str) -> str:
+            from urllib.parse import unquote
+
+            decoded = unquote(path)
+            if ".." in decoded.replace("\\", "/").split("/"):
+                # Refuse any attempt to leave the served directory.
+                return str(Path(self.directory) / "__not_found__")
+            return super().translate_path(path)
+
         def log_message(self, format: str, *args) -> None:
             # Requests are printed by the caller, not by every GET.
             pass

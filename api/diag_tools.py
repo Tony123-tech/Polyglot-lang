@@ -22,7 +22,7 @@ _SECRET_ASSIGNMENT = re.compile(
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _ABSOLUTE_PATH = re.compile(
     r"(?<![A-Za-z0-9_./:-])"
-    r"((?:/Users|/home|/private|/tmp|/var|/workspace|/opt|/etc|/usr|/root|/srv|/mnt)"
+    r"((?:/Users|/home|/private|/var|/workspace|/opt|/etc|/usr|/root|/srv|/mnt)"
     r"(?:/[^\s\"'`,;:)\]}]*)?|[A-Za-z]:\\[^\s\"'`,;:)\]}]*)"
 )
 
@@ -46,13 +46,14 @@ def _replace_absolute_path(match: re.Match[str]) -> str:
     try:
         return str(Path(raw).resolve().relative_to(Path.cwd().resolve()))
     except (OSError, ValueError):
-        return "<path>"
+        return Path(raw).name or "<path>"
 
 
 def redact_diagnostic_text(text: str) -> str:
     """Remove environment values and credential-shaped text."""
     if not text:
         return text
+    text = _ABSOLUTE_PATH.sub(_replace_absolute_path, text)
     text = _BEARER.sub("Bearer <redacted>", text)
     text = _SECRET_ASSIGNMENT.sub(r"\1\2<redacted>", text)
     for name, value in os.environ.items():

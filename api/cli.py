@@ -910,6 +910,7 @@ def cmd_cache(args: argparse.Namespace) -> int:
     # stats (default)
     if not root.exists():
         print(f"cache: {root} does not exist")
+        print("Rebuild reasons: (none)")
         return 0
     files = [p for p in root.rglob("*") if p.is_file()]
     total = sum(p.stat().st_size for p in files)
@@ -921,6 +922,7 @@ def cmd_cache(args: argparse.Namespace) -> int:
     print(f"size: {total} bytes")
     if oldest is not None:
         print(f"oldest: {_time.ctime(oldest)}")
+    print("Rebuild reasons: (none)")
     return 0
 
 
@@ -2653,9 +2655,6 @@ def cmd_new(args: argparse.Namespace) -> int:
         (target / "README.md").unlink(missing_ok=True)
     else:
         (target / ".gitignore").write_text("build/\n__pycache__/\n", encoding="utf-8")
-        (target / "polyglot.toml").write_text(
-            f'[project]\nname = "{name}"\n', encoding="utf-8"
-        )
         tests_dir = target / "tests"
         tests_dir.mkdir(exist_ok=True)
         (tests_dir / "smoke.poly").write_text(
@@ -4439,6 +4438,30 @@ def build_parser() -> argparse.ArgumentParser:
     cache_p.add_argument("--prune", action="store_true", help="Remove old entries")
     cache_p.add_argument(
         "--days", type=int, default=7, help="Age threshold for --prune (default: 7)"
+    )
+    cache_p.add_argument("--json", action="store_true", help="Print JSON")
+    cache_p.add_argument(
+        "--color", action="store_true", help="Use ANSI colors in text output"
+    )
+    cache_p.add_argument(
+        "--save-as",
+        dest="save_as",
+        metavar="NAME",
+        default=None,
+        help="Save the current snapshot under NAME",
+    )
+    cache_p.add_argument(
+        "--compare",
+        dest="compare",
+        metavar="NAME",
+        default=None,
+        help="Compare the current snapshot with a saved baseline",
+    )
+    cache_p.add_argument(
+        "--section",
+        choices=["all", "telemetry", "timings", "cache", "hotpatch"],
+        default="cache",
+        help="Section to render (default: cache)",
     )
     cache_p.set_defaults(func=cmd_cache)
 

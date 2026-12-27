@@ -2199,6 +2199,7 @@ class RustCodegen:
         self.generic_struct_names: set[str] = set()
         self.generic_type_names: set[str] = set()
         self.string_bindings: set[str] = set()
+        self.string_array_bindings: set[str] = set()
         self.vec_bindings: set[str] = set()
         self.slice_bindings: set[str] = set()
         self.binding_types: dict[str, str] = {}
@@ -2364,6 +2365,7 @@ class RustCodegen:
         self.generic_type_names = set()
         self.iterator_bindings = _iterator_receiver_names(program)
         self.string_bindings = set()
+        self.string_array_bindings = set()
         self.vec_bindings = set()
         self.slice_bindings = set()
         self.binding_types = {}
@@ -2880,7 +2882,9 @@ class RustCodegen:
             )
             return
         previous_string_bindings = self.string_bindings
+        previous_string_array_bindings = getattr(self, "string_array_bindings", set())
         self.string_bindings = set(previous_string_bindings)
+        self.string_array_bindings = set(previous_string_array_bindings)
         previous_binding_types = self.binding_types
         self.binding_types = {
             param.pattern.name: name
@@ -2909,6 +2913,16 @@ class RustCodegen:
             and isinstance(param.ty, TypeName)
             and param.ty.name == "Vec"
         )
+        for param in fn.params:
+            if (
+                isinstance(param.pattern, PatIdent)
+                and isinstance(param.ty, TypeName)
+                and param.ty.name == "Vec"
+                and param.ty.args
+            ):
+                self.vec_element_types[param.pattern.name] = self.type_to_rust(
+                    param.ty.args[0]
+                )
         self.slice_bindings.update(
             param.pattern.name
             for param in fn.params
@@ -3221,6 +3235,7 @@ class RustCodegen:
         ):
             self._generate_result_wrapper(fn)
         self.string_bindings = previous_string_bindings
+        self.string_array_bindings = previous_string_array_bindings
         self.vec_bindings = previous_vec_bindings
         self.slice_bindings = previous_slice_bindings
         self.binding_types = previous_binding_types
@@ -4398,6 +4413,13 @@ class RustCodegen:
                 or _is_immutable_ref_to(stmt.ty, "String")
             ):
                 self.string_bindings.add(stmt.pattern.name)
+            if (
+                isinstance(stmt.pattern, PatIdent)
+                and isinstance(stmt.value, ArrayExpr)
+                and stmt.value.elems
+                and all(isinstance(e, LitStr) for e in stmt.value.elems)
+            ):
+                self.string_array_bindings.add(stmt.pattern.name)
             if isinstance(stmt.pattern, PatIdent) and (
                 isinstance(stmt.ty, TypeName)
                 and stmt.ty.name == "Vec"
@@ -4527,7 +4549,9 @@ class RustCodegen:
         if isinstance(f.pattern, PatIdent):
             name = f.pattern.name
             previous_type = self.binding_types.get(name)
-            loop_type = self._expr_type(f.iter)
+            loop_type = self._sequence_element_type(f.iter)
+            if loop_type is None:
+                loop_type = self._expr_type(f.iter)
             if loop_type is None:
                 self.binding_types.pop(name, None)
             else:
@@ -5074,7 +5098,13 @@ class RustCodegen:
         if isinstance(e, LitFloat):
             return e.raw
         if isinstance(e, LitStr):
-            escaped = e.value.replace("\\", "\\\\").replace('"', '\\"')
+            escaped = (
+                e.value.replace("\\", "\\\\")
+                .replace('"', '\\"')
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t")
+            )
             return f'String::from("{escaped}")'
         if isinstance(e, LitChar):
             return f"'{e.value}'"
@@ -6493,6 +6523,25 @@ class RustCodegen:
     def _is_string_expr(self, expr: Expr) -> bool:
         if isinstance(expr, LitStr):
             return True
+        if isinstance(expr, MacroCall) and expr.path == "format":
+            return True
+        if isinstance(expr, Binary) and expr.op == "+":
+            return self._is_string_expr(expr.left) or self._is_string_expr(
+                expr.right
+            )
+        if isinstance(expr, Index):
+            base = expr.receiver
+            if isinstance(base, Ident):
+                if base.name in getattr(self, "string_array_bindings", set()):
+                    return True
+                if self.vec_element_types.get(base.name) == "String":
+                    return True
+                if base.name in self.string_bindings:
+                    return True
+            if isinstance(base, ArrayExpr) and base.elems and all(
+                isinstance(e, LitStr) for e in base.elems
+            ):
+                return True
         if isinstance(expr, Ident):
             return expr.name in self.string_bindings
         if isinstance(expr, Field):
@@ -6506,6 +6555,8 @@ class RustCodegen:
             return self._function_return_types.get(expr.func.name) == "String"
         if isinstance(expr, MethodCall) and expr.method == "clone":
             return self._is_string_expr(expr.receiver)
+        if isinstance(expr, MethodCall) and expr.method == "repeat":
+            return True
         if isinstance(expr, MethodCall) and expr.method in {
             "to_string",
             "trim",

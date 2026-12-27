@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
+import shutil
 
 from backends import get_backend
 from backends.auto import AutoBackend
@@ -65,6 +66,7 @@ def test_auto_selects_python_for_simple() -> None:
     assert target == "python"
 
 
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
 def test_auto_compiles_simd_program() -> None:
     source = """
     fn vector_add(a: Simd4<f64>, b: Simd4<f64>) -> Simd4<f64> {
@@ -76,6 +78,7 @@ def test_auto_compiles_simd_program() -> None:
     assert "vector_add" in ns
 
 
+@pytest.mark.skipif(shutil.which("zig") is None, reason="zig toolchain not installed")
 def test_auto_compiles_saturating_program() -> None:
     source = """
     fn sat_add(a: i64, b: i64) -> i64 {
