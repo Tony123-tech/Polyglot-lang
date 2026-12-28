@@ -11,7 +11,10 @@ statement
     | print
     | ifStmt
     | forStmt
+    | whileStmt
+    | whileLetStmt
     | optionMatch
+    | methodCallStmt
     ;
 
 assign
@@ -24,10 +27,11 @@ compoundAssign
 
 letShadow
     : 'let ' NAME ': i64 = ' expr ';' NL
+    | 'let mut ' NAME ' = ' expr ';' NL
     ;
 
 print
-    : 'println!("{}", ' expr ');' NL
+    : 'println!(\"{}\", ' expr ');' NL
     ;
 
 ifStmt
@@ -38,9 +42,21 @@ forStmt
     : 'for _i in 0..3 {' NL block '}' NL
     ;
 
+whileStmt
+    : 'while ' condition ' {' NL block '}' NL
+    ;
+
+whileLetStmt
+    : 'while let Some(' NAME ') = ' NAME '.pop() {' NL block '}' NL
+    ;
+
 optionMatch
     : 'let _opt: Option<i64> = if ' condition ' { Some(' expr ') } else { None };' NL
       'acc = match _opt { Some(v) => v + acc, None => acc - 1 };' NL
+    ;
+
+methodCallStmt
+    : NAME '.' NAME '(' (expr (',' expr)*)? ')' ';' NL
     ;
 
 block
@@ -52,7 +68,7 @@ condition
     ;
 
 expr
-    : term ((' + ' | ' - ') term)*
+    : term ((' + ' | ' - ') term)* ('?')?
     ;
 
 term
@@ -63,6 +79,7 @@ factor
     : NUMBER
     | NAME
     | '(' expr ')'
+    | NAME '.' NAME '(' (expr (',' expr)*)? ')'
     ;
 
 divisor
@@ -73,6 +90,8 @@ NAME
     : 'a'
     | 'b'
     | 'acc'
+    | 'v'
+    | 's'
     ;
 
 NUMBER
@@ -85,6 +104,6 @@ NONZERO
     ;
 
 NL
-    : '
-'
+    : '\n'
     ;
+"
