@@ -6,15 +6,23 @@ program
 
 statement
     : assign
+    | assign
     | compoundAssign
+    | letShadow
     | letShadow
     | print
     | ifStmt
     | forStmt
+    | forStmt
+    | whileStmt
     | whileStmt
     | whileLetStmt
     | optionMatch
     | methodCallStmt
+    | methodCallStmt
+    | enumStmt
+    | chainStmt
+    | tryStmt
     ;
 
 assign
@@ -59,6 +67,19 @@ methodCallStmt
     : NAME '.' NAME '(' (expr (',' expr)*)? ')' ';' NL
     ;
 
+enumStmt
+    : 'enum E { A(i64), B }' NL
+      'let _e = E::A(' expr ');' NL
+    ;
+
+chainStmt
+    : 'let _c = ' NAME '?.' NAME '();' NL
+    ;
+
+tryStmt
+    : 'let _t = ' expr '?;' NL
+    ;
+
 block
     : statement*
     ;
@@ -80,6 +101,7 @@ factor
     | NAME
     | '(' expr ')'
     | NAME '.' NAME '(' (expr (',' expr)*)? ')'
+    | NAME '.' NAME '(' (expr (',' expr)*)? ')' '.' NAME '(' (expr (',' expr)*)? ')'
     ;
 
 divisor
