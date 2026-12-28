@@ -658,6 +658,10 @@ def evaluate(
         return verdict
     if deep:
         verdict = _deep(verdict, module, index, feature, sanitize)
+        # The deep pass emits the C99 lane, which adds its labels to the shared
+        # hit set while it runs. Re-snapshot them here, or c99:* labels never
+        # reach the report and stay "missing" forever.
+        verdict.hits = tuple(ff._HITS)
     if differential and verdict.status == "agree":
         verdict = _differential(verdict, module, index, feature)
     elif zig_only and verdict.status == "agree":

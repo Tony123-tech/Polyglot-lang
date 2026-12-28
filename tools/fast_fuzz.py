@@ -47,6 +47,16 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# When this file runs as a script, Python names the module ``__main__``, but
+# the rest of the toolchain imports it as ``tools.fast_fuzz``. Without this
+# alias the two names point at different module objects, so the label
+# instrumentation writes to one ``_HITS`` set while ``fuzz_oracles`` reads
+# another, and coverage stays at zero. Registering ``__main__`` under its
+# canonical name keeps every reference on the same module (and the same set).
+if __name__ == "__main__":
+    sys.modules.setdefault("tools.fast_fuzz", sys.modules[__name__])
+    sys.modules.setdefault("fast_fuzz", sys.modules[__name__])
+
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.interpolation import expand_inline_args
 from compiler.core.include_expander import expand_includes
@@ -1084,6 +1094,27 @@ def _write_case_directory(
     return path, reduced is not None
 
 
+def _merge_state_into_guide(guide: Any) -> None:
+    """Fold fuzz_driver's reached labels into this cache when present.
+
+    The two tools keep separate stores; without this, a run of fuzz_driver
+    leaves fast_fuzz's reached count stale (often zero).
+    """
+    state_path = REPO / "build" / "fuzz" / "state.json"
+    if not state_path.exists():
+        return
+    try:
+        body = json.loads(state_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return
+    reached = {
+        key for key, target in dict(body.get("targets", {})).items()
+        if str(target.get("state", "uncovered")) != "uncovered"
+    }
+    if reached:
+        fuzz_cache.merge_hits(guide, reached, 0)
+
+
 def _name(classes: set[str]) -> str:
     return "/".join(sorted(classes)) if classes else "something unnamed"
 
@@ -1171,14 +1202,31 @@ def _write_artifacts(
             lines.append("  - minimal reproducing source:")
             for source_line in minimal.splitlines():
                 lines.append(f"    {source_line}")
+    try:
+        from tools import fuzz_cache as _fc
+        _targets = _fc.discover_targets(REPO)
+        _missing = [label for label in _targets if label not in report.hits]
+        lines += ["", "## Coverage", ""]
+        lines.append(
+            f"- reached: {len(report.hits)}/{len(_targets)} labels "
+            f"({len(report.hits) / len(_targets):.0%})"
+        )
+        lines.append(f"- missing: {len(_missing)}")
+        for label in _missing:
+            lines.append(f"  - {label}")
+    except Exception:
+        pass
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory / "report.md"
 
 
-def baseline(workers: int, artifacts: Path) -> int:
+def baseline(
+    workers: int, artifacts: Path, cache_path: Path | None = None
+) -> int:
     """Run every untouched seed through both lanes and print a parity table."""
     _init_worker(1)
     rows = []
+    hits: set[str] = set()
     for index, seed in enumerate(fuzz_targets.SEEDS):
         case = fuzz_targets.Case(
             seed=0,
@@ -1192,6 +1240,8 @@ def baseline(workers: int, artifacts: Path) -> int:
         outcome = _run_case(
             (index, case.source, case.name, case.feature, case.mutations)
         )
+        if outcome.hits:
+            hits.update(outcome.hits.split("\x1f"))
         status = outcome.status
         if outcome.kind:
             status = f"{outcome.status}:{outcome.kind}"
@@ -1214,6 +1264,20 @@ def baseline(workers: int, artifacts: Path) -> int:
         print(f"{name:<{width}}  {feature:<14}  {status:<26}  {detail[:80]}")
     bugs = sum(1 for row in rows if ":" in row[2])
     print(f"\n{bugs} of {len(rows)} seeds disagree")
+    if cache_path is None:
+        cache_path = REPO / "build" / "fuzz" / "coverage.json"
+    guide = fuzz_cache.load(cache_path, repo=REPO)
+    fuzz_cache.merge_hits(guide, hits, len(rows))
+    _merge_state_into_guide(guide)
+    fuzz_cache.save(guide, cache_path)
+    print(
+        f"coverage: {len(guide.hits)}/{len(guide.targets)} labels reached "
+        f"({guide.coverage():.0%})"
+    )
+    missing = guide.uncovered
+    print(f"missing labels: {len(missing)}")
+    for label in missing[:20]:
+        print(f"  {label}")
     return 0
 
 
@@ -1419,6 +1483,7 @@ def evaluate_corpus(
     report_path = _write_artifacts(report, artifacts, minimize=minimize)
     guide = fuzz_cache.load(cache_path, repo=REPO)
     fuzz_cache.merge_hits(guide, report.hits, report.cases)
+    _merge_state_into_guide(guide)
     fuzz_cache.save(guide, cache_path)
     print(report.summary())
     print(
@@ -1528,6 +1593,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.missing_labels:
         guide = fuzz_cache.load(args.cache, repo=REPO)
+        _merge_state_into_guide(guide)
         for label in guide.uncovered:
             print(label)
         print(f"{len(guide.uncovered)} of {len(guide.targets)} labels missing")
@@ -1557,7 +1623,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
             args.replay, update_report=args.update_report, report_path=args.report
         )
     if args.baseline:
-        return baseline(args.workers, Path(args.artifacts or BUILD / "baseline"))
+        return baseline(
+            args.workers,
+            Path(args.artifacts or BUILD / "baseline"),
+            args.cache,
+        )
 
     report = run(
         cases=args.cases,
@@ -1575,6 +1645,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     report_path = _write_artifacts(report, args.artifacts, minimize=args.minimize)
     guide = fuzz_cache.load(args.cache, repo=REPO)
     fuzz_cache.merge_hits(guide, report.hits, report.cases)
+    _merge_state_into_guide(guide)
     fuzz_cache.save(guide, args.cache)
     print(report.summary())
     print(

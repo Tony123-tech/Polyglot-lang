@@ -919,6 +919,20 @@ def run(
     stats.bugs = candidates
     cache.cases += stats.cases
     fuzz_state.save(cache, state_path)
+    # Keep fast_fuzz's coverage cache in sync so `fast_fuzz --missing-labels`
+    # reflects the labels this run reached, instead of a stale zero.
+    try:
+        from tools import fuzz_cache as _fc
+
+        _guide = _fc.load(BUILD / "coverage.json", repo=REPO)
+        _fc.merge_hits(
+            _guide,
+            {key for key, target in cache.targets.items() if target.state != "uncovered"},
+            0,
+        )
+        _fc.save(_guide, BUILD / "coverage.json")
+    except Exception:
+        pass
     _write_progress(progress_path, stats, cases, candidates, finished=True)
     spent = stats.cases >= cases or stats.seconds >= seconds
     _checkpoint(
