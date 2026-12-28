@@ -82,6 +82,12 @@ BUILD = REPO / "build" / "fuzz"
 # a straggler is reported as a hang: 250 ms costs nothing on a case that
 # finishes in 3 ms and stops the false hang.
 STEP_SECONDS = 0.25
+# What a run without `--seconds` may spend before it stops. `--keep-going`
+# drops this budget: the case count then decides when the run ends.
+DEFAULT_SECONDS = 300.0
+# An unbounded run can last an hour, so it reports where it is on stderr; a
+# bounded run prints nothing extra, which is what every existing caller sees.
+PROGRESS_SECONDS = 30.0
 # A lone timeout is a wall-clock verdict, so a worker the OS descheduled can
 # miss the budget without the program looping. The case is re-run once with
 # this budget before it counts as a hang.
@@ -1382,10 +1388,23 @@ def _update_report(verdicts: dict[str, str], path: Path) -> None:
     )
 
 
+def resolve_budget(seconds: float | None, keep_going: bool) -> float | None:
+    """How long a run may take; ``None`` means "until ``--cases`` is reached".
+
+    ``--seconds`` is the real budget when it is given. Without it a run stops
+    after :data:`DEFAULT_SECONDS`, unless ``--keep-going`` asks for the case
+    count to be the only limit -- a 100000-case run that quietly ended at the
+    five-minute mark was exactly the confusion this flag removes.
+    """
+    if seconds is not None:
+        return seconds
+    return None if keep_going else DEFAULT_SECONDS
+
+
 def run(
     *,
     cases: int,
-    seconds: float,
+    seconds: float | None,
     workers: int,
     seed: int,
     allow_path: Path,
@@ -1394,7 +1413,11 @@ def run(
     c99_every: int = 0,
     minimize: bool = False,
 ) -> Report:
-    """Run the budget, merging coverage and writing artifacts."""
+    """Run the budget, merging coverage and writing artifacts.
+
+    ``seconds=None`` means no time budget: the loop runs until ``cases`` is
+    reached, which is what ``--keep-going`` asks for.
+    """
     guide = fuzz_cache.load(cache_path, repo=REPO)
     weights = [
         float(guide.weight_for(seed_item.expects)) for seed_item in fuzz_targets.SEEDS
@@ -1406,7 +1429,8 @@ def run(
         (case.index, case.source, case.name, case.feature, case.mutations)
         for case in fuzz_targets.iter_cases(seed, cases, weights)
     )
-    deadline = started + seconds
+    deadline = None if seconds is None else started + seconds
+    next_progress = started + PROGRESS_SECONDS if deadline is None else None
     suspects: list[Outcome] = []
     pool = mp.Pool(
         processes=max(1, workers), initializer=_init_worker, initargs=(c99_every,)
@@ -1421,7 +1445,16 @@ def run(
                     continue
                 report.add(outcome)
                 report.absorb_hits(outcome.hits)
-            if time.perf_counter() >= deadline:
+            now = time.perf_counter()
+            if next_progress is not None and now >= next_progress:
+                # An unbounded run can last an hour with nothing on screen.
+                next_progress = now + PROGRESS_SECONDS
+                print(
+                    f"progress: {report.cases}/{cases} cases in {now - started:.0f}s",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if deadline is not None and now >= deadline:
                 break
     finally:
         pool.terminate()
@@ -1509,7 +1542,23 @@ def _main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--seed", type=int, default=fuzz_targets.DEFAULT_SEED)
     parser.add_argument("--cases", type=int, default=50000)
-    parser.add_argument("--seconds", type=float, default=300.0)
+    parser.add_argument(
+        "--seconds",
+        type=float,
+        default=None,
+        help=(
+            "Time budget for the run (default 300 s). With --keep-going the "
+            "default budget is dropped, so --cases is the only limit."
+        ),
+    )
+    parser.add_argument(
+        "--keep-going",
+        action="store_true",
+        help=(
+            "Run until --cases is reached instead of stopping at the 300 s "
+            "budget. Found bugs and hangs are recorded, never a reason to stop."
+        ),
+    )
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 1)))
     parser.add_argument(
         "--allow", type=Path, default=REPO / "tools" / "fuzz_allow.json"
@@ -1591,6 +1640,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="OpenAPI/GraphQL schema for the schemathesis backend",
     )
     args = parser.parse_args(argv)
+    # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;
+    # `--keep-going` only removes the default budget.
+    seconds = resolve_budget(args.seconds, args.keep_going)
+    budget = DEFAULT_SECONDS if seconds is None else seconds
     if args.missing_labels:
         guide = fuzz_cache.load(args.cache, repo=REPO)
         _merge_state_into_guide(guide)
@@ -1601,7 +1654,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     if args.backend != "inhouse":
         return fuzz_engines.run(
             args.backend,
-            seconds=args.seconds,
+            seconds=budget,
             seed=args.seed,
             artifacts=args.artifacts,
             harvest=args.harvest,
@@ -1631,7 +1684,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
     report = run(
         cases=args.cases,
-        seconds=args.seconds,
+        seconds=seconds,
         workers=args.workers,
         seed=args.seed,
         allow_path=args.allow,
