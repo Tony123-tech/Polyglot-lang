@@ -39,7 +39,7 @@ letShadow
     ;
 
 print
-    : 'println!(\"{}\", ' expr ');' NL
+    : 'println!("{}", ' expr ');' NL
     ;
 
 ifStmt
