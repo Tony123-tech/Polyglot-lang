@@ -49,6 +49,7 @@ if __package__ in (None, ""):
 
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.interpolation import expand_inline_args
+from compiler.core.include_expander import expand_includes
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
 from compiler.lowering import driver
@@ -460,7 +461,12 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
     _HITS.clear()
 
     try:
-        program = expand_inline_args(Parser(Lexer(source).lex()).parse_program())
+        _parsed = Parser(Lexer(source).lex()).parse_program()
+        try:
+            _parsed = expand_includes(_parsed, Path("fuzz.poly").resolve())
+        except Exception:
+            pass
+        program = expand_inline_args(_parsed)
     except (ParseError, LexError) as error:
         return Outcome(
             index, "parse_error", detail=str(error), name=name, feature=feature

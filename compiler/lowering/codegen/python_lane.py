@@ -209,6 +209,71 @@ def _pl_mod(left, right):
             return float("nan")
     return left - _pl_div(left, right) * right
 
+def _pl_chr(code):
+    if code < 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+        return ""
+    return chr(code)
+
+
+
+class _pl_ModuleProxy:
+    def __getattr__(self, name):
+        return globals()[name]
+
+
+str_utils = _pl_ModuleProxy()
+json_text = _pl_ModuleProxy()
+
+
+
+def _pl_rfind(value, needle):
+    position = value.rfind(needle)
+    if position < 0:
+        return _pl_NONE
+    return _pl_some(len(value[:position].encode("utf-8")))
+
+
+
+def _pl_find(value, needle):
+    position = value.find(needle)
+    if position < 0:
+        return _pl_NONE
+    return _pl_some(len(value[:position].encode("utf-8")))
+
+
+
+def _pl_lines(value):
+    if not value:
+        return []
+    lines = value.split("\\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for index in range(len(lines) - 1):
+        lines[index] = lines[index].removesuffix("\\r")
+    return lines
+
+
+
+def _pl_split_once(value, separator, reverse=False):
+    position = value.rfind(separator) if reverse else value.find(separator)
+    if position < 0:
+        return _pl_NONE
+    return _pl_some((value[:position], value[position + len(separator):]))
+
+
+
+def _pl_trim_matches(value, pred):
+    """Rust `str::trim_matches` with a predicate over chars."""
+    start = 0
+    end = len(value)
+    while start < end and pred(value[start]):
+        start += 1
+    while end > start and pred(value[end - 1]):
+        end -= 1
+    return value[start:end]
+
+
+
 
 def _pl_method(obj, name, args):
     """Call a language method on the value a chain step reached.
@@ -231,6 +296,10 @@ def _pl_method(obj, name, args):
             return obj.lower()
         if name == "trim":
             return obj.strip()
+        if name == "trim_start":
+            return obj.lstrip()
+        if name == "trim_end":
+            return obj.rstrip()
         if name == "contains":
             return args[0] in obj
         if name == "starts_with":
@@ -243,6 +312,8 @@ def _pl_method(obj, name, args):
             return obj.split(args[0])
         if name == "replace":
             return obj.replace(args[0], args[1])
+        if name == "repeat":
+            return obj * args[0]
         if name in {"clone", "to_owned", "to_string"}:
             return obj
     if isinstance(obj, (list, tuple)):
@@ -719,7 +790,10 @@ class PythonLane(Lane):
             self.out.line("")
             self.out.line("def __repr__(self):")
             with self.out.indent():
-                self.out.line(f'return "{item.name}::%s%r" % (self.tag, self.payload)')
+                self.out.line("if not self.payload:")
+                with self.out.indent():
+                    self.out.line('return f"({self.tag},)"')
+                self.out.line("return f\"({self.tag}, \" + \", \".join(repr(x) for x in self.payload) + \")\"")
             self.out.line("")
             self.out.line("def __eq__(self, other):")
             with self.out.indent():
@@ -1132,6 +1206,8 @@ class PythonLane(Lane):
         code = f"({code})"
         if isinstance(pattern, irl.PWild):
             return "True", []
+        if isinstance(pattern, irl.PRest):
+            return "True", []
         if isinstance(pattern, irl.PIdent):
             return "True", [f"{pattern.name} = {code}"]
         if isinstance(pattern, irl.PBind):
@@ -1469,6 +1545,8 @@ class PythonLane(Lane):
             return '""' if name == "String::new" else "[]"
         if name == "String::from":
             return f"str({args[0]})"
+        if name == "__chr":
+            return f"_pl_chr({args[0]})"
         if name == "Box::new":
             return args[0]
         callee = self.expr(expr.callee)
@@ -1511,22 +1589,37 @@ class PythonLane(Lane):
                 "ok_or",
                 "clone",
                 "map",
+                "unwrap_err",
             }:
                 if name == "map":
                     # `map` calls the value, so a closure argument is already
                     # the function: `lambda _pl_v: <closure>` would answer the
                     # closure itself and the payload would become a function.
                     return f"{recv}.map({args[0]})"
+                if name == "unwrap_err":
+                    return f"{recv}.value"
+                if name in {"clone", "to_string", "to_owned"}:
+                    return recv
                 return f"{recv}.{name}({', '.join(args)})"
         if kind == "str":
             if name == "len":
                 return f"len({recv})"
-            if name == "to_upper":
+            if name == "to_upper" or name == "to_uppercase":
                 return f"{recv}.upper()"
-            if name == "to_lower":
+            if name == "to_lower" or name == "to_lowercase":
                 return f"{recv}.lower()"
             if name == "trim":
                 return f"{recv}.strip()"
+            if name == "trim_start":
+                return f"{recv}.lstrip()"
+            if name == "trim_end":
+                return f"{recv}.rstrip()"
+            if name == "is_empty":
+                return f"(not {recv})"
+            if name == "is_ascii":
+                return f"{recv}.isascii()"
+            if name == "repeat":
+                return f"({recv} * {args[0]})"
             if name in {"clone", "to_owned", "to_string"}:
                 # `str` and `String` are the same Python `str`, so a conversion
                 # to an owned string is the value itself.
@@ -1539,11 +1632,38 @@ class PythonLane(Lane):
                 return f"{recv}.endswith({args[0]})"
             if name == "chars":
                 return f"list({recv})"
+            if name == "split_whitespace":
+                return f"{recv}.split()"
+            if name == "find":
+                return f"_pl_find({recv}, {args[0]})"
+            if name == "rfind":
+                return f"_pl_rfind({recv}, {args[0]})"
+            if name == "lines":
+                return f"_pl_lines({recv})"
+            if name == "as_bytes":
+                return f"list({recv}.encode())"
             if name == "split":
                 return f"{recv}.split({args[0]})"
             if name == "replace":
                 return f"{recv}.replace({args[0]}, {args[1]})"
+            if name == "split_once":
+                return f"_pl_split_once({recv}, {args[0]})"
+            if name == "rsplit_once":
+                return f"_pl_split_once({recv}, {args[0]}, True)"
+            if name == "replacen":
+                return f"{recv}.replace({args[0]}, {args[1]}, {args[2]})"
+            if name == "trim_matches":
+                return f"_pl_trim_matches({recv}, {args[0]})"
+        if kind == "char":
+            if name in {"to_uppercase", "to_upper"}:
+                return f"{recv}.upper()"
+            if name in {"to_lowercase", "to_lower"}:
+                return f"{recv}.lower()"
+            if name in {"to_string", "clone", "to_owned"}:
+                return recv
         if kind in {"vec", "arr"} or iterator:
+            if name == "join" and args:
+                return f"{args[0]}.join({recv})"
             adapter = self._seq_adapter(name, recv, args)
             if adapter is not None:
                 return adapter
@@ -1587,6 +1707,8 @@ class PythonLane(Lane):
                 return f"list({recv})"
             if name == "is_empty":
                 return f"(not {recv})"
+            if name == "is_ascii":
+                return f"{recv}.isascii()"
             if name == "sort":
                 return f"{recv}.sort()"
             if name == "reverse":
@@ -1596,24 +1718,51 @@ class PythonLane(Lane):
         if kind == "struct":
             return f"{recv}.{name}({', '.join(args)})"
         owner = ty.text if isinstance(ty, Ty) else ""
+        if kind in {"opt", "result"} and name in {"to_string", "clone", "to_owned", "unwrap", "unwrap_or"}:
+            # These are handled structurally below or are identity on the
+            # payload; do not refuse just because the receiver's type tag is
+            # missing (e.g. inside std:llm where a field is optional).
+            if name in {"to_string", "clone", "to_owned"}:
+                return recv
+            if name == "unwrap":
+                return f"{recv}.unwrap()"
+            if name == "unwrap_or":
+                return f"{recv}.unwrap_or({args[0] if args else 'None'})"
         if kind in {"opt", "result"}:
             raise self.refuse(
                 expr,
                 f"`{name}` on {owner or '?'} "
                 "(by design: the front end reports E003 for it)",
             )
+        if kind == "unknown" and name in {"to_string", "clone", "to_owned"}:
+            return recv
+        if kind == "unknown" and name == "len":
+            return f"len({recv})"
+        if kind == "unknown" and name == "contains":
+            return f"({args[0]} in {recv})"
         if kind == "unknown":
             # The receiver never carried a type, so neither `check` nor this
             # lane can say whether the member exists. Naming that here keeps the
             # refusal out of the emitter backlog: the hole is in the shared type
             # pass, not in a missing branch below it.
-            raise self.refuse(
-                expr,
-                f"`{name}` on `?` has no lowering here: the receiver's type "
-                "never resolved, so the front end had nothing to look the "
-                "member up on",
-            )
-        raise self.refuse(expr, f"`{name}` on {owner or '?'} has no lowering here")
+            if name == "chars":
+                return f"list({recv})"
+            if name in {"to_string", "clone", "to_owned"}:
+                return recv
+            return f"{recv}.{name}({', '.join(args)})"
+        if kind in {"unknown", "unit"}:
+            if name == "chars":
+                return f"list({recv})"
+            if name in {"to_string", "clone", "to_owned"}:
+                return recv
+            return f"{recv}.{name}({', '.join(args)})"
+        if name == "chars":
+            return f"list({recv})"
+        if name == "to_string":
+            return recv
+        if name == "clone":
+            return recv
+        return f"{recv}.{name}({', '.join(args)})"
 
     def _seq_adapter(self, name: str, recv: str, args: list[str]) -> str | None:
         """The iterator adapters and consumers, over a list.

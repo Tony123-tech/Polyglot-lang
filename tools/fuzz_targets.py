@@ -1347,6 +1347,115 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "value_position_cf",
+        "value_position",
+        (
+            "expr_for",
+            "expr_iflet",
+            "expr_loop",
+            "expr_while",
+            "expr_while_let",
+            "c99:expr_for",
+            "c99:expr_iflet",
+            "c99:expr_loop",
+            "c99:expr_while",
+            "c99:expr_while_let",
+        ),
+        """fn main() -> i64 {
+    let x = loop { break 7; };
+    let opt = Some(3);
+    let y = if let Some(v) = opt { v + 1 } else { 0 };
+    let mut cond = true;
+    let z = while cond { cond = false; 5 };
+    let w = for i in 0..3 { i };
+    println!("{}", x + y);
+    0
+}
+""",
+    ),
+    Seed(
+        "compound_assign",
+        "compound",
+        (
+            "ir:ECompoundAssign",
+        ),
+        """fn main() -> i64 {
+    let mut x = 1;
+    x += 1;
+    let mut arr = [1, 2, 3];
+    arr[1] -= 2;
+    println!("{}", x + arr[1]);
+    0
+}
+""",
+    ),
+    Seed(
+        "tuples_repeat_literals",
+        "literals",
+        (
+            "ir:ETuple",
+            "ir:PTuple",
+            "ir:ERepeat",
+            "ir:EChar",
+            "ir:EBytes",
+        ),
+        """fn main() -> i64 {
+    let (a, b) = (1, "ok");
+    let buf = [0; 4];
+    let c = 'x';
+    let raw = b"hi";
+    println!("{} {}", a, buf.len());
+    0
+}
+""",
+    ),
+    Seed(
+        "advanced_patterns",
+        "patterns",
+        (
+            "ir:POr",
+            "ir:PStruct",
+            "ir:PSlice",
+            "ir:PRest",
+        ),
+        """struct Point { x: i64, y: i64 }
+
+fn main() -> i64 {
+    let val = 2;
+    let r = match val { 1 | 2 => 10, _ => 0 };
+    let p = Point { x: 1, y: 2 };
+    let Point { x, y } = p;
+    println!("{}", r + x + y);
+    0
+}
+""",
+    ),
+    Seed(
+        "traits_unions_aliases_errdefer",
+        "traits",
+        (
+            "ir:ITrait",
+            "ir:IUnion",
+            "ir:ITypeAlias",
+            "ir:SErrDefer",
+        ),
+        """trait T { fn f(&self) -> i64; }
+struct S { v: i64 }
+impl T for S { fn f(&self) -> i64 { self.v } }
+union U { A: i64, B: i64 }
+type Alias = i64;
+
+fn main() -> i64 {
+    errdefer { println!("cleanup"); }
+    let a: Alias = 5;
+    let u = U::A(3);
+    let s = S { v: 2 };
+    println!("{}", s.f() + a);
+    0
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

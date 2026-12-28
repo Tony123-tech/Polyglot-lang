@@ -366,14 +366,14 @@ pub fn parse_digits_i64(text: String) -> Option<i64> {
 pub fn char_slice(text: String, start: i64, stop: i64) -> String {
     let chars = text.chars();
     let length = chars.len() as i64;
-    let mut from = start;
-    if from < 0 { from = 0; }
+    let mut lo = start;
+    if lo < 0 { lo = 0; }
     let mut to = stop;
     if to > length { to = length; }
     let mut out = String::new();
-    while from < to {
-        out = out + chars[from as usize].to_string();
-        from = from + 1;
+    while lo < to {
+        out = out + chars[lo as usize].to_string();
+        lo = lo + 1;
     }
     out
 }

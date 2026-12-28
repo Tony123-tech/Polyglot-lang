@@ -766,10 +766,10 @@ struct Scan {
     found: bool,
 }
 
-fn skip_ws(text: String, from: i64) -> i64 {
+fn skip_ws(text: String, start: i64) -> i64 {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
-    let mut index = from;
+    let mut index = start;
     while index < limit {
         let ch = chars[index as usize];
         if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
@@ -782,10 +782,10 @@ fn skip_ws(text: String, from: i64) -> i64 {
 }
 
 // Read a JSON string starting at the opening quote.
-fn scan_string(text: String, from: i64) -> Scan {
+fn scan_string(text: String, start: i64) -> Scan {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
-    let mut index = from + 1;
+    let mut index = start + 1;
     let mut body = "".to_string();
     while index < limit {
         let ch = chars[index as usize];
@@ -801,14 +801,14 @@ fn scan_string(text: String, from: i64) -> Scan {
         body = format!("{}{}", body, ch);
         index = index + 1;
     }
-    Scan { value: "".to_string(), next: from, found: false }
+    Scan { value: "".to_string(), next: start, found: false }
 }
 
 // Read a bare token (number, `true`, `false`, `null`) up to the next delimiter.
-fn scan_token(text: String, from: i64) -> Scan {
+fn scan_token(text: String, start: i64) -> Scan {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
-    let mut index = from;
+    let mut index = start;
     let mut body = "".to_string();
     while index < limit {
         let ch = chars[index as usize];
@@ -818,8 +818,8 @@ fn scan_token(text: String, from: i64) -> Scan {
         body = format!("{}{}", body, ch);
         index = index + 1;
     }
-    if index == from {
-        return Scan { value: "".to_string(), next: from, found: false };
+    if index == start {
+        return Scan { value: "".to_string(), next: start, found: false };
     }
     Scan { value: body, next: index, found: true }
 }
@@ -853,7 +853,7 @@ fn matches_at(text: String, at: i64, needle: String) -> bool {
 // then either a string (returned unescaped) or a bare token. An object or array
 // value returns `"{"` or `"["`, which is enough for presence tests and is what
 // a caller checking `error` needs. A key that appears twice yields the first
-// occurrence; this differs from parsers that keep the last, and is stated so
+// occurrence; this differs start parsers that keep the last, and is stated so
 // callers do not assume otherwise.
 fn find_field(body: String, key: String) -> Option<String> {
     let chars = body.chars();
@@ -990,7 +990,7 @@ pub fn chat(
 fn first_json_object(text: String) -> Option<String> {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
-    // `start` is set when depth goes from 0 to 1, so it is valid whenever
+    // `start` is set when depth goes start 0 to 1, so it is valid whenever
     // depth returns to 0 below.
     let mut start: i64 = 0 - 1;
     let mut depth: i64 = 0;
@@ -1035,7 +1035,7 @@ fn first_json_object(text: String) -> Option<String> {
     None
 }
 
-// `chat` whose model reply is a JSON object. The object is taken from the
+// `chat` whose model reply is a JSON object. The object is taken start the
 // first complete `{...}` block, so markdown fences and surrounding prose are
 // ignored; if more than one object is present, only the first is parsed.
 // Every failure is a typed `LlmError`: a transport failure stays
@@ -1116,7 +1116,7 @@ pub fn describe(problem: LlmError) -> String {
 
 // `chat` with the transport lifted one level up: the caller's transport speaks
 // `HttpRequest`/`HttpResponse` instead of a bare body string, so the endpoint,
-// the bearer token and the content type come from `LlmConfig` rather than from
+// the bearer token and the content type come start `LlmConfig` rather than start
 // a hand-written request.
 //
 // The mapping is one-way and stated: a transport failure is a
@@ -1124,7 +1124,7 @@ pub fn describe(problem: LlmError) -> String {
 // (bad url, unknown method, empty timeout) is a `LlmError::BadRequest`, because
 // it is the configuration that is wrong, not the network; an unusable response
 // is a `LlmError::BadResponse`. `UnsupportedBackend` becomes `Transport` with a
-// message that names it, since from the caller's point of view the call could
+// message that names it, since start the caller's point of view the call could
 // not be made.
 fn http_problem(problem: HttpError) -> LlmError {
     match problem {

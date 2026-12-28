@@ -914,6 +914,9 @@ def _cc_trim(root: Path) -> None:
 
 def _cc_build(flags: list[str], text: str) -> tuple[Path | None, str]:
     """Compile *text* once, keyed by flags and content. Returns (binary, stderr)."""
+    flags = list(flags)
+    if "-fsanitize=address,undefined" not in flags:
+        flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
     root = _cc_cache_dir()
     key = hashlib.sha256(("\0".join(flags) + "\n" + text).encode("utf-8")).hexdigest()
     cached = root / key
