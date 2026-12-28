@@ -1175,7 +1175,20 @@ pub fn chat_over_http(
     let attempts = if retries < 0 { 1 } else { retries + 1 };
     let sent = send_with_retry(built, attempts, transport);
     if sent.is_err() {
-        return Err(http_problem(sent.unwrap_err()));
+        let problem = sent.unwrap_err();
+        let mapped = http_problem(problem);
+        if attempts > 1 {
+            match mapped {
+                LlmError::Transport(reason) => {
+                    return Err(LlmError::Transport(format!(
+                        "retries exhausted: {}",
+                        reason
+                    )));
+                }
+                other => return Err(other),
+            }
+        }
+        return Err(mapped);
     }
     let response = sent.unwrap();
     if response.status < 200 || response.status > 299 {
