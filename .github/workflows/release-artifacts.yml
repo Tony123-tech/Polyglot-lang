@@ -35,7 +35,7 @@ jobs:
         with:
           inputs: dist/*.whl dist/*.tar.gz dist/sbom.cdx.json
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
       - uses: actions/upload-artifact@v4
