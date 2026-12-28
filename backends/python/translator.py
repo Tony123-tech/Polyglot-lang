@@ -7329,6 +7329,72 @@ class Translator:
         )
         return func
 
+    # The registries the expression pass consults to decide whether a name is a
+    # type, a variant or a struct literal. A block-scoped declaration joins them
+    # for the length of its block and is taken back out at the block's exit.
+    _BLOCK_ITEM_REGISTRIES = (
+        "struct_names",
+        "struct_fields",
+        "struct_field_types",
+        "struct_field_type_nodes",
+        "enum_names",
+        "enum_variants",
+        "enum_variant_fields",
+        "_exception_names",
+    )
+
+    def _snapshot_block_items(self) -> list[tuple[set[str] | dict, set[str] | dict]]:
+        """Save the type registries so a nested declaration cannot leak out."""
+        return [
+            (registry, registry.copy())
+            for registry in (
+                getattr(self, attr) for attr in self._BLOCK_ITEM_REGISTRIES
+            )
+        ]
+
+    def _restore_block_items(
+        self, snapshot: list[tuple[set[str] | dict, set[str] | dict]]
+    ) -> None:
+        for live, saved in snapshot:
+            live.clear()
+            live.update(saved)
+
+    def _register_block_item(self, item: Item) -> None:
+        """Teach the expression pass a type declared inside a block.
+
+        `translate_item` emits the class where the declaration stands, but every
+        registry the expression pass consults is filled from the program's top
+        level only. A block-scoped type therefore stays invisible: `E::A(-18)`
+        decays to a bare `A(...)` and `S { x: 1 }` decays to a dict, so the
+        class is emitted and nothing can reach it -- `NameError` in this lane
+        where the other lanes answer a value.
+        """
+        if isinstance(item, (StructDecl, ExceptionDecl)):
+            self.struct_names.add(item.name)
+            self.struct_fields[item.name] = {
+                name for name, _ty, _is_pub in item.fields
+            }
+            self.struct_field_types[item.name] = {
+                name: ty.name
+                for name, ty, _is_pub in item.fields
+                if isinstance(ty, TypeName)
+            }
+            self.struct_field_type_nodes[item.name] = {
+                name: ty for name, ty, _is_pub in item.fields
+            }
+            if isinstance(item, ExceptionDecl):
+                self._exception_names.add(item.name)
+        elif isinstance(item, EnumDecl):
+            self.enum_names.add(item.name)
+            self.enum_variants[item.name] = {
+                variant.name for variant in item.variants
+            }
+            self.enum_variant_fields[item.name] = {
+                variant.name: list(variant.fields)
+                for variant in item.variants
+                if variant.fields
+            }
+
     def translate_item(self, item: Item) -> list[ast.stmt]:
         if isinstance(item, FnDecl):
             if item.body is None and item.abi is not None:
@@ -7490,6 +7556,7 @@ class Translator:
             | {"self"}
         ]
         previous_return_type = getattr(self, "_return_type", None)
+        previous_block_items = self._snapshot_block_items()
         self._return_type = fn.ret
         self._return_type_name = (
             None if self._dyn_trait_name(fn.ret) else self._binding_type_name(fn.ret)
@@ -7528,6 +7595,7 @@ class Translator:
             self._async_fn_depth = previous_async_depth
             self._vec_dyn_bindings = previous_vec_dyn
             self._visible_names = previous_visible_names
+            self._restore_block_items(previous_block_items)
         if not body:
             body = [ast.Pass()]
         if (
@@ -8894,6 +8962,7 @@ class Translator:
         self._loop_contexts.append((block.label_id, flag_name, None))
         self._loop_scope_depths.append(len(self._drop_scopes))
         self._drop_scopes.append([])
+        previous_block_items = self._snapshot_block_items()
         try:
             body: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -8915,6 +8984,7 @@ class Translator:
             self._loop_scope_depths.pop()
             self._loop_contexts.pop()
             self._block_label_values.pop(block.label_id, None)
+            self._restore_block_items(previous_block_items)
         setup.append(ast.While(test=ast.Constant(value=True), body=body, orelse=[]))
         return setup, result_name
 
@@ -9135,6 +9205,9 @@ class Translator:
         if isinstance(s, CatchBlock):
             return [self.translate_catch(s)]
         if isinstance(s, ItemStmt):
+            # The class is emitted here and every later statement in the block
+            # may name it, so the registries learn it now.
+            self._register_block_item(s.item)
             return self.translate_item(s.item)
         raise TranslateError(
             f"unsupported statement {type(s).__name__}",
@@ -9465,6 +9538,7 @@ class Translator:
         previous_slots = set(self._slot_bindings)
         previous_immutable = set(self._immutable_bindings)
         previous_numeric = dict(self._numeric_types)
+        previous_block_items = self._snapshot_block_items()
         shadowed = self._block_shadowed_names(block)
         self._drop_scopes.append([])
         self._visible_names.append(set())
@@ -9505,6 +9579,7 @@ class Translator:
             self._slot_bindings = previous_slots
             self._immutable_bindings = previous_immutable
             self._numeric_types = previous_numeric
+            self._restore_block_items(previous_block_items)
         if shadowed:
             restores = [
                 ast.Assign(
