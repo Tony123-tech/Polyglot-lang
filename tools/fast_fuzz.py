@@ -1643,7 +1643,6 @@ def _main(argv: Sequence[str] | None = None) -> int:
     # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;
     # `--keep-going` only removes the default budget.
     seconds = resolve_budget(args.seconds, args.keep_going)
-    budget = DEFAULT_SECONDS if seconds is None else seconds
     if args.missing_labels:
         guide = fuzz_cache.load(args.cache, repo=REPO)
         _merge_state_into_guide(guide)
@@ -1654,7 +1653,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
     if args.backend != "inhouse":
         return fuzz_engines.run(
             args.backend,
-            seconds=budget,
+            # `None` is `--keep-going`: the backend's own case target ends the
+            # run, not a 300 s budget nobody asked for.
+            seconds=seconds,
             seed=args.seed,
             artifacts=args.artifacts,
             harvest=args.harvest,

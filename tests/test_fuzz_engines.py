@@ -216,3 +216,50 @@ def test_a_backend_without_its_tool_says_so_and_succeeds(capsys) -> None:
     else:
         assert "skipped:" in captured.err
     assert code == 0
+
+
+# ---------------------------------------------------------------------------
+# An unbounded budget (`--keep-going`)
+# ---------------------------------------------------------------------------
+
+
+def test_an_unbounded_atheris_run_drops_the_time_flag(monkeypatch) -> None:
+    """`--keep-going` maps `--cases` onto libFuzzer's `-runs`, not 300 s.
+
+    `_main` used to hand every non-inhouse backend `DEFAULT_SECONDS`, so a
+    `--keep-going` run of Grammarinator or Atheris still stopped at the five
+    minute mark.
+    """
+    monkeypatch.setattr(fuzz_engines, "availability", lambda backend: None)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        fuzz_engines, "atheris_main", lambda argv: seen.append(list(argv)) or 0
+    )
+    fuzz_engines.run("atheris", seconds=None, max_examples=25, artifacts=Path("/tmp/x"))
+    assert seen == [["-runs=25", "-rss_limit_mb=2048", "--artifacts", "/tmp/x"]]
+
+
+def test_a_bounded_atheris_run_keeps_the_time_flag(monkeypatch) -> None:
+    monkeypatch.setattr(fuzz_engines, "availability", lambda backend: None)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        fuzz_engines, "atheris_main", lambda argv: seen.append(list(argv)) or 0
+    )
+    fuzz_engines.run("atheris", seconds=30.0, artifacts=Path("/tmp/x"))
+    assert seen == [["-max_total_time=30", "-rss_limit_mb=2048", "--artifacts", "/tmp/x"]]
+
+
+def test_an_unbounded_hypofuzz_run_says_it_has_no_case_target(
+    monkeypatch, capsys
+) -> None:
+    """HypoFuzz can only be stopped by a clock, so it must not lie silently."""
+    monkeypatch.setattr(fuzz_engines, "availability", lambda backend: None)
+    budgets: list[float] = []
+    monkeypatch.setattr(
+        fuzz_engines,
+        "hypofuzz_main",
+        lambda seconds, seed, artifacts, quiet: budgets.append(seconds) or 0,
+    )
+    fuzz_engines.run("hypofuzz", seconds=None, artifacts=Path("/tmp/x"))
+    assert budgets == [fuzz_engines.UNBOUNDED_FALLBACK_SECONDS]
+    assert "no case target" in capsys.readouterr().err
