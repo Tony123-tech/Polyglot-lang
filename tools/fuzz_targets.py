@@ -1297,6 +1297,21 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "llm_json",
+        "std_llm",
+        ("parse",),
+        """include!("std:llm");
+
+fn main() -> i64 {
+    let body = "{\"choices\":[{\"message\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}],\"error\":null}";
+    match parse_chat_response(body.to_string()) {
+        Ok(r) => { println!("{}", r.text()); 0 }
+        Err(e) => { println!("err {}", describe(e)); 1 }
+    }
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)
@@ -1321,6 +1336,7 @@ _MUTATIONS: tuple[str, ...] = (
     "compare",
     "method",
     "conditions",
+    "llm_payload",
 )
 
 #: Grammar-aware operators. Each splices a construct the grammar already
@@ -1334,6 +1350,7 @@ _STRUCTURAL: tuple[str, ...] = (
     "add_while_let",
     "add_iterator",
     "add_enum_match",
+    "generator_break",
 )
 #: Half the cases get one structural change before the lexical havoc pass.
 STRUCTURAL_SHARE = 0.5
@@ -1583,6 +1600,16 @@ def _mutate_add_while_let(text: str, rng: random.Random) -> str:
     )
 
 
+def _mutate_llm_payload(text: str, rng: random.Random) -> str:
+    """Mutate JSON payloads inside std:llm seeds."""
+    if "\"error\": null" in text:
+        text = text.replace("\"error\": null", "\"error\": \"fake\"")
+    if "\"content\": null" not in text:
+        text = text.replace("\"content\": \"hi\"", "\"content\": null")
+    text += f"\n// milli={rng.choice((-9223372036854775808, 0, -1, 2001))}\n"
+    return text
+
+
 def _mutate_add_iterator(text: str, rng: random.Random) -> str:
     """Append a generator and the for loop that drives it."""
     tag = rng.randint(1000, 99999)
@@ -1596,6 +1623,37 @@ def _mutate_add_iterator(text: str, rng: random.Random) -> str:
         f"fn stream_sum_{tag}(seed: i64) -> i64 {{\n"
         f"    let mut total: i64 = 0;\n"
         f"    for value in stream_{tag}(3) {{ total = total + value + seed; }}\n"
+        f"    total\n"
+        f"}}\n"
+    )
+
+
+def _mutate_generator_break(text: str, rng: random.Random) -> str:
+    """Append nested generators with heap values and early break."""
+    tag = rng.randint(1000, 99999)
+    return (
+        f"{text}\n"
+        f"fn gen_inner_{tag}() -> Iterator<i64> {{\n"
+        f"    let mut i: i64 = 0;\n"
+        f"    while true {{\n"
+        f"        let s = format!(\"v{{}}\", i);\n"
+        f"        yield i;\n"
+        f"        i = i + 1;\n"
+        f"    }}\n"
+        f"}}\n"
+        f"\n"
+        f"fn gen_outer_{tag}() -> Iterator<i64> {{\n"
+        f"    yield from gen_inner_{tag}();\n"
+        f"}}\n"
+        f"\n"
+        f"fn consume_{tag}() -> i64 {{\n"
+        f"    let mut total: i64 = 0;\n"
+        f"    let mut n: i64 = 0;\n"
+        f"    for v in gen_outer_{tag}() {{\n"
+        f"        total = total + v;\n"
+        f"        n = n + 1;\n"
+        f"        if n >= 2 {{ break; }}\n"
+        f"    }}\n"
         f"    total\n"
         f"}}\n"
     )
@@ -1624,6 +1682,7 @@ _STRUCTURAL_FUNCS: dict[str, object] = {
     "add_while_let": _mutate_add_while_let,
     "add_iterator": _mutate_add_iterator,
     "add_enum_match": _mutate_add_enum_match,
+    "generator_break": _mutate_generator_break,
 }
 
 
@@ -1694,6 +1753,8 @@ def _apply_mutation(name: str, text: str, rng: random.Random) -> str:
         return _apply_outside_strings(text, _mutate_method, rng)
     if name == "conditions":
         return _mutate_conditions(text, rng)
+    if name == "llm_payload":
+        return _mutate_llm_payload(text, rng)
     raise ValueError(f"unknown mutation {name!r}")
 
 
