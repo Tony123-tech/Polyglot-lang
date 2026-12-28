@@ -28,6 +28,7 @@ def _cli_check(tmp_path: Path, source: str):
 
 # --- partial move -------------------------------------------------------
 
+
 def test_partial_move_field_rejected() -> None:
     src = """
 struct Pair { a: String, b: String }
@@ -55,6 +56,7 @@ fn f(p: Pair) -> i64 {
 
 
 # --- reborrow -----------------------------------------------------------
+
 
 def test_shared_during_mutable_rejected() -> None:
     src = """
@@ -98,6 +100,7 @@ fn f(s: &mut S) -> i64 {
 
 # --- NLL ----------------------------------------------------------------
 
+
 def test_last_use_nll_accepted() -> None:
     src = """
 fn f() -> i64 {
@@ -128,6 +131,7 @@ fn f(cond: bool) -> i64 {
 
 
 # --- borrow across calls -----------------------------------------------
+
 
 def test_borrow_passed_to_function_accepted() -> None:
     src = """
@@ -168,6 +172,7 @@ fn f() -> i64 {
 
 # --- lifetimes ----------------------------------------------------------
 
+
 def test_lifetime_mismatch_rejected() -> None:
     src = """
 fn f<'a, 'b>(x: &'a i64, y: &'b i64) -> &'a i64 { y }
@@ -193,6 +198,7 @@ fn f(x: &i64) -> &i64 { x }
 
 # --- move in loop -------------------------------------------------------
 
+
 def test_move_in_loop_rejected() -> None:
     src = """
 fn f() -> i64 {
@@ -213,6 +219,7 @@ fn f() -> i64 {
 
 # --- move out of field --------------------------------------------------
 
+
 def test_move_out_of_field_rejected() -> None:
     src = """
 struct Pair { a: String, b: String }
@@ -228,6 +235,7 @@ fn f(p: Pair) -> i64 {
 
 
 # --- use-after-move -----------------------------------------------------
+
 
 def test_use_after_move_rejected() -> None:
     src = """
@@ -267,3 +275,26 @@ fn f() -> i64 {
 }
 """
     _check_source(src)
+
+
+def test_cfg_failure_falls_back_to_last_use(monkeypatch) -> None:
+    """A CFG failure records CFG_LAST_ERROR and falls back to last_use."""
+    from backends import cfg as _cfg_mod
+
+    def boom(fn):
+        raise RuntimeError("cfg boom")
+
+    monkeypatch.setattr(_cfg_mod, "compute_node_live_after", boom)
+
+    src = """
+fn f() -> i64 {
+    let mut v = 5;
+    let r = &mut v;
+    *r = 1;
+    v = 2;
+    0
+}
+"""
+    # No crash, and CFG_LAST_ERROR is set
+    _check_source(src)
+    assert _cfg_mod.CFG_LAST_ERROR is not None
