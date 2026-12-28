@@ -451,15 +451,27 @@ def by_labels(repo: Path, keys: Iterable[str]) -> list[Case]:
     return cases
 
 
-def classify(status: str = "", kind: str = "", new_label: bool = False) -> str:
-    """Classify a case into interesting / boring / rejected.
+def classify(status: str = "", kind: str = "", new_label: bool = False, allowed: bool = False) -> str:
+    """Classify a case into one of the corpus buckets.
 
-    * rejected — the front end refused the program.
-    * interesting — a parity mismatch or a case that reached a new label.
-    * boring — everything else: all lanes agree, no new coverage.
+    Buckets: interesting, boring, rejected, known-bug, generator-error,
+    hang, flaky.
     """
-    if status in {"front_end_refused", "reference_refused", "parse_error"}:
+    status = (status or "").strip().lower().replace("-", "_")
+    kind = (kind or "").strip().lower().replace("-", "_")
+    if status in {"hang"} or kind in {"hang"}:
+        return "hang"
+    if status in {"generator_error", "generatorerror"} or kind in {
+        "generator_error",
+        "generatorerror",
+    } or "generator" in kind:
+        return "generator-error"
+    if status in {"flaky"} or kind in {"flaky"}:
+        return "flaky"
+    if status in {"front_end_refused", "reference_refused", "parse_error", "refused"}:
         return "rejected"
+    if allowed or status in {"known_bug", "knownbug"} or kind in {"known_bug", "knownbug"}:
+        return "known-bug"
     if kind and kind != "agree" or new_label:
         if status == "candidate" or new_label:
             return "interesting"

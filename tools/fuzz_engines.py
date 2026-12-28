@@ -637,33 +637,63 @@ def grammarinator_main(
     allow = load_allow()
     harvested = BUILD / "harvested"
     harvested.mkdir(parents=True, exist_ok=True)
+    gen_errors_dir = BUILD / "generator_errors"
+    gen_errors_dir.mkdir(parents=True, exist_ok=True)
     kept = 0
     parsed = 0
+    generator_errors = 0
     for path in sorted(raw.glob("case_*.poly")):
-        body = path.read_text(encoding="utf-8", errors="replace").strip()
-        if not body:
+        try:
+            body = path.read_text(encoding="utf-8", errors="replace").strip()
+            if not body:
+                continue
+            source = _WRAPPER_HEAD + _indent(body) + _WRAPPER_TAIL
+            # `parse_error` returns "" for a program that parses; the empty string
+            # is falsy, so the check is truthiness, not `is not None`.
+            problem = fuzz_targets.parse_error(source)
+            if problem:
+                generator_errors += 1
+                try:
+                    (gen_errors_dir / f"{path.stem}.poly").write_text(
+                        source, encoding="utf-8"
+                    )
+                    (gen_errors_dir / f"{path.stem}.err").write_text(
+                        str(problem), encoding="utf-8"
+                    )
+                except OSError:
+                    pass
+                continue
+            parsed += 1
+            target = harvested / f"grammarinator_{path.stem}.poly"
+            target.write_text(source, encoding="utf-8")
+            kept += 1
+            verdict = evaluate(source, name="grammarinator", feature="harvested")
+            if verdict.status in BUG_STATUSES and not allowed(verdict, allow):
+                record(
+                    "grammarinator",
+                    source,
+                    verdict,
+                    artifacts=artifacts,
+                    name="grammarinator",
+                    feature="harvested",
+                )
+        except Exception as error:  # noqa: BLE001 - isolate one bad sample
+            generator_errors += 1
+            try:
+                (gen_errors_dir / f"{path.stem}.poly").write_text(
+                    source if "source" in locals() else path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ),
+                    encoding="utf-8",
+                )
+                (gen_errors_dir / f"{path.stem}.err").write_text(
+                    f"{type(error).__name__}: {error}", encoding="utf-8"
+                )
+            except OSError:
+                pass
             continue
-        source = _WRAPPER_HEAD + _indent(body) + _WRAPPER_TAIL
-        # `parse_error` returns "" for a program that parses; the empty string
-        # is falsy, so the check is truthiness, not `is not None`.
-        if fuzz_targets.parse_error(source):
-            continue
-        parsed += 1
-        target = harvested / f"grammarinator_{path.stem}.poly"
-        target.write_text(source, encoding="utf-8")
-        kept += 1
-        verdict = evaluate(source, name="grammarinator", feature="harvested")
-        if verdict.status in BUG_STATUSES and not allowed(verdict, allow):
-            record(
-                "grammarinator",
-                source,
-                verdict,
-                artifacts=artifacts,
-                name="grammarinator",
-                feature="harvested",
-            )
     if not quiet:
-        note = f"grammarinator: {count} generated, {parsed} parsed, {kept} harvested -> {harvested}"
+        note = f"grammarinator: {count} generated, {parsed} parsed, {kept} harvested, {generator_errors} generator errors -> {harvested}"
         _note(note)
     return 0
 
