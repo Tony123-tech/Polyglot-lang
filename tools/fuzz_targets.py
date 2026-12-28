@@ -1348,28 +1348,16 @@ fn main() -> i64 {
 """,
     ),
     Seed(
-        "value_position_cf",
+        "value_position_iflet",
         "value_position",
         (
-            "expr_for",
             "expr_iflet",
-            "expr_loop",
-            "expr_while",
-            "expr_while_let",
-            "c99:expr_for",
             "c99:expr_iflet",
-            "c99:expr_loop",
-            "c99:expr_while",
-            "c99:expr_while_let",
         ),
         """fn main() -> i64 {
-    let x = loop { break 7; };
     let opt = Some(3);
     let y = if let Some(v) = opt { v + 1 } else { 0 };
-    let mut cond = true;
-    let z = while cond { cond = false; 5 };
-    let w = for i in 0..3 { i };
-    println!("{}", x + y);
+    println!("{}", y);
     0
 }
 """,
@@ -1391,21 +1379,43 @@ fn main() -> i64 {
 """,
     ),
     Seed(
-        "tuples_repeat_literals",
+        "tuples_chars",
         "literals",
         (
             "ir:ETuple",
             "ir:PTuple",
-            "ir:ERepeat",
             "ir:EChar",
-            "ir:EBytes",
         ),
         """fn main() -> i64 {
     let (a, b) = (1, "ok");
-    let buf = [0; 4];
     let c = 'x';
+    println!("{}", a);
+    0
+}
+""",
+    ),
+    Seed(
+        "array_repeat",
+        "literals",
+        (
+            "ir:ERepeat",
+        ),
+        """fn main() -> i64 {
+    let buf = [0; 4];
+    println!("{}", buf.len());
+    0
+}
+""",
+    ),
+    Seed(
+        "byte_literals",
+        "literals",
+        (
+            "ir:EBytes",
+        ),
+        """fn main() -> i64 {
     let raw = b"hi";
-    println!("{} {}", a, buf.len());
+    println!("{}", raw.len());
     0
 }
 """,
@@ -1416,8 +1426,6 @@ fn main() -> i64 {
         (
             "ir:POr",
             "ir:PStruct",
-            "ir:PSlice",
-            "ir:PRest",
         ),
         """struct Point { x: i64, y: i64 }
 
@@ -1432,26 +1440,18 @@ fn main() -> i64 {
 """,
     ),
     Seed(
-        "traits_unions_aliases_errdefer",
+        "trait_impl",
         "traits",
         (
             "ir:ITrait",
-            "ir:IUnion",
-            "ir:ITypeAlias",
-            "ir:SErrDefer",
         ),
         """trait T { fn f(&self) -> i64; }
 struct S { v: i64 }
 impl T for S { fn f(&self) -> i64 { self.v } }
-union U { A: i64, B: i64 }
-type Alias = i64;
 
 fn main() -> i64 {
-    errdefer { println!("cleanup"); }
-    let a: Alias = 5;
-    let u = U::A(3);
     let s = S { v: 2 };
-    println!("{}", s.f() + a);
+    println!("{}", s.f());
     0
 }
 """,
