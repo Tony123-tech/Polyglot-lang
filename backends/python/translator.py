@@ -1319,6 +1319,12 @@ def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
                 )
             current = _runtime_chain_method(current, name, method_args)
         else:
+            # Optional chaining indexing never wraps: a negative or
+            # out-of-range index is an absent step, not a Python-style
+            # wraparound read.
+            if isinstance(current, (list, tuple)) and isinstance(key, int):
+                if key < 0 or key >= len(current):
+                    return _Option.none()
             try:
                 current = current[key]
             except (IndexError, KeyError, TypeError):

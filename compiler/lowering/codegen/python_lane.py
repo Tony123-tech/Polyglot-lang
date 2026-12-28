@@ -293,9 +293,12 @@ def _pl_chain(base, steps):
                 )
             current = getattr(current, payload)
         elif kind == "index":
+            if isinstance(current, (list, tuple)) and isinstance(payload, int):
+                if payload < 0 or payload >= len(current):
+                    return _pl_NONE
             try:
                 current = current[payload]
-            except IndexError:
+            except (IndexError, KeyError, TypeError):
                 return _pl_NONE
         else:
             name, args = payload
@@ -544,7 +547,7 @@ class PythonLane(Lane):
         # name -> (mutable, emitted name). A shadowing `let` emits a new name
         # because Python assignment would clobber the outer binding, and the
         # reference language scopes it away.
-        self.scopes: list[dict[str, tuple[bool, str]]] = [{}]
+        self.scopes: list[dict[str, tuple[bool, str, object]]] = [{}]
         self.shadow = 0
 
     # -- naming -----------------------------------------------------------
@@ -745,7 +748,7 @@ class PythonLane(Lane):
         self.fn = fn
         self.defer_stmts = []
         self.err_defer_stmts = []
-        self.scopes = [{p.name: (p.mutable, p.name) for p in fn.params}]
+        self.scopes = [{p.name: (p.mutable, p.name, getattr(p.ty, "text", None)) for p in fn.params}]
         self.shadow = 0
         name = fn.name
         params = [param.name for param in fn.params]
@@ -949,7 +952,7 @@ class PythonLane(Lane):
                 return frame[name][1]
         return name
 
-    def bind(self, name: str, mutable: bool) -> str:
+    def bind(self, name: str, mutable: bool, ty=None) -> str:
         """Record a binding in the innermost frame and return the name to emit.
 
         The name is not rewritten when it shadows another. A block-local `let`
@@ -957,7 +960,7 @@ class PythonLane(Lane):
         reference backend does too, so the two stay comparable; see NOTES.md for
         the divergence this leaves open.
         """
-        self.scopes[-1][name] = (mutable, name)
+        self.scopes[-1][name] = (mutable, name, ty)
         return name
 
     def check_assignable(self, target: irl.Expr, node: irl.Expr) -> None:
@@ -965,7 +968,7 @@ class PythonLane(Lane):
             return
         for frame in reversed(self.scopes):
             if target.name in frame:
-                mutable, _emitted = frame[target.name]
+                mutable, _emitted, _ty = frame[target.name]
                 if mutable:
                     return
                 raise self.refuse(
@@ -973,6 +976,16 @@ class PythonLane(Lane):
                     f"cannot assign to immutable binding `{target.name}`; "
                     f"name the binding `let mut {target.name}`",
                 )
+
+    def binding_type(self, name: str):
+        for frame in reversed(self.scopes):
+            if name in frame:
+                return frame[name][2]
+        return None
+
+    def _is_usize_binding(self, name: str) -> bool:
+        ty = self.binding_type(name)
+        return ty == "usize"
 
     def stmt_let(self, stmt: irl.SLet) -> None:
         if stmt.bang:
@@ -990,7 +1003,13 @@ class PythonLane(Lane):
             self.out.lines(binds)
             return
         if isinstance(stmt.pattern, irl.PIdent):
-            name = self.bind(stmt.pattern.name, stmt.mutable)
+            _ty = stmt.ty.text if getattr(stmt, "ty", None) is not None else None
+            name = self.bind(stmt.pattern.name, stmt.mutable, _ty)
+            if _ty == "usize":
+                self.out.line(
+                    "if not (0 <= " + code + " < (1 << 64)): raise OverflowError("
+                    + "f\"value {" + code + "} does not fit in usize (target width 64-bit)\")"
+                )
             self.out.line(f"{name} = {code}")
             return
         if isinstance(stmt.pattern, irl.PWild):
@@ -1284,11 +1303,30 @@ class PythonLane(Lane):
             return self.expr_binary(expr)
         if kind is irl.EAssign:
             self.check_assignable(expr.target, expr)
-            return f"{self.expr(expr.target)} = {self.expr(expr.value)}"
+            value_code = self.expr(expr.value)
+            target_code = self.expr(expr.target)
+            if isinstance(expr.target, irl.EVar) and self._is_usize_binding(
+                expr.target.name
+            ):
+                self.out.line(
+                    "if not (0 <= " + value_code + " < (1 << 64)): raise OverflowError("
+                    + "f\"value {" + value_code + "} does not fit in usize (target width 64-bit)\")"
+                )
+            return f"{target_code} = {value_code}"
         if kind is irl.ECompoundAssign:
             self.check_assignable(expr.target, expr)
             op = expr.op.rstrip("=")
-            return f"{self.expr(expr.target)} = {self.expr(expr.target)} {op} {self.expr(expr.value)}"
+            target_code = self.expr(expr.target)
+            value_code = self.expr(expr.value)
+            result_code = f"{target_code} {op} {value_code}"
+            if isinstance(expr.target, irl.EVar) and self._is_usize_binding(
+                expr.target.name
+            ):
+                self.out.line(
+                    "if not (0 <= " + result_code + " < (1 << 64)): raise OverflowError("
+                    + "f\"value {" + result_code + "} does not fit in usize (target width 64-bit)\")"
+                )
+            return f"{target_code} = {result_code}"
         if kind is irl.EIf:
             return self.expr_if(expr)
         if kind is irl.EIfLet:
