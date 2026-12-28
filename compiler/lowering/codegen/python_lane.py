@@ -2016,6 +2016,26 @@ class PythonLane(Lane):
                 self.expr(args[1]) if len(args) > 1 else py_string("assertion failed")
             )
             return f"_pl_assert({condition}, {message})"
+        if name == "format":
+            args = expr.args
+            if not args and expr.raw is None:
+                return py_string("")
+            first = args[0] if args else None
+            if isinstance(first, irl.EStr) and len(args) >= 1:
+                text = first.value
+                count = _slot_count(text)
+                for extra in args[1 + count :]:
+                    code = self.expr(extra)
+                    if not self.is_temp(code):
+                        self.out.line(f"_pl_unused = {code}")
+                rendered = [self.expr(arg) for arg in args[1:]]
+                rest = ", ".join(rendered)
+                if count == 0:
+                    return py_string(first.value)
+                return f"_pl_fmt({py_string(text)}, {rest})"
+            if args:
+                return self.expr(args[0])
+            return py_string("")
         if name == "stringify":
             text = expr.raw or ""
             return py_string(text)

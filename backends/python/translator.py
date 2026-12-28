@@ -17675,6 +17675,38 @@ class Translator:
                 m.line,
                 m.col,
             )
+        if m.path == "format":
+            args: list[ast.expr] = [self.translate_expr(a) for a in m.args]
+            if not args:
+                return ast.Constant(value="")
+            fmt = args[0]
+            rest = args[1:]
+            if isinstance(fmt, ast.Constant) and isinstance(fmt.value, str):
+                debug_slots = _debug_argument_positions(fmt.value)
+                rest = [
+                    ast.Call(
+                        func=ast.Name(id="_rust_debug", ctx=ast.Load()),
+                        args=[arg],
+                        keywords=[],
+                    )
+                    if slot in debug_slots
+                    else ast.Call(
+                        func=ast.Name(id="_rust_display", ctx=ast.Load()),
+                        args=[arg],
+                        keywords=[],
+                    )
+                    for slot, arg in enumerate(rest)
+                ]
+                fmt = ast.Constant(
+                    value=_fixed_point_specs(_strip_debug_specs(fmt.value))
+                )
+            if rest:
+                return ast.Call(
+                    func=ast.Name(id="_builtin_format", ctx=ast.Load()),
+                    args=[fmt, ast.List(elts=rest, ctx=ast.Load())],
+                    keywords=[],
+                )
+            return fmt
         if m.path in ("assert", "assert_eq", "assert_ne", "panic"):
             # ``_runtime_assert`` formats the message itself, so the generic
             # print-style ``.format`` rewrite below must not run here.  The
