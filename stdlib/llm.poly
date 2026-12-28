@@ -648,6 +648,9 @@ fn llm_hex_value(ch: String) -> i64 {
 // three places and no trailing zeros, so 700 is `0.7`, 1000 is `1`, and 0 is
 // `0`. This is done by hand because the lanes format floats differently.
 fn render_milli(milli: i64) -> String {
+    if milli == -9223372036854775808 {
+        return "-9223372036854775.808".to_string();
+    }
     if milli == 0 {
         return "0".to_string();
     }
@@ -908,7 +911,11 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
         return Err(LlmError::BadResponse("empty response body".to_string()));
     }
     let failure = find_field(body.clone(), "error".to_string());
-    if failure.is_some() {
+    let has_error = match failure.clone() {
+        Some(value) => value != "null".to_string(),
+        None => false,
+    };
+    if has_error {
         let detail = match find_field(body.clone(), "message".to_string()) {
             Some(message) => message,
             None => body.clone(),
@@ -1135,6 +1142,9 @@ fn http_problem(problem: HttpError) -> LlmError {
 // Build the POST `std:http` should send for this config and these messages.
 // Separated out so a caller can inspect or log it without sending.
 pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest {
+    // Note: std:http has no proxy or connect-timeout fields, so config.proxy()
+    // and config.connect_timeout() are documented here but not applied at the
+    // transport layer today.
     let endpoint = config.endpoint();
     let key = config.key();
     let body = build_chat_request(config.clone(), messages);
@@ -1161,7 +1171,9 @@ pub fn chat_over_http(
         return Err(LlmError::BadRequest("no messages to send".to_string()));
     }
     let built = chat_request(config.clone(), messages);
-    let sent = send_with_retry(built, config.retries() + 1, transport);
+    let retries = config.retries();
+    let attempts = if retries < 0 { 1 } else { retries + 1 };
+    let sent = send_with_retry(built, attempts, transport);
     if sent.is_err() {
         return Err(http_problem(sent.unwrap_err()));
     }
@@ -1296,6 +1308,9 @@ impl LlmProvider for MockProvider {
         messages: Vec<Message>,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
+        if messages.is_empty() {
+            return Err(LlmError::BadRequest("no messages to send".to_string()));
+        }
         Ok(LlmResponse {
             body_text: self.reply_text.clone(),
             model_name: self.model_text.clone(),
@@ -1311,7 +1326,9 @@ impl LlmProvider for MockProvider {
         prompt: String,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
-        self.chat(config, Vec::new(), transport)
+        let mut messages: Vec<Message> = Vec::new();
+        messages.push(Message::user(prompt));
+        self.chat(config, messages, transport)
     }
 }
 
@@ -1345,6 +1362,9 @@ impl LlmProvider for MockLlmProvider {
         messages: Vec<Message>,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
+        if messages.is_empty() {
+            return Err(LlmError::BadRequest("no messages to send".to_string()));
+        }
         Ok(LlmResponse {
             body_text: self.reply_text.clone(),
             model_name: self.model_text.clone(),
@@ -1360,7 +1380,9 @@ impl LlmProvider for MockLlmProvider {
         prompt: String,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
-        self.chat(config, Vec::new(), transport)
+        let mut messages: Vec<Message> = Vec::new();
+        messages.push(Message::user(prompt));
+        self.chat(config, messages, transport)
     }
 }
 
@@ -1423,7 +1445,13 @@ pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmErr
         None => false,
     };
     let delta = match content {
-        Some(value) => value,
+        Some(value) => {
+            if value == "null".to_string() {
+                "".to_string()
+            } else {
+                value
+            }
+        }
         None => "".to_string(),
     };
     let finish_reason = match finish {
@@ -1506,5 +1534,3 @@ pub fn token_estimate(text: String) -> i64 {
 }
 
 // -- http bridge with retry/timeout --------------------------------------
-
-// Override chat_request to apply request timeout from config.

@@ -686,3 +686,93 @@ fn echo_transport(request_value: HttpRequest) -> Result<HttpResponse, HttpError>
 """,
     )
     assert lines == ["ok"]
+
+
+def test_parse_chat_response_treats_null_error_as_success(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    let body = "{\\"choices\\":[{\\"message\\":{\\"content\\":\\"hi\\"},\\"finish_reason\\":\\"stop\\"}],\\"error\\":null}";
+    match parse_chat_response(body.to_string()) {
+        Ok(r) => println!("{}", r.text()),
+        Err(e) => println!("err {}", describe(e)),
+    }""",
+    )
+    assert lines == ["hi"]
+
+
+def test_parse_stream_chunk_maps_null_content_to_empty(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    match parse_stream_chunk("data: {\\"choices\\":[{\\"delta\\":{\\"content\\":null},\\"finish_reason\\":null}]}".to_string()) {
+        Ok(Some(c)) => println!("{}", c.delta()),
+        Ok(None) => println!("none"),
+        Err(e) => println!("err {}", describe(e)),
+    }""",
+    )
+    assert lines == [""]
+
+
+def test_mock_provider_rejects_empty_messages(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """    let p = mock_provider("reply".to_string());
+    let mut messages: Vec<Message> = Vec::new();
+    match p.chat(config, messages, fake) {
+        Ok(_) => println!("unexpected ok"),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+        prelude=_fake_transport(reply="ok"),
+    )
+    assert lines == ["bad request: no messages to send"]
+
+
+def test_mock_provider_complete_returns_reply(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """    let p = mock_provider("reply".to_string());
+    match p.complete(config, "hi".to_string(), fake) {
+        Ok(r) => println!("{}", r.text()),
+        Err(e) => println!("err {}", describe(e)),
+    }""",
+        prelude=_fake_transport(reply="ok"),
+    )
+    assert lines == ["reply"]
+
+
+def test_mock_llm_provider_rejects_empty_messages(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """    let p = mock_llm_provider("reply".to_string());
+    let mut messages: Vec<Message> = Vec::new();
+    match p.chat(config, messages, fake) {
+        Ok(_) => println!("unexpected ok"),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+        prelude=_fake_transport(reply="ok"),
+    )
+    assert lines == ["bad request: no messages to send"]
+
+
+def test_chat_over_http_clamps_negative_retries(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """    let cfg = config.with_retries(-5);
+    let canned = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: "{\\"choices\\":[{\\"message\\":{\\"content\\":\\"ok\\"}}]}".to_string(),
+        })
+    };
+    let sent = chat_over_http(cfg, messages, canned);
+    match sent {
+        Ok(r) => println!("{}", r.text()),
+        Err(e) => println!("err {}", describe(e)),
+    }""",
+        prelude=_fake_transport(reply=_chat_reply("ok")),
+    )
+    assert lines == ["ok"]
