@@ -550,6 +550,8 @@ GRAMMAR = REPO / "tools" / "fuzz_grammar" / "PolyglotStmts.g4"
 GRAMMAR_BUILD = BUILD / "grammarinator"
 
 _WRAPPER_HEAD = """fn main() -> i64 {
+    let mut a: i64 = 1;
+    let mut b: i64 = 2;
     let mut acc: i64 = 0;
 """
 
