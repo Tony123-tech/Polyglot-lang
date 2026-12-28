@@ -1430,7 +1430,7 @@ def run(
         for case in fuzz_targets.iter_cases(seed, cases, weights)
     )
     deadline = None if seconds is None else started + seconds
-    next_progress = started + PROGRESS_SECONDS if deadline is None else None
+    next_progress = started + PROGRESS_SECONDS
     suspects: list[Outcome] = []
     pool = mp.Pool(
         processes=max(1, workers), initializer=_init_worker, initargs=(c99_every,)
@@ -1446,11 +1446,14 @@ def run(
                 report.add(outcome)
                 report.absorb_hits(outcome.hits)
             now = time.perf_counter()
-            if next_progress is not None and now >= next_progress:
-                # An unbounded run can last an hour with nothing on screen.
+            if now >= next_progress:
+                # A run can last an hour with nothing on screen.  The clock is
+                # printed either way; only a bounded run can say what is left.
                 next_progress = now + PROGRESS_SECONDS
+                spent = now - started
+                left = "" if deadline is None else f", {max(0.0, deadline - now):.0f}s left"
                 print(
-                    f"progress: {report.cases}/{cases} cases in {now - started:.0f}s",
+                    f"progress: {report.cases}/{cases} cases in {spent:.0f}s{left}",
                     file=sys.stderr,
                     flush=True,
                 )
