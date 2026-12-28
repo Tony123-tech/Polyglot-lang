@@ -903,12 +903,20 @@ pub fn parse_count(text: String) -> Option<i64> {
 // {"content":…},"finish_reason":…}],"usage":{…}}`, with fields in any order and
 // unknown fields ignored.
 //
-// What it refuses, naming the reason: an empty body, a body that reports an
-// error object (carrying that object's `message`, or the body when there is no
-// message field), and a body with no `content`.
+// What it refuses, naming the reason: an empty body, a body that is not valid
+// JSON, a body that reports an error object (carrying that object's `message`,
+// or a stable sentence when there is no message field), and a body with no
+// `content`.
 pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
     if body.is_empty() {
         return Err(LlmError::BadResponse("empty response body".to_string()));
+    }
+    let checked = json_text::parse(body.clone());
+    if checked.is_err() {
+        return Err(LlmError::BadResponse(format!(
+            "invalid JSON: {}",
+            checked.unwrap_err()
+        )));
     }
     let failure = find_field(body.clone(), "error".to_string());
     let has_error = match failure.clone() {
@@ -918,7 +926,7 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
     if has_error {
         let detail = match find_field(body.clone(), "message".to_string()) {
             Some(message) => message,
-            None => body.clone(),
+            None => "the endpoint returned an error object with no message".to_string(),
         };
         return Err(LlmError::BadResponse(detail));
     }
@@ -1062,6 +1070,9 @@ pub fn chat_json(
     }
     let reply = reply.unwrap();
     let text = reply.text();
+    if text.is_empty() {
+        return Err(LlmError::BadResponse("empty response body".to_string()));
+    }
     let candidate = first_json_object(text);
     if candidate.is_none() {
         return Err(LlmError::BadResponse(
@@ -1104,6 +1115,9 @@ pub fn chat_with_system(
 }
 
 // A one-line rendering of an error, for a caller that only has println!.
+// Each failure category has a stable reason string behind its variant prefix:
+// timeout, network failure, invalid JSON, malformed response, empty response,
+// retry exhaustion and unsupported features stay distinct in any lane.
 pub fn describe(problem: LlmError) -> String {
     match problem {
         LlmError::Transport(reason) => format!("transport: {}", reason),
@@ -1134,7 +1148,9 @@ fn http_problem(problem: HttpError) -> LlmError {
         HttpError::Transport(reason) => LlmError::Transport(reason),
         HttpError::Timeout => LlmError::Transport("the request timed out".to_string()),
         HttpError::UnsupportedBackend => {
-            LlmError::Transport("this backend has no http transport".to_string())
+            LlmError::Transport(
+                "unsupported feature: this backend has no http transport".to_string(),
+            )
         }
     }
 }
@@ -1450,6 +1466,13 @@ pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmErr
     }
     if payload.is_empty() {
         return Ok(None);
+    }
+    let checked = json_text::parse(payload.clone());
+    if checked.is_err() {
+        return Err(LlmError::BadResponse(format!(
+            "invalid JSON in stream chunk: {}",
+            checked.unwrap_err()
+        )));
     }
     let content = find_field(payload.clone(), "content".to_string());
     let finish = find_field(payload.clone(), "finish_reason".to_string());

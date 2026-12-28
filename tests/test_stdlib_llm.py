@@ -776,3 +776,123 @@ def test_chat_over_http_clamps_negative_retries(tmp_path: Path):
         prelude=_fake_transport(reply=_chat_reply("ok")),
     )
     assert lines == ["ok"]
+
+
+# ---------------------------------------------------------------------------
+# Structured error categories
+# ---------------------------------------------------------------------------
+
+
+def test_timeout_failure_has_a_stable_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    fn slow(body: String) -> Result<String, String> {
+        Err("the request timed out".to_string())
+    }
+    let cfg = LlmConfig::new("e".to_string(), "m".to_string());
+    match complete(cfg, "hi".to_string(), slow) {
+        Ok(r) => println!("unexpected {}", r.text()),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+    )
+    assert lines == ["transport: the request timed out"]
+
+
+def test_network_failure_keeps_the_transport_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    fn resets(body: String) -> Result<String, String> {
+        Err("connection reset by peer".to_string())
+    }
+    let cfg = LlmConfig::new("e".to_string(), "m".to_string());
+    match complete(cfg, "hi".to_string(), resets) {
+        Ok(r) => println!("unexpected {}", r.text()),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+    )
+    assert lines == ["transport: connection reset by peer"]
+
+
+def test_invalid_json_body_has_a_stable_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    match parse_chat_response("{\\"choices\\":[".to_string()) {
+        Ok(r) => println!("unexpected {}", r.text()),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+    )
+    assert lines[0].startswith("bad response: invalid JSON: ")
+    assert "json: offset" in lines[0]
+
+
+def test_invalid_json_stream_chunk_has_a_stable_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    match parse_stream_chunk("data: {\\"choices\\":[".to_string()) {
+        Ok(_) => println!("unexpected chunk"),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+    )
+    assert lines[0].startswith("bad response: invalid JSON in stream chunk: ")
+    assert "json: offset" in lines[0]
+
+
+def test_malformed_response_without_content_has_a_stable_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    match parse_chat_response("{\\"choices\\":[{\\"message\\":{}}]}".to_string()) {
+        Ok(r) => println!("unexpected {}", r.text()),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+    )
+    assert lines == ["bad response: response carries no content"]
+
+
+def test_error_object_without_a_message_has_a_stable_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        """    let body = "{\\"error\\":{\\"type\\":\\"server_error\\"}}";
+    match parse_chat_response(body.to_string()) {
+        Ok(r) => println!("unexpected {}", r.text()),
+        Err(e) => println!("{}", describe(e)),
+    }""",
+    )
+    assert lines == [
+        "bad response: the endpoint returned an error object with no message"
+    ]
+
+
+def test_chat_json_reports_an_empty_model_reply_as_an_empty_response(
+    tmp_path: Path,
+):
+    lines = _run(
+        tmp_path,
+        CHAT_JSON_CALL
+        + """
+    match chat_json(cfg, msgs, fake) {
+        Ok(value) => println!("unexpected {}", stringify(value)),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+        prelude=_fake_transport(_chat_reply("")),
+    )
+    assert lines == ["bad response: empty response body"]
+
+
+def test_unsupported_http_backend_has_a_stable_reason(tmp_path: Path):
+    lines = _run(
+        tmp_path,
+        LLM_CONFIG
+        + """
+    let offline = |r: HttpRequest| -> Result<HttpResponse, HttpError> {
+        Err(HttpError::UnsupportedBackend)
+    };
+    match chat_over_http(config, messages, offline) {
+        Ok(response) => println!("unexpected {}", response.text()),
+        Err(problem) => println!("{}", describe(problem)),
+    }
+""",
+    )
+    assert lines == [
+        "transport: unsupported feature: this backend has no http transport"
+    ]
