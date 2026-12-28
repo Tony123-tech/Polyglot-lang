@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import fuzz_engines, fuzz_targets
+from tools import fuzz_corpus, fuzz_engines, fuzz_targets
 
 pytestmark = pytest.mark.core_only
 
@@ -263,3 +263,67 @@ def test_an_unbounded_hypofuzz_run_says_it_has_no_case_target(
     fuzz_engines.run("hypofuzz", seconds=None, artifacts=Path("/tmp/x"))
     assert budgets == [fuzz_engines.UNBOUNDED_FALLBACK_SECONDS]
     assert "no case target" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Grammarinator feeds the corpus it claims to feed
+# ---------------------------------------------------------------------------
+
+
+class _Done:
+    returncode = 0
+    stdout = ""
+    stderr = ""
+
+
+def test_grammarinator_harvests_into_the_directory_the_campaign_reads(
+    tmp_path, monkeypatch
+) -> None:
+    """A seed written anywhere else is a seed the next run never mutates.
+
+    `grammarinator_main` used to keep what it parsed in `build/fuzz/harvested`
+    while `fuzz_corpus.corpus_dir` points at `build/fuzz/corpus`, so the closed
+    loop needed a human running `--corpus-dir` between batches.
+    """
+    repo = tmp_path / "repo"
+    build = repo / "build" / "fuzz"
+    grammar_build = build / "grammarinator"
+    processed = grammar_build / "gen"
+    raw = grammar_build / "raw"
+
+    monkeypatch.setattr(fuzz_engines, "REPO", repo)
+    monkeypatch.setattr(fuzz_engines, "BUILD", build)
+    monkeypatch.setattr(fuzz_engines, "GRAMMAR_BUILD", grammar_build)
+    monkeypatch.setattr(fuzz_engines, "which", lambda tool: "/bin/true")
+    monkeypatch.setattr(
+        fuzz_engines,
+        "evaluate",
+        lambda *a, **k: type("V", (), {"status": "agree", "extra": {}})(),
+    )
+
+    def fake_run(command, *, timeout, extra_env=None):
+        argv = [str(part) for part in command]
+        # `which` is stubbed, so the tool name is gone; the flags identify the
+        # call instead.
+        if "--sys-path" not in argv:
+            processed.mkdir(parents=True, exist_ok=True)
+            (processed / "ProgramGenerator.py").write_text("x = 1\n")
+            return _Done()
+        else:
+            raw.mkdir(parents=True, exist_ok=True)
+            (raw / "case_0.poly").write_text("let x: i64 = 1;\n")
+            return _Done()
+        raise AssertionError(f"unexpected command: {argv}")
+
+    monkeypatch.setattr(fuzz_engines, "_run", fake_run)
+
+    code = fuzz_engines.grammarinator_main(
+        seconds=30.0, count=1, artifacts=tmp_path / "art", quiet=True
+    )
+
+    assert code == 0
+    corpus = fuzz_corpus.corpus_dir(repo)
+    kept = sorted(corpus.glob("grammarinator_*.poly"))
+    assert len(kept) == 1, f"nothing harvested into {corpus}"
+    assert "let x: i64 = 1;" in kept[0].read_text()
+    assert not (build / "harvested").exists()

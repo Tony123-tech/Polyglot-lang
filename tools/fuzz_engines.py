@@ -52,7 +52,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tools import fuzz_artifacts, fuzz_state, fuzz_targets
+from tools import fuzz_artifacts, fuzz_corpus, fuzz_state, fuzz_targets
 
 REPO = Path(__file__).resolve().parent.parent
 BUILD = REPO / "build" / "fuzz"
@@ -550,6 +550,11 @@ def split_arguments(argv: Sequence[str]) -> tuple[Path, float, list[str]]:
 # Grammarinator
 # ---------------------------------------------------------------------------
 
+#: One batch may not displace the whole corpus.  `build/fuzz/corpus` is capped
+#: at `CORPUS_CAP` (256) and prunes the oldest, so a 400-case batch that kept
+#: every parseable program would evict every seed the campaign had earned.
+HARVEST_BATCH_CAP = 64
+
 GRAMMAR = REPO / "tools" / "fuzz_grammar" / "PolyglotStmts.g4"
 GRAMMAR_BUILD = BUILD / "grammarinator"
 
@@ -575,9 +580,11 @@ def grammarinator_main(
 
     Grammarinator is used as a seed factory, not an oracle: a generated program
     is parsed, and only a parseable one is worth anything to the campaign.  The
-    kept programs are written to ``build/fuzz/harvested/`` — the directory the
-    in-house campaign already draws from — so the output is corpus, not a
-    parallel format.
+    kept programs are harvested through :func:`tools.fuzz_corpus.harvest` into
+    ``build/fuzz/corpus`` — the directory the in-house campaign already draws
+    from.  Writing them to a private ``build/fuzz/harvested`` instead, as this
+    function used to, meant the seeds had to be carried into the next run by
+    hand with ``--corpus-dir``: a grammar generator with no closed loop.
     """
     GRAMMAR_BUILD.mkdir(parents=True, exist_ok=True)
     processed = GRAMMAR_BUILD / "gen"
@@ -639,12 +646,13 @@ def grammarinator_main(
         )
         return 1
     allow = load_allow()
-    harvested = BUILD / "harvested"
+    harvested = fuzz_corpus.corpus_dir(REPO)
     harvested.mkdir(parents=True, exist_ok=True)
     gen_errors_dir = BUILD / "generator_errors"
     gen_errors_dir.mkdir(parents=True, exist_ok=True)
     kept = 0
     parsed = 0
+    over_cap = 0
     generator_errors = 0
     for path in sorted(raw.glob("case_*.poly")):
         try:
@@ -668,9 +676,16 @@ def grammarinator_main(
                     pass
                 continue
             parsed += 1
-            target = harvested / f"grammarinator_{path.stem}.poly"
-            target.write_text(source, encoding="utf-8")
-            kept += 1
+            # Content-addressed stamp: the same program generated twice is one
+            # seed, and a different program generated under the same file name
+            # is not silently dropped as a duplicate.
+            if kept < HARVEST_BATCH_CAP:
+                fuzz_corpus.harvest(
+                    REPO, source, f"grammarinator_{_digest(source)}"
+                )
+                kept += 1
+            else:
+                over_cap += 1
             verdict = evaluate(source, name="grammarinator", feature="harvested")
             if verdict.status in BUG_STATUSES and not allowed(verdict, allow):
                 record(
@@ -697,9 +712,19 @@ def grammarinator_main(
                 pass
             continue
     if not quiet:
-        note = f"grammarinator: {count} generated, {parsed} parsed, {kept} harvested, {generator_errors} generator errors -> {harvested}"
+        note = (
+            f"grammarinator: {count} generated, {parsed} parsed, {kept} harvested"
+            f" -> {harvested}"
+        )
+        if over_cap:
+            note += f", {over_cap} over the {HARVEST_BATCH_CAP}-seed batch cap"
+        note += f", {generator_errors} generator errors"
         _note(note)
     return 0
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
 def _indent(body: str) -> str:

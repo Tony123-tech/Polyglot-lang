@@ -340,7 +340,10 @@ agreed, and the report says so in its own line under the coverage table.
 
 Deep mode pays the C build on every `--every`-th clean case (default 8) and
 `--sanitize` adds ASan/UBSan to the build, which reports `sanitizer_fail` for
-memory errors. A leak-only report is `leak_expected`, not a bug: the shared C
+memory errors.  The sanitizers are opt-in per build (`_cc_build(sanitize=True)`),
+not a default that every build inherits: layer 4 rebuilds the C lane at `-O2`
+to ask a different question, and a LeakSanitizer exit code on the lane's known
+leaks would end that comparison before it compared anything. A leak-only report is `leak_expected`, not a bug: the shared C
 lane does not free its heap allocations yet, so every `Vec` or `String` it
 builds leaks, and counting those would drown the real errors. `c99_build`
 means the lane emitted C that does not compile, and is always a candidate. Zig
@@ -412,7 +415,7 @@ make fuzz-hypofuzz
 | `hypothesis` | draws from a strategy, then shrinks the failure | a program nobody wrote: arithmetic over `i64`, format strings, generator draws |
 | `hypofuzz` | the same properties, scheduled by coverage | long unattended runs; it decides which property to spend the next minute on |
 | `atheris` | libFuzzer over *decisions*, coverage-guided | reaching combinations of mutations the campaign samples in a fixed order |
-| `grammarinator` | an ANTLR grammar, generated structurally | statement shapes, harvested into the campaign's own corpus |
+| `grammarinator` | an ANTLR grammar, generated structurally | statement shapes, harvested into `build/fuzz/corpus` so the next in-house run mutates them without `--corpus-dir` |
 | `schemathesis` | OpenAPI/GraphQL schemas | an HTTP surface, if one exists; refused otherwise |
 
 Three design decisions are worth stating, because each of them was a bug first.

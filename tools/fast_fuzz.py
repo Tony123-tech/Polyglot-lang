@@ -1604,7 +1604,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         "--corpus-dir",
         type=Path,
         metavar="DIR",
-        help="evaluate all .poly files in a directory (e.g. build/fuzz/harvested)",
+        help="evaluate all .poly files in a directory (e.g. build/fuzz/corpus)",
     )
     parser.add_argument(
         "--replay",
