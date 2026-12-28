@@ -512,3 +512,60 @@ def test_two_failures_are_compared_by_exception_class(
     lane_detail: str, reference_detail: str, expected: str | None
 ) -> None:
     assert fast_fuzz._panic_verdict(lane_detail, reference_detail) == expected
+
+
+@pytest.mark.parametrize(
+    ("seconds", "keep_going", "expected"),
+    [
+        # No flag, no budget: the five-minute default still bounds the run.
+        (None, False, fast_fuzz.DEFAULT_SECONDS),
+        # `--keep-going` alone: only `--cases` ends the run.
+        (None, True, None),
+        # An explicit budget always wins, so a bounded run stays bounded.
+        (30.0, False, 30.0),
+        (30.0, True, 30.0),
+    ],
+)
+def test_keep_going_drops_only_the_default_budget(
+    seconds: float | None, keep_going: bool, expected: float | None
+) -> None:
+    """A 100000-case run that ended at 5760 cases was stopped by a 300 s
+    default nobody asked for; `--keep-going` makes `--cases` the only limit."""
+    assert fast_fuzz.resolve_budget(seconds, keep_going) == expected
+
+
+def test_a_run_without_a_budget_finishes_every_case_it_was_given(tmp_path) -> None:
+    """`seconds=None` means no deadline; the loop still ends on the count."""
+    report = fast_fuzz.run(
+        cases=4,
+        seconds=None,
+        workers=1,
+        seed=1,
+        allow_path=fast_fuzz.REPO / "tools" / "fuzz_allow.json",
+        artifacts=tmp_path,
+        cache_path=tmp_path / "coverage.json",
+    )
+    assert report.cases == 4
+
+
+def test_a_bounded_run_still_reports_progress(tmp_path, monkeypatch, capsys) -> None:
+    """An hour-long run with `--seconds 3600` must not be a silent screen.
+
+    The progress line used to be gated on `deadline is None`, so exactly the
+    runs long enough to need it — a timed hour, not an unbounded count — said
+    nothing at all until the summary.
+    """
+    monkeypatch.setattr(fast_fuzz, "PROGRESS_SECONDS", 0.0)
+    report = fast_fuzz.run(
+        cases=4,
+        seconds=600.0,
+        workers=1,
+        seed=1,
+        allow_path=fast_fuzz.REPO / "tools" / "fuzz_allow.json",
+        artifacts=tmp_path,
+        cache_path=tmp_path / "coverage.json",
+    )
+    err = capsys.readouterr().err
+    assert report.cases == 4
+    assert "progress:" in err
+    assert "s left" in err

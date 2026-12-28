@@ -52,7 +52,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tools import fuzz_artifacts, fuzz_state, fuzz_targets
+from tools import fuzz_artifacts, fuzz_corpus, fuzz_state, fuzz_targets
 
 REPO = Path(__file__).resolve().parent.parent
 BUILD = REPO / "build" / "fuzz"
@@ -81,15 +81,19 @@ def safe_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def _apply_resource_limits(timeout: float) -> None:
+def _apply_resource_limits(timeout: float | None) -> None:
     """Best-effort resource limits for a forked fuzz child."""
-    try:
-        resource.setrlimit(
-            resource.RLIMIT_CPU,
-            (max(1, int(timeout) + 30), max(2, int(timeout) + 60)),
-        )
-    except (OSError, ValueError):
-        pass
+    if timeout is not None:
+        # A CPU limit is what turns a wedged child into a return; with no time
+        # budget the run is bounded by its case count instead, so the limit is
+        # left off rather than set to an arbitrary number.
+        try:
+            resource.setrlimit(
+                resource.RLIMIT_CPU,
+                (max(1, int(timeout) + 30), max(2, int(timeout) + 60)),
+            )
+        except (OSError, ValueError):
+            pass
     try:
         resource.setrlimit(
             resource.RLIMIT_AS,
@@ -546,6 +550,11 @@ def split_arguments(argv: Sequence[str]) -> tuple[Path, float, list[str]]:
 # Grammarinator
 # ---------------------------------------------------------------------------
 
+#: One batch may not displace the whole corpus.  `build/fuzz/corpus` is capped
+#: at `CORPUS_CAP` (256) and prunes the oldest, so a 400-case batch that kept
+#: every parseable program would evict every seed the campaign had earned.
+HARVEST_BATCH_CAP = 64
+
 GRAMMAR = REPO / "tools" / "fuzz_grammar" / "PolyglotStmts.g4"
 GRAMMAR_BUILD = BUILD / "grammarinator"
 
@@ -562,7 +571,7 @@ _WRAPPER_TAIL = """    acc
 
 def grammarinator_main(
     *,
-    seconds: float,
+    seconds: float | None,
     count: int,
     artifacts: Path,
     quiet: bool = False,
@@ -571,9 +580,11 @@ def grammarinator_main(
 
     Grammarinator is used as a seed factory, not an oracle: a generated program
     is parsed, and only a parseable one is worth anything to the campaign.  The
-    kept programs are written to ``build/fuzz/harvested/`` — the directory the
-    in-house campaign already draws from — so the output is corpus, not a
-    parallel format.
+    kept programs are harvested through :func:`tools.fuzz_corpus.harvest` into
+    ``build/fuzz/corpus`` — the directory the in-house campaign already draws
+    from.  Writing them to a private ``build/fuzz/harvested`` instead, as this
+    function used to, meant the seeds had to be carried into the next run by
+    hand with ``--corpus-dir``: a grammar generator with no closed loop.
     """
     GRAMMAR_BUILD.mkdir(parents=True, exist_ok=True)
     processed = GRAMMAR_BUILD / "gen"
@@ -586,7 +597,7 @@ def grammarinator_main(
             str(processed),
             "--no-actions",
         ],
-        timeout=max(60.0, seconds),
+        timeout=None if seconds is None else max(60.0, seconds),
     )
     if log.returncode != 0:
         _note(
@@ -627,7 +638,7 @@ def grammarinator_main(
             "-n",
             str(count),
         ],
-        timeout=max(60.0, seconds),
+        timeout=None if seconds is None else max(60.0, seconds),
     )
     if generated.returncode != 0:
         _note(
@@ -635,12 +646,13 @@ def grammarinator_main(
         )
         return 1
     allow = load_allow()
-    harvested = BUILD / "harvested"
+    harvested = fuzz_corpus.corpus_dir(REPO)
     harvested.mkdir(parents=True, exist_ok=True)
     gen_errors_dir = BUILD / "generator_errors"
     gen_errors_dir.mkdir(parents=True, exist_ok=True)
     kept = 0
     parsed = 0
+    over_cap = 0
     generator_errors = 0
     for path in sorted(raw.glob("case_*.poly")):
         try:
@@ -664,9 +676,16 @@ def grammarinator_main(
                     pass
                 continue
             parsed += 1
-            target = harvested / f"grammarinator_{path.stem}.poly"
-            target.write_text(source, encoding="utf-8")
-            kept += 1
+            # Content-addressed stamp: the same program generated twice is one
+            # seed, and a different program generated under the same file name
+            # is not silently dropped as a duplicate.
+            if kept < HARVEST_BATCH_CAP:
+                fuzz_corpus.harvest(
+                    REPO, source, f"grammarinator_{_digest(source)}"
+                )
+                kept += 1
+            else:
+                over_cap += 1
             verdict = evaluate(source, name="grammarinator", feature="harvested")
             if verdict.status in BUG_STATUSES and not allowed(verdict, allow):
                 record(
@@ -693,9 +712,19 @@ def grammarinator_main(
                 pass
             continue
     if not quiet:
-        note = f"grammarinator: {count} generated, {parsed} parsed, {kept} harvested, {generator_errors} generator errors -> {harvested}"
+        note = (
+            f"grammarinator: {count} generated, {parsed} parsed, {kept} harvested"
+            f" -> {harvested}"
+        )
+        if over_cap:
+            note += f", {over_cap} over the {HARVEST_BATCH_CAP}-seed batch cap"
+        note += f", {generator_errors} generator errors"
         _note(note)
     return 0
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
 def _indent(body: str) -> str:
@@ -707,10 +736,15 @@ def _indent(body: str) -> str:
 def _run(
     command: Sequence[str],
     *,
-    timeout: float,
+    timeout: float | None,
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run one subprocess with a timeout, safe env and output cap."""
+    """Run one subprocess with a timeout, safe env and output cap.
+
+    ``timeout=None`` waits for the child to finish on its own: the tool's own
+    ``--runs``/``-n`` count is then the only bound, which is what
+    ``--keep-going`` means for a backend that cannot be given a case target.
+    """
     env = safe_env(extra_env)
     process = subprocess.Popen(
         list(command),
@@ -747,7 +781,7 @@ def _run(
 
 def hypothesis_main(
     *,
-    seconds: float,
+    seconds: float | None,
     seed: int,
     artifacts: Path,
     max_examples: int,
@@ -774,7 +808,10 @@ def hypothesis_main(
         "--hypothesis-profile=fuzz",
     ]
     env = {"POLYGLOT_FUZZ_EXAMPLES": str(max_examples)} if max_examples else {}
-    result = _run(command, timeout=max(seconds, 60.0) * 4, extra_env=env)
+    # Hypothesis ends on its own example count, so `--keep-going` hands it no
+    # subprocess deadline at all instead of a 300 s one it never asked for.
+    timeout = None if seconds is None else max(seconds, 60.0) * 4
+    result = _run(command, timeout=timeout, extra_env=env)
     if not quiet:
         _note(f"hypothesis: exit {result.returncode}")
         tail = (result.stdout + result.stderr).strip().splitlines()[-12:]
@@ -897,7 +934,7 @@ def _run_bounded(
 def schemathesis_main(
     *,
     schema: Path | None,
-    seconds: float,
+    seconds: float | None,
     artifacts: Path,
     max_examples: int,
     quiet: bool = False,
@@ -921,9 +958,13 @@ def schemathesis_main(
         "--max-examples",
         str(max_examples or 50),
         "--request-timeout",
-        str(int(max(1.0, seconds))),
+        # This is a per-request timeout, not a run budget, so an unbounded run
+        # still needs a number here.
+        str(int(max(1.0, 30.0 if seconds is None else seconds))),
     ]
-    result = _run(command, timeout=max(seconds, 60.0) * 4)
+    result = _run(
+        command, timeout=None if seconds is None else max(seconds, 60.0) * 4
+    )
     notes = artifacts / "schemathesis"
     notes.mkdir(parents=True, exist_ok=True)
     (notes / "run.txt").write_text(
@@ -940,10 +981,16 @@ def schemathesis_main(
 # ---------------------------------------------------------------------------
 
 
+#: What a backend that can only be stopped by a wall clock gets when
+#: `--keep-going` removed the budget. Large enough that the case target ends
+#: the run first, small enough that a wedged tool still comes back.
+UNBOUNDED_FALLBACK_SECONDS = 3600.0
+
+
 def run(
     backend: str,
     *,
-    seconds: float = 60.0,
+    seconds: float | None = 60.0,
     seed: int = 1,
     artifacts: Path = BUILD,
     harvest: int = 100,
@@ -951,7 +998,13 @@ def run(
     max_examples: int = 0,
     quiet: bool = False,
 ) -> int:
-    """Run one backend, or report why it cannot run."""
+    """Run one backend, or report why it cannot run.
+
+    ``seconds=None`` is `--keep-going`: no time budget, so the backend's own
+    case target (``--cases`` as ``-runs``/examples, or ``-n`` programs for
+    grammarinator) decides when the run ends. A backend with no count of its
+    own says so and falls back to :data:`UNBOUNDED_FALLBACK_SECONDS`.
+    """
     reason = availability(backend)
     if reason is not None:
         _note(f"{backend}: skipped: {reason}")
@@ -966,13 +1019,30 @@ def run(
             quiet=quiet,
         )
     if backend == "hypofuzz":
+        if seconds is None:
+            # HypoFuzz has no case target to honour: it schedules forever and is
+            # stopped by the clock alone. Saying so beats silently capping again.
+            _note(
+                f"hypofuzz: no case target; falling back to "
+                f"{UNBOUNDED_FALLBACK_SECONDS:.0f}s instead of --keep-going"
+            )
+            seconds = UNBOUNDED_FALLBACK_SECONDS
         return hypofuzz_main(
             seconds=seconds, seed=seed, artifacts=artifacts, quiet=quiet
         )
     if backend == "atheris":
+        # libFuzzer's own `-runs=N` is the count `--cases` maps onto; without a
+        # budget the time flag is omitted instead of defaulting to 300 s.
+        runs = (
+            ["-runs=" + str(max_examples)]
+            if seconds is None and max_examples
+            else []
+        )
+        time_flag = [] if seconds is None else [f"-max_total_time={int(max(1.0, seconds))}"]
         return atheris_main(
             [
-                f"-max_total_time={int(max(1.0, seconds))}",
+                *time_flag,
+                *runs,
                 "-rss_limit_mb=2048",
                 "--artifacts",
                 str(artifacts),

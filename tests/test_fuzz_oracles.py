@@ -212,3 +212,47 @@ def test_an_unknown_emit_lane_is_recorded_not_raised():
     assert asked.status == plain.status
     assert asked.extra["emit"][0].startswith("nope: ")
     assert asked.emit_hits == ()
+
+
+def test_the_c_compiler_is_not_sanitized_unless_asked(tmp_path, monkeypatch):
+    """A plain C build must stay a plain C build.
+
+    `_cc_build` appended `-fsanitize=address,undefined` on its own, so every
+    build was sanitized — including the `-O2` comparison in `_opt_run`, whose
+    LeakSanitizer exit code on the lane's known leaks ended the comparison
+    before it ran.
+    """
+    monkeypatch.setattr(fuzz_oracles, "_cc_cache_dir", lambda: tmp_path)
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(list(argv))
+
+        class Done:
+            returncode = 1
+            stderr = "error: deliberate"
+
+        return Done()
+
+    monkeypatch.setattr(fuzz_oracles.subprocess, "run", fake_run)
+    fuzz_oracles._cc_build(["cc", "-std=gnu11", "-w", "-O2"], "int main(void){return 0;}")
+    assert seen, "the compiler was never invoked"
+    assert not any("-fsanitize=address,undefined" in arg for arg in seen[0])
+
+
+def test_sanitize_asks_the_compiler_for_the_sanitizers(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_oracles, "_cc_cache_dir", lambda: tmp_path)
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(list(argv))
+
+        class Done:
+            returncode = 1
+            stderr = "error: deliberate"
+
+        return Done()
+
+    monkeypatch.setattr(fuzz_oracles.subprocess, "run", fake_run)
+    fuzz_oracles._cc_build(["cc", "-std=gnu11", "-w"], "int main(void){return 0;}", sanitize=True)
+    assert "-fsanitize=address,undefined" in seen[0]

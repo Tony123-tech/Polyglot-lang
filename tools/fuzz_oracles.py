@@ -717,10 +717,9 @@ def _deep(
     if cc is None:
         verdict.extra["c99"] = "no C compiler"
         return verdict
-    flags = [cc, "-std=gnu11", "-w"]
-    if sanitize:
-        flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
-    binary, failure = _cc_build(flags, c_text)
+    binary, failure = _cc_build(
+        [cc, "-std=gnu11", "-w"], c_text, sanitize=sanitize
+    )
     if binary is None:
         verdict.extra["c99"] = _cc_error(failure)
         if sanitize:
@@ -868,6 +867,10 @@ def _opt_run(
         c_text = driver.emit(module, "c99", source_name=f"fuzz_{index}_opt.c")
     except (NotLowered, BaseException):
         return verdict
+    # `-O2` answers a different question — "does the optimised build disagree
+    # with the `-O0` one?" — and a sanitizer only adds noise to it: LeakSanitizer
+    # exits non-zero on the shared lane's known leaks, which would end the
+    # comparison before it ran.
     binary, _failure = _cc_build([cc, "-std=gnu11", "-w", "-O2"], c_text)
     if binary is None:
         return verdict
@@ -916,10 +919,20 @@ def _cc_trim(root: Path) -> None:
         return
 
 
-def _cc_build(flags: list[str], text: str) -> tuple[Path | None, str]:
-    """Compile *text* once, keyed by flags and content. Returns (binary, stderr)."""
+def _cc_build(
+    flags: list[str], text: str, *, sanitize: bool = False
+) -> tuple[Path | None, str]:
+    """Compile *text* once, keyed by flags and content. Returns (binary, stderr).
+
+    ``sanitize`` is opt-in, and it is opt-in per call site rather than per
+    build: the sanitizers were once appended unconditionally, which quietly put
+    every C build — including the ``-O2`` comparison, whose whole point is a
+    plain optimised binary — behind ASan/UBSan. That cost a slower compile and,
+    worse, a LeakSanitizer exit code that made ``_opt_run`` return before it
+    compared anything.
+    """
     flags = list(flags)
-    if "-fsanitize=address,undefined" not in flags:
+    if sanitize and "-fsanitize=address,undefined" not in flags:
         flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
     root = _cc_cache_dir()
     key = hashlib.sha256(("\0".join(flags) + "\n" + text).encode("utf-8")).hexdigest()

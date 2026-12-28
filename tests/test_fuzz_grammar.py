@@ -76,12 +76,20 @@ def test_structural_mutations_keep_the_program_grammatical():
 
 
 def test_the_structural_half_of_the_chooser_is_half():
+    """The share is `STRUCTURAL_SHARE`, measured with room for sampling error.
+
+    The old bound was `0.3 < share < 0.7` against an expected share of exactly
+    0.7 over 200 draws: a coin flip, and it failed on whichever seed made the
+    count land at 148 instead of 139.  The tolerance is now four standard
+    deviations of the binomial over 800 draws.
+    """
     picks = [
         fuzz_targets._choose_mutations(random.Random(f"pick:{n}"), limit=1)[0]
-        for n in range(200)
+        for n in range(800)
     ]
     share = sum(1 for name in picks if name in fuzz_targets._STRUCTURAL) / len(picks)
-    assert 0.3 < share < 0.7
+    sd = (fuzz_targets.STRUCTURAL_SHARE * (1 - fuzz_targets.STRUCTURAL_SHARE) / len(picks)) ** 0.5
+    assert abs(share - fuzz_targets.STRUCTURAL_SHARE) < 4 * sd, f"share {share:.3f}"
 
 
 def test_a_mutated_template_stays_parseable(tmp_path: Path):
