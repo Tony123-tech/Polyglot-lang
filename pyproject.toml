@@ -26,6 +26,7 @@ dev = [
     "pytest-xdist>=3.0",
     "ruff>=0.8",
     "testcost>=0.1.0",
+    "grammarinator"
 ]
 wasm = [
     "wasmtime>=20.0",
