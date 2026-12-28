@@ -1496,8 +1496,9 @@ _STRUCTURAL: tuple[str, ...] = (
     "add_enum_match",
     "generator_break",
 )
-#: Half the cases get one structural change before the lexical havoc pass.
-STRUCTURAL_SHARE = 0.5
+#: Most cases get a structural change before the lexical havoc pass, so coverage
+#: of structured constructs (enums, while-let, iterators, methods) keeps growing.
+STRUCTURAL_SHARE = 0.7
 
 _FN_HEAD = re.compile(r"\bfn\s+[A-Za-z_]\w*\s*\([^)]*\)[^{;]*\{")
 
