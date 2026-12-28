@@ -1314,7 +1314,11 @@ def run(
     weights = [
         float(guide.weight_for(seed_item.expects)) for seed_item in fuzz_targets.SEEDS
     ]
+    import fuzz_oracles
+
     started = time.perf_counter()
+    import fuzz_oracles
+
     report = Report()
     report.host = _host(workers)
     specs = (
@@ -1345,6 +1349,54 @@ def run(
         report.add(verdict)
     report.elapsed = time.perf_counter() - started
     return report
+
+
+def evaluate_corpus(
+    corpus_dir: Path,
+    *,
+    allow_path: Path | None = None,
+    artifacts: Path | None = None,
+    cache_path: Path | None = None,
+    c99_every: int = 1,
+    minimize: bool = False,
+    emit_json: bool = False,
+) -> int:
+    started = time.perf_counter()
+    report = Report()
+    files = sorted(corpus_dir.glob("*.poly"))
+    if not files:
+        print(f"no .poly files under {corpus_dir}")
+        return 1
+    for i, path in enumerate(files):
+        src = path.read_text(encoding="utf-8")
+        deep = c99_every > 0 and (i % c99_every == 0)
+        verdict = fuzz_oracles.evaluate(
+            i,
+            src,
+            name=path.stem,
+            feature="corpus",
+            deep=deep,
+            sanitize=True,
+        )
+        report.add(verdict)
+        report.absorb_hits(verdict.hits)
+    report.elapsed = time.perf_counter() - started
+    allow = _load_allow(allow_path)
+    report.expected_kinds(allow)
+    report_path = _write_artifacts(report, artifacts, minimize=minimize)
+    guide = fuzz_cache.load(cache_path, repo=REPO)
+    fuzz_cache.merge_hits(guide, report.hits, report.cases)
+    fuzz_cache.save(guide, cache_path)
+    print(report.summary())
+    print(
+        f"coverage: {len(guide.hits)}/{len(guide.targets)} labels reached ({guide.coverage():.0%})"
+    )
+    print(f"artifacts: {report_path}")
+    if emit_json:
+        print(
+            json.dumps({"bugs": [item.__dict__ for item in report.bugs]}, default=str)
+        )
+    return 1 if report.bugs else 0
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
@@ -1381,6 +1433,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
         "--minimize",
         action="store_true",
         help="shrink each new candidate while its fingerprint holds",
+    )
+    parser.add_argument(
+        "--corpus-dir",
+        type=Path,
+        metavar="DIR",
+        help="evaluate all .poly files in a directory (e.g. build/fuzz/harvested)",
     )
     parser.add_argument(
         "--replay",
@@ -1428,6 +1486,16 @@ def _main(argv: Sequence[str] | None = None) -> int:
             harvest=args.harvest,
             schema=args.schema,
             max_examples=args.cases,
+        )
+    if args.corpus_dir is not None:
+        return evaluate_corpus(
+            args.corpus_dir,
+            allow_path=args.allow,
+            artifacts=args.artifacts,
+            cache_path=args.cache,
+            c99_every=args.c99_every or 1,
+            minimize=args.minimize,
+            emit_json=args.json,
         )
     if args.replay is not None:
         return replay(
