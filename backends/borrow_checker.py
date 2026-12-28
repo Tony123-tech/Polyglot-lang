@@ -102,8 +102,6 @@ _COPY_TYPES = frozenset(
 )
 
 
-
-
 def _pattern_bindings(pat: Any) -> list[str]:
     names: list[str] = []
     stack = [pat]
@@ -154,9 +152,7 @@ def _collect_let_bindings(node: Any, out: set[str]) -> None:
         return
     if not isinstance(node, Node):
         return
-    if isinstance(node, LetStmt) and isinstance(
-        node.pattern, (PatIdent, PatBinding)
-    ):
+    if isinstance(node, LetStmt) and isinstance(node.pattern, (PatIdent, PatBinding)):
         out.add(node.pattern.name)
     from dataclasses import fields, is_dataclass
 
@@ -448,7 +444,7 @@ def check_function_borrows(
     _cfg_mod.CURRENT_LIVE_AFTER.clear()
     try:
         _cfg_mod.CURRENT_LIVE_AFTER.update(_cfg_mod.compute_node_live_after(fn))
-    except Exception as exc:  # pragma: no cover - defensive
+    except Exception as exc:
         _cfg_mod.CFG_LAST_ERROR = str(exc)
     ret_types = ret_types or {}
     struct_fields = struct_fields or {}
@@ -557,7 +553,9 @@ def check_function_borrows(
                         chosen.append(h)
                 result.extend(chosen)
             else:
-                result.extend(h for h in holders if last_use.get(h, 0) > getattr(node, "line", 0))
+                result.extend(
+                    h for h in holders if last_use.get(h, 0) > getattr(node, "line", 0)
+                )
         return result
 
     def check_target_borrow(place: str, node: Node) -> None:
@@ -608,8 +606,7 @@ def check_function_borrows(
         if moved_fields.get(n):
             fail(
                 f"`{n}` was partially moved and is used as a whole value",
-                f"use a field of `{n}` that was not moved, or clone before "
-                f"the move",
+                f"use a field of `{n}` that was not moved, or clone before the move",
                 node,
                 kind="moved",
                 name=n,
@@ -1523,7 +1520,10 @@ def check_function_borrows(
                         base = place_path(v.receiver)
                         if base is not None and base in owned:
                             base_ty = types.get(base)
-                            if isinstance(base_ty, TypeName) and base_ty.name in struct_fields:
+                            if (
+                                isinstance(base_ty, TypeName)
+                                and base_ty.name in struct_fields
+                            ):
                                 ft = struct_fields[base_ty.name].get(v.name)
                                 is_owned = ft is not None and not _is_copy(ft)
                             else:
@@ -1542,7 +1542,10 @@ def check_function_borrows(
                         base = place_path(v.receiver)
                         base_ty = types.get(base) if base else None
                         ft = None
-                        if isinstance(base_ty, TypeName) and base_ty.name in struct_fields:
+                        if (
+                            isinstance(base_ty, TypeName)
+                            and base_ty.name in struct_fields
+                        ):
                             ft = struct_fields[base_ty.name].get(v.name)
                         types[n] = ft if ft is not None else s.ty
                     else:
@@ -1566,7 +1569,16 @@ def check_function_borrows(
                 owned.discard(k)
                 types.pop(k, None)
                 moved_fields.pop(k, None)
-        for k, (state, at, span, was_owned, holder_place, was_mut, saved_type, saved_moved) in shadowed.items():
+        for k, (
+            state,
+            at,
+            span,
+            was_owned,
+            holder_place,
+            was_mut,
+            saved_type,
+            saved_moved,
+        ) in shadowed.items():
             states[k] = state
             if at:
                 state_at[k] = at
@@ -1627,7 +1639,11 @@ def check_function_borrows(
                 if isinstance(inner, Ident):
                     place = inner.name
                 elif isinstance(inner, Field):
-                    base = inner.receiver.name if isinstance(inner.receiver, Ident) else None
+                    base = (
+                        inner.receiver.name
+                        if isinstance(inner.receiver, Ident)
+                        else None
+                    )
                     place = f"{base}.{inner.name}" if base else None
                 else:
                     place = None

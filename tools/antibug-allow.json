@@ -12,11 +12,11 @@
   {
     "path": "backends/borrow_checker.py",
     "rule": "AB-061",
-    "reason": "line ~451: CFG live-after computation is best-effort; failure is recorded on _cfg_mod.CFG_LAST_ERROR and analysis continues"
+    "reason": "CFG live-after is advisory: live_borrows falls back to last_use when CURRENT_LIVE_AFTER has no entry for a node, so a CFG failure makes borrow analysis coarser, not unsound. Recorded on CFG_LAST_ERROR for debugging; covered by test_cfg_failure_falls_back_to_last_use."
   },
   {
     "path": "backends/python/translator.py",
     "rule": "AB-061",
-    "reason": "selenium capability probes ignore driver errors and return a typed failure result"
+    "reason": "selenium options.set_capability/add_argument/set_preference calls are best-effort browser configuration; a driver that rejects one capability still starts with defaults. Driver-init failures are returned via selenium_error (line ~4832)."
   }
 ]
