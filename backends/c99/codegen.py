@@ -1689,6 +1689,7 @@ class CCodeGen:
             "        long long sent = pg_gen_yield(outer, slot);",
             "        if (!pg_gen_send(inner, sent, &slot)) return 1;",
             "    }",
+            "    return 0;",
             "}",
             "",
             "static pg_option_i64 pg_gen_resume(pg_gen *g) {",
@@ -3019,7 +3020,7 @@ class CCodeGen:
             else f"pg_gen *g, {self._param_list(sig)}"
         )
         lines = [
-            f"typedef struct {{ {'; '.join(param_fields)} }} {args_type};"
+            f"typedef struct {{ {'; '.join(param_fields)}; }} {args_type};"
             if param_fields
             else f"typedef struct {{ char unused; }} {args_type};",
             "",
@@ -3679,7 +3680,10 @@ class CCodeGen:
             raise C99UnsupportedError(
                 "`if` used as a value inside a statement", node.line
             )
-        lines = [f"{indent}if ({self._expr(node.cond)}) {{"]
+        cond = self._expr(node.cond)
+        if cond.startswith("(") and cond.endswith(")"):
+            cond = cond[1:-1]
+        lines = [f"{indent}if ({cond}) {{"]
         lines.extend(
             self._emit_block(node.then_block, indent=indent + "    ", as_void_tail=True)
         )
@@ -3736,7 +3740,10 @@ class CCodeGen:
         frame = self._begin_loop_frame(node)
         if frame is not None:
             frame["body_index"] = len(self._scopes)
-        lines = [f"{indent}while ({self._expr(node.cond)}) {{"]
+        cond = self._expr(node.cond)
+        if cond.startswith("(") and cond.endswith(")"):
+            cond = cond[1:-1]
+        lines = [f"{indent}while ({cond}) {{"]
         self._in_loop += 1
         try:
             lines.extend(
