@@ -53,6 +53,18 @@ def redact_diagnostic_text(text: str) -> str:
     """Remove environment values and credential-shaped text."""
     if not text:
         return text
+    preserved: list[tuple[str, str]] = []
+
+    def _stash_resolved(match: re.Match[str]) -> str:
+        token = f"__RESOLVED_PATH_{len(preserved)}__"
+        preserved.append((token, match.group(0)))
+        return token
+
+    text = re.sub(
+        r"(resolved path:\s*)(/[^\s\"'`,;:)\]}]+)",
+        _stash_resolved,
+        text,
+    )
     text = _ABSOLUTE_PATH.sub(_replace_absolute_path, text)
     text = _BEARER.sub("Bearer <redacted>", text)
     text = _SECRET_ASSIGNMENT.sub(r"\1\2<redacted>", text)
@@ -64,6 +76,8 @@ def redact_diagnostic_text(text: str) -> str:
             continue
         if value in text:
             text = text.replace(value, "<redacted-env>")
+    for token, original in preserved:
+        text = text.replace(token, original)
     return text
 
 
