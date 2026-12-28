@@ -185,6 +185,8 @@ def _pl_intersperse(sep, seq):
 
 def _pl_div(left, right):
     """Rust integer `/`: truncate toward zero, not Python's floor."""
+    if isinstance(left, float) or isinstance(right, float):
+        return left / right
     quotient = abs(left) // abs(right)
     return quotient if (left < 0) == (right < 0) else -quotient
 
@@ -620,6 +622,7 @@ class PythonLane(Lane):
         # reference language scopes it away.
         self.scopes: list[dict[str, tuple[bool, str, object]]] = [{}]
         self.shadow = 0
+        self.shadow_slot_stack: list[dict[str, str]] = []
 
     # -- naming -----------------------------------------------------------
 
@@ -824,6 +827,7 @@ class PythonLane(Lane):
         self.err_defer_stmts = []
         self.scopes = [{p.name: (p.mutable, p.name, getattr(p.ty, "text", None)) for p in fn.params}]
         self.shadow = 0
+        self.shadow_slot_stack = []
         name = fn.name
         params = [param.name for param in fn.params]
         if owner is not None and not in_class:
@@ -895,10 +899,10 @@ class PythonLane(Lane):
         if block.stmts:
             self.defer_scan(block.stmts, defers, errdefers)
         shadowed = self.shadowed_bindings(block)
+        saved_shadow = [(name, self.shadow_name(name)) for name in shadowed]
+        slot_map = {name: slot for name, slot in saved_shadow}
+        self.shadow_slot_stack.append(slot_map)
         if shadowed:
-            saved_shadow = [(name, self.shadow_name(name)) for name in shadowed]
-            for name, slot in saved_shadow:
-                self.out.line(f"{slot} = {name}")
             self.out.line("try:")
             with self.out.indent():
                 self.block_body(block, tail=tail, defers=defers)
@@ -908,6 +912,7 @@ class PythonLane(Lane):
                     self.out.line(f"{name} = {slot}")
         else:
             self.block_body(block, tail=tail, defers=defers)
+        self.shadow_slot_stack.pop()
         self.scopes.pop()
         self.defer_stmts.pop()
         self.err_defer_stmts.pop()
@@ -1078,6 +1083,9 @@ class PythonLane(Lane):
             return
         if isinstance(stmt.pattern, irl.PIdent):
             _ty = stmt.ty.text if getattr(stmt, "ty", None) is not None else None
+            if self.shadow_slot_stack and stmt.pattern.name in self.shadow_slot_stack[-1]:
+                _slot = self.shadow_slot_stack[-1].pop(stmt.pattern.name)
+                self.out.line(f"{_slot} = {stmt.pattern.name}")
             name = self.bind(stmt.pattern.name, stmt.mutable, _ty)
             if _ty == "usize":
                 self.out.line(
@@ -1899,16 +1907,15 @@ class PythonLane(Lane):
             # reference lowers these through _div/_mod for the same reason.
             operand = expr.left.ty
             kind = operand.kind if operand is not None else None
-            if kind in INTEGER_KINDS:
-                helper = "_pl_div" if op == "/" else "_pl_mod"
-                return f"{helper}({left}, {right})"
-            if op == "%" and kind is None:
-                # A closure parameter can reach the operator untyped, and
-                # Python's `%` keeps the divisor's sign: `-3 % 100` is 97 here
-                # and -3 in the reference. `_pl_mod` decides on the value.
-                return f"_pl_mod({left}, {right})"
             if op == "/" and operand is not None and operand.kind == "f64":
                 return f"_pl_fdiv({left}, {right})"
+            if kind in INTEGER_KINDS or kind is None:
+                helper = "_pl_div" if op == "/" else "_pl_mod"
+                return f"{helper}({left}, {right})"
+            # Unknown (non-integer, non-f64) operand: keep Rust semantics by
+            # routing through the runtime helper, which decides on the value.
+            helper = "_pl_div" if op == "/" else "_pl_mod"
+            return f"{helper}({left}, {right})"
         return f"({left} {op} {right})"
 
     def condition_code(self, expr: irl.Expr, keyword: str) -> str:

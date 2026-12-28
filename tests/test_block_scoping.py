@@ -155,3 +155,23 @@ fn main() -> i64 {
         )
     )
     assert "_pl_sh" not in plain.split("def main():", 1)[1]
+
+
+SHADOW_MUTATES_BEFORE_SHADOW = """
+fn main() -> i64 {
+    let mut acc: i64 = 0;
+    if true {
+        acc = acc - 1;
+        let acc: i64 = 0;
+    }
+    acc - 1
+}
+"""
+
+
+def test_shadow_does_not_lose_prior_mutation() -> None:
+    """A shadowing `let` must not clobber an outer mutation made before it."""
+    assert _reference(SHADOW_MUTATES_BEFORE_SHADOW) == -2
+    stdout, stderr = _lane(SHADOW_MUTATES_BEFORE_SHADOW)
+    assert stderr == ""
+    assert stdout == "-2"

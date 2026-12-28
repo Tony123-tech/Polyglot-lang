@@ -1255,6 +1255,21 @@ def test_compiler_rejection_carries_stderr(monkeypatch, tmp_path):
     assert "expected ';'" in raised.value.stderr
 
 
+def test_c99_and_python_agree_on_block_scoped_shadowing_fuzz_case():
+    source = """
+fn main() -> i64 {
+    let mut a: i64 = 1;
+    let mut b: i64 = 2;
+    let mut acc: i64 = 0;
+    let a: i64 = a % 54;b = a % -98;if 0 >= acc % -4 % -8 % 9 {acc = 0 / -59 - a + 0 / 6 % -71;let acc: i64 = 0 - b % 5 % -1;0 + b % -63 / 2;}let _opt: Option<i64> = if -22 < 0 * 15 % -24 - b + -251652 - 5 % 1 { Some(0) } else { None };acc = match _opt { Some(v) => v + acc, None => acc - 1 };if acc / 76 * -8 % -5 % 37 < acc % 16 {acc = acc / -7;} else {for _i in 0..3 {}}
+    acc
+}
+"""
+    c99 = _c99(source)
+    python = _python(source)
+    assert c99["main"]() == python["main"]() == -2
+
+
 def test_registry_exposes_the_backend():
     backend = get_backend("c99")
     assert backend.name == "c99"

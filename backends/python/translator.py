@@ -6914,21 +6914,20 @@ class Translator:
         # later pass rewrote the tree) simply keeps the coarse answer, so this
         # can only add refusals, never remove one.
         self._unresolved_idents: set[int] = set()
-        if self.strict_names:
-            from compiler.analysis.scope import unresolved as scope_unresolved
+        from compiler.analysis.scope import unresolved as scope_unresolved
 
-            allow = (
-                self._host_names()
-                | set(self._METHOD_HANDLER_NAMES)
-                | set(_METHOD_REWRITES)
-                | set(extra_names)
-                | set(dropped)
-            )
-            self._unresolved_idents = {
-                id(finding.node)
-                for finding in scope_unresolved(program, allow)
-                if getattr(finding, "node", None) is not None
-            }
+        allow = (
+            self._host_names()
+            | set(self._METHOD_HANDLER_NAMES)
+            | set(_METHOD_REWRITES)
+            | set(extra_names)
+            | set(dropped)
+        )
+        self._unresolved_idents = {
+            id(finding.node)
+            for finding in scope_unresolved(program, allow)
+            if getattr(finding, "node", None) is not None
+        }
         if self.strict_names:
             self._check_known_types(program)
         self.struct_names.clear()
@@ -6952,6 +6951,7 @@ class Translator:
         self._drop_scopes = []
         self._loop_scope_depths = []
         self._visible_names = [set()]
+        self._shadow_pending_slots = []
         self._shadow_counter = 0
         self._temp_counter = 0
         self._binding_types.clear()
@@ -8967,8 +8967,22 @@ class Translator:
         if isinstance(s, GuardCond):
             return self._translate_guard_cond(s)
         if isinstance(s, LetStmt):
+            shadow_slot = None
+            if (
+                isinstance(s.pattern, PatIdent)
+                and self._shadow_pending_slots
+                and s.pattern.name in self._shadow_pending_slots[-1]
+            ):
+                shadow_slot = self._shadow_pending_slots[-1].pop(s.pattern.name)
             if isinstance(s.value, Block) and s.value.label_id is not None:
-                return self._translate_let_labeled_block(s)
+                result = self._translate_let_labeled_block(s)
+                if shadow_slot is not None:
+                    save = ast.Assign(
+                        targets=[ast.Name(id=shadow_slot, ctx=ast.Store())],
+                        value=ast.Name(id=s.pattern.name, ctx=ast.Load()),
+                    )
+                    result = [save] + result
+                return result
             pattern = s.pattern
             if isinstance(pattern, PatIdent):
                 self._note_droppable_binding(pattern.name, s.ty, s.value)
@@ -8983,21 +8997,55 @@ class Translator:
                     self._cell_guard_bindings = guards
                 guards.add(s.pattern.name)
             if s.else_branch is not None:
-                return self._translate_let_else(s)
+                result = self._translate_let_else(s)
+                if shadow_slot is not None:
+                    save = ast.Assign(
+                        targets=[ast.Name(id=shadow_slot, ctx=ast.Store())],
+                        value=ast.Name(id=s.pattern.name, ctx=ast.Load()),
+                    )
+                    result = [save] + result
+                return result
             if isinstance(s.pattern, (PatTuple, PatStruct)):
-                return self._translate_destructuring_let(s)
+                result = self._translate_destructuring_let(s)
+                if shadow_slot is not None:
+                    save = ast.Assign(
+                        targets=[ast.Name(id=shadow_slot, ctx=ast.Store())],
+                        value=ast.Name(id=s.pattern.name, ctx=ast.Load()),
+                    )
+                    result = [save] + result
+                return result
             if isinstance(s.value, MethodCall):
                 mutation = self._string_mutation_call(s.value)
                 if mutation is not None and mutation[2]:
                     lowered = self._lower_string_mutation(s.value)
                     assert lowered is not None
                     statements, result = lowered
+                    if shadow_slot is not None:
+                        statements.append(
+                            ast.Assign(
+                                targets=[ast.Name(id=shadow_slot, ctx=ast.Store())],
+                                value=ast.Name(id=s.pattern.name, ctx=ast.Load()),
+                            )
+                        )
                     statements.append(self.translate_let(s, value_expr=result))
                     return statements
             if s.value is not None and self._block_valued(s.value):
                 statements, temp = self._lower_value_position(s.value)
+                if shadow_slot is not None:
+                    statements.append(
+                        ast.Assign(
+                            targets=[ast.Name(id=shadow_slot, ctx=ast.Store())],
+                            value=ast.Name(id=s.pattern.name, ctx=ast.Load()),
+                        )
+                    )
                 statements.append(self.translate_let(s, value_expr=temp))
                 return statements
+            if shadow_slot is not None:
+                save = ast.Assign(
+                    targets=[ast.Name(id=shadow_slot, ctx=ast.Store())],
+                    value=ast.Name(id=s.pattern.name, ctx=ast.Load()),
+                )
+                return [save, self.translate_let(s)]
             return [self.translate_let(s)]
         if isinstance(s, ExprStmt):
             expr = s.expr
@@ -9150,6 +9198,17 @@ class Translator:
 
     def _translate_assign_stmt(self, e: Assign) -> ast.stmt:
         self._check_self_field_mutation(e.target, e.line, e.col)
+        if isinstance(e.target, Ident) and id(e.target) in self._unresolved_idents:
+            from compiler.core.suggest import did_you_mean
+
+            raise TranslateError(
+                f"unknown name `{e.target.name}`: no enclosing scope binds it",
+                e.target.line,
+                e.target.col,
+                getattr(e.target, "span", None),
+                suggestions=did_you_mean(e.target.name, self._call_candidates),
+                name=e.target.name,
+            )
         if isinstance(e.target, Ident) and e.target.name in self._immutable_bindings:
             raise TranslateError(
                 f"cannot assign to immutable binding `{e.target.name}`; "
@@ -9409,6 +9468,7 @@ class Translator:
         shadowed = self._block_shadowed_names(block)
         self._drop_scopes.append([])
         self._visible_names.append(set())
+        self._shadow_pending_slots.append({name: slot for name, slot in shadowed})
         try:
             body: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -9438,13 +9498,23 @@ class Translator:
                 body.append(self._scope_drop(name))
             if not body:
                 body = [ast.Pass()]
-            return self._shadowed_block_body(shadowed, body)
         finally:
             self._drop_scopes.pop()
             self._visible_names.pop()
+            self._shadow_pending_slots.pop()
             self._slot_bindings = previous_slots
             self._immutable_bindings = previous_immutable
             self._numeric_types = previous_numeric
+        if shadowed:
+            restores = [
+                ast.Assign(
+                    targets=[ast.Name(id=name, ctx=ast.Store())],
+                    value=ast.Name(id=slot, ctx=ast.Load()),
+                )
+                for name, slot in reversed(shadowed)
+            ]
+            body = [ast.Try(body=body, handlers=[], orelse=[], finalbody=restores)]
+        return body
 
     @contextlib.contextmanager
     def _pattern_scope(self, names: list[str] | set[str]):
@@ -11190,6 +11260,7 @@ class Translator:
     def _block_statements(self, block: Block) -> list[ast.stmt]:
         shadowed = self._block_shadowed_names(block)
         self._visible_names.append(set())
+        self._shadow_pending_slots.append({name: slot for name, slot in shadowed})
         try:
             statements: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -11201,7 +11272,17 @@ class Translator:
                     statements.append(ast.Expr(value=self.translate_expr(block.tail)))
         finally:
             self._visible_names.pop()
-        return self._shadowed_block_body(shadowed, statements)
+            self._shadow_pending_slots.pop()
+        if shadowed:
+            restores = [
+                ast.Assign(
+                    targets=[ast.Name(id=name, ctx=ast.Store())],
+                    value=ast.Name(id=slot, ctx=ast.Load()),
+                )
+                for name, slot in reversed(shadowed)
+            ]
+            statements = [ast.Try(body=statements, handlers=[], orelse=[], finalbody=restores)]
+        return statements
 
     # ---- block-valued branches --------------------------------------------
 
@@ -11229,6 +11310,7 @@ class Translator:
         """Run `block` and hand its tail (or unit) to `target`/`return`."""
         shadowed = self._block_shadowed_names(block)
         self._visible_names.append(set())
+        self._shadow_pending_slots.append({name: slot for name, slot in shadowed})
         try:
             statements: list[ast.stmt] = []
             for stmt in block.stmts:
@@ -11249,7 +11331,17 @@ class Translator:
                 )
         finally:
             self._visible_names.pop()
-        return self._shadowed_block_body(shadowed, statements)
+            self._shadow_pending_slots.pop()
+        if shadowed:
+            restores = [
+                ast.Assign(
+                    targets=[ast.Name(id=name, ctx=ast.Store())],
+                    value=ast.Name(id=slot, ctx=ast.Load()),
+                )
+                for name, slot in reversed(shadowed)
+            ]
+            statements = [ast.Try(body=statements, handlers=[], orelse=[], finalbody=restores)]
+        return statements
 
     def _translate_if_tail(self, e: IfExpr, target: str | None) -> list[ast.stmt]:
         """`if` whose branches are blocks carrying statements."""
