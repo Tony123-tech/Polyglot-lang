@@ -86,7 +86,7 @@ jobs:
       # Signing is intentionally release-only: workflow_dispatch builds are not signed.
       - name: Sign wheels (release only)
         if: github.event_name == 'release'
-        uses: sigstore/gh-action-sigstore-python@v3
+        uses: sigstore/gh-action-sigstore-python@v3.5.0
         with:
           inputs: native_pillars/dist/*.whl
           upload-signing-artifacts: false
