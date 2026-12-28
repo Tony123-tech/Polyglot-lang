@@ -1471,6 +1471,7 @@ class CCodeGen:
             "    void *args;",
             "    void (*start)(pg_gen *g);",
             "    int done;",
+            "    int thread_started;",
             "    unsigned long long produced;",
             "    unsigned long long taken;",
             "    unsigned long long resumed;",
@@ -1512,7 +1513,7 @@ class CCodeGen:
             "    g->done = 1;",
             "    pthread_cond_broadcast(&g->cond);",
             "    pthread_mutex_unlock(&g->mutex);",
-            "    pthread_join(g->thread, NULL);",
+            "    if (g->thread_started) pthread_join(g->thread, NULL);",
             "    pthread_cond_destroy(&g->cond);",
             "    pthread_mutex_destroy(&g->mutex);",
             "    free(g->args);",
@@ -1534,11 +1535,25 @@ class CCodeGen:
             "static long long pg_gen_yield(pg_gen *g, long long value) {",
             "    long long sent;",
             "    pthread_mutex_lock(&g->mutex);",
+            "    if (g->done) {",
+            "        free(g->args);",
+            "        g->args = NULL;",
+            "        pthread_mutex_unlock(&g->mutex);",
+            "        pthread_exit(NULL);",
+            "        return 0;",
+            "    }",
             "    g->value = value;",
             "    g->produced += 1;",
             "    pthread_cond_broadcast(&g->cond);",
             "    while (!(g->taken == g->produced && g->resumed > g->produced) && !g->done)",
             "        pthread_cond_wait(&g->cond, &g->mutex);",
+            "    if (g->done) {",
+            "        free(g->args);",
+            "        g->args = NULL;",
+            "        pthread_mutex_unlock(&g->mutex);",
+            "        pthread_exit(NULL);",
+            "        return 0;",
+            "    }",
             "    sent = g->sent;",
             "    pthread_mutex_unlock(&g->mutex);",
             "    return sent;",
@@ -1670,7 +1685,7 @@ class CCodeGen:
             "static int pg_gen_yield_from(pg_gen *outer, pg_gen *inner) {",
             "    long long slot = 0;",
             "    if (!pg_gen_next(inner, &slot)) return 0;",
-            "    for (;;) {",
+            "    while (!outer->done) {",
             "        long long sent = pg_gen_yield(outer, slot);",
             "        if (!pg_gen_send(inner, sent, &slot)) return 1;",
             "    }",
@@ -3066,12 +3081,11 @@ class CCodeGen:
         lines.append("    if (g->fiber == NULL) { pg_gen_dispose(g); return NULL; }")
         lines.append("#elif defined(__APPLE__)")
         lines.append(f"    g->start = {start_name}_fiber;")
-        lines.append(
-            "    if (pthread_create(&g->thread, NULL, pg_gen_thread_entry, g) != 0) {"
-        )
+        lines.append("    if (pthread_create(&g->thread, NULL, pg_gen_thread_entry, g) != 0) {")
         lines.append("        pg_gen_dispose(g);")
         lines.append("        return NULL;")
         lines.append("    }")
+        lines.append("    g->thread_started = 1;")
         lines.append("#else")
         lines.append("    getcontext(&g->ctx);")
         lines.append("    g->ctx.uc_stack.ss_sp = g->stack;")
