@@ -1065,6 +1065,18 @@ def _main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--zig-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help="sample the Zig lane on every Nth clean case (0 = off)",
+    )
+    parser.add_argument(
+        "--missing-labels",
+        action="store_true",
+        help="print the labels no run has reached yet after the run",
+    )
+    parser.add_argument(
         "--emit-every",
         type=int,
         default=0,
@@ -1278,7 +1290,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         progress_path=args.progress or (args.artifacts / "progress.json"),
         rounds=max(1, args.rounds),
         diff_every=max(0, args.diff_every),
-        differential_every=max(0, args.differential_every),
+        differential_every=max(0, args.differential_every, args.zig_every),
         emit_every=max(0, args.emit_every),
         emit_lanes=tuple(
             part.strip() for part in args.emit_lanes.split(",") if part.strip()
@@ -1302,6 +1314,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
         f"coverage {cache.coverage(stats.scope):.0%} in scope"
     )
     print(f"report: {report}")
+    missing = cache.uncovered()
+    print(f"missing labels: {len(missing)}")
+    if args.missing_labels:
+        for label in missing:
+            print(f"  {label}")
     _append_history(
         args=args,
         cache=cache,

@@ -26,6 +26,7 @@ from __future__ import annotations
 import random
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 from pathlib import Path
 
 from tools import fuzz_artifacts, fuzz_state, fuzz_targets
@@ -228,9 +229,17 @@ def weights(cache: fuzz_state.Cache) -> list[float]:
     The energy term is what stops a mature corpus from spending the whole
     budget on the seeds that were interesting in run one.
     """
-    return [
-        cache.weight_for(seed.expects, seed=seed.name) for seed in fuzz_targets.SEEDS
-    ]
+    weights: list[float] = []
+    for seed in fuzz_targets.SEEDS:
+        weight = cache.weight_for(seed.expects, seed=seed.name)
+        # std_llm seeds hang often; keep them in the corpus but deprioritise them
+        # by default so they do not dominate a run.
+        if seed.feature == "std_llm" and not getattr(
+            fuzz_targets, "INCLUDE_LLM_MUTATIONS", False
+        ):
+            weight = max(0.1, weight * 0.1)
+        weights.append(weight)
+    return weights
 
 
 def harvested_weights(cache: fuzz_state.Cache, paths: Iterable[Path]) -> list[float]:
@@ -440,6 +449,31 @@ def by_labels(repo: Path, keys: Iterable[str]) -> list[Case]:
             )
         )
     return cases
+
+
+def classify(status: str = "", kind: str = "", new_label: bool = False) -> str:
+    """Classify a case into interesting / boring / rejected.
+
+    * rejected — the front end refused the program.
+    * interesting — a parity mismatch or a case that reached a new label.
+    * boring — everything else: all lanes agree, no new coverage.
+    """
+    if status in {"front_end_refused", "reference_refused", "parse_error"}:
+        return "rejected"
+    if kind and kind != "agree" or new_label:
+        if status == "candidate" or new_label:
+            return "interesting"
+    if status == "candidate":
+        return "interesting"
+    return "boring"
+
+
+def classify_case(*args: Any, **kwargs: Any) -> str:
+    return classify(*args, **kwargs)
+
+
+def classify_outcome(*args: Any, **kwargs: Any) -> str:
+    return classify(*args, **kwargs)
 
 
 __all__ = [

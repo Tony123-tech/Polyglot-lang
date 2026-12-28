@@ -1148,8 +1148,29 @@ def _write_artifacts(
             f"- `{item['kind']}` {item['fingerprint']} ({item['feature']}, seen {item['seen']})"
         )
         lines.append(f"  - {item['detail']}")
+        lines.append(f"  - fingerprint: `{item['fingerprint']}`")
         lines.append(f"  - `{item['file']}`")
         lines.append(f"  - reproduce: `{item['case']}/reproduce.sh`")
+        candidate = next(
+            (c for c in report.bugs if c.fingerprint == item["fingerprint"]), None
+        )
+        if candidate is not None:
+            lane = _side(candidate.lane, "the python lane")
+            reference = _side(candidate.reference, "the reference")
+            lines.append("  - side by side:")
+            lines.append(
+                f"    - lane: {lane.get('kind', '')} {lane.get('detail', '')}"
+                f" stdout={lane.get('stdout', '')!r} value={lane.get('value', '')}"
+            )
+            lines.append(
+                f"    - reference: {reference.get('kind', '')} "
+                f"{reference.get('detail', '')} stdout={reference.get('stdout', '')!r} "
+                f"value={reference.get('value', '')}"
+            )
+            minimal = candidate.source
+            lines.append("  - minimal reproducing source:")
+            for source_line in minimal.splitlines():
+                lines.append(f"    {source_line}")
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory / "report.md"
 
@@ -1403,6 +1424,10 @@ def evaluate_corpus(
     print(
         f"coverage: {len(guide.hits)}/{len(guide.targets)} labels reached ({guide.coverage():.0%})"
     )
+    missing = guide.uncovered
+    print(f"missing labels: {len(missing)}")
+    for label in missing[:20]:
+        print(f"  {label}")
     print(f"artifacts: {report_path}")
     if emit_json:
         print(
@@ -1436,11 +1461,23 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="sample the C99 lane on every Nth agreeing case (0 = off)",
     )
     parser.add_argument(
+        "--zig-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help="sample the Zig lane on every Nth agreeing case (0 = off)",
+    )
+    parser.add_argument(
         "--baseline",
         action="store_true",
         help="run the untouched seeds and print a parity table",
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--missing-labels",
+        action="store_true",
+        help="print the labels no run has reached yet, then exit",
+    )
     parser.add_argument(
         "--minimize",
         action="store_true",
@@ -1489,6 +1526,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="OpenAPI/GraphQL schema for the schemathesis backend",
     )
     args = parser.parse_args(argv)
+    if args.missing_labels:
+        guide = fuzz_cache.load(args.cache, repo=REPO)
+        for label in guide.uncovered:
+            print(label)
+        print(f"{len(guide.uncovered)} of {len(guide.targets)} labels missing")
+        return 0
     if args.backend != "inhouse":
         return fuzz_engines.run(
             args.backend,
@@ -1537,6 +1580,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
     print(
         f"coverage: {len(guide.hits)}/{len(guide.targets)} labels reached ({guide.coverage():.0%})"
     )
+    missing = guide.uncovered
+    print(f"missing labels: {len(missing)}")
+    for label in missing[:20]:
+        print(f"  {label}")
     print(f"artifacts: {report_path}")
     if args.json:
         print(

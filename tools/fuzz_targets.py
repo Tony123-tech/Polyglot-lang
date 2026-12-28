@@ -1873,11 +1873,17 @@ def _has_wrapper(text: str) -> bool:
     return any(marker in text for marker in _WRAPPER_MARKERS)
 
 
+INCLUDE_LLM_MUTATIONS = False
+
+
 def _mutations_for(text: str) -> tuple[str, ...]:
     """The lexical operators that can apply to *text* without a misuse."""
+    pool = _MUTATIONS
+    if not INCLUDE_LLM_MUTATIONS:
+        pool = tuple(name for name in pool if name != "llm_payload")
     if _has_wrapper(text):
-        return _MUTATIONS
-    return tuple(name for name in _MUTATIONS if name not in _WRAPPER_MUTATIONS)
+        return pool
+    return tuple(name for name in pool if name not in _WRAPPER_MUTATIONS)
 
 
 def _apply_mutation(name: str, text: str, rng: random.Random) -> str:
