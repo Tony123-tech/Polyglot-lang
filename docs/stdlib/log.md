@@ -2,6 +2,10 @@
 
 std:log — formatted log lines without a global logger.
 
+Sensitive values: none of these functions redacts a credential. Redact a
+value before passing it here; on the Python side `SecretDrop.__str__` returns
+`<redacted>`.
+
 ## Public API
 
 - `log_level_prefix` (fn)

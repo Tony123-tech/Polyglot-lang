@@ -1,61 +1,88 @@
-# Polyglot API
+# std:llm
 
-## `llm.poly`
+std:llm — chat-completion protocol layer, with the transport left to the caller.
 
-0 of 124 declarations carry a `///` block; 53 public item(s) are undocumented.
+What this module is: the request/response shape of an OpenAI-compatible chat
+endpoint. It builds the request body, and it reads the reply the endpoint
+sends back. That is all. It opens no socket, reads no environment variable and
+holds no key of its own.
 
-### Missing docs
+Why the transport is a parameter: the four lanes (reference/Python,
+Rust/PyO3, C99, Zig) share the host seams `__fs_*` and `__time_*` and nothing
+else, so a module that called a network primitive directly would have to add
+one seam per lane and would then be untestable without a live endpoint. Every
+function here that performs IO takes
 
-- `enum LlmError { Transport, BadRequest, BadResponse }` (line 52)
-- `struct Message { role_text: String, content_text: String }` (line 69)
-- `struct LlmConfig { endpoint_text: String, model_text: String, key_text: Option<String>, temperature_milli: i64, top_p_milli: i64, max_tokens: i64, stop_texts: Vec<String>, stream: bool, retry_count: i64, connect_timeout_ms: i64, request_timeout_ms: i64, proxy_url: Option<String> }` (line 107)
-- `struct LlmResponse { body_text: String, model_name: String, reason_text: Option<String>, prompt_count: i64, completion_count: i64, raw_body: String }` (line 390)
-- `fn slice_text(text: String, start: i64, end: i64) -> String` (line 440)
-- `fn llm_code_of(ch: String) -> i64` (line 447)
-- `fn llm_hex_digit(value: i64) -> String` (line 458)
-- `fn escape_json(text: String) -> String` (line 466)
-- `fn quote(text: String) -> String` (line 502)
-- `fn unescape_json(text: String) -> String` (line 508)
-- `fn llm_hex_value(ch: String) -> i64` (line 625)
-- `fn render_milli(milli: i64) -> String` (line 648)
-- `fn join_text(parts: Vec<String>, separator: String) -> String` (line 682)
-- `fn render_message(message: Message) -> String` (line 700)
-- `pub fn build_chat_request(config: LlmConfig, messages: Vec<Message>) -> String` (line 714)
-- `pub fn build_completion_request(config: LlmConfig, prompt: String) -> String` (line 749)
-- `struct Scan { value: String, next: i64, found: bool }` (line 758)
-- `fn skip_ws(text: String, from: i64) -> i64` (line 764)
-- `fn scan_string(text: String, from: i64) -> Scan` (line 780)
-- `fn scan_token(text: String, from: i64) -> Scan` (line 803)
-- `fn matches_at(text: String, at: i64, needle: String) -> bool` (line 824)
-- `fn find_field(body: String, key: String) -> Option<String>` (line 853)
-- `pub fn parse_count(text: String) -> Option<i64>` (line 891)
-- `pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError>` (line 904)
-- `pub fn chat(config: LlmConfig, messages: Vec<Message>, transport: _) -> Result<LlmResponse, LlmError>` (line 963)
-- `fn first_json_object(text: String) -> Option<String>` (line 981)
-- `pub fn chat_json(config: LlmConfig, messages: Vec<Message>, transport: _) -> Result<Json, LlmError>` (line 1036)
-- `pub fn complete(config: LlmConfig, prompt: String, transport: _) -> Result<LlmResponse, LlmError>` (line 1073)
-- `pub fn chat_with_system(config: LlmConfig, system: String, user: String, transport: _) -> Result<LlmResponse, LlmError>` (line 1085)
-- `pub fn describe(problem: LlmError) -> String` (line 1098)
-- `fn http_problem(problem: HttpError) -> LlmError` (line 1120)
-- `pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest` (line 1135)
-- `pub fn chat_over_http(config: LlmConfig, messages: Vec<Message>, transport: _) -> Result<LlmResponse, LlmError>` (line 1153)
-- `pub fn complete_over_http(config: LlmConfig, prompt: String, transport: _) -> Result<LlmResponse, LlmError>` (line 1176)
-- `trait LlmProvider` (line 1188)
-- `struct OpenAiProvider {  }` (line 1204)
-- `struct OllamaProvider {  }` (line 1234)
-- `struct MockProvider { reply_text: String, model_text: String }` (line 1264)
-- `struct MockLlmProvider { reply_text: String, model_text: String }` (line 1316)
-- `pub fn mock_provider(reply: String) -> MockProvider` (line 1365)
-- `pub fn mock_llm_provider(reply: String) -> MockLlmProvider` (line 1369)
-- `struct LlmStreamChunk { delta_text: String, reason_text: Option<String>, done: bool }` (line 1375)
-- `pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmError>` (line 1393)
-- `pub fn parse_stream_response(body: String) -> Result<Vec<LlmStreamChunk>, LlmError>` (line 1444)
-- `pub fn parse_sse_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmError>` (line 1456)
-- `pub fn collect_stream_text(chunks: Vec<LlmStreamChunk>) -> String` (line 1460)
-- `pub fn build_stream_request(config: LlmConfig, messages: Vec<Message>) -> String` (line 1468)
-- `pub fn build_chat_request_stream(config: LlmConfig, messages: Vec<Message>) -> String` (line 1472)
-- `pub fn estimate_tokens(text: String) -> i64` (line 1478)
-- `pub fn estimate_message_tokens(message: Message) -> i64` (line 1486)
-- `pub fn estimate_messages_tokens(messages: Vec<Message>) -> i64` (line 1490)
-- `pub fn count_tokens(text: String) -> i64` (line 1498)
-- `pub fn token_estimate(text: String) -> i64` (line 1502)
+transport: fn(String) -> Result<String, String>
+
+which receives the request body and returns the response body. A caller that
+already has an HTTP client passes a closure over it; a test passes a literal;
+a lane with no network passes a closure that returns `Err`. Nothing in this
+file knows the difference, so all four lanes agree by construction.
+
+Implementation note, so the next reader does not "simplify" it back:
+`String::push(char)` does not lower on the Python lane today (it reports
+"unknown method or field" at run time), and a `Vec<char>` parameter does not
+round-trip either. Text is therefore accumulated with `format!("{}{}", …)`
+and characters are reached through the `text.chars()` view.
+
+Lane status, stated rather than implied. `text.chars()` is proved by
+`str_utils.poly` on the reference lane. The Zig lane has no lowering for it
+and emits `text.chars()` verbatim, which Zig rejects with "no field or member
+function named 'chars'", so this module runs on the reference Python lane
+today and does not yet build on Zig. That is a backend gap, not a semantic
+difference between lanes; it is recorded in docs/skipped-items.md.
+
+Safety tiers, stated once so the names are not read as synonyms:
+
+* `build_chat_request` never fails. It renders whatever it is given; a
+message list that is empty is rendered as an empty array, because that is
+what the wire format says and refusing here would move a request-shape
+decision into a string builder.
+* `parse_chat_response` is total: every input, including `""` and `"{}"`,
+returns a value or an `LlmError`. It never panics and never returns a
+half-filled response.
+* `chat` and `complete` refuse an empty message list with
+`LlmError::BadRequest` before any transport call is made, so a caller
+cannot spend a request that the endpoint would reject.
+* There is no `*_unchecked` variant in this module. A parse that would have
+to guess is an error, and the error names what was missing.
+
+## Public API
+
+- `LlmError` (enum)
+- `Message` (struct)
+- `LlmConfig` (struct)
+- `LlmResponse` (struct)
+- `build_chat_request` (fn)
+- `build_completion_request` (fn)
+- `parse_count` (fn)
+- `parse_chat_response` (fn)
+- `chat` (fn)
+- `chat_json` (fn)
+- `complete` (fn)
+- `chat_with_system` (fn)
+- `describe` (fn)
+- `chat_request` (fn)
+- `chat_over_http` (fn)
+- `complete_over_http` (fn)
+- `OpenAiProvider` (struct)
+- `OllamaProvider` (struct)
+- `MockProvider` (struct)
+- `MockLlmProvider` (struct)
+- `mock_provider` (fn)
+- `mock_llm_provider` (fn)
+- `LlmStreamChunk` (struct)
+- `parse_stream_chunk` (fn)
+- `parse_stream_response` (fn)
+- `parse_sse_chunk` (fn)
+- `collect_stream_text` (fn)
+- `build_stream_request` (fn)
+- `build_chat_request_stream` (fn)
+- `estimate_tokens` (fn)
+- `estimate_message_tokens` (fn)
+- `estimate_messages_tokens` (fn)
+- `count_tokens` (fn)
+- `token_estimate` (fn)
+
+This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

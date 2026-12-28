@@ -7,6 +7,10 @@ Display declares `to_display`; Debug declares `to_debug`.
 Helper functions cover numbers, strings, containers, dates, paths,
 identifiers, debug output, styling, and diagnostics.
 
+Sensitive values: these helpers cannot detect a Python `SecretDrop` wrapper.
+Redact a secret before passing it to `format` or `format_debug`; on the
+Python side `SecretDrop.__str__` and `__format__` return `<redacted>`.
+
 ## Public API
 
 - `format` (fn)

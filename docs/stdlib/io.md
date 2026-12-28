@@ -24,6 +24,10 @@ loading a whole file into memory. `buf_size` must be at least 1; zero or a
 negative value is `E003 InvalidInput`. A `read` size below zero reads to end
 of file and zero reads nothing.
 
+Sensitive files: `read_to_string` returns plain text. If a file contains a
+password or token, do not log it; on the Python side wrap the value with
+`security.sandbox.SecretDrop` before storing or printing it.
+
 ## Public API
 
 - `read_to_string` (fn)
