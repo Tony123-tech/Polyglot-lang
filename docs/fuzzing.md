@@ -455,7 +455,14 @@ python tools/atheris_parser.py -max_total_time=60
 ```
 
 The Atheris wheel exists for Linux x86_64 only, so CI runs the harness in the
-`fuzz-smoke` job on `ubuntu-latest`. The `fuzz`
+`fuzz-smoke` job on `ubuntu-latest`. The `fuzz-differential-smoke` job on every
+pull request restores `build/fuzz/coverage.json` and `build/fuzz/cases`, replays
+any saved cases, then runs a 60-second `fast_fuzz.py` batch with
+`--fail-on-bugs`, so an unlisted backend mismatch fails the PR. Only a green
+push to `main` saves the updated corpus, so a failed pull request cannot leave
+its cases in the cache for other pull requests.
+
+The `fuzz`
 profile raises that to 500 and turns on the example database under
 `build/fuzz/hypothesis-examples/`. Each property records its own case directory
 when it fails, so the failure Hypothesis shrinks is the program that replays.

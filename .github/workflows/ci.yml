@@ -164,6 +164,55 @@ jobs:
       - name: Fuzz the lexer and parser for 60 seconds
         run: python tools/atheris_parser.py -max_total_time=60
 
+  fuzz-differential-smoke:
+    name: Differential fuzz smoke (Linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Restore incremental fuzz corpus
+        id: fuzz-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/fuzz/coverage.json
+            build/fuzz/cases
+          key: fuzz-smoke-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-smoke-${{ runner.os }}-
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Replay saved fuzz cases
+        run: |
+          if [ -d build/fuzz/cases ] && [ -n "$(ls -A build/fuzz/cases)" ]; then
+            python tools/fast_fuzz.py --replay build/fuzz/cases
+          fi
+
+      - name: Run a short differential fuzz batch
+        timeout-minutes: 5
+        run: |
+          python tools/fast_fuzz.py --seconds 60 --workers 2 \
+            --artifacts build/fuzz --cache build/fuzz/coverage.json \
+            --fail-on-bugs
+
+      # PRs restore the corpus from main but never replace it: a failed PR
+      # must not strand its saved cases in the cache used by later PRs.
+      - name: Save incremental fuzz corpus
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/fuzz/coverage.json
+            build/fuzz/cases
+          key: ${{ steps.fuzz-cache.outputs.cache-primary-key }}
+
   linux-test:
     name: Linux fast tests
     runs-on: ubuntu-latest

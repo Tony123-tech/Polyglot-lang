@@ -1591,6 +1591,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
+        "--fail-on-bugs",
+        action="store_true",
+        help=(
+            "exit 1 when a candidate is not listed in the allowlist, so a "
+            "bounded smoke run can gate CI"
+        ),
+    )
+    parser.add_argument(
         "--missing-labels",
         action="store_true",
         help="print the labels no run has reached yet, then exit",
@@ -1717,6 +1725,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
         print(
             json.dumps({"bugs": [item.__dict__ for item in report.bugs]}, default=str)
         )
+    if args.fail_on_bugs and report.bugs:
+        return 1
     return 0
 
 

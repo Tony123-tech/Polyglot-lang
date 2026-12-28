@@ -548,6 +548,32 @@ def test_a_run_without_a_budget_finishes_every_case_it_was_given(tmp_path) -> No
     assert report.cases == 4
 
 
+def test_fail_on_bugs_makes_an_unlisted_candidate_fail_the_run(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """CI gates on this flag: a real candidate must turn the smoke run red."""
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
+    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
+    monkeypatch.setattr(
+        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
+    )
+    argv = [
+        "--cases",
+        "1",
+        "--seconds",
+        "1",
+        "--workers",
+        "1",
+        "--artifacts",
+        str(tmp_path),
+        "--cache",
+        str(tmp_path / "coverage.json"),
+    ]
+    assert fast_fuzz._main([*argv, "--fail-on-bugs"]) == 1
+    assert fast_fuzz._main(argv) == 0
+    assert "distinct bugs: 1" in capsys.readouterr().out
+
+
 def test_a_bounded_run_still_reports_progress(tmp_path, monkeypatch, capsys) -> None:
     """An hour-long run with `--seconds 3600` must not be a silent screen.
 
