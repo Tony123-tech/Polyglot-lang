@@ -1301,12 +1301,47 @@ fn main() -> i64 {
         "llm_json",
         "std_llm",
         ("parse",),
-        """include!("std:llm");
+        r"""include!("std:llm");
 
 fn main() -> i64 {
     let body = "{\"choices\":[{\"message\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}],\"error\":null}";
     match parse_chat_response(body.to_string()) {
         Ok(r) => { println!("{}", r.text()); 0 }
+        Err(e) => { println!("err {}", describe(e)); 1 }
+    }
+}
+""",
+    ),
+    Seed(
+        "llm_stream",
+        "std_llm",
+        ("parse",),
+        r"""include!("std:llm");
+
+fn main() -> i64 {
+    let text = "data: {\"choices\":[{\"delta\":{\"content\":null}}]}\ndata: [DONE]\n";
+    match parse_stream_response(text.to_string()) {
+        Ok(chunks) => { println!("{}", collect_stream_text(chunks)); 0 }
+        Err(e) => { println!("err {}", describe(e)); 1 }
+    }
+}
+""",
+    ),
+    Seed(
+        "llm_chat_json",
+        "std_llm",
+        ("parse",),
+        r"""include!("std:llm");
+
+fn main() -> i64 {
+    let config = LlmConfig::new("http://localhost/v1/chat".to_string(), "m".to_string());
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user("hi".to_string()));
+    let canned = |r: String| -> Result<String, String> {
+        Ok("{\"choices\":[{\"message\":{\"content\":\"prefix {\\\"a\\\": \\\"} still string {\\\"} suffix\"}}]}".to_string())
+    };
+    match chat_json(config, messages, canned) {
+        Ok(v) => { println!("{}", v); 0 }
         Err(e) => { println!("err {}", describe(e)); 1 }
     }
 }
