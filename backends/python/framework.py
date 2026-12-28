@@ -37,6 +37,7 @@ from backends.python.translator import (
     _Option,
     _Result,
     _ResultErrSentinel,
+    _builtin_format,
 )
 from compiler.core.ast_nodes import (
     EnumDecl,
@@ -93,6 +94,7 @@ _CORE_HELPERS: tuple[str, ...] = (
     "_panic",
     "_rust_display",
     "_rust_debug",
+    "_builtin_format",
     "_runtime_non_exhaustive_match",
     "_div",
     "_mod",
