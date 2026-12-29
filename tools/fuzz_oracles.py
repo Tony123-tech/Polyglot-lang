@@ -67,6 +67,7 @@ from compiler.lowering import driver
 from compiler.lowering.codegen.base import NotLowered
 from runtime.diagnostics import PillarError
 from tools import fast_fuzz as ff
+from tools import fuzz_timeouts
 
 # A raised error of one of these types means the compiler emitted Python that
 # cannot work, not that the program asked for something illegal.
@@ -717,21 +718,40 @@ def _deep(
     if cc is None:
         verdict.extra["c99"] = "no C compiler"
         return verdict
-    binary, failure = _cc_build(
-        [cc, "-std=gnu11", "-w"], c_text, sanitize=sanitize
-    )
+    compile_budget = fuzz_timeouts.budget("c99_compile")
+    try:
+        binary, failure = _cc_build(
+            [cc, "-std=gnu11", "-w"],
+            c_text,
+            sanitize=sanitize,
+            timeout=compile_budget,
+        )
+    except subprocess.TimeoutExpired:
+        detail = f"cc did not finish in {compile_budget:g}s"
+        if fuzz_timeouts.swap_in_use():
+            verdict.extra["c99"] = f"{detail} (the host was paging)"
+            return verdict
+        return _bug(verdict, "timeout_compile", 3, detail)
     if binary is None:
         verdict.extra["c99"] = _cc_error(failure)
         if sanitize:
             return _bug(verdict, "c99_build", 3, _cc_error(failure))
         return verdict
+    run_budget = fuzz_timeouts.budget("c99_run")
     try:
         finished = subprocess.run(
-            [str(binary)], check=False, capture_output=True, text=True, timeout=3
+            [str(binary)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=run_budget,
         )
     except subprocess.TimeoutExpired:
-        verdict.extra["c99"] = "did not finish"
-        return verdict
+        detail = f"did not finish in {run_budget:g}s"
+        if fuzz_timeouts.swap_in_use():
+            verdict.extra["c99"] = f"{detail} (the host was paging)"
+            return verdict
+        return _bug(verdict, "true_infinite_loop", 3, detail)
     report = finished.stderr
     if any(marker in report for marker in MEMORY_ERRORS):
         verdict = _bug(verdict, "sanitizer_fail", 3, _sanitizer_line(report))
@@ -815,14 +835,22 @@ def _zig_run(
         source = Path(scratch) / "case.zig"
         binary = Path(scratch) / "case"
         source.write_text(text, encoding="utf-8")
-        build = subprocess.run(
-            [zig, "build-exe", str(source), "-lc", f"-femit-bin={binary}"],
-            check=False,
-            capture_output=True,
-            text=True,
-            cwd=scratch,
-            timeout=180,
-        )
+        zig_budget = fuzz_timeouts.budget("zig_compile")
+        try:
+            build = subprocess.run(
+                [zig, "build-exe", str(source), "-lc", f"-femit-bin={binary}"],
+                check=False,
+                capture_output=True,
+                text=True,
+                cwd=scratch,
+                timeout=zig_budget,
+            )
+        except subprocess.TimeoutExpired:
+            detail = f"zig did not finish in {zig_budget:g}s"
+            if fuzz_timeouts.swap_in_use():
+                verdict.extra["zig"] = f"{detail} (the host was paging)"
+                return verdict
+            return _bug(verdict, "timeout_compile", 4, detail)
         if build.returncode != 0:
             # The emitted zig declares libc's stdout/stderr; on a host whose
             # libc spells them differently the link fails for every program
@@ -835,11 +863,22 @@ def _zig_run(
             if "error:" in build.stderr:
                 return _bug(verdict, "zig_build", 4, _lanes_error(build.stderr))
             return verdict
+        zig_run_budget = fuzz_timeouts.budget("zig_run")
         try:
             finished = subprocess.run(
-                [str(binary)], check=False, capture_output=True, text=True, timeout=3
+                [str(binary)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=zig_run_budget,
             )
-        except (subprocess.TimeoutExpired, OSError):
+        except subprocess.TimeoutExpired:
+            detail = f"did not finish in {zig_run_budget:g}s"
+            if fuzz_timeouts.swap_in_use():
+                verdict.extra["zig"] = f"{detail} (the host was paging)"
+                return verdict
+            return _bug(verdict, "true_infinite_loop", 4, detail)
+        except OSError:
             verdict.extra["zig"] = "did not finish"
             return verdict
         verdict.extra["zig"] = finished.stdout[:600]
@@ -871,12 +910,23 @@ def _opt_run(
     # with the `-O0` one?" — and a sanitizer only adds noise to it: LeakSanitizer
     # exits non-zero on the shared lane's known leaks, which would end the
     # comparison before it ran.
-    binary, _failure = _cc_build([cc, "-std=gnu11", "-w", "-O2"], c_text)
+    try:
+        binary, _failure = _cc_build(
+            [cc, "-std=gnu11", "-w", "-O2"],
+            c_text,
+            timeout=fuzz_timeouts.budget("c99_compile"),
+        )
+    except subprocess.TimeoutExpired:
+        return verdict
     if binary is None:
         return verdict
     try:
         finished = subprocess.run(
-            [str(binary)], check=False, capture_output=True, text=True, timeout=3
+            [str(binary)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=fuzz_timeouts.budget("c99_run"),
         )
     except (subprocess.TimeoutExpired, OSError):
         return verdict
@@ -920,7 +970,7 @@ def _cc_trim(root: Path) -> None:
 
 
 def _cc_build(
-    flags: list[str], text: str, *, sanitize: bool = False
+    flags: list[str], text: str, *, sanitize: bool = False, timeout: float | None = None
 ) -> tuple[Path | None, str]:
     """Compile *text* once, keyed by flags and content. Returns (binary, stderr).
 
@@ -953,6 +1003,7 @@ def _cc_build(
             check=False,
             capture_output=True,
             text=True,
+            timeout=timeout,
         )
         if build.returncode != 0:
             binary.unlink(missing_ok=True)

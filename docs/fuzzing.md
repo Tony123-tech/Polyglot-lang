@@ -458,7 +458,11 @@ The Atheris wheel exists for Linux x86_64 only, so CI runs the harness in the
 `fuzz-smoke` job on `ubuntu-latest`. The `fuzz-differential-smoke` job on every
 pull request restores `build/fuzz/coverage.json` and `build/fuzz/cases`, replays
 any saved cases, then runs a 60-second `fast_fuzz.py` batch with
-`--fail-on-bugs`, so an unlisted backend mismatch fails the PR. Only a green
+`--fail-on-bugs`. The gate that turns the job red is the replay step: it re-runs
+every kept case against the pull request's tree and exits 1 on `still`, which is
+the only status a lead earns by being re-proved. `--fail-on-bugs` adds the rest
+of that rule — a batch also fails when it rediscovers a fingerprint the campaign
+page already marks `confirmed` — and never on a fresh suspect. Only a green
 push to `main` saves the updated corpus, so a failed pull request cannot leave
 its cases in the cache for other pull requests.
 
@@ -520,6 +524,8 @@ normalised, so the same defect reached by two mutations is one line.
 | `false_diag` | the reference refused what the lane executed |
 | `unchecked_error` | the lane emitted Python that fails at run time |
 | `c99_*` / `sanitizer_fail` | the C lane's share of the same questions |
+| `timeout_compile` | `cc`/`zig` never returned, alone, at the lane ceiling |
+| `true_infinite_loop` | the built binary never finished, alone, at the ceiling |
 
 `lane_hang` is the one kind that is checked twice, and twice is not optional.
 The per-case budget is wall clock (`STEP_SECONDS = 0.25`), and a worker the OS
@@ -542,6 +548,43 @@ same as "nothing to see": `timeout` stays a candidate, `raise` becomes a
 `lane_crash` candidate — emitted code the host rejects is a defect of its own,
 and the empty-suite defect below only surfaced after this split — and reaching
 the output comparison means `timeout_cleared`.
+
+### A timeout is a question, not a bug
+
+Every budget in this toolchain is wall clock, so it is a property of the machine
+as much as of the program. The 2026-12-29 sweep is the standing evidence: 50 000
+cases on an 8 GB M1 at 8 workers reported `c99_hang=3195`, and every one of the
+44 kept cases replayed as `agree_c99` — the box was at 3.4 GB of 4 GB swap and
+the binary was queued behind a dozen `cc` processes. So:
+
+* **A campaign lists suspects.** `report.md` and the summary say
+  `distinct suspects: N (unconfirmed)`, and `--replay` is what turns one into a
+  bug: it re-runs the kept case against this tree and exits 1 on `still`, and
+  `--update-report` writes that as `confirmed` on the campaign page.
+* **The CI gate reads that status, not the sweep's opinion.** `--fail-on-bugs`
+  exits 1 only for a suspect the page already marks `confirmed` (or, in the
+  replay step, for a case that still fails); a fresh lead never fails a merge,
+  because the sweep sees one host on one afternoon and that is exactly what
+  produced 3195 red runs. `--fail-on-suspects` is the strict gate for a human
+  who wants every new lead to show up, and it is not meant for CI.
+* **Each lane has its own clock** (`tools/fuzz_timeouts.py`): a Python lane, a
+  `cc` build, a C binary, a `zig` build and a Zig binary each get a floor and a
+  ceiling, because a compile that needs a second is not a program that loops.
+* **The budget is dynamic.** A case's own Python-lane duration and the lane's
+  moving average (`timings.json`, folded from `timings.jsonl` samples with
+  `MULTIPLIER = 20`) raise the clock, floored and capped. A host that is
+  uniformly slow raises its own budgets instead of reporting a hang per case.
+* **Compile and run are separate verdicts.** `timeout_compile` is a compiler
+  that never returned; `true_infinite_loop` is a binary that never finished.
+  They are never folded into one `c99_hang`, which is what made triage
+  impossible: the label said "hang" for a queue.
+* **A C timeout is re-run as C**, not as Python: `_confirm_c99` re-emits,
+  rebuilds and re-runs it at the lane ceiling with the pool gone, so a second
+  timeout is the program.
+* **Cleared timeouts say why.** `timeout_swap` when the host was paging
+  (`swap_fraction() >= 0.2`) and `timeout_cleared` when it was merely busy; the
+  summary prints a `note:` line when the host was paging, so the next reader
+  replays instead of filing.
 
 A `both_hang` case still spends no budget: if neither side finishes there is no
 disagreement to explain. `tests/test_fast_fuzz.py` pins the cleared, the

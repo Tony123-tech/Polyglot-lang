@@ -583,16 +583,8 @@ def test_targeted_seeds_reach_their_missing_ir_labels() -> None:
         assert outcome.status != "candidate", f"{name}: {outcome.kind} {outcome.detail}"
 
 
-def test_fail_on_bugs_makes_an_unlisted_candidate_fail_the_run(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """CI gates on this flag: a real candidate must turn the smoke run red."""
-    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
-    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
-    monkeypatch.setattr(
-        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
-    )
-    argv = [
+def _smoke_argv(tmp_path) -> list[str]:
+    return [
         "--cases",
         "1",
         "--seconds",
@@ -604,9 +596,50 @@ def test_fail_on_bugs_makes_an_unlisted_candidate_fail_the_run(
         "--cache",
         str(tmp_path / "coverage.json"),
     ]
-    assert fast_fuzz._main([*argv, "--fail-on-bugs"]) == 1
+
+
+def test_a_gate_on_bugs_ignores_a_lead_no_replay_has_re_proved(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """A sweep sees one host on one afternoon; that is not a verdict.
+
+    `--fail-on-bugs` used to go red on any candidate, which is what a swapping
+    laptop turned into 3195 red runs. It now asks the campaign page whether a
+    replay re-proved the fingerprint, and `--fail-on-suspects` is the strict
+    gate for a human who wants every lead to show up.
+    """
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
+    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
+    monkeypatch.setattr(
+        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
+    )
+    argv = _smoke_argv(tmp_path)
+    assert fast_fuzz._main([*argv, "--fail-on-bugs"]) == 0
     assert fast_fuzz._main(argv) == 0
-    assert "distinct bugs: 1" in capsys.readouterr().out
+    assert fast_fuzz._main([*argv, "--fail-on-suspects"]) == 1
+    # Called a suspect, not a bug: a campaign is a list of leads, and only a
+    # replay turns one into a verdict.
+    assert "distinct suspects: 1" in capsys.readouterr().out
+
+
+def test_a_suspect_a_replay_confirmed_does_fail_the_gate(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The one status a gate may call a bug is the one a replay wrote."""
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
+    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
+    monkeypatch.setattr(
+        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
+    )
+    page = tmp_path / "history.json"
+    page.write_text(
+        json.dumps({"schema": 3, "bugs": {"deadbeefcafe": {"status": "confirmed"}}}),
+        encoding="utf-8",
+    )
+    assert fast_fuzz._main([*_smoke_argv(tmp_path), "--fail-on-bugs"]) == 0
+    argv = [*_smoke_argv(tmp_path), "--fail-on-bugs", "--report", str(page)]
+    assert fast_fuzz._main(argv) == 1
+    assert "already confirmed by a replay" in capsys.readouterr().out
 
 
 def test_a_bounded_run_still_reports_progress(tmp_path, monkeypatch, capsys) -> None:
@@ -630,3 +663,113 @@ def test_a_bounded_run_still_reports_progress(tmp_path, monkeypatch, capsys) -> 
     assert report.cases == 4
     assert "progress:" in err
     assert "s left" in err
+
+
+def test_the_c_compile_and_the_c_run_are_two_budgets(monkeypatch) -> None:
+    """A compile timeout must not be filed as a hang, nor the reverse.
+
+    The two are different measurements with different clocks: `cc` on a cold
+    cache needs a second, the binary it produces needs milliseconds. Folding
+    both into `c99_hang` is what made a 50 000-case sweep on a swapping laptop
+    report 3195 bugs.
+    """
+    fast_fuzz._init_worker(1)
+    source = "fn main() -> i64 {\n    7\n}\n"
+    module = fast_fuzz.driver.lower_text(source)
+    base = fast_fuzz.Outcome(0, "agree", name="probe", feature="smoke")
+
+    real = fast_fuzz.subprocess.run
+
+    def time_out_at(call: int):
+        calls = {"n": 0}
+
+        def fake(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == call:
+                raise fast_fuzz.subprocess.TimeoutExpired(cmd="x", timeout=1)
+            return real(*args, **kwargs)
+
+        return fake
+
+    monkeypatch.setattr(fast_fuzz.subprocess, "run", time_out_at(1))
+    compiled = fast_fuzz._maybe_c99(
+        0, module, {"kind": "ok"}, base, source, "probe", "smoke", ()
+    )
+    assert compiled.status == "suspect", compiled
+    assert compiled.suspect_lane == "c99_compile", compiled.suspect_lane
+
+    monkeypatch.setattr(fast_fuzz.subprocess, "run", time_out_at(2))
+    ran = fast_fuzz._maybe_c99(
+        0, module, {"kind": "ok"}, base, source, "probe", "smoke", ()
+    )
+    assert ran.status == "suspect", ran
+    assert ran.suspect_lane == "c99_run", ran.suspect_lane
+
+
+def test_a_real_c_loop_is_only_a_bug_after_its_own_second_run(monkeypatch) -> None:
+    """A C timeout earns its label from the re-run, not from the pool."""
+    monkeypatch.setitem(
+        fast_fuzz.fuzz_timeouts.LANES,
+        "c99_run",
+        fast_fuzz.fuzz_timeouts.Lane(floor=0.2, ceiling=0.2, kind="true_infinite_loop"),
+    )
+    suspect = fast_fuzz.Outcome(
+        0,
+        "suspect",
+        "c99_run",
+        "the C program did not finish in 2s",
+        "deadbeef",
+        "fn main() -> i64 {\n    loop { }\n    0\n}\n",
+        "loop_forever",
+        "control_flow",
+        (),
+        suspect_lane="c99_run",
+    )
+    monkeypatch.setattr(fast_fuzz.fuzz_timeouts, "swap_in_use", lambda *a, **k: False)
+    verdicts = fast_fuzz._confirm_hangs([suspect])
+    assert [item.status for item in verdicts] == ["candidate"], verdicts
+    assert verdicts[0].kind == "true_infinite_loop", verdicts[0].kind
+
+
+def test_a_c_that_finishes_on_its_second_run_is_cleared(monkeypatch) -> None:
+    """The same program, alone, finishes: the timeout was the host."""
+    monkeypatch.setattr(fast_fuzz.fuzz_timeouts, "swap_in_use", lambda *a, **k: False)
+    suspect = fast_fuzz.Outcome(
+        0,
+        "suspect",
+        "c99_run",
+        "the C program did not finish in 2s",
+        "deadbeef",
+        "fn main() -> i64 {\n    96\n}\n",
+        "probe",
+        "smoke",
+        (),
+        suspect_lane="c99_run",
+    )
+    verdicts = fast_fuzz._confirm_hangs([suspect])
+    assert [item.status for item in verdicts] == ["timeout_cleared"], verdicts
+
+
+def test_a_cleared_timeout_blames_the_swap_when_the_host_was_paging(
+    monkeypatch,
+) -> None:
+    """Cleared-for-a-reason and cleared-by-luck are different rows.
+
+    The 8 GB Mac was at 3.4 GB of 4 GB swap when it produced the false bugs;
+    naming that in the report is what tells the next reader to replay instead
+    of filing.
+    """
+    monkeypatch.setattr(fast_fuzz.fuzz_timeouts, "swap_in_use", lambda *a, **k: True)
+    verdicts = fast_fuzz._confirm_hangs([_suspect("fn main() -> i64 { 1 }\n")])
+    assert [item.status for item in verdicts] == ["timeout_swap"], verdicts
+
+
+def test_the_report_calls_them_suspects_and_names_the_paging(monkeypatch) -> None:
+    """A campaign is a list of leads; the wording has to say so."""
+    monkeypatch.setattr(fast_fuzz.fuzz_timeouts, "swap_in_use", lambda *a, **k: True)
+    monkeypatch.setattr(fast_fuzz.fuzz_timeouts, "swap_fraction", lambda: 0.85)
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n")
+    summary = report.summary()
+    assert "distinct suspects: 1" in summary, summary
+    assert "replay" in summary, summary
+    assert "paging" in summary, summary
