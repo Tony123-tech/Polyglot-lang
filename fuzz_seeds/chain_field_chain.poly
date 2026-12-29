@@ -1,0 +1,14 @@
+struct Inner { value: i64 }
+struct Outer { inner: Option<Inner> }
+
+fn get(flag: bool) -> Option<Outer> {
+    if flag { Some(Outer { inner: Some(Inner { value: 6 }) }) } else { None }
+}
+
+fn main() -> i64 {
+    let a = get(true);
+    let b = a?.inner?.value;
+    let c = get(false);
+    let d = c?.inner?.value;
+    b.unwrap_or(0) + d.unwrap_or(9)
+}

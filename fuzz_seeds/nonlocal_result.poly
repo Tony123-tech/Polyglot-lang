@@ -1,0 +1,26 @@
+fn pair_sum(values: Vec<i64>, target: i64) -> Result<i64, String> {
+    let mut i: usize = 0;
+    while i < values.len() {
+        let mut j: usize = 0;
+        while j < values.len() {
+            if values[i] + values[j] == target {
+                return Ok(target);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    Err("missing".to_string())
+}
+
+fn main() {
+    let values: Vec<i64> = vec![1, 2, 3, 4];
+    println!("{}", pair_sum(values, 7).unwrap_or(0 - 1));
+    let other: Vec<i64> = vec![1, 2, 3, 4];
+    println!("{}", pair_sum(other, 99).unwrap_or(0 - 2));
+    let third: Vec<i64> = vec![1, 2, 3, 4];
+    match pair_sum(third, 4) {
+        Ok(v) => println!("found {}", v),
+        Err(message) => println!("none {}", message),
+    };
+}

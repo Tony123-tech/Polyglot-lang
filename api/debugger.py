@@ -49,6 +49,7 @@ def _trace_arguments(args: Mapping[str, Any]) -> str:
         f"{name}={_trace_text(name, value)}" for name, value in args.items()
     )
 
+
 HELP = """commands:
   break <fn>     stop when <fn> is entered
   delete <fn>    remove the breakpoint
@@ -458,7 +459,9 @@ def replay_trace(path: str | Path, out: TextIO | None = None) -> list[str]:
             lines.append(f"panic in {function}{where}: {entry.get('message')}")
         elif event == "watch":
             name = entry.get("name")
-            lines.append(f"watch: {name} = {_trace_text(str(name), entry.get('value'))}")
+            lines.append(
+                f"watch: {name} = {_trace_text(str(name), entry.get('value'))}"
+            )
     for line in lines:
         print(line, file=stream)
     return lines

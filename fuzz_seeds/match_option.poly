@@ -1,0 +1,10 @@
+fn pick(v: Option<i64>) -> i64 {
+    match v {
+        Some(x) => x + 1,
+        None => 0,
+    }
+}
+
+fn main() -> i64 {
+    pick(Some(4)) + pick(None)
+}

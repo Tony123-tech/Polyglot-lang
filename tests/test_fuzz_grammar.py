@@ -88,7 +88,9 @@ def test_the_structural_half_of_the_chooser_is_half():
         for n in range(800)
     ]
     share = sum(1 for name in picks if name in fuzz_targets._STRUCTURAL) / len(picks)
-    sd = (fuzz_targets.STRUCTURAL_SHARE * (1 - fuzz_targets.STRUCTURAL_SHARE) / len(picks)) ** 0.5
+    sd = (
+        fuzz_targets.STRUCTURAL_SHARE * (1 - fuzz_targets.STRUCTURAL_SHARE) / len(picks)
+    ) ** 0.5
     assert abs(share - fuzz_targets.STRUCTURAL_SHARE) < 4 * sd, f"share {share:.3f}"
 
 

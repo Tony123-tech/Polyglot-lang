@@ -1,0 +1,11 @@
+struct Counter { n: i64 }
+
+fn bump(c: &mut Counter) -> i64 {
+    c.n = c.n + 1;
+    c.n
+}
+
+fn main() -> i64 {
+    let mut c = Counter { n: 0 };
+    bump(&mut c) + bump(&mut c)
+}

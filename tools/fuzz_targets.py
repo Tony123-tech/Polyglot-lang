@@ -1365,9 +1365,7 @@ fn main() -> i64 {
     Seed(
         "compound_assign",
         "compound",
-        (
-            "ir:ECompoundAssign",
-        ),
+        ("ir:ECompoundAssign",),
         """fn main() -> i64 {
     let mut x = 1;
     x += 1;
@@ -1397,9 +1395,7 @@ fn main() -> i64 {
     Seed(
         "array_repeat",
         "literals",
-        (
-            "ir:ERepeat",
-        ),
+        ("ir:ERepeat",),
         """fn main() -> i64 {
     let buf = [0; 4];
     println!("{}", buf.len());
@@ -1410,9 +1406,7 @@ fn main() -> i64 {
     Seed(
         "byte_literals",
         "literals",
-        (
-            "ir:EBytes",
-        ),
+        ("ir:EBytes",),
         """fn main() -> i64 {
     let raw = b"hi";
     println!("{}", raw.len());
@@ -1442,9 +1436,7 @@ fn main() -> i64 {
     Seed(
         "trait_impl",
         "traits",
-        (
-            "ir:ITrait",
-        ),
+        ("ir:ITrait",),
         """trait T { fn f(&self) -> i64; }
 struct S { v: i64 }
 impl T for S { fn f(&self) -> i64 { self.v } }
@@ -1478,9 +1470,7 @@ fn main() -> i64 {
     Seed(
         "union_item",
         "items",
-        (
-            "ir:IUnion",
-        ),
+        ("ir:IUnion",),
         """union Bits { a: i64, b: i64 }
 
 fn main() -> i64 {
@@ -1492,9 +1482,7 @@ fn main() -> i64 {
     Seed(
         "await_async",
         "async",
-        (
-            "ir:EAwait",
-        ),
+        ("ir:EAwait",),
         """async fn work() -> i64 {
     7
 }
@@ -1508,9 +1496,7 @@ fn main() -> i64 {
     Seed(
         "try_block",
         "value_position",
-        (
-            "ir:EUnsupported",
-        ),
+        ("ir:EUnsupported",),
         """fn main() -> i64 {
     let x = 1;
     let y = try { x };
@@ -1544,9 +1530,7 @@ fn main() -> i64 {
     Seed(
         "errdefer_stmt",
         "exception",
-        (
-            "ir:SErrDefer",
-        ),
+        ("ir:SErrDefer",),
         """fn main() -> i64 {
     errdefer { println!("failed"); }
     0
@@ -1556,9 +1540,7 @@ fn main() -> i64 {
     Seed(
         "local_item",
         "items",
-        (
-            "ir:SItem",
-        ),
+        ("ir:SItem",),
         """fn main() -> i64 {
     use math;
     0
@@ -1856,10 +1838,10 @@ def _mutate_add_while_let(text: str, rng: random.Random) -> str:
 
 def _mutate_llm_payload(text: str, rng: random.Random) -> str:
     """Mutate JSON payloads inside std:llm seeds."""
-    if "\"error\": null" in text:
-        text = text.replace("\"error\": null", "\"error\": \"fake\"")
-    if "\"content\": null" not in text:
-        text = text.replace("\"content\": \"hi\"", "\"content\": null")
+    if '"error": null' in text:
+        text = text.replace('"error": null', '"error": "fake"')
+    if '"content": null' not in text:
+        text = text.replace('"content": "hi"', '"content": null')
     text += f"\n// milli={rng.choice((-9223372036854775808, 0, -1, 2001))}\n"
     return text
 
@@ -1890,7 +1872,7 @@ def _mutate_generator_break(text: str, rng: random.Random) -> str:
         f"fn gen_inner_{tag}() -> Iterator<i64> {{\n"
         f"    let mut i: i64 = 0;\n"
         f"    while true {{\n"
-        f"        let s = format!(\"v{{}}\", i);\n"
+        f'        let s = format!("v{{}}", i);\n'
         f"        yield i;\n"
         f"        i = i + 1;\n"
         f"    }}\n"

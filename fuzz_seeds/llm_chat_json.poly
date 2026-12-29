@@ -1,0 +1,14 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let config = LlmConfig::new("http://localhost/v1/chat".to_string(), "m".to_string());
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(Message::user("hi".to_string()));
+    let canned = |r: String| -> Result<String, String> {
+        Ok("{\"choices\":[{\"message\":{\"content\":\"prefix {\\\"a\\\": \\\"} still string {\\\"} suffix\"}}]}".to_string())
+    };
+    match chat_json(config, messages, canned) {
+        Ok(v) => { println!("{}", v); 0 }
+        Err(e) => { println!("err {}", describe(e)); 1 }
+    }
+}

@@ -1,0 +1,10 @@
+struct Point { x: i64, y: i64 }
+
+fn main() -> i64 {
+    let val = 2;
+    let r = match val { 1 | 2 => 10, _ => 0 };
+    let p = Point { x: 1, y: 2 };
+    let Point { x, y } = p;
+    println!("{}", r + x + y);
+    0
+}

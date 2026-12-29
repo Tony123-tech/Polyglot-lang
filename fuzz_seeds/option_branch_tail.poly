@@ -1,0 +1,13 @@
+fn label(n: i64) -> Option<i64> {
+    if n > 0 { Some(n) } else { None }
+}
+
+fn main() -> i64 {
+    let a: Option<i64> = label(4);
+    let b: Option<i64> = label(0 - 1);
+    let mut total: i64 = 0;
+    total = total + a.unwrap_or(0);
+    total = total + b.unwrap_or(9);
+    match b { Some(v) => { total = total + v; }, None => { total = total + 2; } }
+    total
+}

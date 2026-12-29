@@ -1,0 +1,9 @@
+trait T { fn f(&self) -> i64; }
+struct S { v: i64 }
+impl T for S { fn f(&self) -> i64 { self.v } }
+
+fn main() -> i64 {
+    let s = S { v: 2 };
+    println!("{}", s.f());
+    0
+}

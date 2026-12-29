@@ -127,6 +127,8 @@ def _kill_process_group(process: subprocess.Popen) -> None:
             process.kill()
         except (ProcessLookupError, PermissionError, OSError):
             pass
+
+
 PYTHON = Path(sys.executable)
 
 
@@ -569,12 +571,96 @@ _WRAPPER_TAIL = """    acc
 """
 
 
+#: Map a coverage-label suffix to the grammar alternative that reaches it.
+#: The bias duplicates a matching alternative instead of changing grammarinator
+#: itself, so it works with any grammarinator version and stays reviewable.
+_BIAS_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("while_let", "whilelet"), "whileLetStmt"),
+    (("while",), "whileStmt"),
+    (("for", "loop"), "forStmt"),
+    (("match", "pattern", "enum", "payload"), "optionMatch"),
+    (("try",), "tryStmt"),
+    (("method", "call", "chain", "wrap", "closure"), "methodCallStmt"),
+    (("macro", "printf", "print", "str"), "print"),
+    (("if", "branch"), "ifStmt"),
+    (("let", "block", "const"), "letShadow"),
+)
+
+
+def bias_alternatives(missing_labels: Sequence[str]) -> dict[str, int]:
+    """How many extra copies each grammar alternative should get."""
+    counts: dict[str, int] = {}
+    for label in missing_labels:
+        suffix = label.split(":", 1)[-1].lower()
+        for needles, alternative in _BIAS_RULES:
+            if any(needle in suffix for needle in needles):
+                counts[alternative] = counts.get(alternative, 0) + 1
+                break
+    return counts
+
+
+def bias_grammar(
+    text: str, missing_labels: Sequence[str]
+) -> tuple[str, dict[str, int]]:
+    """Duplicate grammar alternatives whose coverage labels are still missing.
+
+    Grammarinator chooses uniformly among alternatives, so a grammar that is
+    already well covered keeps producing the same shapes.  Repeating the
+    alternatives named by the uncovered labels raises their probability without
+    editing the checked-in grammar, and the returned counts say which rules
+    were biased so the run can report it.
+    """
+    counts = bias_alternatives(missing_labels)
+    if not counts:
+        return text, {}
+    lines = text.splitlines(keepends=True)
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == "statement":
+            start = index + 1
+            break
+    if start is None:
+        return text, {}
+    end = start
+    while end < len(lines) and not lines[end].lstrip().startswith(":"):
+        end += 1
+    if end >= len(lines):
+        return text, {}
+    end += 1
+    while end < len(lines) and lines[end].strip() != ";":
+        end += 1
+    if end >= len(lines):
+        return text, {}
+    body = lines[start + 1 : end]
+    biased: list[str] = []
+    applied: dict[str, int] = {}
+    for line in body:
+        biased.append(line)
+        stripped = line.strip()
+        alternative = stripped.lstrip("| ").strip()
+        if alternative in counts:
+            copies = min(3, counts[alternative])
+            for _ in range(copies):
+                biased.append(line)
+            applied[alternative] = applied.get(alternative, 0) + copies
+    if not applied:
+        return text, {}
+    patched = lines[: start + 1] + biased + lines[end:]
+    return "".join(patched), applied
+
+
 def grammarinator_main(
     *,
     seconds: float | None,
     count: int,
     artifacts: Path,
     quiet: bool = False,
+    harvest_cap: int = HARVEST_BATCH_CAP,
+    bias_for_missing_coverage: bool = False,
+    cache_path: Path | None = None,
+    workers: int = 1,
+    seed_dir: Path | None = None,
+    minimize: bool = False,
 ) -> int:
     """Generate structured programs, keep the ones the parser accepts.
 
@@ -589,10 +675,45 @@ def grammarinator_main(
     GRAMMAR_BUILD.mkdir(parents=True, exist_ok=True)
     processed = GRAMMAR_BUILD / "gen"
     processed.mkdir(parents=True, exist_ok=True)
+    seeded = 0
+    population: Path | None = None
+    if seed_dir is not None:
+        seed_path = Path(seed_dir)
+        if seed_path.is_dir():
+            # Starting examples: parseable seed programs join the corpus the
+            # oracle path mutates, so they are useful even when the grammar
+            # cannot parse the full-program seed text directly.
+            for seed_file in sorted(seed_path.glob("*.poly")):
+                try:
+                    text = seed_file.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    continue
+                if not text.strip() or fuzz_targets.parse_error(text):
+                    continue
+                fuzz_corpus.harvest(REPO, text, f"seed_{_digest(text)}")
+                seeded += 1
+            if any(path.suffix.startswith(".grt") for path in seed_path.iterdir()):
+                population = seed_path
+    grammar_path = GRAMMAR
+    biased: dict[str, int] = {}
+    if bias_for_missing_coverage:
+        from tools import fuzz_cache
+
+        guide = fuzz_cache.load(cache_path or (BUILD / "coverage.json"), repo=REPO)
+        missing = guide.uncovered
+        biased_text, biased = bias_grammar(GRAMMAR.read_text(encoding="utf-8"), missing)
+        if biased:
+            grammar_path = GRAMMAR_BUILD / "biased.g4"
+            grammar_path.write_text(biased_text, encoding="utf-8")
+            if not quiet:
+                detail = ", ".join(
+                    f"{name} x{copies}" for name, copies in sorted(biased.items())
+                )
+                _note(f"grammarinator: biased grammar for missing coverage: {detail}")
     log = _run(
         [
             which("grammarinator-process") or "grammarinator-process",
-            str(GRAMMAR),
+            str(grammar_path),
             "-o",
             str(processed),
             "--no-actions",
@@ -637,6 +758,9 @@ def grammarinator_main(
             str(raw / "case_%d.poly"),
             "-n",
             str(count),
+            "-j",
+            str(max(1, workers)),
+            *(["--population", str(population)] if population is not None else []),
         ],
         timeout=None if seconds is None else max(60.0, seconds),
     )
@@ -654,6 +778,16 @@ def grammarinator_main(
     parsed = 0
     over_cap = 0
     generator_errors = 0
+    duplicates = 0
+    # Seed deduplication: content, not file name, decides whether a generated
+    # program is new to the corpus.  Scanning the existing corpus once keeps
+    # the inner loop off disk.
+    seen_digests: set[str] = set()
+    for existing in sorted(harvested.glob("*.poly")):
+        try:
+            seen_digests.add(_digest(existing.read_text(encoding="utf-8")))
+        except (OSError, UnicodeError):
+            continue
     for path in sorted(raw.glob("case_*.poly")):
         try:
             body = path.read_text(encoding="utf-8", errors="replace").strip()
@@ -676,33 +810,55 @@ def grammarinator_main(
                     pass
                 continue
             parsed += 1
+            digest = _digest(source)
+            if digest in seen_digests:
+                duplicates += 1
+                continue
             # Content-addressed stamp: the same program generated twice is one
             # seed, and a different program generated under the same file name
             # is not silently dropped as a duplicate.
-            if kept < HARVEST_BATCH_CAP:
-                fuzz_corpus.harvest(
-                    REPO, source, f"grammarinator_{_digest(source)}"
-                )
+            if kept < harvest_cap:
+                fuzz_corpus.harvest(REPO, source, f"grammarinator_{digest}")
+                seen_digests.add(digest)
                 kept += 1
             else:
                 over_cap += 1
             verdict = evaluate(source, name="grammarinator", feature="harvested")
             if verdict.status in BUG_STATUSES and not allowed(verdict, allow):
+                recorded = source
+                if minimize:
+                    fingerprint = getattr(verdict, "fingerprint", "")
+                    kind = getattr(verdict, "kind", "")
+
+                    def still_fails(
+                        candidate: str, kind=kind, fingerprint=fingerprint
+                    ) -> bool:
+                        again = evaluate(
+                            candidate, name="grammarinator", feature="harvested"
+                        )
+                        return (
+                            getattr(again, "kind", "") == kind
+                            and getattr(again, "fingerprint", "") == fingerprint
+                        )
+
+                    reduced = fuzz_artifacts.minimize(source, still_fails, attempts=120)
+                    if reduced.strip():
+                        recorded = reduced
                 record(
                     "grammarinator",
-                    source,
+                    recorded,
                     verdict,
                     artifacts=artifacts,
                     name="grammarinator",
                     feature="harvested",
                 )
-        except Exception as error:  # noqa: BLE001 - isolate one bad sample
+        except Exception as error:
             generator_errors += 1
             try:
                 (gen_errors_dir / f"{path.stem}.poly").write_text(
-                    source if "source" in locals() else path.read_text(
-                        encoding="utf-8", errors="replace"
-                    ),
+                    source
+                    if "source" in locals()
+                    else path.read_text(encoding="utf-8", errors="replace"),
                     encoding="utf-8",
                 )
                 (gen_errors_dir / f"{path.stem}.err").write_text(
@@ -717,7 +873,11 @@ def grammarinator_main(
             f" -> {harvested}"
         )
         if over_cap:
-            note += f", {over_cap} over the {HARVEST_BATCH_CAP}-seed batch cap"
+            note += f", {over_cap} over the {harvest_cap}-seed batch cap"
+        if duplicates:
+            note += f", {duplicates} duplicates skipped"
+        if seeded:
+            note += f", {seeded} starting seeds synced"
         note += f", {generator_errors} generator errors"
         _note(note)
     return 0
@@ -962,9 +1122,7 @@ def schemathesis_main(
         # still needs a number here.
         str(int(max(1.0, 30.0 if seconds is None else seconds))),
     ]
-    result = _run(
-        command, timeout=None if seconds is None else max(seconds, 60.0) * 4
-    )
+    result = _run(command, timeout=None if seconds is None else max(seconds, 60.0) * 4)
     notes = artifacts / "schemathesis"
     notes.mkdir(parents=True, exist_ok=True)
     (notes / "run.txt").write_text(
@@ -994,6 +1152,12 @@ def run(
     seed: int = 1,
     artifacts: Path = BUILD,
     harvest: int = 100,
+    harvest_cap: int = HARVEST_BATCH_CAP,
+    bias_for_missing_coverage: bool = False,
+    cache_path: Path | None = None,
+    workers: int = 1,
+    seed_dir: Path | None = None,
+    minimize: bool = False,
     schema: Path | None = None,
     max_examples: int = 0,
     quiet: bool = False,
@@ -1034,11 +1198,11 @@ def run(
         # libFuzzer's own `-runs=N` is the count `--cases` maps onto; without a
         # budget the time flag is omitted instead of defaulting to 300 s.
         runs = (
-            ["-runs=" + str(max_examples)]
-            if seconds is None and max_examples
-            else []
+            ["-runs=" + str(max_examples)] if seconds is None and max_examples else []
         )
-        time_flag = [] if seconds is None else [f"-max_total_time={int(max(1.0, seconds))}"]
+        time_flag = (
+            [] if seconds is None else [f"-max_total_time={int(max(1.0, seconds))}"]
+        )
         return atheris_main(
             [
                 *time_flag,
@@ -1050,7 +1214,16 @@ def run(
         )
     if backend == "grammarinator":
         return grammarinator_main(
-            seconds=seconds, count=harvest, artifacts=artifacts, quiet=quiet
+            seconds=seconds,
+            count=harvest,
+            artifacts=artifacts,
+            quiet=quiet,
+            harvest_cap=harvest_cap,
+            bias_for_missing_coverage=bias_for_missing_coverage,
+            cache_path=cache_path,
+            workers=workers,
+            seed_dir=seed_dir,
+            minimize=minimize,
         )
     if backend == "schemathesis":
         return schemathesis_main(
@@ -1074,8 +1247,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=fuzz_targets.DEFAULT_SEED)
     parser.add_argument("--artifacts", type=Path, default=BUILD)
     parser.add_argument("--harvest", type=int, default=100, metavar="N")
+    parser.add_argument(
+        "--harvest-cap",
+        type=int,
+        default=HARVEST_BATCH_CAP,
+        metavar="N",
+        help="max grammarinator seeds written to the corpus per batch",
+    )
+    parser.add_argument(
+        "--bias-for-missing-coverage",
+        action="store_true",
+        help="bias the grammar toward syntax whose coverage labels are missing",
+    )
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        default=BUILD / "coverage.json",
+        help="coverage cache to read missing labels from",
+    )
     parser.add_argument("--schema", type=Path)
     parser.add_argument("--max-examples", type=int, default=0)
+    parser.add_argument("--workers", type=int, default=1, metavar="N")
+    parser.add_argument(
+        "--seed-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="starting seed directory for grammarinator",
+    )
+    parser.add_argument(
+        "--minimize",
+        action="store_true",
+        help="shrink recorded grammarinator candidates while the verdict holds",
+    )
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument(
         "--list",
@@ -1096,6 +1300,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         artifacts=args.artifacts,
         harvest=args.harvest,
+        harvest_cap=args.harvest_cap,
+        bias_for_missing_coverage=args.bias_for_missing_coverage,
+        cache_path=args.cache,
+        workers=args.workers,
+        seed_dir=args.seed_dir,
+        minimize=args.minimize,
         schema=args.schema,
         max_examples=args.max_examples,
         quiet=args.quiet,

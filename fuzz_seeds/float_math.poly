@@ -1,0 +1,6 @@
+fn main() -> i64 {
+    let x = 1.5;
+    let y = 2.25;
+    let z = x * y + 0.5;
+    z as i64
+}

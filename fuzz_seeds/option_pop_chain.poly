@@ -1,0 +1,11 @@
+fn main() -> i64 {
+    let mut items: Vec<i64> = [3, 5];
+    let a: Option<i64> = items.pop();
+    let b: Option<i64> = items.pop();
+    let c: Option<i64> = items.pop();
+    let mut total: i64 = c.unwrap_or(7);
+    total = total + b.unwrap_or(0);
+    total = total + a.unwrap_or(0);
+    if c.is_none() { total = total + 1; }
+    total
+}

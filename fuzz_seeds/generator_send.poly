@@ -1,0 +1,13 @@
+fn ask() -> Iterator<i64> {
+    let a: i64 = yield 10;
+    yield a + 15;
+}
+
+fn main() -> i64 {
+    let g: Iterator<i64> = ask();
+    let first: Option<i64> = g.resume();
+    let a: i64 = match first { Some(v) => v, None => 0 };
+    let second: Option<i64> = g.send(5);
+    let b: i64 = match second { Some(v) => v, None => 0 };
+    a + b
+}

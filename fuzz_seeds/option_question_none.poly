@@ -1,0 +1,16 @@
+fn half(n: i64) -> Option<i64> {
+    if n < 2 { return None; }
+    Some(n / 2)
+}
+
+fn twice(n: i64) -> Option<i64> {
+    let a: i64 = half(n)?;
+    let b: i64 = half(a)?;
+    Some(a + b)
+}
+
+fn main() -> i64 {
+    let yes: Option<i64> = twice(12);
+    let no: Option<i64> = twice(1);
+    yes.unwrap_or(0) + no.unwrap_or(9)
+}

@@ -1,0 +1,8 @@
+fn main() {
+    let xs: Vec<Result<i64, i64>> = vec![Ok(1), Err(2), Ok(3), Err(4)];
+    let oks = xs.iter().filter(|r: Result<i64, i64>| r.is_ok()).count();
+    let errs = xs.iter().filter(|r: Result<i64, i64>| r.is_err()).count();
+    let folded = xs.iter().fold(0, |acc: i64, r: Result<i64, i64>| acc + r.unwrap_or(0));
+    let mapped = xs.iter().map(|r: Result<i64, i64>| r.unwrap_or(0 - 1)).sum();
+    println!("{} {} {} {}", oks, errs, folded, mapped);
+}

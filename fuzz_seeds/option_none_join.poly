@@ -1,0 +1,11 @@
+struct P { x: i64 }
+
+fn maybe(flag: bool) -> Option<P> {
+    if flag { Some(P { x: 1 }) } else { None }
+}
+
+fn main() -> i64 {
+    let a = maybe(true)?.x;
+    let b = maybe(false)?.x;
+    a.unwrap_or(2) + b.unwrap_or(3)
+}

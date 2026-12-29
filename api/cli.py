@@ -5098,7 +5098,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="Index request timeout (default: 5)",
     )
-    upgrade_p.add_argument("--check", action="store_true", help="Only check (upgrade never installs)")
+    upgrade_p.add_argument(
+        "--check", action="store_true", help="Only check (upgrade never installs)"
+    )
     upgrade_p.add_argument(
         "--offline",
         action="store_true",

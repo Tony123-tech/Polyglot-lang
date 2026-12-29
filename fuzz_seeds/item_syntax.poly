@@ -1,0 +1,8 @@
+use math::extra as m;
+type Num = i64;
+import helpers;
+mod inner { fn f() -> i64 { 1 } }
+
+fn main() -> i64 {
+    0
+}

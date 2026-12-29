@@ -1,0 +1,19 @@
+fn fmt(a: i64) -> i64 {
+    println!("w = [{:>5}]", a);
+    println!("hex = {:#x}", a);
+    println!("pad = [{:05}]", a);
+    println!("dbg = {:?}", a);
+    println!("named = [{a:>3}]");
+    a
+}
+
+fn pick(o: Option<i64>) -> i64 {
+    match o {
+        Some(v) => fmt(v),
+        None => fmt(0),
+    }
+}
+
+fn main() -> i64 {
+    pick(Some(3)) + pick(None)
+}

@@ -1,0 +1,18 @@
+exception Bad { code: i64 }
+
+fn risky(n: i64) -> i64 {
+    if n < 0 { raise Bad { code: 0 - n }; }
+    n
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    defer { total = total + 1; }
+    catch {
+        total = total + risky(3);
+        total = total + risky(-2);
+    } handle e: Bad {
+        total = total + e.code;
+    }
+    total
+}

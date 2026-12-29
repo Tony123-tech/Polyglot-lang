@@ -1,0 +1,19 @@
+exception Bad { code: i64 }
+
+fn risky(n: i64) -> i64 {
+    if n < 0 { raise Bad { code: 0 - n }; }
+    n
+}
+
+fn main() -> i64 {
+    let mut total = 0;
+    defer { println!("frame done"); }
+    catch {
+        total = risky(3);
+        total = total + risky(-2);
+    } handle e: Bad {
+        println!("caught {}", e.code);
+        total = total + e.code;
+    }
+    total
+}

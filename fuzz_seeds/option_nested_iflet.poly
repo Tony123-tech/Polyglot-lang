@@ -1,0 +1,16 @@
+fn pick(a: Option<i64>, b: Option<i64>) -> i64 {
+    match a {
+        Some(x) => {
+            if let Some(y) = b {
+                if x > y { x - y } else { y - x }
+            } else {
+                x
+            }
+        }
+        None => 0,
+    }
+}
+
+fn main() -> i64 {
+    pick(Some(9), Some(4)) + pick(Some(3), None) + pick(None, Some(5))
+}

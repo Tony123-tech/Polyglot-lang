@@ -1,0 +1,13 @@
+fn main() -> i64 {
+    let mut total = 0;
+    'outer: loop {
+        let mut i = 0;
+        while i < 3 {
+            i = i + 1;
+            if i > 1 { continue; }
+            total = total + 1;
+        }
+        break;
+    }
+    total
+}

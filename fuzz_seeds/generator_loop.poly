@@ -1,0 +1,25 @@
+fn numbers(n: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < n {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn naturals() -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while true {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for value in numbers(4) { total = total + value; }
+    for value in naturals() {
+        if value > 2 { break; }
+        total = total + value;
+    }
+    total
+}

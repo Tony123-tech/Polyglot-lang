@@ -1,0 +1,15 @@
+fn parse(v: i64) -> Result<i64, String> {
+    if v >= 0 { Ok(v) } else { Err("negative") }
+}
+
+fn main() {
+    let a = match parse(7) {
+        Ok(v) => v,
+        Err(_) => 0,
+    };
+    let b = match parse(0 - 1) {
+        Ok(v) => v,
+        Err(_) => 0 - 1,
+    };
+    println!("{} {}", int(a) + 1, int(b) - 1);
+}

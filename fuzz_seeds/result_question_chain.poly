@@ -1,0 +1,16 @@
+fn step_one(n: i64) -> Result<i64, i64> {
+    if n > 20 { return Err(1); }
+    Ok(n + 3)
+}
+
+fn step_two(n: i64) -> Result<i64, i64> {
+    let a: i64 = step_one(n)?;
+    let b: i64 = step_one(a)?;
+    Ok(a + b)
+}
+
+fn main() -> i64 {
+    let hit: Result<i64, i64> = step_two(2);
+    let miss: Result<i64, i64> = step_two(30);
+    hit.unwrap_or(0) + miss.unwrap_or(4)
+}

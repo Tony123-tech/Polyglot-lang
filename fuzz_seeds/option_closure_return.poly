@@ -1,0 +1,7 @@
+fn main() -> i64 {
+    let base: i64 = 4;
+    let mk = |n: i64| -> Option<i64> { if n > base { Some(n) } else { None } };
+    let high = mk(9).unwrap_or_else(|| 0 - 1);
+    let low = mk(2).unwrap_or_else(|| 7);
+    high + low
+}

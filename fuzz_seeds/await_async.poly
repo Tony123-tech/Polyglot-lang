@@ -1,0 +1,8 @@
+async fn work() -> i64 {
+    7
+}
+
+fn main() -> i64 {
+    let x = await work();
+    x
+}

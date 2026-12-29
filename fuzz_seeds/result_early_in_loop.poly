@@ -1,0 +1,22 @@
+fn first_big(items: Vec<i64>, limit: i64) -> Result<i64, i64> {
+    let mut i: i64 = 0;
+    while i < 3 {
+        let at: Option<i64> = items.pop();
+        match at {
+            Some(v) => { if v > limit { return Ok(v); } },
+            None => { return Err(0 - 1); },
+        }
+        i = i + 1;
+    }
+    Err(0 - 2)
+}
+
+fn main() -> i64 {
+    let mut a: Vec<i64> = Vec::new();
+    a.push(1);
+    a.push(9);
+    a.push(3);
+    let mut b: Vec<i64> = Vec::new();
+    b.push(1);
+    first_big(a, 5).unwrap_or(0) * 10 + first_big(b, 5).unwrap_or(7)
+}

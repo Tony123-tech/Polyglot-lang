@@ -1,0 +1,13 @@
+fn classify(n: i64) -> i64 {
+    match n {
+        0 => 10,
+        1..=9 => 20,
+        _ => 30,
+    }
+}
+
+fn main() -> i64 {
+    let o = Some(4);
+    let v = match o { Some(x) => x, None => 0 };
+    classify(0) + classify(5) + classify(99) + v
+}

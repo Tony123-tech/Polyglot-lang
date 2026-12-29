@@ -927,11 +927,15 @@ def run(
         _guide = _fc.load(BUILD / "coverage.json", repo=REPO)
         _fc.merge_hits(
             _guide,
-            {key for key, target in cache.targets.items() if target.state != "uncovered"},
+            {
+                key
+                for key, target in cache.targets.items()
+                if target.state != "uncovered"
+            },
             0,
         )
         _fc.save(_guide, BUILD / "coverage.json")
-    except Exception:
+    except Exception:  # noqa: S110
         pass
     _write_progress(progress_path, stats, cases, candidates, finished=True)
     spent = stats.cases >= cases or stats.seconds >= seconds

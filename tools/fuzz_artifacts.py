@@ -169,7 +169,7 @@ def _side_log(side: dict) -> str:
         f"detail: {redact_text(str(side.get('detail', '')))}",
         f"value: {redact_text(str(side.get('value', '')))}",
         "stdout:",
-        cap_text(redact_text(str(side.get('stdout', ''))), limit=OUTPUT_CAP),
+        cap_text(redact_text(str(side.get("stdout", ""))), limit=OUTPUT_CAP),
     ]
     return "\n".join(lines) + "\n"
 

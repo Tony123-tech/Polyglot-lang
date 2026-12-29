@@ -390,24 +390,85 @@ class MprotectIsolationPlan(SandboxPlan):
 
     def validate(self) -> None:
         loc = self.location
-        if type(self.page_size) is not int or self.page_size < 1 or self.page_size & (self.page_size - 1):
-            _fail("E003", "page_size must be a power of two", span=loc.span, line=loc.line, col=loc.col)
+        if (
+            type(self.page_size) is not int
+            or self.page_size < 1
+            or self.page_size & (self.page_size - 1)
+        ):
+            _fail(
+                "E003",
+                "page_size must be a power of two",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         if type(self.guard_pages) is not int or self.guard_pages < 1:
-            _fail("E003", "guard_pages must be >= 1", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "guard_pages must be >= 1",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         if not self.regions:
-            _fail("E003", "regions must not be empty", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "regions must not be empty",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         names = [region.name for region in self.regions]
         if len(set(names)) != len(names):
-            _fail("E003", "region names must be unique", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "region names must be unique",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         for region in self.regions:
-            if not isinstance(region.permissions, str) or region.permissions not in _VALID_PERMISSIONS:
-                _fail("E003", f"unknown permissions {region.permissions!r}", span=loc.span, line=loc.line, col=loc.col)
-            if type(region.size) is not int or region.size < 1 or region.size % self.page_size:
-                _fail("E003", "region size must be a positive page multiple", span=loc.span, line=loc.line, col=loc.col)
-        if type(self.total_layout) is not int or self.total_layout < sum(region.size for region in self.regions):
-            _fail("E003", "total_layout is smaller than the sum of regions", span=loc.span, line=loc.line, col=loc.col)
+            if (
+                not isinstance(region.permissions, str)
+                or region.permissions not in _VALID_PERMISSIONS
+            ):
+                _fail(
+                    "E003",
+                    f"unknown permissions {region.permissions!r}",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            if (
+                type(region.size) is not int
+                or region.size < 1
+                or region.size % self.page_size
+            ):
+                _fail(
+                    "E003",
+                    "region size must be a positive page multiple",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+        if type(self.total_layout) is not int or self.total_layout < sum(
+            region.size for region in self.regions
+        ):
+            _fail(
+                "E003",
+                "total_layout is smaller than the sum of regions",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         if type(self.max_layout) is not int or self.max_layout < 1:
-            _fail("E001", "max_layout must be a positive integer", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E001",
+                "max_layout must be a positive integer",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         if self.total_layout > self.max_layout:
             _fail(
                 "E001",
@@ -506,7 +567,9 @@ def _coerce_heap_region(item: Any, loc: SourceLocation, index: int) -> HeapRegio
             line=loc.line,
             col=loc.col,
         )
-    alignment = _require_int(alignment, f"{label}.alignment", loc, minimum=1, code="E001")
+    alignment = _require_int(
+        alignment, f"{label}.alignment", loc, minimum=1, code="E001"
+    )
     if alignment & (alignment - 1):
         _fail(
             "E001",
@@ -710,20 +773,57 @@ class SyscallAllowlistPlan(SandboxPlan):
 
     def validate(self) -> None:
         loc = self.location
-        if not isinstance(self.default_action, str) or self.default_action not in {"allow", "deny"}:
-            _fail("E003", "default_action must be 'allow' or 'deny'", span=loc.span, line=loc.line, col=loc.col)
+        if not isinstance(self.default_action, str) or self.default_action not in {
+            "allow",
+            "deny",
+        }:
+            _fail(
+                "E003",
+                "default_action must be 'allow' or 'deny'",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         names = [rule.name for rule in self.rules]
         if len(set(names)) != len(names):
-            _fail("E003", "rule names must be unique", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "rule names must be unique",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         for rule in self.rules:
             if not isinstance(rule.name, str) or not rule.name.isidentifier():
-                _fail("E003", "rule name must be an identifier", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "rule name must be an identifier",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
             if not isinstance(rule.action, str) or rule.action not in {"allow", "deny"}:
-                _fail("E003", "rule action must be 'allow' or 'deny'", span=loc.span, line=loc.line, col=loc.col)
-            if rule.number is not None and (type(rule.number) is not int or rule.number < 0):
-                _fail("E003", "rule number must be a non-negative integer", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "rule action must be 'allow' or 'deny'",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            if rule.number is not None and (
+                type(rule.number) is not int or rule.number < 0
+            ):
+                _fail(
+                    "E003",
+                    "rule number must be a non-negative integer",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
             for index, constraint in enumerate(rule.constraints):
-                if not isinstance(constraint, str) or not _CONSTRAINT_RE.fullmatch(constraint):
+                if not isinstance(constraint, str) or not _CONSTRAINT_RE.fullmatch(
+                    constraint
+                ):
                     _fail(
                         "E003",
                         f"constraints[{index}] is not a portable predicate",
@@ -733,7 +833,13 @@ class SyscallAllowlistPlan(SandboxPlan):
                     )
         expected = _digest(self.default_action, *(rule.render() for rule in self.rules))
         if self.digest != expected:
-            _fail("E003", "digest does not match the recorded rules", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "digest does not match the recorded rules",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
 
     def native_requirements(self) -> tuple[str, ...]:
         return (
@@ -1018,29 +1124,89 @@ class PkuDomainPlan(SandboxPlan):
     def validate(self) -> None:
         loc = self.location
         if not self.tokens:
-            _fail("E003", "domains must not be empty", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "domains must not be empty",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         names = [token.name for token in self.tokens]
         keys = [token.pkey for token in self.tokens]
         if len(set(names)) != len(names) or len(set(keys)) != len(keys):
-            _fail("E003", "domain names and pkeys must be unique", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "domain names and pkeys must be unique",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         for token in self.tokens:
             if type(token.pkey) is not int or not 0 <= token.pkey <= 15:
-                _fail("E003", "pkey must be an integer in 0..15", span=loc.span, line=loc.line, col=loc.col)
-            if not isinstance(token.permissions, str) or token.permissions not in _VALID_PERMISSIONS:
-                _fail("E003", f"unknown permissions {token.permissions!r}", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "pkey must be an integer in 0..15",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            if (
+                not isinstance(token.permissions, str)
+                or token.permissions not in _VALID_PERMISSIONS
+            ):
+                _fail(
+                    "E003",
+                    f"unknown permissions {token.permissions!r}",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
         if self.current not in names:
-            _fail("E003", f"current domain {self.current!r} is not declared", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                f"current domain {self.current!r} is not declared",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         active = names[0] if not self.transitions else self.transitions[0].source
         for index, transition in enumerate(self.transitions):
             if transition.index != index:
-                _fail("E003", "transition indexes must be sequential", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "transition indexes must be sequential",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
             if transition.source != active or transition.source not in names:
-                _fail("E003", "transition chain does not line up", span=loc.span, line=loc.line, col=loc.col)
-            if transition.target not in names or transition.token.name != transition.target:
-                _fail("E003", "transition target is not declared or does not match its token", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "transition chain does not line up",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            if (
+                transition.target not in names
+                or transition.token.name != transition.target
+            ):
+                _fail(
+                    "E003",
+                    "transition target is not declared or does not match its token",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
             active = transition.target
         if active != self.current and self.transitions:
-            _fail("E003", "current domain does not match the final transition", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "current domain does not match the final transition",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
 
     def native_requirements(self) -> tuple[str, ...]:
         return (
@@ -1370,9 +1536,7 @@ class TaggedCapability:
             _fail(
                 "E002",
                 "subslice exceeds the tagged allocation",
-                reason=(
-                    f"start {start} + length {length} exceeds {self.size}"
-                ),
+                reason=(f"start {start} + length {length} exceeds {self.size}"),
                 span=loc.span,
                 line=loc.line,
                 col=loc.col,
@@ -1539,9 +1703,7 @@ class TaggedCapability:
             _fail(
                 "E002",
                 "cannot merge capabilities with different generations",
-                reason=(
-                    f"capability {self.generation} versus {other.generation}"
-                ),
+                reason=(f"capability {self.generation} versus {other.generation}"),
                 span=loc.span,
                 line=loc.line,
                 col=loc.col,
@@ -1845,9 +2007,7 @@ def sandbox_fat_pointer_bounds_verify(
             col=loc.col,
         )
 
-    cap.check_tag(
-        current_epoch, span=loc.span, line=loc.line, col=loc.col
-    )
+    cap.check_tag(current_epoch, span=loc.span, line=loc.line, col=loc.col)
 
     if element_size_value is None:
         effective_offset = cap.offset
@@ -1963,21 +2123,57 @@ class CfiShadowStackPlan(SandboxPlan):
     def validate(self) -> None:
         loc = self.location
         if self.mode not in {"forward", "return", "both"}:
-            _fail("E003", "mode must be 'forward', 'return', or 'both'", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "mode must be 'forward', 'return', or 'both'",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         if not self.targets:
-            _fail("E003", "targets must not be empty", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "targets must not be empty",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         names = [target.name for target in self.targets]
         if len(set(names)) != len(names):
-            _fail("E003", "target names must be unique", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "target names must be unique",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         for target in self.targets:
             if type(target.return_sites) is not int or target.return_sites < 0:
-                _fail("E003", "return_sites must be a non-negative integer", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "return_sites must be a non-negative integer",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
         expected_slots = sum(target.return_sites for target in self.targets)
         if len(self.slots) != expected_slots:
-            _fail("E003", "slot count does not match return sites", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "slot count does not match return sites",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         expected = _digest(self.mode, *(target.render() for target in self.targets))
         if self.digest != expected:
-            _fail("E003", "digest does not match the recorded targets", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "digest does not match the recorded targets",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
 
     def native_requirements(self) -> tuple[str, ...]:
         return (
@@ -2169,19 +2365,61 @@ class SpectreBarrierPlan(SandboxPlan):
     def validate(self) -> None:
         loc = self.location
         if not self.annotations:
-            _fail("E003", "annotations must not be empty", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "annotations must not be empty",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         sites = [annotation.site for annotation in self.annotations]
         if len(set(sites)) != len(sites):
-            _fail("E003", "site names must be unique", span=loc.span, line=loc.line, col=loc.col)
+            _fail(
+                "E003",
+                "site names must be unique",
+                span=loc.span,
+                line=loc.line,
+                col=loc.col,
+            )
         for index, annotation in enumerate(self.annotations):
             if annotation.index != index:
-                _fail("E003", "annotation indexes must be sequential", span=loc.span, line=loc.line, col=loc.col)
-            if not isinstance(annotation.barrier, str) or annotation.barrier not in _VALID_BARRIERS:
-                _fail("E003", f"unknown barrier {annotation.barrier!r}", span=loc.span, line=loc.line, col=loc.col)
-            if not isinstance(annotation.pattern, str) or annotation.pattern not in _SPECTRE_PLACEMENTS:
-                _fail("E003", f"unknown pattern {annotation.pattern!r}", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "annotation indexes must be sequential",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            if (
+                not isinstance(annotation.barrier, str)
+                or annotation.barrier not in _VALID_BARRIERS
+            ):
+                _fail(
+                    "E003",
+                    f"unknown barrier {annotation.barrier!r}",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
+            if (
+                not isinstance(annotation.pattern, str)
+                or annotation.pattern not in _SPECTRE_PLACEMENTS
+            ):
+                _fail(
+                    "E003",
+                    f"unknown pattern {annotation.pattern!r}",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
             if annotation.placement != _SPECTRE_PLACEMENTS[annotation.pattern]:
-                _fail("E003", "placement does not match the pattern", span=loc.span, line=loc.line, col=loc.col)
+                _fail(
+                    "E003",
+                    "placement does not match the pattern",
+                    span=loc.span,
+                    line=loc.line,
+                    col=loc.col,
+                )
 
     def native_requirements(self) -> tuple[str, ...]:
         return (
@@ -2199,9 +2437,7 @@ class SpectreBarrierPlan(SandboxPlan):
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         loc = SourceLocation(**data["location"])
-        annotations = tuple(
-            BarrierAnnotation(**item) for item in data["annotations"]
-        )
+        annotations = tuple(BarrierAnnotation(**item) for item in data["annotations"])
         plan = cls(
             annotations=annotations,
             location=loc,
@@ -2691,9 +2927,7 @@ class TaintEngine:
         self._next_bit = bit << 1
         return bit
 
-    def _auto_source(
-        self, name: str, *, kind: str, risk: str, description: str
-    ) -> int:
+    def _auto_source(self, name: str, *, kind: str, risk: str, description: str) -> int:
         existing = self._specs.get(name)
         if existing is not None:
             return existing.bit
@@ -2808,9 +3042,7 @@ class TaintEngine:
             )
         bits = 0
         for index, item in enumerate(taints):
-            bits |= _require_int(
-                item, f"taints[{index}]", loc, minimum=0, code="E008"
-            )
+            bits |= _require_int(item, f"taints[{index}]", loc, minimum=0, code="E008")
         return bits
 
     def split_bits(
@@ -2825,9 +3057,7 @@ class TaintEngine:
         loc = self.location.resolve(span=span, line=line, col=col)
         value = _require_int(bits, "bits", loc, minimum=0, code="E008")
         return tuple(
-            1 << index
-            for index in range(value.bit_length())
-            if value & (1 << index)
+            1 << index for index in range(value.bit_length()) if value & (1 << index)
         )
 
     def declassify(
@@ -2873,9 +3103,7 @@ class TaintEngine:
         loc = self.location.resolve(span=span, line=line, col=col)
         key = _require_str(name, "name", loc)
         source = (
-            os.environ
-            if environ is None
-            else _require_mapping(environ, "environ", loc)
+            os.environ if environ is None else _require_mapping(environ, "environ", loc)
         )
         if key not in source:
             _fail(
@@ -2952,9 +3180,7 @@ class TaintEngine:
                 line=loc.line,
                 col=loc.col,
             )
-        self._auto_source(
-            "file", kind="file", risk="high", description="File contents"
-        )
+        self._auto_source("file", kind="file", risk="high", description="File contents")
         return self.source("file", value, span=loc.span, line=loc.line, col=loc.col)
 
     def from_http(
@@ -3025,9 +3251,7 @@ class TaintEngine:
         self._auto_source(
             "browser", kind="browser", risk="high", description="Browser DOM text"
         )
-        return self.source(
-            "browser", value, span=loc.span, line=loc.line, col=loc.col
-        )
+        return self.source("browser", value, span=loc.span, line=loc.line, col=loc.col)
 
     def _allowed_labels(self, name: str) -> frozenset[str]:
         if name in DYNAMIC_CODE_SINKS:
@@ -3098,9 +3322,7 @@ class TaintEngine:
         loc = self.location.resolve(span=span, line=line, col=col)
         name = _require_str(label, "label", loc, identifier=True)
         if name not in self._labels:
-            self._auto_source(
-                name, kind="generic", risk="high", description=""
-            )
+            self._auto_source(name, kind="generic", risk="high", description="")
         bits = self.taint_of(value, span=loc.span, line=loc.line, col=loc.col)
         bits |= self._labels[name]
         self._check_budget(bits, loc)
@@ -3155,7 +3377,10 @@ class TaintEngine:
             raw.append(value.value if isinstance(value, TaintedValue) else value)
         self._check_budget(bits, loc)
         origins = _merge_origins(
-            *(value.origins if isinstance(value, TaintedValue) else () for value in values)
+            *(
+                value.origins if isinstance(value, TaintedValue) else ()
+                for value in values
+            )
         )
         try:
             result = function(*raw)
@@ -3325,9 +3550,7 @@ def sandbox_taint_flow_enforce(
 ) -> TaintEngine:
     """Create a taint engine with optional sources, sink policies and budget."""
     loc = _location(span, line, col)
-    return TaintEngine(
-        labels=sources, location=loc, policies=policies, budget=budget
-    )
+    return TaintEngine(labels=sources, location=loc, policies=policies, budget=budget)
 
 
 # ---------------------------------------------------------------------------

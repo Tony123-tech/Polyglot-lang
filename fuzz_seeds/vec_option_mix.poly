@@ -1,0 +1,18 @@
+fn drain(items: Vec<i64>) -> i64 {
+    let mut total: i64 = 0;
+    let mut rest: Vec<i64> = items;
+    while let Some(v) = rest.pop() {
+        let doubled: Option<i64> = Some(v * 2);
+        total = total + doubled.unwrap_or(0);
+    }
+    total
+}
+
+fn main() -> i64 {
+    let mut items: Vec<i64> = Vec::new();
+    items.push(2);
+    items.push(3);
+    items.push(4);
+    let lost: Option<i64> = items.pop();
+    drain(items) + lost.unwrap_or(100)
+}

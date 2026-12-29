@@ -1,0 +1,28 @@
+fn take_first(xs: Vec<i64>) -> Result<i64, i64> {
+    let mut i = 0;
+    while i < xs.len() {
+        let v = xs[i];
+        if v > 2 {
+            return Ok(v);
+        }
+        i = i + 1;
+    }
+    Err(0 - 1)
+}
+
+fn head_or_zero(xs: Vec<i64>) -> Result<i64, i64> {
+    let v = take_first(xs)?;
+    Ok(v * 2)
+}
+
+fn main() -> i64 {
+    let a = match head_or_zero(vec![1, 2, 3]) {
+        Ok(v) => v,
+        Err(e) => e,
+    };
+    let b = match head_or_zero(vec![1, 2]) {
+        Ok(v) => v,
+        Err(e) => 0 - e,
+    };
+    a + b
+}

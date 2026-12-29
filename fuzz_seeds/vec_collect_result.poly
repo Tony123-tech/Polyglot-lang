@@ -1,0 +1,23 @@
+fn parse(x: i64) -> Result<i64, i64> {
+    if x % 3 == 0 {
+        Err(x)
+    } else {
+        Ok(x * 10)
+    }
+}
+
+fn main() {
+    let values: Vec<i64> = vec![1, 3, 4, 6, 7];
+    let mut results: Vec<Result<i64, i64>> = Vec::new();
+    for v in values.iter() {
+        results.push(parse(v));
+    }
+    let oks = results.iter().filter(|r: Result<i64, i64>| r.is_ok()).count();
+    let errs = results.iter().filter(|r: Result<i64, i64>| r.is_err()).count();
+    let total = results.iter().fold(0, |acc: i64, r: Result<i64, i64>| acc + r.unwrap_or(0));
+    println!("{} {} {}", oks, errs, total);
+    let collected: Vec<Result<i64, i64>> = values.iter().map(|v: i64| parse(v)).collect();
+    println!("{}", collected.iter().filter(|r: Result<i64, i64>| r.is_ok()).count());
+    let first = results.first().unwrap_or(Err(0 - 1));
+    println!("{}", first.unwrap_or(0 - 9));
+}

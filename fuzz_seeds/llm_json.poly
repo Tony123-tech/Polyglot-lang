@@ -1,0 +1,9 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let body = "{\"choices\":[{\"message\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}],\"error\":null}";
+    match parse_chat_response(body.to_string()) {
+        Ok(r) => { println!("{}", r.text()); 0 }
+        Err(e) => { println!("err {}", describe(e)); 1 }
+    }
+}

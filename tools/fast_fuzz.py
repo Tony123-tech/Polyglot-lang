@@ -70,15 +70,83 @@ from runtime.diagnostics import PillarError
 from tools import (
     fuzz_artifacts,
     fuzz_cache,
+    fuzz_corpus,
     fuzz_engines,
     fuzz_history,
     fuzz_state,
     fuzz_targets,
+    fuzz_templates,
     fuzz_timeouts,
 )
 
 REPO = Path(__file__).resolve().parent.parent
 BUILD = REPO / "build" / "fuzz"
+
+#: Below this much available memory a worker pool competes with the OS for
+#: pages, which turns fast cases into false hang reports on an 8 GB laptop.
+LOW_MEMORY_MB = 4096
+#: A low-memory host should keep one worker; this is the friendly ceiling.
+LOW_MEMORY_WORKERS = 1
+
+
+def available_memory_mb() -> int | None:
+    """Best-effort available memory in MB, or ``None`` when unknown."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) // 1024
+    except (OSError, ValueError):
+        pass
+    try:
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+        size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and size > 0:
+            return int(pages * size // (1024 * 1024))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def suggest_workers(cpus: int | None = None, available_mb: int | None = None) -> int:
+    """Pick a worker count that does not thrash a small laptop."""
+    cores = max(1, cpus or os.cpu_count() or 1)
+    available = available_memory_mb() if available_mb is None else available_mb
+    if available is None:
+        return cores
+    if available < LOW_MEMORY_MB:
+        return LOW_MEMORY_WORKERS
+    if available < LOW_MEMORY_MB * 2:
+        return min(2, cores)
+    return min(cores, max(1, available // 2048))
+
+
+def memory_warning(workers: int, available_mb: int | None = None) -> str | None:
+    """Return a one-line warning when this machine is low on memory."""
+    available = available_memory_mb() if available_mb is None else available_mb
+    if available is None:
+        return None
+    suggested = suggest_workers(available_mb=available)
+    if available < LOW_MEMORY_MB:
+        return (
+            f"memory: only {available} MB available; use --workers {suggested} "
+            "on this host to avoid swap-induced false hangs"
+        )
+    if workers > suggested:
+        return (
+            f"memory: {available} MB available suggests --workers {suggested} "
+            f"(asked for {workers})"
+        )
+    return None
+
+
+def _warn_memory(workers: int) -> None:
+    warning = memory_warning(workers)
+    if warning:
+        print(warning, file=sys.stderr)
+
+
 # One case's budget. 80 ms left a straggler behind on a loaded two-core box, and
 # a straggler is reported as a hang: 250 ms costs nothing on a case that
 # finishes in 3 ms and stops the false hang.
@@ -494,7 +562,7 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         _parsed = Parser(Lexer(source).lex()).parse_program()
         try:
             _parsed = expand_includes(_parsed, Path("fuzz.poly").resolve())
-        except Exception:
+        except Exception:  # noqa: S110
             pass
         program = expand_inline_args(_parsed)
     except (ParseError, LexError) as error:
@@ -943,9 +1011,7 @@ def _confirm_hangs(
             )
         else:
             verdicts.append(
-                _cleared(
-                    suspect, f"finished in under {seconds:g}s with no competition"
-                )
+                _cleared(suspect, f"finished in under {seconds:g}s with no competition")
             )
     return verdicts
 
@@ -1056,7 +1122,11 @@ def _maybe_c99(
     started = time.perf_counter()
     try:
         finished = subprocess.run(
-            [str(binary)], check=False, capture_output=True, text=True, timeout=run_budget
+            [str(binary)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=run_budget,
         )
     except subprocess.TimeoutExpired:
         return _suspect_c99(
@@ -1370,7 +1440,8 @@ def _merge_state_into_guide(guide: Any) -> None:
     except (json.JSONDecodeError, OSError):
         return
     reached = {
-        key for key, target in dict(body.get("targets", {})).items()
+        key
+        for key, target in dict(body.get("targets", {})).items()
         if str(target.get("state", "uncovered")) != "uncovered"
     }
     if reached:
@@ -1473,6 +1544,7 @@ def _write_artifacts(
                 lines.append(f"    {source_line}")
     try:
         from tools import fuzz_cache as _fc
+
         _targets = _fc.discover_targets(REPO)
         _missing = [label for label in _targets if label not in report.hits]
         lines += ["", "## Coverage", ""]
@@ -1483,15 +1555,13 @@ def _write_artifacts(
         lines.append(f"- missing: {len(_missing)}")
         for label in _missing:
             lines.append(f"  - {label}")
-    except Exception:
+    except Exception:  # noqa: S110
         pass
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory / "report.md"
 
 
-def baseline(
-    workers: int, artifacts: Path, cache_path: Path | None = None
-) -> int:
+def baseline(workers: int, artifacts: Path, cache_path: Path | None = None) -> int:
     """Run every untouched seed through both lanes and print a parity table."""
     _init_worker(1)
     rows = []
@@ -1734,7 +1804,11 @@ def run(
                 # printed either way; only a bounded run can say what is left.
                 next_progress = now + PROGRESS_SECONDS
                 spent = now - started
-                left = "" if deadline is None else f", {max(0.0, deadline - now):.0f}s left"
+                left = (
+                    ""
+                    if deadline is None
+                    else f", {max(0.0, deadline - now):.0f}s left"
+                )
                 print(
                     f"progress: {report.cases}/{cases} cases in {spent:.0f}s{left}",
                     file=sys.stderr,
@@ -1753,6 +1827,21 @@ def run(
     return report
 
 
+def iter_corpus_files(corpus_dir: Path) -> Iterable[Path]:
+    """Yield ``*.poly`` files one at a time without building a file list."""
+    try:
+        entries = os.scandir(corpus_dir)
+    except OSError:
+        return
+    with entries:
+        for entry in entries:
+            try:
+                if entry.is_file() and entry.name.endswith(".poly"):
+                    yield Path(entry.path)
+            except OSError:
+                continue
+
+
 def evaluate_corpus(
     corpus_dir: Path,
     *,
@@ -1766,18 +1855,17 @@ def evaluate_corpus(
 ) -> int:
     from tools import fuzz_oracles
 
+    _warn_memory(1)
     started = time.perf_counter()
     report = Report()
-    files = sorted(corpus_dir.glob("*.poly"))
-    if not files:
-        print(f"no .poly files under {corpus_dir}")
-        return 1
     guide = fuzz_cache.load(cache_path, repo=REPO)
     before_hits = set(guide.hits)
     parse_rejected = 0
     codegen_errors = 0
     runtime_failures = 0
-    for i, path in enumerate(files):
+    total = 0
+    for i, path in enumerate(iter_corpus_files(corpus_dir)):
+        total += 1
         try:
             src = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
@@ -1801,13 +1889,16 @@ def evaluate_corpus(
         if verdict.status in {"parse_error", "refused_by_front_end"}:
             parse_rejected += 1
         elif verdict.status in {"lane_refuses", "unlowered"} or (
-            verdict.is_bug
-            and any(token in verdict.kind for token in ("build", "emit"))
+            verdict.is_bug and any(token in verdict.kind for token in ("build", "emit"))
         ):
             codegen_errors += 1
         elif verdict.is_bug:
             runtime_failures += 1
-        fp = _fingerprint(verdict.kind, "corpus", verdict.detail) if verdict.is_bug else ""
+        fp = (
+            _fingerprint(verdict.kind, "corpus", verdict.detail)
+            if verdict.is_bug
+            else ""
+        )
         outcome = Outcome(
             index=i,
             status="candidate" if verdict.is_bug else verdict.status,
@@ -1823,6 +1914,9 @@ def evaluate_corpus(
         )
         report.add(outcome)
         report.absorb_hits(outcome.hits)
+    if total == 0:
+        print(f"no .poly files under {corpus_dir}")
+        return 1
     report.elapsed = time.perf_counter() - started
     allow = _load_allow(allow_path)
     report.expected_kinds(allow)
@@ -1831,12 +1925,10 @@ def evaluate_corpus(
         fuzz_cache.merge_hits(guide, report.hits, report.cases)
         _merge_state_into_guide(guide)
         fuzz_cache.save(guide, cache_path)
-    newly_hit = len(set(guide.hits) - before_hits) if no_global_record else len(
-        set(guide.hits) - before_hits
-    )
+    newly_hit = len(set(guide.hits) - before_hits)
     print(report.summary())
     print(
-        f"corpus summary: total={len(files)} "
+        f"corpus summary: total={total} "
         f"parse_rejected={parse_rejected} codegen_error={codegen_errors} "
         f"runtime_failure={runtime_failures} newly_hit={newly_hit}"
     )
@@ -1887,40 +1979,215 @@ def import_coverage(source_path: Path, cache_path: Path) -> int:
         print("error: coverage snapshot has no hit list", file=sys.stderr)
         return 1
     guide = fuzz_cache.load(cache_path, repo=REPO)
-    fuzz_cache.merge_hits(guide, set(str(item) for item in hits), 0)
+    fuzz_cache.merge_hits(guide, {str(item) for item in hits}, 0)
     _merge_state_into_guide(guide)
     fuzz_cache.save(guide, cache_path)
     print(
-        f"imported {len(hits)} labels: "
-        f"{len(guide.hits)}/{len(guide.targets)} reached"
+        f"imported {len(hits)} labels: {len(guide.hits)}/{len(guide.targets)} reached"
     )
     return 0
 
 
+#: Base classes and unsupported placeholders that no valid program constructs.
+_UNREACHABLE_IR = frozenset(
+    {
+        "ir:Expr",
+        "ir:Item",
+        "ir:Node",
+        "ir:Pat",
+        "ir:Stmt",
+        "ir:IUnsupported",
+        "ir:SUnsupported",
+    }
+)
+
+
+def coverage_hints(verdict: Any, label: str, hits: set[str]) -> list[str]:
+    """Explain why *label* was not hit after parse/codegen passed."""
+    hints: list[str] = []
+    status = getattr(verdict, "status", "")
+    detail = getattr(verdict, "detail", "")
+    lane = label.split(":", 1)[0]
+    if status in {"parse_error", "refused_by_front_end"}:
+        hints.append(f"the front end rejected the sample: {detail or status}")
+        return hints
+    if status in {"lane_refuses", "unlowered"}:
+        hints.append(
+            f"the Python lane refused the program before the {lane} branch ran: "
+            f"{detail or status}"
+        )
+        return hints
+    emits = getattr(verdict, "extra", {}).get("emit", [])
+    for entry in emits:
+        text = str(entry)
+        if text.startswith(f"{lane}:") and "refused" in text:
+            hints.append(f"the {lane} emitter refused this program: {text}")
+    if label in _UNREACHABLE_IR:
+        hints.append(
+            "this IR class is a base or unsupported placeholder; valid programs "
+            "construct a concrete subclass instead"
+        )
+    elif lane == "zig" and not any(item.startswith("zig:") for item in hits):
+        hints.append(
+            "the zig lane was not reached; the program did not lower far enough for "
+            "the zig emitter to run a method"
+        )
+    elif lane == "c99" and not any(item.startswith("c99:") for item in hits):
+        hints.append(
+            "the c99 lane was not reached; the program did not lower far enough for "
+            "the c99 emitter to run a method"
+        )
+    elif lane == "python" and status == "agree":
+        hints.append(
+            "the program parsed and ran, but never entered this method; add the "
+            "syntax this coverage branch handles"
+        )
+    elif status == "agree":
+        hints.append(
+            "the sample passed parse and codegen but did not enter this coverage "
+            "branch; adjust the construct so the emitter takes that path"
+        )
+    else:
+        hints.append(
+            f"the sample reached the oracle with status {status or 'unknown'} but did "
+            "not record this label"
+        )
+    return hints
+
+
 def single_coverage(
-    path: Path, *, cache_path: Path | None = None, json_output: bool = False
+    path: Path,
+    *,
+    cache_path: Path | None = None,
+    json_output: bool = False,
+    expect_labels: Sequence[str] = (),
 ) -> int:
-    """Run one sample and report the coverage labels it hits."""
+    """Run one sample, report labels hit, and diagnose missing targets."""
     from tools import fuzz_oracles
 
     _init_worker(0)
     source = Path(path).read_text(encoding="utf-8")
     verdict = fuzz_oracles.evaluate(
-        0, source, name=Path(path).stem, feature="single", deep=False, sanitize=False
+        0,
+        source,
+        name=Path(path).stem,
+        feature="single",
+        deep=False,
+        sanitize=False,
+        emit_lanes=("c99", "zig"),
     )
     hits = sorted(set(verdict.hits) | set(verdict.emit_hits))
+    hit_set = set(hits)
+    expected = [label for label in expect_labels if label]
+    missing = [label for label in expected if label not in hit_set]
+    hints = {label: coverage_hints(verdict, label, hit_set) for label in missing}
     if json_output:
-        print(
-            json.dumps(
-                {"file": str(path), "labels": hits, "count": len(hits)},
-                sort_keys=True,
-            )
-        )
+        payload: dict[str, Any] = {
+            "file": str(path),
+            "labels": hits,
+            "count": len(hits),
+            "status": verdict.status,
+        }
+        if expected:
+            payload["expected_labels"] = expected
+            payload["missing_labels"] = missing
+            payload["hints"] = hints
+        print(json.dumps(payload, sort_keys=True))
     else:
         for label in hits:
             print(label)
         print(f"{len(hits)} labels")
-    return 0
+        if expected:
+            for label in expected:
+                if label in hit_set:
+                    print(f"hit expected label: {label}")
+                else:
+                    print(f"missing expected label: {label}")
+                    for hint in hints[label]:
+                        print(f"  hint: {hint}")
+    return 1 if missing else 0
+
+
+def generate_missing_cases(
+    *,
+    cache_path: Path,
+    output_dir: Path,
+    quiet: bool = False,
+) -> int:
+    """Render templates for missing labels, validate them, and write the valid ones."""
+    from tools import fuzz_oracles
+
+    _init_worker(0)
+    guide = fuzz_cache.load(cache_path, repo=REPO)
+    _merge_state_into_guide(guide)
+    wanted = guide.uncovered
+    if not wanted:
+        print("generate-missing-cases: no missing labels")
+        return 0
+    output_dir.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    for existing in sorted(output_dir.glob("*.poly")):
+        try:
+            seen.add(
+                hashlib.sha1(existing.read_text(encoding="utf-8").encode()).hexdigest()
+            )
+        except (OSError, UnicodeError):
+            continue
+    written = 0
+    unmapped = 0
+    invalid = 0
+    duplicates = 0
+    for label in wanted:
+        source = fuzz_templates.template_for(label)
+        if source is None:
+            unmapped += 1
+            continue
+        if fuzz_targets.parse_error(source):
+            invalid += 1
+            continue
+        verdict = fuzz_oracles.evaluate(
+            0,
+            source,
+            name=f"template-{label}",
+            feature="template",
+            deep=False,
+            sanitize=False,
+            emit_lanes=("c99", "zig"),
+        )
+        hits = set(verdict.hits) | set(verdict.emit_hits)
+        emits = [str(item) for item in verdict.extra.get("emit", [])]
+        codegen_ok = all(
+            any(item.startswith(f"{lane}: ok") for item in emits)
+            for lane in ("c99", "zig")
+        )
+        if (
+            verdict.status
+            in {"parse_error", "refused_by_front_end", "lane_refuses", "unlowered"}
+            or not codegen_ok
+            or label not in hits
+        ):
+            invalid += 1
+            if not quiet:
+                reason = verdict.detail or verdict.status
+                print(f"skip {label}: {reason[:120]}")
+            continue
+        digest = hashlib.sha1(source.encode()).hexdigest()
+        if digest in seen:
+            duplicates += 1
+            continue
+        seen.add(digest)
+        safe = label.replace(":", "_").replace("/", "_")
+        path = output_dir / f"generated_{safe}.poly"
+        path.write_text(source, encoding="utf-8")
+        written += 1
+        if not quiet:
+            print(f"wrote {label}: {path}")
+    print(
+        f"generate-missing-cases: missing={len(wanted)} written={written} "
+        f"invalid={invalid} duplicate={duplicates} unmapped={unmapped} "
+        f"-> {output_dir}"
+    )
+    return 0 if written else 1
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
@@ -1948,7 +2215,17 @@ def _main(argv: Sequence[str] | None = None) -> int:
             "budget. Found bugs and hangs are recorded, never a reason to stop."
         ),
     )
-    parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 1)))
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="worker processes (default: suggested from CPU and available memory)",
+    )
+    parser.add_argument(
+        "--suggest-workers",
+        action="store_true",
+        help="print the suggested worker count and available memory, then exit",
+    )
     parser.add_argument(
         "--allow", type=Path, default=REPO / "tools" / "fuzz_allow.json"
     )
@@ -2001,6 +2278,26 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="print the labels no run has reached yet, then exit",
     )
     parser.add_argument(
+        "--template-for",
+        type=str,
+        metavar="LABEL",
+        help="print the built-in minimal poly template for one coverage label",
+    )
+    parser.add_argument(
+        "--generate-missing-cases",
+        action="store_true",
+        help=(
+            "render built-in templates for missing labels, validate parse, c99 and "
+            "zig codegen and coverage hit, then write valid samples to the corpus"
+        ),
+    )
+    parser.add_argument(
+        "--corpus-out",
+        type=Path,
+        metavar="DIR",
+        help="destination for --generate-missing-cases (default: build/fuzz/corpus)",
+    )
+    parser.add_argument(
         "--minimize",
         action="store_true",
         help="shrink each new candidate while its fingerprint holds",
@@ -2016,6 +2313,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         metavar="FILE",
         help="run one .poly file and print the coverage labels it hits",
+    )
+    parser.add_argument(
+        "--expect-label",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="with --single-coverage, check that this label is hit and explain misses",
     )
     parser.add_argument(
         "--no-global-record",
@@ -2064,22 +2368,77 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="programs to generate for the grammarinator backend",
     )
     parser.add_argument(
+        "--harvest-cap",
+        type=int,
+        default=64,
+        metavar="N",
+        help="max grammarinator seeds written to the corpus per batch",
+    )
+    parser.add_argument(
+        "--seed-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="starting seed directory for grammarinator (e.g. build/fuzz/seeds)",
+    )
+    parser.add_argument(
+        "--bias-for-missing-coverage",
+        action="store_true",
+        help="bias grammarinator toward syntax whose coverage labels are missing",
+    )
+    parser.add_argument(
         "--schema",
         type=Path,
         metavar="FILE",
         help="OpenAPI/GraphQL schema for the schemathesis backend",
     )
     args = parser.parse_args(argv)
+    if args.workers is None:
+        args.workers = suggest_workers()
     # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;
     # `--keep-going` only removes the default budget.
     seconds = resolve_budget(args.seconds, args.keep_going)
+    if args.suggest_workers:
+        available = available_memory_mb()
+        print(
+            f"available_memory_mb={available if available is not None else 'unknown'} "
+            f"cpus={os.cpu_count() or 1} suggested_workers={suggest_workers()}"
+        )
+        return 0
+    if args.template_for:
+        source = fuzz_templates.template_for(args.template_for)
+        if source is None:
+            print(
+                f"error: no built-in template for {args.template_for!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if args.json:
+            print(
+                json.dumps(
+                    {"label": args.template_for, "source": source}, sort_keys=True
+                )
+            )
+        else:
+            sys.stdout.write(source)
+        return 0
+    if args.generate_missing_cases:
+        output_dir = args.corpus_out or args.corpus_dir or fuzz_corpus.corpus_dir(REPO)
+        return generate_missing_cases(
+            cache_path=args.cache,
+            output_dir=Path(output_dir),
+            quiet=args.json,
+        )
     if args.clear_coverage:
         return clear_coverage(args.cache)
     if args.import_coverage is not None:
         return import_coverage(args.import_coverage, args.cache)
     if args.single_coverage is not None:
         return single_coverage(
-            args.single_coverage, cache_path=args.cache, json_output=args.json
+            args.single_coverage,
+            cache_path=args.cache,
+            json_output=args.json,
+            expect_labels=tuple(args.expect_label),
         )
     if args.missing_labels:
         guide = fuzz_cache.load(args.cache, repo=REPO)
@@ -2116,6 +2475,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
             artifacts=args.artifacts,
             harvest=args.harvest,
+            harvest_cap=args.harvest_cap,
+            bias_for_missing_coverage=args.bias_for_missing_coverage,
+            cache_path=args.cache,
+            workers=args.workers,
+            seed_dir=args.seed_dir,
+            minimize=args.minimize,
             schema=args.schema,
             max_examples=args.cases,
         )
@@ -2126,7 +2491,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
             return import_coverage(args.import_coverage, args.cache)
         if args.single_coverage is not None:
             return single_coverage(
-                args.single_coverage, cache_path=args.cache, json_output=args.json
+                args.single_coverage,
+                cache_path=args.cache,
+                json_output=args.json,
+                expect_labels=tuple(args.expect_label),
             )
         return evaluate_corpus(
             args.corpus_dir,
@@ -2149,6 +2517,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             args.cache,
         )
 
+    _warn_memory(args.workers)
     report = run(
         cases=args.cases,
         seconds=seconds,

@@ -796,7 +796,9 @@ class PythonLane(Lane):
                 self.out.line("if not self.payload:")
                 with self.out.indent():
                     self.out.line('return f"({self.tag},)"')
-                self.out.line("return f\"({self.tag}, \" + \", \".join(repr(x) for x in self.payload) + \")\"")
+                self.out.line(
+                    'return f"({self.tag}, " + ", ".join(repr(x) for x in self.payload) + ")"'
+                )
             self.out.line("")
             self.out.line("def __eq__(self, other):")
             with self.out.indent():
@@ -825,7 +827,12 @@ class PythonLane(Lane):
         self.fn = fn
         self.defer_stmts = []
         self.err_defer_stmts = []
-        self.scopes = [{p.name: (p.mutable, p.name, getattr(p.ty, "text", None)) for p in fn.params}]
+        self.scopes = [
+            {
+                p.name: (p.mutable, p.name, getattr(p.ty, "text", None))
+                for p in fn.params
+            }
+        ]
         self.shadow = 0
         self.shadow_slot_stack = []
         name = fn.name
@@ -1083,14 +1090,21 @@ class PythonLane(Lane):
             return
         if isinstance(stmt.pattern, irl.PIdent):
             _ty = stmt.ty.text if getattr(stmt, "ty", None) is not None else None
-            if self.shadow_slot_stack and stmt.pattern.name in self.shadow_slot_stack[-1]:
+            if (
+                self.shadow_slot_stack
+                and stmt.pattern.name in self.shadow_slot_stack[-1]
+            ):
                 _slot = self.shadow_slot_stack[-1].pop(stmt.pattern.name)
                 self.out.line(f"{_slot} = {stmt.pattern.name}")
             name = self.bind(stmt.pattern.name, stmt.mutable, _ty)
             if _ty == "usize":
                 self.out.line(
-                    "if not (0 <= " + code + " < (1 << 64)): raise OverflowError("
-                    + "f\"value {" + code + "} does not fit in usize (target width 64-bit)\")"
+                    "if not (0 <= "
+                    + code
+                    + " < (1 << 64)): raise OverflowError("
+                    + 'f"value {'
+                    + code
+                    + '} does not fit in usize (target width 64-bit)")'
                 )
             self.out.line(f"{name} = {code}")
             return
@@ -1393,8 +1407,12 @@ class PythonLane(Lane):
                 expr.target.name
             ):
                 self.out.line(
-                    "if not (0 <= " + value_code + " < (1 << 64)): raise OverflowError("
-                    + "f\"value {" + value_code + "} does not fit in usize (target width 64-bit)\")"
+                    "if not (0 <= "
+                    + value_code
+                    + " < (1 << 64)): raise OverflowError("
+                    + 'f"value {'
+                    + value_code
+                    + '} does not fit in usize (target width 64-bit)")'
                 )
             return f"{target_code} = {value_code}"
         if kind is irl.ECompoundAssign:
@@ -1407,8 +1425,12 @@ class PythonLane(Lane):
                 expr.target.name
             ):
                 self.out.line(
-                    "if not (0 <= " + result_code + " < (1 << 64)): raise OverflowError("
-                    + "f\"value {" + result_code + "} does not fit in usize (target width 64-bit)\")"
+                    "if not (0 <= "
+                    + result_code
+                    + " < (1 << 64)): raise OverflowError("
+                    + 'f"value {'
+                    + result_code
+                    + '} does not fit in usize (target width 64-bit)")'
                 )
             return f"{target_code} = {result_code}"
         if kind is irl.EIf:
@@ -1726,7 +1748,13 @@ class PythonLane(Lane):
         if kind == "struct":
             return f"{recv}.{name}({', '.join(args)})"
         owner = ty.text if isinstance(ty, Ty) else ""
-        if kind in {"opt", "result"} and name in {"to_string", "clone", "to_owned", "unwrap", "unwrap_or"}:
+        if kind in {"opt", "result"} and name in {
+            "to_string",
+            "clone",
+            "to_owned",
+            "unwrap",
+            "unwrap_or",
+        }:
             # These are handled structurally below or are identity on the
             # payload; do not refuse just because the receiver's type tag is
             # missing (e.g. inside std:llm where a field is optional).

@@ -1,0 +1,12 @@
+fn pick(flag: bool) -> Option<i64> {
+    if flag { Some(4) } else { None }
+}
+
+fn main() -> i64 {
+    let a = pick(true);
+    guard let Some(x) = a else { return 0; };
+    guard x > 0 else { return -1; };
+    let b = pick(false);
+    guard let Some(y) = b else { return x; };
+    x + y
+}

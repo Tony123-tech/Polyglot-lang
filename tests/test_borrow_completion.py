@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from backends.borrow_checker import check_program_borrows
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
-from backends.borrow_checker import check_program_borrows
 from tests.test_f1_cli import _run_cli
 
 

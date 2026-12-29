@@ -1322,9 +1322,12 @@ def _runtime_opt_chain(base, steps, line=0, col=0) -> _Option:
             # Optional chaining indexing never wraps: a negative or
             # out-of-range index is an absent step, not a Python-style
             # wraparound read.
-            if isinstance(current, (list, tuple)) and isinstance(key, int):
-                if key < 0 or key >= len(current):
-                    return _Option.none()
+            if (
+                isinstance(current, (list, tuple))
+                and isinstance(key, int)
+                and (key < 0 or key >= len(current))
+            ):
+                return _Option.none()
             try:
                 current = current[key]
             except (IndexError, KeyError, TypeError):
@@ -7371,9 +7374,7 @@ class Translator:
         """
         if isinstance(item, (StructDecl, ExceptionDecl)):
             self.struct_names.add(item.name)
-            self.struct_fields[item.name] = {
-                name for name, _ty, _is_pub in item.fields
-            }
+            self.struct_fields[item.name] = {name for name, _ty, _is_pub in item.fields}
             self.struct_field_types[item.name] = {
                 name: ty.name
                 for name, ty, _is_pub in item.fields
@@ -7386,9 +7387,7 @@ class Translator:
                 self._exception_names.add(item.name)
         elif isinstance(item, EnumDecl):
             self.enum_names.add(item.name)
-            self.enum_variants[item.name] = {
-                variant.name for variant in item.variants
-            }
+            self.enum_variants[item.name] = {variant.name for variant in item.variants}
             self.enum_variant_fields[item.name] = {
                 variant.name: list(variant.fields)
                 for variant in item.variants
@@ -11356,7 +11355,9 @@ class Translator:
                 )
                 for name, slot in reversed(shadowed)
             ]
-            statements = [ast.Try(body=statements, handlers=[], orelse=[], finalbody=restores)]
+            statements = [
+                ast.Try(body=statements, handlers=[], orelse=[], finalbody=restores)
+            ]
         return statements
 
     # ---- block-valued branches --------------------------------------------
@@ -11415,7 +11416,9 @@ class Translator:
                 )
                 for name, slot in reversed(shadowed)
             ]
-            statements = [ast.Try(body=statements, handlers=[], orelse=[], finalbody=restores)]
+            statements = [
+                ast.Try(body=statements, handlers=[], orelse=[], finalbody=restores)
+            ]
         return statements
 
     def _translate_if_tail(self, e: IfExpr, target: str | None) -> list[ast.stmt]:

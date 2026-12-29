@@ -71,14 +71,18 @@ class CFGBuilder:
         for stmt in block.stmts:
             cur, exits = self.build_stmt(stmt, cur, exits)
         if block.tail is not None:
-            if isinstance(block.tail, (IfExpr, IfLet, MatchExpr, While, WhileLet, For, Loop)):
+            if isinstance(
+                block.tail, (IfExpr, IfLet, MatchExpr, While, WhileLet, For, Loop)
+            ):
                 cur, exits = self.build_stmt(block.tail, cur, exits)
             else:
                 self.blocks[cur].statements.append(block.tail)
                 self._collect_uses(block.tail, self.blocks[cur].use)
         return entry, exits
 
-    def build_stmt(self, stmt: Any, cur: int, exits: list[int]) -> tuple[int, list[int]]:
+    def build_stmt(
+        self, stmt: Any, cur: int, exits: list[int]
+    ) -> tuple[int, list[int]]:
         if isinstance(stmt, LetStmt):
             self.blocks[cur].statements.append(stmt)
             if isinstance(stmt.pattern, object) and hasattr(stmt.pattern, "name"):
@@ -86,7 +90,9 @@ class CFGBuilder:
             # use in value
             self._collect_uses(stmt.value, self.blocks[cur].use)
             return cur, exits
-        if isinstance(stmt, ExprStmt) and isinstance(stmt.expr, (IfExpr, IfLet, MatchExpr, While, WhileLet, For, Loop)):
+        if isinstance(stmt, ExprStmt) and isinstance(
+            stmt.expr, (IfExpr, IfLet, MatchExpr, While, WhileLet, For, Loop)
+        ):
             return self.build_stmt(stmt.expr, cur, exits)
         if isinstance(stmt, ExprStmt):
             self.blocks[cur].statements.append(stmt)
@@ -126,7 +132,11 @@ class CFGBuilder:
             self.blocks[cur].successors.append(loop_head)
             self.blocks[loop_head].statements.append(stmt.cond)
             self._collect_uses(stmt.cond, self.blocks[loop_head].use)
-            body_entry, body_exits = self.build_block(stmt.body) if isinstance(stmt.body, Block) else (self.new_block(), [])
+            body_entry, body_exits = (
+                self.build_block(stmt.body)
+                if isinstance(stmt.body, Block)
+                else (self.new_block(), [])
+            )
             self.blocks[loop_head].successors.append(body_entry)
             for e in body_exits:
                 self.blocks[e].successors.append(loop_head)
@@ -177,7 +187,11 @@ class CFGBuilder:
             self.blocks[cur].successors.append(loop_head)
             self.blocks[loop_head].statements.append(stmt.value)
             self._collect_uses(stmt.value, self.blocks[loop_head].use)
-            body_entry, body_exits = self.build_block(stmt.body) if isinstance(stmt.body, Block) else (self.new_block(), [])
+            body_entry, body_exits = (
+                self.build_block(stmt.body)
+                if isinstance(stmt.body, Block)
+                else (self.new_block(), [])
+            )
             self.blocks[loop_head].successors.append(body_entry)
             for e in body_exits:
                 self.blocks[e].successors.append(loop_head)
@@ -189,7 +203,11 @@ class CFGBuilder:
             self.blocks[cur].successors.append(loop_head)
             self.blocks[loop_head].statements.append(stmt.iter)
             self._collect_uses(stmt.iter, self.blocks[loop_head].use)
-            body_entry, body_exits = self.build_block(stmt.body) if isinstance(stmt.body, Block) else (self.new_block(), [])
+            body_entry, body_exits = (
+                self.build_block(stmt.body)
+                if isinstance(stmt.body, Block)
+                else (self.new_block(), [])
+            )
             self.blocks[loop_head].successors.append(body_entry)
             for e in body_exits:
                 self.blocks[e].successors.append(loop_head)
@@ -227,10 +245,17 @@ class CFGBuilder:
             return
         if isinstance(node, Assign):
             self._collect_uses(node.value, out)
-            if not (hasattr(node.target, "name") and type(node.target).__name__.endswith("Ident")):
+            if not (
+                hasattr(node.target, "name")
+                and type(node.target).__name__.endswith("Ident")
+            ):
                 self._collect_uses(node.target, out)
             return
-        if isinstance(node, object) and hasattr(node, "name") and type(node).__name__.endswith("Ident"):
+        if (
+            isinstance(node, object)
+            and hasattr(node, "name")
+            and type(node).__name__.endswith("Ident")
+        ):
             out.add(node.name)
             return
         from dataclasses import fields, is_dataclass
@@ -240,7 +265,7 @@ class CFGBuilder:
                 if f.name in {"line", "col", "span"}:
                     continue
                 val = getattr(node, f.name)
-                for item in (val if isinstance(val, list) else [val]):
+                for item in val if isinstance(val, list) else [val]:
                     self._collect_uses(item, out)
 
 
@@ -289,7 +314,10 @@ def _uses(node: Any) -> set[str]:
         out |= _uses(node.value)
         # The target may be a complex place (e.g. `p.x = ...`); collect
         # reads inside it, but the defined root name is handled by _defs.
-        if not (hasattr(node.target, "name") and type(node.target).__name__.endswith("Ident")):
+        if not (
+            hasattr(node.target, "name")
+            and type(node.target).__name__.endswith("Ident")
+        ):
             out |= _uses(node.target)
         return out
     # CompoundAssign reads the old value of its target, so the target is a
@@ -303,7 +331,7 @@ def _uses(node: Any) -> set[str]:
             if f.name in {"line", "col", "span"}:
                 continue
             val = getattr(node, f.name)
-            for item in (val if isinstance(val, list) else [val]):
+            for item in val if isinstance(val, list) else [val]:
                 out |= _uses(item)
     # Ident-like detection by attribute.
     if hasattr(node, "name") and type(node).__name__.endswith("Ident"):
@@ -318,9 +346,12 @@ def _defs(node: Any) -> set[str]:
     # Assign / CompoundAssign with Ident target
     from compiler.core.ast_nodes import Assign, CompoundAssign
 
-    if isinstance(node, (Assign, CompoundAssign)) and isinstance(
-        node.target, object
-    ) and hasattr(node.target, "name") and type(node.target).__name__.endswith("Ident"):
+    if (
+        isinstance(node, (Assign, CompoundAssign))
+        and isinstance(node.target, object)
+        and hasattr(node.target, "name")
+        and type(node.target).__name__.endswith("Ident")
+    ):
         out.add(node.target.name)
     return out
 
@@ -352,7 +383,7 @@ def compute_node_live_after(fn: FnDecl) -> dict[int, set[str]]:
                         if f.name in {"line", "col", "span"}:
                             continue
                         val = getattr(node, f.name)
-                        for item in (val if isinstance(val, list) else [val]):
+                        for item in val if isinstance(val, list) else [val]:
                             if isinstance(item, Node):
                                 stack.append(item)
             uses = _uses(stmt)

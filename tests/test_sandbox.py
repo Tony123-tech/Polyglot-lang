@@ -731,9 +731,7 @@ def test_spectre_rejects_unknown_barrier_name() -> None:
     with pytest.raises(PillarError) as excinfo:
         sandbox_spectre_lfence_inject([("load", "bounds-check")], barrier="foo")
     _assert_error(excinfo, "E003")
-    plan = sandbox_spectre_lfence_inject(
-        [("load", "bounds-check")], barrier="mfence"
-    )
+    plan = sandbox_spectre_lfence_inject([("load", "bounds-check")], barrier="mfence")
     assert plan.annotations[0].barrier == "mfence"
 
 
@@ -856,9 +854,12 @@ def test_taint_source_registry_records_kind_and_risk() -> None:
         "prompt", kind="llm", risk="critical", description="user prompt"
     )
     assert bit == 1
-    assert engine.register_source(
-        "prompt", kind="llm", risk="critical", description="user prompt"
-    ) == 1
+    assert (
+        engine.register_source(
+            "prompt", kind="llm", risk="critical", description="user prompt"
+        )
+        == 1
+    )
     spec = engine.source_specs()[0]
     assert (spec.name, spec.bit, spec.kind, spec.risk) == (
         "prompt",
@@ -1094,9 +1095,7 @@ def test_capability_permissions_reject_read_only_and_none() -> None:
     _assert_error(excinfo, "E002")
     writable = TaggedCapability("buffer", 0, 8)
     assert (
-        sandbox_fat_pointer_bounds_verify(
-            writable, epoch, access_mode="write"
-        ).result
+        sandbox_fat_pointer_bounds_verify(writable, epoch, access_mode="write").result
         == "proved"
     )
     with pytest.raises(PillarError) as excinfo:
@@ -1195,14 +1194,10 @@ def test_fat_pointer_array_field_zero_size_and_overflow() -> None:
     )
     assert edge.address == 112
     with pytest.raises(PillarError) as excinfo:
-        sandbox_fat_pointer_bounds_verify(
-            array, epoch, access_size=4, element_size=16
-        )
+        sandbox_fat_pointer_bounds_verify(array, epoch, access_size=4, element_size=16)
     _assert_error(excinfo, "E002")
     with pytest.raises(PillarError) as excinfo:
-        sandbox_fat_pointer_bounds_verify(
-            array, epoch, element_size=0
-        )
+        sandbox_fat_pointer_bounds_verify(array, epoch, element_size=0)
     _assert_error(excinfo, "E001")
     field = TaggedCapability("record", 100, 32, offset=4, alignment=4)
     assert (
@@ -1263,9 +1258,7 @@ def test_mprotect_plan_tracks_and_validates_max_layout() -> None:
 
 
 def test_syscall_validate_rejects_tampered_constraints_and_types() -> None:
-    plan = sandbox_ebpf_syscall_synthesize(
-        [{"name": "read", "constraints": ["fd>=0"]}]
-    )
+    plan = sandbox_ebpf_syscall_synthesize([{"name": "read", "constraints": ["fd>=0"]}])
     plan.validate()
     tampered = plan.to_dict()
     tampered["rules"][0]["constraints"] = ["bad predicate"]
@@ -1289,9 +1282,7 @@ def test_syscall_deny_overrides_allow_in_either_order() -> None:
     allow_first = sandbox_ebpf_syscall_synthesize(
         [("read", "allow")], deny=[("read", "deny")]
     )
-    deny_first = sandbox_ebpf_syscall_synthesize(
-        [("read", "deny"), ("read", "allow")]
-    )
+    deny_first = sandbox_ebpf_syscall_synthesize([("read", "deny"), ("read", "allow")])
     expected = (SyscallRule("read", action="deny"),)
     assert allow_first.emit() == expected
     assert deny_first.emit() == expected

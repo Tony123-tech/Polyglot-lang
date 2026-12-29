@@ -1,0 +1,14 @@
+fn pick(n: i64) -> Option<i64> {
+    if n > 2 { Some(n) } else { None }
+}
+
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    if let Some(v) = pick(7) { total = total + v; } else { total = total + 1; }
+    let mut items: Vec<i64> = Vec::new();
+    items.push(2);
+    items.push(5);
+    while let Some(v) = items.pop() { total = total + v; }
+    match pick(0) { Some(v) => { total = total + v; }, None => { total = total + 3; } }
+    total
+}

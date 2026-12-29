@@ -26,8 +26,8 @@ from __future__ import annotations
 import random
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 from tools import fuzz_artifacts, fuzz_state, fuzz_targets
 
@@ -200,7 +200,7 @@ def cap_text(text: str, limit: int = CORPUS_MAX_BYTES) -> str:
     return fuzz_artifacts.cap_text(text, limit=limit)
 
 
-def harvest(repo: Path, source: str, stamp: str) -> Path:
+def harvest(repo: Path, source: str, stamp: str, *, dedupe: bool = True) -> Path:
     """Keep a program that reached new ground, then prune the oldest over the cap.
 
     The store only harvests a case whose hits were new, so two different cases
@@ -210,8 +210,18 @@ def harvest(repo: Path, source: str, stamp: str) -> Path:
     directory = corpus_dir(repo)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{stamp}.poly"
+    sanitized = sanitize_source(source)
+    if dedupe:
+        for existing in sorted(directory.glob("*.poly")):
+            if existing.name == path.name:
+                continue
+            try:
+                if existing.read_text(encoding="utf-8") == sanitized:
+                    return existing
+            except (OSError, UnicodeError):
+                continue
     if not path.exists():
-        path.write_text(sanitize_source(source), encoding="utf-8")
+        path.write_text(sanitized, encoding="utf-8")
     fuzz_artifacts.prune_duplicates(directory, keep=path)
     existing = sorted(directory.glob("*.poly"))
     for old in existing[: max(0, len(existing) - CORPUS_CAP)]:
@@ -451,7 +461,9 @@ def by_labels(repo: Path, keys: Iterable[str]) -> list[Case]:
     return cases
 
 
-def classify(status: str = "", kind: str = "", new_label: bool = False, allowed: bool = False) -> str:
+def classify(
+    status: str = "", kind: str = "", new_label: bool = False, allowed: bool = False
+) -> str:
     """Classify a case into one of the corpus buckets.
 
     Buckets: interesting, boring, rejected, known-bug, generator-error,
@@ -461,20 +473,28 @@ def classify(status: str = "", kind: str = "", new_label: bool = False, allowed:
     kind = (kind or "").strip().lower().replace("-", "_")
     if status in {"hang"} or kind in {"hang"}:
         return "hang"
-    if status in {"generator_error", "generatorerror"} or kind in {
-        "generator_error",
-        "generatorerror",
-    } or "generator" in kind:
+    if (
+        status in {"generator_error", "generatorerror"}
+        or kind
+        in {
+            "generator_error",
+            "generatorerror",
+        }
+        or "generator" in kind
+    ):
         return "generator-error"
     if status in {"flaky"} or kind in {"flaky"}:
         return "flaky"
     if status in {"front_end_refused", "reference_refused", "parse_error", "refused"}:
         return "rejected"
-    if allowed or status in {"known_bug", "knownbug"} or kind in {"known_bug", "knownbug"}:
+    if (
+        allowed
+        or status in {"known_bug", "knownbug"}
+        or kind in {"known_bug", "knownbug"}
+    ):
         return "known-bug"
-    if kind and kind != "agree" or new_label:
-        if status == "candidate" or new_label:
-            return "interesting"
+    if (kind and kind != "agree" or new_label) and (status == "candidate" or new_label):
+        return "interesting"
     if status == "candidate":
         return "interesting"
     return "boring"

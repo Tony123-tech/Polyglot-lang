@@ -1,0 +1,12 @@
+fn positive(x: i64) -> Result<i64, i64> {
+    if x > 0 { Ok(x) } else { Err(0 - x) }
+}
+
+fn add_one(x: i64) -> Result<i64, i64> {
+    let y = positive(x)?;
+    Ok(y + 1)
+}
+
+fn main() -> i64 {
+    add_one(2).unwrap() + add_one(-1).unwrap_or(0) + add_one(0).unwrap_or(100)
+}

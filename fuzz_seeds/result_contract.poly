@@ -1,0 +1,14 @@
+fn classify(n: i64) -> Result<i64, i64> {
+    if n < 0 { Err(0 - n) } else { Ok(n * 2) }
+}
+
+fn main() -> i64 {
+    let a: Result<i64, i64> = classify(4);
+    let b: Result<i64, i64> = classify(0 - 3);
+    let mut total: i64 = 0;
+    total = total + a.unwrap_or(0);
+    total = total + b.unwrap_or(7);
+    if b.is_err() { total = total + 1; }
+    if a.is_ok() { total = total + 2; }
+    total
+}

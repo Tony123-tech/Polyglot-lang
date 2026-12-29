@@ -1,0 +1,9 @@
+const GREETING: i64 = 3;
+
+fn main() -> i64 {
+    let s = "hello";
+    let upper = s.to_upper();
+    let n = s.len();
+    println!("{} {} {}", upper, n, GREETING);
+    if s.contains("ell") { n } else { 0 }
+}

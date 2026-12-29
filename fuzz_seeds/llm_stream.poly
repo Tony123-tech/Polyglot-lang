@@ -1,0 +1,9 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let text = "data: {\"choices\":[{\"delta\":{\"content\":null}}]}\ndata: [DONE]\n";
+    match parse_stream_response(text.to_string()) {
+        Ok(chunks) => { println!("{}", collect_stream_text(chunks)); 0 }
+        Err(e) => { println!("err {}", describe(e)); 1 }
+    }
+}

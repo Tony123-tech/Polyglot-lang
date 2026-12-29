@@ -3082,7 +3082,9 @@ class CCodeGen:
         lines.append("    if (g->fiber == NULL) { pg_gen_dispose(g); return NULL; }")
         lines.append("#elif defined(__APPLE__)")
         lines.append(f"    g->start = {start_name}_fiber;")
-        lines.append("    if (pthread_create(&g->thread, NULL, pg_gen_thread_entry, g) != 0) {")
+        lines.append(
+            "    if (pthread_create(&g->thread, NULL, pg_gen_thread_entry, g) != 0) {"
+        )
         lines.append("        pg_gen_dispose(g);")
         lines.append("        return NULL;")
         lines.append("    }")

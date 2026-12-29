@@ -1,0 +1,30 @@
+fn numbers(limit: i64) -> Iterator<i64> {
+    let mut i: i64 = 0;
+    while i < limit {
+        yield i;
+        i = i + 1;
+    }
+}
+
+fn checked(x: i64) -> Result<i64, i64> {
+    if x == 3 {
+        Err(0 - x)
+    } else {
+        Ok(x * 2)
+    }
+}
+
+fn total(limit: i64) -> Result<i64, i64> {
+    let mut sum: i64 = 0;
+    for v in numbers(limit) {
+        sum = sum + checked(v)?;
+    }
+    Ok(sum)
+}
+
+fn main() {
+    let r: Result<i64, i64> = total(4);
+    println!("{}", r.unwrap_or(0 - 1));
+    let ok: Result<i64, i64> = total(2);
+    println!("{}", ok.unwrap_or(0 - 1));
+}

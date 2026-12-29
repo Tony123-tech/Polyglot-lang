@@ -47,6 +47,8 @@ def telemetry_disabled() -> bool:
         "yes",
         "on",
     }
+
+
 _DEFAULT_CAPACITY = 200
 _RECENT_LIMIT = 20
 _CAPABILITY_FIELDS = ("mechanism", "boundary", "diagnostic")
@@ -497,9 +499,7 @@ class TelemetryCollector:
         hotpatch_events = [event for event in events if event.kind == "hotpatch"]
         monomorph_events = [event for event in events if event.kind == "monomorph"]
         note = (
-            _DISABLED_NOTE
-            if telemetry_disabled()
-            else ("" if events else _EMPTY_NOTE)
+            _DISABLED_NOTE if telemetry_disabled() else ("" if events else _EMPTY_NOTE)
         )
         payload: dict[str, Any] = {
             "schema": _SCHEMA,

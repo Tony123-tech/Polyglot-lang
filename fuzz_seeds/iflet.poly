@@ -1,0 +1,8 @@
+fn take(v: Option<i64>) -> i64 {
+    if let Some(x) = v { return x + 1; }
+    0
+}
+
+fn main() -> i64 {
+    take(Some(5)) + take(None)
+}

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 from typing import cast
 
 import pytest
-import shutil
 
 from backends import get_backend
 from backends.auto import AutoBackend

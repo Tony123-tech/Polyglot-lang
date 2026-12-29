@@ -6526,9 +6526,7 @@ class RustCodegen:
         if isinstance(expr, MacroCall) and expr.path == "format":
             return True
         if isinstance(expr, Binary) and expr.op == "+":
-            return self._is_string_expr(expr.left) or self._is_string_expr(
-                expr.right
-            )
+            return self._is_string_expr(expr.left) or self._is_string_expr(expr.right)
         if isinstance(expr, Index):
             base = expr.receiver
             if isinstance(base, Ident):
@@ -6538,8 +6536,10 @@ class RustCodegen:
                     return True
                 if base.name in self.string_bindings:
                     return True
-            if isinstance(base, ArrayExpr) and base.elems and all(
-                isinstance(e, LitStr) for e in base.elems
+            if (
+                isinstance(base, ArrayExpr)
+                and base.elems
+                and all(isinstance(e, LitStr) for e in base.elems)
             ):
                 return True
         if isinstance(expr, Ident):

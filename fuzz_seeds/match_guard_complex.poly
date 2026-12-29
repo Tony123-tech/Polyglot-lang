@@ -1,0 +1,30 @@
+fn pick(v: i64, n: i64) -> i64 {
+    match v {
+        x if x > n && x % 2 == 0 => x * 2,
+        x if x > n => x + 1,
+        0 => 0 - 1,
+        _ => v,
+    }
+}
+
+fn nested(a: i64) -> Option<Option<i64>> {
+    if a > 0 {
+        Some(Some(a))
+    } else {
+        None
+    }
+}
+
+fn main() {
+    println!("{} {} {} {}", pick(10, 3), pick(9, 3), pick(0, 3), pick(2, 3));
+    let deep = nested(5).map(|inner: Option<i64>| inner.unwrap_or(0)).unwrap_or(0 - 1);
+    let shallow = nested(0 - 2).map(|inner: Option<i64>| inner.unwrap_or(0)).unwrap_or(0 - 2);
+    println!("{} {}", deep, shallow);
+    let matched = match nested(7) {
+        Some(Some(v)) if v > 5 => v * 100,
+        Some(Some(v)) => v,
+        Some(None) => 0 - 3,
+        None => 0 - 4,
+    };
+    println!("{}", matched);
+}

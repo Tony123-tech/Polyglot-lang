@@ -1,0 +1,10 @@
+fn label(v: i64) -> String {
+    if v > 0 { "7" } else { "  -3  " }
+}
+
+fn main() {
+    let doubled = int(label(1)) * 2;
+    let shifted = int(label(0 - 1)) + 1;
+    println!("{} {}", doubled, shifted);
+    println!("{}", float(label(1)) / 2.0);
+}

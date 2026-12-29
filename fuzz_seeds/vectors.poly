@@ -1,0 +1,10 @@
+fn main() -> i64 {
+    let mut v = [1, 2, 3];
+    v.push(4);
+    let n = v.len() as i64;
+    let first = v.first();
+    let last = v.last();
+    let missing = v.get(99);
+    println!("{} {} {} {}", n, first.unwrap_or(-1), last.unwrap_or(-1), missing.unwrap_or(-7));
+    n + first.unwrap_or(0) + last.unwrap_or(0) + missing.unwrap_or(0)
+}

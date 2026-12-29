@@ -1,0 +1,17 @@
+fn parse(n: i64) -> Result<i64, i64> {
+    if n > 0 { Ok(n) } else { Err(0 - n) }
+}
+
+fn choose(a: i64, b: i64) -> Result<i64, i64> {
+    match a {
+        0 => Ok(0),
+        _ => { let v = parse(a)?; Ok(v + b) }
+    }
+}
+
+fn main() -> i64 {
+    let x = choose(3, 4).unwrap_or(0 - 1);
+    let y = choose(0, 9).unwrap_or(0 - 2);
+    let z = choose(0 - 2, 1).unwrap_or(5);
+    x + y + z
+}

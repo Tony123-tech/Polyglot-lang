@@ -37,7 +37,6 @@ from backends.python.translator import (
     _Option,
     _Result,
     _ResultErrSentinel,
-    _builtin_format,
 )
 from compiler.core.ast_nodes import (
     EnumDecl,

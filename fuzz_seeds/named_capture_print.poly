@@ -1,0 +1,11 @@
+fn main() {
+    let total = 10;
+    let label = "ok";
+    let r: Result<i64, i64> = Ok(3);
+    print("total = {total}");
+    println!("label = {label}");
+    println!("{} then {total}", label);
+    println!("{{kept}} {total}");
+    println!("{}");
+    print("res = {r:?} n = {total:>4}|");
+}

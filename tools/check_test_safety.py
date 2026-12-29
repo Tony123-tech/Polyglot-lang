@@ -107,7 +107,11 @@ def scan_text(path: Path, text: str) -> list[str]:
             findings.append(f"{path}:{line_no}: shell=True")
         if SUBPROCESS_STRING_RE.search(line):
             findings.append(f"{path}:{line_no}: subprocess string command")
-        if EXEC_RE.search(line) and "noqa: S102" not in line and "test-only" not in line:
+        if (
+            EXEC_RE.search(line)
+            and "noqa: S102" not in line
+            and "test-only" not in line
+        ):
             findings.append(f"{path}:{line_no}: unmarked exec/eval")
         for pattern, label in SECRET_PATTERNS:
             if pattern.search(line):

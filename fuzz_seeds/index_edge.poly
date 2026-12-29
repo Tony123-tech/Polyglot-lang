@@ -1,0 +1,7 @@
+fn main() -> i64 {
+    let v = [3, 4, 5];
+    let last = v[2];
+    let first = v[0];
+    println!("{} {}", first, last);
+    first + last
+}

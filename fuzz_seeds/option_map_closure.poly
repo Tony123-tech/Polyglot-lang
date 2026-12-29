@@ -1,0 +1,8 @@
+fn main() -> i64 {
+    let a: Option<i64> = Some(4);
+    let b: Option<i64> = None;
+    let doubled: Option<i64> = a.map(|x: i64| x * 2);
+    let made: Option<i64> = b.map(|x: i64| x * 2);
+    let fallback: i64 = None.unwrap_or_else(|| 99);
+    doubled.unwrap_or(0) + made.unwrap_or(3) + fallback
+}

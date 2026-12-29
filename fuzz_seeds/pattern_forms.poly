@@ -1,0 +1,10 @@
+fn main() -> i64 {
+    let x = 2;
+    let y @ 2 = x;
+    let &z = y;
+    let box w = z;
+    let v = [1, 2, 3];
+    let first = match v { [a, ..] => a };
+    let mac = match x { m!(q) => 1, _ => 2 };
+    first + mac
+}

@@ -1,0 +1,11 @@
+fn pick(flag: bool) -> Option<i64> {
+    if flag { Some(41) } else { None }
+}
+
+fn main() {
+    let n = pick(true).unwrap();
+    let m = pick(false).unwrap_or(1);
+    println!("{} {}", int(n) + 1, int(m) * 2);
+    let f = float(n) / 2.0;
+    println!("{}", f);
+}

@@ -246,7 +246,9 @@ def test_a_bounded_atheris_run_keeps_the_time_flag(monkeypatch) -> None:
         fuzz_engines, "atheris_main", lambda argv: seen.append(list(argv)) or 0
     )
     fuzz_engines.run("atheris", seconds=30.0, artifacts=Path("/tmp/x"))
-    assert seen == [["-max_total_time=30", "-rss_limit_mb=2048", "--artifacts", "/tmp/x"]]
+    assert seen == [
+        ["-max_total_time=30", "-rss_limit_mb=2048", "--artifacts", "/tmp/x"]
+    ]
 
 
 def test_an_unbounded_hypofuzz_run_says_it_has_no_case_target(

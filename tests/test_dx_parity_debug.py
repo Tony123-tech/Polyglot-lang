@@ -343,9 +343,7 @@ def test_replay_redacts_sensitive_trace_arguments(tmp_path: Path):
             }
         )
         + "\n"
-        + json.dumps(
-            {"event": "watch", "name": "api_token", "value": "zZ9secret"}
-        )
+        + json.dumps({"event": "watch", "name": "api_token", "value": "zZ9secret"})
         + "\n",
         encoding="utf-8",
     )

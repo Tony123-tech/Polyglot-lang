@@ -1,0 +1,6 @@
+fn main() -> i64 {
+    let opt = Some(3);
+    let y = if let Some(v) = opt { v + 1 } else { 0 };
+    println!("{}", y);
+    0
+}
