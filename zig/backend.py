@@ -922,13 +922,23 @@ class ZigCodegen:
                 self._emit_const(item)
         if self._impls:
             self._emit_dyn_types()
+        # Deduplicate impl methods by (owner, name), keeping the last
+        # definition, matching the Rust lane's duplicate-method behaviour.
+        deduped: dict[tuple[str, str], tuple[str, Any]] = {}
         for owner, method in self._impl_fns:
+            deduped[(owner, method.name)] = (owner, method)
+        for owner, method in deduped.values():
             self._emit_fn(method, owner=owner)
         for fn in self._extern_fns:
             self._emit_extern_fn(fn)
+        # Deduplicate top-level functions by name, keeping the last
+        # definition, matching the Rust lane's behaviour for `get`/`slice_text`.
+        top_fns: dict[str, Any] = {}
         for item in program.items:
             if isinstance(item, FnDecl):
-                self._emit_fn(item)
+                top_fns[item.name] = item
+        for item in top_fns.values():
+            self._emit_fn(item)
         for closure_name, closure in self._closure_fns:
             self._emit_closure_fn(closure_name, closure)
 
@@ -3884,8 +3894,41 @@ fn PolyVec(comptime T: type) type {
                 none_arm = none_arm or arm
         if some_arm is None:
             return "unreachable"
-        capture = "_"
         pattern = some_arm.pattern
+        inner = pattern.args[0] if (isinstance(pattern, PatEnum) and pattern.args) else None
+        # When the `Some` arm matches an enum variant of another type, e.g.
+        # `Some(Color::Green(value))`, a single optional unwrap is not enough:
+        # the inner value must be switched on the variant. Lower that as a
+        # switch on the unwrapped optional payload.
+        if isinstance(inner, PatEnum):
+            then_value = (
+                self._render_block_expr(some_arm.body)
+                if isinstance(some_arm.body, Block)
+                else self._emit_expr(some_arm.body)
+            )
+            else_value = (
+                self._render_block_expr(none_arm.body)
+                if none_arm is not None and isinstance(none_arm.body, Block)
+                else self._emit_expr(none_arm.body)
+                if none_arm is not None
+                else "unreachable"
+            )
+            variant_path = self._emit_path_text(inner.path, switch_pattern=True)
+            if inner.args:
+                bind_name = self._emit_pattern(inner.args[0], binding=True)
+                switch_expr = (
+                    f"switch (__poly_opt) {{ {variant_path} => |{bind_name}| {then_value}, "
+                    f"else => {else_value} }}"
+                )
+            else:
+                switch_expr = (
+                    f"switch (__poly_opt) {{ {variant_path} => {then_value}, "
+                    f"else => {else_value} }}"
+                )
+            if subject_type.startswith("?"):
+                return f"if ({subject}) |__poly_opt| {switch_expr} else {else_value}"
+            return f"if ({subject}) |__poly_opt| {switch_expr} else |_| {else_value}"
+        capture = "_"
         if isinstance(pattern, PatEnum) and pattern.args:
             capture = self._emit_pattern(pattern.args[0], binding=True)
         then_value = (
