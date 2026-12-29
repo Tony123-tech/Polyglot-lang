@@ -1456,6 +1456,115 @@ fn main() -> i64 {
 }
 """,
     ),
+    Seed(
+        "item_syntax",
+        "items",
+        (
+            "ir:IUse",
+            "ir:IMod",
+            "ir:ITypeAlias",
+            "ir:IImport",
+        ),
+        """use math::extra as m;
+type Num = i64;
+import helpers;
+mod inner { fn f() -> i64 { 1 } }
+
+fn main() -> i64 {
+    0
+}
+""",
+    ),
+    Seed(
+        "union_item",
+        "items",
+        (
+            "ir:IUnion",
+        ),
+        """union Bits { a: i64, b: i64 }
+
+fn main() -> i64 {
+    defer { println!("frame"); }
+    0
+}
+""",
+    ),
+    Seed(
+        "await_async",
+        "async",
+        (
+            "ir:EAwait",
+        ),
+        """async fn work() -> i64 {
+    7
+}
+
+fn main() -> i64 {
+    let x = await work();
+    x
+}
+""",
+    ),
+    Seed(
+        "try_block",
+        "value_position",
+        (
+            "ir:EUnsupported",
+        ),
+        """fn main() -> i64 {
+    let x = 1;
+    let y = try { x };
+    y
+}
+""",
+    ),
+    Seed(
+        "pattern_forms",
+        "patterns",
+        (
+            "ir:PBind",
+            "ir:PBox",
+            "ir:PMacro",
+            "ir:PRef",
+            "ir:PRest",
+            "ir:PSlice",
+        ),
+        """fn main() -> i64 {
+    let x = 2;
+    let y @ 2 = x;
+    let &z = y;
+    let box w = z;
+    let v = [1, 2, 3];
+    let first = match v { [a, ..] => a };
+    let mac = match x { m!(q) => 1, _ => 2 };
+    first + mac
+}
+""",
+    ),
+    Seed(
+        "errdefer_stmt",
+        "exception",
+        (
+            "ir:SErrDefer",
+        ),
+        """fn main() -> i64 {
+    errdefer { println!("failed"); }
+    0
+}
+""",
+    ),
+    Seed(
+        "local_item",
+        "items",
+        (
+            "ir:SItem",
+        ),
+        """fn main() -> i64 {
+    use math;
+    0
+}
+""",
+    ),
 )
 
 _NUMBER_CHOICES: tuple[int, ...] = (0, 1, 2, 3, 5, 9, 10, 99, -1, -3, 100, 255)

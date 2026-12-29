@@ -993,19 +993,67 @@ class Report:
 
     def expected_kinds(self, allow: dict[str, Any]) -> None:
         """Move candidates an allowlist calls known out of the bug count."""
-        known = allow.get("expected", {})
+        known = allow.get("expected", {}) if isinstance(allow, dict) else {}
+        if not isinstance(known, dict):
+            print(
+                "warning: skipping malformed allowlist: 'expected' is not an object",
+                file=sys.stderr,
+            )
+            return
         for fingerprint, candidate in list(self.candidates.items()):
             for kind, rules in known.items():
-                if candidate.kind != kind:
+                if not isinstance(kind, str) or candidate.kind != kind:
                     continue
-                features = rules.get("features")
-                if features is None or candidate.feature in features:
-                    candidate.detail = (
-                        f"expected: {rules.get('reason', '')}; {candidate.detail}"
+                if isinstance(rules, dict):
+                    entries = [rules]
+                elif isinstance(rules, list):
+                    entries = rules
+                else:
+                    print(
+                        f"warning: skipping malformed rule entry for {kind!r}: "
+                        f"{rules!r}",
+                        file=sys.stderr,
                     )
-                    self.expected[kind] += 1
-                    del self.candidates[fingerprint]
-                    break
+                    continue
+                matched_rule: dict[str, Any] | None = None
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        print(
+                            f"warning: skipping malformed rule entry for {kind!r}: "
+                            f"{entry!r}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    if self._rule_matches(entry, candidate):
+                        matched_rule = entry
+                        break
+                if matched_rule is None:
+                    continue
+                candidate.detail = (
+                    f"expected: {matched_rule.get('reason', '')}; {candidate.detail}"
+                )
+                self.expected[kind] += 1
+                del self.candidates[fingerprint]
+                break
+
+    @staticmethod
+    def _rule_matches(rule: dict[str, Any], candidate: Any) -> bool:
+        """Whether *rule* applies to *candidate*, honouring every constraint."""
+        features = rule.get("features")
+        if features is not None and getattr(candidate, "feature", "") not in features:
+            return False
+        fingerprints = rule.get("fingerprints")
+        if fingerprints is not None and getattr(candidate, "fingerprint", "") not in (
+            fingerprints
+        ):
+            return False
+        codes = rule.get("codes")
+        if codes is not None:
+            detail = getattr(candidate, "detail", "") or ""
+            seen = set(re.findall(r"\bE\d{3}\b", detail))
+            if not seen.intersection(codes):
+                return False
+        return True
 
     @property
     def bugs(self) -> list[Candidate]:
@@ -1477,6 +1525,7 @@ def evaluate_corpus(
     c99_every: int = 1,
     minimize: bool = False,
     emit_json: bool = False,
+    no_global_record: bool = False,
 ) -> int:
     from tools import fuzz_oracles
 
@@ -1486,17 +1535,41 @@ def evaluate_corpus(
     if not files:
         print(f"no .poly files under {corpus_dir}")
         return 1
+    guide = fuzz_cache.load(cache_path, repo=REPO)
+    before_hits = set(guide.hits)
+    parse_rejected = 0
+    codegen_errors = 0
+    runtime_failures = 0
     for i, path in enumerate(files):
-        src = path.read_text(encoding="utf-8")
-        deep = c99_every > 0 and (i % c99_every == 0)
-        verdict = fuzz_oracles.evaluate(
-            i,
-            src,
-            name=path.stem,
-            feature="corpus",
-            deep=deep,
-            sanitize=True,
-        )
+        try:
+            src = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            print(f"runtime_crash: {path}: {error}", file=sys.stderr)
+            runtime_failures += 1
+            continue
+        try:
+            deep = c99_every > 0 and (i % c99_every == 0)
+            verdict = fuzz_oracles.evaluate(
+                i,
+                src,
+                name=path.stem,
+                feature="corpus",
+                deep=deep,
+                sanitize=True,
+            )
+        except BaseException as error:  # one bad sample must not stop the run
+            print(f"runtime_crash: {path}: {error}", file=sys.stderr)
+            runtime_failures += 1
+            continue
+        if verdict.status in {"parse_error", "refused_by_front_end"}:
+            parse_rejected += 1
+        elif verdict.status in {"lane_refuses", "unlowered"} or (
+            verdict.is_bug
+            and any(token in verdict.kind for token in ("build", "emit"))
+        ):
+            codegen_errors += 1
+        elif verdict.is_bug:
+            runtime_failures += 1
         fp = _fingerprint(verdict.kind, "corpus", verdict.detail) if verdict.is_bug else ""
         outcome = Outcome(
             index=i,
@@ -1517,11 +1590,19 @@ def evaluate_corpus(
     allow = _load_allow(allow_path)
     report.expected_kinds(allow)
     report_path = _write_artifacts(report, artifacts, minimize=minimize)
-    guide = fuzz_cache.load(cache_path, repo=REPO)
-    fuzz_cache.merge_hits(guide, report.hits, report.cases)
-    _merge_state_into_guide(guide)
-    fuzz_cache.save(guide, cache_path)
+    if not no_global_record:
+        fuzz_cache.merge_hits(guide, report.hits, report.cases)
+        _merge_state_into_guide(guide)
+        fuzz_cache.save(guide, cache_path)
+    newly_hit = len(set(guide.hits) - before_hits) if no_global_record else len(
+        set(guide.hits) - before_hits
+    )
     print(report.summary())
+    print(
+        f"corpus summary: total={len(files)} "
+        f"parse_rejected={parse_rejected} codegen_error={codegen_errors} "
+        f"runtime_failure={runtime_failures} newly_hit={newly_hit}"
+    )
     print(
         f"coverage: {len(guide.hits)}/{len(guide.targets)} labels reached ({guide.coverage():.0%})"
     )
@@ -1530,11 +1611,79 @@ def evaluate_corpus(
     for label in missing[:20]:
         print(f"  {label}")
     print(f"artifacts: {report_path}")
+    if no_global_record:
+        print("coverage: not recorded (--no-global-record)")
     if emit_json:
         print(
             json.dumps({"bugs": [item.__dict__ for item in report.bugs]}, default=str)
         )
     return 1 if report.bugs else 0
+
+
+def clear_coverage(cache_path: Path) -> int:
+    """Wipe the saved global coverage database."""
+    path = Path(cache_path)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        print(f"warning: could not clear {path}: {error}", file=sys.stderr)
+        return 1
+    print(f"cleared coverage: {path}")
+    return 0
+
+
+def import_coverage(source_path: Path, cache_path: Path) -> int:
+    """Merge an external coverage snapshot into the saved database."""
+    try:
+        body = json.loads(Path(source_path).read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as error:
+        print(f"error: could not read {source_path}: {error}", file=sys.stderr)
+        return 1
+    if isinstance(body, dict):
+        hits = body.get("hits", body.get("labels", []))
+    elif isinstance(body, list):
+        hits = body
+    else:
+        print("error: coverage snapshot must be an object or a list", file=sys.stderr)
+        return 1
+    if not isinstance(hits, list):
+        print("error: coverage snapshot has no hit list", file=sys.stderr)
+        return 1
+    guide = fuzz_cache.load(cache_path, repo=REPO)
+    fuzz_cache.merge_hits(guide, set(str(item) for item in hits), 0)
+    _merge_state_into_guide(guide)
+    fuzz_cache.save(guide, cache_path)
+    print(
+        f"imported {len(hits)} labels: "
+        f"{len(guide.hits)}/{len(guide.targets)} reached"
+    )
+    return 0
+
+
+def single_coverage(
+    path: Path, *, cache_path: Path | None = None, json_output: bool = False
+) -> int:
+    """Run one sample and report the coverage labels it hits."""
+    from tools import fuzz_oracles
+
+    _init_worker(0)
+    source = Path(path).read_text(encoding="utf-8")
+    verdict = fuzz_oracles.evaluate(
+        0, source, name=Path(path).stem, feature="single", deep=False, sanitize=False
+    )
+    hits = sorted(set(verdict.hits) | set(verdict.emit_hits))
+    if json_output:
+        print(
+            json.dumps(
+                {"file": str(path), "labels": hits, "count": len(hits)},
+                sort_keys=True,
+            )
+        )
+    else:
+        for label in hits:
+            print(label)
+        print(f"{len(hits)} labels")
+    return 0
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
@@ -1615,6 +1764,28 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="evaluate all .poly files in a directory (e.g. build/fuzz/corpus)",
     )
     parser.add_argument(
+        "--single-coverage",
+        type=Path,
+        metavar="FILE",
+        help="run one .poly file and print the coverage labels it hits",
+    )
+    parser.add_argument(
+        "--no-global-record",
+        action="store_true",
+        help="evaluate corpus without writing the global coverage database",
+    )
+    parser.add_argument(
+        "--clear-coverage",
+        action="store_true",
+        help="wipe the saved global coverage database and exit",
+    )
+    parser.add_argument(
+        "--import-coverage",
+        type=Path,
+        metavar="FILE",
+        help="merge an external coverage snapshot into the saved database",
+    )
+    parser.add_argument(
         "--replay",
         type=Path,
         metavar="DIR",
@@ -1654,12 +1825,39 @@ def _main(argv: Sequence[str] | None = None) -> int:
     # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;
     # `--keep-going` only removes the default budget.
     seconds = resolve_budget(args.seconds, args.keep_going)
+    if args.clear_coverage:
+        return clear_coverage(args.cache)
+    if args.import_coverage is not None:
+        return import_coverage(args.import_coverage, args.cache)
+    if args.single_coverage is not None:
+        return single_coverage(
+            args.single_coverage, cache_path=args.cache, json_output=args.json
+        )
     if args.missing_labels:
         guide = fuzz_cache.load(args.cache, repo=REPO)
         _merge_state_into_guide(guide)
-        for label in guide.uncovered:
-            print(label)
-        print(f"{len(guide.uncovered)} of {len(guide.targets)} labels missing")
+        missing = guide.uncovered
+        print(
+            f"total: {len(guide.targets)} | covered: {len(set(guide.hits))} "
+            f"| missing: {len(missing)}"
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "total_coverage_labels": len(guide.targets),
+                        "covered_labels": sorted(set(guide.hits)),
+                        "missing_labels": missing,
+                        "covered_count": len(set(guide.hits)),
+                        "missing_count": len(missing),
+                    },
+                    sort_keys=True,
+                )
+            )
+        else:
+            for label in missing:
+                print(label)
+            print(f"{len(missing)} of {len(guide.targets)} labels missing")
         return 0
     if args.backend != "inhouse":
         return fuzz_engines.run(
@@ -1674,6 +1872,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
             max_examples=args.cases,
         )
     if args.corpus_dir is not None:
+        if args.clear_coverage:
+            return clear_coverage(args.cache)
+        if args.import_coverage is not None:
+            return import_coverage(args.import_coverage, args.cache)
+        if args.single_coverage is not None:
+            return single_coverage(
+                args.single_coverage, cache_path=args.cache, json_output=args.json
+            )
         return evaluate_corpus(
             args.corpus_dir,
             allow_path=args.allow,
@@ -1682,6 +1888,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             c99_every=args.c99_every or 1,
             minimize=args.minimize,
             emit_json=args.json,
+            no_global_record=args.no_global_record,
         )
     if args.replay is not None:
         return replay(

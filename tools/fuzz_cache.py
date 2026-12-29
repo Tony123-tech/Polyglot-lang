@@ -76,14 +76,20 @@ class Guide:
         return len(set(self.hits)) / len(self.targets)
 
     def weight_for(self, expects: tuple[str, ...]) -> int:
-        """How much this seed deserves attention: 3 when a label it aims at is new."""
+        """How much this seed deserves attention: 9 when a label it aims at is new.
+
+        A missing label should pull its seed into the sample much more often
+        than a settled one. The old factor of 3 left new item, await and
+        pattern seeds competing almost evenly with the 60+ seeds that were
+        already covered, so a short run rarely reached them.
+        """
         gap = self.uncovered
         if not gap:
             return 1
         for expect in expects:
             for label in gap:
                 if expect in label:
-                    return 3
+                    return 9
         return 1
 
     def as_dict(self) -> dict[str, object]:

@@ -548,6 +548,41 @@ def test_a_run_without_a_budget_finishes_every_case_it_was_given(tmp_path) -> No
     assert report.cases == 4
 
 
+SEED_LABEL_CASES = (
+    (
+        "item_syntax",
+        ("ir:IUse", "ir:IMod", "ir:ITypeAlias", "ir:IImport"),
+    ),
+    ("union_item", ("ir:IUnion",)),
+    ("await_async", ("ir:EAwait",)),
+    ("try_block", ("ir:EUnsupported",)),
+    (
+        "pattern_forms",
+        (
+            "ir:PBind",
+            "ir:PBox",
+            "ir:PMacro",
+            "ir:PRef",
+            "ir:PRest",
+            "ir:PSlice",
+        ),
+    ),
+    ("errdefer_stmt", ("ir:SErrDefer",)),
+    ("local_item", ("ir:SItem",)),
+)
+
+
+def test_targeted_seeds_reach_their_missing_ir_labels() -> None:
+    """Each syntax seed covers the IR labels that no run had reached."""
+    fast_fuzz._init_worker(0)
+    for name, expected in SEED_LABEL_CASES:
+        seed = fuzz_targets.seed_for(name)
+        outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
+        hits = set(outcome.hits.split("\x1f")) if outcome.hits else set()
+        assert set(expected) <= hits, f"{name} missed {set(expected) - hits}"
+        assert outcome.status != "candidate", f"{name}: {outcome.kind} {outcome.detail}"
+
+
 def test_fail_on_bugs_makes_an_unlisted_candidate_fail_the_run(
     tmp_path, monkeypatch, capsys
 ) -> None:
