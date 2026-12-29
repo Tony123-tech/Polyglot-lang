@@ -143,3 +143,20 @@ def test_the_minimizer_can_split_one_line_of_statements():
         candidate.strip().splitlines()[1].strip() == "let b = 2;"
         for candidate in candidates
     )
+
+
+def test_a_kind_name_survives_a_host_whose_flags_are_words(monkeypatch) -> None:
+    """`redact_text` must not blank a kind name out of the artifact.
+
+    The redactor removes environment *values*, and an environment that sets a
+    flag to `false` (or a log level to `error`) made it remove every occurrence
+    of that word: `manifest["kind"]` was written as `<redacted-env>_diag`, which
+    no triage table can read.
+    """
+    monkeypatch.setenv("SOME_FLAG", "false")
+    monkeypatch.setenv("LOG_LEVEL", "error")
+    assert fuzz_artifacts.redact_text("false_diag") == "false_diag"
+    assert fuzz_artifacts.redact_text("error") == "error"
+    # A value that only looks like a secret is still removed.
+    monkeypatch.setenv("API_KEY", "sk-live-0f3a9c")
+    assert fuzz_artifacts.redact_text("key sk-live-0f3a9c") == "key <redacted-env>"
