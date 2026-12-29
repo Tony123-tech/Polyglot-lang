@@ -1347,6 +1347,8 @@ class Report:
                 return False
         # Item 12: regex matching
         regexes = rule.get("regex") or rule.get("regexes")
+        if isinstance(regexes, str):
+            regexes = [regexes]
         if regexes:
             detail = getattr(candidate, "detail", "") or ""
             if not any(re.search(rx, detail) for rx in regexes):
@@ -2015,18 +2017,8 @@ def import_coverage(source_path: Path, cache_path: Path) -> int:
     return 0
 
 
-#: Base classes and unsupported placeholders that no valid program constructs.
-_UNREACHABLE_IR = frozenset(
-    {
-        "ir:Expr",
-        "ir:Item",
-        "ir:Node",
-        "ir:Pat",
-        "ir:Stmt",
-        "ir:IUnsupported",
-        "ir:SUnsupported",
-    }
-)
+#: Unsupported placeholders that no valid program lowers to.
+_UNREACHABLE_IR = frozenset({"ir:IUnsupported", "ir:SUnsupported"})
 
 
 def coverage_hints(verdict: Any, label: str, hits: set[str]) -> list[str]:
@@ -2051,8 +2043,8 @@ def coverage_hints(verdict: Any, label: str, hits: set[str]) -> list[str]:
             hints.append(f"the {lane} emitter refused this program: {text}")
     if label in _UNREACHABLE_IR:
         hints.append(
-            "this IR class is a base or unsupported placeholder; valid programs "
-            "construct a concrete subclass instead"
+            "this IR class is an unsupported placeholder; valid programs do not "
+            "lower to it"
         )
     elif lane == "zig" and not any(item.startswith("zig:") for item in hits):
         hints.append(
@@ -2215,26 +2207,6 @@ def generate_missing_cases(
         f"-> {output_dir}"
     )
     return 0 if written else 1
-
-
-def collect_labels_for_source(source: str) -> set[str]:
-    """Run a sample through lowering and return the labels it hits (Item 50)."""
-    from compiler.analysis.interpolation import expand_inline_args
-    from compiler.core.lexer import Lexer
-    from compiler.core.parser import Parser
-    from compiler.lowering.lower import lower_program
-    from compiler.lowering.types import annotate
-
-    _instrument_ir()
-    _HITS.clear()
-    try:
-        program = Parser(Lexer(source).lex()).parse_program()
-        program = expand_inline_args(program)
-        module = lower_program(program)
-        annotate(module)
-    except Exception:
-        return set(_HITS)
-    return set(_HITS)
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
@@ -2439,18 +2411,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         metavar="FILE",
         help="OpenAPI/GraphQL schema for the schemathesis backend",
     )
-    parser.add_argument(
-        "--fuzz-inspect",
-        type=Path,
-        metavar="FILE",
-        help="inspect one sample: list labels it hits and backend paths",
-    )
     args = parser.parse_args(argv)
-    # Item 50: fuzz-inspect subcommand
-    if getattr(args, "fuzz_inspect", None):
-        from tools import fuzz_inspect
-
-        return fuzz_inspect.inspect(args.fuzz_inspect, args)
     if args.workers is None:
         args.workers = suggest_workers()
     # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;

@@ -12,6 +12,7 @@ venv/
 # Build output: test temp trees, generated sources, compiled artifacts.
 # Everything the build writes lands here so `make clean` is one directory.
 build/
+fuzz_loop_final.txt
 
 # Native build cache
 .cache/

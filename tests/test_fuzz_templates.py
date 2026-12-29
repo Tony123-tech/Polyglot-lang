@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 from tools import (
@@ -81,6 +82,31 @@ def test_iter_corpus_files_yields_each_poly(tmp_path) -> None:
     (tmp_path / "skip.txt").write_text("x", encoding="utf-8")
     found = sorted(path.name for path in fast_fuzz.iter_corpus_files(tmp_path))
     assert found == ["a.poly", "b.poly"]
+
+
+def test_allow_rules_match_codes_regex_and_expiry() -> None:
+    candidate = SimpleNamespace(
+        feature="exception",
+        fingerprint="abc123",
+        detail="error[E014]: `?.` on a non-Option subject",
+    )
+    matches = fast_fuzz.Report._rule_matches
+    assert matches({"codes": ["E014"]}, candidate)
+    assert matches({"codes": ["non-Option"]}, candidate)
+    assert matches({"regex": [r"E\d+"]}, candidate)
+    assert matches({"regexes": r"non-Option"}, candidate)
+    assert not matches({"codes": ["DeferStmt"]}, candidate)
+    assert not matches({"expiry": "2000-01-01"}, candidate)
+    assert matches({"expiry": "2999-01-01"}, candidate)
+
+
+def test_instrument_ir_credits_ir_base_classes() -> None:
+    fast_fuzz._init_worker(0)
+    fast_fuzz._HITS.clear()
+    from compiler.lowering import ir
+
+    ir.SLet()
+    assert {"ir:SLet", "ir:Stmt", "ir:Node"} <= fast_fuzz._HITS
 
 
 def test_single_coverage_explains_a_missing_target(tmp_path, capsys) -> None:
