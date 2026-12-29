@@ -318,7 +318,12 @@ _CHAR_ESCAPES = {
 
 def _quote_char(value: str) -> str:
     """Render one character as a Zig character literal."""
-    return "'" + _CHAR_ESCAPES.get(value, value) + "'"
+    if value in _CHAR_ESCAPES:
+        return "'" + _CHAR_ESCAPES[value] + "'"
+    code = ord(value)
+    if code < 0x20 or code == 0x7f:
+        return "'\\x%02x'" % code
+    return "'" + value + "'"
 
 
 #: The Zig specifier that prints each lane type the way the language does:
@@ -1164,6 +1169,17 @@ fn PolyVec(comptime T: type) type {
             out.buf = memory.ptr;
             out.len = source.len;
             out.cap = source.len;
+            return out;
+        }
+
+        fn clone(self: Self) Self {
+            var out = Self{};
+            if (self.len == 0) return out;
+            const memory = _poly_alloc.alloc(T, self.len) catch pg_oom("out of memory");
+            @memcpy(memory, self.buf[0..self.len]);
+            out.buf = memory.ptr;
+            out.len = self.len;
+            out.cap = self.len;
             return out;
         }
 
@@ -3246,6 +3262,9 @@ fn PolyVec(comptime T: type) type {
         """
         method = expr.method
         arity = len(expr.args)
+        if method == "join":
+            allocator = self._allocator_name or "allocator"
+            return f"std.mem.join({allocator}, {args}, {receiver}.items())"
         simple = {
             "len": ("len", 0),
             "is_empty": ("len", 0),
@@ -3268,6 +3287,8 @@ fn PolyVec(comptime T: type) type {
             "extend": ("extendFrom", 1),
             "as_slice": ("items", 0),
             "iter": ("items", 0),
+            "to_vec": ("clone", 0),
+            "clone": ("clone", 0),
         }
         entry = simple.get(method)
         if entry is None:

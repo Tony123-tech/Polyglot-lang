@@ -121,10 +121,18 @@ pub fn replace_first(text: String, needle: String, replacement: String) -> Strin
 
 // Return the part after the first `separator`, or None when absent.
 pub fn split_once(text: String, separator: String) -> Option<String> {
-    match text.split_once(separator) {
-        Some((_first, rest)) => Some(rest),
-        None => None,
+    let idx = text.index_of(separator.clone());
+    if idx < 0 {
+        return None;
     }
+    let start = idx as i64 + separator.len() as i64;
+    let mut out = "".to_string();
+    let mut i = start;
+    while i < (text.len() as i64) {
+        out = format!("{}{}", out, text.chars()[i as usize].to_string());
+        i = i + 1;
+    }
+    Some(out)
 }
 
 pub fn is_empty_text(text: String) -> bool {
