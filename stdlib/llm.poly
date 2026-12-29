@@ -5,63 +5,291 @@
 // sends back. That is all. It opens no socket, reads no environment variable and
 // holds no key of its own.
 //
-// Why the transport is a parameter: the four lanes (reference/Python,
-// Rust/PyO3, C99, Zig) share the host seams `__fs_*` and `__time_*` and nothing
-// else, so a module that called a network primitive directly would have to add
-// one seam per lane and would then be untestable without a live endpoint. Every
-// function here that performs IO takes
+// The transport is a parameter:
 //
 //     transport: fn(String) -> Result<String, String>
+//     transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>
+//     transport: fn(String) -> Result<Vec<String>, String>   (streaming pieces)
 //
-// which receives the request body and returns the response body. A caller that
-// already has an HTTP client passes a closure over it; a test passes a literal;
-// a lane with no network passes a closure that returns `Err`. Nothing in this
-// file knows the difference, so all four lanes agree by construction.
+// A caller with an HTTP client passes a closure over it; a test passes a
+// literal; a lane with no network passes one that returns `Err`. Nothing in this
+// file knows the difference, so the lanes agree by construction.
 //
-// Implementation note, so the next reader does not "simplify" it back:
-// `String::push(char)` does not lower on the Python lane today (it reports
-// "unknown method or field" at run time), and a `Vec<char>` parameter does not
-// round-trip either. Text is therefore accumulated with `format!("{}{}", …)`
-// and characters are reached through the `text.chars()` view.
+// Implementation note: `String::push(char)` does not lower on the Python lane
+// today, and a `Vec<char>` parameter does not round-trip either. Text is
+// accumulated with `format!("{}{}", …)` and characters are reached through the
+// `text.chars()` view.
 //
-// Lane status, stated rather than implied. `text.chars()` is proved by
-// `str_utils.poly` on the reference lane. The Zig lane has no lowering for it
-// and emits `text.chars()` verbatim, which Zig rejects with "no field or member
-// function named 'chars'", so this module runs on the reference Python lane
-// today and does not yet build on Zig. That is a backend gap, not a semantic
-// difference between lanes; it is recorded in docs/skipped-items.md.
+// Lane status: reference Python lane today. The Zig lane has no lowering for
+// `text.chars()` (docs/skipped-items.md, zig-1).
 //
-// Safety tiers, stated once so the names are not read as synonyms:
-//
-//   * `build_chat_request` never fails. It renders whatever it is given; a
-//     message list that is empty is rendered as an empty array, because that is
-//     what the wire format says and refusing here would move a request-shape
-//     decision into a string builder.
-//   * `parse_chat_response` is total: every input, including `""` and `"{}"`,
-//     returns a value or an `LlmError`. It never panics and never returns a
-//     half-filled response.
-//   * `chat` and `complete` refuse an empty message list with
-//     `LlmError::BadRequest` before any transport call is made, so a caller
-//     cannot spend a request that the endpoint would reject.
-//   * There is no `*_unchecked` variant in this module. A parse that would have
-//     to guess is an error, and the error names what was missing.
+// Error model: seven distinct variants, each carrying an `LlmErrorDetail` with
+// optional status code, raw provider message and retry-after hint. `describe`
+// keeps the legacy `transport:` / `bad request:` / `bad response:` prefixes for
+// existing callers; `error_kind` names the precise variant.
 
-// The three ways a call can fail. A transport failure keeps the reason string
-// the caller's transport produced, unchanged; a shape failure keeps a sentence
-// that names what was missing.
-pub enum LlmError {
-    Transport(String),
-    BadRequest(String),
-    BadResponse(String),
-}
-
-// The HTTP layer this module builds on. `std:http` owns the request/response
-// shape and the transport contract; `chat_over_http` below is the only place
-// the two modules meet. `std:json_text` is the strict reader `chat_json` uses
-// to parse a JSON object out of the model's text.
 include!("std:http");
 include!("std:json_text");
 include!("std:str_utils");
+
+// -- error model ----------------------------------------------------------
+
+// Optional provider-side context attached to every error kind.
+pub struct LlmErrorDetail {
+    message_text: String,
+    status_value: Option<i64>,
+    raw_message_text: Option<String>,
+    retry_after_hint_ms: Option<i64>,
+}
+
+impl LlmErrorDetail {
+    pub fn new(message: String) -> LlmErrorDetail {
+        LlmErrorDetail {
+            message_text: message,
+            status_value: None,
+            raw_message_text: None,
+            retry_after_hint_ms: None,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        self.message_text.clone()
+    }
+
+    pub fn status(&self) -> Option<i64> {
+        self.status_value.clone()
+    }
+
+    pub fn status_code(&self) -> Option<i64> {
+        self.status_value.clone()
+    }
+
+    pub fn raw_message(&self) -> Option<String> {
+        self.raw_message_text.clone()
+    }
+
+    pub fn raw_provider_message(&self) -> Option<String> {
+        self.raw_message_text.clone()
+    }
+
+    pub fn retry_after(&self) -> Option<i64> {
+        self.retry_after_hint_ms.clone()
+    }
+
+    pub fn retry_after_ms(&self) -> Option<i64> {
+        self.retry_after_hint_ms.clone()
+    }
+
+    pub fn with_status(&self, code: i64) -> LlmErrorDetail {
+        let mut next = self.clone();
+        next.status_value = Some(code);
+        next
+    }
+
+    pub fn with_raw_message(&self, raw: String) -> LlmErrorDetail {
+        let mut next = self.clone();
+        next.raw_message_text = Some(raw);
+        next
+    }
+
+    pub fn with_retry_after(&self, milliseconds: i64) -> LlmErrorDetail {
+        let mut next = self.clone();
+        next.retry_after_hint_ms = Some(milliseconds);
+        next
+    }
+}
+
+// The seven failure kinds every public function returns.
+pub enum LlmError {
+    AuthError(LlmErrorDetail),
+    RateLimitError(LlmErrorDetail),
+    TimeoutError(LlmErrorDetail),
+    BackendUnavailable(LlmErrorDetail),
+    InvalidRequest(LlmErrorDetail),
+    MalformedResponse(LlmErrorDetail),
+    StreamingError(LlmErrorDetail),
+}
+
+fn llm_err_auth(message: String) -> LlmError {
+    LlmError::AuthError(LlmErrorDetail::new(message))
+}
+
+fn llm_err_rate(message: String) -> LlmError {
+    LlmError::RateLimitError(LlmErrorDetail::new(message))
+}
+
+fn llm_err_timeout(message: String) -> LlmError {
+    LlmError::TimeoutError(LlmErrorDetail::new(message))
+}
+
+fn llm_err_unavailable(message: String) -> LlmError {
+    LlmError::BackendUnavailable(LlmErrorDetail::new(message))
+}
+
+fn llm_err_invalid(message: String) -> LlmError {
+    LlmError::InvalidRequest(LlmErrorDetail::new(message))
+}
+
+fn llm_err_malformed(message: String) -> LlmError {
+    LlmError::MalformedResponse(LlmErrorDetail::new(message))
+}
+
+fn llm_err_streaming(message: String) -> LlmError {
+    LlmError::StreamingError(LlmErrorDetail::new(message))
+}
+
+fn error_detail(problem: LlmError) -> LlmErrorDetail {
+    match problem {
+        LlmError::AuthError(detail) => detail,
+        LlmError::RateLimitError(detail) => detail,
+        LlmError::TimeoutError(detail) => detail,
+        LlmError::BackendUnavailable(detail) => detail,
+        LlmError::InvalidRequest(detail) => detail,
+        LlmError::MalformedResponse(detail) => detail,
+        LlmError::StreamingError(detail) => detail,
+    }
+}
+
+pub fn error_kind(problem: LlmError) -> String {
+    match problem {
+        LlmError::AuthError(_) => "auth".to_string(),
+        LlmError::RateLimitError(_) => "rate_limit".to_string(),
+        LlmError::TimeoutError(_) => "timeout".to_string(),
+        LlmError::BackendUnavailable(_) => "backend_unavailable".to_string(),
+        LlmError::InvalidRequest(_) => "invalid_request".to_string(),
+        LlmError::MalformedResponse(_) => "malformed_response".to_string(),
+        LlmError::StreamingError(_) => "streaming".to_string(),
+    }
+}
+
+pub fn error_message(problem: LlmError) -> String {
+    error_detail(problem).message()
+}
+
+pub fn error_status(problem: LlmError) -> Option<i64> {
+    error_detail(problem).status()
+}
+
+pub fn error_status_code(problem: LlmError) -> Option<i64> {
+    error_detail(problem).status()
+}
+
+pub fn error_raw_message(problem: LlmError) -> Option<String> {
+    error_detail(problem).raw_message()
+}
+
+pub fn error_raw_provider_message(problem: LlmError) -> Option<String> {
+    error_detail(problem).raw_message()
+}
+
+pub fn error_retry_after(problem: LlmError) -> Option<i64> {
+    error_detail(problem).retry_after()
+}
+
+pub fn error_retry_after_ms(problem: LlmError) -> Option<i64> {
+    error_detail(problem).retry_after()
+}
+
+pub fn is_retryable_error(problem: LlmError) -> bool {
+    let kind = error_kind(problem.clone());
+    if kind == "rate_limit".to_string() {
+        return true;
+    }
+    if kind == "timeout".to_string() {
+        return true;
+    }
+    if kind == "backend_unavailable".to_string() {
+        let message = error_message(problem);
+        if message.starts_with("unsupported feature:".to_string()) {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+// -- message and tool types ----------------------------------------------
+
+// One requested function call. `arguments_text` keeps the JSON text exactly as
+// the provider sent it, so the model's arguments round-trip unchanged.
+pub struct ToolCall {
+    id_text: String,
+    name_text: String,
+    arguments_text: String,
+}
+
+impl ToolCall {
+    pub fn new(id: String, name: String, arguments_json: String) -> ToolCall {
+        ToolCall {
+            id_text: id,
+            name_text: name,
+            arguments_text: arguments_json,
+        }
+    }
+
+    pub fn id(&self) -> String {
+        self.id_text.clone()
+    }
+
+    pub fn name(&self) -> String {
+        self.name_text.clone()
+    }
+
+    pub fn function_name(&self) -> String {
+        self.name_text.clone()
+    }
+
+    pub fn arguments(&self) -> String {
+        self.arguments_text.clone()
+    }
+
+    pub fn arguments_json(&self) -> String {
+        self.arguments_text.clone()
+    }
+}
+
+// One function the model may call. `parameters_text` is a JSON schema object.
+pub struct ToolDefinition {
+    name_text: String,
+    description_text: String,
+    parameters_text: String,
+}
+
+impl ToolDefinition {
+    pub fn new(name: String, description: String, parameters_json: String) -> ToolDefinition {
+        ToolDefinition {
+            name_text: name,
+            description_text: description,
+            parameters_text: parameters_json,
+        }
+    }
+
+    pub fn simple(name: String, description: String) -> ToolDefinition {
+        ToolDefinition::new(
+            name,
+            description,
+            "{\"type\":\"object\",\"properties\":{}}".to_string(),
+        )
+    }
+
+    pub fn with_parameters_schema(&self, schema: String) -> ToolDefinition {
+        let mut next = self.clone();
+        next.parameters_text = schema;
+        next
+    }
+
+    pub fn name(&self) -> String {
+        self.name_text.clone()
+    }
+
+    pub fn description(&self) -> String {
+        self.description_text.clone()
+    }
+
+    pub fn parameters_schema(&self) -> String {
+        self.parameters_text.clone()
+    }
+}
 
 // One turn of a conversation. `role` is not validated: endpoints differ on
 // which role names they accept, and refusing one here would silently forbid a
@@ -69,24 +297,54 @@ include!("std:str_utils");
 pub struct Message {
     role_text: String,
     content_text: String,
+    name_text: Option<String>,
+    tool_calls_list: Vec<ToolCall>,
+    tool_call_id_text: Option<String>,
 }
 
 impl Message {
     pub fn new(role: String, content: String) -> Message {
-        Message { role_text: role, content_text: content }
+        Message {
+            role_text: role,
+            content_text: content,
+            name_text: None,
+            tool_calls_list: Vec::new(),
+            tool_call_id_text: None,
+        }
     }
 
-    // The three roles every OpenAI-compatible endpoint accepts.
     pub fn system(content: String) -> Message {
-        Message { role_text: "system".to_string(), content_text: content }
+        Message::new("system".to_string(), content)
     }
 
     pub fn user(content: String) -> Message {
-        Message { role_text: "user".to_string(), content_text: content }
+        Message::new("user".to_string(), content)
     }
 
     pub fn assistant(content: String) -> Message {
-        Message { role_text: "assistant".to_string(), content_text: content }
+        Message::new("assistant".to_string(), content)
+    }
+
+    pub fn tool(tool_call_id: String, content: String) -> Message {
+        Message::new("tool".to_string(), content).with_tool_call_id(tool_call_id)
+    }
+
+    pub fn with_name(&self, name: String) -> Message {
+        let mut next = self.clone();
+        next.name_text = Some(name);
+        next
+    }
+
+    pub fn with_tool_calls(&self, calls: Vec<ToolCall>) -> Message {
+        let mut next = self.clone();
+        next.tool_calls_list = calls;
+        next
+    }
+
+    pub fn with_tool_call_id(&self, id: String) -> Message {
+        let mut next = self.clone();
+        next.tool_call_id_text = Some(id);
+        next
     }
 
     pub fn role(&self) -> String {
@@ -96,28 +354,185 @@ impl Message {
     pub fn content(&self) -> String {
         self.content_text.clone()
     }
+
+    pub fn name(&self) -> Option<String> {
+        self.name_text.clone()
+    }
+
+    pub fn tool_calls(&self) -> Vec<ToolCall> {
+        self.tool_calls_list.clone()
+    }
+
+    pub fn tool_call_id(&self) -> Option<String> {
+        self.tool_call_id_text.clone()
+    }
+
+    pub fn has_tool_calls(&self) -> bool {
+        !self.tool_calls_list.is_empty()
+    }
+}
+
+// -- completion options ---------------------------------------------------
+
+// Reusable request options. Milli values are thousandths (700 is 0.7). Zero is
+// the "omit this field" sentinel for the numeric fields; `seed` uses Option so
+// zero is a real seed. `validate_options` checks the ranges before sending.
+pub struct CompletionOptions {
+    temperature_milli: i64,
+    top_p_milli: i64,
+    max_token_count: i64,
+    stop_texts: Vec<String>,
+    seed_value: Option<i64>,
+    presence_penalty_milli: i64,
+    frequency_penalty_milli: i64,
+}
+
+impl CompletionOptions {
+    pub fn new() -> CompletionOptions {
+        CompletionOptions {
+            temperature_milli: 0,
+            top_p_milli: 0,
+            max_token_count: 0,
+            stop_texts: Vec::new(),
+            seed_value: None,
+            presence_penalty_milli: 0,
+            frequency_penalty_milli: 0,
+        }
+    }
+
+    pub fn with_temperature(&self, milli: i64) -> CompletionOptions {
+        let mut next = self.clone();
+        next.temperature_milli = milli;
+        next
+    }
+
+    pub fn with_top_p(&self, milli: i64) -> CompletionOptions {
+        let mut next = self.clone();
+        next.top_p_milli = milli;
+        next
+    }
+
+    pub fn with_max_tokens(&self, tokens: i64) -> CompletionOptions {
+        let mut next = self.clone();
+        next.max_token_count = tokens;
+        next
+    }
+
+    pub fn with_stop(&self, sequence: String) -> CompletionOptions {
+        let mut next = self.clone();
+        let mut stops: Vec<String> = Vec::new();
+        for existing in next.stop_texts.clone() {
+            stops.push(existing);
+        }
+        stops.push(sequence);
+        next.stop_texts = stops;
+        next
+    }
+
+    pub fn with_stop_sequences(&self, sequences: Vec<String>) -> CompletionOptions {
+        let mut next = self.clone();
+        next.stop_texts = sequences;
+        next
+    }
+
+    pub fn with_seed(&self, seed: i64) -> CompletionOptions {
+        let mut next = self.clone();
+        next.seed_value = Some(seed);
+        next
+    }
+
+    pub fn with_presence_penalty(&self, milli: i64) -> CompletionOptions {
+        let mut next = self.clone();
+        next.presence_penalty_milli = milli;
+        next
+    }
+
+    pub fn with_frequency_penalty(&self, milli: i64) -> CompletionOptions {
+        let mut next = self.clone();
+        next.frequency_penalty_milli = milli;
+        next
+    }
+
+    pub fn temperature(&self) -> i64 {
+        self.temperature_milli
+    }
+
+    pub fn top_p(&self) -> i64 {
+        self.top_p_milli
+    }
+
+    pub fn max_tokens(&self) -> i64 {
+        self.max_token_count
+    }
+
+    pub fn token_limit(&self) -> i64 {
+        self.max_token_count
+    }
+
+    pub fn stop_sequences(&self) -> Vec<String> {
+        self.stop_texts.clone()
+    }
+
+    pub fn seed(&self) -> Option<i64> {
+        self.seed_value.clone()
+    }
+
+    pub fn presence_penalty(&self) -> i64 {
+        self.presence_penalty_milli
+    }
+
+    pub fn frequency_penalty(&self) -> i64 {
+        self.frequency_penalty_milli
+    }
+}
+
+// Validate option ranges before any transport call. Returns the options so a
+// caller can chain it, or an InvalidRequest with the first bad field named.
+pub fn validate_options(options: CompletionOptions) -> Result<CompletionOptions, LlmError> {
+    if options.temperature() < 0 || options.temperature() > 2000 {
+        return Err(llm_err_invalid(
+            "temperature must be between 0 and 2.0".to_string(),
+        ));
+    }
+    if options.top_p() < 0 || options.top_p() > 1000 {
+        return Err(llm_err_invalid("top_p must be between 0 and 1.0".to_string()));
+    }
+    if options.max_tokens() < 0 {
+        return Err(llm_err_invalid("max_tokens must not be negative".to_string()));
+    }
+    if options.presence_penalty() < -2000 || options.presence_penalty() > 2000 {
+        return Err(llm_err_invalid(
+            "presence_penalty must be between -2.0 and 2.0".to_string(),
+        ));
+    }
+    if options.frequency_penalty() < -2000 || options.frequency_penalty() > 2000 {
+        return Err(llm_err_invalid(
+            "frequency_penalty must be between -2.0 and 2.0".to_string(),
+        ));
+    }
+    Ok(options)
 }
 
 // Everything a request needs, and nothing a request does not need.
-//
-// `temperature_milli` is thousandths of a degree (700 is 0.7) and `max_tokens`
-// is a count; both are integers because the lanes disagree on float formatting
-// today. `max_tokens == 0` means "omit the field", which is the only way to say
-// "use the server default". `temperature_milli == 0` likewise omits the field.
 pub struct LlmConfig {
     endpoint_text: String,
     model_text: String,
     key_text: Option<String>,
-    temperature_milli: i64,
-    top_p_milli: i64,
-    max_tokens: i64,
-    stop_texts: Vec<String>,
+    options_value: CompletionOptions,
     stream: bool,
     retry_count: i64,
     connect_timeout_ms: i64,
     request_timeout_ms: i64,
+    stream_timeout_ms: i64,
     proxy_url: Option<String>,
+    max_response_size: i64,
+    tool_list: Vec<ToolDefinition>,
+    backoff_base_ms: i64,
 }
+
+pub const DEFAULT_MAX_RESPONSE_BYTES: i64 = 8388608;
+pub const DEFAULT_BACKOFF_BASE_MS: i64 = 100;
+pub const MAX_RETRY_DELAY_MS: i64 = 30000;
 
 impl LlmConfig {
     pub fn new(endpoint: String, model: String) -> LlmConfig {
@@ -125,208 +540,158 @@ impl LlmConfig {
             endpoint_text: endpoint,
             model_text: model,
             key_text: None,
-            temperature_milli: 0,
-            top_p_milli: 0,
-            max_tokens: 0,
-            stop_texts: Vec::new(),
+            options_value: CompletionOptions::new(),
             stream: false,
-            retry_count: 0,
+            retry_count: 2,
             connect_timeout_ms: 5000,
             request_timeout_ms: 30000,
+            stream_timeout_ms: 15000,
             proxy_url: None,
+            max_response_size: DEFAULT_MAX_RESPONSE_BYTES,
+            tool_list: Vec::new(),
+            backoff_base_ms: DEFAULT_BACKOFF_BASE_MS,
         }
     }
 
     pub fn with_key(&self, key: String) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: Some(key),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.key_text = Some(key);
+        next
     }
 
-    // `milli` is thousandths of a degree: 700 is 0.7. Negatives and values
-    // above 2000 are kept as given; an endpoint that dislikes them refuses the
-    // request, and that refusal is the caller's to read.
     pub fn with_temperature(&self, milli: i64) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_temperature(milli);
+        next
     }
 
     pub fn with_top_p(&self, milli: i64) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_top_p(milli);
+        next
     }
 
     pub fn with_max_tokens(&self, tokens: i64) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_max_tokens(tokens);
+        next
     }
 
     pub fn with_stop(&self, sequence: String) -> LlmConfig {
-        let mut stops = self.stop_texts.clone();
-        stops.push(sequence);
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: stops,
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_stop(sequence);
+        next
     }
 
     pub fn with_stop_sequences(&self, sequences: Vec<String>) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: sequences,
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_stop_sequences(sequences);
+        next
+    }
+
+    pub fn with_seed(&self, seed: i64) -> LlmConfig {
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_seed(seed);
+        next
+    }
+
+    pub fn with_presence_penalty(&self, milli: i64) -> LlmConfig {
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_presence_penalty(milli);
+        next
+    }
+
+    pub fn with_frequency_penalty(&self, milli: i64) -> LlmConfig {
+        let mut next = self.clone();
+        next.options_value = next.options_value.with_frequency_penalty(milli);
+        next
+    }
+
+    pub fn with_options(&self, options: CompletionOptions) -> LlmConfig {
+        let mut next = self.clone();
+        next.options_value = options;
+        next
+    }
+
+    pub fn options(&self) -> CompletionOptions {
+        self.options_value.clone()
+    }
+
+    pub fn with_tool(&self, tool: ToolDefinition) -> LlmConfig {
+        let mut next = self.clone();
+        let mut tools: Vec<ToolDefinition> = Vec::new();
+        for existing in next.tool_list.clone() {
+            tools.push(existing);
         }
+        tools.push(tool);
+        next.tool_list = tools;
+        next
+    }
+
+    pub fn with_tools(&self, tools: Vec<ToolDefinition>) -> LlmConfig {
+        let mut next = self.clone();
+        next.tool_list = tools;
+        next
+    }
+
+    pub fn tools(&self) -> Vec<ToolDefinition> {
+        self.tool_list.clone()
+    }
+
+    pub fn tool_count(&self) -> i64 {
+        self.tool_list.len() as i64
     }
 
     pub fn with_stream(&self, enabled: bool) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: enabled,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.stream = enabled;
+        next
     }
 
     pub fn with_retries(&self, count: i64) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.retry_count = count;
+        next
+    }
+
+    pub fn with_backoff_base(&self, milliseconds: i64) -> LlmConfig {
+        let mut next = self.clone();
+        next.backoff_base_ms = milliseconds;
+        next
+    }
+
+    pub fn backoff_base(&self) -> i64 {
+        self.backoff_base_ms
     }
 
     pub fn with_connect_timeout(&self, milliseconds: i64) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: milliseconds,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.connect_timeout_ms = milliseconds;
+        next
     }
 
     pub fn with_request_timeout(&self, milliseconds: i64) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: milliseconds,
-            proxy_url: self.proxy_url.clone(),
-        }
+        let mut next = self.clone();
+        next.request_timeout_ms = milliseconds;
+        next
+    }
+
+    pub fn with_stream_timeout(&self, milliseconds: i64) -> LlmConfig {
+        let mut next = self.clone();
+        next.stream_timeout_ms = milliseconds;
+        next
     }
 
     pub fn with_proxy(&self, url: String) -> LlmConfig {
-        LlmConfig {
-            endpoint_text: self.endpoint_text.clone(),
-            model_text: self.model_text.clone(),
-            key_text: self.key_text.clone(),
-            temperature_milli: self.temperature_milli,
-            top_p_milli: self.top_p_milli,
-            max_tokens: self.max_tokens,
-            stop_texts: self.stop_texts.clone(),
-            stream: self.stream,
-            retry_count: self.retry_count,
-            connect_timeout_ms: self.connect_timeout_ms,
-            request_timeout_ms: self.request_timeout_ms,
-            proxy_url: Some(url),
-        }
+        let mut next = self.clone();
+        next.proxy_url = Some(url);
+        next
+    }
+
+    pub fn with_max_response_bytes(&self, bytes: i64) -> LlmConfig {
+        let mut next = self.clone();
+        next.max_response_size = bytes;
+        next
     }
 
     pub fn endpoint(&self) -> String {
@@ -337,30 +702,45 @@ impl LlmConfig {
         self.model_text.clone()
     }
 
-    // The key, when one was set. `None` is not an error: a local endpoint has
-    // no key, and `build_chat_request` simply omits the field. The returned
-    // value is a credential: never log it, and on the Python side wrap it in
-    // `security.sandbox.SecretDrop` before storing or printing it.
+    // The key, when one was set. The returned value is a credential: never log
+    // it. Use `masked_key` or `mask_secret` for diagnostics.
     pub fn key(&self) -> Option<String> {
         self.key_text.clone()
     }
 
-    // Read by `build_chat_request`; a getter, not a public field, so the
-    // module keeps one place that knows the sentinel value.
+    pub fn masked_key(&self) -> String {
+        match self.key_text.clone() {
+            Some(token) => mask_secret(token),
+            None => "unset".to_string(),
+        }
+    }
+
     pub fn temperature(&self) -> i64 {
-        self.temperature_milli
+        self.options_value.temperature()
     }
 
     pub fn token_limit(&self) -> i64 {
-        self.max_tokens
+        self.options_value.max_tokens()
     }
 
     pub fn top_p(&self) -> i64 {
-        self.top_p_milli
+        self.options_value.top_p()
     }
 
     pub fn stop_sequences(&self) -> Vec<String> {
-        self.stop_texts.clone()
+        self.options_value.stop_sequences()
+    }
+
+    pub fn seed(&self) -> Option<i64> {
+        self.options_value.seed()
+    }
+
+    pub fn presence_penalty(&self) -> i64 {
+        self.options_value.presence_penalty()
+    }
+
+    pub fn frequency_penalty(&self) -> i64 {
+        self.options_value.frequency_penalty()
     }
 
     pub fn is_stream(&self) -> bool {
@@ -379,16 +759,97 @@ impl LlmConfig {
         self.request_timeout_ms
     }
 
+    pub fn stream_timeout(&self) -> i64 {
+        self.stream_timeout_ms
+    }
+
     pub fn proxy(&self) -> Option<String> {
         self.proxy_url.clone()
     }
+
+    pub fn max_response_bytes(&self) -> i64 {
+        self.max_response_size
+    }
+}
+
+// Keep only a prefix and suffix of a credential for logs. A short secret is
+// replaced completely, so no partial key leaks either.
+pub fn mask_secret(secret: String) -> String {
+    let chars = secret.chars();
+    let total = chars.len() as i64;
+    if total == 0 {
+        return "".to_string();
+    }
+    if total <= 4 {
+        return "***".to_string();
+    }
+    let head = slice_text(secret.clone(), 0, 2);
+    let tail = slice_text(secret.clone(), total - 2, total);
+    format!("{}...{}", head, tail)
+}
+
+pub fn describe_config(config: LlmConfig) -> String {
+    format!(
+        "{} model={} key={} timeout={}ms stream_timeout={}ms retries={}",
+        redacted_url(config.endpoint()),
+        config.model(),
+        config.masked_key(),
+        config.request_timeout(),
+        config.stream_timeout(),
+        config.retries()
+    )
+}
+
+fn merge_option_i64(configured: i64, fallback: i64) -> i64 {
+    if configured != 0 {
+        return configured;
+    }
+    fallback
+}
+
+// Fill unset config options from provider defaults. An explicit non-zero value
+// on the config wins; zero still means "unset".
+pub fn apply_default_options(config: LlmConfig, defaults: CompletionOptions) -> LlmConfig {
+    let current = config.options();
+    let mut merged = CompletionOptions::new();
+    merged = merged.with_temperature(merge_option_i64(
+        current.temperature(),
+        defaults.temperature(),
+    ));
+    merged = merged.with_top_p(merge_option_i64(current.top_p(), defaults.top_p()));
+    merged = merged.with_max_tokens(merge_option_i64(
+        current.max_tokens(),
+        defaults.max_tokens(),
+    ));
+    merged = merged.with_presence_penalty(merge_option_i64(
+        current.presence_penalty(),
+        defaults.presence_penalty(),
+    ));
+    merged = merged.with_frequency_penalty(merge_option_i64(
+        current.frequency_penalty(),
+        defaults.frequency_penalty(),
+    ));
+    if current.stop_sequences().is_empty() {
+        merged = merged.with_stop_sequences(defaults.stop_sequences());
+    } else {
+        merged = merged.with_stop_sequences(current.stop_sequences());
+    }
+    let current_seed = current.seed();
+    let mut chosen_seed: Option<i64> = None;
+    if current_seed.is_some() {
+        chosen_seed = current_seed;
+    } else {
+        chosen_seed = defaults.seed();
+    }
+    if chosen_seed.is_some() {
+        merged = merged.with_seed(chosen_seed.unwrap());
+    }
+    let mut next = config;
+    next.options_value = merged;
+    next
 }
 
 // One assistant reply that was read successfully.
-//
-// `raw` is the body the transport returned, kept so a caller can audit a parse
-// without a second request. The token counters are 0 when the endpoint did not
-// send a `usage` block, which is not an error: some servers omit it.
 pub struct LlmResponse {
     body_text: String,
     model_name: String,
@@ -396,6 +857,7 @@ pub struct LlmResponse {
     prompt_count: i64,
     completion_count: i64,
     raw_body: String,
+    tool_calls_list: Vec<ToolCall>,
 }
 
 impl LlmResponse {
@@ -407,8 +869,6 @@ impl LlmResponse {
         self.model_name.clone()
     }
 
-    // `None` when the reply carried no `finish_reason`, which happens on
-    // streamed and on truncated replies.
     pub fn finish_reason(&self) -> Option<String> {
         self.reason_text.clone()
     }
@@ -425,26 +885,124 @@ impl LlmResponse {
         self.raw_body.clone()
     }
 
-    // True when the endpoint said the reply was cut off by the token budget.
-    // An absent reason is not a truncation.
     pub fn truncated(&self) -> bool {
         match self.reason_text.clone() {
             Some(reason) => reason == "length".to_string(),
             None => false,
         }
     }
+
+    pub fn tool_calls(&self) -> Vec<ToolCall> {
+        self.tool_calls_list.clone()
+    }
+
+    pub fn has_tool_calls(&self) -> bool {
+        !self.tool_calls_list.is_empty()
+    }
+
+    pub fn tool_call_count(&self) -> i64 {
+        self.tool_calls_list.len() as i64
+    }
+
+    pub fn first_tool_call(&self) -> Option<ToolCall> {
+        if self.tool_calls_list.is_empty() {
+            return None;
+        }
+        Some(self.tool_calls_list[0].clone())
+    }
+}
+
+// Build the tool-result message, or add an assistant reply and its tool result
+// back to the conversation.
+pub fn tool_message(tool_call_id: String, content: String) -> Message {
+    Message::tool(tool_call_id, content)
+}
+
+pub fn tool_result_message(call: ToolCall, content: String) -> Message {
+    Message::tool(call.id(), content)
+}
+
+pub fn assistant_response_message(response: LlmResponse) -> Message {
+    let message = Message::assistant(response.text());
+    if response.has_tool_calls() {
+        return message.with_tool_calls(response.tool_calls());
+    }
+    message
+}
+
+pub fn append_tool_result(
+    messages: Vec<Message>,
+    call: ToolCall,
+    content: String,
+) -> Vec<Message> {
+    let mut next = messages;
+    next.push(tool_result_message(call, content));
+    next
+}
+
+pub fn continue_after_tool_call(
+    messages: Vec<Message>,
+    response: LlmResponse,
+    call_index: i64,
+    content: String,
+) -> Vec<Message> {
+    let mut next = messages;
+    next.push(assistant_response_message(response.clone()));
+    let calls = response.tool_calls();
+    if call_index < 0 || call_index >= (calls.len() as i64) {
+        return next;
+    }
+    next.push(tool_result_message(calls[call_index as usize].clone(), content));
+    next
 }
 
 // -- text helpers ---------------------------------------------------------
 
-// The characters of `text` between `start` (inclusive) and `end` (exclusive),
-// as a character range rather than a byte range. Out-of-range bounds clamp.
 fn slice_text(text: String, start: i64, end: i64) -> String {
     str_utils::char_slice(text, start, end)
 }
 
-// Escape only what JSON requires. The replacements run backslash-first so a
-// backslash introduced by a later step is never escaped twice.
+// Top-level wrappers keep a double-underscore seam out of class methods, where
+// Python would otherwise mangle the name.
+fn llm_now_ms() -> i64 {
+    return __time_monotonic_ms();
+}
+
+fn llm_sleep_ms(milliseconds: i64) {
+    __time_sleep_ms(milliseconds);
+}
+
+fn llm_index_of(text: String, needle: String, from: i64) -> i64 {
+    let hay = text.chars();
+    let pin = needle.chars();
+    let hay_len = hay.len() as i64;
+    let pin_len = pin.len() as i64;
+    if pin_len == 0 {
+        return from;
+    }
+    if pin_len > hay_len {
+        return -1;
+    }
+    let mut start = from;
+    if start < 0 {
+        start = 0;
+    }
+    while start + pin_len <= hay_len {
+        let mut offset = 0;
+        let mut same = true;
+        while offset < pin_len && same {
+            if hay[(start + offset) as usize] != pin[offset as usize] {
+                same = false;
+            }
+            offset = offset + 1;
+        }
+        if same {
+            return start;
+        }
+        start = start + 1;
+    }
+    -1
+}
 
 fn llm_code_of(ch: String) -> i64 {
     let mut i = 0;
@@ -505,8 +1063,6 @@ fn quote(text: String) -> String {
     format!("\"{}\"", escape_json(text))
 }
 
-// Unescape the subset `escape_json` produces, plus `\uXXXX` escapes. An
-// unknown escape keeps its backslash, so a round trip never invents a character.
 fn unescape_json(text: String) -> String {
     let chars = text.chars();
     let mut out = "".to_string();
@@ -545,7 +1101,6 @@ fn unescape_json(text: String) -> String {
                 out = format!("{}{}", out, '/');
                 index = index + 2;
             } else if next == 'u' {
-                // Need four hex digits after \u.
                 if index + 6 > chars.len() {
                     out = format!("{}{}", out, '\\');
                     index = index + 1;
@@ -572,10 +1127,10 @@ fn unescape_json(text: String) -> String {
                 let mut code = value;
                 let mut consumed = 6;
                 if value >= 55296 && value <= 56319 {
-                    // Surrogate pair.
                     if index + 12 <= chars.len()
                         && chars[(index + 6) as usize] == '\\'
-                        && chars[(index + 7) as usize] == 'u' {
+                        && chars[(index + 7) as usize] == 'u'
+                    {
                         let mut second: i64 = 0;
                         let mut valid2 = true;
                         let mut k2 = 0;
@@ -644,9 +1199,6 @@ fn llm_hex_value(ch: String) -> i64 {
     return -1;
 }
 
-// A number rendered for JSON. `milli` thousandths become a decimal with at most
-// three places and no trailing zeros, so 700 is `0.7`, 1000 is `1`, and 0 is
-// `0`. This is done by hand because the lanes format floats differently.
 fn render_milli(milli: i64) -> String {
     if milli == -9223372036854775808 {
         return "-9223372036854775.808".to_string();
@@ -683,7 +1235,6 @@ fn render_milli(milli: i64) -> String {
     format!("{}{}.{}", sign, whole, slice_text(digits, 0, end))
 }
 
-// Join without `Vec::join`, which the Zig backend does not lower today.
 fn join_text(parts: Vec<String>, separator: String) -> String {
     let mut out = "".to_string();
     let mut index = 0;
@@ -699,23 +1250,57 @@ fn join_text(parts: Vec<String>, separator: String) -> String {
 
 // -- request --------------------------------------------------------------
 
-// Render one message as a JSON object. Field order is fixed so two runs
-// produce byte-identical bodies, which is what makes a request snapshot
-// testable.
-fn render_message(message: Message) -> String {
+fn render_tool_call(call: ToolCall) -> String {
     format!(
-        "{{\"role\":{},\"content\":{}}}",
-        quote(message.role()),
-        quote(message.content())
+        "{{\"id\":{},\"type\":\"function\",\"function\":{{\"name\":{},\"arguments\":{}}}}}",
+        quote(call.id()),
+        quote(call.name()),
+        quote(call.arguments())
     )
 }
 
+fn render_tool_definition(tool: ToolDefinition) -> String {
+    format!(
+        "{{\"type\":\"function\",\"function\":{{\"name\":{},\"description\":{},\"parameters\":{}}}}}",
+        quote(tool.name()),
+        quote(tool.description()),
+        tool.parameters_schema()
+    )
+}
+
+// Render one message as a JSON object. Field order is fixed so two runs
+// produce byte-identical bodies, which is what makes a request snapshot
+// testable. Optional fields appear only when set.
+fn render_message(message: Message) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(format!("\"role\":{}", quote(message.role())));
+    parts.push(format!("\"content\":{}", quote(message.content())));
+    match message.name() {
+        Some(value) => {
+            parts.push(format!("\"name\":{}", quote(value)));
+        }
+        None => {}
+    }
+    if message.has_tool_calls() {
+        let mut rendered: Vec<String> = Vec::new();
+        for call in message.tool_calls() {
+            rendered.push(render_tool_call(call));
+        }
+        parts.push(format!(
+            "\"tool_calls\":[{}]",
+            join_text(rendered, ",".to_string())
+        ));
+    }
+    match message.tool_call_id() {
+        Some(value) => {
+            parts.push(format!("\"tool_call_id\":{}", quote(value)));
+        }
+        None => {}
+    }
+    format!("{{{}}}", join_text(parts, ",".to_string()))
+}
+
 // The request body for `POST /v1/chat/completions`.
-//
-// Boundary behaviour: an empty message list renders `"messages":[]` rather than
-// failing; the endpoint is the authority on whether that is acceptable.
-// `max_tokens` and `temperature` are omitted when they were never set, so the
-// body carries no field the caller did not ask for.
 pub fn build_chat_request(config: LlmConfig, messages: Vec<Message>) -> String {
     let mut rendered: Vec<String> = Vec::new();
     for message in messages {
@@ -736,11 +1321,43 @@ pub fn build_chat_request(config: LlmConfig, messages: Vec<Message>) -> String {
     }
     let stops = config.stop_sequences();
     if !stops.is_empty() {
-        let mut rendered: Vec<String> = Vec::new();
+        let mut rendered_stops: Vec<String> = Vec::new();
         for stop in stops {
-            rendered.push(quote(stop));
+            rendered_stops.push(quote(stop));
         }
-        parts.push(format!("\"stop\":[{}]", join_text(rendered, ",".to_string())));
+        parts.push(format!(
+            "\"stop\":[{}]",
+            join_text(rendered_stops, ",".to_string())
+        ));
+    }
+    match config.seed() {
+        Some(value) => {
+            parts.push(format!("\"seed\":{}", value));
+        }
+        None => {}
+    }
+    if config.presence_penalty() != 0 {
+        parts.push(format!(
+            "\"presence_penalty\":{}",
+            render_milli(config.presence_penalty())
+        ));
+    }
+    if config.frequency_penalty() != 0 {
+        parts.push(format!(
+            "\"frequency_penalty\":{}",
+            render_milli(config.frequency_penalty())
+        ));
+    }
+    let tools = config.tools();
+    if !tools.is_empty() {
+        let mut rendered_tools: Vec<String> = Vec::new();
+        for tool in tools {
+            rendered_tools.push(render_tool_definition(tool));
+        }
+        parts.push(format!(
+            "\"tools\":[{}]",
+            join_text(rendered_tools, ",".to_string())
+        ));
     }
     if config.is_stream() {
         parts.push("\"stream\":true".to_string());
@@ -750,7 +1367,6 @@ pub fn build_chat_request(config: LlmConfig, messages: Vec<Message>) -> String {
     format!("{}}}", join_text(parts, ",".to_string()))
 }
 
-// The same body for a single prompt, as one user message.
 pub fn build_completion_request(config: LlmConfig, prompt: String) -> String {
     let mut messages: Vec<Message> = Vec::new();
     messages.push(Message::user(prompt));
@@ -759,7 +1375,6 @@ pub fn build_completion_request(config: LlmConfig, prompt: String) -> String {
 
 // -- response -------------------------------------------------------------
 
-// Where a scan stopped: the text it captured and the index just past it.
 struct Scan {
     value: String,
     next: i64,
@@ -781,7 +1396,6 @@ fn skip_ws(text: String, start: i64) -> i64 {
     index
 }
 
-// Read a JSON string starting at the opening quote.
 fn scan_string(text: String, start: i64) -> Scan {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
@@ -804,7 +1418,6 @@ fn scan_string(text: String, start: i64) -> Scan {
     Scan { value: "".to_string(), next: start, found: false }
 }
 
-// Read a bare token (number, `true`, `false`, `null`) up to the next delimiter.
 fn scan_token(text: String, start: i64) -> Scan {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
@@ -824,8 +1437,6 @@ fn scan_token(text: String, start: i64) -> Scan {
     Scan { value: body, next: index, found: true }
 }
 
-// True when `needle` sits at `at`. Compared character by character because the
-// lanes have no common substring primitive.
 fn matches_at(text: String, at: i64, needle: String) -> bool {
     let chars = text.chars();
     let target = needle.chars();
@@ -847,14 +1458,6 @@ fn matches_at(text: String, at: i64, needle: String) -> bool {
     true
 }
 
-// Find `"key"` and return the value that follows it.
-//
-// The scan is deliberately literal: it looks for the quoted key, then a colon,
-// then either a string (returned unescaped) or a bare token. An object or array
-// value returns `"{"` or `"["`, which is enough for presence tests and is what
-// a caller checking `error` needs. A key that appears twice yields the first
-// occurrence; this differs start parsers that keep the last, and is stated so
-// callers do not assume otherwise.
 fn find_field(body: String, key: String) -> Option<String> {
     let chars = body.chars();
     let limit: i64 = chars.len() as i64;
@@ -890,34 +1493,83 @@ fn find_field(body: String, key: String) -> Option<String> {
     None
 }
 
-// Parse a decimal integer, or `None`. Only `-`/`+` and digits are accepted; a
-// token like `1e3` is refused rather than rounded, because a token count is
-// never exponential in practice and guessing would hide a changed protocol.
 pub fn parse_count(text: String) -> Option<i64> {
     str_utils::parse_i64_strict(text)
 }
 
-// Read a chat-completion reply.
-//
-// What it accepts: the OpenAI shape, `{"model":…,"choices":[{"message":
-// {"content":…},"finish_reason":…}],"usage":{…}}`, with fields in any order and
-// unknown fields ignored.
-//
-// What it refuses, naming the reason: an empty body, a body that is not valid
-// JSON, a body that reports an error object (carrying that object's `message`,
-// or a stable sentence when there is no message field), and a body with no
-// `content`.
+fn llm_parse_tool_call(item: Json, index: i64) -> ToolCall {
+    let mut id = format!("call_{}", index);
+    match json_text::get(item.clone(), "id".to_string()) {
+        Some(Json::Text(value)) => {
+            if !value.is_empty() {
+                id = value;
+            }
+        }
+        _ => {}
+    }
+    let function = match json_text::get(item, "function".to_string()) {
+        Some(value) => value,
+        None => Json::Null,
+    };
+    let mut name = "".to_string();
+    let mut arguments = "{}".to_string();
+    match json_text::get(function.clone(), "name".to_string()) {
+        Some(Json::Text(value)) => {
+            name = value;
+        }
+        _ => {}
+    }
+    match json_text::get(function, "arguments".to_string()) {
+        Some(Json::Text(value)) => {
+            arguments = value;
+        }
+        Some(Json::Null) => {}
+        Some(other) => {
+            arguments = json_text::stringify(other);
+        }
+        None => {}
+    }
+    ToolCall::new(id, name, arguments)
+}
+
+fn llm_extract_tool_calls(doc: Json) -> Vec<ToolCall> {
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let choices = match json_text::get(doc, "choices".to_string()) {
+        Some(Json::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    if choices.is_empty() {
+        return calls;
+    }
+    let message = match json_text::get(choices[0].clone(), "message".to_string()) {
+        Some(value) => value,
+        None => Json::Null,
+    };
+    let items = match json_text::get(message, "tool_calls".to_string()) {
+        Some(Json::Array(values)) => values,
+        _ => Vec::new(),
+    };
+    let mut index: i64 = 0;
+    for item in items {
+        calls.push(llm_parse_tool_call(item, index));
+        index = index + 1;
+    }
+    calls
+}
+
+// Read a chat-completion reply. Every failure is a typed MalformedResponse.
 pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
     if body.is_empty() {
-        return Err(LlmError::BadResponse("empty response body".to_string()));
+        return Err(llm_err_malformed("empty response body".to_string()));
     }
     let checked = json_text::parse(body.clone());
     if checked.is_err() {
-        return Err(LlmError::BadResponse(format!(
-            "invalid JSON: {}",
-            checked.unwrap_err()
-        )));
+        return Err(
+            llm_err_malformed(format!("invalid JSON: {}", checked.unwrap_err()))
+                .clone()
+        );
     }
+    let doc = checked.unwrap();
     let failure = find_field(body.clone(), "error".to_string());
     let has_error = match failure.clone() {
         Some(value) => value != "null".to_string(),
@@ -928,13 +1580,30 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
             Some(message) => message,
             None => "the endpoint returned an error object with no message".to_string(),
         };
-        return Err(LlmError::BadResponse(detail));
+        return Err(match llm_err_malformed(detail.clone()) {
+            LlmError::MalformedResponse(info) => {
+                LlmError::MalformedResponse(info.with_raw_message(detail))
+            }
+            other => other,
+        });
     }
+    let tool_calls = llm_extract_tool_calls(doc);
     let content = find_field(body.clone(), "content".to_string());
-    if content.is_none() {
-        return Err(LlmError::BadResponse("response carries no content".to_string()));
+    if content.is_none() && tool_calls.is_empty() {
+        return Err(match llm_err_malformed("response carries no content".to_string()) {
+            LlmError::MalformedResponse(info) => {
+                LlmError::MalformedResponse(info.with_raw_message(body.clone()))
+            }
+            other => other,
+        });
     }
-    let text = content.unwrap();
+    let mut text = match content {
+        Some(value) => value,
+        None => "".to_string(),
+    };
+    if text == "null".to_string() {
+        text = "".to_string();
+    }
     let model = match find_field(body.clone(), "model".to_string()) {
         Some(value) => value,
         None => "".to_string(),
@@ -961,45 +1630,279 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
         prompt_count: prompt_tokens,
         completion_count: completion_tokens,
         raw_body: body,
+        tool_calls_list: tool_calls,
     })
+}
+
+// -- error mapping and retry ---------------------------------------------
+
+fn llm_response_header(headers: Vec<Header>, wanted: String) -> Option<String> {
+    let target = wanted.to_lowercase();
+    for item in headers {
+        if item.name.to_lowercase() == target {
+            return Some(item.value);
+        }
+    }
+    None
+}
+
+fn llm_retry_after_seconds(value: String) -> Option<i64> {
+    let parsed = parse_count(value.trim().to_string());
+    if parsed.is_none() {
+        return None;
+    }
+    let seconds = parsed.unwrap();
+    if seconds < 0 {
+        return None;
+    }
+    let mut millis = seconds * 1000;
+    if millis > MAX_RETRY_DELAY_MS {
+        millis = MAX_RETRY_DELAY_MS;
+    }
+    Some(millis)
+}
+
+fn llm_retry_after_from_headers(headers: Vec<Header>) -> Option<i64> {
+    let value = llm_response_header(headers, "retry-after".to_string());
+    match value {
+        Some(raw) => llm_retry_after_seconds(raw),
+        None => None,
+    }
+}
+
+fn llm_provider_error_text(body: String) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    match find_field(body.clone(), "message".to_string()) {
+        Some(message) => Some(message),
+        None => Some(body),
+    }
+}
+
+fn llm_http_status_error(response: HttpResponse) -> LlmError {
+    let status = response.status;
+    let message = format!("the endpoint answered {}", status);
+    let mut detail = LlmErrorDetail::new(message).with_status(status);
+    match llm_provider_error_text(response.body.clone()) {
+        Some(raw) => {
+            detail = detail.with_raw_message(raw);
+        }
+        None => {}
+    }
+    match llm_retry_after_from_headers(response.headers.clone()) {
+        Some(hint) => {
+            detail = detail.with_retry_after(hint);
+        }
+        None => {}
+    }
+    if status == 401 || status == 403 {
+        return LlmError::AuthError(detail);
+    }
+    if status == 429 {
+        return LlmError::RateLimitError(detail);
+    }
+    if status == 408 || status == 504 {
+        return LlmError::TimeoutError(detail);
+    }
+    if status >= 400 && status < 500 {
+        return LlmError::InvalidRequest(detail);
+    }
+    if status >= 500 && status < 600 {
+        return LlmError::BackendUnavailable(detail);
+    }
+    LlmError::MalformedResponse(detail)
+}
+
+fn llm_check_http_status(response: HttpResponse) -> Result<HttpResponse, LlmError> {
+    if response.status >= 200 && response.status <= 299 {
+        return Ok(response.clone());
+    }
+    Err(llm_http_status_error(response.clone()))
+}
+
+fn classify_transport_reason(reason: String) -> LlmError {
+    let lower = reason.to_lowercase();
+    if llm_index_of(lower.clone(), "timed out".to_string(), 0) >= 0
+        || llm_index_of(lower.clone(), "timeout".to_string(), 0) >= 0
+    {
+        return llm_err_timeout(reason.clone());
+    }
+    if llm_index_of(lower.clone(), "rate limit".to_string(), 0) >= 0
+        || llm_index_of(lower.clone(), "429".to_string(), 0) >= 0
+    {
+        return llm_err_rate(reason.clone());
+    }
+    if llm_index_of(lower.clone(), "unauthorized".to_string(), 0) >= 0
+        || llm_index_of(lower.clone(), "401".to_string(), 0) >= 0
+        || llm_index_of(lower.clone(), "403".to_string(), 0) >= 0
+        || llm_index_of(lower.clone(), "api key".to_string(), 0) >= 0
+        || llm_index_of(lower.clone(), "authentication".to_string(), 0) >= 0
+    {
+        return llm_err_auth(reason.clone());
+    }
+    llm_err_unavailable(reason.clone())
+}
+
+fn http_problem(problem: HttpError) -> LlmError {
+    match problem {
+        HttpError::InvalidUrl(reason) => llm_err_invalid(reason),
+        HttpError::InvalidRequest(reason) => llm_err_invalid(reason),
+        HttpError::BadResponse(reason) => llm_err_malformed(reason),
+        HttpError::Transport(reason) => classify_transport_reason(reason),
+        HttpError::Timeout => llm_err_timeout("the request timed out".to_string()),
+        HttpError::UnsupportedBackend => llm_err_unavailable(
+            "unsupported feature: this backend has no http transport".to_string(),
+        ),
+    }
+}
+
+fn llm_check_response_size(config: LlmConfig, body: String) -> Result<String, LlmError> {
+    let mut limit = config.max_response_bytes();
+    if limit <= 0 {
+        limit = DEFAULT_MAX_RESPONSE_BYTES;
+    }
+    if (body.chars().len() as i64) > limit {
+        return Err(llm_err_malformed(format!(
+            "response body exceeds the maximum size of {} characters",
+            limit
+        )));
+    }
+    Ok(body)
+}
+
+// Exponential backoff delay for a retry number (1 = first retry). A Retry-After
+// hint, when present, wins over the exponential value. Both are capped.
+pub fn retry_delay_ms(retry_number: i64, retry_after_ms: Option<i64>, base_ms: i64) -> i64 {
+    match retry_after_ms {
+        Some(hint) => {
+            if hint < 0 {
+                return 0;
+            }
+            if hint > MAX_RETRY_DELAY_MS {
+                return MAX_RETRY_DELAY_MS;
+            }
+            return hint;
+        }
+        None => {}
+    }
+    let mut base = base_ms;
+    if base < 0 {
+        base = 0;
+    }
+    let mut delay = base;
+    let mut step = 1;
+    let wanted = if retry_number < 1 { 1 } else { retry_number };
+    while step < wanted {
+        if delay >= MAX_RETRY_DELAY_MS || delay > MAX_RETRY_DELAY_MS / 2 {
+            return MAX_RETRY_DELAY_MS;
+        }
+        delay = delay * 2;
+        step = step + 1;
+    }
+    if delay > MAX_RETRY_DELAY_MS {
+        return MAX_RETRY_DELAY_MS;
+    }
+    delay
+}
+
+fn validate_config(config: LlmConfig) -> Result<LlmConfig, LlmError> {
+    let _checked = validate_options(config.options())?;
+    if config.connect_timeout() <= 0 {
+        return Err(llm_err_invalid(
+            "the connect timeout must be positive".to_string(),
+        ));
+    }
+    if config.request_timeout() <= 0 {
+        return Err(llm_err_invalid(
+            "the request timeout must be positive".to_string(),
+        ));
+    }
+    if config.stream_timeout() <= 0 {
+        return Err(llm_err_invalid(
+            "the stream timeout must be positive".to_string(),
+        ));
+    }
+    let tools = config.tools();
+    let mut tool_index: i64 = 0;
+    while tool_index < (tools.len() as i64) {
+        let tool = tools[tool_index as usize].clone();
+        let tool_name = tool.name();
+        if tool_name.is_empty() {
+            return Err(llm_err_invalid("a tool needs a name".to_string()));
+        }
+        match json_text::parse(tool.parameters_schema()) {
+            Ok(Json::Object(_)) => {}
+            Ok(_) => {
+                return Err(llm_err_invalid(format!(
+                    "tool {} parameters must be a JSON object",
+                    tool_name
+                )));
+            }
+            Err(reason) => {
+                return Err(llm_err_invalid(format!(
+                    "tool {} parameters schema is invalid: {}",
+                    tool_name,
+                    reason
+                )));
+            }
+        }
+        tool_index = tool_index + 1;
+    }
+    Ok(config)
 }
 
 // -- calls ----------------------------------------------------------------
 
-// Send `messages` to the endpoint behind `transport` and read the reply.
-//
-// The transport contract, stated exactly: `transport` receives one string (the
-// request body) and returns `Ok(body)` for any HTTP status the caller considers
-// a reply, or `Err(reason)` for a failure it wants surfaced as
-// `LlmError::Transport`. This module does not know about status codes; a caller
-// that wants a 4xx body parsed into `BadResponse` should return it as `Ok` and
-// let `parse_chat_response` do the work, which is why that path is separate.
-//
-// Boundary behaviour: an empty message list is refused with
-// `LlmError::BadRequest` before `transport` is called.
+fn llm_send_body_with_retries(
+    config: LlmConfig,
+    body: String,
+    transport: fn(String) -> Result<String, String>,
+) -> Result<String, LlmError> {
+    let total = if config.retries() < 0 { 1 } else { config.retries() + 1 };
+    let mut attempt = 0;
+    while attempt < total {
+        let sent = transport.clone()(body.clone());
+        match sent {
+            Ok(raw) => {
+                return llm_check_response_size(config.clone(), raw);
+            }
+            Err(reason) => {
+                let problem = classify_transport_reason(reason);
+                let can_retry = is_retryable_error(problem.clone()) && attempt + 1 < total;
+                if can_retry {
+                    let hint = error_retry_after(problem.clone());
+                    let delay = retry_delay_ms(attempt + 1, hint, config.backoff_base());
+                    if delay > 0 {
+                        llm_sleep_ms(delay);
+                    }
+                    attempt = attempt + 1;
+                } else {
+                    return Err(problem.clone());
+                }
+            }
+        }
+    }
+    Err(llm_err_unavailable("retry loop ended".to_string()))
+}
+
 pub fn chat(
     config: LlmConfig,
     messages: Vec<Message>,
     transport: fn(String) -> Result<String, String>,
 ) -> Result<LlmResponse, LlmError> {
     if messages.is_empty() {
-        return Err(LlmError::BadRequest("no messages to send".to_string()));
+        return Err(llm_err_invalid("no messages to send".to_string()));
     }
-    let body = build_chat_request(config, messages);
-    match transport(body) {
-        Ok(raw) => parse_chat_response(raw),
-        Err(reason) => Err(LlmError::Transport(reason)),
-    }
+    let checked = validate_config(config.clone())?;
+    let body = build_chat_request(checked.clone(), messages);
+    let raw = llm_send_body_with_retries(checked, body, transport)?;
+    parse_chat_response(raw)
 }
 
-// The first complete `{...}` object in `text`, or `None`. Braces inside a
-// quoted string do not count, so `{"note":"a } b"}` stays one object. This is
-// what lets a model wrap its answer in markdown fences or a sentence of prose.
 fn first_json_object(text: String) -> Option<String> {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
-    // `start` is set when depth goes start 0 to 1, so it is valid whenever
-    // depth returns to 0 below.
     let mut start: i64 = 0 - 1;
     let mut depth: i64 = 0;
     let mut in_string = false;
@@ -1043,45 +1946,31 @@ fn first_json_object(text: String) -> Option<String> {
     None
 }
 
-// `chat` whose model reply is a JSON object. The object is taken start the
-// first complete `{...}` block, so markdown fences and surrounding prose are
-// ignored; if more than one object is present, only the first is parsed.
-// Every failure is a typed `LlmError`: a transport failure stays
-// `Transport`, a reply with no object or bad JSON is `BadResponse`.
-// Returns the parsed `Json`, not an `LlmResponse`: use `chat` if you need
-// `raw()`.
 pub fn chat_json(
     config: LlmConfig,
     messages: Vec<Message>,
     transport: fn(String) -> Result<String, String>,
 ) -> Result<Json, LlmError> {
     if messages.is_empty() {
-        return Err(LlmError::BadRequest("no messages to send".to_string()));
+        return Err(llm_err_invalid("no messages to send".to_string()));
     }
-    let body = build_chat_request(config, messages);
-    let sent = transport(body);
-    if sent.is_err() {
-        return Err(LlmError::Transport(sent.unwrap_err()));
-    }
-    let raw = sent.unwrap();
-    let reply = parse_chat_response(raw);
-    if reply.is_err() {
-        return Err(reply.unwrap_err());
-    }
-    let reply = reply.unwrap();
+    let checked = validate_config(config.clone())?;
+    let body = build_chat_request(checked.clone(), messages);
+    let raw = llm_send_body_with_retries(checked, body, transport)?;
+    let reply = parse_chat_response(raw)?;
     let text = reply.text();
     if text.is_empty() {
-        return Err(LlmError::BadResponse("empty response body".to_string()));
+        return Err(llm_err_malformed("empty response body".to_string()));
     }
     let candidate = first_json_object(text);
     if candidate.is_none() {
-        return Err(LlmError::BadResponse(
+        return Err(llm_err_malformed(
             "the reply contains no JSON object".to_string(),
         ));
     }
     let parsed = json_text::parse(candidate.unwrap());
     if parsed.is_err() {
-        return Err(LlmError::BadResponse(format!(
+        return Err(llm_err_malformed(format!(
             "the reply's JSON object is invalid: {}",
             parsed.unwrap_err()
         )));
@@ -1089,7 +1978,6 @@ pub fn chat_json(
     Ok(parsed.unwrap())
 }
 
-// The one-shot form: a single user prompt.
 pub fn complete(
     config: LlmConfig,
     prompt: String,
@@ -1100,8 +1988,6 @@ pub fn complete(
     chat(config, messages, transport)
 }
 
-// `chat` over a system prompt and a user prompt, in that order. Provided
-// because the two-message shape is the one every caller writes by hand.
 pub fn chat_with_system(
     config: LlmConfig,
     system: String,
@@ -1114,53 +2000,22 @@ pub fn chat_with_system(
     chat(config, messages, transport)
 }
 
-// A one-line rendering of an error, for a caller that only has println!.
-// Each failure category has a stable reason string behind its variant prefix:
-// timeout, network failure, invalid JSON, malformed response, empty response,
-// retry exhaustion and unsupported features stay distinct in any lane.
+// One-line rendering kept compatible with the old three-variant prefixes.
 pub fn describe(problem: LlmError) -> String {
     match problem {
-        LlmError::Transport(reason) => format!("transport: {}", reason),
-        LlmError::BadRequest(reason) => format!("bad request: {}", reason),
-        LlmError::BadResponse(reason) => format!("bad response: {}", reason),
+        LlmError::AuthError(detail) => format!("bad response: {}", detail.message()),
+        LlmError::RateLimitError(detail) => format!("bad response: {}", detail.message()),
+        LlmError::TimeoutError(detail) => format!("transport: {}", detail.message()),
+        LlmError::BackendUnavailable(detail) => format!("transport: {}", detail.message()),
+        LlmError::InvalidRequest(detail) => format!("bad request: {}", detail.message()),
+        LlmError::MalformedResponse(detail) => format!("bad response: {}", detail.message()),
+        LlmError::StreamingError(detail) => format!("bad response: {}", detail.message()),
     }
 }
 
 // -- over http ------------------------------------------------------------
 
-// `chat` with the transport lifted one level up: the caller's transport speaks
-// `HttpRequest`/`HttpResponse` instead of a bare body string, so the endpoint,
-// the bearer token and the content type come start `LlmConfig` rather than start
-// a hand-written request.
-//
-// The mapping is one-way and stated: a transport failure is a
-// `LlmError::Transport`; a refusal `std:http` proves before sending
-// (bad url, unknown method, empty timeout) is a `LlmError::BadRequest`, because
-// it is the configuration that is wrong, not the network; an unusable response
-// is a `LlmError::BadResponse`. `UnsupportedBackend` becomes `Transport` with a
-// message that names it, since start the caller's point of view the call could
-// not be made.
-fn http_problem(problem: HttpError) -> LlmError {
-    match problem {
-        HttpError::InvalidUrl(reason) => LlmError::BadRequest(reason),
-        HttpError::InvalidRequest(reason) => LlmError::BadRequest(reason),
-        HttpError::BadResponse(reason) => LlmError::BadResponse(reason),
-        HttpError::Transport(reason) => LlmError::Transport(reason),
-        HttpError::Timeout => LlmError::Transport("the request timed out".to_string()),
-        HttpError::UnsupportedBackend => {
-            LlmError::Transport(
-                "unsupported feature: this backend has no http transport".to_string(),
-            )
-        }
-    }
-}
-
-// Build the POST `std:http` should send for this config and these messages.
-// Separated out so a caller can inspect or log it without sending.
 pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest {
-    // Note: std:http has no proxy or connect-timeout fields, so config.proxy()
-    // and config.connect_timeout() are documented here but not applied at the
-    // transport layer today.
     let endpoint = config.endpoint();
     let key = config.key();
     let body = build_chat_request(config.clone(), messages);
@@ -1178,42 +2033,97 @@ pub fn chat_request(config: LlmConfig, messages: Vec<Message>) -> HttpRequest {
     with_bearer(posted, token)
 }
 
+fn llm_models_url(endpoint: String) -> String {
+    let suffix = "/chat/completions";
+    let total = endpoint.chars().len() as i64;
+    let width = suffix.chars().len() as i64;
+    if total >= width {
+        let tail = slice_text(endpoint.clone(), total - width, total);
+        if tail == suffix.to_string() {
+            let base = slice_text(endpoint.clone(), 0, total - width);
+            return format!("{}/models", base);
+        }
+    }
+    format!("{}/models", endpoint.clone())
+}
+
+pub fn models_request(config: LlmConfig) -> HttpRequest {
+    let base = with_timeout(
+        request("GET".to_string(), llm_models_url(config.endpoint())),
+        config.request_timeout(),
+    );
+    match config.key() {
+        Some(token) => {
+            if token.is_empty() {
+                return base;
+            }
+            with_bearer(base, token)
+        }
+        None => base,
+    }
+}
+
+// Send one HTTP request with retries on retryable errors and 429/5xx status.
+fn llm_send_http_with_retries(
+    config: LlmConfig,
+    request_value: HttpRequest,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<HttpResponse, LlmError> {
+    let validated = validate(request_value.clone());
+    if validated.is_err() {
+        return Err(http_problem(validated.unwrap_err()));
+    }
+    let prepared = validated.unwrap();
+    let total = if config.retries() < 0 { 1 } else { config.retries() + 1 };
+    let mut attempt = 0;
+    while attempt < total {
+        let sent = transport.clone()(prepared.clone());
+        if sent.is_err() {
+            let problem = http_problem(sent.unwrap_err());
+            let can_retry = is_retryable_error(problem.clone()) && attempt + 1 < total;
+            if can_retry == false {
+                return Err(problem.clone());
+            }
+            let hint = error_retry_after(problem.clone());
+            let delay = retry_delay_ms(attempt + 1, hint, config.backoff_base());
+            if delay > 0 {
+                llm_sleep_ms(delay);
+            }
+        } else {
+            let response = sent.unwrap();
+            let status_check = llm_check_http_status(response.clone());
+            if status_check.is_ok() {
+                return Ok(response);
+            }
+            let problem = llm_http_status_error(response);
+            let can_retry = is_retryable_error(problem.clone()) && attempt + 1 < total;
+            if can_retry == false {
+                return Err(problem.clone());
+            }
+            let hint = error_retry_after(problem.clone());
+            let delay = retry_delay_ms(attempt + 1, hint, config.backoff_base());
+            if delay > 0 {
+                llm_sleep_ms(delay);
+            }
+        }
+        attempt = attempt + 1;
+    }
+    Err(llm_err_unavailable("retry loop ended".to_string()))
+}
+
 pub fn chat_over_http(
     config: LlmConfig,
     messages: Vec<Message>,
     transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
 ) -> Result<LlmResponse, LlmError> {
     if messages.is_empty() {
-        return Err(LlmError::BadRequest("no messages to send".to_string()));
+        return Err(llm_err_invalid("no messages to send".to_string()));
     }
-    let built = chat_request(config.clone(), messages);
-    let retries = config.retries();
-    let attempts = if retries < 0 { 1 } else { retries + 1 };
-    let sent = send_with_retry(built, attempts, transport);
-    if sent.is_err() {
-        let problem = sent.unwrap_err();
-        let mapped = http_problem(problem);
-        if attempts > 1 {
-            match mapped {
-                LlmError::Transport(reason) => {
-                    return Err(LlmError::Transport(format!(
-                        "retries exhausted: {}",
-                        reason
-                    )));
-                }
-                other => return Err(other),
-            }
-        }
-        return Err(mapped);
-    }
-    let response = sent.unwrap();
-    if response.status < 200 || response.status > 299 {
-        return Err(LlmError::BadResponse(format!(
-            "the endpoint answered {}",
-            response.status
-        )));
-    }
-    parse_chat_response(response.body)
+    let checked = validate_config(config.clone())?;
+    let built = chat_request(checked.clone(), messages);
+    let response = llm_send_http_with_retries(checked.clone(), built, transport)?;
+    let body = llm_check_response_size(checked, response.body)?;
+    parse_chat_response(body)
 }
 
 pub fn complete_over_http(
@@ -1226,204 +2136,7 @@ pub fn complete_over_http(
     chat_over_http(config, messages, transport)
 }
 
-// -- provider abstraction -------------------------------------------------
-
-pub trait LlmProvider {
-    fn name(&self) -> String;
-    fn chat(
-        &self,
-        config: LlmConfig,
-        messages: Vec<Message>,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError>;
-    fn complete(
-        &self,
-        config: LlmConfig,
-        prompt: String,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError>;
-}
-
-pub struct OpenAiProvider {}
-
-impl OpenAiProvider {
-    pub fn new() -> OpenAiProvider {
-        OpenAiProvider {}
-    }
-}
-
-impl LlmProvider for OpenAiProvider {
-    fn name(&self) -> String {
-        "openai".to_string()
-    }
-    fn chat(
-        &self,
-        config: LlmConfig,
-        messages: Vec<Message>,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        chat_over_http(config, messages, transport)
-    }
-    fn complete(
-        &self,
-        config: LlmConfig,
-        prompt: String,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        complete_over_http(config, prompt, transport)
-    }
-}
-
-pub struct OllamaProvider {}
-
-impl OllamaProvider {
-    pub fn new() -> OllamaProvider {
-        OllamaProvider {}
-    }
-}
-
-impl LlmProvider for OllamaProvider {
-    fn name(&self) -> String {
-        "ollama".to_string()
-    }
-    fn chat(
-        &self,
-        config: LlmConfig,
-        messages: Vec<Message>,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        chat_over_http(config, messages, transport)
-    }
-    fn complete(
-        &self,
-        config: LlmConfig,
-        prompt: String,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        complete_over_http(config, prompt, transport)
-    }
-}
-
-pub struct MockProvider {
-    reply_text: String,
-    model_text: String,
-}
-
-impl MockProvider {
-    pub fn new(reply: String) -> MockProvider {
-        MockProvider {
-            reply_text: reply,
-            model_text: "mock".to_string(),
-        }
-    }
-    pub fn with_model(&self, model: String) -> MockProvider {
-        MockProvider {
-            reply_text: self.reply_text.clone(),
-            model_text: model,
-        }
-    }
-    pub fn reply(&self) -> String {
-        self.reply_text.clone()
-    }
-}
-
-impl LlmProvider for MockProvider {
-    fn name(&self) -> String {
-        "mock".to_string()
-    }
-    fn chat(
-        &self,
-        config: LlmConfig,
-        messages: Vec<Message>,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        if messages.is_empty() {
-            return Err(LlmError::BadRequest("no messages to send".to_string()));
-        }
-        Ok(LlmResponse {
-            body_text: self.reply_text.clone(),
-            model_name: self.model_text.clone(),
-            reason_text: Some("stop".to_string()),
-            prompt_count: 0,
-            completion_count: estimate_tokens(self.reply_text.clone()),
-            raw_body: self.reply_text.clone(),
-        })
-    }
-    fn complete(
-        &self,
-        config: LlmConfig,
-        prompt: String,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        let mut messages: Vec<Message> = Vec::new();
-        messages.push(Message::user(prompt));
-        self.chat(config, messages, transport)
-    }
-}
-
-pub struct MockLlmProvider {
-    reply_text: String,
-    model_text: String,
-}
-
-impl MockLlmProvider {
-    pub fn new(reply: String) -> MockLlmProvider {
-        MockLlmProvider {
-            reply_text: reply,
-            model_text: "mock".to_string(),
-        }
-    }
-    pub fn with_model(&self, model: String) -> MockLlmProvider {
-        MockLlmProvider {
-            reply_text: self.reply_text.clone(),
-            model_text: model,
-        }
-    }
-}
-
-impl LlmProvider for MockLlmProvider {
-    fn name(&self) -> String {
-        "mock".to_string()
-    }
-    fn chat(
-        &self,
-        config: LlmConfig,
-        messages: Vec<Message>,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        if messages.is_empty() {
-            return Err(LlmError::BadRequest("no messages to send".to_string()));
-        }
-        Ok(LlmResponse {
-            body_text: self.reply_text.clone(),
-            model_name: self.model_text.clone(),
-            reason_text: Some("stop".to_string()),
-            prompt_count: 0,
-            completion_count: estimate_tokens(self.reply_text.clone()),
-            raw_body: self.reply_text.clone(),
-        })
-    }
-    fn complete(
-        &self,
-        config: LlmConfig,
-        prompt: String,
-        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
-    ) -> Result<LlmResponse, LlmError> {
-        let mut messages: Vec<Message> = Vec::new();
-        messages.push(Message::user(prompt));
-        self.chat(config, messages, transport)
-    }
-}
-
-pub fn mock_provider(reply: String) -> MockProvider {
-    MockProvider::new(reply)
-}
-
-pub fn mock_llm_provider(reply: String) -> MockLlmProvider {
-    MockLlmProvider::new(reply)
-}
-
-// -- streaming response support ------------------------------------------
+// -- streaming ------------------------------------------------------------
 
 pub struct LlmStreamChunk {
     delta_text: String,
@@ -1435,28 +2148,41 @@ impl LlmStreamChunk {
     pub fn delta(&self) -> String {
         self.delta_text.clone()
     }
+
     pub fn finish_reason(&self) -> Option<String> {
         self.reason_text.clone()
     }
+
     pub fn is_done(&self) -> bool {
         self.done
     }
 }
 
-pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmError> {
-    let trimmed = line.trim().to_string();
-    if trimmed.is_empty() {
-        return Ok(None);
+// A cancellation flag. `cancel()` marks it; the stream checks it before each
+// emitted chunk. `on_chunk` returning false also cancels the stream.
+pub struct StreamCancel {
+    canceled: bool,
+}
+
+impl StreamCancel {
+    pub fn new() -> StreamCancel {
+        StreamCancel { canceled: false }
     }
-    if !trimmed.starts_with("data:".to_string()) {
-        return Ok(None);
+
+    pub fn cancel(&mut self) {
+        self.canceled = true;
     }
-    let data_len: i64 = "data:".chars().len() as i64;
-    let total: i64 = trimmed.chars().len() as i64;
-    let mut payload = slice_text(trimmed.clone(), data_len, total).trim().to_string();
-    if payload.starts_with(" ".to_string()) {
-        payload = payload.trim().to_string();
+
+    pub fn is_canceled(&self) -> bool {
+        self.canceled
     }
+}
+
+fn llm_stream_cancelled() -> LlmError {
+    llm_err_streaming("stream cancelled".to_string())
+}
+
+fn llm_chunk_from_payload(payload: String) -> Result<Option<LlmStreamChunk>, LlmError> {
     if payload == "[DONE]".to_string() {
         return Ok(Some(LlmStreamChunk {
             delta_text: "".to_string(),
@@ -1469,13 +2195,18 @@ pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmErr
     }
     let checked = json_text::parse(payload.clone());
     if checked.is_err() {
-        return Err(LlmError::BadResponse(format!(
+        return Err(match llm_err_streaming(format!(
             "invalid JSON in stream chunk: {}",
             checked.unwrap_err()
-        )));
+        )) {
+            LlmError::StreamingError(info) => {
+                LlmError::StreamingError(info.with_raw_message(payload.clone()))
+            }
+            other => other,
+        });
     }
     let content = find_field(payload.clone(), "content".to_string());
-    let finish = find_field(payload.clone(), "finish_reason".to_string());
+    let finish = find_field(payload, "finish_reason".to_string());
     let done = match finish.clone() {
         Some(reason) => reason != "null".to_string() && !reason.is_empty(),
         None => false,
@@ -1507,14 +2238,195 @@ pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmErr
     }))
 }
 
-pub fn parse_stream_response(body: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
-    let mut chunks: Vec<LlmStreamChunk> = Vec::new();
-    for line in body.lines() {
-        match parse_stream_chunk(line.to_string()) {
-            Ok(Some(chunk)) => chunks.push(chunk),
-            Ok(None) => {}
-            Err(problem) => return Err(problem),
+pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmError> {
+    let trimmed = line.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with(":".to_string()) {
+        return Ok(None);
+    }
+    if !trimmed.starts_with("data:".to_string()) {
+        return Ok(None);
+    }
+    let data_len: i64 = "data:".chars().len() as i64;
+    let total: i64 = trimmed.chars().len() as i64;
+    let mut payload = slice_text(trimmed.clone(), data_len, total).trim().to_string();
+    if payload.starts_with(" ".to_string()) {
+        payload = payload.trim().to_string();
+    }
+    llm_chunk_from_payload(payload)
+}
+
+// Incremental SSE parser. `feed` accepts partial chunks and returns only the
+// events completed by that chunk. Comments, CRLF, LF, CR, multi-line data,
+// blank-line dispatch and `[DONE]` are handled.
+pub struct SseParser {
+    buffer_text: String,
+    pending_data: String,
+    done: bool,
+}
+
+impl SseParser {
+    pub fn new() -> SseParser {
+        SseParser {
+            buffer_text: "".to_string(),
+            pending_data: "".to_string(),
+            done: false,
         }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn append_data(&mut self, data: String) {
+        if self.pending_data.is_empty() {
+            self.pending_data = data;
+        } else {
+            self.pending_data = format!("{}\n{}", self.pending_data, data);
+        }
+    }
+
+    fn dispatch(&mut self) -> Result<Vec<LlmStreamChunk>, LlmError> {
+        let mut events: Vec<LlmStreamChunk> = Vec::new();
+        if self.pending_data.is_empty() {
+            return Ok(Vec::new());
+        }
+        let payload = self.pending_data.clone();
+        self.pending_data = "".to_string();
+        match llm_chunk_from_payload(payload)? {
+            Some(chunk) => {
+                if chunk.done {
+                    self.done = true;
+                }
+                events.push(chunk);
+            }
+            None => {}
+        }
+        Ok(events)
+    }
+
+    fn process_line(&mut self, line: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
+        if self.done {
+            return Ok(Vec::new());
+        }
+        if line.is_empty() {
+            return self.dispatch();
+        }
+        if line.starts_with(":".to_string()) {
+            return Ok(Vec::new());
+        }
+        let colon = llm_index_of(line.clone(), ":".to_string(), 0);
+        if colon < 0 {
+            if line == "data".to_string() {
+                self.append_data("".to_string());
+            }
+            return Ok(Vec::new());
+        }
+        let field = slice_text(line.clone(), 0, colon);
+        let mut value = slice_text(line.clone(), colon + 1, line.chars().len() as i64);
+        if field != "data".to_string() {
+            return Ok(Vec::new());
+        }
+        if value.starts_with(" ".to_string()) {
+            value = slice_text(value.clone(), 1, value.chars().len() as i64);
+        }
+        self.append_data(value);
+        Ok(Vec::new())
+    }
+
+    pub fn feed(&mut self, chunk: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
+        let mut events: Vec<LlmStreamChunk> = Vec::new();
+        if chunk.is_empty() || self.done {
+            return Ok(Vec::new());
+        }
+        self.buffer_text = format!("{}{}", self.buffer_text, chunk);
+        let mut running = true;
+        while running {
+            let chars = self.buffer_text.chars();
+            let total = chars.len() as i64;
+            if total == 0 {
+                break;
+            }
+            let mut cut: i64 = -1;
+            let mut consumed: i64 = 0;
+            let mut index: i64 = 0;
+            while index < total {
+                let ch = chars[index as usize].clone();
+                if ch == "\n".to_string() {
+                    cut = index;
+                    consumed = index + 1;
+                    break;
+                }
+                if ch == "\r".to_string() {
+                    if index + 1 >= total {
+                        break;
+                    }
+                    cut = index;
+                    if chars[(index + 1) as usize] == "\n".to_string() {
+                        consumed = index + 2;
+                    } else {
+                        consumed = index + 1;
+                    }
+                    break;
+                }
+                index = index + 1;
+            }
+            if cut < 0 {
+                running = false;
+                continue;
+            }
+            let line = slice_text(self.buffer_text.clone(), 0, cut);
+            self.buffer_text = slice_text(self.buffer_text.clone(), consumed, total);
+            let produced = self.process_line(line)?;
+            for event in produced {
+                events.push(event);
+            }
+            if self.done {
+                running = false;
+            }
+        }
+        Ok(events)
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<LlmStreamChunk>, LlmError> {
+        let mut events: Vec<LlmStreamChunk> = Vec::new();
+        if self.done {
+            return Ok(Vec::new());
+        }
+        if !self.buffer_text.is_empty() {
+            let total = self.buffer_text.chars().len() as i64;
+            let mut line = self.buffer_text.clone();
+            if total > 0 && slice_text(line.clone(), total - 1, total) == "\r".to_string() {
+                line = slice_text(line.clone(), 0, total - 1);
+            }
+            self.buffer_text = "".to_string();
+            let produced = self.process_line(line)?;
+            for event in produced {
+                events.push(event);
+            }
+        }
+        if !self.done {
+            let flushed = self.dispatch()?;
+            for event in flushed {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+}
+
+pub fn parse_stream_response(body: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
+    let mut parser = SseParser::new();
+    let mut chunks: Vec<LlmStreamChunk> = Vec::new();
+    let first = parser.feed(body)?;
+    for chunk in first {
+        chunks.push(chunk);
+    }
+    let rest = parser.finish()?;
+    for chunk in rest {
+        chunks.push(chunk);
     }
     Ok(chunks)
 }
@@ -1537,6 +2449,211 @@ pub fn build_stream_request(config: LlmConfig, messages: Vec<Message>) -> String
 
 pub fn build_chat_request_stream(config: LlmConfig, messages: Vec<Message>) -> String {
     build_chat_request(config.with_stream(true), messages)
+}
+
+struct StreamAssembly {
+    text: String,
+    reason: Option<String>,
+    raw: String,
+    total_chars: i64,
+    done: bool,
+    tool_calls_list: Vec<ToolCall>,
+}
+
+impl StreamAssembly {
+    fn new() -> StreamAssembly {
+        StreamAssembly {
+            text: "".to_string(),
+            reason: None,
+            raw: "".to_string(),
+            total_chars: 0,
+            done: false,
+            tool_calls_list: Vec::new(),
+        }
+    }
+
+    fn absorb(&mut self, chunk: LlmStreamChunk) {
+        if chunk.done {
+            self.done = true;
+        }
+        let delta = chunk.delta();
+        if !delta.is_empty() {
+            self.text = format!("{}{}", self.text, delta);
+        }
+        match chunk.finish_reason() {
+            Some(value) => {
+                self.reason = Some(value);
+            }
+            None => {}
+        }
+    }
+
+    fn accept(
+        &mut self,
+        events: Vec<LlmStreamChunk>,
+        on_chunk: fn(LlmStreamChunk) -> bool,
+        cancel: StreamCancel,
+        started_ms: i64,
+        timeout_ms: i64,
+    ) -> Result<(), LlmError> {
+        for chunk in events {
+            if cancel.is_canceled() {
+                return Err(llm_stream_cancelled());
+            }
+            if llm_now_ms() - started_ms > timeout_ms {
+                return Err(llm_err_timeout("stream timed out".to_string()));
+            }
+            self.absorb(chunk.clone());
+            if chunk.done && chunk.delta().is_empty() && chunk.reason_text.is_none() {
+                return Ok(());
+            }
+            if on_chunk.clone()(chunk.clone()) == false {
+                return Err(llm_stream_cancelled());
+            }
+            if chunk.done {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn to_response(self, model: String) -> LlmResponse {
+        let completion = estimate_tokens(self.text.clone());
+        LlmResponse {
+            body_text: self.text,
+            model_name: model,
+            reason_text: self.reason,
+            prompt_count: 0,
+            completion_count: completion,
+            raw_body: self.raw,
+            tool_calls_list: self.tool_calls_list,
+        }
+    }
+}
+
+// Streaming call over a transport that returns the received pieces in order.
+// Each piece is fed to the SSE parser and every completed chunk is handed to
+// `on_chunk` before the next piece is read.
+pub fn stream_chat(
+    config: LlmConfig,
+    messages: Vec<Message>,
+    transport: fn(String) -> Result<Vec<String>, String>,
+    on_chunk: fn(LlmStreamChunk) -> bool,
+    cancel: StreamCancel,
+) -> Result<LlmResponse, LlmError> {
+    if messages.is_empty() {
+        return Err(llm_err_invalid("no messages to send".to_string()));
+    }
+    let checked = validate_config(config.clone())?;
+    if cancel.is_canceled() {
+        return Err(llm_stream_cancelled());
+    }
+    let mut limit = checked.max_response_bytes();
+    if limit <= 0 {
+        limit = DEFAULT_MAX_RESPONSE_BYTES;
+    }
+    let body = build_chat_request(checked.clone().with_stream(true), messages);
+    let started = llm_now_ms();
+    let sent = transport(body);
+    if sent.is_err() {
+        return Err(classify_transport_reason(sent.unwrap_err()));
+    }
+    let pieces = sent.unwrap();
+    let mut parser = SseParser::new();
+    let mut assembly = StreamAssembly::new();
+    let mut seen = 0;
+    for piece in pieces {
+        if cancel.is_canceled() {
+            return Err(llm_stream_cancelled());
+        }
+        if llm_now_ms() - started > checked.stream_timeout() {
+            return Err(llm_err_timeout("stream timed out".to_string()));
+        }
+        seen = seen + (piece.chars().len() as i64);
+        if seen > limit {
+            return Err(llm_err_streaming(format!(
+                "stream response exceeds the maximum size of {} characters",
+                limit
+            )));
+        }
+        assembly.raw = format!("{}{}", assembly.raw, piece);
+        let events = parser.feed(piece)?;
+        assembly.accept(
+            events,
+            on_chunk.clone(),
+            cancel.clone(),
+            started,
+            checked.stream_timeout(),
+        )?;
+        if parser.is_done() || assembly.done {
+            break;
+        }
+    }
+    if !parser.is_done() && !assembly.done {
+        let tail = parser.finish()?;
+        assembly.accept(
+            tail,
+            on_chunk.clone(),
+            cancel.clone(),
+            started,
+            checked.stream_timeout(),
+        )?;
+    }
+    Ok(assembly.to_response(checked.model()))
+}
+
+// Streaming over the HttpResponse transport. The whole body may already be
+// buffered by the caller's transport, but chunks are still emitted one by one
+// through `on_chunk`, never only as final assembled text.
+pub fn stream_over_http(
+    config: LlmConfig,
+    messages: Vec<Message>,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    on_chunk: fn(LlmStreamChunk) -> bool,
+    cancel: StreamCancel,
+) -> Result<LlmResponse, LlmError> {
+    if messages.is_empty() {
+        return Err(llm_err_invalid("no messages to send".to_string()));
+    }
+    let checked = validate_config(config.clone())?;
+    if cancel.is_canceled() {
+        return Err(llm_stream_cancelled());
+    }
+    let mut limit = checked.max_response_bytes();
+    if limit <= 0 {
+        limit = DEFAULT_MAX_RESPONSE_BYTES;
+    }
+    let started = llm_now_ms();
+    let request_value = chat_request(checked.clone().with_stream(true), messages);
+    let response = llm_send_http_with_retries(checked.clone(), request_value, transport)?;
+    if (response.body.chars().len() as i64) > limit {
+        return Err(llm_err_streaming(format!(
+            "stream response exceeds the maximum size of {} characters",
+            limit
+        )));
+    }
+    let mut parser = SseParser::new();
+    let mut assembly = StreamAssembly::new();
+    assembly.raw = response.body.clone();
+    let events = parser.feed(response.body.clone())?;
+    assembly.accept(
+        events,
+        on_chunk.clone(),
+        cancel.clone(),
+        started,
+        checked.stream_timeout(),
+    )?;
+    if !parser.is_done() && !assembly.done {
+        let tail = parser.finish()?;
+        assembly.accept(
+            tail,
+            on_chunk.clone(),
+            cancel.clone(),
+            started,
+            checked.stream_timeout(),
+        )?;
+    }
+    Ok(assembly.to_response(checked.model()))
 }
 
 // -- token estimation -----------------------------------------------------
@@ -1569,4 +2686,627 @@ pub fn token_estimate(text: String) -> i64 {
     estimate_tokens(text)
 }
 
-// -- http bridge with retry/timeout --------------------------------------
+// -- provider abstraction -------------------------------------------------
+
+pub trait LlmProvider {
+    fn name(&self) -> String;
+
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError>;
+
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError>;
+
+    fn stream(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+        on_chunk: fn(LlmStreamChunk) -> bool,
+        cancel: StreamCancel,
+    ) -> Result<LlmResponse, LlmError> {
+        if cancel.is_canceled() {
+            return Err(llm_stream_cancelled());
+        }
+        let reply = self.chat(config, messages, transport)?;
+        let chunk = LlmStreamChunk {
+            delta_text: reply.text(),
+            reason_text: reply.finish_reason(),
+            done: true,
+        };
+        if on_chunk(chunk) == false {
+            return Err(llm_stream_cancelled());
+        }
+        Ok(reply)
+    }
+
+    fn list_models(
+        &self,
+        config: LlmConfig,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<Vec<String>, LlmError> {
+        Err(llm_err_unavailable(
+            "this provider has no list_models implementation".to_string(),
+        ))
+    }
+
+    fn default_options(&self) -> CompletionOptions {
+        CompletionOptions::new()
+    }
+
+    fn close(&self) -> () {
+        return ();
+    }
+}
+
+fn llm_parse_model_ids(doc: Json) -> Result<Vec<String>, LlmError> {
+    let mut ids: Vec<String> = Vec::new();
+    match json_text::get(doc.clone(), "data".to_string()) {
+        Some(Json::Array(items)) => {
+            for item in items {
+                match json_text::get(item, "id".to_string()) {
+                    Some(Json::Text(value)) => {
+                        ids.push(value);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(ids)
+        }
+        Some(_) => Err(llm_err_malformed(
+            "the models reply has no data array".to_string(),
+        )),
+        None => Err(llm_err_malformed(
+            "the models reply carries no data".to_string(),
+        )),
+    }
+}
+
+pub fn list_models_via_http(
+    config: LlmConfig,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<Vec<String>, LlmError> {
+    let checked = validate_config(config.clone())?;
+    let request_value = models_request(checked.clone());
+    let response = llm_send_http_with_retries(checked.clone(), request_value, transport)?;
+    let body = llm_check_response_size(checked, response.body)?;
+    let parsed = json_text::parse(body);
+    if parsed.is_err() {
+        return Err(llm_err_malformed(format!(
+            "invalid models JSON: {}",
+            parsed.unwrap_err()
+        )));
+    }
+    llm_parse_model_ids(parsed.unwrap())
+}
+
+// Reference OpenAI-compatible provider. Its defaults are merged under a
+// per-request config, so a client can set temperature once and override it.
+pub struct OpenAiProvider {
+    defaults: CompletionOptions,
+}
+
+impl OpenAiProvider {
+    pub fn new() -> OpenAiProvider {
+        OpenAiProvider {
+            defaults: CompletionOptions::new(),
+        }
+    }
+
+    pub fn with_default_options(&self, options: CompletionOptions) -> OpenAiProvider {
+        OpenAiProvider {
+            defaults: options,
+        }
+    }
+
+    pub fn default_options(&self) -> CompletionOptions {
+        self.defaults.clone()
+    }
+}
+
+impl LlmProvider for OpenAiProvider {
+    fn name(&self) -> String {
+        "openai".to_string()
+    }
+
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        chat_over_http(merged, messages, transport)
+    }
+
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        complete_over_http(merged, prompt, transport)
+    }
+
+    fn stream(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+        on_chunk: fn(LlmStreamChunk) -> bool,
+        cancel: StreamCancel,
+    ) -> Result<LlmResponse, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        stream_over_http(merged, messages, transport, on_chunk, cancel)
+    }
+
+    fn list_models(
+        &self,
+        config: LlmConfig,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<Vec<String>, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        list_models_via_http(merged, transport)
+    }
+
+    fn default_options(&self) -> CompletionOptions {
+        self.defaults.clone()
+    }
+}
+
+// Ollama's OpenAI-compatible endpoint uses the same wire shape. Provider-specific
+// proprietary endpoints stay outside this core.
+pub struct OllamaProvider {
+    defaults: CompletionOptions,
+}
+
+impl OllamaProvider {
+    pub fn new() -> OllamaProvider {
+        OllamaProvider {
+            defaults: CompletionOptions::new(),
+        }
+    }
+
+    pub fn with_default_options(&self, options: CompletionOptions) -> OllamaProvider {
+        OllamaProvider {
+            defaults: options,
+        }
+    }
+
+    pub fn default_options(&self) -> CompletionOptions {
+        self.defaults.clone()
+    }
+}
+
+impl LlmProvider for OllamaProvider {
+    fn name(&self) -> String {
+        "ollama".to_string()
+    }
+
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        chat_over_http(merged, messages, transport)
+    }
+
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        complete_over_http(merged, prompt, transport)
+    }
+
+    fn stream(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+        on_chunk: fn(LlmStreamChunk) -> bool,
+        cancel: StreamCancel,
+    ) -> Result<LlmResponse, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        stream_over_http(merged, messages, transport, on_chunk, cancel)
+    }
+
+    fn list_models(
+        &self,
+        config: LlmConfig,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<Vec<String>, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        list_models_via_http(merged, transport)
+    }
+
+    fn default_options(&self) -> CompletionOptions {
+        self.defaults.clone()
+    }
+}
+
+// Offline provider for unit tests. It can return a reply, tool calls, scripted
+// stream pieces, or a typed failure of any kind without any network call.
+pub struct MockProvider {
+    reply_text: String,
+    model_text: String,
+    defaults: CompletionOptions,
+    failure_kind_text: Option<String>,
+    failure_message_text: Option<String>,
+    failure_status: Option<i64>,
+    failure_retry_after_ms: Option<i64>,
+    tool_calls_list: Vec<ToolCall>,
+    stream_pieces: Vec<String>,
+}
+
+impl MockProvider {
+    pub fn new(reply: String) -> MockProvider {
+        MockProvider {
+            reply_text: reply,
+            model_text: "mock".to_string(),
+            defaults: CompletionOptions::new(),
+            failure_kind_text: None,
+            failure_message_text: None,
+            failure_status: None,
+            failure_retry_after_ms: None,
+            tool_calls_list: Vec::new(),
+            stream_pieces: Vec::new(),
+        }
+    }
+
+    pub fn failing(kind: String, message: String) -> MockProvider {
+        MockProvider::new("".to_string()).with_failing(kind, message)
+    }
+
+    pub fn with_model(&self, model: String) -> MockProvider {
+        let mut next = self.clone();
+        next.model_text = model;
+        next
+    }
+
+    pub fn with_default_options(&self, options: CompletionOptions) -> MockProvider {
+        let mut next = self.clone();
+        next.defaults = options;
+        next
+    }
+
+    pub fn default_options(&self) -> CompletionOptions {
+        self.defaults.clone()
+    }
+
+    pub fn with_failing(&self, kind: String, message: String) -> MockProvider {
+        let mut next = self.clone();
+        next.failure_kind_text = Some(kind);
+        next.failure_message_text = Some(message);
+        next
+    }
+
+    pub fn with_error(&self, kind: String, message: String) -> MockProvider {
+        self.with_failing(kind, message)
+    }
+
+    pub fn with_status(&self, code: i64) -> MockProvider {
+        let mut next = self.clone();
+        next.failure_status = Some(code);
+        next
+    }
+
+    pub fn with_retry_after(&self, milliseconds: i64) -> MockProvider {
+        let mut next = self.clone();
+        next.failure_retry_after_ms = Some(milliseconds);
+        next
+    }
+
+    pub fn with_tool_call(&self, name: String, arguments: String) -> MockProvider {
+        self.with_tool_call_full("call_1".to_string(), name, arguments)
+    }
+
+    pub fn with_tool_call_full(
+        &self,
+        id: String,
+        name: String,
+        arguments: String,
+    ) -> MockProvider {
+        let mut next = self.clone();
+        let mut calls: Vec<ToolCall> = Vec::new();
+        for existing in next.tool_calls_list.clone() {
+            calls.push(existing);
+        }
+        calls.push(ToolCall::new(id, name, arguments));
+        next.tool_calls_list = calls;
+        next
+    }
+
+    pub fn with_stream_pieces(&self, pieces: Vec<String>) -> MockProvider {
+        let mut next = self.clone();
+        next.stream_pieces = pieces;
+        next
+    }
+
+    pub fn reply(&self) -> String {
+        self.reply_text.clone()
+    }
+
+    fn make_error(&self) -> LlmError {
+        let kind = match self.failure_kind_text.clone() {
+            Some(value) => value.to_lowercase(),
+            None => "backend_unavailable".to_string(),
+        };
+        let message = match self.failure_message_text.clone() {
+            Some(value) => value,
+            None => format!("mock {} failure", kind),
+        };
+        let mut detail = LlmErrorDetail::new(message.clone()).with_raw_message(message);
+        match self.failure_status {
+            Some(code) => {
+                detail = detail.with_status(code);
+            }
+            None => {}
+        }
+        match self.failure_retry_after_ms {
+            Some(hint) => {
+                detail = detail.with_retry_after(hint);
+            }
+            None => {}
+        }
+        if kind.contains("auth".to_string()) {
+            return LlmError::AuthError(detail);
+        }
+        if kind.contains("rate".to_string()) {
+            return LlmError::RateLimitError(detail);
+        }
+        if kind.contains("timeout".to_string()) {
+            return LlmError::TimeoutError(detail);
+        }
+        if kind.contains("invalid".to_string()) {
+            return LlmError::InvalidRequest(detail);
+        }
+        if kind.contains("malformed".to_string()) || kind.contains("response".to_string()) {
+            return LlmError::MalformedResponse(detail);
+        }
+        if kind.contains("stream".to_string()) {
+            return LlmError::StreamingError(detail);
+        }
+        return LlmError::BackendUnavailable(detail);
+    }
+
+    fn response_for(&self, config: LlmConfig, messages: Vec<Message>) -> LlmResponse {
+        let prompt_count = estimate_messages_tokens(messages);
+        LlmResponse {
+            body_text: self.reply_text.clone(),
+            model_name: self.model_text.clone(),
+            reason_text: Some("stop".to_string()),
+            prompt_count: prompt_count,
+            completion_count: estimate_tokens(self.reply_text.clone()),
+            raw_body: self.reply_text.clone(),
+            tool_calls_list: self.tool_calls_list.clone(),
+        }
+    }
+}
+
+impl LlmProvider for MockProvider {
+    fn name(&self) -> String {
+        "mock".to_string()
+    }
+
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        if messages.is_empty() {
+            return Err(llm_err_invalid("no messages to send".to_string()));
+        }
+        let merged = apply_default_options(config, self.defaults.clone());
+        let _checked = validate_config(merged.clone())?;
+        match self.failure_kind_text.clone() {
+            Some(_) => return Err(self.make_error()),
+            None => {}
+        }
+        Ok(self.response_for(merged, messages))
+    }
+
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        let mut messages: Vec<Message> = Vec::new();
+        messages.push(Message::user(prompt));
+        self.chat(config, messages, transport)
+    }
+
+    fn stream(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+        on_chunk: fn(LlmStreamChunk) -> bool,
+        cancel: StreamCancel,
+    ) -> Result<LlmResponse, LlmError> {
+        if messages.is_empty() {
+            return Err(llm_err_invalid("no messages to send".to_string()));
+        }
+        let merged = apply_default_options(config, self.defaults.clone());
+        let _checked = validate_config(merged.clone())?;
+        match self.failure_kind_text.clone() {
+            Some(_) => return Err(self.make_error()),
+            None => {}
+        }
+        if cancel.is_canceled() {
+            return Err(llm_stream_cancelled());
+        }
+        let mut pieces = self.stream_pieces.clone();
+        if pieces.is_empty() {
+            pieces.push(self.reply_text.clone());
+        }
+        let mut assembly = StreamAssembly::new();
+        let started = llm_now_ms();
+        for piece in pieces {
+            if cancel.is_canceled() {
+                return Err(llm_stream_cancelled());
+            }
+            if llm_now_ms() - started > merged.stream_timeout() {
+                return Err(llm_err_timeout("stream timed out".to_string()));
+            }
+            let chunk = LlmStreamChunk {
+                delta_text: piece.clone(),
+                reason_text: None,
+                done: false,
+            };
+            assembly.raw = format!("{}{}", assembly.raw, piece);
+            assembly.absorb(chunk.clone());
+            if on_chunk.clone()(chunk) == false {
+                return Err(llm_stream_cancelled());
+            }
+        }
+        let done_chunk = LlmStreamChunk {
+            delta_text: "".to_string(),
+            reason_text: Some("stop".to_string()),
+            done: true,
+        };
+        assembly.absorb(done_chunk);
+        assembly.tool_calls_list = self.tool_calls_list.clone();
+        Ok(assembly.to_response(self.model_text.clone()))
+    }
+
+    fn list_models(
+        &self,
+        config: LlmConfig,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<Vec<String>, LlmError> {
+        let merged = apply_default_options(config, self.defaults.clone());
+        let _checked = validate_config(merged)?;
+        match self.failure_kind_text.clone() {
+            Some(_) => return Err(self.make_error()),
+            None => {}
+        }
+        let mut models: Vec<String> = Vec::new();
+        models.push(self.model_text.clone());
+        Ok(models)
+    }
+
+    fn default_options(&self) -> CompletionOptions {
+        self.defaults.clone()
+    }
+}
+
+pub struct MockLlmProvider {
+    inner: MockProvider,
+}
+
+impl MockLlmProvider {
+    pub fn new(reply: String) -> MockLlmProvider {
+        MockLlmProvider {
+            inner: MockProvider::new(reply),
+        }
+    }
+
+    pub fn with_model(&self, model: String) -> MockLlmProvider {
+        MockLlmProvider {
+            inner: self.inner.with_model(model),
+        }
+    }
+
+    pub fn with_default_options(&self, options: CompletionOptions) -> MockLlmProvider {
+        MockLlmProvider {
+            inner: self.inner.with_default_options(options),
+        }
+    }
+
+    pub fn with_failing(&self, kind: String, message: String) -> MockLlmProvider {
+        MockLlmProvider {
+            inner: self.inner.with_failing(kind, message),
+        }
+    }
+
+    pub fn with_tool_call(&self, name: String, arguments: String) -> MockLlmProvider {
+        MockLlmProvider {
+            inner: self.inner.with_tool_call(name, arguments),
+        }
+    }
+
+    pub fn with_stream_pieces(&self, pieces: Vec<String>) -> MockLlmProvider {
+        MockLlmProvider {
+            inner: self.inner.with_stream_pieces(pieces),
+        }
+    }
+
+    pub fn default_options(&self) -> CompletionOptions {
+        self.inner.default_options()
+    }
+}
+
+impl LlmProvider for MockLlmProvider {
+    fn name(&self) -> String {
+        "mock".to_string()
+    }
+
+    fn chat(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        self.inner.chat(config, messages, transport)
+    }
+
+    fn complete(
+        &self,
+        config: LlmConfig,
+        prompt: String,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<LlmResponse, LlmError> {
+        self.inner.complete(config, prompt, transport)
+    }
+
+    fn stream(
+        &self,
+        config: LlmConfig,
+        messages: Vec<Message>,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+        on_chunk: fn(LlmStreamChunk) -> bool,
+        cancel: StreamCancel,
+    ) -> Result<LlmResponse, LlmError> {
+        self.inner.stream(config, messages, transport, on_chunk, cancel)
+    }
+
+    fn list_models(
+        &self,
+        config: LlmConfig,
+        transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    ) -> Result<Vec<String>, LlmError> {
+        self.inner.list_models(config, transport)
+    }
+
+    fn default_options(&self) -> CompletionOptions {
+        self.inner.default_options()
+    }
+}
+
+pub fn mock_provider(reply: String) -> MockProvider {
+    MockProvider::new(reply)
+}
+
+pub fn mock_llm_provider(reply: String) -> MockLlmProvider {
+    MockLlmProvider::new(reply)
+}
+
+pub fn mock_failing_provider(kind: String, message: String) -> MockProvider {
+    MockProvider::failing(kind, message)
+}
