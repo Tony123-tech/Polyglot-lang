@@ -19,13 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -69,23 +62,6 @@ class Guide:
     runs: int = 0
     cases: int = 0
     rebuilds: int = 0
-    # Item 1: coverage snapshots with timestamp, commit, env
-    snapshots: list[dict] = field(default_factory=list)
-    # Item 9: seed that first triggers each label
-    first_trigger: dict[str, str] = field(default_factory=dict)
-    # Item 8: per-backend coverage
-    backend_hits: dict[str, list[str]] = field(default_factory=dict)
-    # Item 3: unreached vs not-collected (crash/timeout)
-    not_collected: list[str] = field(default_factory=list)
-    not_collected_reasons: dict[str, str] = field(default_factory=dict)
-
-    def mark_not_collected(self, label: str, reason: str = "crash") -> None:
-        if label not in self.not_collected:
-            self.not_collected.append(label)
-        self.not_collected_reasons[label] = reason
-
-    def unreached_labels(self) -> list[str]:
-        return sorted(set(self.targets) - set(self.hits) - set(self.not_collected))
 
     @property
     def uncovered(self) -> list[str]:
@@ -98,56 +74,6 @@ class Guide:
         if not self.targets:
             return 0.0
         return len(set(self.hits)) / len(self.targets)
-
-    # Item 1: record a coverage snapshot
-    def record_snapshot(self, commit: str, env: str, backend: str = "") -> dict:
-        snap = {
-            "timestamp": _now_iso(),
-            "commit": commit,
-            "env": env,
-            "backend": backend,
-            "covered": len(set(self.hits)),
-            "total": len(self.targets),
-            "coverage": round(self.coverage(), 4),
-        }
-        self.snapshots.append(snap)
-        return snap
-
-    # Item 2: coverage diff between two hit sets
-    def diff_hits(self, previous: set[str]) -> dict:
-        cur = set(self.hits)
-        return {
-            "newly_hit": sorted(cur - previous),
-            "lost": sorted(previous - cur),
-            "stable": sorted(cur & previous),
-        }
-
-    # Item 10: coverage regression detection
-    def regression(self, previous: set[str]) -> list[str]:
-        return sorted(previous - set(self.hits))
-
-    # Item 7: instrumentation drift (labels defined but never observed in any run)
-    def drift(self) -> list[str]:
-        observed = set(self.hits)
-        # labels defined but never observed across all snapshots
-        return sorted(set(self.targets) - observed)
-
-    # Item 8: per-backend coverage
-    def backend_coverage(self, backend: str) -> float:
-        hits = set(self.backend_hits.get(backend, []))
-        if not self.targets:
-            return 0.0
-        return len(hits) / len(self.targets)
-
-    def record_backend_hit(self, backend: str, label: str) -> None:
-        self.backend_hits.setdefault(backend, [])
-        if label not in self.backend_hits[backend]:
-            self.backend_hits[backend].append(label)
-
-    # Item 9: record first trigger seed
-    def record_first_trigger(self, label: str, seed: str) -> None:
-        if label not in self.first_trigger:
-            self.first_trigger[label] = seed
 
     def weight_for(self, expects: tuple[str, ...]) -> int:
         """How much this seed deserves attention: 9 when a label it aims at is new.

@@ -2237,30 +2237,6 @@ def collect_labels_for_source(source: str) -> set[str]:
     return set(_HITS)
 
 
-def _print_dashboard(args) -> int:
-    # Item 6: label dashboard table marking Zig/C99/IR families
-    import pathlib
-
-    from tools import fuzz_cache
-
-    cache = (
-        pathlib.Path(args.cache)
-        if hasattr(args, "cache") and args.cache
-        else pathlib.Path("build/fuzz/coverage.json")
-    )
-    try:
-        guide = fuzz_cache.load(cache)
-    except Exception:
-        print("no cache")
-        return 0
-    print("label\tfamily\tcovered")
-    for lab in guide.targets:
-        family = lab.split(":", 1)[0]
-        cov = "yes" if lab in set(guide.hits) else "no"
-        print(f"{lab}\t{family}\t{cov}")
-    return 0
-
-
 def _main(argv: Sequence[str] | None = None) -> int:
     _init_worker()
     parser = argparse.ArgumentParser(
@@ -2464,36 +2440,6 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="OpenAPI/GraphQL schema for the schemathesis backend",
     )
     parser.add_argument(
-        "--require-label",
-        metavar="LABEL",
-        help="only generate/mutate cases targeting a specified coverage label",
-    )
-    parser.add_argument(
-        "--summary",
-        action="store_true",
-        help="compact CI-friendly summary output",
-    )
-    parser.add_argument(
-        "--dashboard",
-        action="store_true",
-        help="print a label dashboard table marking Zig/C99/IR families",
-    )
-    parser.add_argument(
-        "--host-health",
-        action="store_true",
-        help="include host health metrics (swap/memory/CPU) in the report",
-    )
-    parser.add_argument(
-        "--metrics",
-        action="store_true",
-        help="print run metrics (cases/sec, harvest, crash, timeout rates)",
-    )
-    parser.add_argument(
-        "--replay-command",
-        action="store_true",
-        help="auto-generate a ready-to-copy replay command for every candidate",
-    )
-    parser.add_argument(
         "--fuzz-inspect",
         type=Path,
         metavar="FILE",
@@ -2505,8 +2451,6 @@ def _main(argv: Sequence[str] | None = None) -> int:
         from tools import fuzz_inspect
 
         return fuzz_inspect.inspect(args.fuzz_inspect, args)
-    if getattr(args, "dashboard", False):
-        return _print_dashboard(args)
     if args.workers is None:
         args.workers = suggest_workers()
     # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;
