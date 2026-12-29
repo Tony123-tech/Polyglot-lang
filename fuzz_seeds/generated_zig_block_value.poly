@@ -1,0 +1,4 @@
+fn main() -> i64 {
+    let x = { 1 };
+    if x > 0 { x } else { 0 - x }
+}

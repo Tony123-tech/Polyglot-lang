@@ -1,0 +1,9 @@
+fn maybe(flag: bool) -> Option<i64> {
+    if flag { Some(4) } else { None }
+}
+
+fn main() -> i64 {
+    let a = maybe(true);
+    let b = maybe(false);
+    a.unwrap_or(0) + b.unwrap_or(1)
+}

@@ -1,0 +1,13 @@
+struct Box { v: i64 }
+
+impl Box { fn doubled(self) -> i64 { self.v * 2 } }
+
+fn mk(flag: bool) -> Option<Box> {
+    if flag { Some(Box { v: 7 }) } else { None }
+}
+
+fn main() -> i64 {
+    let a = mk(true);
+    let b = mk(false);
+    a?.doubled().unwrap_or(0) + b?.doubled().unwrap_or(1)
+}

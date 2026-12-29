@@ -1,0 +1,6 @@
+fn main() -> i64 {
+    let s = "hello";
+    let u = s.to_upper();
+    println!("{} {}", u, s.len());
+    s.len() as i64
+}

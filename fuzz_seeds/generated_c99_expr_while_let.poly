@@ -1,0 +1,9 @@
+fn f() {
+    let mut v = [1, 2];
+    (while let Some(x) = v.pop() { })
+}
+
+fn main() -> i64 {
+    f();
+    0
+}

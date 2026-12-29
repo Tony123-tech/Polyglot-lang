@@ -1,0 +1,12 @@
+fn pos(x: i64) -> Result<i64, i64> {
+    if x > 0 { Ok(x) } else { Err(0 - x) }
+}
+
+fn add(x: i64) -> Result<i64, i64> {
+    let y = pos(x)?;
+    Ok(y + 1)
+}
+
+fn main() -> i64 {
+    add(2).unwrap() + add(-1).unwrap_or(0)
+}

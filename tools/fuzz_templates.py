@@ -57,6 +57,26 @@ _WHILE_LET = (
     "    t\n"
     "}\n"
 )
+_LOOP_EXPR = (
+    "fn f() {\n    (loop { break; })\n}\n\nfn main() -> i64 {\n    f();\n    0\n}\n"
+)
+_FOR_EXPR = (
+    "fn f() {\n    (for i in 0..1 { })\n}\n\nfn main() -> i64 {\n    f();\n    0\n}\n"
+)
+_WHILE_EXPR = (
+    "fn f() {\n    (while false { })\n}\n\nfn main() -> i64 {\n    f();\n    0\n}\n"
+)
+_WHILELET_EXPR = (
+    "fn f() {\n"
+    "    let mut v = [1, 2];\n"
+    "    (while let Some(x) = v.pop() { })\n"
+    "}\n\n"
+    "fn main() -> i64 {\n"
+    "    f();\n"
+    "    0\n"
+    "}\n"
+)
+
 _STRUCT = (
     "struct Point { x: i64, y: i64 }\n\n"
     "fn main() -> i64 {\n"
@@ -276,17 +296,17 @@ LABEL_TEMPLATES: dict[str, str] = {
     "c99:expr_block": _BRANCH,
     "c99:expr_call": _CALL,
     "c99:expr_chain": _CHAIN,
-    "c99:expr_for": _CFG,
+    "c99:expr_for": _FOR_EXPR,
     "c99:expr_if": _IF,
     "c99:expr_iflet": _IF_LET,
-    "c99:expr_loop": _LOOP_BREAK,
+    "c99:expr_loop": _LOOP_EXPR,
     "c99:expr_macro": _STR,
     "c99:expr_match": _MATCH,
     "c99:expr_method": _VEC,
     "c99:expr_try": _RESULT,
     "c99:expr_update": _STRUCT,
-    "c99:expr_while": _WHILE,
-    "c99:expr_while_let": _WHILE_LET,
+    "c99:expr_while": _WHILE_EXPR,
+    "c99:expr_while_let": _WHILELET_EXPR,
     "c99:function": _CALL,
     "c99:method": _CHAIN,
     "c99:method_type": _CHAIN,

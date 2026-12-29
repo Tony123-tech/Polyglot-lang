@@ -1,0 +1,4 @@
+fn main() -> i64 {
+    let v = Some(5);
+    if let Some(x) = v { x + 1 } else { 0 }
+}

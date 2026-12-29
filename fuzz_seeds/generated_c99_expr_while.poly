@@ -1,0 +1,8 @@
+fn f() {
+    (while false { })
+}
+
+fn main() -> i64 {
+    f();
+    0
+}

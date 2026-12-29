@@ -1,0 +1,8 @@
+fn f() {
+    (loop { break; })
+}
+
+fn main() -> i64 {
+    f();
+    0
+}
