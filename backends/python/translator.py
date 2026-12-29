@@ -149,6 +149,7 @@ from compiler.core.ast_nodes import (
     IfExpr,
     IfLet,
     ImplBlock,
+    ImportDecl,
     Index,
     Item,
     ItemStmt,
@@ -7421,6 +7422,8 @@ class Translator:
             return [self.translate_const(item)]
         if isinstance(item, UseDecl):
             return []
+        if isinstance(item, ImportDecl):
+            return []
         if isinstance(item, ModDecl):
             out2: list[ast.stmt] = []
             for sub in item.items or []:
@@ -11342,6 +11345,12 @@ class Translator:
             if block.tail is not None:
                 if isinstance(block.tail, (Break, Continue, Return)):
                     statements.extend(self._control_flow_stmts(block.tail))
+                elif isinstance(block.tail, (Loop, While, WhileLet, For)):
+                    statements.extend(
+                        self.translate_stmt(
+                            ExprStmt(block.tail.line, block.tail.col, block.tail)
+                        )
+                    )
                 else:
                     statements.append(ast.Expr(value=self.translate_expr(block.tail)))
         finally:
@@ -11372,6 +11381,18 @@ class Translator:
             )
         if isinstance(e, (Break, Continue, Return)):
             return self._control_flow_stmts(e)
+        if isinstance(e, (Loop, While, WhileLet, For)):
+            statements = self.translate_stmt(ExprStmt(e.line, e.col, e))
+            if target is None:
+                statements.append(ast.Return(value=ast.Constant(value=None)))
+            else:
+                statements.append(
+                    ast.Assign(
+                        targets=[ast.Name(id=target, ctx=ast.Store())],
+                        value=ast.Constant(value=None),
+                    )
+                )
+            return statements
         value = self.translate_expr(e)
         if target is None:
             return [ast.Return(value=self._coerce_return_value(value))]
@@ -11465,7 +11486,7 @@ class Translator:
                 or isinstance(arm.body, (Break, Continue, Return))
                 for arm in e.arms
             )
-        return False
+        return bool(isinstance(e, (Loop, While, WhileLet, For)))
 
     def _lower_value_position(self, e: Expr) -> tuple[list[ast.stmt], ast.expr]:
         """Materialise a block-valued `if`/`match` into a temp variable."""
@@ -16770,6 +16791,8 @@ class Translator:
                     getattr(e, "span", None),
                 )
             return self._translate_block_expr(e)
+        if isinstance(e, (Loop, While, WhileLet, For)):
+            return ast.Constant(value=None)
         raise TranslateError(
             f"unsupported expression {type(e).__name__}",
             getattr(e, "line", 0),

@@ -1322,7 +1322,9 @@ class Report:
         if codes is not None:
             detail = getattr(candidate, "detail", "") or ""
             seen = set(re.findall(r"\bE\d{3}\b", detail))
-            if not seen.intersection(codes):
+            if not (
+                seen.intersection(codes) or any(str(code) in detail for code in codes)
+            ):
                 return False
         return True
 
