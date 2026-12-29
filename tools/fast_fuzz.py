@@ -194,6 +194,7 @@ PREFIXES = (
     "py_",
 )
 _HITS: set[str] = set()
+_IR_LABELS: set[str] = set()
 _C99_EVERY = 0
 _C99_DIR: Path | None = None
 #: Per-lane moving averages of how long a normal case takes, loaded once per
@@ -258,6 +259,7 @@ def _instrument_ir() -> None:
     for name, node in list(vars(ir_module).items()):
         if not isinstance(node, type) or node.__module__ != ir_module.__name__:
             continue
+        _IR_LABELS.add(f"ir:{name}")
         initialiser = node.__dict__.get("__init__")
         if not callable(initialiser) or getattr(initialiser, "_fuzz_label", ""):
             continue
@@ -268,9 +270,17 @@ def _instrument_ir() -> None:
             *args: Any,
             _fn: Any = initialiser,
             _label: str = label,
+            _node_name: str = node.__name__,
             **kwargs: Any,
         ) -> None:
             _HITS.add(_label)
+            # Credit every IR base class too: constructing a subclass reaches
+            # its ancestors, so `ir:Node`/`ir:Expr`/... are covered whenever any
+            # node of that family is built.
+            for base in type(self).__mro__:
+                base_label = f"ir:{base.__name__}"
+                if base.__name__ != _node_name and base_label in _IR_LABELS:
+                    _HITS.add(base_label)
             _fn(self, *args, **kwargs)
 
         wrapped._fuzz_label = label  # type: ignore[attr-defined]

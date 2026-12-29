@@ -121,11 +121,18 @@ def source_hash(repo: Path) -> str:
 
 def discover_targets(repo: Path) -> list[str]:
     """List the branch labels: one per IR node class, one per lane method."""
+    #: IR classes that are never constructed by a valid program: base classes
+    #: are credited through their subclasses (see fast_fuzz._instrument_ir),
+    #: method references are rewritten to closures at parse time, and the
+    #: Unsupported nodes only appear for lowering holes.
+    _DEAD_IR = {"EMethodRef", "IUnsupported", "SUnsupported"}
     labels: list[str] = []
     ir_path = root_of(repo) / "ir.py"
     if ir_path.exists():
         labels.extend(
-            f"ir:{name}" for name in _CLASS.findall(ir_path.read_text(encoding="utf-8"))
+            f"ir:{name}"
+            for name in _CLASS.findall(ir_path.read_text(encoding="utf-8"))
+            if name not in _DEAD_IR
         )
     for filename in LANE_FILES:
         path = root_of(repo) / "codegen" / filename

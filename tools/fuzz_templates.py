@@ -354,7 +354,6 @@ LABEL_TEMPLATES: dict[str, str] = {
     "ir:EMacro": _STR,
     "ir:EMatch": _MATCH,
     "ir:EMethod": _VEC,
-    "ir:EMethodRef": _CLOSURE,
     "ir:ENone": _OPTION,
     "ir:EOk": _RESULT,
     "ir:EOptChain": _CHAIN,
@@ -390,7 +389,6 @@ LABEL_TEMPLATES: dict[str, str] = {
     "ir:ITypeAlias": _ITEMS,
     "ir:IUnion": _UNION,
     "ir:IUnit": "unit ms;\n\nfn main() -> i64 {\n    0\n}\n",
-    "ir:IUnsupported": _UNION,
     "ir:IUse": _ITEMS,
     "ir:Item": _PLAIN,
     "ir:Loc": _PLAIN,
@@ -433,7 +431,6 @@ LABEL_TEMPLATES: dict[str, str] = {
     "ir:SItem": "fn main() -> i64 {\n    use math;\n    0\n}\n",
     "ir:SLet": _BRANCH,
     "ir:Stmt": _PLAIN,
-    "ir:SUnsupported": _TRY_BLOCK,
     "ir:TypeText": _CALL,
     # --- Python lane ------------------------------------------------------
     "python:block_body": _CFG,
