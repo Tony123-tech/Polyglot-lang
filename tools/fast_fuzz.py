@@ -1603,6 +1603,26 @@ def _update_report(verdicts: dict[str, str], path: Path) -> None:
     )
 
 
+def _confirmed_bugs(bugs: Sequence[Any], path: Path | None = None) -> set[str]:
+    """Which of this run's suspects the campaign page already re-proved.
+
+    Only a replay can turn a lead into a bug: it re-runs the kept case against
+    this tree, and `fuzz_history.mark_replay` writes `confirmed` when the case
+    still fails. The gate reads that status instead of the run's own opinion,
+    which is the one that produced 3195 false `c99_hang` on a swapping laptop.
+    """
+    history, problem = fuzz_history.load(path or BUILD / "history.json")
+    if problem:
+        print(f"report: {problem}", file=sys.stderr)
+    if history is None:
+        return set()
+    return {
+        item.fingerprint
+        for item in bugs
+        if (history.bugs.get(item.fingerprint) or {}).get("status") == "confirmed"
+    }
+
+
 def resolve_budget(seconds: float | None, keep_going: bool) -> float | None:
     """How long a run may take; ``None`` means "until ``--cases`` is reached".
 
@@ -1811,9 +1831,19 @@ def _main(argv: Sequence[str] | None = None) -> int:
         "--fail-on-bugs",
         action="store_true",
         help=(
-            "exit 1 when a suspect is not listed in the allowlist, so a "
-            "bounded smoke run can gate CI. A suspect is a lead, not a "
-            "verdict: `--replay` a campaign before filing bugs from it"
+            "exit 1 only when a suspect of this run was already confirmed by a "
+            "replay (`--replay --update-report` writes that status). A sweep "
+            "cannot confirm anything by itself: it sees one host on one "
+            "afternoon, which is how 3195 `c99_hang` leads were born"
+        ),
+    )
+    parser.add_argument(
+        "--fail-on-suspects",
+        action="store_true",
+        help=(
+            "exit 1 on any suspect not listed in the allowlist, confirmed or "
+            "not; use it to keep a fresh lead from scrolling past, not to gate "
+            "a merge"
         ),
     )
     parser.add_argument(
@@ -1943,8 +1973,16 @@ def _main(argv: Sequence[str] | None = None) -> int:
         print(
             json.dumps({"bugs": [item.__dict__ for item in report.bugs]}, default=str)
         )
-    if args.fail_on_bugs and report.bugs:
+    if args.fail_on_suspects and report.bugs:
         return 1
+    if args.fail_on_bugs:
+        confirmed = _confirmed_bugs(report.bugs, args.report)
+        if confirmed:
+            print(
+                f"fail-on-bugs: {len(confirmed)} suspect(s) already confirmed by a "
+                "replay: " + ", ".join(sorted(confirmed))
+            )
+            return 1
     return 0
 
 
