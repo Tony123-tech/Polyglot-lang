@@ -2219,12 +2219,13 @@ def generate_missing_cases(
 
 def collect_labels_for_source(source: str) -> set[str]:
     """Run a sample through lowering and return the labels it hits (Item 50)."""
-    from compiler.core.ast_utils import expand_inline_args
-    from compiler.lowering.annotate import annotate
-
-    from compiler.core.parser import Lexer, Parser
+    from compiler.analysis.interpolation import expand_inline_args
+    from compiler.core.lexer import Lexer
+    from compiler.core.parser import Parser
     from compiler.lowering.lower import lower_program
+    from compiler.lowering.types import annotate
 
+    _instrument_ir()
     _HITS.clear()
     try:
         program = Parser(Lexer(source).lex()).parse_program()
