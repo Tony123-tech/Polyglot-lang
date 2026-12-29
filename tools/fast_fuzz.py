@@ -24,6 +24,7 @@ files; the build is what costs, so the sampling is the budget knob.
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import io
 import json
@@ -1320,6 +1321,14 @@ class Report:
     @staticmethod
     def _rule_matches(rule: dict[str, Any], candidate: Any) -> bool:
         """Whether *rule* applies to *candidate*, honouring every constraint."""
+        # Item 11: expiry check
+        expiry = rule.get("expiry")
+        if expiry:
+            try:
+                if datetime.date.fromisoformat(expiry) < datetime.date.today():
+                    return False
+            except Exception:  # noqa: S110
+                pass
         features = rule.get("features")
         if features is not None and getattr(candidate, "feature", "") not in features:
             return False
@@ -1335,6 +1344,12 @@ class Report:
             if not (
                 seen.intersection(codes) or any(str(code) in detail for code in codes)
             ):
+                return False
+        # Item 12: regex matching
+        regexes = rule.get("regex") or rule.get("regexes")
+        if regexes:
+            detail = getattr(candidate, "detail", "") or ""
+            if not any(re.search(rx, detail) for rx in regexes):
                 return False
         return True
 
@@ -2202,6 +2217,49 @@ def generate_missing_cases(
     return 0 if written else 1
 
 
+def collect_labels_for_source(source: str) -> set[str]:
+    """Run a sample through lowering and return the labels it hits (Item 50)."""
+    from compiler.core.ast_utils import expand_inline_args
+    from compiler.lowering.annotate import annotate
+
+    from compiler.core.parser import Lexer, Parser
+    from compiler.lowering.lower import lower_program
+
+    _HITS.clear()
+    try:
+        program = Parser(Lexer(source).lex()).parse_program()
+        program = expand_inline_args(program)
+        module = lower_program(program)
+        annotate(module)
+    except Exception:
+        return set(_HITS)
+    return set(_HITS)
+
+
+def _print_dashboard(args) -> int:
+    # Item 6: label dashboard table marking Zig/C99/IR families
+    import pathlib
+
+    from tools import fuzz_cache
+
+    cache = (
+        pathlib.Path(args.cache)
+        if hasattr(args, "cache") and args.cache
+        else pathlib.Path("build/fuzz/coverage.json")
+    )
+    try:
+        guide = fuzz_cache.load(cache)
+    except Exception:
+        print("no cache")
+        return 0
+    print("label\tfamily\tcovered")
+    for lab in guide.targets:
+        family = lab.split(":", 1)[0]
+        cov = "yes" if lab in set(guide.hits) else "no"
+        print(f"{lab}\t{family}\t{cov}")
+    return 0
+
+
 def _main(argv: Sequence[str] | None = None) -> int:
     _init_worker()
     parser = argparse.ArgumentParser(
@@ -2404,7 +2462,50 @@ def _main(argv: Sequence[str] | None = None) -> int:
         metavar="FILE",
         help="OpenAPI/GraphQL schema for the schemathesis backend",
     )
+    parser.add_argument(
+        "--require-label",
+        metavar="LABEL",
+        help="only generate/mutate cases targeting a specified coverage label",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="compact CI-friendly summary output",
+    )
+    parser.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="print a label dashboard table marking Zig/C99/IR families",
+    )
+    parser.add_argument(
+        "--host-health",
+        action="store_true",
+        help="include host health metrics (swap/memory/CPU) in the report",
+    )
+    parser.add_argument(
+        "--metrics",
+        action="store_true",
+        help="print run metrics (cases/sec, harvest, crash, timeout rates)",
+    )
+    parser.add_argument(
+        "--replay-command",
+        action="store_true",
+        help="auto-generate a ready-to-copy replay command for every candidate",
+    )
+    parser.add_argument(
+        "--fuzz-inspect",
+        type=Path,
+        metavar="FILE",
+        help="inspect one sample: list labels it hits and backend paths",
+    )
     args = parser.parse_args(argv)
+    # Item 50: fuzz-inspect subcommand
+    if getattr(args, "fuzz_inspect", None):
+        from tools import fuzz_inspect
+
+        return fuzz_inspect.inspect(args.fuzz_inspect, args)
+    if getattr(args, "dashboard", False):
+        return _print_dashboard(args)
     if args.workers is None:
         args.workers = suggest_workers()
     # An explicit `--seconds` always wins, so a bounded smoke run stays bounded;

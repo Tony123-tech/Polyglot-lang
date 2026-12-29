@@ -24,26 +24,42 @@
         "features": [
           "exception"
         ],
-        "reason": "the reference backend rejects DeferStmt (E003) while the Python lane lowers defer/errdefer; documented in NOTES"
+        "reason": "the reference backend rejects DeferStmt (E003) while the Python lane lowers defer/errdefer; documented in NOTES",
+        "tier": "permanent",
+        "owner": "core",
+        "expiry": "2027-12-31",
+        "issue": ""
       },
       {
         "codes": [
           "DeferStmt",
           "ErrDeferStmt"
         ],
-        "reason": "defer/errdefer are lowered only by the Python lane; the reference refuses DeferStmt/ErrDeferStmt (E003) by design"
+        "reason": "defer/errdefer are lowered only by the Python lane; the reference refuses DeferStmt/ErrDeferStmt (E003) by design",
+        "tier": "permanent",
+        "owner": "core",
+        "expiry": "2027-12-31",
+        "issue": ""
       },
       {
         "codes": [
           "`await` outside an `async fn`"
         ],
-        "reason": "bare await runs in the Python lane (async is ignored) but the reference requires an async caller; documented divergence"
+        "reason": "bare await runs in the Python lane (async is ignored) but the reference requires an async caller; documented divergence",
+        "tier": "permanent",
+        "owner": "core",
+        "expiry": "2027-12-31",
+        "issue": ""
       },
       {
         "codes": [
           "E014"
         ],
-        "reason": "E014 is `?.` on a non-Option subject: the checker enforces it, the Python lane does not typecheck, so the lane executes a program the reference refuses; a lane limitation, not a lowering defect"
+        "reason": "E014 is `?.` on a non-Option subject: the checker enforces it, the Python lane does not typecheck, so the lane executes a program the reference refuses; a lane limitation, not a lowering defect",
+        "tier": "temporary",
+        "owner": "core",
+        "expiry": "2026-06-30",
+        "issue": ""
       }
     ],
     "c99_mismatch": {
