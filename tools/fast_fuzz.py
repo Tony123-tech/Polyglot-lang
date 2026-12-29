@@ -74,6 +74,7 @@ from tools import (
     fuzz_history,
     fuzz_state,
     fuzz_targets,
+    fuzz_timeouts,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -127,6 +128,15 @@ PREFIXES = (
 _HITS: set[str] = set()
 _C99_EVERY = 0
 _C99_DIR: Path | None = None
+#: Per-lane moving averages of how long a normal case takes, loaded once per
+#: worker. The budgets in `fuzz_timeouts` scale off these, so a host that is
+#: uniformly slow raises its own clock instead of reporting a hang per case.
+_LANE_BASELINES: dict[str, float] = {}
+#: One timing sample in this many C runs is written down. Every run would put a
+#: line per case on disk, and the average does not need that many: the counter is
+#: per worker, so a small sweep of 300 cases has to reach it at all.
+_TIMING_EVERY = 16
+_timing_count = 0
 
 
 def _slug(text: str, limit: int = 120) -> str:
@@ -269,6 +279,10 @@ class Outcome:
     hits: str = ""
     lane: dict[str, Any] | None = None
     reference: dict[str, Any] | None = None
+    #: Which lane timed out, when the status is `suspect`. The re-run needs to
+    #: know: a Python lane re-runs as Python, a C timeout has to be re-emitted,
+    #: rebuilt and re-run as C. Left empty for every other status.
+    suspect_lane: str = ""
 
 
 def _execute(
@@ -578,7 +592,9 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         )
     hits |= _HITS
 
+    lane_started = time.perf_counter()
     lane = _execute(text, run_main=True)
+    lane_seconds = time.perf_counter() - lane_started
     reference = _reference(program)
 
     if reference["kind"] == "refused":
@@ -616,6 +632,7 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
             name,
             feature,
             mutations,
+            suspect_lane="python",
         )
     if reference["kind"] == "timeout":
         return Outcome(
@@ -713,6 +730,154 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         name,
         feature,
         mutations,
+        observed=lane_seconds,
+    )
+
+
+def _sample_timing(lane_name: str, seconds: float) -> None:
+    """Write one in `_TIMING_EVERY` normal runs down for the next campaign."""
+    global _timing_count
+    _timing_count += 1
+    if _timing_count % _TIMING_EVERY:
+        return
+    fuzz_timeouts.record_sample(BUILD, lane_name, seconds)
+
+
+def _suspect_c99(
+    index: int,
+    lane_name: str,
+    detail: str,
+    source: str,
+    name: str,
+    feature: str,
+    mutations: tuple[str, ...],
+    hits: str,
+) -> Outcome:
+    """A C99 timeout is a question for `_confirm_hangs`, not a candidate."""
+    return Outcome(
+        index,
+        "suspect",
+        lane_name,
+        detail,
+        _fingerprint(lane_name, feature, "hang"),
+        source,
+        name,
+        feature,
+        mutations,
+        hits=hits,
+        suspect_lane=lane_name,
+    )
+
+
+def _cleared(suspect: Outcome, detail: str) -> Outcome:
+    """A timeout that did not survive its own re-run.
+
+    `timeout_swap` when the host was paging -- the timeout is then a fact about
+    the machine and worth counting, because it is what turns a good sweep into
+    a page of false bugs -- and `timeout_cleared` when it was merely busy.
+    """
+    status = "timeout_swap" if fuzz_timeouts.swap_in_use() else "timeout_cleared"
+    return Outcome(
+        suspect.index,
+        status,
+        detail=detail,
+        name=suspect.name,
+        feature=suspect.feature,
+    )
+
+
+def _confirm_c99(suspect: Outcome) -> Outcome:
+    """Re-emit, rebuild and re-run one C timeout, alone, at the lane ceiling.
+
+    The pool is gone by the time this runs, so a second timeout is the program
+    and not the host. The two lanes keep their own verdicts: a compiler that
+    never returned is `timeout_compile`, a binary that never finished is
+    `true_infinite_loop`.
+    """
+    try:
+        module = driver.lower_text(suspect.source)
+    except BaseException as error:  # the lane refuses what it used to run
+        return _cleared(suspect, f"the lane now refuses it: {_describe(error)}")
+    try:
+        text = driver.emit(module, "c99", source_name=f"fuzz_{suspect.index}.c")
+    except NotLowered as refusal:
+        return _cleared(suspect, f"the lane now refuses it: {refusal}")
+    except BaseException as error:
+        return Outcome(
+            suspect.index,
+            "candidate",
+            "c99_emit_crash",
+            f"{type(error).__name__}: {error}",
+            _fingerprint("c99_emit_crash", suspect.feature, str(error)),
+            suspect.source,
+            suspect.name,
+            suspect.feature,
+            suspect.mutations,
+        )
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if cc is None:
+        return _cleared(suspect, "no C compiler to confirm the timeout with")
+    policy = fuzz_timeouts.lane
+    with tempfile.TemporaryDirectory(prefix="fuzz-confirm-") as scratch:
+        c_source = Path(scratch) / "case.c"
+        binary = Path(scratch) / "case"
+        c_source.write_text(text, encoding="utf-8")
+        try:
+            build = subprocess.run(
+                [cc, "-std=gnu11", "-w", str(c_source), "-o", str(binary)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=policy("c99_compile").ceiling,
+            )
+        except subprocess.TimeoutExpired:
+            return Outcome(
+                suspect.index,
+                "candidate",
+                "timeout_compile",
+                f"cc exceeded {policy('c99_compile').ceiling:g}s with nothing else running",
+                _fingerprint("timeout_compile", suspect.feature, "cc"),
+                suspect.source,
+                suspect.name,
+                suspect.feature,
+                suspect.mutations,
+            )
+        if build.returncode != 0:
+            return Outcome(
+                suspect.index,
+                "candidate",
+                "c99_build",
+                _cc_error(build.stderr),
+                _fingerprint("c99_build", suspect.feature, _cc_error(build.stderr)),
+                suspect.source,
+                suspect.name,
+                suspect.feature,
+                suspect.mutations,
+            )
+        try:
+            finished = subprocess.run(
+                [str(binary)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=policy("c99_run").ceiling,
+            )
+        except subprocess.TimeoutExpired:
+            return Outcome(
+                suspect.index,
+                "candidate",
+                "true_infinite_loop",
+                f"the C program exceeded {policy('c99_run').ceiling:g}s with nothing else running",
+                _fingerprint("true_infinite_loop", suspect.feature, "c99"),
+                suspect.source,
+                suspect.name,
+                suspect.feature,
+                suspect.mutations,
+            )
+    return _cleared(
+        suspect,
+        f"finished in under {policy('c99_run').ceiling:g}s with no competition "
+        f"(exit {finished.returncode})",
     )
 
 
@@ -730,6 +895,9 @@ def _confirm_hangs(
     """
     verdicts: list[Outcome] = []
     for suspect in suspects:
+        if suspect.suspect_lane.startswith("c99"):
+            verdicts.append(_confirm_c99(suspect))
+            continue
         try:
             text = driver.emit(
                 driver.lower_text(suspect.source),
@@ -738,13 +906,7 @@ def _confirm_hangs(
             )
         except BaseException as error:  # the lane refuses what it used to run
             verdicts.append(
-                Outcome(
-                    suspect.index,
-                    "timeout_cleared",
-                    detail=_describe(error),
-                    name=suspect.name,
-                    feature=suspect.feature,
-                )
+                _cleared(suspect, f"the lane now refuses it: {_describe(error)}")
             )
             continue
         result = _execute(text, run_main=True, seconds=seconds)
@@ -781,12 +943,8 @@ def _confirm_hangs(
             )
         else:
             verdicts.append(
-                Outcome(
-                    suspect.index,
-                    "timeout_cleared",
-                    detail=f"finished in under {seconds:g}s with no competition",
-                    name=suspect.name,
-                    feature=suspect.feature,
+                _cleared(
+                    suspect, f"finished in under {seconds:g}s with no competition"
                 )
             )
     return verdicts
@@ -810,12 +968,19 @@ def _maybe_c99(
     name: str,
     feature: str,
     mutations: tuple[str, ...],
+    *,
+    observed: float = 0.0,
 ) -> Outcome:
     """Sample the C99 lane and report the first cross-lane disagreement.
 
     This is the second oracle: two lanes read the same IR, so a difference in
     stdout is a defect in one of them. It costs a ``cc`` build per case, which
     is why it is sampled by ``--c99-every`` and off by default.
+
+    The compile and the run are two different measurements with two different
+    budgets, and neither timeout is a verdict: a timeout here is a ``suspect``
+    that ``_confirm_hangs`` re-runs alone, because 3195 `c99_hang` candidates on
+    one swapping laptop all replayed as `agree`.
     """
     cc = shutil.which("cc") or shutil.which("gcc")
     if not _C99_EVERY or index % _C99_EVERY or cc is None or _C99_DIR is None:
@@ -859,20 +1024,52 @@ def _maybe_c99(
     c_source = _C99_DIR / "case.c"
     binary = _C99_DIR / "case"
     c_source.write_text(text, encoding="utf-8")
-    build = subprocess.run(
-        [cc, "-std=gnu11", "-w", str(c_source), "-o", str(binary)],
-        check=False,
-        capture_output=True,
-        text=True,
+    compile_budget = fuzz_timeouts.budget(
+        "c99_compile", baseline=_LANE_BASELINES.get("c99_compile")
     )
-    if build.returncode != 0:
-        return candidate("c99_build", _cc_error(build.stderr))
     try:
-        finished = subprocess.run(
-            [str(binary)], check=False, capture_output=True, text=True, timeout=2
+        build = subprocess.run(
+            [cc, "-std=gnu11", "-w", str(c_source), "-o", str(binary)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=compile_budget,
         )
     except subprocess.TimeoutExpired:
-        return candidate("c99_hang", "the C program did not finish")
+        return _suspect_c99(
+            index,
+            "c99_compile",
+            f"cc did not finish in {compile_budget:g}s",
+            source,
+            name,
+            feature,
+            mutations,
+            hits,
+        )
+    if build.returncode != 0:
+        return candidate("c99_build", _cc_error(build.stderr))
+    run_budget = fuzz_timeouts.budget(
+        "c99_run",
+        observed=observed,
+        baseline=_LANE_BASELINES.get("c99_run"),
+    )
+    started = time.perf_counter()
+    try:
+        finished = subprocess.run(
+            [str(binary)], check=False, capture_output=True, text=True, timeout=run_budget
+        )
+    except subprocess.TimeoutExpired:
+        return _suspect_c99(
+            index,
+            "c99_run",
+            f"the C program did not finish in {run_budget:g}s",
+            source,
+            name,
+            feature,
+            mutations,
+            hits,
+        )
+    _sample_timing("c99_run", time.perf_counter() - started)
     expected = python_out["stdout"]
     if python_out["value"] is not None:
         expected += f"{python_out['value']}\n"
@@ -895,8 +1092,12 @@ def _run_chunk(
 
 
 def _init_worker(c99_every: int = 0) -> None:
-    global _C99_EVERY
+    global _C99_EVERY, _LANE_BASELINES
     _C99_EVERY = c99_every
+    # Read once per worker: the budgets are built from the last campaign's
+    # timings, and a worker that re-read them per case would reload the file
+    # 50 000 times for a number that does not change mid-run.
+    _LANE_BASELINES = fuzz_timeouts.baselines(BUILD)
     # Import the reference backend before the first alarm: an SIGALRM that
     # lands inside ``import asyncio`` leaves a half-initialised module in
     # sys.modules, and every later comparison then dies with a bogus NameError.
@@ -1017,9 +1218,16 @@ class Report:
             f"cases {self.cases} in {self.elapsed:.1f}s ({rate:.0f}/s)",
             self._host_line(),
             f"statuses: {', '.join(f'{k}={v}' for k, v in self.statuses.items())}",
-            f"distinct bugs: {len(self.candidates)} (expected {sum(self.expected.values())})",
+            f"distinct suspects: {len(self.candidates)} (unconfirmed: replay "
+            f"before calling them bugs) (expected {sum(self.expected.values())})",
             f"kinds: {', '.join(f'{k}={v}' for k, v in self.kinds.items()) or 'none'}",
         ]
+        if fuzz_timeouts.swap_in_use():
+            lines.append(
+                f"note: the host was paging ({fuzz_timeouts.swap_fraction():.0%} of "
+                "swap in use), so a timeout above is more likely the machine "
+                "than the program -- replay these before triage"
+            )
         return "\n".join(line for line in lines if line)
 
     def _host_line(self) -> str:
@@ -1179,7 +1387,14 @@ def _write_artifacts(
         json.dumps({"host": report.host, "bugs": index}, indent=2),
         encoding="utf-8",
     )
-    lines = ["# Fast differential fuzz", "", report.summary(), "", "## Bugs", ""]
+    lines = [
+        "# Fast differential fuzz",
+        "",
+        report.summary(),
+        "",
+        "## Suspects (unconfirmed -- replay before filing)",
+        "",
+    ]
     for item in index:
         lines.append(
             f"- `{item['kind']}` {item['fingerprint']} ({item['feature']}, seen {item['seen']})"
@@ -1465,6 +1680,8 @@ def run(
     for verdict in _confirm_hangs(suspects):
         report.add(verdict)
     report.elapsed = time.perf_counter() - started
+    # Fold this campaign's C timings into the baseline the next one starts from.
+    fuzz_timeouts.fold_samples(BUILD)
     return report
 
 
@@ -1594,8 +1811,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
         "--fail-on-bugs",
         action="store_true",
         help=(
-            "exit 1 when a candidate is not listed in the allowlist, so a "
-            "bounded smoke run can gate CI"
+            "exit 1 when a suspect is not listed in the allowlist, so a "
+            "bounded smoke run can gate CI. A suspect is a lead, not a "
+            "verdict: `--replay` a campaign before filing bugs from it"
         ),
     )
     parser.add_argument(

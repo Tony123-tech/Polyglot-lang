@@ -15,6 +15,36 @@ DEFAULT_BASELINE = ".polyglot-baseline.json"
 _SENSITIVE_ENV_NAME = re.compile(
     r"(?i)(secret|token|password|passwd|api[_-]?key|credential|auth|private)"
 )
+#: Values that are switches or log levels rather than credentials. They are also
+#: ordinary prose in a diagnostic, and replacing one turned the kind name
+#: `false_diag` into `<redacted-env>_diag` on any host that exports a flag set
+#: to `false` -- which is most of them.
+_INERT_ENV_VALUES = frozenset(
+    {
+        "auto",
+        "default",
+        "disabled",
+        "enabled",
+        "false",
+        "info",
+        "none",
+        "null",
+        "off",
+        "on",
+        "true",
+        "warn",
+        "warning",
+        "error",
+        "trace",
+        "debug",
+        "yes",
+        "no",
+    }
+)
+#: A value that is one plain word is prose, not a key, unless it is long enough
+#: to be an opaque token (`TOKEN=abcdefghijk` still goes).
+_ENV_PLAIN_WORD = re.compile(r"^[A-Za-z][A-Za-z_-]*$")
+_PLAIN_WORD_SECRET = 12
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|credential)"
     r"\b(\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
@@ -72,7 +102,12 @@ def redact_diagnostic_text(text: str) -> str:
         if not value:
             continue
         sensitive_name = bool(_SENSITIVE_ENV_NAME.search(name))
+        if value.lower() in _INERT_ENV_VALUES:
+            continue
         if len(value) < 4 or (len(value) < 8 and not sensitive_name):
+            continue
+        plain_word = _ENV_PLAIN_WORD.match(value) is not None
+        if plain_word and (not sensitive_name or len(value) < _PLAIN_WORD_SECRET):
             continue
         if value in text:
             text = text.replace(value, "<redacted-env>")

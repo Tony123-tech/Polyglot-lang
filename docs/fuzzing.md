@@ -520,6 +520,8 @@ normalised, so the same defect reached by two mutations is one line.
 | `false_diag` | the reference refused what the lane executed |
 | `unchecked_error` | the lane emitted Python that fails at run time |
 | `c99_*` / `sanitizer_fail` | the C lane's share of the same questions |
+| `timeout_compile` | `cc`/`zig` never returned, alone, at the lane ceiling |
+| `true_infinite_loop` | the built binary never finished, alone, at the ceiling |
 
 `lane_hang` is the one kind that is checked twice, and twice is not optional.
 The per-case budget is wall clock (`STEP_SECONDS = 0.25`), and a worker the OS
@@ -542,6 +544,38 @@ same as "nothing to see": `timeout` stays a candidate, `raise` becomes a
 `lane_crash` candidate — emitted code the host rejects is a defect of its own,
 and the empty-suite defect below only surfaced after this split — and reaching
 the output comparison means `timeout_cleared`.
+
+### A timeout is a question, not a bug
+
+Every budget in this toolchain is wall clock, so it is a property of the machine
+as much as of the program. The 2026-12-29 sweep is the standing evidence: 50 000
+cases on an 8 GB M1 at 8 workers reported `c99_hang=3195`, and every one of the
+44 kept cases replayed as `agree_c99` — the box was at 3.4 GB of 4 GB swap and
+the binary was queued behind a dozen `cc` processes. So:
+
+* **A campaign lists suspects.** `report.md` and the summary say
+  `distinct suspects: N (unconfirmed)`, and `--replay` is what turns one into a
+  bug (`fuzz_history.mark_replay` flips it to `confirmed`). `--fail-on-bugs`
+  still exits 1 for an unlisted suspect, because a smoke run that hides a lead
+  is worse than one that asks a question.
+* **Each lane has its own clock** (`tools/fuzz_timeouts.py`): a Python lane, a
+  `cc` build, a C binary, a `zig` build and a Zig binary each get a floor and a
+  ceiling, because a compile that needs a second is not a program that loops.
+* **The budget is dynamic.** A case's own Python-lane duration and the lane's
+  moving average (`timings.json`, folded from `timings.jsonl` samples with
+  `MULTIPLIER = 20`) raise the clock, floored and capped. A host that is
+  uniformly slow raises its own budgets instead of reporting a hang per case.
+* **Compile and run are separate verdicts.** `timeout_compile` is a compiler
+  that never returned; `true_infinite_loop` is a binary that never finished.
+  They are never folded into one `c99_hang`, which is what made triage
+  impossible: the label said "hang" for a queue.
+* **A C timeout is re-run as C**, not as Python: `_confirm_c99` re-emits,
+  rebuilds and re-runs it at the lane ceiling with the pool gone, so a second
+  timeout is the program.
+* **Cleared timeouts say why.** `timeout_swap` when the host was paging
+  (`swap_fraction() >= 0.2`) and `timeout_cleared` when it was merely busy; the
+  summary prints a `note:` line when the host was paging, so the next reader
+  replays instead of filing.
 
 A `both_hang` case still spends no budget: if neither side finishes there is no
 disagreement to explain. `tests/test_fast_fuzz.py` pins the cleared, the
