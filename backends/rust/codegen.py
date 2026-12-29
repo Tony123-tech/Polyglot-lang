@@ -347,6 +347,17 @@ fn __poly_str_last_index_of(hay: &str, needle: &str) -> i64 {
     }
 }
 
+#[allow(dead_code)]
+fn __chr(code: i64) -> char {
+    if code < 0 || code > 0x10FFFF {
+        return '\0';
+    }
+    match char::from_u32(code as u32) {
+        Some(c) if !(0xD800..=0xDFFF).contains(&(code as u32)) => c,
+        _ => '\0',
+    }
+}
+
 // Numeric methods polyglot spells the same way for every width. The trait
 // keeps one spelling working on both integers and floats, which is what the
 // python lane does; without it `pow`/`sign` would have to be refused on
@@ -2369,6 +2380,7 @@ class RustCodegen:
         self.vec_bindings = set()
         self.slice_bindings = set()
         self.binding_types = {}
+        self._char_vec_bindings = set()
         self._function_signatures = {}
         self._function_param_names = {}
         self._function_defaults = {}
@@ -2516,6 +2528,56 @@ class RustCodegen:
 
         self._collect_typed_result_names(program)
 
+        # A `#[pyclass]` must only contain fields pyo3 can convert. Structs
+        # that carry a non-convertible payload (such as `Json`) stay ordinary
+        # Rust structs: they are still usable inside the module but are not
+        # exposed to Python, matching the Python lane's behaviour.
+        _PY_BASE_CONVERTIBLE = {
+            "i64", "bool", "String", "f64", "f32", "i32", "i16", "i8",
+            "u64", "u32", "u16", "u8", "usize", "isize", "char",
+        }
+
+        def _convertible(ty) -> bool:
+            if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
+                return _convertible(ty.inner)
+            if isinstance(ty, TypeName):
+                if ty.name in {"Vec", "Option", "HashMap", "BTreeMap", "HashSet", "Result"}:
+                    return all(_convertible(arg) for arg in (ty.args or []))
+                return ty.name in self.pyclass_names or ty.name in _PY_BASE_CONVERTIBLE
+            return False
+
+        changed = True
+        while changed:
+            changed = False
+            for item in program.items:
+                if isinstance(item, StructDecl) and item.name in self.pyclass_names:
+                    if not all(_convertible(field_ty) for _, field_ty, _ in item.fields):
+                        self.pyclass_names.discard(item.name)
+                        changed = True
+
+        # A `#[pyclass]` method must also have Python-convertible parameters
+        # and return type. Structs whose methods take Rust-only values such as
+        # function pointers (the LLM provider transports) stay plain Rust
+        # structs: the native lane calls them through ordinary Rust dispatch.
+        for item in program.items:
+            if isinstance(item, ImplBlock) and isinstance(item.ty, TypeName):
+                target = item.ty.name
+                if target not in self.pyclass_names:
+                    continue
+                for method in item.items:
+                    if not isinstance(method, FnDecl):
+                        continue
+                    params = [
+                        param for param in method.params
+                        if not self._is_self_param(param)
+                    ]
+                    if not all(_convertible(param.ty) for param in params):
+                        self.pyclass_names.discard(target)
+                        break
+                    if not _convertible(method.ret):
+                        self.pyclass_names.discard(target)
+                        break
+
         # Suppress warnings from aggressive `mut` / stub bodies.
         self.emit("#![allow(unused_mut, unused_variables, dead_code, unused_imports)]")
         self.emit()
@@ -2543,6 +2605,29 @@ class RustCodegen:
             self.emit()
         self._end_fragment("runtime", runtime_start)
 
+        # Python treats a repeated top-level function name as shadowing:
+        # the last definition wins and earlier ones are unreachable. Keep
+        # only the last definition for each duplicate name so the Rust lane
+        # matches that behaviour instead of emitting two symbols.
+        _fn_name_counts = {}
+        for _item in program.items:
+            if isinstance(_item, FnDecl):
+                _fn_name_counts[_item.name] = _fn_name_counts.get(_item.name, 0) + 1
+        _duplicate_fn_names = {
+            name for name, count in _fn_name_counts.items() if count > 1
+        }
+        _last_fn_index = {}
+        for _idx, _item in enumerate(program.items):
+            if isinstance(_item, FnDecl) and _item.name in _duplicate_fn_names:
+                _last_fn_index[_item.name] = _idx
+        _skip_duplicate_fn_ids = {
+            id(_item)
+            for _idx, _item in enumerate(program.items)
+            if isinstance(_item, FnDecl)
+            and _item.name in _duplicate_fn_names
+            and _idx != _last_fn_index.get(_item.name)
+        }
+
         structs = [item for item in program.items if isinstance(item, StructDecl)]
         for struct in order_struct_declarations(structs):
             start = self._begin_fragment()
@@ -2551,6 +2636,8 @@ class RustCodegen:
         emitted_impls: set[str] = set()
         self._proven_terminating = check_program(program)
         for item in program.items:
+            if id(item) in _skip_duplicate_fn_ids:
+                continue
             if not isinstance(item, StructDecl):
                 if isinstance(item, ImplBlock):
                     target = self.type_to_rust(item.ty)
@@ -2946,8 +3033,10 @@ class RustCodegen:
                 self.type_to_rust(fn.ret.args[0]),
                 self.type_to_rust(fn.ret.args[1]),
             )
-            if not as_method and self._typed_result_error(fn) is not None:
+            if self._typed_result_error(fn) is not None:
                 self._result_mode = "enum"
+            else:
+                pass
         else:
             self._result_types = None
 
@@ -3053,9 +3142,10 @@ class RustCodegen:
                     else:
                         self.emit("#[pyfunction]")
                         self.exported_fns.append(fn.name)
-            elif is_ctor:
+            elif is_ctor and (self._current_impl_type in self.pyclass_names):
                 self.emit("#[new]")
-            elif not any(self._is_self_param(p) for p in fn.params):
+            elif (not any(self._is_self_param(p) for p in fn.params)
+                  and self._current_impl_type in self.pyclass_names):
                 # Associated function without a receiver, e.g. `Vec::new()`-style
                 # constructors on user structs: expose it as a static method.
                 self.emit("#[staticmethod]")
@@ -3299,7 +3389,9 @@ class RustCodegen:
 
     def generate_struct(self, s: StructDecl) -> None:
         self.set_origin(s)
-        self.exported_classes.append(s.name)
+        is_pyclass = s.name in self.pyclass_names
+        if is_pyclass:
+            self.exported_classes.append(s.name)
         reprs = {
             part.strip()
             for attr in s.attributes
@@ -3334,7 +3426,8 @@ class RustCodegen:
                     s.col,
                 )
             self.emit("#[repr(C)]")
-        self.emit("#[pyclass]")
+        if is_pyclass:
+            self.emit("#[pyclass]")
         derives = {"Clone", "Debug"}
         for attr in s.attributes:
             if attr.name != "derive":
@@ -3431,7 +3524,7 @@ class RustCodegen:
                 "RwLock",
                 "MaybeUninit",
             }
-            if not is_marker and not is_owned_ptr:
+            if is_pyclass and not is_marker and not is_owned_ptr:
                 self.emit("#[pyo3(get, set)]")
             self.emit(f"{name}: {self.type_to_rust(ty)},")
         if s.name in self.borrow_state_types:
@@ -3598,9 +3691,16 @@ class RustCodegen:
         )
         self.emit(f"impl {target} {{")
         self.indent()
+        seen_methods: set[str] = set()
         for impl in impls:
             for item in impl.items:
                 if isinstance(item, FnDecl):
+                    if item.name in seen_methods:
+                        # A method provided by an inherent impl wins over the
+                        # same-named default coming from a trait impl; emitting
+                        # both would make rustc reject the generated crate.
+                        continue
+                    seen_methods.add(item.name)
                     self.generate_fn(item, as_method=True)
         self.dedent()
         self.emit("}")
@@ -3898,6 +3998,8 @@ class RustCodegen:
         if isinstance(expr, Cast) and isinstance(expr.ty, TypeName):
             return expr.ty.name
         if isinstance(expr, ResultOk):
+            if self._result_types is not None:
+                return self._result_types[0]
             return self._expr_type(expr.value)
         if isinstance(expr, Range):
             return (self._expr_type(expr.end) if expr.end is not None else None) or (
@@ -4086,6 +4188,15 @@ class RustCodegen:
             return self.struct_field_types.get(receiver_type or "", {}).get(
                 expr.name,
             )
+        if isinstance(expr, Index):
+            receiver = expr.receiver
+            if isinstance(receiver, MethodCall) and receiver.method == "chars" and not receiver.args:
+                return "char"
+            if isinstance(receiver, Ident) and receiver.name in getattr(
+                self, "_char_vec_bindings", set()
+            ):
+                return "char"
+            return None
         if isinstance(expr, Call):
             if isinstance(expr.func, Ident):
                 return self._function_return_types.get(expr.func.name)
@@ -4325,6 +4436,13 @@ class RustCodegen:
     def emit_let(self, stmt: LetStmt) -> None:
         bound = stmt.pattern.name if isinstance(stmt.pattern, PatIdent) else None
         needs_mut = stmt.mutable or bound in self.iterator_bindings
+        if (
+            bound is not None
+            and isinstance(stmt.value, MethodCall)
+            and stmt.value.method == "chars"
+            and not stmt.value.args
+        ):
+            self._char_vec_bindings.add(bound)
         mut = "mut " if needs_mut else ""
         pat = self.pattern_to_rust(stmt.pattern)
         ty = f": {self.type_to_rust(stmt.ty)}" if stmt.ty else ""
@@ -4920,6 +5038,18 @@ class RustCodegen:
             )
         return False
 
+    def _convertible_at_export(self, ty) -> bool:
+        if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
+            return self._convertible_at_export(ty.inner)
+        if isinstance(ty, TypeName):
+            if ty.name in {"Vec", "Option", "HashMap", "BTreeMap", "HashSet", "Result"}:
+                return all(self._convertible_at_export(a) for a in (ty.args or []))
+            if ty.name in {"i64", "bool", "String", "f64", "f32", "i32", "i16", "i8",
+                           "u64", "u32", "u16", "u8", "usize", "isize", "char", "Json"}:
+                return True
+            return ty.name in self.pyclass_names or ty.name in self._enum_names
+        return False
+
     def _exportable(self, fn: FnDecl) -> bool:
         """Whether this function can carry `#[pyfunction]`.
 
@@ -4931,6 +5061,14 @@ class RustCodegen:
         `&Vec<T>`), so `&mut i64` is not exported.
         """
         if isinstance(fn.ret, TypeName) and fn.ret.name in {"Iterator", "Generator"}:
+            return False
+        # Functions whose parameters or return type use Rust-only values such as
+        # function pointers (the LLM transports) must not be exposed to Python;
+        # the native lane calls them through ordinary Rust dispatch.
+        for param in fn.params:
+            if isinstance(param.ty, TypeFn):
+                return False
+        if isinstance(fn.ret, TypeFn):
             return False
         for param in fn.params:
             ty = param.ty
@@ -4949,6 +5087,8 @@ class RustCodegen:
         ret = fn.ret
         if isinstance(ret, TypeName) and ret.name == "Result" and len(ret.args) == 2:
             ret = ret.args[0]
+        if ret is not None and not self._convertible_at_export(ret):
+            return False
         return not (ret is not None and self._mentions_payload_enum(ret))
 
     def _generate_generator_fn(self, fn: FnDecl) -> None:
@@ -5107,7 +5247,27 @@ class RustCodegen:
             )
             return f'String::from("{escaped}")'
         if isinstance(e, LitChar):
-            return f"'{e.value}'"
+            c = e.value
+            if c == "\\":
+                return "'\\\\'"
+            if c == "'":
+                return "'\\''"
+            if c == "\n":
+                return "'\\n'"
+            if c == "\r":
+                return "'\\r'"
+            if c == "\t":
+                return "'\\t'"
+            if c == "\0":
+                return "'\\0'"
+            if c == "\x08":
+                return "'\\x08'"
+            if c == "\x0c":
+                return "'\\x0c'"
+            o = ord(c)
+            if o < 0x20 or o == 0x7f:
+                return f"'\\x{o:02x}'"
+            return f"'{c}'"
         if isinstance(e, LitBool):
             return "true" if e.value else "false"
         if isinstance(e, Ident):
@@ -5190,6 +5350,18 @@ class RustCodegen:
             if e.segments == ["PhantomData"] and e.generic_args:
                 inner = self.type_to_rust(e.generic_args[0])
                 return f"PolyglotPhantom::<{inner}>::new()"
+            # Polyglot includes splice imported modules into this one, so a
+            # qualified call such as `str_utils::char_slice(...)` names a
+            # top-level function here, exactly as the Python lane resolves it.
+            # Keep Rust's own module paths (which never arrive as a Path from
+            # source with a lower-case head that is a struct/enum) intact.
+            if (
+                e.segments
+                and e.segments[0][:1].islower()
+                and e.segments[0] not in self.struct_names
+                and e.segments[0] not in self._enum_names
+            ):
+                return e.segments[-1]
             return "::".join(e.segments)
         if isinstance(e, Paren):
             return f"({self.expr_to_rust(e.inner)})"
@@ -5260,7 +5432,19 @@ class RustCodegen:
                     f'format!("{{}}{{}}", {self.expr_to_rust(e.left)}, '
                     f"{self.expr_to_rust(e.right)})"
                 )
-            return f"({self.expr_to_rust(e.left)} {e.op} {self.expr_to_rust(e.right)})"
+            left_rust = self.expr_to_rust(e.left)
+            right_rust = self.expr_to_rust(e.right)
+            left_type = self._expr_type(e.left)
+            right_type = self._expr_type(e.right)
+            if left_type == "char" and (
+                right_type == "String" or self._is_string_expr(e.right)
+            ):
+                left_rust = f"{left_rust}.to_string()"
+            elif right_type == "char" and (
+                left_type == "String" or self._is_string_expr(e.left)
+            ):
+                right_rust = f"{right_rust}.to_string()"
+            return f"({left_rust} {e.op} {right_rust})"
         if isinstance(e, Assign):
             value = self.expr_to_rust(e.value)
             place = self._union_place(e.target)
@@ -5734,7 +5918,7 @@ class RustCodegen:
             if e.method == "char_indices" and not e.args:
                 return (
                     f"{recv}.char_indices()"
-                    ".map(|(index, character)| (index as i64, character))"
+                    ".map(|(index, character)| (index as i64, character.to_string()))"
                     ".collect::<Vec<_>>()"
                 )
             if (
@@ -6972,6 +7156,8 @@ class RustCodegen:
         if expr is None:
             return None
         if isinstance(expr, ResultOk):
+            if self._result_types is not None:
+                return self._result_types[0]
             return self._expr_type(expr.value)
         if isinstance(expr, Block):
             return self._infer_result_ok_type(expr.tail)
@@ -7002,7 +7188,10 @@ class RustCodegen:
         previous = self._result_types
         if ok_type is None and not force:
             return previous
-        self._result_types = (ok_type, "PyErr") if ok_type is not None else None
+        err_ty = "PyErr"
+        if self._result_types is not None and self._result_types[1] not in ("PyErr",):
+            err_ty = self._result_types[1]
+        self._result_types = (ok_type, err_ty) if ok_type is not None else None
         return previous
 
     def _block_as_expr(self, block: Block) -> str:

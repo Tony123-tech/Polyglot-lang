@@ -1004,7 +1004,7 @@ fn llm_index_of(text: String, needle: String, from: i64) -> i64 {
     -1
 }
 
-fn llm_code_of(ch: String) -> i64 {
+fn llm_code_of(ch: char) -> i64 {
     let mut i = 0;
     while i < 32 {
         if __chr(i) == ch {
@@ -1015,10 +1015,10 @@ fn llm_code_of(ch: String) -> i64 {
     return -1;
 }
 
-fn llm_hex_digit(value: i64) -> String {
+fn llm_hex_digit(value: i64) -> char {
     let table = "0123456789abcdef".chars();
     if value < 0 || value > 15 {
-        return "?".to_string();
+        return '?';
     }
     return table[value as usize].clone();
 }
@@ -1044,8 +1044,7 @@ fn escape_json(text: String) -> String {
         } else if ch == '\u{000c}' {
             out = format!("{}{}", out, "\\f");
         } else {
-            let ch_str = format!("{}", ch);
-            let code = llm_code_of(ch_str);
+            let code = llm_code_of(ch);
             if code >= 0 && code < 32 {
                 let high = code / 16;
                 let low = code % 16;
@@ -1158,7 +1157,7 @@ fn unescape_json(text: String) -> String {
                 }
                 if valid {
                     let decoded = __chr(code);
-                    if decoded != "" {
+                    if decoded != '\0' {
                         out = format!("{}{}", out, decoded);
                         index = index + consumed;
                         continue;
@@ -2420,11 +2419,11 @@ impl SseParser {
 pub fn parse_stream_response(body: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
     let mut parser = SseParser::new();
     let mut chunks: Vec<LlmStreamChunk> = Vec::new();
-    let first = parser.feed(body)?;
+    let first = parser.feed(body).map_err(|_| llm_err_streaming("feed failed".to_string()))?;
     for chunk in first {
         chunks.push(chunk);
     }
-    let rest = parser.finish()?;
+    let rest = parser.finish().map_err(|_| llm_err_streaming("finish failed".to_string()))?;
     for chunk in rest {
         chunks.push(chunk);
     }
@@ -2517,16 +2516,16 @@ impl StreamAssembly {
         Ok(())
     }
 
-    fn to_response(self, model: String) -> LlmResponse {
+    fn to_response(&mut self, model: String) -> LlmResponse {
         let completion = estimate_tokens(self.text.clone());
         LlmResponse {
-            body_text: self.text,
+            body_text: self.text.clone(),
             model_name: model,
-            reason_text: self.reason,
+            reason_text: self.reason.clone(),
             prompt_count: 0,
             completion_count: completion,
-            raw_body: self.raw,
-            tool_calls_list: self.tool_calls_list,
+            raw_body: self.raw.clone(),
+            tool_calls_list: self.tool_calls_list.clone(),
         }
     }
 }
@@ -2556,7 +2555,7 @@ pub fn stream_chat(
     let started = llm_now_ms();
     let sent = transport(body);
     if sent.is_err() {
-        return Err(classify_transport_reason(sent.unwrap_err()));
+        return Err(classify_transport_reason(sent.unwrap_err().to_string()));
     }
     let pieces = sent.unwrap();
     let mut parser = SseParser::new();

@@ -50,14 +50,14 @@ pub enum Json {
 // recursion limit before this refusal could run.
 const MAX_DEPTH: i64 = 64;
 
-fn jt_is_digit(c: String) -> bool {
-    if c == "" {
+fn jt_is_digit(c: char) -> bool {
+    if c == '\0' {
         return false;
     }
-    return c >= "0".to_string() && c <= "9".to_string();
+    return c >= '0' && c <= '9';
 }
 
-fn jt_digit_value(c: String) -> i64 {
+fn jt_digit_value(c: char) -> i64 {
     let table = "0123456789".chars();
     let mut i = 0;
     while i < (table.len() as i64) {
@@ -70,7 +70,7 @@ fn jt_digit_value(c: String) -> i64 {
 }
 
 // The value of one hex digit, or -1 when the character is not one.
-fn jt_hex(c: String) -> i64 {
+fn jt_hex(c: char) -> i64 {
     if jt_is_digit(c.clone()) {
         return jt_digit_value(c.clone());
     }
@@ -86,24 +86,24 @@ fn jt_hex(c: String) -> i64 {
     return -1;
 }
 
-fn jt_hex_digit(value: i64) -> String {
+fn jt_hex_digit(value: i64) -> char {
     let table = "0123456789abcdef".chars();
     if value < 0 || value > 15 {
-        return "?".to_string();
+        return '?';
     }
     return table[value as usize].clone();
 }
 
 // Top-level wrapper keeps the double-underscore seam out of methods: Python
 // mangles a `__name` attribute inside a class body.
-fn jt_chr(code: i64) -> String {
+fn jt_chr(code: i64) -> char {
     return __chr(code);
 }
 
 // The code point of a one-character string, for the control characters
 // `stringify` has to escape. Everything above U+0020 is copied through, so the
 // walk is short; the language has no `as u32` on a character.
-fn jt_code_of(c: String) -> i64 {
+fn jt_code_of(c: char) -> i64 {
     let mut i = 0;
     while i < 33 {
         if jt_chr(i) == c {
@@ -115,7 +115,7 @@ fn jt_code_of(c: String) -> i64 {
 }
 
 struct Parser {
-    chars: Vec<String>,
+    chars: Vec<char>,
     pos: i64,
     depth: i64,
 }
@@ -125,16 +125,16 @@ impl Parser {
         return self.pos >= (self.chars.len() as i64);
     }
 
-    fn peek(&self) -> String {
+    fn peek(&self) -> char {
         if self.eof() {
-            return "".to_string();
+            return '\0';
         }
         return self.chars[self.pos as usize].clone();
     }
 
-    fn bump(&mut self) -> String {
+    fn bump(&mut self) -> char {
         if self.eof() {
-            return "".to_string();
+            return '\0';
         }
         let c = self.chars[self.pos as usize].clone();
         self.pos = self.pos + 1;
@@ -148,7 +148,7 @@ impl Parser {
     fn skip_ws(&mut self) {
         while !self.eof() {
             let c = self.peek();
-            if c == " " || c == "\t" || c == "\n" || c == "\r" {
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
                 self.pos = self.pos + 1;
                 continue;
             }
@@ -168,10 +168,10 @@ impl Parser {
         return out;
     }
 
-    fn expect(&mut self, wanted: String, what: String) -> Result<bool, String> {
+    fn expect(&mut self, wanted: char, what: String) -> Result<bool, String> {
         if self.peek() != wanted {
             let found = self.peek();
-            if found == "" {
+            if found == '\0' {
                 return Err(self.fail(format!("expected {}, found end of input", what)));
             }
             return Err(self.fail(format!("expected {}, found `{}`", what, found)));
@@ -199,26 +199,26 @@ impl Parser {
             return Err(self.fail("expected a value, found end of input".to_string()));
         }
         let c = self.peek();
-        if c == "{" {
+        if c == '{' {
             return self.parse_object();
         }
-        if c == "[" {
+        if c == '[' {
             return self.parse_array();
         }
-        if c == "\"" {
+        if c == '"' {
             let text = self.parse_string()?;
             return Ok(Json::Text(text));
         }
-        if c == "t" {
+        if c == 't' {
             return self.parse_literal("true".to_string(), Json::Bool(true));
         }
-        if c == "f" {
+        if c == 'f' {
             return self.parse_literal("false".to_string(), Json::Bool(false));
         }
-        if c == "n" {
+        if c == 'n' {
             return self.parse_literal("null".to_string(), Json::Null);
         }
-        if c == "-" || jt_is_digit(c.clone()) {
+        if c == '-' || jt_is_digit(c.clone()) {
             return self.parse_number();
         }
         return Err(self.fail(format!("expected a value, found `{}`", c)));
@@ -226,13 +226,13 @@ impl Parser {
 
     fn parse_number(&mut self) -> Result<Json, String> {
         let start = self.pos;
-        if self.peek() == "-" {
+        if self.peek() == '-' {
             self.pos = self.pos + 1;
         }
         if self.eof() {
             return Err(self.fail("a number has no digits".to_string()));
         }
-        if self.peek() == "0" {
+        if self.peek() == '0' {
             self.pos = self.pos + 1;
             if jt_is_digit(self.peek()) {
                 return Err(self.fail("a number may not carry a leading zero".to_string()));
@@ -245,7 +245,7 @@ impl Parser {
                 self.pos = self.pos + 1;
             }
         }
-        if self.peek() == "." {
+        if self.peek() == '.' {
             self.pos = self.pos + 1;
             if !jt_is_digit(self.peek()) {
                 return Err(self.fail("a fraction needs at least one digit".to_string()));
@@ -254,9 +254,9 @@ impl Parser {
                 self.pos = self.pos + 1;
             }
         }
-        if self.peek() == "e" || self.peek() == "E" {
+        if self.peek() == 'e' || self.peek() == 'E' {
             self.pos = self.pos + 1;
-            if self.peek() == "+" || self.peek() == "-" {
+            if self.peek() == '+' || self.peek() == '-' {
                 self.pos = self.pos + 1;
             }
             if !jt_is_digit(self.peek()) {
@@ -274,7 +274,7 @@ impl Parser {
         let mut i = 0;
         while i < 4 {
             let c = self.bump();
-            if c == "" {
+            if c == '\0' {
                 return Err(self.fail("a `\\u` escape needs four hex digits".to_string()));
             }
             let digit = jt_hex(c.clone());
@@ -288,51 +288,51 @@ impl Parser {
     }
 
     fn parse_string(&mut self) -> Result<String, String> {
-        self.expect("\"".to_string(), "an opening quote".to_string())?;
+        self.expect('"', "an opening quote".to_string())?;
         let mut out = "".to_string();
         while !self.eof() {
             let c = self.bump();
-            if c == "\"" {
+            if c == '"' {
                 return Ok(out.clone());
             }
-            if c == "\\" {
+            if c == '\\' {
                 let escape = self.bump();
-                if escape == "" {
+                if escape == '\0' {
                     return Err(self.fail("the input ends inside an escape".to_string()));
                 }
-                if escape == "\"" {
+                if escape == '"' {
                     out = format!("{}{}", out, "\"");
                     continue;
                 }
-                if escape == "\\" {
+                if escape == '\\' {
                     out = format!("{}{}", out, "\\");
                     continue;
                 }
-                if escape == "/" {
+                if escape == '/' {
                     out = format!("{}{}", out, "/");
                     continue;
                 }
-                if escape == "b" {
+                if escape == 'b' {
                     out = format!("{}{}", out, jt_chr(8));
                     continue;
                 }
-                if escape == "f" {
+                if escape == 'f' {
                     out = format!("{}{}", out, jt_chr(12));
                     continue;
                 }
-                if escape == "n" {
+                if escape == 'n' {
                     out = format!("{}{}", out, jt_chr(10));
                     continue;
                 }
-                if escape == "r" {
+                if escape == 'r' {
                     out = format!("{}{}", out, jt_chr(13));
                     continue;
                 }
-                if escape == "t" {
+                if escape == 't' {
                     out = format!("{}{}", out, jt_chr(9));
                     continue;
                 }
-                if escape != "u" {
+                if escape != 'u' {
                     return Err(self.fail(format!("unknown escape `\\{}`", escape)));
                 }
                 let first = self.read_hex4()?;
@@ -340,11 +340,11 @@ impl Parser {
                 if first >= 55296 && first <= 56319 {
                     // A high surrogate names half a code point; the low half
                     // must follow immediately as another `\u` escape.
-                    if self.peek() != "\\" {
+                    if self.peek() != '\\' {
                         return Err(self.fail("a high surrogate needs a low surrogate".to_string()));
                     }
                     self.pos = self.pos + 1;
-                    if self.peek() != "u" {
+                    if self.peek() != 'u' {
                         return Err(
                             self.fail("a high surrogate needs a `\\u` low surrogate".to_string())
                         );
@@ -363,13 +363,13 @@ impl Parser {
                     }
                 }
                 let decoded = jt_chr(code);
-                if decoded == "" {
+                if decoded == '\0' {
                     return Err(self.fail(format!("U+{:04X} is not a character", code)));
                 }
                 out = format!("{}{}", out, decoded);
                 continue;
             }
-            if c < " ".to_string() {
+            if c < ' ' {
                 return Err(
                     self.fail("a control character must be escaped inside a string".to_string())
                 );
@@ -380,14 +380,14 @@ impl Parser {
     }
 
     fn parse_array(&mut self) -> Result<Json, String> {
-        self.expect("[".to_string(), "`[`".to_string())?;
+        self.expect('[', "`[`".to_string())?;
         if self.depth >= MAX_DEPTH {
             return Err(self.fail(format!("nesting deeper than {} levels", MAX_DEPTH)));
         }
         self.depth = self.depth + 1;
         let mut items: Vec<Json> = [].to_vec();
         self.skip_ws();
-        if self.peek() == "]" {
+        if self.peek() == ']' {
             self.pos = self.pos + 1;
             self.depth = self.depth - 1;
             return Ok(Json::Array(items.clone()));
@@ -396,15 +396,15 @@ impl Parser {
             let value = self.parse_value()?;
             items.push(value);
             self.skip_ws();
-            if self.peek() == "," {
+            if self.peek() == ',' {
                 self.pos = self.pos + 1;
                 self.skip_ws();
-                if self.peek() == "]" {
+                if self.peek() == ']' {
                     return Err(self.fail("a trailing comma before `]` is not JSON".to_string()));
                 }
                 continue;
             }
-            if self.peek() == "]" {
+            if self.peek() == ']' {
                 self.pos = self.pos + 1;
                 self.depth = self.depth - 1;
                 return Ok(Json::Array(items.clone()));
@@ -418,21 +418,21 @@ impl Parser {
     }
 
     fn parse_object(&mut self) -> Result<Json, String> {
-        self.expect("{".to_string(), "`{`".to_string())?;
+        self.expect('{', "`{`".to_string())?;
         if self.depth >= MAX_DEPTH {
             return Err(self.fail(format!("nesting deeper than {} levels", MAX_DEPTH)));
         }
         self.depth = self.depth + 1;
         let mut pairs: Vec<Pair> = [].to_vec();
         self.skip_ws();
-        if self.peek() == "}" {
+        if self.peek() == '}' {
             self.pos = self.pos + 1;
             self.depth = self.depth - 1;
             return Ok(Json::Object(pairs.clone()));
         }
         while true {
             self.skip_ws();
-            if self.peek() != "\"" {
+            if self.peek() != '"' {
                 if self.eof() {
                     return Err(self.fail("an object is not closed".to_string()));
                 }
@@ -442,19 +442,19 @@ impl Parser {
             }
             let key = self.parse_string()?;
             self.skip_ws();
-            self.expect(":".to_string(), "`:` after a key".to_string())?;
+            self.expect(':', "`:` after a key".to_string())?;
             let value = self.parse_value()?;
             pairs.push(Pair { key_text: key, value: value });
             self.skip_ws();
-            if self.peek() == "," {
+            if self.peek() == ',' {
                 self.pos = self.pos + 1;
                 self.skip_ws();
-                if self.peek() == "}" {
+                if self.peek() == '}' {
                     return Err(self.fail("a trailing comma before `}` is not JSON".to_string()));
                 }
                 continue;
             }
-            if self.peek() == "}" {
+            if self.peek() == '}' {
                 self.pos = self.pos + 1;
                 self.depth = self.depth - 1;
                 return Ok(Json::Object(pairs.clone()));
@@ -473,11 +473,11 @@ impl Parser {
 fn jt_escape(text: String) -> String {
     let mut out = "\"".to_string();
     for c in text.chars() {
-        if c == "\"" {
+        if c == '"' {
             out = format!("{}{}", out, "\\\"");
             continue;
         }
-        if c == "\\" {
+        if c == '\\' {
             out = format!("{}{}", out, "\\\\");
             continue;
         }
@@ -501,7 +501,7 @@ fn jt_escape(text: String) -> String {
             out = format!("{}{}", out, "\\t");
             continue;
         }
-        if c < " ".to_string() {
+        if c < ' ' {
             let code = jt_code_of(c);
             out = format!(
                 "{}\\u00{}{}",

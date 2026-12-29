@@ -34,9 +34,9 @@ def _scalar_family(ty: str | None) -> str | None:
         return None
     if ty in _INTEGER_TYPE_NAMES or ty in _FLOAT_TYPE_NAMES:
         return "numeric"
-    if ty in {"bool", "char"}:
-        return ty
-    if ty in {"String", "str"}:
+    if ty == "bool":
+        return "bool"
+    if ty in {"String", "str", "char"}:
         return "string"
     return None
 
