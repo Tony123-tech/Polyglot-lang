@@ -548,16 +548,8 @@ def test_a_run_without_a_budget_finishes_every_case_it_was_given(tmp_path) -> No
     assert report.cases == 4
 
 
-def test_fail_on_bugs_makes_an_unlisted_candidate_fail_the_run(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """CI gates on this flag: an unlisted suspect must turn the smoke run red."""
-    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
-    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
-    monkeypatch.setattr(
-        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
-    )
-    argv = [
+def _smoke_argv(tmp_path) -> list[str]:
+    return [
         "--cases",
         "1",
         "--seconds",
@@ -569,11 +561,50 @@ def test_fail_on_bugs_makes_an_unlisted_candidate_fail_the_run(
         "--cache",
         str(tmp_path / "coverage.json"),
     ]
-    assert fast_fuzz._main([*argv, "--fail-on-bugs"]) == 1
+
+
+def test_a_gate_on_bugs_ignores_a_lead_no_replay_has_re_proved(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """A sweep sees one host on one afternoon; that is not a verdict.
+
+    `--fail-on-bugs` used to go red on any candidate, which is what a swapping
+    laptop turned into 3195 red runs. It now asks the campaign page whether a
+    replay re-proved the fingerprint, and `--fail-on-suspects` is the strict
+    gate for a human who wants every lead to show up.
+    """
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
+    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
+    monkeypatch.setattr(
+        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
+    )
+    argv = _smoke_argv(tmp_path)
+    assert fast_fuzz._main([*argv, "--fail-on-bugs"]) == 0
     assert fast_fuzz._main(argv) == 0
+    assert fast_fuzz._main([*argv, "--fail-on-suspects"]) == 1
     # Called a suspect, not a bug: a campaign is a list of leads, and only a
     # replay turns one into a verdict.
     assert "distinct suspects: 1" in capsys.readouterr().out
+
+
+def test_a_suspect_a_replay_confirmed_does_fail_the_gate(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The one status a gate may call a bug is the one a replay wrote."""
+    report = _report_with_bug("fn main() -> i64 {\n    7\n}\n", feature="smoke")
+    monkeypatch.setattr(fast_fuzz, "run", lambda **kwargs: report)
+    monkeypatch.setattr(
+        fast_fuzz, "_write_artifacts", lambda *args, **kwargs: tmp_path / "report.md"
+    )
+    page = tmp_path / "history.json"
+    page.write_text(
+        json.dumps({"schema": 3, "bugs": {"deadbeefcafe": {"status": "confirmed"}}}),
+        encoding="utf-8",
+    )
+    assert fast_fuzz._main([*_smoke_argv(tmp_path), "--fail-on-bugs"]) == 0
+    argv = [*_smoke_argv(tmp_path), "--fail-on-bugs", "--report", str(page)]
+    assert fast_fuzz._main(argv) == 1
+    assert "already confirmed by a replay" in capsys.readouterr().out
 
 
 def test_a_bounded_run_still_reports_progress(tmp_path, monkeypatch, capsys) -> None:
@@ -684,7 +715,9 @@ def test_a_c_that_finishes_on_its_second_run_is_cleared(monkeypatch) -> None:
     assert [item.status for item in verdicts] == ["timeout_cleared"], verdicts
 
 
-def test_a_cleared_timeout_blames_the_swap_when_the_host_was_paging(monkeypatch) -> None:
+def test_a_cleared_timeout_blames_the_swap_when_the_host_was_paging(
+    monkeypatch,
+) -> None:
     """Cleared-for-a-reason and cleared-by-luck are different rows.
 
     The 8 GB Mac was at 3.4 GB of 4 GB swap when it produced the false bugs;
