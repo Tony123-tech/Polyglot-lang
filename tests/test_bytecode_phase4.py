@@ -31,7 +31,7 @@ import pytest
 from backends import get_backend
 from backends.errors import TranslateError
 from bytecode import MockClock, compile_source
-from bytecode.vm import BytecodeUnsupportedError, HostFn, VMError
+from bytecode.vm import PHASE, BytecodeUnsupportedError, HostFn, VMError
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -278,7 +278,7 @@ def test_a_host_name_outside_the_phase_is_refused_by_name(case: str) -> None:
         compile_source(source)
     message = str(caught.value)
     assert message.startswith(
-        "unsupported by bytecode backend (phase 8): host call '__"
+        f"unsupported by bytecode backend ({PHASE}): host call '__"
     ), message
     assert "__" in message
 

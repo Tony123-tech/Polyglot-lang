@@ -8,7 +8,8 @@ The phase-1 contract, in the order the acceptance criteria state it:
    entry the CLI calls.
 2. Everything inside the subset agrees with the python reference lane.
 3. A construct outside the subset raises ``BytecodeUnsupportedError`` with
-   "unsupported by bytecode backend (phase 8)" and names the construct.
+   ``unsupported by bytecode backend ({PHASE})`` and names the construct;
+   the tests read ``PHASE`` from the package so a bump does not rewrite them.
 4. The other backends are untouched (no test in this file imports them for
    anything but the parity comparison).
 """
@@ -23,6 +24,7 @@ import pytest
 
 from backends import get_backend
 from bytecode import compile_source
+from bytecode.vm import PHASE
 from bytecode.vm import (
     BytecodeCompileError,
     BytecodeUnsupportedError,
@@ -96,8 +98,8 @@ def test_cli_run_prints_five_on_the_bytecode_backend(tmp_path):
 
 def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
     # Closures (phase 2), generators (phase 3), host calls (phase 4),
-    # tracing (phase 5), `match` (phase 7) and `Vec` (phase 8) landed; `if let`
-    # is still outside.
+    # Closures, generators, host calls, tracing, `match`, `Vec` and `format!`
+    # landed; `if let` is still outside.
     program = tmp_path / "if_let.poly"
     program.write_text(
         "fn f(o: Option<i64>) -> i64 { if let Some(v) = o { v } else { 0 } }\n"
@@ -112,7 +114,7 @@ def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
     )
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert "unsupported by bytecode backend (phase 8)" in combined
+    assert f"unsupported by bytecode backend ({PHASE})" in combined
     assert "if let" in combined
 
 
@@ -260,7 +262,7 @@ def test_unsupported_constructs_raise_the_phase_message(name):
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(source)
     message = str(caught.value)
-    assert message.startswith("unsupported by bytecode backend (phase 8):")
+    assert message.startswith(f"unsupported by bytecode backend ({PHASE}):")
     assert hint in message, message
 
 

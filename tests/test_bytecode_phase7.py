@@ -31,7 +31,7 @@ import pytest
 
 from backends import get_backend
 from bytecode import compile_source
-from bytecode.vm import BytecodeUnsupportedError
+from bytecode.vm import PHASE, BytecodeUnsupportedError
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -215,7 +215,7 @@ def test_a_pattern_outside_the_subset_is_refused_by_name(hint: str) -> None:
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(REFUSED[hint])
     assert hint in str(caught.value)
-    assert "(phase 8)" in str(caught.value)
+    assert f"({PHASE})" in str(caught.value)
 
 
 def test_a_match_contributing_no_slot_leaks_nothing() -> None:

@@ -115,6 +115,14 @@ CORPUS = {
         "  first + v.len() + tail.len()\n"
         "}"
     ),
+    "format": (
+        "struct P { x: i64 }\n"
+        "fn main() -> i64 {\n"
+        "  let p = P { x: 3 };\n"
+        '  let a = format!("{} {:?}", p.x, p.x);\n'
+        "  len(a)\n"
+        "}"
+    ),
     "host": (
         "fn main() -> i64 {\n"
         "  let f = __time_now_ms;\n"

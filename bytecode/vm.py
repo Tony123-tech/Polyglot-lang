@@ -60,7 +60,7 @@ __all__ = [
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 8"
+PHASE = "phase 10"
 
 
 class VMError(RuntimeError):
@@ -479,6 +479,39 @@ def _render_payload(value: Any) -> str:
     if isinstance(value, bool):
         return "True" if value else "False"
     return _render(value)
+
+
+def _render_debug(value: Any) -> str:
+    """How `{:?}` shows a value.
+
+    Measured: Debug and Display part company in two places.  A string keeps its
+    quotes in Debug, and an enum payload is rendered *by the language* here
+    (``Some("hi")``) where Display goes through the reference lane's Python
+    ``repr`` (``Some('hi')``).  Everything else — bool, int, unit, struct,
+    vector — prints the same either way.
+    """
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if value is None:
+        return "None"
+    if isinstance(value, EnumVal):
+        if not value.payload:
+            return value.variant
+        inner = ", ".join(_render_debug(item) for item in value.payload)
+        return f"{value.variant}({inner})"
+    if isinstance(value, StructVal):
+        inner = ", ".join(
+            f"{name}: {_render_debug(item)}" for name, item in value.fields.items()
+        )
+        return f"{value.ty} {{ {inner} }}"
+    if isinstance(value, VecVal):
+        return "[" + ", ".join(_render_debug(item) for item in value.items) + "]"
+    raise VMError(f"debug of a {type(value).__name__} value is not in this phase")
 
 
 def _children(value: Any) -> list[Any]:
@@ -1166,6 +1199,20 @@ def _get_payload(frame: Frame, vm: VM, instr: Instr) -> None:
         raise VMError(
             f"{value.ty}::{value.variant} has no payload slot {instr.arg}"
         ) from None
+
+
+@op("FMT_DEBUG")
+def _fmt_debug(frame: Frame, vm: VM, instr: Instr) -> None:
+    """One `{:?}` placeholder: Debug form of the next `format!` argument."""
+    frame.push(_render_debug(frame.pop()))
+
+
+@op("CONCAT")
+def _concat(frame: Frame, vm: VM, instr: Instr) -> None:
+    """Join the pieces of one `format!`: literals and already-rendered values."""
+    count = instr.arg
+    parts = [frame.pop() for _ in range(count)][::-1]
+    frame.push("".join(_render(part) for part in parts))
 
 
 @op("ALLOC_VEC")

@@ -96,6 +96,8 @@ OP_LABELS: dict[str, str | None] = {
     "VEC_CONTAINS": "bc:vec:method",
     "VEC_CLONE": "bc:vec:method",
     "VEC_INDEX": "bc:vec:index",
+    "CONCAT": "bc:format:build",
+    "FMT_DEBUG": "bc:format:debug",
     # Bookkeeping: reaching it says nothing about which construct a case
     # covered, so it is recorded as *known and not a construct* (``None``) rather
     # than left out.  Leaving it out would make the ``bc:op:`` catch-all fire on

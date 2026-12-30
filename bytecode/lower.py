@@ -129,6 +129,63 @@ def _is_iterator_type(ty: Any) -> bool:
 #: Callable names the VM resolves itself; a closure does not capture them.
 _BUILTINS = frozenset({"print", "println", "len"})
 
+#: Placeholder kinds a `format!` template may use.  `{}` is Display, `{:?}` is
+#: Debug; both consume the next argument, left to right, exactly like the
+#: reference lane's ``_builtin_format``.
+_FMT_HOLES = {"": "disp", "?": "debug"}
+
+
+def split_format(template: str, where: str = "") -> list[tuple[str, str]]:
+    """Split a `format!` template into literal and placeholder parts.
+
+    Returns ``("lit", text)`` / ``("disp", "")`` / ``("debug", "")`` entries in
+    source order.  `{{` and `}}` are the escaped braces, as in the reference
+    lane; anything else a brace can hold — a name, an index, a width or a
+    precision — is refused by name here rather than guessed at, because those
+    go through Python's ``str.format`` and would need that whole vocabulary.
+    """
+    parts: list[tuple[str, str]] = []
+    literal: list[str] = []
+    i = 0
+    while i < len(template):
+        char = template[i]
+        if char in "{}" and template[i + 1 : i + 2] == char:
+            literal.append(char)
+            i += 2
+            continue
+        if char == "}":
+            raise BytecodeCompileError("invalid format string: unmatched `}`")
+        if char != "{":
+            literal.append(char)
+            i += 1
+            continue
+        closing = template.find("}", i + 1)
+        if closing < 0:
+            raise BytecodeCompileError("invalid format string: unmatched `{`")
+        field = template[i + 1 : closing]
+        if ":" in field:
+            head, spec = field.split(":", 1)
+        else:
+            head, spec = field, ""
+        if head:
+            what = "indexed" if head.isdigit() else "named"
+            raise BytecodeUnsupportedError(
+                f"format! with a {what} field `{{{field}}}`", where=where
+            )
+        kind = _FMT_HOLES.get(spec)
+        if kind is None:
+            raise BytecodeUnsupportedError(
+                f"format! with a spec `{{{field}}}`", where=where
+            )
+        if literal:
+            parts.append(("lit", "".join(literal)))
+            literal = []
+        parts.append((kind, ""))
+        i = closing + 1
+    if literal:
+        parts.append(("lit", "".join(literal)))
+    return parts
+
 #: Binary operators the VM implements directly.
 _BINOPS = {
     "+",
@@ -151,7 +208,6 @@ _UNSUPPORTED_EXPR: dict[type, str] = {
     irl.ETuple: "tuple",
     irl.EArray: "array literal",
     irl.ERaise: "raise",
-    irl.EMacro: "macro",
     irl.EAwait: "await",
     irl.EOptChain: "optional chain",
     irl.EStructUpdate: "struct update syntax",
@@ -782,6 +838,9 @@ class _FnLowerer:
         if kind is irl.EStructInit:
             self.struct_init(expr)
             return
+        if kind is irl.EMacro:
+            self.macro_call(expr)
+            return
         what = _UNSUPPORTED_EXPR.get(kind)
         if what is None:
             what = f"expression {kind.__name__}"
@@ -1308,6 +1367,48 @@ class _FnLowerer:
         raise BytecodeUnsupportedError(
             f"call through {type(callee).__name__}", where=self._where(expr)
         )
+
+    # -- format! -----------------------------------------------------------
+
+    def macro_call(self, expr: irl.EMacro) -> None:
+        """`format!` — a literal template filled left to right.
+
+        Measured on the reference lane: every placeholder consumes the next
+        argument in *template* order (a repeated `{0}` does not read the same
+        slot twice), `{}` renders Display and `{:?}` renders Debug, and Display
+        of a string has no quotes while Debug has them.  That subset is lowered
+        here; a named/indexed field or any other spec is refused by name, and so
+        is an argument count that does not match, because the reference answers
+        those with an internal error or a Python `IndexError` rather than a
+        diagnostic.
+        """
+        if expr.path != "format":
+            raise BytecodeUnsupportedError(
+                f"macro `{expr.path}!`", where=self._where(expr)
+            )
+        args = list(expr.args)
+        if not args or not isinstance(args[0], irl.EStr):
+            raise BytecodeUnsupportedError(
+                "format! without a string literal template", where=self._where(expr)
+            )
+        parts = split_format(args[0].value, where=self._where(expr))
+        values = args[1:]
+        holes = sum(1 for kind, _text in parts if kind != "lit")
+        if holes != len(values):
+            raise BytecodeUnsupportedError(
+                f"format! with {holes} placeholder(s) and {len(values)} argument(s)",
+                where=self._where(expr),
+            )
+        pending = iter(values)
+        line = expr.loc.line
+        for kind, text in parts:
+            if kind == "lit":
+                self.emit("LOAD_CONST", text, line=line)
+                continue
+            self.expr(next(pending))
+            if kind == "debug":
+                self.emit("FMT_DEBUG", line=line)
+        self.emit("CONCAT", len(parts), line=line)
 
     # -- vectors -----------------------------------------------------------
 
