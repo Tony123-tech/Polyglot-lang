@@ -1,4 +1,4 @@
-# Bytecode 後端（第七個後端）— Phase 13
+# Bytecode 後端（第七個後端）— Phase 14
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
@@ -142,6 +142,35 @@ Phase 13 加上 `Option`／`Result` 的方法（全部先喺 reference 量過）
 - 明確拒絕（指名）：`Option::expect`、`and_then`／`filter`／`or_else`／`zip` 等冇實作的名、
   參數數目唔對的呼叫（訊息帶 `on an Option`／`on a Result` 同 arity）
 
+Phase 14 加上窄整數、`f32`／`f64`、`char`（全部先喺 reference 量過）：
+
+- 窄整數（`i8`…`u32`）**喺四個地方截斷**，同 reference 一致：
+  - 宣告／賦值：`let a: i8 = 200` 係 `-56`、`let b: u8 = -1` 係 `255`
+  - 運算結果：`i8 127 + 1` 係 `-128`、`u8 0 - 1` 係 `255`、`i8 100 * 3` 係 `44`；
+    連 `let b = a + 1`（冇宣告）都係 `-128`，因為型別 pass 把 `8` 位帶落去
+  - 回傳（連尾表達式）：`fn k() -> u8 { 300 }` 係 `44`、`fn h(x: i8) -> i8 { x }` 收 `200` 答 `-56`
+  - `as`：`300 as i8` 由變數嚟係 `44`（截斷）；由**字面量**嚟 reference 拋
+    `OverflowError: value 300 does not fit in i8 (range -128..=127)`，呢邊同一段文字拋 `VMError`
+  - **唔會**截斷：參數（`fn f(x: i8) -> i64 { x as i64 }` 收 `200` 答 `200`）、struct 欄位
+  - `i64`／`usize`／`isize` 兩邊都保持任意精度；`i128`／`u128` 指名拒絕（冇 lane 截呢個寬度）
+- `f64`：IEEE 語意。`/` 除零**唔會拋**（`1.0/0.0`→`inf`、`0.0/0.0`→`NaN`、`-1.0/0.0`→`-inf`），
+  `%` 係 `fmod` 唔係 Python 的 floor-mod（`-5.0 % 2.0` 係 `-1`）；整數除零仍然係
+  `division by zero`（同 reference 同一段文字）
+- `f64` 印法：Python 拼法但**去掉尾 ``.0``**（`100000.0`→`100000`、`1e15`→`1000000000000000`），
+  `1e16`→`1e+16`（Python 自己就係指數式）、`-0.0`→`0`、`NaN`／`inf`／`-inf` 照 reference 的寫法；
+  **聚合裡面保留 `.0`**（`P { x: 1.0 }`、`[1.5, 2.0]`）
+- `f32` **喺宣告／cast／回傳先窄化，算術本身唔窄**：`let c: f32 = 1.0 / 3.0` 係
+  `0.3333333432674408`，但 `let d: f32 = 0.1; println(d + 0.2)` 係 `0.30000000149011613`
+  （= 已窄化的 `d` 同 f64 `0.2` 相加）。型別 pass 把 `f32` 答成 `kind='f64'`，
+  所以寬度靠宣告拼寫（或 cast 目標）認
+- `char`：**自己一個型別**（`CharVal`，裝碼位）。`println('a')` 印 `a`、`["a", "b"]` 帶引號、
+  `{:?}` 印 `"x"`；比較按碼位（`'a' < 'b'` true）、`'a' == 97` **false**；
+  `'A' as i64`→`65`、`66 as char`→`B`、`'中' as i64`→`20013`
+- `char` 的算術同「同數字比大小」**指名拒絕**：reference 喺嗰兩處拋 `TypeError`
+  （`'a' + 1`、`'z' < 100`），呢邊唔會靜靜答一個數字
+- 混合型別：`1 + 1.5` 係 float、`7 / 2.0` 係 `3.5`、`let b: f64 = 7; b / 2` 係 `3.5`
+  （f64 宣告會把整數轉 float）
+
 ### `match` 的語意（同 reference 實測對齊）
 
 - scrutinee **只求值一次**，放入一個暫存 slot；之後每個 arm 的測試都從該 slot 重新載入，
@@ -218,6 +247,9 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | deque／map 上唔在表內的方法（`pop_left`、`clear`…） | `` `clear` on a HashMap `` |
 | `Option`／`Result` 上冇實作的方法（`expect` on `Option`、`and_then`、`or_else`…） | `` `and_then` on an Option `` |
 | 參數數目唔對的包裝方法（`a.unwrap(2)`） | `` `unwrap` with 1 argument(s) on an Option `` |
+| `char` 算術（`'a' + 1`）／`char` 同數字比大小（`'z' < 100`） | `arithmetic on a char (+)`／`comparison of a char with a number (<)` |
+| `i128`／`u128` 的宣告、參數或 cast | `wide integer `u128``／`cast to `u128`` |
+| `as String` 之類冇數值意義的 cast | `cast to `String`` |
 | `HashMap` 用位置索引（`m[0]`） | `index expression` |
 | `VecDeque::with_capacity` 類構造器 | `VecDeque::with_capacity` |
 | `HashSet`（呢階段完全唔建模） | `HashSet::new` |
@@ -225,11 +257,12 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 索引洞 `{0}`（實質喺上游被 expand 成「洞＋額外參數」） | 由上列參數數守衛接住 |
 
 以上全部喺 **lower 時**以
-`unsupported by bytecode backend (phase 13): <what> (at fn:line:col)` 拋出
+`unsupported by bytecode backend (phase 14): <what> (at fn:line:col)` 拋出
 （`BytecodeUnsupportedError`，承 `NotImplementedError`），程式未跑過一行。
 
-窄整數同浮點之所以要拒：reference lane 對窄整數會 wrap、對 `f64` 用 IEEE 語意，
-而 VM 呢一階段把整數留喺 Python 精度。與其靜靜答錯，不如指名拒絕。
+窄整數、`f64`／`f32`、`char` 喺 Phase 14 已經落地，所以上面唔再拒；
+仍然拒的係 `char` 的算術／同數字比大小（reference 自己拋 `TypeError`）、
+`i128`／`u128`（冇 lane 截呢個寬度）、同 `as String` 之類冇數值意義的 cast。
 
 另外一種錯誤唔屬「未支援」而係「程式本身錯」：對非 `mut` 綁定賦值會拋
 `BytecodeCompileError`，訊息同 reference 的 `E003` 一致
@@ -260,6 +293,7 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | `Vec` 同 reference 一致（15 個程式，含 print 格式、巢狀 Vec、generator 內 Vec） | `test_vectors_match_the_reference_lane` |
 | `Option`／`Result` 方法同 reference 一致（11 個程式＋鏈式 2 個） | `test_wrapper_methods_match_the_reference_lane`（phase 13） |
 | 兩個包裝的錯誤訊息逐字對齊 | `test_the_error_message_is_the_reference_message` |
+| 窄整數／`f32`／`f64`／`char` 同 reference 一致（15 個程式） | `test_numeric_values_match_the_reference_lane`（phase 14） |
 | 向量就地可變（一個物件、`push` 唔重建） | `test_one_vector_object_no_copy_on_push` |
 | 向量跨 sweep 存活（改過兩次仍讀得到） | `test_push_on_a_collected_vector_is_kept_alive_by_its_slot` |
 | 向量入快照並可重建（含巢狀 struct 元素） | `test_a_vector_reaches_the_snapshot_and_decodes` |
@@ -400,7 +434,9 @@ d.ops()                               # trace=True 時：逐條 opcode 名
 | Block 表達式內含 `defer`（`let r = { defer ...; r };`） | `E003`：unsupported statement DeferStmt | 跑得到 |
 | 巢狀 enum payload（`Some(E::Custom(3))`） | Python tuple repr：`Some((Custom, 3))` | `Some(Custom(3))` |
 | 多參數 `print`（格式化） | 支援 | 指名拒絕 |
-| 窄整數、`f32`／`f64`、`char` | 支援 | 指名拒絕 |
+| `char` 的算術／同數字比大小（`'a' + 1`、`'z' < 100`） | `TypeError`（char 係 Python 字串） | 指名拒絕，唔會答一個數字 |
+| 字面量 cast 越界（`println(300 as i8)`） | `OverflowError`，文字見 §3 | `VMError`，**同一段文字** |
+| float 除零 | `inf`／`NaN`（IEEE） | 同 |
 | `[T; n]` 與 `[a, b]` | 兩者都是 Python list | `[a, b]` 同 Vec 一個行為（見下） |
 | `format!` 的 spec／索引洞／參數數不符 | spec 交 Python `str.format`；短參數表直接 ICE | 指名拒絕（見 §3） |
 | 錯誤類別（`None.unwrap()`、`Err(..).expect()`） | `ValueError`／`RuntimeError`（訊息同下） | `VMError`，**訊息逐字相同** |
@@ -520,13 +556,13 @@ phases 落地時佢會跌，跌唔跌得落去就係下一個階段嘅進度。
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
 `TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅ →
 可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅ → `VecDeque`／`HashMap` ✅ →
-fuzz 整合 ✅ → `Option`／`Result` 的方法 ✅。未做：窄整數同 `f32`／`f64`／`char`、
-多參數 `print`、`HashSet`、`m[0]`；
+fuzz 整合 ✅ → `Option`／`Result` 的方法 ✅ → 窄整數同 `f32`／`f64`／`char` ✅。
+未做：多參數 `print`、`HashSet`、`m[0]`；
 pause 只限指令邊界，host call 或 handler 中間唔可以停（決定性理由見上）。
 
 `PHASE` 由 `phase 9` 起跳到 `phase 10`（`format!`），再升到 `phase 11`（兩個容器）；
 Phase 12 冇改動任何構造，所以 `PHASE` 冇動；Phase 13 加了 `Option`／`Result` 的方法，升到
-`phase 13`——那個字串講的是**子集版本**，
+`phase 13`；Phase 14 加了窄整數、`f32`／`f64`、`char`，升到 `phase 14`——那個字串講的是**子集版本**，
 唔係發佈編號，測試同拒絕訊息唔應該為工具鏈改動而跳版。「未支援」訊息講的就是當前子集版本。
 測試讀 `PHASE` 而非硬編字串，之後每次升 phase 都唔需要改測試。
 做完一階、測試綠、commit 之後，先開下一階。

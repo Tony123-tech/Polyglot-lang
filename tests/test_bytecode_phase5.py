@@ -139,6 +139,19 @@ CORPUS = {
         "  n + len(ks)\n"
         "}"
     ),
+    "numbers": (
+        "fn main() -> i64 {\n"
+        "  let a: i8 = 127;\n"
+        "  let b = a + 1;\n"
+        "  let f: f32 = 1.0 / 3.0;\n"
+        "  let d: f64 = 1.5;\n"
+        "  let c: char = 'x';\n"
+        "  let i = 'A' as i64;\n"
+        "  let ch = 66 as char;\n"
+        "  println(b); println(f); println(d); println(c); println(i); println(ch);\n"
+        "  0\n"
+        "}"
+    ),
     "wrappers": (
         "fn main() -> i64 {\n"
         "  let a: Option<i64> = Some(3);\n"

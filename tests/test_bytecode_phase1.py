@@ -249,8 +249,9 @@ UNSUPPORTED = {
         "if let",
     ),
     "tuple": ("fn f() -> i64 { let t = (1, 2); 0 }", "tuple"),
-    "float": ("fn f() -> f64 { 1.5 }", "float"),
-    "narrow integer": ("fn f(a: i8) -> i8 { a }", "narrow integer `i8`"),
+    "char arithmetic": ("fn f() -> i64 { 'a' + 1 }", "arithmetic on a char"),
+    "char ordering": ("fn f(c: char) -> bool { c < 5 }", "comparison of a char"),
+    "cast to a String": ("fn f() -> i64 { 1 as String }", "cast to `String`"),
     "formatting print": ('fn f() { print("x = {}", 1); }', "formatting"),
     "method call": ("fn f(a: String) -> i64 { a.len() }", "method call"),
 }

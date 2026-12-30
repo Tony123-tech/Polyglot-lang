@@ -30,6 +30,8 @@ own frame at the bottom of a fresh list.
 
 from __future__ import annotations
 
+import math
+import struct
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -56,13 +58,14 @@ __all__ = [
     "UpvalueSpec",
     "VM",
     "VMError",
+    "CharVal",
 ]
 
 
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 13"
+PHASE = "phase 14"
 
 
 class VMError(RuntimeError):
@@ -248,6 +251,23 @@ class MapVal:
         return True
 
     __hash__ = None
+
+
+@dataclass(frozen=True)
+class CharVal:
+    """A `char`: one code point, and a *type* of its own.
+
+    Measured: the reference keeps a `char` as a Python one-character string, so
+    `'a' == 97` is false and `println('a')` prints `a` while a vector of chars
+    prints `["a"]`.  A plain int would answer `97` and compare equal, so the
+    code point travels in a wrapper and every place that shows or compares it
+    knows what it has.
+    """
+
+    code: int
+
+    def __str__(self) -> str:
+        return chr(self.code)
 
 
 @dataclass
@@ -503,7 +523,7 @@ class Program:
 def _div(left: int, right: int) -> int:
     """Rust integer ``/``: truncate toward zero, not Python's floor."""
     if right == 0:
-        raise VMError("integer division by zero")
+        raise VMError("division by zero")
     quotient = abs(left) // abs(right)
     return quotient if (left < 0) == (right < 0) else -quotient
 
@@ -511,6 +531,39 @@ def _div(left: int, right: int) -> int:
 def _mod(left: int, right: int) -> int:
     """Rust integer ``%``: the remainder keeps the dividend's sign."""
     return left - _div(left, right) * right
+
+
+def _int_of(value: Any) -> int:
+    """The integer a value stands for, refusing what is not one.
+
+    A `bool` counts (``true as i64`` is `1`), and so does a `char` code point;
+    a float reaching an integer context is a bug in the lowering, not data.
+    """
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, CharVal):
+        return value.code
+    if isinstance(value, int):
+        return value
+    raise VMError(f"expected an integer, found {type(value).__name__}")
+
+
+def _float_of(value: Any) -> float:
+    """The float a value stands for: an int widens, a float passes through."""
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    raise VMError(f"expected a number, found {type(value).__name__}")
+
+
+def _f32(value: Any) -> float:
+    """Round a float to `f32`, which is what the reference lane stores.
+
+    `f32` is Python's ``struct`` format ``'f'``: 0.1 becomes
+    0.10000000149011612, and every later operation rounds again.
+    """
+    return struct.unpack("f", struct.pack("f", _float_of(value)))[0]
 
 
 def _bool(value: Any) -> bool:
@@ -531,6 +584,10 @@ def _render_py(value: Any) -> str:
     """
     if isinstance(value, bool):
         return "True" if value else "False"
+    if isinstance(value, CharVal):
+        return repr(chr(value.code))
+    if isinstance(value, float):
+        return _float_text(value, inner=True)
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
@@ -564,6 +621,31 @@ def _render_py(value: Any) -> str:
     raise VMError(f"print of a {type(value).__name__} value is not in this phase")
 
 
+def _float_text(value: float, *, inner: bool) -> str:
+    """How a float prints, measured value by value.
+
+    Top level: `100000.0` prints `100000`, `-0.0` prints `0`, `1e16` prints
+    `1e+16` and `1e-07` stays exponent form — i.e. Python's own spelling with a
+    trailing ``.0`` dropped, plus `-0` folded to `0`, and `NaN`/`inf` for the
+    two values Python writes in lower case.  Inside a struct field or a vector
+    the ``.0`` is *kept* (`P { x: 1.0 }`, `[1.5, 2.0]`).
+    """
+    if value != value:
+        return "NaN"
+    if value == math.inf:
+        return "inf"
+    if value == -math.inf:
+        return "-inf"
+    text = repr(value)
+    if inner:
+        return text
+    if text.endswith(".0"):
+        text = text[:-2]
+    if text == "-0":
+        text = "0"
+    return text
+
+
 def _render(value: Any) -> str:
     """How ``print`` shows a value.
 
@@ -575,6 +657,11 @@ def _render(value: Any) -> str:
     """
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, CharVal):
+        # Measured: `println('a')` prints `a`, and `"{}"` on a char the same.
+        return chr(value.code)
+    if isinstance(value, float):
+        return _float_text(value, inner=False)
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
@@ -606,6 +693,13 @@ def _render_inner(value: Any) -> str:
     """A value inside a *struct field*: a string keeps its quotes there."""
     if isinstance(value, str):
         return f'"{value}"'
+    if isinstance(value, CharVal):
+        # Measured: `P { y: "a" }` and `["a", "b"]` — a char is quoted inside an
+        # aggregate even though `println('a')` prints it bare.
+        return f'"{chr(value.code)}"'
+    if isinstance(value, float):
+        # Measured: `P { x: 1.0 }` and `[1.5, 2.0]` keep Python's spelling.
+        return _float_text(value, inner=True)
     return _render(value)
 
 
@@ -623,6 +717,10 @@ def _render_payload(value: Any) -> str:
         return repr(value)
     if isinstance(value, bool):
         return "True" if value else "False"
+    if isinstance(value, CharVal):
+        return repr(chr(value.code))
+    if isinstance(value, float):
+        return _float_text(value, inner=True)
     return _render(value)
 
 
@@ -638,8 +736,14 @@ def _render_debug(value: Any) -> str:
     if isinstance(value, str):
         escaped = value.replace("\\", "\\\\").replace('"', '\\"')
         return f'"{escaped}"'
+    if isinstance(value, CharVal):
+        # Measured: `format!("{:?}", 'x')` prints `"x"`, the same as a string.
+        return f'"{chr(value.code)}"'
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, float):
+        # Measured: `format!("{:?}", 1.5)` is `1.5`, the same as Display.
+        return _float_text(value, inner=False)
     if isinstance(value, int):
         return str(value)
     if value is None:
@@ -1152,6 +1256,106 @@ def _load_const(frame: Frame, vm: VM, instr: Instr) -> None:
     frame.push(instr.arg)
 
 
+@op("LOAD_CHAR")
+def _load_char(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(CharVal(int(instr.arg)))
+
+
+@op("WRAP")
+def _wrap(frame: Frame, vm: VM, instr: Instr) -> None:
+    """Truncate to a narrow width and sign-extend, as the reference lane does.
+
+    Measured: `let a: i8 = 200` is `-56` there, `i8 127 + 1` is `-128`, and a
+    function declared `-> u8` returning `300` answers `44`.  A 64-bit spelling
+    keeps arbitrary precision in both lanes, so it never reaches this op.
+    """
+    bits, signed = instr.arg
+    value = _int_of(frame.pop())
+    value &= (1 << bits) - 1
+    if signed and value >= 1 << (bits - 1):
+        value -= 1 << bits
+    frame.push(value)
+
+
+@op("NARROW_F32")
+def _narrow_f32(frame: Frame, vm: VM, instr: Instr) -> None:
+    """Round to the nearest `f32`, the way every `f32` operation does there.
+
+    Measured: `let a: f32 = 0.1` prints `0.10000000149011612`, and `a / 3.0`
+    prints `0.3333333432674408` — the value is rounded after *each* operation,
+    not just when it is stored.
+    """
+    frame.push(_f32(frame.pop()))
+
+
+@op("TO_F64")
+def _to_f64(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(_float_of(frame.pop()))
+
+
+@op("INT_TO_FLOAT")
+def _int_to_float(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`x as f32` / `x as f64`: an integer becomes a float (narrowed if `f32`)."""
+    value = _float_of(frame.pop())
+    frame.push(_f32(value) if instr.arg == 32 else value)
+
+
+@op("TO_INT")
+def _to_int(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`x as iN` / `x as uN`: float truncates toward zero, then narrows.
+
+    Measured: `3.9 as i64` is `3`, `-3.9 as i64` is `-3` (toward zero, not
+    floor), and `'a' as u8` is `97`.
+    """
+    bits, signed = instr.arg
+    value = frame.pop()
+    if isinstance(value, CharVal):
+        value = value.code
+    elif isinstance(value, bool):
+        value = int(value)
+    elif isinstance(value, float):
+        value = int(value)  # truncates toward zero, as the reference does
+    else:
+        value = _int_of(value)
+    if bits != 64:
+        value &= (1 << bits) - 1
+        if signed and value >= 1 << (bits - 1):
+            value -= 1 << bits
+    frame.push(value)
+
+
+@op("TO_CHAR")
+def _to_char(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    if isinstance(value, CharVal):
+        frame.push(value)
+        return
+    frame.push(CharVal(int(_int_of(value))))
+
+
+@op("TO_BOOL")
+def _to_bool(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    if isinstance(value, bool):
+        frame.push(value)
+        return
+    frame.push(_int_of(value) != 0)
+
+
+@op("CAST_OVERFLOW")
+def _cast_overflow(frame: Frame, vm: VM, instr: Instr) -> None:
+    """A literal that does not fit its target, which the reference refuses.
+
+    Measured: `println(300 as i8)` raises `OverflowError: value 300 does not fit
+    in i8 (range -128..=127)` there, while `let x = 300; x as i8` truncates to
+    `44` — so only the literal is checked, and the message is the same text.
+    """
+    value, spelling, low, high = instr.arg
+    raise VMError(
+        f"value {value} does not fit in {spelling} (range {low}..={high})"
+    )
+
+
 @op("LOAD_HOST")
 def _load_host(frame: Frame, vm: "VM", instr: Instr) -> None:
     """Push a reserved host name as a value, for `let f = __time_now_ms;`."""
@@ -1198,6 +1402,12 @@ def _bin(frame: Frame, vm: VM, instr: Instr) -> None:
     right = frame.pop()
     left = frame.pop()
     opname = instr.arg
+    if isinstance(left, CharVal) or isinstance(right, CharVal):
+        frame.push(_char_bin(left, right, opname))
+        return
+    if isinstance(left, float) or isinstance(right, float):
+        frame.push(_float_bin(left, right, opname))
+        return
     if opname == "+":
         frame.push(left + right)
     elif opname == "-":
@@ -1222,6 +1432,83 @@ def _bin(frame: Frame, vm: VM, instr: Instr) -> None:
         frame.push(left >= right)
     else:
         raise VMError(f"binary operator {opname!r} is not in phase 1")
+
+
+def _char_bin(left: Any, right: Any, opname: str) -> Any:
+    """Compare two `char`s by code point; nothing else is defined for them.
+
+    Measured: `'a' < 'b'` is true and `'a' == 'a'` true, while `'a' == 97` is
+    false and `'z' < 100` is a `TypeError` on the reference lane — the lowerer
+    refuses mixed ordering before it gets here.
+    """
+    if not isinstance(left, CharVal) or not isinstance(right, CharVal):
+        if opname == "==":
+            return False
+        if opname == "!=":
+            return True
+        raise VMError(f"`{opname}` between a char and a {type(right).__name__}")
+    if opname == "==":
+        return left.code == right.code
+    if opname == "!=":
+        return left.code != right.code
+    if opname == "<":
+        return left.code < right.code
+    if opname == ">":
+        return left.code > right.code
+    if opname == "<=":
+        return left.code <= right.code
+    if opname == ">=":
+        return left.code >= right.code
+    raise VMError(f"operator `{opname}` is not defined for chars")
+
+
+def _float_div(left: float, right: float) -> float:
+    """IEEE division, including the two results Python raises on.
+
+    Measured: `1.0 / 0.0` prints `inf`, `-1.0 / 0.0` prints `-inf`, and
+    `0.0 / 0.0` prints `NaN`.
+    """
+    if right != 0.0:
+        return left / right
+    if left == 0.0 or left != left:
+        return math.nan
+    negative = math.copysign(1.0, left) != math.copysign(1.0, right)
+    return -math.inf if negative else math.inf
+
+
+def _float_bin(left: Any, right: Any, opname: str) -> Any:
+    """Arithmetic with at least one float operand.
+
+    `%` is `fmod`, not Python's floor-mod: measured, `-5.0 % 2.0` prints `-1`
+    there where Python would answer `3.0`.
+    """
+    a = _float_of(left)
+    b = _float_of(right)
+    if opname == "+":
+        return a + b
+    if opname == "-":
+        return a - b
+    if opname == "*":
+        return a * b
+    if opname == "/":
+        return _float_div(a, b)
+    if opname == "%":
+        if b == 0.0:
+            return math.nan
+        return math.fmod(a, b)
+    if opname == "==":
+        return a == b
+    if opname == "!=":
+        return a != b
+    if opname == "<":
+        return a < b
+    if opname == ">":
+        return a > b
+    if opname == "<=":
+        return a <= b
+    if opname == ">=":
+        return a >= b
+    raise VMError(f"binary operator {opname!r} is not defined for floats")
 
 
 @op("JUMP")

@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 AGREES = 'fn main() -> i64 {\n    print(3);\n    5\n}\n'
 SKIPPED = 'fn main() -> i64 {\n    print(1, 2);\n    0\n}\n'
-FLOAT = 'fn main() -> i64 {\n    let x: f32 = 1.5;\n    x as i64\n}\n'
+REPEAT = 'fn main() -> i64 {\n    let a = [0; 3];\n    0\n}\n'
 LOOPS = 'fn main() -> i64 {\n    let mut i = 0;\n    while i < 10 { i = i + 1; }\n    i\n}\n'
 
 
@@ -53,7 +53,7 @@ def test_a_different_stdout_is_a_mismatch_that_quotes_both() -> None:
 
 
 def test_a_program_outside_the_subset_is_skipped_not_a_bug() -> None:
-    for source in (SKIPPED, FLOAT):
+    for source in (SKIPPED, REPEAT):
         result = compare(source, "")
         assert result.skipped, result.kind
         assert not result.is_bug

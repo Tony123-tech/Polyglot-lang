@@ -57,6 +57,15 @@ __all__ = [
 #: none, because reaching it says nothing about which construct a case covers.
 OP_LABELS: dict[str, str | None] = {
     "LOAD_CONST": "bc:value:literal",
+    "LOAD_CHAR": "bc:value:char",
+    "TO_CHAR": "bc:value:char",
+    "WRAP": "bc:value:wrap",
+    "NARROW_F32": "bc:value:float",
+    "TO_F64": "bc:value:float",
+    "INT_TO_FLOAT": "bc:value:float",
+    "TO_INT": "bc:value:cast",
+    "TO_BOOL": "bc:value:cast",
+    "CAST_OVERFLOW": "bc:value:cast",
     "ALLOC_STRUCT": "bc:value:struct",
     "ALLOC_ENUM": "bc:value:enum",
     "GET_FIELD": "bc:value:field",

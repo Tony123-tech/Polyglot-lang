@@ -227,6 +227,74 @@ _METHOD_RESULT = {
 #: Spellings used to hand a chain's kind back into the tables above.
 _WRAPPER_SPELLING = {"option": "Option<i64>", "result": "Result<i64, String>"}
 
+#: Integer spellings as (bits, signed).  A 64-bit spelling keeps arbitrary
+#: precision on the reference lane, so only the narrower ones wrap.
+_INT_WIDTHS: dict[str, tuple[int, bool]] = {
+    "i8": (8, True),
+    "i16": (16, True),
+    "i32": (32, True),
+    "i64": (64, True),
+    "u8": (8, False),
+    "u16": (16, False),
+    "u32": (32, False),
+    "u64": (64, False),
+    "usize": (64, False),
+    "isize": (64, True),
+}
+
+#: Spellings wider than 64 bits.  No lane here truncates them, so they stay
+#: refused by name (`reject_wide`) instead of running at Python precision.
+_WIDE_SPELLINGS = {"i128", "u128"}
+
+#: Integer range of a narrow spelling, as inclusive bounds.
+_INT_RANGES = {
+    spelling: (
+        -(1 << (bits - 1)) if signed else 0,
+        (1 << (bits - 1)) - 1 if signed else (1 << bits) - 1,
+    )
+    for spelling, (bits, signed) in _INT_WIDTHS.items()
+    if bits != 64
+}
+
+
+def _number_of_spelling(text: str) -> tuple[str, int, bool] | None:
+    """``("int"|"float"|"char"|"bool", bits, signed)`` for a declared spelling."""
+    base = (text or "").split("<", 1)[0].strip()
+    if base in {"f32", "f64"}:
+        return ("float", 32 if base == "f32" else 64, True)
+    if base == "char":
+        return ("char", 0, False)
+    if base == "bool":
+        return ("bool", 0, False)
+    width = _INT_WIDTHS.get(base)
+    if width is not None:
+        return ("int", width[0], width[1])
+    return None
+
+
+def _number_of_ty(ty: Any) -> tuple[str, int, bool] | None:
+    """The same, read off a `Ty` from the type pass.
+
+    An `i8` arrives as ``kind='i64', bits=8``, and an `f32` as ``kind='f64'``:
+    the pass keeps the width but not the spelling, which is why a float's width
+    is taken from the declaration (``_number_of_spelling``) first.
+    """
+    if ty is None:
+        return None
+    kind = getattr(ty, "kind", "") or ""
+    if kind in {"f32", "f64"}:
+        return ("float", 32 if kind == "f32" else 64, True)
+    if kind == "char":
+        return ("char", 0, False)
+    if kind == "bool":
+        return ("bool", 0, False)
+    bits = getattr(ty, "bits", None)
+    if kind in {"i64", "u64", "usize", "isize", "int"} or bits is not None:
+        if bits is None:
+            bits = 64
+        return ("int", bits, bool(getattr(ty, "signed", True)))
+    return None
+
 
 def _option_kind(ty: Any) -> str:
     """``"option"``, ``"result"``, or ``""`` — which wrapper a declared type is.
@@ -427,9 +495,12 @@ _BINOPS = {
     ">=",
 }
 
+#: The comparisons, which `char` supports (by code point, or against a number
+#: for equality only — measured: `'a' == 97` is false on the reference lane).
+_COMPARE_OPS = {"==", "!=", "<", ">", "<=", ">="}
+
 #: Node kinds with no lowering yet, and the name the error reports.
 _UNSUPPORTED_EXPR: dict[type, str] = {
-    irl.ECast: "cast",
     irl.EWhileLet: "while let",
     irl.ETuple: "tuple",
     irl.EArray: "array literal",
@@ -441,8 +512,6 @@ _UNSUPPORTED_EXPR: dict[type, str] = {
     irl.ERange: "range",
     irl.EBytes: "bytes literal",
     irl.ERepeat: "array repeat",
-    irl.EChar: "char literal",
-    irl.EFloat: "float",
     irl.EMethodRef: "method reference",
     irl.ECompoundAssign: "compound assignment",
     irl.EUnsupported: "this expression",
@@ -765,6 +834,7 @@ class _FnLowerer:
         # `return` names it as the last scope whose defers it must run.
         self.push_scope()
         for name, mutable in self.params_in:
+            self.reject_wide(self.param_types_in.get(name, ""), f"fn {self.name}()")
             slot, boxed = self._declare(name, mutable=mutable)
             self.record_type(name, self.param_types_in.get(name, ""))
             if boxed:
@@ -780,6 +850,9 @@ class _FnLowerer:
         if isinstance(self.body, irl.Block):
             # A tail expression decides the exit kind the same way a `return`
             # does: `fn h() -> Result { Err("bad") }` runs the errdefers.
+            # It also *is* the return value, so a narrow return type truncates
+            # here too (`fn h(x: i8) -> i8 { x }` answers -56 for 200).
+            self.coerce_to(self.ret, getattr(getattr(self.body, "loc", None), "line", 0))
             self.emit("MARK_EXIT")
         self.scope_exit(mode="auto")
         self.emit("RETURN")
@@ -863,6 +936,87 @@ class _FnLowerer:
             if name in scope.bindings:
                 return ""
         return ""
+
+    def spelling_of(self, expr: Any) -> str:
+        """A readable type name for `expr`, as far as a *width* needs one.
+
+        The type pass keeps an integer's bits but not a float's width (an `f32`
+        comes back as ``kind='f64'``), so the declaration — or a cast's target —
+        is the only place an `f32` can be recognised.  A binary expression
+        answers with the first `f32`-spelling operand, which is what makes
+        `f + 1.0` round like an `f32`.
+        """
+        if isinstance(expr, irl.EVar):
+            return self.declared_type(expr.name)
+        if isinstance(expr, irl.ECast):
+            return getattr(expr.target, "text", "") or ""
+        if isinstance(expr, irl.EBinary):
+            for side in (expr.left, expr.right):
+                text = self.spelling_of(side)
+                if text.split("<", 1)[0].strip() == "f32":
+                    return "f32"
+        return ""
+
+    def number_type(self, expr: Any) -> tuple[str, int, bool] | None:
+        """``(kind, bits, signed)`` for a numeric expression, or ``None``."""
+        text = self.spelling_of(expr)
+        if text:
+            got = _number_of_spelling(text)
+            if got is not None:
+                return got
+        return _number_of_ty(getattr(expr, "ty", None))
+
+    def reject_wide(self, text: str, where: str) -> None:
+        """Refuse an `i128`/`u128` spelling, which no lane here truncates.
+
+        The type pass answers a `u128` binding's *value* as an `i64`, so the
+        declaration is the only place the width shows up.
+        """
+        base = (text or "").split("<", 1)[0].strip()
+        if base in _WIDE_SPELLINGS:
+            raise BytecodeUnsupportedError(f"wide integer `{base}`", where=where)
+
+    def coerce_to(self, text: str, line: int) -> None:
+        """Truncate the value on top of the stack to what `text` declares.
+
+        The reference lane truncates at four places, and each one is measured: a
+        narrow declaration (`let a: i8 = 200` is `-56`), a narrow arithmetic
+        result (`i8 127 + 1` is `-128`), a narrow return (`fn k() -> u8 { 300 }`
+        is `44`), and a cast.  It does *not* truncate a parameter or a struct
+        field, so neither does this.
+        """
+        base = (text or "").split("<", 1)[0].strip()
+        if base == "f32":
+            self.emit("NARROW_F32", line=line)
+            return
+        if base == "f64":
+            self.emit("TO_F64", line=line)
+            return
+        if base == "char":
+            self.emit("TO_CHAR", line=line)
+            return
+        width = _INT_WIDTHS.get(base)
+        if width is not None and width[0] != 64:
+            self.emit("WRAP", width, line=line)
+
+    def coerce_result(self, expr: irl.EBinary, line: int) -> None:
+        """Truncate an arithmetic result the way the reference lane does."""
+        ty = expr.ty
+        if ty is None:
+            return
+        if ty.kind == "bool":
+            # A comparison answers a bool: its operands' width is not its own.
+            return
+        if ty.kind in {"f32", "f64"}:
+            # A float is *not* rounded per operation: measured,
+            # `let d: f32 = 0.1; println(d + 0.2)` prints 0.30000000149011613,
+            # the f64 sum of the rounded `d` and 0.2 — the narrowing happens at
+            # the declaration (`let c: f32 = b / 3.0` is 0.3333333432674408),
+            # never in the arithmetic itself.
+            return
+        number = _number_of_ty(ty)
+        if number is not None and number[0] == "int" and number[1] != 64:
+            self.emit("WRAP", (number[1], number[2]), line=line)
 
     def method_result_kind(self, expr: irl.EMethod) -> str:
         """``"option"``/``"result"``/``""`` — what a call answers.
@@ -1016,6 +1170,9 @@ class _FnLowerer:
                 "a `let` without a value", where=self._where(stmt)
             )
         self.expr(stmt.value)
+        if stmt.ty is not None:
+            self.reject_wide(stmt.ty.text, self._where(stmt))
+            self.coerce_to(stmt.ty.text, stmt.loc.line)
         pattern = stmt.pattern
         if isinstance(pattern, irl.PWild):
             self.emit("POP")
@@ -1049,6 +1206,15 @@ class _FnLowerer:
             return
         if kind is irl.EStr:
             self.emit("LOAD_CONST", expr.value, line=expr.loc.line)
+            return
+        if kind is irl.EFloat:
+            self.emit("LOAD_CONST", float(expr.value), line=expr.loc.line)
+            return
+        if kind is irl.EChar:
+            self.emit("LOAD_CHAR", ord(str(expr.value)), line=expr.loc.line)
+            return
+        if kind is irl.ECast:
+            self.cast_expr(expr)
             return
         if kind is irl.EVar:
             self.var(expr)
@@ -1156,23 +1322,23 @@ class _FnLowerer:
     def reject_type(self, expr: irl.Expr) -> None:
         """Refuse a value type the backend does not model.
 
-        The check sits in ``expr`` rather than at each literal because a narrow
-        or float type usually enters through a *parameter* and reaches the code
-        as a plain ``EVar``: ``fn f(a: i8) -> i8 { a }`` has no literal at all.
-        Widths other than 64 wrap in every lane that declares them, and the VM
-        leaves integers at Python precision, so the honest answer here is a
-        clean refusal, not a quiet disagreement.
+        The check sits in ``expr`` rather than at each literal because a type
+        usually enters through a *parameter* and reaches the code as a plain
+        ``EVar``: ``fn f(a: i8) -> i8 { a }`` has no literal at all.
+
+        Since phase 14 the numeric types are modelled: `i8`..`u32` wrap at the
+        points the reference lane truncates (a narrow declaration, a narrow
+        arithmetic result, a narrow return, a cast), `f32` rounds after every
+        operation, `char` is a code point that only casts and compares.  What is
+        still refused is a width above 64 bits, which no lane here truncates.
         """
         ty = expr.ty
         if ty is None:
             return
-        if ty.kind in {"f32", "f64", "char"}:
+        bits = getattr(ty, "bits", None)
+        if bits is not None and bits > 64:
             raise BytecodeUnsupportedError(
-                f"float `{ty.kind}`", where=self._where(expr)
-            )
-        if ty.bits is not None and ty.bits != 64:
-            raise BytecodeUnsupportedError(
-                f"narrow integer `{ty.int_spelling}`", where=self._where(expr)
+                f"wide integer `{ty.int_spelling}`", where=self._where(expr)
             )
 
     def int_literal(self, expr: irl.EInt) -> None:
@@ -1273,6 +1439,48 @@ class _FnLowerer:
             f"unary operator {expr.op!r}", where=self._where(expr)
         )
 
+    def cast_expr(self, expr: irl.ECast) -> None:
+        """`x as T`, measured against the reference lane.
+
+        `as i8` truncates (`300 as i8` from a *variable* is `44`), but the same
+        literal raises `OverflowError` there — so a literal that does not fit is
+        the one case this reports instead of truncating.  `as f32` rounds,
+        `as f64` widens, `as i64` on a float truncates toward zero
+        (`3.9 as i64` is `3`, `-3.9` would be `-3`), and `as char` takes a code
+        point (`66 as char` is `B`).
+        """
+        target = (getattr(expr.target, "text", "") or "").split("<", 1)[0].strip()
+        self.expr(expr.expr)
+        if target == "f32":
+            self.emit("INT_TO_FLOAT", 32, line=expr.loc.line)
+            return
+        if target == "f64":
+            self.emit("INT_TO_FLOAT", 64, line=expr.loc.line)
+            return
+        if target == "char":
+            self.emit("TO_CHAR", line=expr.loc.line)
+            return
+        if target in _WIDE_SPELLINGS:
+            raise BytecodeUnsupportedError(
+                f"cast to `{target}`", where=self._where(expr)
+            )
+        if target == "bool":
+            self.emit("TO_BOOL", line=expr.loc.line)
+            return
+        width = _INT_WIDTHS.get(target)
+        if width is None:
+            raise BytecodeUnsupportedError(
+                f"cast to `{target}`", where=self._where(expr)
+            )
+        bits, signed = width
+        if isinstance(expr.expr, irl.EInt) and bits != 64:
+            low, high = _INT_RANGES[target]
+            value = int(expr.expr.value)
+            if not low <= value <= high:
+                self.emit("CAST_OVERFLOW", (value, target, low, high), line=expr.loc.line)
+                return
+        self.emit("TO_INT", (bits, signed), line=expr.loc.line)
+
     def binary(self, expr: irl.EBinary) -> None:
         opname = expr.op
         if opname in {"&&", "||"}:
@@ -1282,9 +1490,29 @@ class _FnLowerer:
             raise BytecodeUnsupportedError(
                 f"binary operator {opname!r}", where=self._where(expr)
             )
+        left = self.number_type(expr.left)
+        right = self.number_type(expr.right)
+        left_char = left is not None and left[0] == "char"
+        right_char = right is not None and right[0] == "char"
+        if left_char or right_char:
+            # The reference keeps a `char` as a Python one-character string, so
+            # `'a' + 1` is a TypeError there and `'z' < 100` another one: this
+            # lane refuses both by name rather than inventing an answer.  An
+            # *equality* check against a number is false there and false here
+            # (`'a' == 97`), and two chars compare by code point, so those stay.
+            if opname not in _COMPARE_OPS:
+                raise BytecodeUnsupportedError(
+                    f"arithmetic on a char ({opname})", where=self._where(expr)
+                )
+            if opname in {"<", ">", "<=", ">="} and not (left_char and right_char):
+                raise BytecodeUnsupportedError(
+                    f"comparison of a char with a number ({opname})",
+                    where=self._where(expr),
+                )
         self.expr(expr.left)
         self.expr(expr.right)
         self.emit("BIN", opname, line=expr.loc.line)
+        self.coerce_result(expr, expr.loc.line)
 
     def logical(self, expr: irl.EBinary, opname: str) -> None:
         """``&&`` / ``||`` short-circuit, as the reference lane does."""
@@ -1315,6 +1543,7 @@ class _FnLowerer:
                     "declare it with `let mut`"
                 )
             self.expr(expr.value)
+            self.coerce_to(self.declared_type(name), expr.loc.line)
             self.emit(
                 "STORE_SLOT_BOXED" if boxed else "STORE_SLOT",
                 slot,
@@ -1353,6 +1582,7 @@ class _FnLowerer:
             self.emit("LOAD_CONST", None, line=expr.loc.line)
         else:
             self.expr(expr.value)
+            self.coerce_to(self.ret, expr.loc.line)
         # The value is already on the stack: running the defers under it is what
         # makes `defer n = n + 1; return n` answer the *old* n, as the reference
         # lane does (measured: 0, not 255).

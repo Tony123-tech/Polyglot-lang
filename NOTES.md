@@ -9812,3 +9812,51 @@ now, the same as `ALLOC_ENUM`.
 
 Phase 13 raises `PHASE` to `phase 13`; the phase-5 coverage corpus gained a
 `wrappers` entry so every `bc:option:*` / `bc:result:*` label stays reachable.
+
+## Bytecode phase 14: narrow integers, `f32`/`f64`, `char`
+
+**The reference truncates in four places, and only four.** Measured one at a
+time: a narrow declaration (`let a: i8 = 200` is `-56`), a narrow arithmetic
+result (`i8 100 * 3` is `44`, and it applies even without a declaration —
+`let b = a + 1` is `-128`), a narrow return including a tail expression
+(`fn h(x: i8) -> i8 { x }` answers `-56` for `200`), and a cast. It does *not*
+truncate a parameter (`fn f(x: i8) -> i64 { x as i64 }` answers `200`) or a
+struct field, so `WRAP` is emitted at exactly those four sites and the width
+comes from the type pass, which keeps an integer's `bits` but not its spelling.
+
+**A literal cast that does not fit is an error, a variable does not overflow.**
+`println(300 as i8)` raises `OverflowError: value 300 does not fit in i8 (range
+-128..=127)` there, while `let x = 300; x as i8` truncates to `44`. The literal
+is the only case checked, and the message is copied.
+
+**`f32` is rounded at the declaration, not at every operation.** `let c: f32 =
+1.0 / 3.0` prints `0.3333333432674408`, but `let d: f32 = 0.1; println(d + 0.2)`
+prints `0.30000000149011613` — the f64 sum of the rounded `d` and `0.2`. Rounding
+per operation (which is what "f32 semantics" sounds like) disagrees with the
+second one, so the narrower rule is the measured one. The type pass answers an
+`f32` as `kind='f64'`, so the width has to come from the spelling: the
+declaration, a cast's target, or an `f32`-spelled operand of a binary.
+
+**A float prints Python's spelling minus a trailing `.0`, except inside an
+aggregate.** `100000.0` is `100000`, `1e16` is `1e+16` (Python switches to
+exponent form there by itself), `-0.0` is `0`, `NaN`/`inf` keep the reference's
+capitalisation; a struct field and a vector element keep the `.0`
+(`P { x: 1.0 }`, `[1.5, 2.0]`).
+
+**`%` on floats is `fmod`, and division by zero is IEEE.** `-5.0 % 2.0` is `-1`
+where Python's floor-mod answers `3.0`, and `1.0 / 0.0` is `inf` rather than a
+`ZeroDivisionError`. Integer division kept its truncate-toward-zero and now says
+`division by zero`, the reference's text.
+
+**A `char` needs its own type.** The reference keeps one as a Python string, so
+`'a' == 97` is false and a vector of them prints `["a", "b"]` while
+`println('a')` prints `a`. A plain int would answer `97` on both counts, so the
+code point travels in `CharVal` and every place that prints or compares one
+knows what it has. `'a' + 1` and `'z' < 100` are `TypeError`s there, so they are
+refused by name here instead of answering a number.
+
+`PHASE` moves to `phase 14`; the phase-5 coverage corpus gained a `numbers`
+entry so `bc:value:wrap|float|char|cast` stay reachable, and the phase-1
+"unsupported" list traded its float and narrow-integer rows for the cases that
+are still refused (`char` arithmetic, `char` ordering against a number, `as
+String`).
