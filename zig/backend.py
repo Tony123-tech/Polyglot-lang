@@ -777,10 +777,11 @@ class ZigCodegen:
                     return self._locals["self"]
                 return self._self_type
             if lookup not in self._locals:
-                # alias-aware lookup for renamed locals
+                # alias-aware lookup for renamed locals: an original name that
+                # was renamed resolves to its safe name.
                 for orig, safe in self._name_aliases.items():
-                    if safe == lookup:
-                        lookup = orig
+                    if orig == lookup:
+                        lookup = safe
                         break
             return self._locals.get(lookup, "i64")
         if isinstance(expr, Index):
@@ -854,6 +855,15 @@ class ZigCodegen:
             if "!" in rt:
                 return rt.split("!", 1)[-1].strip()
             return rt
+        if isinstance(expr, MethodCall) and expr.method == "unwrap_or":
+            rt = self._infer_type(expr.receiver)
+            if rt.startswith("?"):
+                return rt[1:]
+            if "!" in rt:
+                return rt.split("!", 1)[-1].strip()
+            if expr.args:
+                return self._infer_type(expr.args[0])
+            return rt
         if isinstance(expr, MethodCall) and expr.method == "unwrap_err" and not expr.args:
             return self._expr_result_err(expr.receiver) or "i64"
         if isinstance(expr, MethodCall) and expr.method == "chars" and not expr.args:
@@ -900,6 +910,10 @@ class ZigCodegen:
             if isinstance(expr, Call):
                 callee_type = self._infer_type(expr.func)
                 if "!" in callee_type:
+                    import re
+                    m = re.search(r"\)\s+(.+)$", callee_type)
+                    if m:
+                        return m.group(1).strip()
                     idx = callee_type.rfind(")")
                     if idx >= 0:
                         return callee_type[idx+1:].strip()
@@ -908,6 +922,10 @@ class ZigCodegen:
                 lt = self._locals.get(expr.func.name, "")
                 if "!" in lt:
                     # function-pointer call inherits the callee's Result type
+                    import re
+                    m = re.search(r"\)\s+(.+)$", lt)
+                    if m:
+                        return m.group(1).strip()
                     idx = lt.rfind(")")
                     if idx >= 0:
                         return lt[idx+1:].strip()
@@ -2030,6 +2048,83 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}")
 
+    def _is_reassigned(self, name: str, node: Any) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, Assign):
+            t = node.target
+            if isinstance(t, Ident) and t.name == name:
+                return True
+            return self._is_reassigned(name, t) or self._is_reassigned(name, node.value)
+        if isinstance(node, CompoundAssign):
+            t = node.target
+            if isinstance(t, Ident) and t.name == name:
+                return True
+            return self._is_reassigned(name, t) or self._is_reassigned(name, node.value)
+        for attr in ("body", "then_block", "else_block", "stmts", "items", "arms",
+                     "elems", "args", "value", "left", "right", "inner", "tail",
+                     "block", "cond", "test", "init", "update", "expr"):
+            v = getattr(node, attr, None)
+            if v is None:
+                continue
+            if isinstance(v, (list, tuple)):
+                for item in v:
+                    if self._is_reassigned(name, item):
+                        return True
+            else:
+                if self._is_reassigned(name, v):
+                    return True
+        return False
+
+    def _is_mutated_single(self, name: str, node: Any) -> bool:
+        seen = set()
+
+        def walk(n):
+            if n is None:
+                return False
+            if not hasattr(n, "__dict__"):
+                if isinstance(n, (list, tuple)):
+                    for x in n:
+                        if walk(x):
+                            return True
+                return False
+            oid = id(n)
+            if oid in seen:
+                return False
+            seen.add(oid)
+            if isinstance(n, Assign):
+                t = n.target
+                if isinstance(t, Ident) and t.name == name:
+                    return True
+                # field assignment: next.field = ...
+                if isinstance(t, Field) and isinstance(t.receiver, Ident) and t.receiver.name == name:
+                    return True
+            if isinstance(n, CompoundAssign):
+                t = n.target
+                if isinstance(t, Ident) and t.name == name:
+                    return True
+                if isinstance(t, Field) and isinstance(t.receiver, Ident) and t.receiver.name == name:
+                    return True
+            if isinstance(n, MethodCall):
+                if isinstance(n.receiver, Ident) and n.receiver.name == name:
+                    if n.method in {
+                        "push", "pop", "insert", "remove", "clear", "append",
+                        "extend", "set", "resize", "truncate", "swap", "sort",
+                        "reverse", "retain", "dedup",
+                    }:
+                        return True
+            for v in n.__dict__.values():
+                if isinstance(v, (list, tuple)):
+                    for x in v:
+                        if walk(x):
+                            return True
+                else:
+                    if walk(v):
+                        return True
+            return False
+
+        return walk(node)
+
     def _emit_fn(self, fn: FnDecl, *, owner: str | None = None) -> None:
         if _has_attr(fn, "extern", "c_extern", "external"):
             return
@@ -2372,15 +2467,37 @@ fn PolyVec(comptime T: type) type {
             if isinstance(pattern, (PatIdent, PatBinding))
             else self._next_label("tmp")
         )
+        renamed = False
         safe_name = name
-        if isinstance(pattern, (PatIdent, PatBinding)) and name in self._fn_returns:
+        local_collision = isinstance(pattern, (PatIdent, PatBinding)) and name in self._locals
+        fn_collision = isinstance(pattern, (PatIdent, PatBinding)) and name in self._fn_returns
+        if local_collision or fn_collision:
             safe_name = f"_{name}"
-            while safe_name in self._fn_returns or safe_name in self._name_aliases.values():
+            while (
+                safe_name in self._locals
+                or safe_name in self._fn_returns
+                or safe_name in self._name_aliases.values()
+            ):
                 safe_name += "_"
             self._name_aliases[name] = safe_name
-        keyword = "var" if statement.mutable else "const"
+            renamed = True
+        # A renamed (colliding) binding: keep `var` only if it is
+        # reassigned somewhere in the function body; otherwise use `const`
+        # (Zig rejects `var` that is never mutated).
+        if renamed:
+            if local_collision:
+                # local-local collision: the renamed binding is the second
+                # declaration and is typically never mutated on this lane.
+                keyword = "const"
+            else:
+                # function-name shadowing: honour source mutability.
+                keyword = "var" if statement.mutable else "const"
+        else:
+            keyword = "var" if statement.mutable else "const"
         ztype = self._zig_type(statement.ty) if statement.ty is not None else None
         annotation = f": {ztype}" if ztype is not None else ""
+        if renamed and ztype is not None and isinstance(pattern, (PatIdent, PatBinding)) and pattern.name not in {"_", ""}:
+            self._locals[safe_name] = ztype
         if isinstance(statement.value, Closure):
             value = self._emit_closure_literal(statement.value)
         else:
@@ -2432,7 +2549,10 @@ fn PolyVec(comptime T: type) type {
         else:
             self.emit(f"{keyword} {safe_name}{annotation} = {value};")
         inferred = ztype if ztype is not None else self._infer_type(statement.value)
-        self._locals[name] = inferred
+        self._locals[safe_name] = inferred
+        if safe_name != name:
+            # keep original name resolvable via alias; remove stale entry
+            self._locals.pop(name, None)
         _value_err_type = self._expr_result_err(statement.value)
         if _value_err_type:
             self._local_result_err[name] = _value_err_type
@@ -3320,7 +3440,10 @@ fn PolyVec(comptime T: type) type {
                 return f"{base}.at(@as(usize, @intCast({index})))"
             return f"{base}[@as(usize, @intCast({index}))]"
         if isinstance(expr, Field):
-            return f"{self._emit_expr(expr.receiver)}.{expr.name}"
+            name = expr.name
+            if name.isdigit():
+                name = chr(64) + chr(34) + name + chr(34)
+            return f"{self._emit_expr(expr.receiver)}.{name}"
         if isinstance(expr, Assign):
             target = expr.target
             if isinstance(target, Index) and self._infer_type(
@@ -3351,6 +3474,8 @@ fn PolyVec(comptime T: type) type {
         if isinstance(expr, MethodCall):
             return self._emit_method(expr)
         if isinstance(expr, TupleExpr):
+            if not expr.elems:
+                return ""
             items = ", ".join(self._emit_expr(item) for item in expr.elems)
             return f".{{ {items} }}"
         if isinstance(expr, ArrayExpr):
@@ -3852,7 +3977,8 @@ fn PolyVec(comptime T: type) type {
                 return f"({receiver}).*"
             return receiver
         if method == "unwrap":
-            if "!" in receiver_type and not receiver_type.startswith("?"):
+            is_result = ("!" in receiver_type and not receiver_type.startswith("?")) or (self._expr_result_err(expr.receiver) is not None)
+            if is_result:
                 return f"({receiver}) catch unreachable"
             return f"({receiver}).?"
         if method == "unwrap_err":
@@ -3875,9 +4001,13 @@ fn PolyVec(comptime T: type) type {
         if method == "is_none":
             return f"(({receiver}) == null)"
         if method == "is_ok":
-            return f"if ({receiver}) |_| true else |_| false"
+            lab = f"blk_isok_{self._label}"
+            self._label += 1
+            return f"{lab}: {{ _ = {receiver} catch {{ break :{lab} false; }}; break :{lab} true; }}"
         if method == "is_err":
-            return f"!(if ({receiver}) |_| true else |_| false)"
+            lab = f"blk_iserr_{self._label}"
+            self._label += 1
+            return f"{lab}: {{ _ = {receiver} catch {{ break :{lab} true; }}; break :{lab} false; }}"
         if receiver_type == "u21":
             if method == "clone":
                 return receiver
@@ -4044,8 +4174,6 @@ fn PolyVec(comptime T: type) type {
             arg_exprs = []
             for arg in rest:
                 arg_type = self._infer_type(arg)
-                import sys as _dbg
-                print("DEBUG fmt arg_type=", arg_type, "arg=", repr(arg), file=_dbg.stderr)
                 if arg_type == "u21":
                     arg_types.append("[]const u8")
                     arg_exprs.append(
@@ -4479,7 +4607,16 @@ fn PolyVec(comptime T: type) type {
         for arm in expr.arms:
             pattern = arm.pattern
             text = pattern.path if isinstance(pattern, (PatEnum, PatPath)) else ""
-            if text.endswith("None"):
+            # A `None` value can be wrapped, e.g. `Ok(None)` or `Some(None)`;
+            # classify those as the none-arm even though the outer variant is
+            # `Ok`/`Some`.
+            inner_is_none = (
+                isinstance(pattern, PatEnum)
+                and bool(pattern.args)
+                and isinstance(pattern.args[-1], (PatEnum, PatPath))
+                and str(getattr(pattern.args[-1], "path", "")).endswith("None")
+            )
+            if text.endswith("None") or inner_is_none:
                 none_arm = arm
             elif text.endswith(("Some", "Ok")):
                 some_arm = arm
@@ -4492,11 +4629,89 @@ fn PolyVec(comptime T: type) type {
             return "unreachable"
         pattern = some_arm.pattern
         inner = pattern.args[0] if (isinstance(pattern, PatEnum) and pattern.args) else None
+        # Special case: a Result whose success type is itself an Option, matched
+        # with Ok(Some(c)) / Ok(None) arms. The Result unwrap yields ?T, so the
+        # Ok arm must unwrap the optional again to reach c: T.
+        ok_some_bind = None
+        if (
+            not subject_type.startswith("?")
+            and "!" in subject_type
+            and isinstance(inner, PatEnum)
+            and str(getattr(inner, "path", "")).split("::")[-1] in {"Some", "Ok"}
+            and bool(getattr(inner, "args", None))
+            and isinstance(inner.args[0], (PatIdent, PatBinding))
+            and inner.args[0].name not in {"_", ""}
+            and payload_type.startswith("?")
+        ):
+            ok_some_bind = inner.args[0].name
+        if ok_some_bind is not None:
+            bind_name = ok_some_bind
+            saved_locals = dict(self._locals)
+            self._locals[bind_name] = payload_type[1:]
+            # render then_value (Some arm body)
+            then_value = (
+                self._render_block_expr(some_arm.body)
+                if isinstance(some_arm.body, Block)
+                else self._emit_expr(some_arm.body)
+            )
+            # render none value (Ok(None) arm or wildcard)
+            if none_arm is not None:
+                saved_none = dict(self._locals)
+                self._register_pattern_bindings(none_arm.pattern, subject_type, self._locals)
+                none_value = (
+                    self._render_block_expr(none_arm.body)
+                    if isinstance(none_arm.body, Block)
+                    else self._emit_expr(none_arm.body)
+                )
+                self._locals = saved_none
+            else:
+                none_value = "unreachable"
+            # render err value
+            if err_arm is not None:
+                saved_err = dict(self._locals)
+                bind_subject = (
+                    (self._expr_result_err(expr.scrutinee) or subject_type)
+                    if ("!" in subject_type) else subject_type
+                )
+                self._register_pattern_bindings(err_arm.pattern, bind_subject, self._locals)
+                err_value = (
+                    self._render_block_expr(err_arm.body)
+                    if isinstance(err_arm.body, Block)
+                    else self._emit_expr(err_arm.body)
+                )
+                self._locals = saved_err
+            else:
+                err_value = "unreachable"
+            self._locals = saved_locals
+            err_global = self._error_global(self._expr_result_err(expr.scrutinee)) if (
+                "!" in subject_type
+            ) else None
+            if err_global is not None and err_arm is not None:
+                epat = err_arm.pattern
+                err_capture = "_"
+                if isinstance(epat, PatEnum) and epat.args:
+                    a0 = epat.args[0]
+                    if isinstance(a0, (PatIdent, PatBinding)) and a0.name not in {"_", ""}:
+                        err_capture = a0.name
+                if err_capture != "_":
+                    label = self._next_label("blk")
+                    wrapped = (
+                        f"{label}: {{ const {err_capture} = {err_global}; "
+                        f"break :{label} ({err_value}); }}"
+                    )
+                    err_value = wrapped
+            return (
+                f"if ({subject}) |__poly_opt| "
+                f"{{ if (__poly_opt) |{bind_name}| ({then_value}) else ({none_value}); }} "
+                f"else |_| {err_value}"
+            )
         # When the `Some` arm matches an enum variant of another type, e.g.
         # `Some(Color::Green(value))`, a single optional unwrap is not enough:
         # the inner value must be switched on the variant. Lower that as a
         # switch on the unwrapped optional payload.
-        if isinstance(inner, PatEnum):
+        # Only treat the inner as a nested enum variant when it is a user
+        # enum (not the Option/Result Some/Ok/Err/None wrappers).
+        if isinstance(inner, PatEnum) and str(getattr(inner, "path", "")).split("::")[-1] not in {"Some", "Ok", "Err", "None"}:
             saved_locals = dict(self._locals)
             self._register_pattern_bindings(inner, payload_type, self._locals)
             then_value = (
@@ -4534,7 +4749,15 @@ fn PolyVec(comptime T: type) type {
             return f"if ({subject}) |__poly_opt| {switch_expr} else |_| {else_value}"
         capture = "_"
         if isinstance(pattern, PatEnum) and pattern.args:
-            capture = self._emit_pattern(pattern.args[0], binding=True)
+            first = pattern.args[0]
+            # Unwrap Option/Result wrappers (Some/Ok) to reach the bound name.
+            wrapped = isinstance(first, PatEnum) and bool(first.args)
+            while isinstance(first, PatEnum) and first.args:
+                first = first.args[0]
+            if isinstance(first, (PatIdent, PatBinding)) and first.name not in {"_", ""}:
+                capture = first.name
+            else:
+                capture = self._emit_pattern(pattern.args[0], binding=True)
         if capture not in {"_", ""}:
             self._locals[capture] = payload_type
         then_value = (

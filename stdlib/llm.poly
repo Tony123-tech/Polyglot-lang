@@ -2742,16 +2742,18 @@ pub trait LlmProvider {
 }
 
 fn llm_parse_model_ids(doc: Json) -> Result<Vec<String>, LlmError> {
-    let items = match json_text::get(doc.clone(), "data".to_string()) {
-        Some(Json::Array(values)) => values,
-        Some(_) => {
+    let data_opt = json_text::get(doc.clone(), "data".to_string());
+    if data_opt.is_none() {
+        return Err(llm_err_malformed(
+            "the models reply carries no data".to_string(),
+        ));
+    }
+    let d = data_opt.unwrap();
+    let items = match d {
+        Json::Array(values) => { values }
+        _ => {
             return Err(llm_err_malformed(
                 "the models reply has no data array".to_string(),
-            ));
-        }
-        None => {
-            return Err(llm_err_malformed(
-                "the models reply carries no data".to_string(),
             ));
         }
     };
@@ -2858,6 +2860,9 @@ impl LlmProvider for OpenAiProvider {
     fn default_options(&self) -> CompletionOptions {
         self.defaults.clone()
     }
+
+    fn close(&self) -> () {
+    }
 }
 
 // Ollama's OpenAI-compatible endpoint uses the same wire shape. Provider-specific
@@ -2932,6 +2937,9 @@ impl LlmProvider for OllamaProvider {
 
     fn default_options(&self) -> CompletionOptions {
         self.defaults.clone()
+    }
+
+    fn close(&self) -> () {
     }
 }
 
@@ -3200,6 +3208,9 @@ impl LlmProvider for MockProvider {
 
     fn default_options(&self) -> CompletionOptions {
         self.defaults.clone()
+    }
+
+    fn close(&self) -> () {
     }
 }
 

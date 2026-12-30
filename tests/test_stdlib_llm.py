@@ -772,11 +772,11 @@ def test_mock_provider_rejects_empty_messages(tmp_path: Path):
         LLM_CONFIG
         + """    let p = mock_provider("reply".to_string());
     let mut messages: Vec<Message> = Vec::new();
-    match p.chat(config, messages, fake) {
+    match p.chat(config, messages, unused) {
         Ok(_) => println!("unexpected ok"),
         Err(e) => println!("{}", describe(e)),
     }""",
-        prelude=_fake_transport(reply="ok"),
+        prelude="fn unused(r: HttpRequest) -> Result<HttpResponse, HttpError> {\n    Err(HttpError::UnsupportedBackend)\n}\n",
     )
     assert lines == ["bad request: no messages to send"]
 
@@ -786,11 +786,11 @@ def test_mock_provider_complete_returns_reply(tmp_path: Path):
         tmp_path,
         LLM_CONFIG
         + """    let p = mock_provider("reply".to_string());
-    match p.complete(config, "hi".to_string(), fake) {
+    match p.complete(config, "hi".to_string(), unused) {
         Ok(r) => println!("{}", r.text()),
         Err(e) => println!("err {}", describe(e)),
     }""",
-        prelude=_fake_transport(reply="ok"),
+        prelude="fn unused(r: HttpRequest) -> Result<HttpResponse, HttpError> {\n    Err(HttpError::UnsupportedBackend)\n}\n",
     )
     assert lines == ["reply"]
 
@@ -801,11 +801,11 @@ def test_mock_llm_provider_rejects_empty_messages(tmp_path: Path):
         LLM_CONFIG
         + """    let p = mock_llm_provider("reply".to_string());
     let mut messages: Vec<Message> = Vec::new();
-    match p.chat(config, messages, fake) {
+    match p.chat(config, messages, unused) {
         Ok(_) => println!("unexpected ok"),
         Err(e) => println!("{}", describe(e)),
     }""",
-        prelude=_fake_transport(reply="ok"),
+        prelude="fn unused(r: HttpRequest) -> Result<HttpResponse, HttpError> {\n    Err(HttpError::UnsupportedBackend)\n}\n",
     )
     assert lines == ["bad request: no messages to send"]
 
@@ -1001,7 +1001,7 @@ def test_error_kinds_and_details_from_http_and_mock(tmp_path: Path):
     };
     match chat_over_http(cfg.clone(), msgs.clone(), invalid) {
         Ok(_) => println!("unexpected"),
-        Err(e) => println!("422 {} {}", error_kind(e.clone()), error_raw_provider_message(e)),
+        Err(e) => println!("422 {} {}", error_kind(e.clone()), error_raw_provider_message(e).unwrap_or("none".to_string())),
     }
 
     match parse_chat_response("{".to_string()) {
@@ -1035,7 +1035,7 @@ def test_error_kinds_and_details_from_http_and_mock(tmp_path: Path):
         "429 rate_limit 2000 too many true",
         "408 timeout true",
         "503 backend_unavailable true",
-        "422 invalid_request Some('missing field')",
+        "422 invalid_request missing field",
         "badjson malformed_response true",
         "badstream streaming true",
         "transport-timeout timeout",
@@ -1405,7 +1405,7 @@ def test_mock_provider_covers_all_provider_methods(tmp_path: Path):
         Err(e) => println!("failed {} {}", error_kind(e.clone()), error_message(e)),
     }
     let empty = MockProvider::new("x".to_string());
-    let mut none: Vec<Message> = Vec::new();
+    let none: Vec<Message> = Vec::new();
     match empty.chat(cfg, none, unused) {
         Ok(_) => println!("unexpected"),
         Err(e) => println!("empty {}", error_message(e)),
