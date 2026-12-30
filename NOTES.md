@@ -9889,3 +9889,38 @@ One real find from the same run, outside the bytecode lane: `std:llm`'s stream
 parser makes the python lane emit a file that raises `SyntaxError` at line 4781
 of the generated source (`runtime_divergence_8f2ff08b29c3`), while the
 reference runs it and prints. Not touched here.
+
+## Test-infra: artifact cache, persistent workers, and a filesystem surprise
+
+This round was asked as "cut the repeated compile/link overhead". The premise
+was half right: the suite does not spawn a process per test case, but it does
+link a binary per compile test, and on this VM that link is the expensive part.
+
+**The cache** (`tools/test_artifacts.py`, `POLYGLOT_TEST_CACHE_DIR`,
+`build/cache/test_artifacts`) keys on backend + kind + flags + toolchain version
+hash + source, writes into `<key>.partial/` and renames, and writes
+`failed.json` so a failing build is never reused. Wired into
+`backends/c99/compiler.py`; `tests/test_c99_backend.py` goes 11.15 s → 1.72 s
+(76 hits, 0 misses) once warm. `--no-cache` bypasses and is counted as bypassed.
+
+**The workers** (`tools/test_workers.py`, `--persistent-workers`) serve the
+repo's own CLI calls from one long-lived process per backend over a dedicated
+fd, snapshot/restore env, cwd, argv, sys.path, streams, warning filters, imported
+modules and the diagnostic language per case, and verify the first
+`--worker-verify N` cases against a real spawn (a mismatch retires the worker).
+20 identical CLI calls: 25.75 s → 1.45 s. But the repo only has 83 CLI call
+sites across 64 modules, so a spawn-heavy sample only moves 47.3 s → 37.0 s:
+the switch is correct and fast where it applies, and it applies to less of this
+suite than the brief assumed.
+
+**The surprise**: `/home/user` is a host-mapped filesystem here, `/tmp` is local
+disk. `zig build-exe` writes its output in 2.8 s to `/tmp` and **46.6 s** into
+`build/`. The same Zig test, unchanged, with its basetemp under `/tmp`: 43.4 s →
+3.4 s. That is the largest single lever on this machine, and it is a property of
+the mount, not of the code. `tools/bench_suite.py` now defaults
+`--basetemp-root` to `/tmp/polyglot-bench`.
+
+Both switches stay opt-in (`--persistent-workers`, and the cache only turns on
+when `POLYGLOT_TEST_CACHE_DIR` is set, which `conftest.py` does for pytest runs).
+No assertion changed; 188 tests across the two new files, `test_c99_backend.py`
+and `test_f1_cli.py` pass with `-n 2`.

@@ -85,43 +85,37 @@ def find_cc() -> str:
     )
 
 
-def build_c_source(
-    source: str,
-    *,
-    module_name: str = "polyglot_c99",
-    cache_dir: str | Path | None = None,
-    cc: str | None = None,
-    keep_source: bool = True,
-) -> Path:
-    """Compile ``source`` into a shared library and return its path.
+def _test_cache_root() -> Path | None:
+    """The shared cache, when the test runner asked for it.
 
-    The cache key covers the source text, the compiler path and the flags, so a
-    different compiler never reuses another compiler's artifact.
+    ``POLYGLOT_TEST_CACHE_DIR`` is set by the suite; ``POLYGLOT_NO_CACHE`` (the
+    ``--no-cache`` flag) takes it away again so a build somebody suspects can
+    be reproduced for real.
     """
-    compiler = cc or find_cc()
-    # On Darwin the linker stamps the output path into the library as its
-    # `install_name`, and that is what dyld looks for at load time. The file is
-    # built under a temporary name and renamed into the cache, so an
-    # install_name of the temporary path names a file that never exists: a
-    # second translation unit links fine and then aborts on launch. Naming the
-    # library after itself and leaving the directory to `-rpath` is the form
-    # that survives the rename, and matches how ELF records only the soname.
-    shared = ["-shared"]
-    if sys.platform == "darwin":
-        shared.append(f"-Wl,-install_name,@rpath/lib{module_name}.so")
-    flags = ("-std=c99", "-O2", "-fPIC", *shared, "-lm")
-    key = hashlib.sha256(
-        ("\n".join(flags) + "\n" + compiler + "\n" + source).encode()
-    ).hexdigest()[:16]
-    root = Path(cache_dir or Path.home() / ".cache" / "polyglot-c99") / key
-    artifact = root / f"lib{module_name}.so"
-    if artifact.is_file():
-        return artifact
-    root.mkdir(parents=True, exist_ok=True)
-    c_path = root / f"{module_name}.c"
+    root = os.environ.get("POLYGLOT_TEST_CACHE_DIR")
+    if not root:
+        return None
+    if os.environ.get("POLYGLOT_NO_CACHE", "") in {"1", "true", "yes"}:
+        return None
+    return Path(root)
+
+
+def _compile_into(
+    target_dir: Path,
+    *,
+    source: str,
+    compiler: str,
+    flags: tuple[str, ...],
+    module_name: str,
+    keep_source: bool,
+) -> Path:
+    """Write the C file and build ``lib<module>.so`` inside ``target_dir``."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    artifact = target_dir / f"lib{module_name}.so"
+    c_path = target_dir / f"{module_name}.c"
     if keep_source or not c_path.is_file():
         c_path.write_text(source, encoding="utf-8")
-    temporary = root / f".{artifact.name}.{os.getpid()}.tmp"
+    temporary = target_dir / f".{artifact.name}.{os.getpid()}.tmp"
     command = (compiler, *flags, "-o", str(temporary), str(c_path))
     try:
         completed = subprocess.run(
@@ -139,6 +133,83 @@ def build_c_source(
         )
     os.replace(temporary, artifact)
     return artifact
+
+
+def build_c_source(
+    source: str,
+    *,
+    module_name: str = "polyglot_c99",
+    cache_dir: str | Path | None = None,
+    cc: str | None = None,
+    keep_source: bool = True,
+) -> Path:
+    """Compile ``source`` into a shared library and return its path.
+
+    The cache key covers the source text, the compiler path and the flags, so a
+    different compiler never reuses another compiler's artifact.
+
+    Under the test runner (``POLYGLOT_TEST_CACHE_DIR``) the artifact goes
+    through :mod:`tools.test_artifacts` instead, which adds two things this
+    function cannot: the compiler *version* in the key (a rebuilt `cc` at the
+    same path is a different producer) and a hit/miss counter the run reports.
+    A library user keeps the long-standing ``~/.cache/polyglot-c99`` directory.
+    """
+    compiler = cc or find_cc()
+    # On Darwin the linker stamps the output path into the library as its
+    # `install_name`, and that is what dyld looks for at load time. The file is
+    # built under a temporary name and renamed into the cache, so an
+    # install_name of the temporary path names a file that never exists: a
+    # second translation unit links fine and then aborts on launch. Naming the
+    # library after itself and leaving the directory to `-rpath` is the form
+    # that survives the rename, and matches how ELF records only the soname.
+    shared = ["-shared"]
+    if sys.platform == "darwin":
+        shared.append(f"-Wl,-install_name,@rpath/lib{module_name}.so")
+    flags = ("-std=c99", "-O2", "-fPIC", *shared, "-lm")
+
+    test_root = _test_cache_root()
+    if test_root is not None and cache_dir is None:
+        from tools.test_artifacts import build_or_reuse
+
+        entry = build_or_reuse(
+            source=source,
+            backend="c99",
+            kind="so",
+            flags=flags,
+            cc=compiler,
+            extra=f"{module_name}\n{int(bool(keep_source))}",
+            meta={
+                "module": module_name,
+                "compiler": compiler,
+                "flags": list(flags),
+                "source_chars": len(source),
+            },
+            producer=lambda directory: _compile_into(
+                directory,
+                source=source,
+                compiler=compiler,
+                flags=flags,
+                module_name=module_name,
+                keep_source=keep_source,
+            ),
+        )
+        return entry.path
+
+    key = hashlib.sha256(
+        ("\n".join(flags) + "\n" + compiler + "\n" + source).encode()
+    ).hexdigest()[:16]
+    root = Path(cache_dir or Path.home() / ".cache" / "polyglot-c99") / key
+    artifact = root / f"lib{module_name}.so"
+    if artifact.is_file():
+        return artifact
+    return _compile_into(
+        root,
+        source=source,
+        compiler=compiler,
+        flags=flags,
+        module_name=module_name,
+        keep_source=keep_source,
+    )
 
 
 def _wrap(artifact: Path, c_name: str, param_types: list[str], ret_type: str):

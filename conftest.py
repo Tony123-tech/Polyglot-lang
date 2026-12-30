@@ -27,6 +27,38 @@ ensure_root_on_path()
 
 _NATIVE_NS: dict[str, Any] | None = None
 
+
+def pytest_addoption(parser):
+    """The two opt-in speed switches, plus the knob that tunes verification.
+
+    Both default to off so a plain `pytest` behaves exactly as it did before
+    these existed; the point of the pair is to be able to run the same suite
+    twice and compare, which `tools/bench_suite.py` does.
+    """
+    group = parser.getgroup("polyglot suite")
+    group.addoption(
+        "--persistent-workers",
+        action="store_true",
+        default=False,
+        help="serve api.cli cases from one long-lived worker per backend "
+        "instead of spawning an interpreter per case",
+    )
+    group.addoption(
+        "--no-cache",
+        action="store_true",
+        default=False,
+        help="bypass the test artifact cache; every build runs for real",
+    )
+    group.addoption(
+        "--worker-verify",
+        type=int,
+        default=5,
+        metavar="N",
+        help="how many cases per worker are also run as a real spawn and "
+        "compared before the worker is trusted (default: 5)",
+    )
+
+
 # Modules a new contributor can run on a machine with no Rust and no Zig
 # install: the front end (lexing, parsing, AST, spans), type checking,
 # ownership and borrow analysis, the diagnostics code table, the CLI floor,
@@ -108,6 +140,32 @@ TOOLCHAIN_SLOW_MODULES = frozenset(
 
 
 def pytest_configure(config):
+    # The test artifact cache and the worker pool are both opt-in plumbing that
+    # has to exist before the first test runs, so they are set up here rather
+    # than in a fixture: `pytest_configure` runs in every xdist worker too, and
+    # each worker gets its own counters.
+    from tools.test_artifacts import DEFAULT_CACHE_DIR, ENV_CACHE_DIR, ENV_NO_CACHE
+
+    # The directory is set even under --no-cache: without it there is nowhere
+    # for the per-process counters to land, and a bypassed lookup would go
+    # unreported instead of showing up as `N bypassed` in the summary.
+    os.environ.setdefault(ENV_CACHE_DIR, str(DEFAULT_CACHE_DIR))
+    if config.getoption("no_cache"):
+        os.environ[ENV_NO_CACHE] = "1"
+    if config.getoption("persistent_workers"):
+        os.environ["POLYGLOT_WORKER_VERIFY"] = str(config.getoption("worker_verify"))
+        from tools.test_workers import install
+
+        install()
+
+    # Counters live in the process that did the work, and under xdist that is a
+    # worker, not the controller. Each process drops a file at session end and
+    # the controller sums them, so a run's hit rate is inspectable afterwards
+    # instead of being a number only the (empty) controller ever saw.
+    metrics_dir = Path(os.environ[ENV_CACHE_DIR]) / "metrics"
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        shutil.rmtree(metrics_dir, ignore_errors=True)
+
     # --basetemp points inside build/, so the test trees sit next to the work
     # that produced them. pytest creates the leaf directory but not its parent,
     # so a bare `pytest` on a fresh clone would fail with FileNotFoundError.
@@ -274,3 +332,61 @@ def native_backend():
     from backends import get_backend
 
     return get_backend("native", trusted=True)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Leave this process's counters where the controller can total them."""
+    from tools.test_artifacts import dump_metrics as dump_cache
+    from tools.test_workers import dump_metrics as dump_workers
+
+    root = os.environ.get("POLYGLOT_TEST_CACHE_DIR")
+    if not root:
+        return
+    directory = Path(root) / "metrics"
+    pid = os.getpid()
+    dump_cache(directory / f"cache-metrics-{pid}.json")
+    dump_workers(directory / f"metrics-{pid}.json")
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """Report what the cache and the workers actually did.
+
+    The totals come from the per-process files rather than from this process's
+    own counters: under xdist the work happens in the workers, and reading a
+    controller-only counter would print a row of zeros for a run that used the
+    switches heavily. Printed only when something happened, always as counts.
+    """
+    from tools.test_artifacts import collect_metrics as collect_cache
+    from tools.test_workers import collect_metrics as collect_workers
+
+    root = os.environ.get("POLYGLOT_TEST_CACHE_DIR")
+    directory = Path(root) / "metrics" if root else Path("build") / "metrics"
+    cache = collect_cache(directory)
+    workers = collect_workers(directory)
+    if not (cache["hits"] or cache["misses"] or cache["bypassed"] or workers["requests"]):
+        return
+
+    terminalreporter.write_sep("-", "polyglot suite: cache and workers")
+    terminalreporter.write_line(
+        "artifact cache: "
+        f"{cache['hits']:.0f} hit, {cache['misses']:.0f} miss, "
+        f"{cache['failures']:.0f} failed, {cache['bypassed']:.0f} bypassed "
+        f"(hit rate {cache['hit_rate']:.1%}); "
+        f"build {cache['build_ms'] / 1000:.1f}s, reuse {cache['hit_ms'] / 1000:.2f}s"
+    )
+    terminalreporter.write_line(
+        "workers: "
+        f"{workers['requests']} request, {workers['served']} served, "
+        f"{workers['spawned']} spawned, {workers['reuse']} reused, "
+        f"{workers['restarted']} restarted, {workers['fallbacks']} fell back, "
+        f"{workers['verified']} verified, {workers['mismatches']} mismatch "
+        f"({workers['processes']} counter files)"
+    )
+
+
+def pytest_unconfigure(config):
+    """Stop the workers; leave the environment as it was found."""
+    if config.getoption("persistent_workers"):
+        from tools.test_workers import uninstall
+
+        uninstall()
