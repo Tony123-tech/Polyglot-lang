@@ -377,7 +377,13 @@ def _zig_format(template: str, types: list) -> str:
             spec = template[index + 1 : close]
             index = close + 1
             if spec not in {"", "?"}:
-                out.append("{" + spec + "}")
+                # Polyglot zero-padded width specs (`{:04X}`, `{:02x}`) map to
+                # Zig's alignment/width spelling (`{X:0>4}`, `{x:0>2}`).
+                m = re.fullmatch(r":?0(\d+)([xXd])", spec)
+                if m:
+                    out.append(f"{{{m.group(2)}:0>{m.group(1)}}}")
+                else:
+                    out.append("{" + spec + "}")
                 continue
             kind = next(pending, "i64")
             out.append("{any}" if spec == "?" else _ZIG_SPECS.get(kind, "{any}"))
@@ -437,6 +443,27 @@ def _referenced_names(body: object) -> set[str]:
         inner = getattr(node, "inner", None)
         if inner is not None and getattr(inner, "name", None):
             names.add(inner.name)
+        for value in getattr(node, "__dict__", {}).values():
+            _collect_children(value, stack, seen)
+    return names
+
+
+def _mutated_names(body: object) -> set[str]:
+    """Names that are assigned to anywhere inside *body*."""
+    names: set[str] = set()
+    stack: list[object] = [body]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, (Assign, CompoundAssign)):
+            target = getattr(node, "target", None)
+            while isinstance(target, (Index, Field)):
+                target = getattr(target, "receiver", None)
+            if isinstance(target, Ident):
+                names.add(target.name)
         for value in getattr(node, "__dict__", {}).values():
             _collect_children(value, stack, seen)
     return names
@@ -512,6 +539,14 @@ class ZigCodegen:
         self._generator_name = "g"
         #: The state machine currently lowering a generator body, if any.
         self._sm_machine: _GeneratorMachine | None = None
+        #: Error payloads are stored in module globals keyed by their Zig type.
+        self._err_globals: dict[str, str] = {}
+        self._err_global_order: list[str] = []
+        self._current_err_type: str | None = None
+        self._local_result_err: dict[str, str] = {}
+        self._fn_result_err_types: dict[str, str] = {}
+        self._method_result_err_types: dict[tuple[str, str], str] = {}
+        self._fn_used_names: set[str] = set()
 
     # ------------------------------------------------------------------
     # Low-level emission
@@ -657,6 +692,61 @@ class ZigCodegen:
             rows.append((name, ztype))
         return rows
 
+    def _result_error_zig(self, ty: Any) -> str | None:
+        if isinstance(ty, TypeName) and ty.name == "Result" and len(ty.args) == 2:
+            return self._zig_type(ty.args[1])
+        if isinstance(ty, TypeRef):
+            return self._result_error_zig(ty.inner)
+        return None
+
+    def _error_global(self, ztype: str | None) -> str | None:
+        if not ztype or ztype in {"PillarError", "anytype", "void"}:
+            return None
+        if ztype not in self._err_globals:
+            name = "_pg_err_" + re.sub(r"[^A-Za-z0-9]", "_", ztype)
+            self._err_globals[ztype] = name
+            self._err_global_order.append(ztype)
+        return self._err_globals[ztype]
+
+    def _expr_result_err(self, expr: Any) -> str | None:
+        if isinstance(expr, Paren):
+            return self._expr_result_err(expr.inner)
+        if isinstance(expr, Ident):
+            return self._local_result_err.get(expr.name)
+        if isinstance(expr, Closure):
+            return self._result_error_zig(expr.ret) if expr.ret is not None else None
+        if isinstance(expr, Call):
+            func = expr.func
+            if isinstance(func, MethodCall):
+                return self._expr_result_err(func)
+            if isinstance(func, Ident):
+                if func.name in self._local_result_err:
+                    return self._local_result_err[func.name]
+                return self._fn_result_err_types.get(func.name)
+            if isinstance(func, AstPath):
+                segs = func.segments
+                if len(segs) == 2:
+                    hit = self._method_result_err_types.get((segs[0], segs[-1]))
+                    if hit:
+                        return hit
+                return self._fn_result_err_types.get(segs[-1])
+            if isinstance(func, Field) and isinstance(func.receiver, Ident):
+                hit = self._method_result_err_types.get((func.receiver.name, func.name))
+                if hit:
+                    return hit
+                return self._fn_result_err_types.get(func.name)
+            return None
+        if isinstance(expr, MethodCall):
+            if expr.method == "clone":
+                return self._expr_result_err(expr.receiver)
+            owner = self._infer_type(expr.receiver)
+            owner = owner.lstrip("*").removeprefix("const ").strip()
+            hit = self._method_result_err_types.get((owner, expr.method))
+            if hit:
+                return hit
+            return self._fn_result_err_types.get(expr.method)
+        return None
+
     # ------------------------------------------------------------------
     # Inference helpers
     # ------------------------------------------------------------------
@@ -683,6 +773,8 @@ class ZigCodegen:
                     return ztype
             lookup = expr.name
             if lookup == "self" and getattr(self, "_self_type", None):
+                if "self" in self._locals:
+                    return self._locals["self"]
                 return self._self_type
             if lookup not in self._locals:
                 # alias-aware lookup for renamed locals
@@ -752,7 +844,7 @@ class ZigCodegen:
         if isinstance(expr, MethodCall) and expr.method == "len":
             return "i64"
         if isinstance(expr, MethodCall) and expr.method == "clone":
-            return self._infer_type(expr.receiver)
+            return self._infer_type(expr.receiver).lstrip("*").removeprefix("const ").strip()
         if isinstance(expr, MethodCall) and expr.method == "first_tool_call" and not expr.args:
             return "?ToolCall"
         if isinstance(expr, MethodCall) and expr.method == "unwrap" and not expr.args:
@@ -762,6 +854,8 @@ class ZigCodegen:
             if "!" in rt:
                 return rt.split("!", 1)[-1].strip()
             return rt
+        if isinstance(expr, MethodCall) and expr.method == "unwrap_err" and not expr.args:
+            return self._expr_result_err(expr.receiver) or "i64"
         if isinstance(expr, MethodCall) and expr.method == "chars" and not expr.args:
             return "PolyVec(u21)"
         if isinstance(expr, MethodCall) and expr.method == "to_string":
@@ -982,6 +1076,26 @@ class ZigCodegen:
         self._reject_thread_layer(program)
         self._reject_lane_layer(program)
         self._reject_pin_layer(program)
+        # Zig has no nested functions: hoist any `fn` declared inside a body to
+        # module scope so calls to it resolve.
+        _seen_fn_names = {
+            getattr(item, "name", None)
+            for item in program.items
+            if isinstance(item, FnDecl)
+        }
+        _nested_fns: list[Any] = []
+        for _item in list(program.items):
+            if isinstance(_item, FnDecl) and _item.body is not None:
+                for _node in _walk_ast(_item.body):
+                    if (
+                        isinstance(_node, FnDecl)
+                        and _node is not _item
+                        and _node.name not in _seen_fn_names
+                    ):
+                        _seen_fn_names.add(_node.name)
+                        _nested_fns.append(_node)
+        if _nested_fns:
+            program.items = list(program.items) + _nested_fns
         self.lines = []
         self.exported_fns = []
         self._helpers = []
@@ -1016,6 +1130,12 @@ class ZigCodegen:
         self._closure_fns = []
         self._closure_types = {}
         self._impls = []
+        self._err_globals = {}
+        self._err_global_order = []
+        self._current_err_type = None
+        self._local_result_err = {}
+        self._fn_result_err_types = {}
+        self._method_result_err_types = {}
 
         self._scan(program)
         for item in program.items:
@@ -1097,6 +1217,12 @@ class ZigCodegen:
             count, scalar = _vector_shape(ztype) or (0, "f64")
             self.emit(f"const {name} = extern struct {{ v: [{count}]{scalar} }};\n")
 
+        if self._err_global_order:
+            self.emit()
+            for ztype in self._err_global_order:
+                gname = self._err_globals[ztype]
+                init = '""' if ztype == "[]const u8" else "undefined"
+                self.emit(f"var {gname}: {ztype} = {init};")
         self._emit_cabi_shims()
         return "\n".join(self.lines)
 
@@ -1109,6 +1235,9 @@ class ZigCodegen:
                         generic.name for generic in item.generics
                     ]
                 self._fn_returns[item.name] = self._zig_type(item.ret)
+                _fn_err = self._result_error_zig(item.ret)
+                if _fn_err:
+                    self._fn_result_err_types[item.name] = _fn_err
                 self._fn_params[item.name] = [
                     self._zig_type(p.ty) if p.ty else "anytype" for p in item.params
                 ]
@@ -1176,6 +1305,9 @@ class ZigCodegen:
                         )
                         self._fn_returns[member.name] = self._zig_type(member.ret)
                         self._method_returns[(owner, member.name)] = self._zig_type(member.ret)
+                        _m_err = self._result_error_zig(member.ret)
+                        if _m_err:
+                            self._method_result_err_types[(owner, member.name)] = _m_err
                         self._impl_fns.append((owner, member))
             elif isinstance(item, UseDecl):
                 # `use std::mem;` is already covered by the std import.
@@ -1925,9 +2057,14 @@ fn PolyVec(comptime T: type) type {
             return self._emit_generator_fn(fn)
         self._self_type = owner
         self._fn_body = fn.body
+        self._fn_used_names = (
+            _referenced_names(fn.body) if fn.body is not None else set()
+        )
         params = self._params(fn)
         ret = self._zig_type(fn.ret)
         self._current_ret = ret
+        previous_err_type = self._current_err_type
+        self._current_err_type = self._result_error_zig(fn.ret)
         original_params = list(params)
         self._name_aliases = {}
         safe_params: list[tuple[str, str]] = []
@@ -1943,6 +2080,15 @@ fn PolyVec(comptime T: type) type {
         self._locals = {
             name: ztype for name, ztype in original_params if ztype not in {"anytype"}
         }
+        self._local_result_err = {}
+        for (pname, _pztype), param in zip(original_params, fn.params):
+            pty = param.ty
+            if isinstance(pty, TypeFn) and pty.ret is not None:
+                p_err = self._result_error_zig(pty.ret)
+            else:
+                p_err = self._result_error_zig(pty)
+            if p_err:
+                self._local_result_err[pname] = p_err
         self._allocator_name = next(
             (name for name, ztype in params if ztype == "std.mem.Allocator"),
             None,
@@ -2001,6 +2147,7 @@ fn PolyVec(comptime T: type) type {
         self.indent -= 1
         self.emit("}\n")
         self.exported_fns.append((fn.name, params, ret, owner is not None))
+        self._current_err_type = previous_err_type
 
     def _emit_generator_fn(self, fn: FnDecl) -> None:
         """Emit an `Iterator<T>` function as a resumable state machine.
@@ -2158,6 +2305,7 @@ fn PolyVec(comptime T: type) type {
     ) -> None:
         saved_locals = dict(self._locals)
         saved_aliases = dict(self._name_aliases)
+        saved_local_err = dict(self._local_result_err)
         for statement in block.stmts:
             self._emit_stmt(statement)
         if block.tail is not None:
@@ -2182,6 +2330,7 @@ fn PolyVec(comptime T: type) type {
             self.emit(f"break :{label} {{}};")
         self._locals = saved_locals
         self._name_aliases = saved_aliases
+        self._local_result_err = saved_local_err
 
     def _emit_stmt(self, statement: Any) -> None:
         if isinstance(statement, CatchBlock):
@@ -2276,6 +2425,7 @@ fn PolyVec(comptime T: type) type {
             inferred_value = self._infer_type(statement.value)
             if inferred_value != "void":
                 annotation = f": {inferred_value}"
+
         if isinstance(pattern, (PatTuple, PatStruct)):
             tuple_pattern = self._emit_pattern(pattern, binding=True)
             self.emit(f"{keyword} {tuple_pattern}{annotation} = {value};")
@@ -2283,7 +2433,16 @@ fn PolyVec(comptime T: type) type {
             self.emit(f"{keyword} {safe_name}{annotation} = {value};")
         inferred = ztype if ztype is not None else self._infer_type(statement.value)
         self._locals[name] = inferred
-        if name in {"detail", "reason"} and not statement.mutable:
+        _value_err_type = self._expr_result_err(statement.value)
+        if _value_err_type:
+            self._local_result_err[name] = _value_err_type
+        else:
+            self._local_result_err.pop(name, None)
+        if (
+            not statement.mutable
+            and name not in {"_", ""}
+            and name not in self._fn_used_names
+        ):
             self.emit(f"_ = {safe_name};")
         if inferred == "*PgGen":
             elem = None
@@ -2551,8 +2710,14 @@ fn PolyVec(comptime T: type) type {
         params = list(closure.params or ())
         saved_locals = self._locals
         saved_ret = self._current_ret
+        saved_err_type = self._current_err_type
+        saved_local_err = self._local_result_err
         rendered = []
         self._locals = {}
+        self._local_result_err = {}
+        self._fn_used_names = (
+            _referenced_names(closure.body) if closure.body is not None else set()
+        )
         self._name_aliases = {}
         for pattern, ty in params:
             bind = (
@@ -2564,6 +2729,9 @@ fn PolyVec(comptime T: type) type {
             rendered.append(f"{bind}: {ztype}")
             self._locals[bind] = ztype
         self._current_ret = self._closure_types.get(name, "i64")
+        self._current_err_type = (
+            self._result_error_zig(closure.ret) if closure.ret is not None else None
+        )
         self.emit(f"fn {name}({', '.join(rendered)}) {self._current_ret} {{")
         self.indent += 1
         body = closure.body
@@ -2575,6 +2743,8 @@ fn PolyVec(comptime T: type) type {
         self.emit("}\n")
         self._locals = saved_locals
         self._current_ret = saved_ret
+        self._current_err_type = saved_err_type
+        self._local_result_err = saved_local_err
 
     @staticmethod
     def _is_new_call(value: Any) -> bool:
@@ -3251,7 +3421,12 @@ fn PolyVec(comptime T: type) type {
         if isinstance(expr, ResultOk):
             return self._emit_expr(expr.value)
         if isinstance(expr, ResultErr):
-            return _error_expr(expr.value, None)
+            code = _error_expr(expr.value, None)
+            err_global = self._error_global(self._current_err_type)
+            if err_global is not None:
+                payload = self._emit_expr(expr.value)
+                return f"blk: {{ {err_global} = {payload}; break :blk {code}; }}"
+            return code
         if isinstance(expr, MacroCall):
             return self._emit_macro(expr)
         if isinstance(expr, Closure):
@@ -3638,7 +3813,7 @@ fn PolyVec(comptime T: type) type {
         if receiver_type.startswith("PolyVec("):
             return self._emit_vec_method(receiver, expr, args)
         method = expr.method
-        owner = receiver_type.lstrip("*").strip()
+        owner = receiver_type.lstrip("*").removeprefix("const ").strip()
         method_fn = self._method_names.get((owner, method))
         if method_fn is not None:
             needs_ptr = bool(self._method_self_pointer.get((owner, method)))
@@ -3662,11 +3837,24 @@ fn PolyVec(comptime T: type) type {
             if method == "clone":
                 return receiver
         if method in {"to_string", "clone", "as_str", "as_bytes"}:
+            if (
+                method == "clone"
+                and receiver_type.startswith("*")
+                and "fn" not in receiver_type
+            ):
+                return f"({receiver}).*"
             return receiver
         if method == "unwrap":
             if "!" in receiver_type and not receiver_type.startswith("?"):
                 return f"({receiver}) catch unreachable"
             return f"({receiver}).?"
+        if method == "unwrap_err":
+            err_global = self._error_global(self._expr_result_err(expr.receiver))
+            if err_global is not None:
+                return f"(if ({receiver}) |_| unreachable else |_| {err_global})"
+            if "!" in receiver_type and not receiver_type.startswith("?"):
+                return f"(({receiver}) catch |e| e)"
+            return receiver
         if method == "unwrap_or":
             if receiver_type.startswith("?"):
                 return f"(({receiver}) orelse ({args}))"
@@ -4345,9 +4533,19 @@ fn PolyVec(comptime T: type) type {
             if isinstance(some_arm.body, Block)
             else self._emit_expr(some_arm.body)
         )
+        is_result = not subject_type.startswith("?") and "!" in subject_type
+        err_type = self._expr_result_err(expr.scrutinee) if is_result else None
+        err_global = self._error_global(err_type) if err_type else None
         if err_arm is not None:
             saved_err_locals = dict(self._locals)
-            self._register_pattern_bindings(err_arm.pattern, subject_type, self._locals)
+            bind_subject = err_type if (is_result and err_type) else subject_type
+            self._register_pattern_bindings(err_arm.pattern, bind_subject, self._locals)
+            if is_result and err_type:
+                epat = err_arm.pattern
+                if isinstance(epat, PatEnum) and epat.args:
+                    arg0 = epat.args[0]
+                    if isinstance(arg0, (PatIdent, PatBinding)) and arg0.name not in {"_", ""}:
+                        self._locals[arg0.name] = err_type
         else_value = (
             self._render_block_expr(else_arm.body)
             if else_arm is not None and isinstance(else_arm.body, Block)
@@ -4367,6 +4565,13 @@ fn PolyVec(comptime T: type) type {
                 arg0 = epat.args[0]
                 if isinstance(arg0, (PatIdent, PatBinding)) and arg0.name not in {"_", ""}:
                     err_capture = arg0.name
+        if err_global is not None and err_capture != "_":
+            label = self._next_label("blk")
+            wrapped = (
+                f"{label}: {{ const {err_capture} = {err_global}; "
+                f"break :{label} ({else_value}); }}"
+            )
+            return f"if ({subject}) |{capture}| {then_value} else |_| {wrapped}"
         if err_capture != "_":
             return f"if ({subject}) |{capture}| {then_value} else |{err_capture}| {else_value}"
         return f"if ({subject}) |{capture}| {then_value} else |_| {else_value}"

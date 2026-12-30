@@ -125,6 +125,26 @@ def _run(tmp_path: Path, body: str, prelude: str = "", backend: str | None = Non
         if backend != "python":
             import pytest
 
+            verbose = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "api.cli",
+                    "run",
+                    str(path),
+                    "--backend",
+                    backend,
+                    "--verbose",
+                ],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            vdetail = (verbose.stderr or verbose.stdout).strip()
+            if vdetail:
+                detail = vdetail
             pytest.skip(f"{backend}: {detail}")
         assert False, detail
     lines = done.stdout.splitlines()
