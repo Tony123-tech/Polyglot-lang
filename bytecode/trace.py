@@ -118,6 +118,20 @@ OP_LABELS: dict[str, str | None] = {
     "HASH_KEYS": "bc:map:method",
     "HASH_VALUES": "bc:map:method",
     "HASH_CLONE": "bc:map:method",
+    "OPT_IS_SOME": "bc:option:predicate",
+    "OPT_IS_NONE": "bc:option:predicate",
+    "OPT_UNWRAP": "bc:option:unwrap",
+    "OPT_UNWRAP_OR": "bc:option:unwrap",
+    "OPT_MAP": "bc:option:map",
+    "OPT_OK_OR": "bc:option:ok_or",
+    "RES_IS_OK": "bc:result:predicate",
+    "RES_IS_ERR": "bc:result:predicate",
+    "RES_UNWRAP": "bc:result:unwrap",
+    "RES_UNWRAP_OR": "bc:result:unwrap",
+    "RES_MAP": "bc:result:map",
+    "RES_EXPECT": "bc:result:expect",
+    "RES_OK": "bc:result:convert",
+    "RES_ERR": "bc:result:convert",
     # Bookkeeping: reaching it says nothing about which construct a case
     # covered, so it is recorded as *known and not a construct* (``None``) rather
     # than left out.  Leaving it out would make the ``bc:op:`` catch-all fire on

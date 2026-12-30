@@ -62,7 +62,7 @@ __all__ = [
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 11"
+PHASE = "phase 13"
 
 
 class VMError(RuntimeError):
@@ -1513,6 +1513,155 @@ def _some(value: Any) -> EnumVal:
     if value is _MISSING:
         return EnumVal("Option", "None", ())
     return EnumVal("Option", "Some", (value,))
+
+
+def _need_option(value: Any, what: str) -> EnumVal:
+    if not isinstance(value, EnumVal) or value.ty != "Option":
+        raise VMError(f"`{what}` on a {type(value).__name__} value, not an Option")
+    return value
+
+
+def _need_result(value: Any, what: str) -> EnumVal:
+    if not isinstance(value, EnumVal) or value.ty != "Result":
+        raise VMError(f"`{what}` on a {type(value).__name__} value, not a Result")
+    return value
+
+
+def _opt_args(frame: Frame, argc: int) -> list[Any]:
+    """Pop ``argc`` arguments in source order, leaving the receiver on top."""
+    return [frame.pop() for _ in range(argc)][::-1]
+
+
+@op("OPT_IS_SOME")
+def _opt_is_some(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`o.is_some()`: the reference answers a bool, not the value."""
+    frame.push(_need_option(frame.pop(), "is_some").variant == "Some")
+
+
+@op("OPT_IS_NONE")
+def _opt_is_none(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(_need_option(frame.pop(), "is_none").variant == "None")
+
+
+@op("OPT_UNWRAP")
+def _opt_unwrap(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`o.unwrap()`: the payload, or the reference's own refusal.
+
+    The reference raises ``ValueError`` with this message; the VM raises its own
+    error class with the same text, which is the difference the docs record.
+    """
+    value = _need_option(frame.pop(), "unwrap")
+    if value.variant == "None":
+        raise VMError("called `Option::unwrap()` on a `None` value")
+    frame.push(value.payload[0])
+
+
+@op("OPT_UNWRAP_OR")
+def _opt_unwrap_or(frame: Frame, vm: VM, instr: Instr) -> None:
+    (default,) = _opt_args(frame, 1)
+    value = _need_option(frame.pop(), "unwrap_or")
+    frame.push(default if value.variant == "None" else value.payload[0])
+
+
+@op("OPT_MAP")
+def _opt_map(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`o.map(f)`: `f` runs only on `Some`, and the answer is an Option again.
+
+    The call goes through :meth:`VM.call_value`, which starts a frame of its
+    own.  That is one Python frame per *nested* `map`, not per call: a program
+    with `o.map(f).map(g)` nests twice, and the frame list the VM drives for
+    ordinary calls is untouched.
+    """
+    (fn,) = _opt_args(frame, 1)
+    value = _need_option(frame.pop(), "map")
+    if value.variant == "None":
+        frame.push(vm.heap.alloc(EnumVal("Option", "None", ())))
+        return
+    frame.push(vm.heap.alloc(_some(vm.call_value(fn, value.payload[0]))))
+
+
+@op("OPT_OK_OR")
+def _opt_ok_or(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`o.ok_or(e)`: `Some(v)` becomes `Ok(v)`, `None` becomes `Err(e)`."""
+    (error,) = _opt_args(frame, 1)
+    value = _need_option(frame.pop(), "ok_or")
+    if value.variant == "None":
+        frame.push(vm.heap.alloc(EnumVal("Result", "Err", (error,))))
+        return
+    frame.push(vm.heap.alloc(EnumVal("Result", "Ok", (value.payload[0],))))
+
+
+@op("RES_IS_OK")
+def _res_is_ok(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(_need_result(frame.pop(), "is_ok").variant == "Ok")
+
+
+@op("RES_IS_ERR")
+def _res_is_err(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(_need_result(frame.pop(), "is_err").variant == "Err")
+
+
+@op("RES_UNWRAP")
+def _res_unwrap(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`r.unwrap()`: the Ok payload, or the reference's message for an Err."""
+    value = _need_result(frame.pop(), "unwrap")
+    if value.variant == "Err":
+        raise VMError(
+            "called `Result::unwrap()` on an `Err` value: "
+            f"{_render_payload(value.payload[0])}"
+        )
+    frame.push(value.payload[0])
+
+
+@op("RES_UNWRAP_OR")
+def _res_unwrap_or(frame: Frame, vm: VM, instr: Instr) -> None:
+    (default,) = _opt_args(frame, 1)
+    value = _need_result(frame.pop(), "unwrap_or")
+    frame.push(default if value.variant == "Err" else value.payload[0])
+
+
+@op("RES_MAP")
+def _res_map(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`r.map(f)`: `f` runs on the Ok payload only; an Err passes through."""
+    (fn,) = _opt_args(frame, 1)
+    value = _need_result(frame.pop(), "map")
+    if value.variant == "Err":
+        frame.push(value)
+        return
+    frame.push(
+        vm.heap.alloc(EnumVal("Result", "Ok", (vm.call_value(fn, value.payload[0]),)))
+    )
+
+
+@op("RES_EXPECT")
+def _res_expect(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`r.expect(message)`: the payload, or `"<message>: <err>"` like the
+    reference's `RuntimeError`."""
+    (message,) = _opt_args(frame, 1)
+    value = _need_result(frame.pop(), "expect")
+    if value.variant == "Err":
+        raise VMError(f"{message}: {_render_payload(value.payload[0])}")
+    frame.push(value.payload[0])
+
+
+@op("RES_OK")
+def _res_ok(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`r.ok()`: the Ok payload as `Some`, an Err as `None`."""
+    value = _need_result(frame.pop(), "ok")
+    if value.variant == "Err":
+        frame.push(vm.heap.alloc(EnumVal("Option", "None", ())))
+        return
+    frame.push(vm.heap.alloc(_some(value.payload[0])))
+
+
+@op("RES_ERR")
+def _res_err(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`r.err()`: the error payload as `Some`, an Ok as `None`."""
+    value = _need_result(frame.pop(), "err")
+    if value.variant == "Ok":
+        frame.push(vm.heap.alloc(EnumVal("Option", "None", ())))
+        return
+    frame.push(vm.heap.alloc(_some(value.payload[0])))
 
 
 @op("DQ_PUSH_BACK")

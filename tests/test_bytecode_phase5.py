@@ -139,6 +139,25 @@ CORPUS = {
         "  n + len(ks)\n"
         "}"
     ),
+    "wrappers": (
+        "fn main() -> i64 {\n"
+        "  let a: Option<i64> = Some(3);\n"
+        "  let b: Option<i64> = None;\n"
+        "  let some = a.is_some();\n"
+        "  let none = b.is_none();\n"
+        "  let one = a.unwrap();\n"
+        "  let two = a.map(|x| x + 1).unwrap();\n"
+        "  let r: Result<i64, String> = a.ok_or(\"g\");\n"
+        "  let good = r.is_ok();\n"
+        "  let bad = b.ok_or(\"e\").is_err();\n"
+        "  let three = r.unwrap();\n"
+        "  let four = r.map(|x| x * 2).unwrap();\n"
+        "  let five = r.expect(\"boom\");\n"
+        "  let back = r.ok();\n"
+        "  let why = r.err();\n"
+        "  one + two + three + four + five\n"
+        "}"
+    ),
     "host": (
         "fn main() -> i64 {\n"
         "  let f = __time_now_ms;\n"

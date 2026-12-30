@@ -55,6 +55,7 @@ message, so an unsupported program fails at lower time and never half-runs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable
 
 from backends.errors import HOST_CALL_ARITIES, check_host_call_arity
@@ -167,6 +168,114 @@ _MAP_OPS = {
     "values": "HASH_VALUES",
     "clone": "HASH_CLONE",
 }
+
+#: Methods this phase implements on an `Option<T>` receiver.  `expect` is not
+#: one of them: the reference refuses it by name ("`expect` is not a member of
+#: `Option`"), so a lane that answered it would disagree about what runs.
+OPTION_METHODS: dict[str, int] = {
+    "is_some": 0,
+    "is_none": 0,
+    "unwrap": 0,
+    "unwrap_or": 1,
+    "map": 1,
+    "ok_or": 1,
+}
+
+_OPT_OPS = {
+    "is_some": "OPT_IS_SOME",
+    "is_none": "OPT_IS_NONE",
+    "unwrap": "OPT_UNWRAP",
+    "unwrap_or": "OPT_UNWRAP_OR",
+    "map": "OPT_MAP",
+    "ok_or": "OPT_OK_OR",
+}
+
+#: Methods this phase implements on a `Result<T, E>` receiver.
+RESULT_METHODS: dict[str, int] = {
+    "is_ok": 0,
+    "is_err": 0,
+    "unwrap": 0,
+    "unwrap_or": 1,
+    "map": 1,
+    "expect": 1,
+    "ok": 0,
+    "err": 0,
+}
+
+_RES_OPS = {
+    "is_ok": "RES_IS_OK",
+    "is_err": "RES_IS_ERR",
+    "unwrap": "RES_UNWRAP",
+    "unwrap_or": "RES_UNWRAP_OR",
+    "map": "RES_MAP",
+    "expect": "RES_EXPECT",
+    "ok": "RES_OK",
+    "err": "RES_ERR",
+}
+
+
+#: What a method answers, as far as a *chain* needs to know: a wrapper's name.
+#: Anything absent answers a plain value, which has no methods of its own.
+_METHOD_RESULT = {
+    "OPT_MAP": "option",
+    "OPT_OK_OR": "result",
+    "RES_MAP": "result",
+    "RES_OK": "option",
+    "RES_ERR": "option",
+}
+
+#: Spellings used to hand a chain's kind back into the tables above.
+_WRAPPER_SPELLING = {"option": "Option<i64>", "result": "Result<i64, String>"}
+
+
+def _option_kind(ty: Any) -> str:
+    """``"option"``, ``"result"``, or ``""`` — which wrapper a declared type is.
+
+    The type pass answers these two as ``kind`` ``opt``/``result`` with an empty
+    ``name``, which is why both fields are read: a check on the name alone sees
+    nothing at all for `Some(3)`.
+    """
+    if ty is None:
+        return ""
+    kind = getattr(ty, "kind", "") or ""
+    if kind == "opt":
+        return "option"
+    if kind == "result":
+        return "result"
+    name = (getattr(ty, "name", "") or "").split("<", 1)[0]
+    return {"Option": "option", "Result": "result"}.get(name, "")
+
+
+def _declared_ty(text: str) -> Any:
+    """A `Ty`-shaped stand-in built from a declaration's spelling.
+
+    Only the tables in this module read it (``_is_vec_type``, ``_container_kind``,
+    ``_option_kind``, the integer width checks), and each of them needs ``name``
+    and, for an integer spelling, ``bits``/``signed``.  Keeping the stand-in
+    narrow is deliberate: a value that pretended to be a fully resolved type
+    would invite code to trust fields nobody filled in.
+    """
+    base = text.split("<", 1)[0].strip()
+    narrow = {
+        "i8": (8, True),
+        "i16": (16, True),
+        "i32": (32, True),
+        "u8": (8, False),
+        "u16": (16, False),
+        "u32": (32, False),
+    }.get(base)
+    bits, signed = narrow if narrow is not None else (None, True)
+    return SimpleNamespace(
+        name=text,
+        kind=base,
+        args=(),
+        bits=bits,
+        signed=signed,
+        wraps=narrow is not None,
+        int_spelling=base,
+        unit=None,
+    )
+
 
 
 def _generic_args(ty: Any) -> list[str]:
@@ -557,6 +666,11 @@ def lower_module(module: irl.Module) -> Program:
             out,
             name=fn.name,
             params=[(param.name, bool(param.mutable)) for param in fn.params],
+            param_types={
+                param.name: param.ty.text
+                for param in fn.params
+                if getattr(param, "ty", None) is not None
+            },
             body=fn.body,
             ret=fn.ret.text if fn.ret is not None else "",
         ).lower()
@@ -569,6 +683,11 @@ class _Scope:
 
     id: int = 0
     bindings: dict[str, tuple[int, bool, bool]] = field(default_factory=dict)
+    #: name -> the type the source *declared* for that binding.  The shared IR
+    #: leaves ``EVar.ty`` empty for most reads, so a method call has to ask the
+    #: binding what it was declared as; without this, `o.unwrap()` and
+    #: `v.push(x)` look identical to the lowerer.
+    types: dict[str, str] = field(default_factory=dict)
     #: Which kinds of deferred statement were registered here ("defer",
     #: "errdefer").  A scope with none emits no exit code at all.
     kinds: set[str] = field(default_factory=set)
@@ -596,12 +715,16 @@ class _FnLowerer:
         params: list[tuple[str, bool]],
         body: irl.Node | None,
         ret: str = "",
+        param_types: dict[str, str] | None = None,
         captures: list[UpvalueSpec] | None = None,
         capture_mutable: dict[str, bool] | None = None,
     ) -> None:
         self.program = program
         self.name = name
         self.params_in = params
+        #: name -> the spelling the parameter declared, for `p.method()` inside
+        #: the body: the IR does not annotate the read.
+        self.param_types_in = dict(param_types or {})
         self.body = body
         self.ret = ret
         captures = list(captures or [])
@@ -643,6 +766,7 @@ class _FnLowerer:
         self.push_scope()
         for name, mutable in self.params_in:
             slot, boxed = self._declare(name, mutable=mutable)
+            self.record_type(name, self.param_types_in.get(name, ""))
             if boxed:
                 # The frame boxes the argument on entry (``Function.boxed_params``);
                 # boxing in the prologue instead would work too, but then every
@@ -718,6 +842,70 @@ class _FnLowerer:
             if name in scope.bindings:
                 return scope.bindings[name]
         return None
+
+    def record_type(self, name: str, text: str) -> None:
+        """Remember what a binding was *declared* as, for its method calls."""
+        if not text:
+            return
+        for scope in reversed(self.scopes):
+            if name in scope.bindings:
+                scope.types[name] = text
+                return
+        if self.scopes:
+            self.scopes[-1].types[name] = text
+
+    def declared_type(self, name: str) -> str:
+        """The spelling a binding was declared with, or ``""`` when unknown."""
+        for scope in reversed(self.scopes):
+            text = scope.types.get(name)
+            if text is not None:
+                return text
+            if name in scope.bindings:
+                return ""
+        return ""
+
+    def method_result_kind(self, expr: irl.EMethod) -> str:
+        """``"option"``/``"result"``/``""`` — what a call answers.
+
+        Read off the receiver's kind and the table entry, so a *chain* resolves:
+        `a.map(|x| x).unwrap()` asks `unwrap` on a call whose answer is the
+        wrapper again, which is the only way the type pass's ``?`` is answered
+        here.  A call this backend would refuse anyway answers ``""``.
+        """
+        base = self.receiver_ty(expr)
+        kind = _option_kind(base)
+        if kind == "option":
+            return _METHOD_RESULT.get(_OPT_OPS.get(expr.method, ""), "")
+        if kind == "result":
+            return _METHOD_RESULT.get(_RES_OPS.get(expr.method, ""), "")
+        return ""
+
+    def receiver_ty(self, expr: irl.EMethod) -> Any:
+        """The receiver's type: the annotated one, else the declared spelling.
+
+        The type pass leaves ``EVar.ty`` empty for most reads, describes an
+        `Option`/`Result` by ``kind`` alone, and answers ``?`` for a method call,
+        so the declaration and the chain are the only places that say which
+        method table a call belongs to.
+        """
+        ty = expr.receiver.ty
+        if (
+            _is_vec_type(ty)
+            or _container_kind(ty)
+            or _option_kind(ty)
+            or _is_iterator_type(ty)
+        ):
+            return ty
+        receiver = expr.receiver
+        if isinstance(receiver, irl.EVar):
+            text = self.declared_type(receiver.name)
+            if text:
+                return _declared_ty(text)
+        elif isinstance(receiver, irl.EMethod):
+            kind = self.method_result_kind(receiver)
+            if kind:
+                return _declared_ty(_WRAPPER_SPELLING[kind])
+        return ty
 
     def temp_slot(self) -> int:
         """A slot with no name: loop counters and the generator handle."""
@@ -838,6 +1026,8 @@ class _FnLowerer:
                 where=self._where(stmt),
             )
         slot, boxed = self._declare(pattern.name, mutable=bool(stmt.mutable))
+        if stmt.ty is not None:
+            self.record_type(pattern.name, stmt.ty.text)
         if boxed:
             # A closure shares this variable, so the slot holds a cell from the
             # start: boxing later would leave already-built closures pointing at
@@ -1669,7 +1859,7 @@ class _FnLowerer:
         model, so it keeps the clean refusal.  A field is recognised by the
         receiver's declared struct type.
         """
-        receiver_ty = expr.receiver.ty
+        receiver_ty = self.receiver_ty(expr)
         owner = receiver_ty.name if receiver_ty is not None else ""
         if _is_iterator_type(receiver_ty):
             if expr.method == "resume" and not expr.args:
@@ -1693,6 +1883,13 @@ class _FnLowerer:
             return
         if container == "map":
             self.container_method(expr, "a HashMap", MAP_METHODS, _MAP_OPS)
+            return
+        wrapper = _option_kind(receiver_ty)
+        if wrapper == "option":
+            self.container_method(expr, "an Option", OPTION_METHODS, _OPT_OPS)
+            return
+        if wrapper == "result":
+            self.container_method(expr, "a Result", RESULT_METHODS, _RES_OPS)
             return
         fields = self.program.structs.get(owner) if owner else None
         if fields is not None and expr.method in fields:

@@ -9775,3 +9775,40 @@ them. `tests/test_defer_lowering.py` pins the reference and the lane on five
 programs (block-bodied `defer`, block-bodied `errdefer` on a clean exit, through
 `?`, through `return Err(..)`, and one nested marker that must stay inert), and
 `errdefer_stmt` moved back into `SEED_LABEL_CASES` so `ir:SErrDefer` is credited.
+
+## Bytecode phase 13: `Option` / `Result` methods
+
+**The type pass names neither wrapper.** `Some(3)` and `Ok(3)` both arrive as a
+`Ty` whose `kind` is `opt` / `result` and whose `name` is empty, and a read of a
+`let` binding has no `ty` at all, so `o.unwrap()` and `v.push(1)` are the same
+node shape. The method table is chosen from the *declaration's* spelling
+(`_Scope.types`, filled by `record_type` at `let` and at a parameter), with the
+annotated type preferred when it says something the tables understand. Reading
+only `name` sees nothing; reading only `kind` misses a `Ty` built from a
+spelling. Both fields are read, in that order.
+
+**A chain answers `?`.** `a.map(|x| x).unwrap()` lives entirely inside method
+calls, and the type pass answers `?` for any call. So the receiver's kind is
+derived from the *previous* call (`method_result_kind`): `map` keeps the wrapper,
+`ok_or` turns an `Option` into a `Result`, `ok`/`err` turn a `Result` into an
+`Option`. A method that answers a plain value has nothing after it, which is
+why `.unwrap().map(..)` stays refused instead of guessing.
+
+**The error text is the reference's, the class is not.** ``called
+`Option::unwrap()` on a `None` value`` and `boom: 'bad'` are what a program
+prints; the reference raises `ValueError`/`RuntimeError`, this VM raises its own
+`VMError` with the same text, like every other error here.
+
+**`ok_or(..).map(..)` is refused by the reference, not by this lane.** The
+reference's `ok_or` hands back a `_Result`, but `map` dispatches to the `Option`
+implementation and it raises `TypeError: '_Result' object is not iterable`. The
+source says "convert, then map", so this lane builds an `Ok` and maps it
+(`Ok(2)`), and the case is pinned as VM-only rather than claimed as parity.
+
+**Wrappers made by a method go into the arena.** `Some`/`None`/`Ok`/`Err` built
+by `map`/`ok`/`err` were plain Python objects, so a collection could not see
+their payload and a snapshot could not describe them. They are `heap.alloc`ed
+now, the same as `ALLOC_ENUM`.
+
+Phase 13 raises `PHASE` to `phase 13`; the phase-5 coverage corpus gained a
+`wrappers` entry so every `bc:option:*` / `bc:result:*` label stays reachable.

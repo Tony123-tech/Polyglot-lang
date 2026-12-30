@@ -1,4 +1,4 @@
-# Bytecode 後端（第七個後端）— Phase 12
+# Bytecode 後端（第七個後端）— Phase 13
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
@@ -120,6 +120,28 @@ Phase 11 加上兩個容器：
 - `for` 偵測：`VecDeque::clone`／`HashMap::clone` 的回傳型別在型別 pass 內係 `?`，
   所以 `for x in d.clone()` 靠「穿過 `clone` 睇 receiver 型別」認（`_iter_kind`）
 
+Phase 13 加上 `Option`／`Result` 的方法（全部先喺 reference 量過）：
+
+- `Option`：`is_some`／`is_none`／`unwrap`／`unwrap_or`／`map`／`ok_or`
+- `Result`：`is_ok`／`is_err`／`unwrap`／`unwrap_or`／`map`／`expect`／`ok`／`err`
+- `map` 收 closure，**答的是同一個包裝**：`Some(3).map(|x| x * 2)` 係 `Some(6)`、`None` 係 `None`、
+  `Ok(3).map(f)` 係 `Ok(4)`、`Err("bad")` 原樣穿過；closure 只在有值的一邊跑
+- `ok_or("gone")`：`Some(v)` → `Ok(v)`、`None` → `Err("gone")`；`ok()`／`err()` 反過來答 `Option`
+- `expect("boom")`（只 `Result` 有；`Option::expect` reference 自己都拒，見 §3）
+- 兩邊的**錯誤訊息逐字對齊**：``called `Option::unwrap()` on a `None` value``、
+  ``called `Result::unwrap()` on an `Err` value: 'bad'``、`boom: 'bad'`；
+  只有**類別**唔同（reference 拋 `ValueError`／`RuntimeError`，呢邊一律 `VMError`，同其他 VM 錯誤一樣）
+- 印法照 reference：`Some(6)`、`None`、`Ok(4)`、`Err('bad')`、`Some('bad')`
+- **鏈式呼叫**：型別 pass 對 method call 的答案係 `?`，所以 `a.map(|x| x).unwrap()` 的
+  receiver 型別由「上一層呼叫答咩」推（`method_result_kind`）：`map`→同一個包裝、`ok_or`→`Result`、
+  `ok`／`err`→`Option`；答純值的方法（`unwrap` 等）冇下一層，寫 `.unwrap().map(..)` 會被指名拒
+- `map`／`expect` 的 closure 呼叫走 `VM.call_value`（開一個 nested frame），
+  所以每層 nested `map` 佔一個 Python frame，唔係每個方法呼叫都佔
+- `Some`／`None`／`Ok`／`Err` 由方法造出來的都入 arena（`heap.alloc`），同 `ALLOC_ENUM` 一致，
+  所以堆的可達性賬本同快照都見到它們
+- 明確拒絕（指名）：`Option::expect`、`and_then`／`filter`／`or_else`／`zip` 等冇實作的名、
+  參數數目唔對的呼叫（訊息帶 `on an Option`／`on a Result` 同 arity）
+
 ### `match` 的語意（同 reference 實測對齊）
 
 - scrutinee **只求值一次**，放入一個暫存 slot；之後每個 arm 的測試都從該 slot 重新載入，
@@ -194,6 +216,8 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | `format!` 參數數同洞數唔對（少一個／多一個） | `format! with 1 placeholder(s) and 2 argument(s)` |
 | 其他巨集（`format_args!`、`println!`…） | `macro `format_args!`` |
 | deque／map 上唔在表內的方法（`pop_left`、`clear`…） | `` `clear` on a HashMap `` |
+| `Option`／`Result` 上冇實作的方法（`expect` on `Option`、`and_then`、`or_else`…） | `` `and_then` on an Option `` |
+| 參數數目唔對的包裝方法（`a.unwrap(2)`） | `` `unwrap` with 1 argument(s) on an Option `` |
 | `HashMap` 用位置索引（`m[0]`） | `index expression` |
 | `VecDeque::with_capacity` 類構造器 | `VecDeque::with_capacity` |
 | `HashSet`（呢階段完全唔建模） | `HashSet::new` |
@@ -201,7 +225,7 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 索引洞 `{0}`（實質喺上游被 expand 成「洞＋額外參數」） | 由上列參數數守衛接住 |
 
 以上全部喺 **lower 時**以
-`unsupported by bytecode backend (phase 11): <what> (at fn:line:col)` 拋出
+`unsupported by bytecode backend (phase 13): <what> (at fn:line:col)` 拋出
 （`BytecodeUnsupportedError`，承 `NotImplementedError`），程式未跑過一行。
 
 窄整數同浮點之所以要拒：reference lane 對窄整數會 wrap、對 `f64` 用 IEEE 語意，
@@ -234,6 +258,8 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 偵錯不改變結果與輸出 | `test_debugging_changes_neither_the_result_nor_the_output` |
 | `match` 同 reference 一致（18 個程式） | `test_match_matches_the_reference_lane` |
 | `Vec` 同 reference 一致（15 個程式，含 print 格式、巢狀 Vec、generator 內 Vec） | `test_vectors_match_the_reference_lane` |
+| `Option`／`Result` 方法同 reference 一致（11 個程式＋鏈式 2 個） | `test_wrapper_methods_match_the_reference_lane`（phase 13） |
+| 兩個包裝的錯誤訊息逐字對齊 | `test_the_error_message_is_the_reference_message` |
 | 向量就地可變（一個物件、`push` 唔重建） | `test_one_vector_object_no_copy_on_push` |
 | 向量跨 sweep 存活（改過兩次仍讀得到） | `test_push_on_a_collected_vector_is_kept_alive_by_its_slot` |
 | 向量入快照並可重建（含巢狀 struct 元素） | `test_a_vector_reaches_the_snapshot_and_decodes` |
@@ -377,7 +403,8 @@ d.ops()                               # trace=True 時：逐條 opcode 名
 | 窄整數、`f32`／`f64`、`char` | 支援 | 指名拒絕 |
 | `[T; n]` 與 `[a, b]` | 兩者都是 Python list | `[a, b]` 同 Vec 一個行為（見下） |
 | `format!` 的 spec／索引洞／參數數不符 | spec 交 Python `str.format`；短參數表直接 ICE | 指名拒絕（見 §3） |
-| `Option::unwrap` 等方法 | 支援 | 指名拒絕（`method call`；測試改用 `match`） |
+| 錯誤類別（`None.unwrap()`、`Err(..).expect()`） | `ValueError`／`RuntimeError`（訊息同下） | `VMError`，**訊息逐字相同** |
+| `a.ok_or("g").map(|x| x - 1)`（鏈在 Result 上） | `TypeError: '_Result' object is not iterable`（其 `map` 係 `Option` 那個） | 跑得到，答 `Ok(2)`（見下） |
 | 對捕獲的 upvalue 呼叫 Vec 方法（`|| v.push(9)`） | 視所有權而定，多數 `E009` | 指名拒絕（`method call`） |
 
 聚合值的 print 已經對齊：struct 欄位照語言格式（`ok: true`、`name: "yo"`），
@@ -387,6 +414,10 @@ enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`），
 `[1, 2]` 同 `vec![1, 2]` 係同一個 IR 節點，而 reference 把 `[T; n]` 都當 Python list，
 所以本後端對 array literal 亦一律建 `VecVal`。呢個係**語言層面**兩邊共有的化簡，
 唔係 VM 自己把固定長度陣列降格；`[value; n]`（repeat）仍然指名拒絕。
+
+`ok_or(..).map(..)` 一項係本後端**刻意唔跟**的 reference 行為：reference 的 `ok_or` 交出
+`_Result`，但 `map` 落到 `Option` 的實作，於是直接 `TypeError`。原始碼寫的係「先轉 `Result` 再 map」，
+本後端照做，測試檔把該 case 標成 VM-only（`test_ok_or_then_map_is_vm_only`），唔算 parity 宣稱。
 
 宿主（Python）拿到 closure 係 `ClosureVal`、generator 係 `GeneratorVal`、裸 host 名係 `HostFn`；`heap.objects` 見到同一個物件，
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
@@ -489,12 +520,13 @@ phases 落地時佢會跌，跌唔跌得落去就係下一個階段嘅進度。
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
 `TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅ →
 可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅ → `VecDeque`／`HashMap` ✅ →
-fuzz 整合 ✅。未做：`Option`／`Result` 的方法（`unwrap`／`map` 等，現時要寫 `match`）、
-窄整數同 `f32`／`f64`／`char`、多參數 `print`、`HashSet`、`m[0]`；
+fuzz 整合 ✅ → `Option`／`Result` 的方法 ✅。未做：窄整數同 `f32`／`f64`／`char`、
+多參數 `print`、`HashSet`、`m[0]`；
 pause 只限指令邊界，host call 或 handler 中間唔可以停（決定性理由見上）。
 
 `PHASE` 由 `phase 9` 起跳到 `phase 10`（`format!`），再升到 `phase 11`（兩個容器）；
-Phase 12 冇改動任何構造，所以 `PHASE` **仍然係 `phase 11`**——那個字串講的是**子集版本**，
+Phase 12 冇改動任何構造，所以 `PHASE` 冇動；Phase 13 加了 `Option`／`Result` 的方法，升到
+`phase 13`——那個字串講的是**子集版本**，
 唔係發佈編號，測試同拒絕訊息唔應該為工具鏈改動而跳版。「未支援」訊息講的就是當前子集版本。
 測試讀 `PHASE` 而非硬編字串，之後每次升 phase 都唔需要改測試。
 做完一階、測試綠、commit 之後，先開下一階。
