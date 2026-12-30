@@ -22,8 +22,8 @@ import sys
 import pytest
 
 from backends import get_backend
-from backends.bytecode import compile_source
-from backends.bytecode.vm import (
+from bytecode import compile_source
+from bytecode.vm import (
     BytecodeCompileError,
     BytecodeUnsupportedError,
     EnumVal,
@@ -279,7 +279,7 @@ def test_unsupported_error_is_a_not_implemented_error():
 
 def test_vm_executes_a_hand_written_function():
     program = Program()
-    from backends.bytecode.vm import Function
+    from bytecode.vm import Function
 
     program.functions["f"] = Function(
         name="f",
@@ -319,7 +319,7 @@ def test_unknown_function_is_reported_by_the_vm():
 
 def test_running_off_the_end_is_reported():
     program = Program()
-    from backends.bytecode.vm import Function
+    from bytecode.vm import Function
 
     program.functions["f"] = Function(
         name="f", params=[], code=[Instr("LOAD_CONST", 1)], slot_count=0

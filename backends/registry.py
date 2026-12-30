@@ -127,7 +127,7 @@ def get_backend(
         # at run time, so it can sit in the registry without a parity claim.
         if target_width is not None:
             raise ValueError("target_width is supported only by the Python backend")
-        from backends.bytecode import BytecodeBackend
+        from bytecode import BytecodeBackend
 
         return BytecodeBackend(trusted=trusted)
     raise ValueError(f"Unknown backend: {name!r}")

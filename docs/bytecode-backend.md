@@ -21,9 +21,9 @@ ns["__vm__"].disassemble("add")   # -> ["[0] LOAD_SLOT 0", ...]
 
 | 檔案 | 內容 |
 |---|---|
-| `backends/bytecode/vm.py` | 值（`StructVal` / `EnumVal`）、`Heap`、`Frame`、opcode dispatch |
-| `backends/bytecode/lower.py` | 共用 IR → 平坦指令，逐節點判斷支援與否 |
-| `backends/bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
+| `bytecode/vm.py` | 值（`StructVal` / `EnumVal`）、`Heap`、`Frame`、opcode dispatch |
+| `bytecode/lower.py` | 共用 IR → 平坦指令，逐節點判斷支援與否 |
+| `bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
 | `tests/test_bytecode_phase1.py` | 40 個測試：math.poly、parity、拒絕路徑、VM 自身 |
 
 ## 2. Phase 1 支援範圍

@@ -5,7 +5,7 @@ the shared IR to a flat instruction list and hands back a namespace whose
 entries run the VM, so the CLI, the visualizer and the tests treat it exactly
 like the other backends.
 
-Scope: see :mod:`backends.bytecode.lower`.  A program outside phase 1 raises
+Scope: see :mod:`bytecode.lower`.  A program outside phase 1 raises
 ``BytecodeUnsupportedError`` at compile time with the message
 ``unsupported by bytecode backend (phase 1): <what>``.
 """

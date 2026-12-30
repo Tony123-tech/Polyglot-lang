@@ -1,7 +1,7 @@
 """Phase 1 of the bytecode backend: values, call frames, dispatch.
 
 This is the seventh backend, next to python / native / wasm / jit / zig / c99.
-It executes a flat instruction list produced by :mod:`backends.bytecode.lower`
+It executes a flat instruction list produced by :mod:`bytecode.lower`
 and is deliberately small:
 
 * values: ``i64``, ``bool``, ``String``, plus aggregates (struct, enum,
