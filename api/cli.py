@@ -199,7 +199,7 @@ def _format_five_line_english_raw(error: Exception) -> str:
     # only runtime failures were read, so `WasmUnavailableError.code = "E013"`
     # and the c99 / wasm / jit refusals printed codelessly while SPEC 14.9 and
     # `docs/backend-matrix.md` promised a code.
-    code = getattr(error, "code", None)
+    code = getattr(error, "runtime_code", None) or getattr(error, "code", None)
     # A Python exception that reaches the CLI has no code only because the
     # language check did not catch it first. Surface it as E003 with a
     # language-shaped headline instead of leaking `name 'x' is not defined`
@@ -301,7 +301,7 @@ def _error_payload(error: Exception, source_text: str | None = None) -> dict[str
         source_text = _LAST_SOURCE
     text = str(error).strip()
     first_line = text.splitlines()[0] if text else error.__class__.__name__
-    code = getattr(error, "code", None)
+    code = getattr(error, "runtime_code", None) or getattr(error, "code", None)
     if code is None:
         match = re.search(r"error\[(E\d+)\]", text)
         code = match.group(1) if match else None

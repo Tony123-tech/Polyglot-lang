@@ -10,7 +10,7 @@ defaulting to ``i64``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------------------
 # The type itself
@@ -18,6 +18,21 @@ from dataclasses import dataclass
 
 SCALARS = frozenset({"i64", "f64", "bool", "char", "str", "bytes", "unit"})
 INTEGERS = frozenset({"i64"})
+
+#: Declared width and signedness for the fixed-width integer spellings.
+#: The arithmetic whose result wraps at a narrow operand's width.
+_WRAPPING_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<"})
+
+INT_WIDTHS: dict[str, tuple[int, bool]] = {
+    "i8": (8, True),
+    "i16": (16, True),
+    "i32": (32, True),
+    "i64": (64, True),
+    "u8": (8, False),
+    "u16": (16, False),
+    "u32": (32, False),
+    "u64": (64, False),
+}
 
 
 @dataclass(frozen=True)
@@ -37,6 +52,35 @@ class Ty:
     #: lanes erase it, but a cast between two units needs it to recover the
     #: scale factor, so it survives parsing here.
     unit: str | None = None
+    #: Declared integer width and signedness.  Neither takes part in equality:
+    #: every lane still stores an integer in 64 bits and a check for `ty == I64`
+    #: means "this is an integer".  What they change is the arithmetic a lane
+    #: has to emit — a narrow integer wraps at its own width, and a lane that
+    #: only sees `i64` cannot tell `i8` from `i64` and emits the wrong one.
+    bits: int = field(default=64, compare=False)
+    signed: bool = field(default=True, compare=False)
+
+    @property
+    def int_spelling(self) -> str:
+        """The width the source declared, as the spelling it wrote."""
+        if self.kind != "i64":
+            return self.kind
+        return f"{'i' if self.signed else 'u'}{self.bits}"
+
+    @property
+    def wraps(self) -> bool:
+        """A narrow integer wraps at its width; i64/u64 keep 64-bit semantics.
+
+        This mirrors the reference lane exactly: it wraps the result of an
+        arithmetic op when the operand's declared width is below 64, and leaves
+        `i64` and `usize` at arbitrary precision (SPEC 8.1.1).
+        """
+        return self.kind == "i64" and self.bits < 64
+
+    @property
+    def modulus(self) -> int:
+        """`2 ** bits`, the value a wrapping op reduces modulo."""
+        return 1 << self.bits
 
     @property
     def text(self) -> str:
@@ -58,6 +102,8 @@ class Ty:
             return self.name
         if self.kind == "named":
             return self.name
+        if self.kind == "i64":
+            return self.int_spelling
         return self.kind
 
     @property
@@ -186,7 +232,13 @@ def _parse_base_type(text: str) -> Ty:
         if len(parts) == 1:
             return parse_type(parts[0])
         return Ty("tuple", tuple(parse_type(part) for part in parts))
-    if text in {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"}:
+    spec = INT_WIDTHS.get(text)
+    if spec is not None:
+        bits, signed = spec
+        return Ty("i64", bits=bits, signed=signed)
+    if text in {"isize", "usize"}:
+        # Pointer-width integers stay 64-bit and do not wrap, the same rule the
+        # reference lane applies.
         return I64
     if text in {"f32", "f64"}:
         return F64
@@ -398,6 +450,13 @@ def annotate(module: object) -> None:
                 return BOOL
             if op == "+" and {left.kind, right.kind} <= {"str", "char"}:
                 return STR
+            if op in _WRAPPING_OPS:
+                # A result keeps the declared width of the operand that has one,
+                # left first, which is the rule the reference lane applies.  The
+                # lane then knows whether to emit a wrapping op or a plain one.
+                for side in (left, right):
+                    if side.wraps:
+                        return side
             return common(left, right)
         if kind is irl.EAssign:
             # The value is a real expression: a lane emitting `x = <value>`

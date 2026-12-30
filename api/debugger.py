@@ -74,6 +74,8 @@ def _is_runtime_failure(error: BaseException) -> bool:
     """Recognise the translator's located runtime failure without an import."""
     if type(error).__name__ == "RuntimeFailure":
         return True
+    if getattr(error, "runtime_code", None) == "E002":
+        return True
     return getattr(error, "code", None) == "E002" and hasattr(error, "line")
 
 

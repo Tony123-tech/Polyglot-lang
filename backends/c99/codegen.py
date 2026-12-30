@@ -54,6 +54,17 @@ C_TYPES = {
     "String": "const char *",
 }
 
+#: Declared integer widths below 64.  A C expression promotes them to `int`,
+#: so a result owned by one of these has to be cast back to wrap like the
+#: reference lane instead of widening past the type.
+_NARROW_C_TYPES = frozenset(
+    {"int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t"}
+)
+
+#: The arithmetic a narrow operand's width governs.  Comparisons answer a
+#: bool, and a shift has its own width rule, so neither is in this set.
+_WRAPPING_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
+
 #: Scalar payload types accepted inside an ``Option``/``Result`` instance.
 SCALAR_C_TYPES = {name: ctype for name, ctype in C_TYPES.items() if name != "String"}
 
@@ -4435,7 +4446,15 @@ class CCodeGen:
         c_op = BINARY_OPS.get(node.op)
         if c_op is None:
             raise C99UnsupportedError(f"binary operator `{node.op}`", node.line)
-        return f"({self._expr(node.left)} {c_op} {self._expr(node.right)})"
+        code = f"({self._expr(node.left)} {c_op} {self._expr(node.right)})"
+        if node.op in _WRAPPING_OPS:
+            # `int8_t a = 127; a + 1` is 128 in C once the operands promote.
+            # The operand that declares a narrow width owns the result, left
+            # first, which is the rule the reference lane applies.
+            for side in (left_ty, right_ty):
+                if side in _NARROW_C_TYPES:
+                    return f"(({side})({code}))"
+        return code
 
     def _f64_constant(self, node: A.Path) -> str | None:
         """`f64::PI` and the rest of the constant table, as a C literal."""

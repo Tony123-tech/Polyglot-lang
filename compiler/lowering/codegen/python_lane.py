@@ -183,6 +183,19 @@ def _pl_intersperse(sep, seq):
     return out
 
 
+def _pl_wrap(value, bits, signed):
+    """Reduce an integer to a declared width, the way a machine register does.
+
+    Python integers are arbitrary precision, so a lane that leaves `i8 + 1` as
+    128 disagrees with C and Zig, which wrap to -128.  This is the one place
+    that reduction happens, keyed by the width the IR carries.
+    """
+    value &= (1 << bits) - 1
+    if signed and value >> (bits - 1):
+        value -= 1 << bits
+    return value
+
+
 def _pl_div(left, right):
     """Rust integer `/`: truncate toward zero, not Python's floor."""
     if isinstance(left, float) or isinstance(right, float):
@@ -852,7 +865,10 @@ class PythonLane(Lane):
                 self.block_stmts(fn.body, tail=False)
                 if fn.body.tail is not None:
                     if self.returns_a_value(fn):
-                        self.out.line(f"return {self.expr(fn.body.tail)}")
+                        ret = fn.ret.ty if fn.ret is not None else None
+                        self.out.line(
+                            f"return {self.wrap_to(ret, self.expr(fn.body.tail))}"
+                        )
                     else:
                         # A block's last expression without a `;` is its tail.
                         # In a unit function that tail still runs — a trailing
@@ -1080,7 +1096,8 @@ class PythonLane(Lane):
             )
         if stmt.value is None:
             raise self.refuse(stmt, "a binding without a value")
-        code = self.expr(stmt.value)
+        declared = stmt.ty.ty if getattr(stmt, "ty", None) is not None else None
+        code = self.wrap_to(declared, self.expr(stmt.value))
         if stmt.else_block is not None:
             cond, binds = self.pattern_bind(stmt.pattern, self.materialise(code))
             self.out.line(f"if not ({cond}):")
@@ -1401,7 +1418,11 @@ class PythonLane(Lane):
             return self.expr_binary(expr)
         if kind is irl.EAssign:
             self.check_assignable(expr.target, expr)
-            value_code = self.expr(expr.value)
+            # Only a name owns its width: the reference lane wraps what it
+            # binds and what it assigns to a name, and leaves a field or an
+            # element (`c.level = 300`, `v[0] = 300`) exactly as written.
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            value_code = self.wrap_to(owned, self.expr(expr.value))
             target_code = self.expr(expr.target)
             if isinstance(expr.target, irl.EVar) and self._is_usize_binding(
                 expr.target.name
@@ -1420,7 +1441,8 @@ class PythonLane(Lane):
             op = expr.op.rstrip("=")
             target_code = self.expr(expr.target)
             value_code = self.expr(expr.value)
-            result_code = f"{target_code} {op} {value_code}"
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            result_code = self.wrap_to(owned, f"{target_code} {op} {value_code}")
             if isinstance(expr.target, irl.EVar) and self._is_usize_binding(
                 expr.target.name
             ):
@@ -1461,7 +1483,8 @@ class PythonLane(Lane):
         if kind is irl.EReturn:
             if expr.value is None:
                 return "return"
-            return f"return {self.expr(expr.value)}"
+            ret = self.fn.ret.ty if self.fn is not None and self.fn.ret else None
+            return f"return {self.wrap_to(ret, self.expr(expr.value))}"
         if kind is irl.EBreak:
             return self.expr_break(expr)
         if kind is irl.EContinue:
@@ -1923,6 +1946,26 @@ class PythonLane(Lane):
         return tmp
 
     def expr_binary(self, expr: irl.EBinary) -> str:
+        code = self.binary_code(expr)
+        return self.wrapped(expr, code)
+
+    def wrapped(self, expr: irl.Expr, code: str) -> str:
+        """Apply the wrap a narrow integer result needs, if it needs one."""
+        return self.wrap_to(expr.ty, code)
+
+    def wrap_to(self, ty: Ty | None, code: str) -> str:
+        """Reduce a value to the width `ty` declares, if it declares one.
+
+        A narrow type owns its value on every path in: the binding, an
+        assignment, and a `return`. The reference lane does the same, so
+        `let a: i8 = 200` answers -56 here too.
+        """
+        if ty is None or not ty.wraps:
+            return code
+        sane = "True" if ty.signed else "False"
+        return f"_pl_wrap({code}, {ty.bits}, {sane})"
+
+    def binary_code(self, expr: irl.EBinary) -> str:
         left = self.expr(expr.left)
         right = self.expr(expr.right)
         op = expr.op

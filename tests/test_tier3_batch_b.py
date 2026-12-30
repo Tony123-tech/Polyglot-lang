@@ -400,6 +400,45 @@ def test_a_raise_inside_a_handler_chains(capsys) -> None:
     assert _run(EXCEPTION_CHAIN, capsys) == ["second", "first"]
 
 
+EXCEPTION_FIELD_NAMED_CODE = """
+exception Bad { code: i64 }
+
+fn risky(n: i64) -> i64 {
+    if n < 0 { raise Bad { code: 0 - n }; }
+    n
+}
+
+fn main() {
+    let mut total = 0;
+    catch {
+        total = risky(3);
+        total = total + risky(-2);
+    } handle e: Bad {
+        total = total + e.code;
+    }
+    println(total);
+}
+"""
+
+EXCEPTION_FIELD_NAMED_CODE_DEFERRED = EXCEPTION_FIELD_NAMED_CODE.replace(
+    "    let mut total = 0;\n",
+    '    let mut total = 0;\n    defer { println!("frame done"); }\n',
+)
+
+
+def test_a_handled_field_named_code_keeps_its_value(capsys) -> None:
+    """`_raise` stamps the diagnostic code on the exception that escapes, but a
+    declared field called `code` is the program's: `handle e: Bad` must read the
+    value the raise carried, not the diagnostic code."""
+    assert _run(EXCEPTION_FIELD_NAMED_CODE, capsys) == ["5"]
+
+
+def test_a_deferred_exit_does_not_disturb_the_handle_binding(capsys) -> None:
+    """The deferred frame wraps the body in `try`/`finally`, so the handler runs
+    inside the outer frame: the binding must still be the raised payload."""
+    assert _run(EXCEPTION_FIELD_NAMED_CODE_DEFERRED, capsys) == ["5", "frame done"]
+
+
 def test_uncaught_exception_reports_its_line_and_code() -> None:
     with pytest.raises(Exception) as raised:
         _run(EXCEPTION_UNCAUGHT, _Sink())

@@ -135,7 +135,9 @@ from compiler.core.ast_nodes import (
     CompoundAssign,
     ConstDecl,
     Continue,
+    DeferStmt,
     EnumDecl,
+    ErrDeferStmt,
     ExceptionDecl,
     Expr,
     ExprStmt,
@@ -2970,11 +2972,24 @@ def _raise(value, *, line=None, col=None):
         value.rust_col = col
         if not getattr(value, "runtime_failure", False):
             value.runtime_failure = True
-            value.code = "E002"
+            # The diagnostic code is kept in `runtime_code`, not in `code`: a
+            # declared error type may have a field called `code`, and `raise
+            # Bad { code: 2 }` must still answer 2 inside `handle e: Bad`.
+            value.runtime_code = "E002"
+            if not _declares_field(value, "code"):
+                value.code = "E002"
             value.help_text = "handle the exception, or stop raising it"
     except AttributeError:
         pass
     raise value
+
+
+def _declares_field(value, name):
+    """True when the program itself gave this exception object a `name` field."""
+    fields = getattr(type(value), "__dataclass_fields__", None)
+    if fields and name in fields:
+        return True
+    return name in getattr(value, "__dict__", {})
 
 
 def _runtime_print_text(value, debug=False):
@@ -6823,6 +6838,11 @@ class Translator:
         # or for a nested block; these lists let the translator emit the drop
         # where Rust would.
         self._drop_scopes: list[list[tuple[str, int]]] = []
+        # One entry per open block scope that carries `errdefer`: those markers,
+        # so an explicit `return Err(..)` inside the scope can run them before
+        # it leaves. A `?` leaves through `_ResultErrSentinel` instead, which
+        # the block's own handler covers; the two paths never both run.
+        self._err_defer_frames: list[list[ErrDeferStmt]] = []
         self._loop_scope_depths: list[int] = []
         # One entry per open block scope: the source names that scope binds.
         # Python has a single namespace per function, so a `let` that shadows an
@@ -7777,32 +7797,51 @@ class Translator:
             and not isinstance(self._return_type, TypeUnit)
         ):
             last_value = statements.pop().expr
-        for stmt in statements:
-            body.extend(self.translate_stmt(stmt))
-        if last_value is not None:
-            body.extend(self._value_result_stmts(last_value, None))
-        if block.tail is not None:
-            self._check_type_boundary(
-                self._known_expr_type(block.tail),
-                self._return_type_name,
-                block.tail.line,
-                block.tail.col,
-                getattr(block.tail, "span", None),
-            )
-            if self._block_valued(block.tail):
-                # A tail `match` whose arms run statements cannot become a
-                # lambda expression: `return` inside an arm must leave the
-                # function, not the lambda. Lower it as statements that yield
-                # the function result.
-                body.extend(self._value_result_stmts(block.tail, None))
-            else:
-                body.append(
-                    ast.Return(
-                        value=self._coerce_return_value(
-                            self.translate_expr(block.tail),
-                        ),
-                    )
+        head, deferred, err_deferred = self._split_defer_stmts(statements)
+        err_frame = False
+        if err_deferred:
+            self._err_defer_frames.append(err_deferred)
+            err_frame = True
+        try:
+            for stmt in head:
+                body.extend(self.translate_stmt(stmt))
+            inner: list[ast.stmt] = []
+            for stmt in statements[len(head) :]:
+                if isinstance(stmt, (DeferStmt, ErrDeferStmt)):
+                    continue
+                inner.extend(self.translate_stmt(stmt))
+            if last_value is not None:
+                inner.extend(self._value_result_stmts(last_value, None))
+            if block.tail is not None:
+                self._check_type_boundary(
+                    self._known_expr_type(block.tail),
+                    self._return_type_name,
+                    block.tail.line,
+                    block.tail.col,
+                    getattr(block.tail, "span", None),
                 )
+                if self._block_valued(block.tail):
+                    # A tail `match` whose arms run statements cannot become a
+                    # lambda expression: `return` inside an arm must leave the
+                    # function, not the lambda. Lower it as statements that yield
+                    # the function result.
+                    inner.extend(self._value_result_stmts(block.tail, None))
+                else:
+                    inner.extend(self._err_return_statements(block.tail))
+                    inner.append(
+                        ast.Return(
+                            value=self._coerce_return_value(
+                                self.translate_expr(block.tail),
+                            ),
+                        )
+                    )
+            if deferred or err_deferred:
+                body.append(self._defer_exit(inner, deferred, err_deferred))
+            else:
+                body.extend(inner)
+        finally:
+            if err_frame:
+                self._err_defer_frames.pop()
         return body
 
     # ---- struct ------------------------------------------------------------
@@ -9183,9 +9222,10 @@ class Translator:
                     else self.translate_opt_expr(expr.value)
                 )
                 return [
+                    *self._err_return_statements(expr.value),
                     ast.Return(
                         value=self._coerce_return_value(returned),
-                    )
+                    ),
                 ]
             if isinstance(expr, Break):
                 return self._break_statements("break", expr.label, expr.line, expr.col)
@@ -9545,36 +9585,55 @@ class Translator:
         self._drop_scopes.append([])
         self._visible_names.append(set())
         self._shadow_pending_slots.append({name: slot for name, slot in shadowed})
+        err_frame = False
         try:
+            head, deferred, err_deferred = self._split_defer_stmts(block.stmts)
+            if err_deferred:
+                self._err_defer_frames.append(err_deferred)
+                err_frame = True
             body: list[ast.stmt] = []
-            for stmt in block.stmts:
+            for stmt in head:
                 body.extend(self.translate_stmt(stmt))
+            inner: list[ast.stmt] = []
+            for stmt in block.stmts[len(head) :]:
+                if isinstance(stmt, (DeferStmt, ErrDeferStmt)):
+                    continue
+                inner.extend(self.translate_stmt(stmt))
             if block.tail is not None:
                 tail = block.tail
                 if isinstance(tail, MatchExpr):
-                    body.extend(self.translate_match_stmt(tail))
+                    inner.extend(self.translate_match_stmt(tail))
                 elif isinstance(tail, IfExpr):
-                    body.append(self.translate_if_stmt(tail))
+                    inner.append(self.translate_if_stmt(tail))
                 elif isinstance(tail, Block):
-                    body.extend(self.translate_block_as_body(tail))
+                    inner.extend(self.translate_block_as_body(tail))
                 elif isinstance(tail, MethodCall):
                     lowered = self._lower_string_mutation(tail)
                     if lowered is not None:
                         statements, result = lowered
-                        body.extend(statements)
-                        body.append(ast.Expr(value=result))
+                        inner.extend(statements)
+                        inner.append(ast.Expr(value=result))
                     else:
-                        body.append(ast.Expr(value=self.translate_expr(tail)))
+                        inner.append(ast.Expr(value=self.translate_expr(tail)))
                 else:
-                    body.append(ast.Expr(value=self.translate_expr(tail)))
+                    inner.append(ast.Expr(value=self.translate_expr(tail)))
             # A block's own bindings drop at its exit, innermost last, in
             # reverse declaration order. `_runtime_drop` is idempotent, so a
             # value already moved or dropped elsewhere is skipped there.
             for name, _line in reversed(self._drop_scopes[-1]):
-                body.append(self._scope_drop(name))
+                inner.append(self._scope_drop(name))
+            if deferred or err_deferred:
+                # `defer`/`errdefer` are exit paths of this scope, so the
+                # remainder of the block is wrapped the way the IR lane wraps
+                # it: `finally` for `defer`, an `Err` handler for `errdefer`.
+                body.append(self._defer_exit(inner, deferred, err_deferred))
+            else:
+                body.extend(inner)
             if not body:
                 body = [ast.Pass()]
         finally:
+            if err_frame:
+                self._err_defer_frames.pop()
             self._drop_scopes.pop()
             self._visible_names.pop()
             self._shadow_pending_slots.pop()
@@ -9592,6 +9651,107 @@ class Translator:
             ]
             body = [ast.Try(body=body, handlers=[], orelse=[], finalbody=restores)]
         return body
+
+    @staticmethod
+    def _split_defer_stmts(
+        stmts: list[Stmt],
+    ) -> tuple[list[Stmt], list[DeferStmt], list[ErrDeferStmt]]:
+        """Split a block at its first `defer`/`errdefer`.
+
+        A `defer` is registered where it is written, so statements before the
+        first marker leave the scope without running it; everything after the
+        marker is the piece an exit path has to unwind through.
+        """
+        for index, stmt in enumerate(stmts):
+            if isinstance(stmt, (DeferStmt, ErrDeferStmt)):
+                deferred: list[DeferStmt] = []
+                err_deferred: list[ErrDeferStmt] = []
+                for later in stmts[index:]:
+                    if isinstance(later, DeferStmt):
+                        deferred.append(later)
+                    elif isinstance(later, ErrDeferStmt):
+                        err_deferred.append(later)
+                return stmts[:index], deferred, err_deferred
+        return list(stmts), [], []
+
+    def _defer_body_stmts(self, stmt: DeferStmt | ErrDeferStmt) -> list[ast.stmt]:
+        """Translate the payload of a `defer`, never the marker itself."""
+        body = stmt.body
+        if isinstance(body, Block):
+            return self.translate_block_as_body(body)
+        if not isinstance(body, ExprStmt):
+            body = ExprStmt(
+                getattr(body, "line", stmt.line),
+                getattr(body, "col", stmt.col),
+                body,
+            )
+        return self.translate_stmt(body)
+
+    def _defer_exit(
+        self,
+        inner: list[ast.stmt],
+        deferred: list[DeferStmt],
+        err_deferred: list[ErrDeferStmt],
+    ) -> ast.Try:
+        """Wrap a block remainder so its deferred cleanup always runs.
+
+        `defer` runs on every scope exit — normal completion, `return`, `?`,
+        `break`, `continue`, and an escaping exception — which is exactly what
+        CPython's `finally` guarantees. `errdefer` runs only when the frame
+        leaves through an `Err`, which the reference lane carries as
+        `_ResultErrSentinel`.
+        """
+        handlers: list[ast.ExceptHandler] = []
+        if err_deferred:
+            cleanup: list[ast.stmt] = []
+            for stmt in reversed(err_deferred):
+                cleanup.extend(self._defer_body_stmts(stmt))
+            cleanup.append(ast.Raise(exc=None, cause=None))
+            handlers.append(
+                ast.ExceptHandler(
+                    type=ast.Name(id="_ResultErrSentinel", ctx=ast.Load()),
+                    name=None,
+                    body=cleanup,
+                )
+            )
+        finalbody: list[ast.stmt] = []
+        for stmt in reversed(deferred):
+            finalbody.extend(self._defer_body_stmts(stmt))
+        return ast.Try(
+            body=inner or [ast.Pass()],
+            handlers=handlers,
+            orelse=[],
+            finalbody=finalbody,
+        )
+
+    @staticmethod
+    def _is_err_expression(value: Expr | None) -> bool:
+        """Whether `value` is written as `Err(..)` / `Result::Err(..)`."""
+        if isinstance(value, ResultErr):
+            return True
+        if not isinstance(value, Call):
+            return False
+        func = value.func
+        if isinstance(func, Ident):
+            return func.name == "Err"
+        if isinstance(func, Path):
+            return bool(func.segments) and func.segments[-1] == "Err"
+        return False
+
+    def _err_return_statements(self, value: Expr | None) -> list[ast.stmt]:
+        """`errdefer` cleanup for an explicit `return Err(..)`.
+
+        A `?` leaves the scope through `_ResultErrSentinel`, which the block's
+        handler catches. A written-out `return Err(..)` is an ordinary return,
+        so the enclosing scopes' `errdefer` markers have to run here instead.
+        """
+        if not self._is_err_expression(value):
+            return []
+        statements: list[ast.stmt] = []
+        for frame in reversed(self._err_defer_frames):
+            for stmt in reversed(frame):
+                statements.extend(self._defer_body_stmts(stmt))
+        return statements
 
     @contextlib.contextmanager
     def _pattern_scope(self, names: list[str] | set[str]):
