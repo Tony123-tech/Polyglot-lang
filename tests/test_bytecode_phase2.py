@@ -256,13 +256,14 @@ def test_unbound_name_inside_a_closure_is_refused():
 
 
 def test_a_closure_over_an_unsupported_body_still_refuses():
-    # The refusal has to stay specific: the message names the loop, not the
-    # closure that contains it.
+    # The refusal has to stay specific: the message names the construct, not the
+    # closure that contains it.  (The `while` loop this test used in phase 2 now
+    # runs, so it names `match` instead.)
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(
-            "fn f() -> i64 { let g = || { let mut i = 0; while i < 2 { } 1 }; g() }"
+            "fn f() -> i64 { let g = || { match 1 { 1 => 1 } }; g() }"
         )
-    assert "while loop" in str(caught.value)
+    assert "match" in str(caught.value)
 
 
 # ---------------------------------------------------------------------------

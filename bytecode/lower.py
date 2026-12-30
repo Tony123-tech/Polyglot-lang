@@ -1,32 +1,41 @@
-"""IR -> bytecode for the bytecode backend (phase 2: closures).
+"""IR -> bytecode for the bytecode backend (phase 3: defer and generators).
 
 The input is the *shared* lowering IR (``compiler.lowering.ir``), the same tree
 the python / c99 / zig lanes consume, so this backend sees types after the type
 pass without re-deriving them.
 
-Phase 1 subset (still the base): ``i64``/``bool``/``String`` literals, ``let``
-and assignment to locals, binary and unary operators, ``if``/``else``, struct
-construction and field reads, enum / ``Option`` / ``Result`` construction,
-calls, and ``return``.
+Phase 1 (base): ``i64``/``bool``/``String`` literals, ``let`` and assignment to
+locals, binary and unary operators, ``if``/``else``, struct construction and
+field reads, enum / ``Option`` / ``Result`` construction, calls, ``return``.
 
-Phase 2 adds function values:
+Phase 2: function values — closures capture by reference (a shared cell) or by
+value (``move``), a named function is a value, a struct field holding a closure
+is called through the field.
 
-* ``EClosure`` becomes a real function with its own frame and upvalue list;
-* a plain closure captures **by reference** (a shared :class:`~bytecode.vm.Cell`),
-  which is what the reference lane does: writing the outer local after the
-  closure was built is visible inside it;
-* ``move ||`` captures **by value**, also matching the reference lane;
-* a named function used as a value (``apply(inc, 4)``) becomes a closure with no
-  upvalues;
-* a field holding a closure (``b.f(4)``) calls through the field.
+Phase 3, this file's addition:
 
-Every other node raises :class:`BytecodeUnsupportedError` with the phase-2
+* **loops** — ``while``, ``loop``, ``for i in a..b`` and ``for v in gen()``,
+  with ``break`` / ``continue``;
+* **defer** — a deferred statement is compiled *once*, out of line, and every
+  exit path names the scopes it leaves; a scope exit is a ``RUN_DEFERS``.  The
+  order was measured on the reference lane, not guessed: plain exits are
+  last-in-first-out, an error exit runs the ``errdefer`` group first and then
+  the ``defer`` group, and the return value is computed *before* the defers run
+  (so ``defer n = n + 1; return n`` answers the old ``n``);
+* **``?``** — an error value leaves the function after the error exits run;
+* **generators** — a function declared ``Iterator<T>`` is a generator even with
+  no ``yield`` in it; ``yield`` parks the frame, ``yield from`` forwards
+  ``resume``/``send`` to the child, and ``resume``/``send`` are method calls on
+  the generator value.
+
+Every other node raises :class:`BytecodeUnsupportedError` with the phase-3
 message, so an unsupported program fails at lower time and never half-runs.
 """
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable
 
 from compiler.lowering import ir as irl
 
@@ -39,9 +48,36 @@ from .vm import (
     UpvalueSpec,
 )
 
-__all__ = ["lower_module", "lower_source", "lower_program_ir", "free_names"]
+__all__ = [
+    "lower_module",
+    "lower_source",
+    "lower_program_ir",
+    "free_names",
+    "is_generator_return",
+]
 
-PHASE = "phase 2"
+PHASE = "phase 3"
+
+
+def is_generator_return(text: str) -> bool:
+    """True when a declared return type makes the function a generator.
+
+    ``Iterator<T>`` declares the element type and nothing else, so the spelling
+    is the whole signal; a body without ``yield`` is still a generator that
+    immediately completes (``docs/generators.md``).
+    """
+    squeezed = text.replace(" ", "")
+    return squeezed.startswith("Iterator<") or squeezed.startswith("Generator<")
+
+
+def _is_iterator_type(ty: Any) -> bool:
+    if ty is None:
+        return False
+    return is_generator_return(ty.name or "")
+
+
+#: Callable names the VM resolves itself; a closure does not capture them.
+_BUILTINS = frozenset({"print", "println", "len"})
 
 #: Binary operators the VM implements directly.
 _BINOPS = {
@@ -62,13 +98,7 @@ _BINOPS = {
 _UNSUPPORTED_EXPR: dict[type, str] = {
     irl.EMatch: "match",
     irl.ECast: "cast",
-    irl.ETryOp: "the `?` operator",
-    irl.EYield: "yield",
-    irl.EYieldFrom: "yield from",
-    irl.ELoop: "loop",
-    irl.EWhile: "while loop",
     irl.EWhileLet: "while let",
-    irl.EFor: "for loop",
     irl.EIndex: "index expression",
     irl.ETuple: "tuple",
     irl.EArray: "array literal",
@@ -274,6 +304,28 @@ def lower_module(module: irl.Module) -> Program:
     return out
 
 
+@dataclass
+class _Scope:
+    """One lexical scope: its bindings, its id, and the exit paths it owns."""
+
+    id: int = 0
+    bindings: dict[str, tuple[int, bool, bool]] = field(default_factory=dict)
+    #: Which kinds of deferred statement were registered here ("defer",
+    #: "errdefer").  A scope with none emits no exit code at all.
+    kinds: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _Loop:
+    """Where ``break`` and ``continue`` go, and which scopes they exit first."""
+
+    #: Index in ``self.scopes`` of the loop body's scope.  ``break``/``continue``
+    #: run the defers of every scope from the innermost down to this one.
+    scope_depth: int = 0
+    break_jumps: list[int] = field(default_factory=list)
+    continue_jumps: list[int] = field(default_factory=list)
+
+
 class _FnLowerer:
     """One function's (or closure body's) lowering state."""
 
@@ -302,11 +354,22 @@ class _FnLowerer:
             for index, spec in enumerate(captures)
         }
         self.code: list[Instr] = []
-        # name -> (slot, mutable, boxed), one dict per lexical scope
-        self.scopes: list[dict[str, tuple[int, bool, bool]]] = [{}]
+        # Lexical scopes: bindings per scope, with an id the exit paths name.
+        self.scopes: list[_Scope] = []
         self.slot_count = 0
         self.boxed = captured_by_reference(body)
         self._closure_count = 0
+        self._scope_count = 0
+        self._defer_count = 0
+        self.defer_entries: dict[int, int] = {}
+        #: ``(block id, body, scope stack, line)`` waiting to be emitted out of
+        #: line, once the main body is done.
+        self.deferred: list[tuple[int, irl.Node, list[_Scope], int]] = []
+        self.loops: list[_Loop] = []
+        self.in_defer = False
+        #: A declared ``Iterator<T>`` / ``Generator<T>``: calling it builds a
+        #: suspended frame instead of running the body.
+        self.is_generator = is_generator_return(ret)
 
     # -- driver ------------------------------------------------------------
 
@@ -316,6 +379,9 @@ class _FnLowerer:
                 "a function without a body", where=f"fn {self.name}()"
             )
         boxed_params: list[int] = []
+        # The function's own scope comes first: parameters live in it, and a
+        # `return` names it as the last scope whose defers it must run.
+        self.push_scope()
         for name, mutable in self.params_in:
             slot, boxed = self._declare(name, mutable=mutable)
             if boxed:
@@ -324,11 +390,18 @@ class _FnLowerer:
                 # call pays for two extra instructions.
                 boxed_params.append(slot)
         if isinstance(self.body, irl.Block):
-            self.block(self.body, want_value=True)
+            self.stmts(self.body, want_value=True)
         else:
             # A closure body may be a bare expression (`|x| x + 1`).
             self.expr(self.body)
+        if isinstance(self.body, irl.Block):
+            # A tail expression decides the exit kind the same way a `return`
+            # does: `fn h() -> Result { Err("bad") }` runs the errdefers.
+            self.emit("MARK_EXIT")
+        self.scope_exit(mode="auto")
         self.emit("RETURN")
+        self.pop_scope()
+        self.flush_defers()
         return Function(
             name=self.name,
             params=[name for name, _mutable in self.params_in],
@@ -337,22 +410,61 @@ class _FnLowerer:
             ret=self.ret,
             upvalues=self.captures,
             boxed_params=tuple(boxed_params),
+            is_generator=self.is_generator,
+            defer_entries=self.defer_entries,
         )
 
-    # -- slots -------------------------------------------------------------
+    def flush_defers(self) -> None:
+        """Emit every deferred body after the main body, then record its entry.
+
+        Out of line, because a deferred statement runs on *several* exit paths
+        (fall-through, ``return``, ``break``, ``continue``, ``?``) and the code
+        would otherwise be copied onto each of them.
+        """
+        outer = self.scopes
+        while self.deferred:
+            block_id, node, saved, line = self.deferred.pop(0)
+            self.scopes = saved
+            self.defer_entries[block_id] = len(self.code)
+            self.in_defer = True
+            if isinstance(node, irl.Block):
+                self.block(node, want_value=False)
+            else:
+                self.expr(node)
+                self.emit("POP")
+            self.emit("SUB_RET", line=line)
+            self.in_defer = False
+        self.scopes = outer
+
+    # -- scopes and slots --------------------------------------------------
+
+    def push_scope(self) -> _Scope:
+        self._scope_count += 1
+        scope = _Scope(id=self._scope_count)
+        self.scopes.append(scope)
+        return scope
+
+    def pop_scope(self) -> _Scope:
+        return self.scopes.pop()
 
     def _declare(self, name: str, *, mutable: bool) -> tuple[int, bool]:
         slot = self.slot_count
         self.slot_count += 1
         boxed = name in self.boxed
-        self.scopes[-1][name] = (slot, mutable, boxed)
+        self.scopes[-1].bindings[name] = (slot, mutable, boxed)
         return slot, boxed
 
     def _lookup(self, name: str) -> tuple[int, bool, bool] | None:
         for scope in reversed(self.scopes):
-            if name in scope:
-                return scope[name]
+            if name in scope.bindings:
+                return scope.bindings[name]
         return None
+
+    def temp_slot(self) -> int:
+        """A slot with no name: loop counters and the generator handle."""
+        slot = self.slot_count
+        self.slot_count += 1
+        return slot
 
     # -- emission ----------------------------------------------------------
 
@@ -363,10 +475,41 @@ class _FnLowerer:
     def patch(self, index: int, target: int) -> None:
         self.code[index].arg = target
 
+    def scope_exit(self, *, mode: str = "normal") -> None:
+        """Run this scope's defers on the fall-through path."""
+        scope = self.scopes[-1]
+        if scope.kinds:
+            self.emit("RUN_DEFERS", (scope.id, mode))
+
+    def run_defers_to(self, depth: int, mode: str, *, line: int = 0) -> None:
+        """Run the defers of every scope from the innermost down to ``depth``."""
+        for scope in reversed(self.scopes[depth:]):
+            if scope.kinds:
+                self.emit("RUN_DEFERS", (scope.id, mode), line=line)
+
     # -- statements --------------------------------------------------------
 
-    def block(self, block: irl.Block, *, want_value: bool) -> None:
-        self.scopes.append({})
+    def block(
+        self,
+        block: irl.Block,
+        *,
+        want_value: bool,
+        loop: _Loop | None = None,
+        prelude: Callable[[], None] | None = None,
+    ) -> None:
+        self.push_scope()
+        if loop is not None:
+            loop.scope_depth = len(self.scopes) - 1
+            self.loops.append(loop)
+        if prelude is not None:
+            prelude()
+        self.stmts(block, want_value=want_value)
+        if loop is not None:
+            self.loops.pop()
+        self.scope_exit()
+        self.pop_scope()
+
+    def stmts(self, block: irl.Block, *, want_value: bool) -> None:
         for stmt in block.stmts:
             self.stmt(stmt)
         if block.tail is not None:
@@ -375,7 +518,6 @@ class _FnLowerer:
                 self.emit("POP")
         elif want_value:
             self.emit("LOAD_CONST", None)
-        self.scopes.pop()
 
     def stmt(self, stmt: irl.Stmt) -> None:
         if isinstance(stmt, irl.SLet):
@@ -386,7 +528,8 @@ class _FnLowerer:
             self.emit("POP")
             return
         if isinstance(stmt, (irl.SDefer, irl.SErrDefer)):
-            raise BytecodeUnsupportedError("defer", where=self._where(stmt))
+            self.defer_stmt(stmt)
+            return
         if isinstance(stmt, irl.SCatch):
             raise BytecodeUnsupportedError("catch block", where=self._where(stmt))
         if isinstance(stmt, (irl.SGuardBind, irl.SGuardCheck)):
@@ -400,6 +543,23 @@ class _FnLowerer:
         raise BytecodeUnsupportedError(
             f"statement {type(stmt).__name__}", where=self._where(stmt)
         )
+
+    def defer_stmt(self, stmt: irl.SDefer | irl.SErrDefer) -> None:
+        """Register a deferred block; its body is emitted after the function.
+
+        Registration is an instruction, not a no-op: defers run last-in-first-out
+        in *registration* order, so a defer written after a `return` never runs
+        and one written before it does.
+        """
+        if stmt.body is None:
+            raise BytecodeUnsupportedError("an empty defer", where=self._where(stmt))
+        kind = "errdefer" if isinstance(stmt, irl.SErrDefer) else "defer"
+        scope = self.scopes[-1]
+        scope.kinds.add(kind)
+        block_id = self._defer_count
+        self._defer_count += 1
+        self.emit("PUSH_DEFER", (block_id, scope.id, kind), line=stmt.loc.line)
+        self.deferred.append((block_id, stmt.body, list(self.scopes), stmt.loc.line))
 
     def let(self, stmt: irl.SLet) -> None:
         if stmt.else_block is not None:
@@ -476,11 +636,31 @@ class _FnLowerer:
             self.block(expr.body, want_value=True)
             return
         if kind is irl.EReturn:
-            if expr.value is None:
-                self.emit("LOAD_CONST", None, line=expr.loc.line)
-            else:
-                self.expr(expr.value)
-            self.emit("RETURN", line=expr.loc.line)
+            self.return_expr(expr)
+            return
+        if kind is irl.EBreak:
+            self.break_expr(expr)
+            return
+        if kind is irl.EContinue:
+            self.continue_expr(expr)
+            return
+        if kind is irl.EWhile:
+            self.while_expr(expr)
+            return
+        if kind is irl.ELoop:
+            self.loop_expr(expr)
+            return
+        if kind is irl.EFor:
+            self.for_expr(expr)
+            return
+        if kind is irl.ETryOp:
+            self.try_op(expr)
+            return
+        if kind is irl.EYield:
+            self.yield_expr(expr)
+            return
+        if kind is irl.EYieldFrom:
+            self.yield_from(expr)
             return
         if kind is irl.ESome:
             self.expr(expr.value)
@@ -665,6 +845,244 @@ class _FnLowerer:
             f"assignment to unbound name {name!r}", where=self._where(expr)
         )
 
+    def return_expr(self, expr: irl.EReturn) -> None:
+        if self.in_defer:
+            # The reference lane answers this with a SyntaxWarning and keeps
+            # going; refusing is the honest half: the trampoline would have to
+            # unwind a queue it is in the middle of.
+            raise BytecodeUnsupportedError(
+                "a `return` inside `defer`", where=self._where(expr)
+            )
+        if expr.value is None:
+            self.emit("LOAD_CONST", None, line=expr.loc.line)
+        else:
+            self.expr(expr.value)
+        # The value is already on the stack: running the defers under it is what
+        # makes `defer n = n + 1; return n` answer the *old* n, as the reference
+        # lane does (measured: 0, not 255).
+        self.emit("MARK_EXIT", None, line=expr.loc.line)
+        self.run_defers_to(0, "auto", line=expr.loc.line)
+        self.emit("RETURN", line=expr.loc.line)
+
+    def break_expr(self, expr: irl.EBreak) -> None:
+        if expr.label:
+            raise BytecodeUnsupportedError(
+                f"labelled break ({expr.label!r})", where=self._where(expr)
+            )
+        if expr.value is not None:
+            raise BytecodeUnsupportedError(
+                "`break` with a value", where=self._where(expr)
+            )
+        loop = self.loops[-1] if self.loops else None
+        if loop is None:
+            raise BytecodeCompileError(
+                "`break` outside a loop"
+            )
+        self.run_defers_to(loop.scope_depth, "normal", line=expr.loc.line)
+        loop.break_jumps.append(self.emit("JUMP", None, line=expr.loc.line))
+
+    def continue_expr(self, expr: irl.EContinue) -> None:
+        if expr.label:
+            raise BytecodeUnsupportedError(
+                f"labelled continue ({expr.label!r})", where=self._where(expr)
+            )
+        loop = self.loops[-1] if self.loops else None
+        if loop is None:
+            raise BytecodeCompileError("`continue` outside a loop")
+        self.run_defers_to(loop.scope_depth, "normal", line=expr.loc.line)
+        loop.continue_jumps.append(self.emit("JUMP", None, line=expr.loc.line))
+
+    # -- loops -------------------------------------------------------------
+
+    def while_expr(self, expr: irl.EWhile) -> None:
+        if expr.label:
+            raise BytecodeUnsupportedError(
+                f"labelled loop ({expr.label!r})", where=self._where(expr)
+            )
+        head = len(self.code)
+        self.expr(expr.cond)
+        exit_jump = self.emit("JUMP_IF_FALSE", None, line=expr.loc.line)
+        loop = _Loop()
+        self.block(expr.body, want_value=False, loop=loop)
+        for jump in loop.continue_jumps:
+            self.patch(jump, head)  # `continue` re-tests the condition
+        self.emit("JUMP", head, line=expr.loc.line)
+        end = len(self.code)
+        self.patch(exit_jump, end)
+        for jump in loop.break_jumps:
+            self.patch(jump, end)
+        self.emit("LOAD_CONST", None, line=expr.loc.line)
+
+    def loop_expr(self, expr: irl.ELoop) -> None:
+        if expr.label:
+            raise BytecodeUnsupportedError(
+                f"labelled loop ({expr.label!r})", where=self._where(expr)
+            )
+        head = len(self.code)
+        loop = _Loop()
+        self.block(expr.body, want_value=False, loop=loop)
+        for jump in loop.continue_jumps:
+            self.patch(jump, head)
+        self.emit("JUMP", head, line=expr.loc.line)
+        end = len(self.code)
+        for jump in loop.break_jumps:
+            self.patch(jump, end)
+        self.emit("LOAD_CONST", None, line=expr.loc.line)
+
+    def for_expr(self, expr: irl.EFor) -> None:
+        if expr.label:
+            raise BytecodeUnsupportedError(
+                f"labelled loop ({expr.label!r})", where=self._where(expr)
+            )
+        if not isinstance(expr.pattern, irl.PIdent):
+            raise BytecodeUnsupportedError(
+                f"pattern {type(expr.pattern).__name__} in `for`",
+                where=self._where(expr),
+            )
+        if isinstance(expr.iter, irl.ERange):
+            self.for_range(expr, expr.iter)
+            return
+        if _is_iterator_type(expr.iter.ty):
+            self.for_generator(expr)
+            return
+        raise BytecodeUnsupportedError(
+            "a `for` over anything but an integer range or a generator",
+            where=self._where(expr),
+        )
+
+    def bind_loop_variable(self, name: str, *, source: int | None = None) -> Callable[[], None]:
+        """A prelude that binds the loop variable inside the body scope.
+
+        ``source`` names a slot to read (the range counter); without it the value
+        is already on the stack (a generator element from ``OPT_SPLIT``).
+        """
+
+        def bind() -> None:
+            if source is not None:
+                self.emit("LOAD_SLOT", source)
+            slot, boxed = self._declare(name, mutable=False)
+            if boxed:
+                self.emit("MAKE_CELL")
+            self.emit("STORE_SLOT", slot)
+            self.emit("POP")
+
+        return bind
+
+    def for_range(self, expr: irl.EFor, rng: irl.ERange) -> None:
+        if rng.start is None or rng.end is None:
+            raise BytecodeUnsupportedError(
+                "an open-ended range", where=self._where(expr)
+            )
+        self.expr(rng.start)
+        counter = self.temp_slot()
+        self.emit("STORE_SLOT", counter, line=expr.loc.line)
+        self.emit("POP")
+        self.expr(rng.end)
+        limit = self.temp_slot()
+        self.emit("STORE_SLOT", limit, line=expr.loc.line)
+        self.emit("POP")
+        head = len(self.code)
+        self.emit("LOAD_SLOT", counter)
+        self.emit("LOAD_SLOT", limit)
+        self.emit("BIN", "<=" if rng.inclusive else "<", line=expr.loc.line)
+        exit_jump = self.emit("JUMP_IF_FALSE", None, line=expr.loc.line)
+        loop = _Loop()
+        self.block(
+            expr.body,
+            want_value=False,
+            loop=loop,
+            prelude=self.bind_loop_variable(expr.pattern.name, source=counter),
+        )
+        step = len(self.code)
+        for jump in loop.continue_jumps:
+            self.patch(jump, step)  # `continue` still advances the counter
+        self.emit("LOAD_SLOT", counter)
+        self.emit("LOAD_CONST", 1)
+        self.emit("BIN", "+")
+        self.emit("STORE_SLOT", counter)
+        self.emit("POP")
+        self.emit("JUMP", head, line=expr.loc.line)
+        end = len(self.code)
+        self.patch(exit_jump, end)
+        for jump in loop.break_jumps:
+            self.patch(jump, end)
+        self.emit("LOAD_CONST", None, line=expr.loc.line)
+
+    def for_generator(self, expr: irl.EFor) -> None:
+        # The handle lives in a slot of its own: each iteration resumes *that*
+        # generator, and a resume mutates it, so it cannot be an operand.
+        self.expr(expr.iter)
+        handle = self.temp_slot()
+        self.emit("STORE_SLOT", handle, line=expr.loc.line)
+        self.emit("POP")
+        head = len(self.code)
+        self.emit("LOAD_SLOT", handle)
+        self.emit("GEN_RESUME", line=expr.loc.line)
+        exit_jump = self.emit("OPT_SPLIT", None, line=expr.loc.line)
+        loop = _Loop()
+        self.block(
+            expr.body,
+            want_value=False,
+            loop=loop,
+            prelude=self.bind_loop_variable(expr.pattern.name),
+        )
+        for jump in loop.continue_jumps:
+            self.patch(jump, head)
+        self.emit("JUMP", head, line=expr.loc.line)
+        end = len(self.code)
+        self.patch(exit_jump, end)
+        for jump in loop.break_jumps:
+            self.patch(jump, end)
+        self.emit("LOAD_CONST", None, line=expr.loc.line)
+
+    # -- error propagation and suspension ----------------------------------
+
+    def try_op(self, expr: irl.ETryOp) -> None:
+        """``x?``: hand the error value to the caller after the error exits.
+
+        The Result stays on the stack while the duplicate is tested, so the
+        error path has exactly the value the function has to return.
+        """
+        # The IR types a call to `?` as `?`/unknown, so the declared return type
+        # of the enclosing function is the reliable signal; `?` on an `Option`
+        # is refused rather than half-given.
+        if not self.ret.replace(" ", "").startswith("Result"):
+            raise BytecodeUnsupportedError(
+                "the `?` operator in a function that does not return a `Result`",
+                where=self._where(expr),
+            )
+        self.expr(expr.expr)
+        self.emit("DUP", line=expr.loc.line)
+        to_err = self.emit("RESULT_SPLIT", None, line=expr.loc.line)
+        to_ok = self.emit("JUMP", None, line=expr.loc.line)
+        self.patch(to_err, len(self.code))
+        self.emit("MARK_EXIT", None, line=expr.loc.line)
+        self.run_defers_to(0, "auto", line=expr.loc.line)
+        self.emit("RETURN", line=expr.loc.line)
+        self.patch(to_ok, len(self.code))
+
+    def require_generator(self, expr: irl.Expr, what: str) -> None:
+        if not self.is_generator:
+            raise BytecodeUnsupportedError(
+                f"{what} in a function not declared `Iterator<T>`",
+                where=self._where(expr),
+            )
+
+    def yield_expr(self, expr: irl.EYield) -> None:
+        self.require_generator(expr, "`yield`")
+        if expr.value is None:
+            self.emit("LOAD_CONST", None, line=expr.loc.line)
+        else:
+            self.expr(expr.value)
+        self.emit("YIELD", None, line=expr.loc.line)
+
+    def yield_from(self, expr: irl.EYieldFrom) -> None:
+        self.require_generator(expr, "`yield from`")
+        self.expr(expr.value)
+        self.emit("YIELD_FROM", None, line=expr.loc.line)
+
+    # -- calls -------------------------------------------------------------
+
     def call(self, expr: irl.ECall) -> None:
         callee = expr.callee
         args = list(expr.args)
@@ -745,7 +1163,7 @@ class _FnLowerer:
         )
 
     def method_call(self, expr: irl.EMethod) -> None:
-        """``b.f(4)`` where ``f`` is a struct field holding a closure.
+        """Generator protocol, then a struct field holding a closure.
 
         A real method (``v.push(x)``) needs a receiver type this backend does not
         model, so it keeps the clean refusal.  A field is recognised by the
@@ -753,6 +1171,19 @@ class _FnLowerer:
         """
         receiver_ty = expr.receiver.ty
         owner = receiver_ty.name if receiver_ty is not None else ""
+        if _is_iterator_type(receiver_ty):
+            if expr.method == "resume" and not expr.args:
+                self.expr(expr.receiver)
+                self.emit("GEN_RESUME", line=expr.loc.line)
+                return
+            if expr.method == "send" and len(expr.args) == 1:
+                self.expr(expr.receiver)
+                self.expr(expr.args[0])
+                self.emit("GEN_SEND", line=expr.loc.line)
+                return
+            raise BytecodeUnsupportedError(
+                f"`{expr.method}` on a generator", where=self._where(expr)
+            )
         fields = self.program.structs.get(owner) if owner else None
         if fields is not None and expr.method in fields:
             self.expr(expr.receiver)
@@ -806,8 +1237,9 @@ class _FnLowerer:
                 if outer_by_ref and not by_ref:
                     pushes.append(("DEREF", None))
                 continue
-            if name in self.program.functions:
-                # A module-level function is reached by name, not captured.
+            if name in _BUILTINS or name in self.program.functions:
+                # A builtin or a module-level function is reached by name, not
+                # captured: the VM resolves it at the call site.
                 continue
             raise BytecodeUnsupportedError(
                 f"unbound name {name!r} in a closure", where=self._where(expr)

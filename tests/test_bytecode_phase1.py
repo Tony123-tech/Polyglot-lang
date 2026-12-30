@@ -8,7 +8,7 @@ The phase-1 contract, in the order the acceptance criteria state it:
    entry the CLI calls.
 2. Everything inside the subset agrees with the python reference lane.
 3. A construct outside the subset raises ``BytecodeUnsupportedError`` with
-   "unsupported by bytecode backend (phase 2)" and names the construct.
+   "unsupported by bytecode backend (phase 3)" and names the construct.
 4. The other backends are untouched (no test in this file imports them for
    anything but the parity comparison).
 """
@@ -94,11 +94,13 @@ def test_cli_run_prints_five_on_the_bytecode_backend(tmp_path):
     assert result.stdout.strip() == "5"
 
 
-def test_cli_run_reports_the_phase_message_for_a_loop(tmp_path):
-    # Closures landed in phase 2; a `while` loop is still outside the subset.
-    program = tmp_path / "loop.poly"
+def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
+    # Closures (phase 2) and loops (phase 3) landed; `match` is still outside.
+    program = tmp_path / "match.poly"
     program.write_text(
-        "fn main() { let mut i = 0; while i < 2 { i = i + 1; } print(i); }\n"
+        "enum C { A, B }\n"
+        "fn f(c: C) -> i64 { match c { C::A => 1, C::B => 2 } }\n"
+        "fn main() { print(f(C::A)); }\n"
     )
     result = subprocess.run(
         [sys.executable, "-m", "api.cli", "run", str(program), "--backend", "bytecode"],
@@ -109,8 +111,8 @@ def test_cli_run_reports_the_phase_message_for_a_loop(tmp_path):
     )
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert "unsupported by bytecode backend (phase 2)" in combined
-    assert "while loop" in combined
+    assert "unsupported by bytecode backend (phase 3)" in combined
+    assert "match" in combined
 
 
 # ---------------------------------------------------------------------------
@@ -229,10 +231,20 @@ def test_values_are_allocated_on_the_heap():
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED = {
-    "defer": ("fn f() -> i64 { defer { } 1 }", "defer"),
-    "yield": ("fn f() -> i64 { yield 1; 2 }", "yield"),
-    "while loop": ("fn f() -> i64 { let i = 0; while i < 2 { } 1 }", "while loop"),
-    "for loop": ("fn f() -> i64 { for i in 0..3 { } 1 }", "for loop"),
+    # `defer`, `while`, `for` and `yield` left this table in phase 3; what is
+    # still out is the pattern-matching and collection surface.
+    "yield outside a generator": (
+        "fn f() -> i64 { yield 1; 2 }",
+        "not declared `Iterator<T>`",
+    ),
+    "while let": (
+        "fn f(o: Option<i64>) -> i64 { while let Some(v) = o { } 1 }",
+        "while let",
+    ),
+    "if let": (
+        "fn f(o: Option<i64>) -> i64 { if let Some(v) = o { 1 } else { 2 } }",
+        "if let",
+    ),
     "match": (
         "enum C { A, B }\nfn f(c: C) -> i64 { match c { C::A => 1, C::B => 2 } }",
         "match",
@@ -250,7 +262,7 @@ def test_unsupported_constructs_raise_the_phase_message(name):
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(source)
     message = str(caught.value)
-    assert message.startswith("unsupported by bytecode backend (phase 2):")
+    assert message.startswith("unsupported by bytecode backend (phase 3):")
     assert hint in message, message
 
 
@@ -347,4 +359,7 @@ def test_disassembly_is_readable():
     ns = compile_source("fn f(a: i64, b: i64) -> i64 { a + b }")
     lines = ns["__vm__"].disassemble("f")
     assert lines[0] == "[0] LOAD_SLOT 0"
-    assert lines[-1] == "[3] RETURN"
+    # Phase 3 puts `MARK_EXIT` between the value and the return: the exit kind
+    # (error or not) is decided from the value itself.
+    assert lines[-2] == "[3] MARK_EXIT"
+    assert lines[-1] == "[4] RETURN"

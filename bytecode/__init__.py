@@ -1,14 +1,15 @@
-"""Bytecode backend — phase 1 (the seventh backend).
+"""Bytecode backend — phase 3 (the seventh backend).
 
 Public surface::
 
     from backends import get_backend
     ns = get_backend("bytecode", trusted=True).compile(program)
     ns["add"](2, 3)          # -> 5
+    ns["counter"]().resume() # -> Option::Some(0) from a generator
 
 Modules:
     vm.py       values, heap, frames, opcode dispatch
-    lower.py    shared IR -> flat instructions (the phase-1 subset)
+    lower.py    shared IR -> flat instructions (values, closures, defer, generators)
     backend.py  the ``Backend`` wrapper handed out by the registry
 """
 
@@ -22,6 +23,7 @@ from .vm import (
     Cell,
     ClosureVal,
     EnumVal,
+    GeneratorVal,
     Program,
     StructVal,
     VM,
@@ -35,6 +37,7 @@ __all__ = [
     "ClosureVal",
     "BytecodeUnsupportedError",
     "EnumVal",
+    "GeneratorVal",
     "Program",
     "StructVal",
     "VM",

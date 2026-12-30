@@ -1,23 +1,28 @@
-"""Phase 1 of the bytecode backend: values, call frames, dispatch.
+"""The bytecode backend's runtime: values, call frames, suspension, dispatch.
 
 This is the seventh backend, next to python / native / wasm / jit / zig / c99.
-It executes a flat instruction list produced by :mod:`bytecode.lower`
-and is deliberately small:
+It executes a flat instruction list produced by :mod:`bytecode.lower`:
 
 * values: ``i64``, ``bool``, ``String``, plus aggregates (struct, enum,
-  ``Option``, ``Result``) that live in a heap arena;
-* execution: a frame stack, one operand stack per frame, local slots,
-  binary arithmetic, ``if``/``else``, calls, ``return``.
+  ``Option``, ``Result``) that live in a heap arena, function values with
+  capture cells, and generator values with a suspended frame;
+* execution: a frame list, one operand stack per frame, local slots, binary
+  arithmetic, ``if``/``else``, calls, ``return``, loops, ``?``;
+* exit paths: a per-frame list of registered ``defer``/``errdefer`` blocks,
+  run through a trampoline inside the *same* frame so a deferred statement
+  still sees the locals it was written next to;
+* suspension: a ``yield`` parks the frame's ``pc`` and operand stack; the next
+  resume pushes the sent value where the ``yield`` was.
 
-Not in this phase: closures, ``defer``, ``yield``/generators, host calls,
-``TRACE_LABEL``, garbage collection, ``match``, loops.  ``lower`` refuses
-those with :class:`BytecodeUnsupportedError`, so the VM never meets a
-construct it cannot run.
+Not in this phase: host calls, ``TRACE_LABEL``, garbage collection, ``match``.
+``lower`` refuses those with :class:`BytecodeUnsupportedError`, so the VM never
+meets a construct it cannot run.
 
 Why a frame *list* rather than one stack: a call has to keep its own operand
 stack and locals, otherwise a nested call interleaves with the caller's
 evaluation.  The loop owns the list, so call depth costs a list entry rather
-than a Python stack frame.
+than a Python stack frame.  A generator resumes through the same loop with its
+own frame at the bottom of a fresh list.
 """
 
 from __future__ import annotations
@@ -27,13 +32,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = [
-    "BytecodeCompileError", 
+    "BytecodeCompileError",
     "BytecodeUnsupportedError",
     "Cell",
     "ClosureVal",
     "EnumVal",
     "Frame",
     "Function",
+    "GeneratorVal",
     "Heap",
     "Instr",
     "Program",
@@ -49,7 +55,7 @@ class VMError(RuntimeError):
 
 
 class BytecodeCompileError(ValueError):
-    """A program error phase 1 detects at lower time, before anything runs.
+    """A program error the backend detects at lower time, before anything runs.
 
     Kept apart from :class:`BytecodeUnsupportedError`: "the phase does not model
     this" and "this program is wrong" deserve different answers, and the second
@@ -58,13 +64,13 @@ class BytecodeCompileError(ValueError):
 
 
 class BytecodeUnsupportedError(NotImplementedError):
-    """Raised at lowering time for a construct phase 1 does not model.
+    """Raised at lowering time for a construct this phase does not model.
 
     The message is the contract the CLI and the tests rely on, so it is built
-    in one place: ``unsupported by bytecode backend (phase 1): <what>``.
+    in one place: ``unsupported by bytecode backend (phase N): <what>``.
     """
 
-    def __init__(self, what: str, *, where: str = "", phase: str = "phase 2") -> None:
+    def __init__(self, what: str, *, where: str = "", phase: str = "phase 3") -> None:
         text = f"unsupported by bytecode backend ({phase}): {what}"
         if where:
             text = f"{text} (at {where})"
@@ -145,6 +151,55 @@ class ClosureVal:
         return self.vm.call_value(self, *args)
 
 
+@dataclass
+class GeneratorVal:
+    """A suspended frame plus the bookkeeping a resume needs.
+
+    The frame is *the* state: ``pc`` says where the body stopped, the operand
+    stack still holds the partial expression a ``yield`` sat inside, and the
+    pending defer list survives the suspension.  Nothing is copied at a yield,
+    which is the whole point of a suspension model.
+    """
+
+    fn: str
+    frame: "Frame"
+    vm: Any = field(default=None, compare=False, repr=False)
+    #: True once the body has produced at least one element: from then on a
+    #: resume delivers the sent value where the ``yield`` was.
+    started: bool = False
+    done: bool = False
+
+    def __repr__(self) -> str:
+        state = "done" if self.done else "suspended"
+        return f"<generator {self.fn} ({state})>"
+
+    # The host-facing surface matches the language's: a generator handed to
+    # Python is advanced the same way `it.resume()` / `it.send(v)` advance it
+    # inside a .poly program.
+    def resume(self) -> "EnumVal":
+        return self.step(None)
+
+    def send(self, value: Any) -> "EnumVal":
+        return self.step(value)
+
+    def step(self, sent: Any = None) -> "EnumVal":
+        """Advance one element.  ``Some(value)`` or ``None`` after completion."""
+        if self.done:
+            return EnumVal("Option", "None", ())
+        frame = self.frame
+        if self.started:
+            # The sent value is never pushed here: the instruction the frame is
+            # parked on decides what to do with it.  `yield` makes it the
+            # expression's result; `yield from` forwards it to the child.
+            frame.sent = sent
+        self.started = True
+        outcome = self.vm.run_frame(frame, self)
+        if outcome is _DONE:
+            self.done = True
+            return EnumVal("Option", "None", ())
+        return outcome
+
+
 @dataclass(frozen=True)
 class UpvalueSpec:
     """Where one captured value comes from, as seen by the *enclosing* frame."""
@@ -216,6 +271,11 @@ class Function:
     #: Parameter slots a nested closure shares: the frame boxes those arguments
     #: on entry, so a capture made later already points at the shared cell.
     boxed_params: tuple[int, ...] = ()
+    #: Declared ``Iterator<T>`` / ``Generator<T>``: calling it makes a value
+    #: instead of running the body.
+    is_generator: bool = False
+    #: Deferred blocks: id -> entry ``pc`` of the body, which ends in ``SUB_RET``.
+    defer_entries: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -255,19 +315,47 @@ def _bool(value: Any) -> bool:
 
 
 def _render(value: Any) -> str:
-    """How ``print`` shows a value in this phase."""
+    """How ``print`` shows a value.
+
+    Measured against the reference lane (2026-12-30): a struct prints as
+    ``P { x: 1, name: "yo" }``, an enum as the bare variant (``Red``,
+    ``Custom(3)``), ``Option``/``Result`` as the variant with its payload.  One
+    known difference: the reference reaches Python's ``repr`` for a string
+    payload (``Some('hi')``); this renderer quotes with ``"`` like a field.
+    """
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
         return value
-    raise VMError(f"print of a {type(value).__name__} value is not in phase 1")
+    if isinstance(value, EnumVal):
+        if not value.payload:
+            return value.variant
+        inner = ", ".join(_render_inner(item) for item in value.payload)
+        return f"{value.variant}({inner})"
+    if isinstance(value, StructVal):
+        inner = ", ".join(
+            f"{name}: {_render_inner(item)}" for name, item in value.fields.items()
+        )
+        return f"{value.ty} {{ {inner} }}"
+    raise VMError(f"print of a {type(value).__name__} value is not in this phase")
+
+
+def _render_inner(value: Any) -> str:
+    """A value *inside* an aggregate: a string keeps its quotes there."""
+    if isinstance(value, str):
+        return f'"{value}"'
+    return _render(value)
 
 
 # ---------------------------------------------------------------------------
 # Frames and execution
 # ---------------------------------------------------------------------------
+
+
+#: Returned by :meth:`VM.run_frame` when a generator frame ran to completion.
+_DONE = object()
 
 
 @dataclass
@@ -277,6 +365,28 @@ class Frame:
     stack: list[Any] = field(default_factory=list)
     pc: int = 0
     upvalues: tuple[Any, ...] = ()
+    #: ``(block id, scope id, kind)`` in registration order, kind being
+    #: ``"defer"`` or ``"errdefer"``.  A scope exit takes the entries it owns;
+    #: an error exit takes the ``errdefer`` entries first, then the ``defer``
+    #: ones (measured on the reference lane: `e2, e1, d2, d1`).
+    pending: list[tuple[int, int, str]] = field(default_factory=list)
+    #: Trampoline state: ``(resume pc, block ids still to run)``.  A deferred
+    #: body runs in *this* frame, so the frame needs a place to remember where
+    #: to carry on afterwards.
+    continuations: list[tuple[int, list[int]]] = field(default_factory=list)
+    #: The generator a ``yield from`` is currently driving, if any.
+    delegate: Any = None
+    #: The value this resume delivered, waiting for the suspended ``yield`` to
+    #: become that expression's result (or for ``yield from`` to forward it).
+    sent: Any = None
+    #: The ``pc`` of the ``yield`` / ``yield from`` this frame is parked on.  A
+    #: resume re-enters that instruction and delivers ``sent``; this field is
+    #: how the instruction tells a first visit from a resuming one.
+    yield_pc: int | None = None
+    #: Set by ``MARK_EXIT``: whether the value this frame is returning is an
+    #: ``Err``.  An error exit runs ``errdefer`` before ``defer``; a normal one
+    #: runs only ``defer``.
+    error_exit: bool = False
 
     def push(self, value: Any) -> None:
         self.stack.append(value)
@@ -320,7 +430,12 @@ class VM:
     # -- public surface ----------------------------------------------------
 
     def call(self, name: str, *args: Any) -> Any:
-        """Run ``name`` with ``args`` and return its value."""
+        """Run ``name`` with ``args`` and return its value.
+
+        A generator function returns a :class:`GeneratorVal` instead: calling it
+        must not run the body, and the frame stays suspended until the first
+        ``resume()``.
+        """
         fn = self.program.functions.get(name)
         if fn is None:
             raise VMError(f"no function {name!r} in this module")
@@ -328,6 +443,8 @@ class VM:
             raise VMError(
                 f"{name}() takes {len(fn.params)} argument(s), got {len(args)}"
             )
+        if fn.is_generator:
+            return self._generator(fn, list(args))
         return self._invoke(fn, list(args))
 
     def call_value(self, closure: "ClosureVal", *args: Any) -> Any:
@@ -341,7 +458,22 @@ class VM:
         fn = self.program.functions.get(closure.fn)
         if fn is None:
             raise VMError(f"call to unknown closure {closure.fn!r}")
+        if fn.is_generator:
+            return self._generator(fn, list(args), upvalues=closure.upvalues)
         return self._invoke(fn, list(args), upvalues=closure.upvalues)
+
+    def _generator(
+        self,
+        fn: Function,
+        args: list[Any],
+        *,
+        upvalues: tuple[Any, ...] = (),
+    ) -> "GeneratorVal":
+        return GeneratorVal(fn.name, self._frame(fn, args, upvalues=upvalues), self)
+
+    def run_frame(self, frame: "Frame", generator: "GeneratorVal") -> Any:
+        """Advance one generator frame; ``Some(value)`` or :data:`_DONE`."""
+        return self._run([frame], generator=generator)
 
     def disassemble(self, name: str) -> list[str]:
         """``[pc] OP arg`` lines for one function; used by failures and tests."""
@@ -359,7 +491,16 @@ class VM:
         *,
         upvalues: tuple[Any, ...] = (),
     ) -> Any:
-        frames = [self._frame(fn, args, upvalues=upvalues)]
+        return self._run([self._frame(fn, args, upvalues=upvalues)])
+
+    def _run(self, frames: list[Frame], *, generator: "GeneratorVal | None" = None) -> Any:
+        """Drive ``frames`` until the bottom one returns or the generator yields.
+
+        ``generator`` is the value the bottom frame belongs to.  ``YIELD`` and
+        ``YIELD_FROM`` hand an element back through it; ``RETURN`` from that
+        frame reports :data:`_DONE` instead of a value, because a generator's
+        completion is not a value the caller receives.
+        """
         while frames:
             frame = frames[-1]
             if frame.pc >= len(frame.fn.code):
@@ -375,8 +516,90 @@ class VM:
                 value = frame.pop() if frame.stack else None
                 frames.pop()
                 if not frames:
-                    return value
+                    return _DONE if generator is not None else value
                 frames[-1].push(value)
+                continue
+
+            if instr.op == "YIELD":
+                if generator is None or len(frames) != 1:
+                    raise VMError("yield outside a generator body")
+                index = frame.pc - 1
+                if frame.yield_pc == index:
+                    # Second visit: this is the resume.  The sent value is the
+                    # result of the `yield` expression, so it goes where the
+                    # expression stood — on the operator stack, above whatever
+                    # the enclosing expression had already pushed.
+                    frame.yield_pc = None
+                    frame.push(frame.sent)
+                    frame.sent = None
+                    continue
+                yielded = frame.pop()
+                frame.yield_pc = index
+                frame.pc = index
+                return EnumVal("Option", "Some", (yielded,))
+
+            if instr.op == "YIELD_FROM":
+                if generator is None or len(frames) != 1:
+                    raise VMError("yield from outside a generator body")
+                index = frame.pc - 1
+                child = frame.delegate
+                if child is None:
+                    child = frame.pop()
+                    if not isinstance(child, GeneratorVal):
+                        raise VMError(
+                            f"yield from a {type(child).__name__} value, "
+                            "not a generator"
+                        )
+                    frame.delegate = child
+                sent, frame.sent = frame.sent, None
+                outcome = child.step(sent)
+                if outcome.variant == "Some":
+                    # Stay on this instruction: the next resume forwards to the
+                    # child again rather than running past it.
+                    frame.pc = index
+                    return outcome
+                frame.delegate = None
+                frame.push(None)  # `let r = yield from inner();` binds unit
+                continue
+
+            if instr.op == "RUN_DEFERS":
+                scope_id, mode = instr.arg
+                if mode == "auto":
+                    mode = "error" if frame.error_exit else "normal"
+                errdefers = [
+                    block
+                    for block, scope, kind in frame.pending
+                    if scope == scope_id and kind == "errdefer"
+                ]
+                defers = [
+                    block
+                    for block, scope, kind in frame.pending
+                    if scope == scope_id and kind == "defer"
+                ]
+                frame.pending = [
+                    entry for entry in frame.pending if entry[1] != scope_id
+                ]
+                # Measured on the reference lane: an error exit runs the
+                # errdefer group first, then the plain group, each last-in
+                # first (e2, e1, d2, d1).
+                queue = list(reversed(errdefers)) if mode == "error" else []
+                queue += list(reversed(defers))
+                if queue:
+                    frame.continuations.append((frame.pc, queue))
+                    frame.pc = frame.fn.defer_entries[queue[0]]
+                continue
+
+            if instr.op == "SUB_RET":
+                if not frame.continuations:
+                    raise VMError("defer trampoline return without a caller")
+                resume_pc, queue = frame.continuations[-1]
+                rest = queue[1:]
+                if rest:
+                    frame.continuations[-1] = (resume_pc, rest)
+                    frame.pc = frame.fn.defer_entries[rest[0]]
+                else:
+                    frame.continuations.pop()
+                    frame.pc = resume_pc
                 continue
 
             if instr.op == "CALL":
@@ -394,6 +617,9 @@ class VM:
                         f"{name}() takes {len(callee.params)} argument(s), "
                         f"got {len(call_args)}"
                     )
+                if callee.is_generator:
+                    frame.push(self._generator(callee, call_args))
+                    continue
                 frames.append(self._frame(callee, call_args))
                 continue
 
@@ -413,6 +639,13 @@ class VM:
                         f"{closure.fn}() takes {len(callee.params)} argument(s), "
                         f"got {len(call_args)}"
                     )
+                if callee.is_generator:
+                    frame.push(
+                        self._generator(
+                            callee, call_args, upvalues=closure.upvalues
+                        )
+                    )
+                    continue
                 frames.append(
                     self._frame(callee, call_args, upvalues=closure.upvalues)
                 )
@@ -626,3 +859,65 @@ def _get_field(frame: Frame, vm: VM, instr: Instr) -> None:
     if instr.arg not in value.fields:
         raise VMError(f"{value.ty} has no field {instr.arg!r}")
     frame.push(value.fields[instr.arg])
+
+
+@op("PUSH_DEFER")
+def _push_defer(frame: Frame, vm: VM, instr: Instr) -> None:
+    # Registration only: the body is compiled once, out of line, and reached
+    # through the trampoline when the scope exits.
+    frame.pending.append(instr.arg)
+
+
+@op("GEN_RESUME")
+def _gen_resume(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    if not isinstance(value, GeneratorVal):
+        raise VMError(f"resume() on a {type(value).__name__} value")
+    frame.push(value.step(None))
+
+
+@op("GEN_SEND")
+def _gen_send(frame: Frame, vm: VM, instr: Instr) -> None:
+    sent = frame.pop()
+    value = frame.pop()
+    if not isinstance(value, GeneratorVal):
+        raise VMError(f"send() on a {type(value).__name__} value")
+    frame.push(value.step(sent))
+
+
+@op("MARK_EXIT")
+def _mark_exit(frame: Frame, vm: VM, instr: Instr) -> None:
+    """Decide the exit kind from the value being returned.
+
+    The reference lane runs `errdefer` when the function hands back an `Err`,
+    however it got there — a tail `Err(..)`, `return Err(..)`, or `?`.  Reading
+    the value that is already on the stack is how all three become one rule.
+    """
+    value = frame.stack[-1] if frame.stack else None
+    frame.error_exit = (
+        isinstance(value, EnumVal) and value.ty == "Result" and value.variant == "Err"
+    )
+
+
+@op("OPT_SPLIT")
+def _opt_split(frame: Frame, vm: VM, instr: Instr) -> None:
+    """``Some(v)`` leaves ``v``; ``None`` jumps to ``instr.arg``."""
+    value = frame.pop()
+    if not isinstance(value, EnumVal) or value.ty != "Option":
+        raise VMError(f"expected an Option, found {value!r}")
+    if value.variant == "None":
+        frame.pc = instr.arg
+    else:
+        frame.push(value.payload[0])
+
+
+@op("RESULT_SPLIT")
+def _result_split(frame: Frame, vm: VM, instr: Instr) -> None:
+    """``Ok(v)`` leaves ``v``; ``Err`` jumps to ``instr.arg`` (the error path)."""
+    value = frame.pop()
+    if not isinstance(value, EnumVal) or value.ty != "Result":
+        raise VMError(f"expected a Result, found {value!r}")
+    if value.variant == "Err":
+        frame.pc = instr.arg
+    else:
+        frame.push(value.payload[0])
