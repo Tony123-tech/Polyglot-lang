@@ -83,6 +83,9 @@ OP_LABELS: dict[str, str | None] = {
     "GEN_SEND": "bc:gen:send",
     "RESULT_SPLIT": "bc:question:split",
     "OPT_SPLIT": "bc:option:split",
+    "TEST_VARIANT": "bc:match:test",
+    "TEST_STRUCT": "bc:match:test",
+    "GET_PAYLOAD": "bc:match:bind",
     # Bookkeeping: reaching it says nothing about which construct a case
     # covered, so it is recorded as *known and not a construct* (``None``) rather
     # than left out.  Leaving it out would make the ``bc:op:`` catch-all fire on

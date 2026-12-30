@@ -88,6 +88,23 @@ CORPUS = {
         "  total\n"
         "}"
     ),
+    "match": (
+        "struct P { x: i64 }\n"
+        "enum E { A, B(i64) }\n"
+        "fn look(e: E, p: P, o: Option<i64>) -> i64 {\n"
+        "  match e {\n"
+        "    E::A => 1,\n"
+        "    E::B(n) => n,\n"
+        "  }\n"
+        "}\n"
+        "fn main() -> i64 {\n"
+        "  let p = P { x: 2 };\n"
+        "  let a = look(E::B(7), p, Some(1));\n"
+        "  let b = match p { P { x } => x };\n"
+        "  let c = match Some(3) { Some(v) => v, None => 0 };\n"
+        "  a + b + c\n"
+        "}"
+    ),
     "host": (
         "fn main() -> i64 {\n"
         "  let f = __time_now_ms;\n"

@@ -8,7 +8,7 @@ The phase-1 contract, in the order the acceptance criteria state it:
    entry the CLI calls.
 2. Everything inside the subset agrees with the python reference lane.
 3. A construct outside the subset raises ``BytecodeUnsupportedError`` with
-   "unsupported by bytecode backend (phase 6)" and names the construct.
+   "unsupported by bytecode backend (phase 7)" and names the construct.
 4. The other backends are untouched (no test in this file imports them for
    anything but the parity comparison).
 """
@@ -96,12 +96,12 @@ def test_cli_run_prints_five_on_the_bytecode_backend(tmp_path):
 
 def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
     # Closures (phase 2), loops (phase 3), host calls (phase 4) and tracing
-    # (phase 6) landed; `match` is still outside.
-    program = tmp_path / "match.poly"
+    # (phase 7) and `match` (phase 7) landed; pattern and collection surface is
+    # still outside.
+    program = tmp_path / "if_let.poly"
     program.write_text(
-        "enum C { A, B }\n"
-        "fn f(c: C) -> i64 { match c { C::A => 1, C::B => 2 } }\n"
-        "fn main() { print(f(C::A)); }\n"
+        "fn f(o: Option<i64>) -> i64 { if let Some(v) = o { v } else { 0 } }\n"
+        "fn main() { print(f(Some(1))); }\n"
     )
     result = subprocess.run(
         [sys.executable, "-m", "api.cli", "run", str(program), "--backend", "bytecode"],
@@ -112,8 +112,8 @@ def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
     )
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert "unsupported by bytecode backend (phase 6)" in combined
-    assert "match" in combined
+    assert "unsupported by bytecode backend (phase 7)" in combined
+    assert "if let" in combined
 
 
 # ---------------------------------------------------------------------------
@@ -246,10 +246,7 @@ UNSUPPORTED = {
         "fn f(o: Option<i64>) -> i64 { if let Some(v) = o { 1 } else { 2 } }",
         "if let",
     ),
-    "match": (
-        "enum C { A, B }\nfn f(c: C) -> i64 { match c { C::A => 1, C::B => 2 } }",
-        "match",
-    ),
+    "tuple": ("fn f() -> i64 { let t = (1, 2); 0 }", "tuple"),
     "float": ("fn f() -> f64 { 1.5 }", "float"),
     "narrow integer": ("fn f(a: i8) -> i8 { a }", "narrow integer `i8`"),
     "formatting print": ('fn f() { print("x = {}", 1); }', "formatting"),
@@ -263,7 +260,7 @@ def test_unsupported_constructs_raise_the_phase_message(name):
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(source)
     message = str(caught.value)
-    assert message.startswith("unsupported by bytecode backend (phase 6):")
+    assert message.startswith("unsupported by bytecode backend (phase 7):")
     assert hint in message, message
 
 

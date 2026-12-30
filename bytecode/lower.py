@@ -110,7 +110,6 @@ _BINOPS = {
 
 #: Node kinds with no lowering yet, and the name the error reports.
 _UNSUPPORTED_EXPR: dict[type, str] = {
-    irl.EMatch: "match",
     irl.ECast: "cast",
     irl.EWhileLet: "while let",
     irl.EIndex: "index expression",
@@ -188,6 +187,19 @@ def free_names(node: irl.Node, bound: Iterable[str] = ()) -> list[str]:
             if current.value is not None:
                 visit(current.value, bound_here)
             return
+        if isinstance(current, irl.EMatch):
+            # An arm's pattern bindings shadow anything outside the arm, so the
+            # walk has to add them before reading that arm's guard and body —
+            # otherwise a body that uses `v` from `Some(v)` looks like a read of
+            # an outer `v` and the closure captures the wrong thing.
+            visit(current.scrutinee, bound_here)
+            for arm in current.arms:
+                arm_bound = set(bound_here)
+                arm_bound.update(_pattern_names(arm.pattern))
+                if arm.guard is not None:
+                    visit(arm.guard, arm_bound)
+                visit(arm.body, arm_bound)
+            return
         if isinstance(current, irl.EAssign):
             # The target is a use as well: writing an outer local must make the
             # closure capture it.
@@ -205,8 +217,17 @@ def free_names(node: irl.Node, bound: Iterable[str] = ()) -> list[str]:
 
 
 def _pattern_names(pattern: irl.Pat) -> list[str]:
+    """Every name a pattern binds, patterns nested in payloads and fields too."""
     if isinstance(pattern, irl.PIdent):
         return [pattern.name]
+    if isinstance(pattern, irl.PBind):
+        return [pattern.name] + _pattern_names(pattern.inner)
+    if isinstance(pattern, irl.PEnum):
+        return [name for arg in pattern.args for name in _pattern_names(arg)]
+    if isinstance(pattern, irl.PStruct):
+        return [name for _field, sub in pattern.fields for name in _pattern_names(sub)]
+    if isinstance(pattern, irl.POr):
+        return [name for alt in pattern.alts for name in _pattern_names(alt)]
     return []
 
 
@@ -690,6 +711,9 @@ class _FnLowerer:
         if kind is irl.EErr:
             self.expr(expr.value)
             self.emit("ALLOC_ENUM", ("Result", "Err", 1), line=expr.loc.line)
+            return
+        if kind is irl.EMatch:
+            self.match_expr(expr)
             return
         if kind is irl.EStructInit:
             self.struct_init(expr)
@@ -1314,6 +1338,180 @@ class _FnLowerer:
             (child_name, tuple(specs)),
             line=expr.loc.line,
         )
+
+    # -- match -------------------------------------------------------------
+
+    #: Variants whose payload slot lives in ``Option`` / ``Result``; a pattern
+    #: names them without the enum, so the test supplies it.
+    _BASE_VARIANT = {"Some": "Option", "None": "Option", "Ok": "Result", "Err": "Result"}
+
+    _PAT_REFUSED: dict[type, str] = {
+        irl.PTuple: "tuple pattern",
+        irl.PSlice: "slice pattern",
+        irl.PRange: "range pattern",
+        irl.PBind: "binding pattern `x @ pat`",
+        irl.PRef: "reference pattern `&pat`",
+        irl.PBox: "box pattern",
+        irl.PMacro: "macro pattern",
+    }
+
+    def match_expr(self, expr: irl.EMatch) -> None:
+        """``match`` lowers to one test chain; the scrutinee is read once.
+
+        The reference lane evaluates the scrutinee into a temporary and tests it
+        arm by arm, a non-matching fall-through yielding unit — measured, and
+        what ``test_match_fallthrough_is_unit`` pins.
+        """
+        if not expr.arms:
+            raise BytecodeUnsupportedError(
+                "an armless `match`", where=self._where(expr)
+            )
+        self.expr(expr.scrutinee)
+        slot = self.temp_slot()
+        self.emit("STORE_SLOT", slot, line=expr.loc.line)
+        self.emit("POP")
+        ends: list[int] = []
+        for arm in expr.arms:
+            self.push_scope()
+            tests: list[int] = []
+            binds: list[tuple[str, Callable[[], None]]] = []
+
+            def load(slot: int = slot) -> None:
+                self.emit("LOAD_SLOT", slot)
+
+            self.pattern_tests(arm.pattern, load, tests, binds)
+            for name, load_value in binds:
+                load_value()
+                self.store_new(name)
+            if arm.guard is not None:
+                self.expr(arm.guard)
+                tests.append(self.emit("JUMP_IF_FALSE", None, line=arm.guard.loc.line))
+            self.branch_value(arm.body)
+            self.scope_exit()
+            self.pop_scope()
+            ends.append(self.emit("JUMP", None))
+            next_arm = len(self.code)
+            for index in tests:
+                self.patch(index, next_arm)
+        # No arm matched: the reference lane leaves the temporary at None, so a
+        # non-exhaustive `match` is unit, not a runtime error.
+        self.emit("LOAD_CONST", None, line=expr.loc.line)
+        end = len(self.code)
+        for index in ends:
+            self.patch(index, end)
+
+    def store_new(self, name: str) -> None:
+        """Bind a value already on the stack to a fresh immutable slot."""
+        slot, boxed = self._declare(name, mutable=False)
+        if boxed:
+            # A closure in the arm shares this name, so box it now.
+            self.emit("MAKE_CELL")
+        self.emit("STORE_SLOT", slot)
+        self.emit("POP")
+
+    def pattern_tests(
+        self,
+        pattern: irl.Pat,
+        load: Callable[[], None],
+        tests: list[int],
+        binds: list[tuple[str, Callable[[], None]]],
+    ) -> None:
+        """Emit the tests one pattern needs; collect its bindings.
+
+        Every test loads the value it inspects from the scrutinee slot instead of
+        keeping a copy on the operand stack, so whichever test fails, the stack is
+        already balanced when the arm falls through.  Bindings are emitted by the
+        caller after all tests passed, which is also when the reference lane runs
+        them.
+        """
+        kind = type(pattern)
+        if kind in (irl.PWild, irl.PRest):
+            return
+        if kind is irl.PIdent:
+            binds.append((pattern.name, load))
+            return
+        if kind is irl.PLit:
+            load()
+            self.expr(pattern.value)
+            self.emit("BIN", "==")
+            tests.append(self.emit("JUMP_IF_FALSE", None))
+            return
+        if kind is irl.PEnum:
+            leaf = pattern.path.split("::")[-1]
+            # A user variant carries its enum so two enums may reuse a name; the
+            # baseline four are always Option / Result (the reference lane's rule
+            # is the leaf alone).
+            ty = self._BASE_VARIANT.get(leaf)
+            if ty is None:
+                head = pattern.path.split("::")[0]
+                ty = head if head in self.program.enums else None
+            load()
+            self.emit("TEST_VARIANT", (ty, leaf))
+            tests.append(self.emit("JUMP_IF_FALSE", None))
+            for index, arg in enumerate(pattern.args):
+                self.pattern_tests(
+                    arg, self._payload_loader(load, index), tests, binds
+                )
+            return
+        if kind is irl.PPath:
+            load()
+            # Tag only, as the reference lane does: `code.tag == 'Red'`.
+            self.emit("TEST_VARIANT", (None, pattern.path.split("::")[-1]))
+            tests.append(self.emit("JUMP_IF_FALSE", None))
+            return
+        if kind is irl.PStruct:
+            ty = pattern.path.split("::")[-1]
+            load()
+            self.emit("TEST_STRUCT", ty)
+            tests.append(self.emit("JUMP_IF_FALSE", None))
+            for name, sub in pattern.fields:
+                self.pattern_tests(sub, self._field_loader(load, name), tests, binds)
+            return
+        if kind is irl.POr:
+            names = [
+                name for alt in pattern.alts for name in _pattern_names(alt)
+            ]
+            if names:
+                raise BytecodeUnsupportedError(
+                    "an or-pattern that binds "
+                    + ", ".join(sorted(set(names))),
+                    where=self._where(pattern),
+                )
+            ok: list[int] = []
+            for alt in pattern.alts[:-1]:
+                alt_fails: list[int] = []
+                self.pattern_tests(alt, load, alt_fails, binds)
+                ok.append(self.emit("JUMP", None))
+                here = len(self.code)
+                for index in alt_fails:
+                    self.patch(index, here)
+            self.pattern_tests(pattern.alts[-1], load, tests, binds)
+            end = len(self.code)
+            for index in ok:
+                self.patch(index, end)
+            return
+        refused = self._PAT_REFUSED.get(kind)
+        if refused is None:
+            refused = f"pattern {kind.__name__}"
+        raise BytecodeUnsupportedError(refused, where=self._where(pattern))
+
+    def _payload_loader(
+        self, load: Callable[[], None], index: int
+    ) -> Callable[[], None]:
+        def inner() -> None:
+            load()
+            self.emit("GET_PAYLOAD", index)
+
+        return inner
+
+    def _field_loader(
+        self, load: Callable[[], None], name: str
+    ) -> Callable[[], None]:
+        def inner() -> None:
+            load()
+            self.emit("GET_FIELD", name)
+
+        return inner
 
     def struct_init(self, expr: irl.EStructInit) -> None:
         if expr.rest is not None:

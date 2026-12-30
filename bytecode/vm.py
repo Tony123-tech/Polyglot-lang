@@ -60,7 +60,7 @@ __all__ = [
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 6"
+PHASE = "phase 7"
 
 
 class VMError(RuntimeError):
@@ -1090,6 +1090,48 @@ def _get_field(frame: Frame, vm: VM, instr: Instr) -> None:
     if instr.arg not in value.fields:
         raise VMError(f"{value.ty} has no field {instr.arg!r}")
     frame.push(value.fields[instr.arg])
+
+
+@op("TEST_VARIANT")
+def _test_variant(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`match` arm test: is this value the given variant?
+
+    ``instr.arg`` is ``(enum type or None, variant)``.  A user variant carries
+    its enum name; ``Some``/``None``/``Ok``/``Err`` and a bare tag from a
+    ``PPath`` pattern may leave the type out, which matches the reference lane's
+    ``code.tag == 'Red'`` (tag only) form.
+    """
+    value = frame.pop()
+    ty, variant = instr.arg
+    if not isinstance(value, EnumVal):
+        frame.push(False)
+        return
+    if ty is not None and value.ty != ty:
+        frame.push(False)
+        return
+    frame.push(value.variant == variant)
+
+
+@op("TEST_STRUCT")
+def _test_struct(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`match` arm test for a struct pattern: is this an instance of `ty`?"""
+    value = frame.pop()
+    frame.push(isinstance(value, StructVal) and value.ty == instr.arg)
+
+
+@op("GET_PAYLOAD")
+def _get_payload(frame: Frame, vm: VM, instr: Instr) -> None:
+    """Read one enum payload slot: what a `Some(v)` / `Color::Rgb(r, g)` arm
+    binds from.  Missing payload is a lowering bug, not a user error."""
+    value = frame.pop()
+    if not isinstance(value, EnumVal):
+        raise VMError(f"payload of a {type(value).__name__} value")
+    try:
+        frame.push(value.payload[instr.arg])
+    except IndexError:
+        raise VMError(
+            f"{value.ty}::{value.variant} has no payload slot {instr.arg}"
+        ) from None
 
 
 @op("PUSH_DEFER")

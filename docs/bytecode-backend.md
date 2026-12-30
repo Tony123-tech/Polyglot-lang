@@ -1,8 +1,8 @@
-# Bytecode 後端（第七個後端）— Phase 6
+# Bytecode 後端（第七個後端）— Phase 7
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
-Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）已完成**，範圍仍然刻意收窄。
+Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）、Phase 7（`match`）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -48,6 +48,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase5.py` | 16 個測試：標籤可達性、動態標籤、行為不變、賬本合併、runner |
 | `tests/test_bytecode_phase6.py` | 14 個測試：arena 有界、跨 sweep 存活、程式不可觀測、cycle 終止 |
 | `tests/test_bytecode_phase6_debug.py` | 21 個測試：快照形狀、平坦化、往返、breakpoint 時機、runner |
+| `tests/test_bytecode_phase7.py` | 26 個測試：`match` parity 18 個程式、拒絕路徑、code shape |
 
 ## 2. 支援範圍
 
@@ -73,6 +74,22 @@ Phase 3 加上控制流出口同 generator：
 - `defer`／`errdefer`，**體在編譯期變成一份獨立 code block**，由各出口路徑共用一份（唔會逐個出口複製）
 - `?`（只限宣告回 `Result` 的函數；成功值直通，錯誤值先跑完出口的 defer 組再 `return`）
 - generator：宣告回 `Iterator<T>`／`Generator<T>` 的函數，`yield`／`yield from` 掛起 frame 而唔 unwind
+
+### `match` 的語意（同 reference 實測對齊）
+
+- scrutinee **只求值一次**，放入一個暫存 slot；之後每個 arm 的測試都從該 slot 重新載入，
+  所以任何一條測試失敗時運算堆疊已經平衡，直接跳到下一個 arm
+- 測試指令：`TEST_VARIANT (enum 或 None, variant)`、`TEST_STRUCT ty`；抽取指令 `GET_PAYLOAD i`
+- `Some`／`None`／`Ok`／`Err` 按葉名判定（reference 的規則就是葉名），用戶 enum 的變體連枚舉型別，
+  `PPath` 形式的裸 variant 只比 tag（`code.tag == 'Red'`）
+- payload 綁定對 `Option`／`Result` 讀第 0 個 payload、對用戶 enum 讀 `payload[i]`，可以任意嵌套
+  （`Some(Some(n))`）
+- struct pattern 測型別再綁列出欄位，`..` 忽略；guard 在**綁定之後**求值，讀得到綁定名
+- 沒有任何 arm 命中 → **unit**（reference 的 `else: pass`），所以非窮盡 `match` 印 `None`，
+  不是 runtime error
+- arm body 可以是帶語句的 block，內裡 `return`／`defer` 照 phase 3 的出口規則
+- or-pattern 支援，但**帶綁定的 or-pattern 拒絕**：reference 只默默取第一個 alternative 的綁定，
+  呢條規則唔值得抄
 
 ### defer 的語意（全部按 python reference 實測對齊）
 
@@ -114,7 +131,10 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 
 | 語法 | 訊息 |
 |---|---|
-| `match`、`if let`、`while let` | `match` / `if let` / `while let` |
+| `if let`、`while let` | `if let` / `while let` |
+| tuple／slice／range pattern、`x @ pat`、`&pat`、box／macro pattern | 逐項指名 |
+| 帶綁定的 or-pattern（`Some(v) \| None`） | `an or-pattern that binds v` |
+| `vec!` macro、array／tuple literal | `macro` / `array literal` |
 | 標籤跳轉（`break 'a`）、`break value` | 逐項指名 |
 | `yield`／`yield from` 喺非 generator 函數內 | `yield outside a generator` |
 | 方法呼叫（receiver 唔係 struct、唔係 `Iterator` 的 `resume`/`send`） | `method call` |
@@ -155,6 +175,8 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 同一程式快照 JSON 相同（可 diff） | `test_the_same_program_snapshots_to_the_same_json` |
 | breakpoint 喺指令**執行前**停、每圈各停一次 | `test_a_breakpoint_stops_before_the_instruction_runs`、`test_a_loop_breakpoint_stops_once_per_pass` |
 | 偵錯不改變結果與輸出 | `test_debugging_changes_neither_the_result_nor_the_output` |
+| `match` 同 reference 一致（18 個程式） | `test_match_matches_the_reference_lane` |
+| 子集外的 pattern 指名拒絕 | `test_a_pattern_outside_the_subset_is_refused_by_name` |
 | 不動其他後端與 parity 契約 | 只加 registry 分支、`run` 的 `--backend` 選項、新目錄與新測試 |
 
 ## 5. TRACE_LABEL 同覆蓋率

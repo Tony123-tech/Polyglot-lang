@@ -261,9 +261,9 @@ def test_a_closure_over_an_unsupported_body_still_refuses():
     # runs, so it names `match` instead.)
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(
-            "fn f() -> i64 { let g = || { match 1 { 1 => 1 } }; g() }"
+            "fn f() -> i64 { let g = || { let t = (1, 2); 1 }; g() }"
         )
-    assert "match" in str(caught.value)
+    assert "tuple" in str(caught.value)
 
 
 # ---------------------------------------------------------------------------
