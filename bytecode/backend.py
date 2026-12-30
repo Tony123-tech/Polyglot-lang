@@ -1,4 +1,4 @@
-"""The bytecode backend: phase 4 of the seventh backend.
+"""The bytecode backend: phase 8 of the seventh backend.
 
 ``get_backend("bytecode")`` returns one of these.  ``compile(program)`` lowers
 the shared IR to a flat instruction list and hands back a namespace whose
@@ -27,7 +27,7 @@ __all__ = ["BytecodeBackend", "compile_source", "run_source"]
 
 
 class BytecodeBackend(BackendBase):
-    """The bytecode backend (phase 4)."""
+    """The bytecode backend (phase 8)."""
 
     name = "bytecode"
 

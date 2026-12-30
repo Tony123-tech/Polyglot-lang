@@ -8,7 +8,7 @@ The phase-1 contract, in the order the acceptance criteria state it:
    entry the CLI calls.
 2. Everything inside the subset agrees with the python reference lane.
 3. A construct outside the subset raises ``BytecodeUnsupportedError`` with
-   "unsupported by bytecode backend (phase 7)" and names the construct.
+   "unsupported by bytecode backend (phase 8)" and names the construct.
 4. The other backends are untouched (no test in this file imports them for
    anything but the parity comparison).
 """
@@ -95,9 +95,9 @@ def test_cli_run_prints_five_on_the_bytecode_backend(tmp_path):
 
 
 def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
-    # Closures (phase 2), loops (phase 3), host calls (phase 4) and tracing
-    # (phase 7) and `match` (phase 7) landed; pattern and collection surface is
-    # still outside.
+    # Closures (phase 2), generators (phase 3), host calls (phase 4),
+    # tracing (phase 5), `match` (phase 7) and `Vec` (phase 8) landed; `if let`
+    # is still outside.
     program = tmp_path / "if_let.poly"
     program.write_text(
         "fn f(o: Option<i64>) -> i64 { if let Some(v) = o { v } else { 0 } }\n"
@@ -112,7 +112,7 @@ def test_cli_run_reports_the_phase_message_for_a_match(tmp_path):
     )
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert "unsupported by bytecode backend (phase 7)" in combined
+    assert "unsupported by bytecode backend (phase 8)" in combined
     assert "if let" in combined
 
 
@@ -260,7 +260,7 @@ def test_unsupported_constructs_raise_the_phase_message(name):
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(source)
     message = str(caught.value)
-    assert message.startswith("unsupported by bytecode backend (phase 7):")
+    assert message.startswith("unsupported by bytecode backend (phase 8):")
     assert hint in message, message
 
 

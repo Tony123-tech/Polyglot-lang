@@ -99,10 +99,20 @@ CORPUS = {
         "}\n"
         "fn main() -> i64 {\n"
         "  let p = P { x: 2 };\n"
-        "  let a = look(E::B(7), p, Some(1));\n"
+        "  let a = look(E::B(7), P { x: 2 }, Some(1));\n"
         "  let b = match p { P { x } => x };\n"
         "  let c = match Some(3) { Some(v) => v, None => 0 };\n"
         "  a + b + c\n"
+        "}"
+    ),
+    "vec": (
+        "fn main() -> i64 {\n"
+        "  let mut v: Vec<i64> = Vec::new();\n"
+        "  v.push(1); v.push(2);\n"
+        "  let first = v[0];\n"
+        "  let tail = v.clone();\n"
+        "  v.push(3);\n"
+        "  first + v.len() + tail.len()\n"
         "}"
     ),
     "host": (

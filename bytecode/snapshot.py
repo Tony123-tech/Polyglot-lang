@@ -24,6 +24,7 @@ from typing import Any
 
 from .vm import (
     PHASE,
+    VecVal,
     Cell,
     ClosureVal,
     EnumVal,
@@ -96,6 +97,12 @@ class _Encoder:
                 "ty": value.ty,
                 "variant": value.variant,
                 "payload": [self.ref(item) for item in value.payload],
+            }
+        if isinstance(value, VecVal):
+            return {
+                "$": "vec",
+                "elem": value.elem,
+                "items": [self.ref(item) for item in value.items],
             }
         if isinstance(value, Cell):
             return {"$": "cell", "value": self.ref(value.value)}
@@ -174,6 +181,8 @@ def decode(graph: dict[str, Any]) -> Any:
             built[index] = StructVal(node["ty"], {})
         elif kind == "enum":
             built[index] = EnumVal(node["ty"], node["variant"], ())
+        elif kind == "vec":
+            built[index] = VecVal(items=[None] * len(node["items"]), elem=node["elem"])
         elif kind == "cell":
             built[index] = Cell(None)
         elif kind == "list":
@@ -194,6 +203,8 @@ def decode(graph: dict[str, Any]) -> Any:
                 target.fields[key] = _resolve(item, built)
         elif kind == "enum":
             target.payload = tuple(_resolve(item, built) for item in node["payload"])
+        elif kind == "vec":
+            target.items[:] = [_resolve(item, built) for item in node["items"]]
         elif kind == "cell":
             target.value = _resolve(node["value"], built)
         elif kind == "list":

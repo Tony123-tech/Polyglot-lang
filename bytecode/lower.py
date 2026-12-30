@@ -84,6 +84,42 @@ def is_generator_return(text: str) -> bool:
     return squeezed.startswith("Iterator<") or squeezed.startswith("Generator<")
 
 
+#: Methods this phase implements on a `Vec<T>` receiver.  Anything else on a
+#: vector is refused by name, not answered wrongly.
+VEC_METHODS: dict[str, int] = {
+    "push": 1,
+    "pop": 0,
+    "len": 0,
+    "first": 0,
+    "last": 0,
+    "get": 1,
+    "contains": 1,
+    "clone": 0,
+}
+
+_VEC_OPS = {
+    "push": "VEC_PUSH",
+    "pop": "VEC_POP",
+    "len": "VEC_LEN",
+    "first": "VEC_FIRST",
+    "last": "VEC_LAST",
+    "get": "VEC_GET",
+    "contains": "VEC_CONTAINS",
+    "clone": "VEC_CLONE",
+}
+
+
+def _is_vec_type(ty: Any) -> bool:
+    """A value this backend gives the sequence operations.
+
+    Both `vec` and `arr` qualify: `vec![1, 2]` is parsed into the same node as
+    `[1, 2]`, and the reference lane represents *both* as a Python list, so the
+    two spellings have one behaviour to match.  `[value; n]` (`ERepeat`) stays
+    refused.
+    """
+    return ty is not None and getattr(ty, "kind", "") in {"vec", "arr"}
+
+
 def _is_iterator_type(ty: Any) -> bool:
     if ty is None:
         return False
@@ -112,7 +148,6 @@ _BINOPS = {
 _UNSUPPORTED_EXPR: dict[type, str] = {
     irl.ECast: "cast",
     irl.EWhileLet: "while let",
-    irl.EIndex: "index expression",
     irl.ETuple: "tuple",
     irl.EArray: "array literal",
     irl.ERaise: "raise",
@@ -278,9 +313,24 @@ def lower_source(source: str) -> Program:
 
     program = Parser(Lexer(source).lex()).parse_program()
     program = expand_inline_args(program)
+    _check_ownership(program)
     module = lower_program(program)
     annotate(module)
     return lower_module(module)
+
+
+def _check_ownership(program: Any) -> None:
+    """Run the shared ownership passes the other lanes run before translating.
+
+    Ownership is a language rule, not a backend rule: ``Translator`` calls
+    ``check_moves`` at the top of ``translate_program`` so ``run``/``check``
+    agree.  Without this the VM would quietly accept a program the reference
+    refuses with ``E009``, which is a divergence in acceptance rather than in
+    output.
+    """
+    from backends.move_check import check_moves
+
+    check_moves(program)
 
 
 def lower_program_ir(program: Any) -> Program:
@@ -290,6 +340,7 @@ def lower_program_ir(program: Any) -> Program:
     from compiler.lowering.types import annotate
 
     program = expand_inline_args(program)
+    _check_ownership(program)
     module = lower_program(program)
     annotate(module)
     return lower_module(module)
@@ -715,6 +766,19 @@ class _FnLowerer:
         if kind is irl.EMatch:
             self.match_expr(expr)
             return
+        if kind is irl.EIndex:
+            self.index_expr(expr)
+            return
+        if kind is irl.EArray:
+            # `vec![a, b, c]` and `[a, b, c]` are the same node; the reference
+            # lane makes both a list, so both become a vector here.
+            for elem in expr.elems:
+                self.expr(elem)
+            self.emit(
+                "ALLOC_VEC", (len(expr.elems), self._elem_name(expr.ty)),
+                line=expr.loc.line,
+            )
+            return
         if kind is irl.EStructInit:
             self.struct_init(expr)
             return
@@ -1011,8 +1075,11 @@ class _FnLowerer:
         if _is_iterator_type(expr.iter.ty):
             self.for_generator(expr)
             return
+        if _is_vec_type(expr.iter.ty):
+            self.for_vec(expr)
+            return
         raise BytecodeUnsupportedError(
-            "a `for` over anything but an integer range or a generator",
+            "a `for` over anything but an integer range, a generator or a vector",
             where=self._where(expr),
         )
 
@@ -1154,6 +1221,17 @@ class _FnLowerer:
         args = list(expr.args)
         if isinstance(callee, irl.EPath):
             segments = list(callee.segments)
+            if segments == ["Vec", "new"]:
+                if args:
+                    raise BytecodeUnsupportedError(
+                        "`Vec::new` with arguments", where=self._where(expr)
+                    )
+                self.emit("ALLOC_VEC", (0, self._elem_name(expr.ty)), line=expr.loc.line)
+                return
+            if segments and segments[0] in {"Vec", "VecDeque", "HashMap", "HashSet"}:
+                raise BytecodeUnsupportedError(
+                    f"`{'::'.join(segments)}`", where=self._where(expr)
+                )
             if len(segments) == 2 and segments[0] in self.program.enums:
                 ty, variant = segments
                 arity = self.program.enums[ty].get(variant)
@@ -1231,6 +1309,92 @@ class _FnLowerer:
             f"call through {type(callee).__name__}", where=self._where(expr)
         )
 
+    # -- vectors -----------------------------------------------------------
+
+    def _elem_name(self, ty: Any) -> str:
+        if ty is None:
+            return ""
+        args = getattr(ty, "args", ()) or ()
+        return args[0].name or args[0].kind if args else ""
+
+    def index_expr(self, expr: irl.EIndex) -> None:
+        if not _is_vec_type(expr.receiver.ty):
+            raise BytecodeUnsupportedError(
+                "index expression", where=self._where(expr)
+            )
+        self.expr(expr.receiver)
+        self.expr(expr.index)
+        self.emit("VEC_INDEX", line=expr.loc.line)
+
+    def vec_method(self, expr: irl.EMethod) -> None:
+        """`v.push(x)`, `v.pop()`, `v.len()` ...
+
+        The receiver goes first, then the arguments, matching the stack order the
+        handlers pop: `_vec_push` pops the value and then the vector.
+        """
+        arity = VEC_METHODS.get(expr.method)
+        if arity is None:
+            raise BytecodeUnsupportedError(
+                f"`{expr.method}` on a vector", where=self._where(expr)
+            )
+        if len(expr.args) != arity:
+            raise BytecodeUnsupportedError(
+                f"`{expr.method}` with {len(expr.args)} argument(s) on a vector",
+                where=self._where(expr),
+            )
+        self.expr(expr.receiver)
+        for arg in expr.args:
+            self.expr(arg)
+        self.emit(_VEC_OPS[expr.method], line=expr.loc.line)
+
+    def for_vec(self, expr: irl.EFor) -> None:
+        """`for x in v`: an index loop over a vector held in a slot.
+
+        The vector is read once into a slot so the body cannot re-evaluate it,
+        and the counter is a slot of its own for the same reason as `for_range`.
+        """
+        self.expr(expr.iter)
+        target = self.temp_slot()
+        self.emit("STORE_SLOT", target, line=expr.loc.line)
+        self.emit("POP")
+        counter = self.temp_slot()
+        self.emit("LOAD_CONST", 0, line=expr.loc.line)
+        self.emit("STORE_SLOT", counter)
+        self.emit("POP")
+        head = len(self.code)
+        self.emit("LOAD_SLOT", counter)
+        self.emit("LOAD_SLOT", target)
+        self.emit("VEC_LEN", line=expr.loc.line)
+        self.emit("BIN", "<", line=expr.loc.line)
+        exit_jump = self.emit("JUMP_IF_FALSE", None, line=expr.loc.line)
+        loop = _Loop()
+
+        def prelude() -> None:
+            self.emit("LOAD_SLOT", target)
+            self.emit("LOAD_SLOT", counter)
+            self.emit("VEC_INDEX")
+            slot, boxed = self._declare(expr.pattern.name, mutable=False)
+            if boxed:
+                self.emit("MAKE_CELL")
+            self.emit("STORE_SLOT", slot)
+            self.emit("POP")
+
+        self.block(expr.body, want_value=False, loop=loop, prelude=prelude)
+        step = len(self.code)
+        for jump in loop.continue_jumps:
+            self.patch(jump, step)
+        self.emit("LOAD_SLOT", counter)
+        self.emit("LOAD_CONST", 1)
+        self.emit("BIN", "+")
+        self.emit("STORE_SLOT", counter)
+        self.emit("POP")
+        self.emit("JUMP", head, line=expr.loc.line)
+        end = len(self.code)
+        self.patch(exit_jump, end)
+        for jump in loop.break_jumps:
+            self.patch(jump, end)
+        self.emit("LOAD_CONST", None, line=expr.loc.line)
+
     def method_call(self, expr: irl.EMethod) -> None:
         """Generator protocol, then a struct field holding a closure.
 
@@ -1253,6 +1417,9 @@ class _FnLowerer:
             raise BytecodeUnsupportedError(
                 f"`{expr.method}` on a generator", where=self._where(expr)
             )
+        if _is_vec_type(receiver_ty):
+            self.vec_method(expr)
+            return
         fields = self.program.structs.get(owner) if owner else None
         if fields is not None and expr.method in fields:
             self.expr(expr.receiver)

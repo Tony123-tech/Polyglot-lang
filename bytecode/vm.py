@@ -60,7 +60,7 @@ __all__ = [
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 7"
+PHASE = "phase 8"
 
 
 class VMError(RuntimeError):
@@ -106,6 +106,31 @@ class StructVal:
     def __repr__(self) -> str:  # keeps failure output readable
         inner = ", ".join(f"{k}: {v!r}" for k, v in self.fields.items())
         return f"{self.ty} {{ {inner} }}"
+
+
+@dataclass(eq=False)
+class VecVal:
+    """A growable sequence: the one *mutable* aggregate.
+
+    Every other aggregate is immutable after construction, which is what lets a
+    handle be the object.  A vector changes in place (``push`` / ``pop``), so the
+    reachability walk follows ``items`` and a collection keeps the vector when a
+    slot still names it — the elements travel with it.
+    """
+
+    items: list[Any] = field(default_factory=list)
+    #: The element type as source spelled it, for disassembly and messages only.
+    elem: str = ""
+
+    def __repr__(self) -> str:
+        return f"<vec {len(self.items)} of {self.elem or '?'}>"
+
+    def __eq__(self, other: Any) -> bool:
+        """Equality is the *contents*: the element-type spelling is a label, so
+        `vec![1, 2] == Vec::new()` after pushes must not hinge on it."""
+        return isinstance(other, VecVal) and self.items == other.items
+
+    __hash__ = None  # a mutable sequence is not hashable
 
 
 @dataclass
@@ -425,6 +450,10 @@ def _render(value: Any) -> str:
             f"{name}: {_render_inner(item)}" for name, item in value.fields.items()
         )
         return f"{value.ty} {{ {inner} }}"
+    if isinstance(value, VecVal):
+        # Measured: the reference prints a vector in *language* format, not as a
+        # Python list — `["a", "b"]`, `[true, false]`, `[P { x: 1 }]`, `[]`.
+        return "[" + ", ".join(_render_inner(item) for item in value.items) + "]"
     raise VMError(f"print of a {type(value).__name__} value is not in this phase")
 
 
@@ -462,6 +491,8 @@ def _children(value: Any) -> list[Any]:
         return list(value.fields.values())
     if isinstance(value, EnumVal):
         return list(value.payload)
+    if isinstance(value, VecVal):
+        return list(value.items)
     if isinstance(value, Cell):
         return [value.value]
     if isinstance(value, ClosureVal):
@@ -919,6 +950,9 @@ class VM:
     def _len(self, value: Any) -> int:
         if isinstance(value, str):
             return len(value)
+        if isinstance(value, VecVal):
+            # The reference lane's `len` is Python's, so a vector answers too.
+            return len(value.items)
         raise VMError(f"len of a {type(value).__name__} value is not in phase 1")
 
 
@@ -1132,6 +1166,106 @@ def _get_payload(frame: Frame, vm: VM, instr: Instr) -> None:
         raise VMError(
             f"{value.ty}::{value.variant} has no payload slot {instr.arg}"
         ) from None
+
+
+@op("ALLOC_VEC")
+def _alloc_vec(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`Vec::new()` (arity 0) and `vec![a, b]` (arity n) land here."""
+    count = instr.arg[0]
+    elem = instr.arg[1]
+    items = [frame.pop() for _ in range(count)][::-1]
+    frame.push(vm.heap.alloc(VecVal(items=items, elem=elem)))
+
+
+@op("VEC_PUSH")
+def _vec_push(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    target = frame.pop()
+    _need_vec(target, "push")
+    target.items.append(value)
+    frame.push(None)  # `push` is unit; the statement pops it
+
+
+@op("VEC_POP")
+def _vec_pop(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_vec(target, "pop")
+    if not target.items:
+        frame.push(EnumVal("Option", "None", ()))
+        return
+    frame.push(EnumVal("Option", "Some", (target.items.pop(),)))
+
+
+def _vec_edge(frame: Frame, target: Any, which: str, push: Any) -> None:
+    _need_vec(target, which)
+    if not target.items:
+        frame.push(EnumVal("Option", "None", ()))
+    else:
+        frame.push(EnumVal("Option", "Some", (push(target.items),)))
+
+
+@op("VEC_FIRST")
+def _vec_first(frame: Frame, vm: VM, instr: Instr) -> None:
+    _vec_edge(frame, frame.pop(), "first", lambda items: items[0])
+
+
+@op("VEC_LAST")
+def _vec_last(frame: Frame, vm: VM, instr: Instr) -> None:
+    _vec_edge(frame, frame.pop(), "last", lambda items: items[-1])
+
+
+@op("VEC_LEN")
+def _vec_len(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_vec(target, "len")
+    frame.push(len(target.items))
+
+
+@op("VEC_GET")
+def _vec_get(frame: Frame, vm: VM, instr: Instr) -> None:
+    index = frame.pop()
+    target = frame.pop()
+    _need_vec(target, "get")
+    if not isinstance(index, int) or index < 0 or index >= len(target.items):
+        frame.push(EnumVal("Option", "None", ()))
+        return
+    frame.push(EnumVal("Option", "Some", (target.items[index],)))
+
+
+@op("VEC_CONTAINS")
+def _vec_contains(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    target = frame.pop()
+    _need_vec(target, "contains")
+    frame.push(value in target.items)
+
+
+@op("VEC_INDEX")
+def _vec_index(frame: Frame, vm: VM, instr: Instr) -> None:
+    index = frame.pop()
+    target = frame.pop()
+    _need_vec(target, "indexing")
+    if not isinstance(index, int):
+        raise VMError(f"index of a vector with a {type(index).__name__}")
+    if index < 0 or index >= len(target.items):
+        raise VMError(
+            f"index {index} out of bounds for a vector of {len(target.items)}"
+        )
+    frame.push(target.items[index])
+
+
+@op("VEC_CLONE")
+def _vec_clone(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_vec(target, "clone")
+    frame.push(
+        vm.heap.alloc(VecVal(items=list(target.items), elem=target.elem))
+    )
+
+
+def _need_vec(value: Any, what: str) -> None:
+    if not isinstance(value, VecVal):
+        raise VMError(f"{what} of a {type(value).__name__} value, not a vector")
 
 
 @op("PUSH_DEFER")

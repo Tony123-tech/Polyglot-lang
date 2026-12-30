@@ -1,8 +1,9 @@
-# Bytecode 後端（第七個後端）— Phase 7
+# Bytecode 後端（第七個後端）— Phase 8
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
-Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）、Phase 7（`match`）已完成**，範圍仍然刻意收窄。
+Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）、Phase 7（`match`）、
+Phase 8（`Vec<T>`）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -49,6 +50,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase6.py` | 14 個測試：arena 有界、跨 sweep 存活、程式不可觀測、cycle 終止 |
 | `tests/test_bytecode_phase6_debug.py` | 21 個測試：快照形狀、平坦化、往返、breakpoint 時機、runner |
 | `tests/test_bytecode_phase7.py` | 26 個測試：`match` parity 18 個程式、拒絕路徑、code shape |
+| `tests/test_bytecode_phase8.py` | 24 個測試：`Vec` parity 15 個程式、變更原物件、GC 存活、快照往返、拒絕路徑 |
 
 ## 2. 支援範圍
 
@@ -74,6 +76,15 @@ Phase 3 加上控制流出口同 generator：
 - `defer`／`errdefer`，**體在編譯期變成一份獨立 code block**，由各出口路徑共用一份（唔會逐個出口複製）
 - `?`（只限宣告回 `Result` 的函數；成功值直通，錯誤值先跑完出口的 defer 組再 `return`）
 - generator：宣告回 `Iterator<T>`／`Generator<T>` 的函數，`yield`／`yield from` 掛起 frame 而唔 unwind
+
+Phase 8 加上序列：
+
+- `Vec::new()`、`vec![a, b]`、`[a, b]`（parser 把 `vec!` 同 array literal 轉成同一個節點，所以係同一個行為）
+- 方法：`push`／`pop`／`len`／`first`／`last`／`get`／`contains`／`clone`（`pop`／`first`／`last`／`get` 答 `Option`）
+- `v[i]` 取值、`for x in v.clone()`（reference 亦唔接受直接 `for x in v`，所有權規則一致）
+- `len(v)`（會 move，同 reference 一樣）、`v == w` 比內容
+- 向量係**唯一可變聚合**：`push` 就地在原物件改，VM 唔會為 `push` 重建一個新 `VecVal`
+- print 用語言格式：`["a", "b"]`、`[true, false]`、`[P { x: 1 }]`、`[]`
 
 ### `match` 的語意（同 reference 實測對齊）
 
@@ -134,7 +145,9 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | `if let`、`while let` | `if let` / `while let` |
 | tuple／slice／range pattern、`x @ pat`、`&pat`、box／macro pattern | 逐項指名 |
 | 帶綁定的 or-pattern（`Some(v) \| None`） | `an or-pattern that binds v` |
-| `vec!` macro、array／tuple literal | `macro` / `array literal` |
+| `Vec`／`VecDeque`／`HashMap`／`HashSet` 上除上述八個以外的方法（`sort`、`insert`…） | `` `sort` on a vector `` |
+| `[value; n]`（`ERepeat`） | `array repeat` |
+| tuple literal | `tuple` |
 | 標籤跳轉（`break 'a`）、`break value` | 逐項指名 |
 | `yield`／`yield from` 喺非 generator 函數內 | `yield outside a generator` |
 | 方法呼叫（receiver 唔係 struct、唔係 `Iterator` 的 `resume`/`send`） | `method call` |
@@ -176,6 +189,11 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | breakpoint 喺指令**執行前**停、每圈各停一次 | `test_a_breakpoint_stops_before_the_instruction_runs`、`test_a_loop_breakpoint_stops_once_per_pass` |
 | 偵錯不改變結果與輸出 | `test_debugging_changes_neither_the_result_nor_the_output` |
 | `match` 同 reference 一致（18 個程式） | `test_match_matches_the_reference_lane` |
+| `Vec` 同 reference 一致（15 個程式，含 print 格式、巢狀 Vec、generator 內 Vec） | `test_vectors_match_the_reference_lane` |
+| 向量就地可變（一個物件、`push` 唔重建） | `test_one_vector_object_no_copy_on_push` |
+| 向量跨 sweep 存活（改過兩次仍讀得到） | `test_push_on_a_collected_vector_is_kept_alive_by_its_slot` |
+| 向量入快照並可重建（含巢狀 struct 元素） | `test_a_vector_reaches_the_snapshot_and_decodes` |
+| 所有權規則同其他 lane 一致（`E009` 在 lower 前判） | `test_ownership_is_checked_before_lowering` |
 | 子集外的 pattern 指名拒絕 | `test_a_pattern_outside_the_subset_is_refused_by_name` |
 | 不動其他後端與 parity 契約 | 只加 registry 分支、`run` 的 `--backend` 選項、新目錄與新測試 |
 
@@ -202,12 +220,12 @@ trace.coverage()          # 0.0 .. 1.0，分母係 len(TARGETS)
 指令。插入指令會令每份反匯編的 `pc` 全部位移，parity 測試就變成比較另一條指令流；VM 本來就逐條
 dispatch，直接由指令命名所跑的構造，資訊一樣，程式零成本，lowerer 同標籤表亦唔需要同步。
 
-- 標籤講**構造**唔講 opcode 編號：`bc:defer:run:error`、`bc:call:host`、`bc:gen:yield_from`…（27 個）
+- 標籤講**構造**唔講 opcode 編號：`bc:defer:run:error`、`bc:call:host`、`bc:vec:method`…（32 個）
 - 兩個標籤由 frame 狀態決定，同一個 opcode 可以係兩件事：`RUN_DEFERS` 睇 `error_exit` 決定
   normal／error；`YIELD` 第二次踩到係 `bc:gen:resume` 而唔係 `bc:gen:yield`
 - 純簿記（`LOAD_SLOT`／`STORE_SLOT`／`DUP`／`POP`…）在表內標成 `None`，唔算構造；**冇表項**的
   opcode 才報 `bc:op:<NAME>`，呢個 catch-all 就係「標籤表落後於 VM」的訊號
-- `TARGETS` 係封閉集合，測試要求一個小 corpus 踩得晒全部 27 個標籤——死標籤會靜靜拉低覆蓋率
+- `TARGETS` 係封閉集合，測試要求一個小 corpus 踩得晒全部 32 個標籤——死標籤會靜靜拉低覆蓋率
 - 賬本 JSON 形狀同 `tools/fuzz_cache.py` 一致（`targets`／`hits`／`coverage`），但**分開一份**
   （`build/fuzz/coverage-bytecode.json`）：共用那份量的是 python／c99／zig 的 lowering 分支，
   把 VM 的 run-time 標籤撈入去會令「coverage」同時代表兩件事。`tools/` 呢一階段完全冇改。
@@ -302,9 +320,16 @@ d.ops()                               # trace=True 時：逐條 opcode 名
 | 巢狀 enum payload（`Some(E::Custom(3))`） | Python tuple repr：`Some((Custom, 3))` | `Some(Custom(3))` |
 | 多參數 `print`（格式化） | 支援 | 指名拒絕 |
 | 窄整數、`f32`／`f64`、`char` | 支援 | 指名拒絕 |
+| `[T; n]` 與 `[a, b]` | 兩者都是 Python list | `[a, b]` 同 Vec 一個行為（見下） |
+| 對捕獲的 upvalue 呼叫 Vec 方法（`|| v.push(9)`） | 視所有權而定，多數 `E009` | 指名拒絕（`method call`） |
 
 聚合值的 print 已經對齊：struct 欄位照語言格式（`ok: true`、`name: "yo"`），
-enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`）。
+enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`），
+向量照語言格式（`["a", "b"]`）。
+
+`[1, 2]` 同 `vec![1, 2]` 係同一個 IR 節點，而 reference 把 `[T; n]` 都當 Python list，
+所以本後端對 array literal 亦一律建 `VecVal`。呢個係**語言層面**兩邊共有的化簡，
+唔係 VM 自己把固定長度陣列降格；`[value; n]`（repeat）仍然指名拒絕。
 
 宿主（Python）拿到 closure 係 `ClosureVal`、generator 係 `GeneratorVal`、裸 host 名係 `HostFn`；`heap.objects` 見到同一個物件，
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
@@ -313,8 +338,8 @@ enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`）。
 ## 9. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
-`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅。
-未做：真正 pause／resume 的互動式偵錯器（要先有可序列化 VM）、以及 `match`／`Vec`／`format!` 等構造本身。
-未做：把 `bc:*` 標籤併入 `tools/fast_fuzz.py` 的競選迴圈（要另外決定 bytecode 算唔算一條
-differential lane），同 `match`／`Vec`／`format!` 等構造本身。
+`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅。
+未做：可序列化 VM＋真正 pause／resume 的互動式偵錯器（現時停止＝拍照後繼續），
+`format!`／`VecDeque`／`HashMap` 等構造，以及把 `bc:*` 標籤併入 `tools/fast_fuzz.py`
+的競選迴圈（要另外決定 bytecode 算唔算一條 differential lane）。
 做完一階、測試綠、commit 之後，先開下一階。

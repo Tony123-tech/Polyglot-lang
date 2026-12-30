@@ -86,6 +86,16 @@ OP_LABELS: dict[str, str | None] = {
     "TEST_VARIANT": "bc:match:test",
     "TEST_STRUCT": "bc:match:test",
     "GET_PAYLOAD": "bc:match:bind",
+    "ALLOC_VEC": "bc:vec:new",
+    "VEC_PUSH": "bc:vec:method",
+    "VEC_POP": "bc:vec:method",
+    "VEC_FIRST": "bc:vec:method",
+    "VEC_LAST": "bc:vec:method",
+    "VEC_LEN": "bc:vec:method",
+    "VEC_GET": "bc:vec:method",
+    "VEC_CONTAINS": "bc:vec:method",
+    "VEC_CLONE": "bc:vec:method",
+    "VEC_INDEX": "bc:vec:index",
     # Bookkeeping: reaching it says nothing about which construct a case
     # covered, so it is recorded as *known and not a construct* (``None``) rather
     # than left out.  Leaving it out would make the ``bc:op:`` catch-all fire on
