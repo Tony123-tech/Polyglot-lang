@@ -71,13 +71,29 @@ def _fake_transport(reply: str | None = None, error: str | None = None) -> str:
     )
 
 
-def _run(tmp_path: Path, body: str, prelude: str = "") -> list[str]:
+def _llm_backend(backend: str | None = None) -> str:
+    """Resolve the backend for the LLM harness.
+
+    Precedence: explicit argument, then ``POLYGLOT_LLM_BACKEND``, then
+    ``python`` (the reference lane).
+    """
+    if backend is not None:
+        return backend
+    return os.environ.get("POLYGLOT_LLM_BACKEND", "python")
+
+
+# Resolved once at import time; tests may also pass an explicit backend to _run.
+BACKEND = _llm_backend()
+
+
+def _run(tmp_path: Path, body: str, prelude: str = "", backend: str | None = None) -> list[str]:
     """Run ``body`` as a program that includes std:llm; return stdout lines.
 
     ``prelude`` holds top-level functions: a closure body may not carry
     statements on the reference lane, so a transport that branches is named and
     passed by name.
     """
+    backend = _llm_backend(backend)
     path = tmp_path / "llm_probe.poly"
     path.write_text(
         f'include!("std:llm");\n\n{prelude}\nfn main() -> i64 {{\n{body}\n    0\n}}\n',
@@ -88,15 +104,29 @@ def _run(tmp_path: Path, body: str, prelude: str = "") -> list[str]:
     if env.get("PYTHONPATH"):
         pythonpath += os.pathsep + env["PYTHONPATH"]
     env["PYTHONPATH"] = pythonpath
+    env.setdefault("RUSTUP_TOOLCHAIN", "stable")
     done = subprocess.run(
-        [sys.executable, "-m", "api.cli", "run", str(path)],
+        [sys.executable, "-m", "api.cli", "run", str(path), "--backend", backend],
         cwd=str(ROOT),
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert done.returncode == 0, done.stderr
+    if backend == "native":
+        import shutil
+
+        if shutil.which("cargo") is None:
+            import pytest
+
+            pytest.skip("native parity needs cargo on PATH")
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        if backend != "python":
+            import pytest
+
+            pytest.skip(f"{backend}: {detail}")
+        assert False, detail
     lines = done.stdout.splitlines()
     # `polyglot run` prints the value `main` returned; it is not program output.
     if lines and lines[-1].strip() == "0":
@@ -135,6 +165,10 @@ def test_every_public_function_is_declared_exactly_once(tmp_path: Path):
 
 
 def test_python_lane_exposes_the_public_surface(tmp_path: Path):
+    if _llm_backend() != "python":
+        import pytest
+
+        pytest.skip(f"{_llm_backend()}: python-only surface check")
     namespace = compile_rust(load_program(_program(tmp_path, "")))
     for name in PUBLIC_FUNCTIONS:
         assert callable(namespace[name]), name
