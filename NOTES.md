@@ -9860,3 +9860,32 @@ entry so `bc:value:wrap|float|char|cast` stay reachable, and the phase-1
 "unsupported" list traded its float and narrow-integer rows for the cases that
 are still refused (`char` arithmetic, `char` ordering against a number, `as
 String`).
+
+## Bytecode phase 15: the differential fuzz smoke
+
+The smoke is deliberately small and deterministic: 120 cases at seed 20261230,
+`--bytecode-every 1`, `--no-global-record`, its own ledger file. Two runs
+answered the same numbers — 95 sampled, 40 agree, 55 skipped, 23 `bc:*` labels —
+which is what makes it a test instead of a survey.
+
+The split is the interesting part. The VM produced **no** disagreement in either
+run: every sampled case either agreed or was refused by name. The run's two
+suspects were both lane-side and both pre-existing: an `IUnion` program the
+python lane has no representation for (`E002`, expected), and a `defer` inside
+`catch` where the lane answers 6 and the reference 5. The second one reproduces
+on `2029d04~1` with the same 6, so it is older than the errdefer fix and has
+nothing to do with the VM; both are recorded here rather than fixed, because
+this phase is the smoke.
+
+The 55 skips are a measurement of the subset, not a defect count, and they can
+be itemised: over `iter_cases(20261230, 120)` lowered one by one, 87 programs
+fall outside the subset — `println!` 17, optional chain 9, unknown method call 8,
+`if let` 6, `while let` 5, let-else 4, `raise` 4, then a long tail (range
+pattern, struct update, labelled loop, `fold`, `unwrap` arity, tuple, array
+repeat, bytes literal, `await`, nested item). That list is the next phase's
+order of work.
+
+One real find from the same run, outside the bytecode lane: `std:llm`'s stream
+parser makes the python lane emit a file that raises `SyntaxError` at line 4781
+of the generated source (`runtime_divergence_8f2ff08b29c3`), while the
+reference runs it and prints. Not touched here.

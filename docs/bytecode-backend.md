@@ -1,4 +1,4 @@
-# Bytecode 後端（第七個後端）— Phase 14
+# Bytecode 後端（第七個後端）— Phase 15
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
@@ -294,6 +294,8 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | `Option`／`Result` 方法同 reference 一致（11 個程式＋鏈式 2 個） | `test_wrapper_methods_match_the_reference_lane`（phase 13） |
 | 兩個包裝的錯誤訊息逐字對齊 | `test_the_error_message_is_the_reference_message` |
 | 窄整數／`f32`／`f64`／`char` 同 reference 一致（15 個程式） | `test_numeric_values_match_the_reference_lane`（phase 14） |
+| fuzz smoke 抽樣到 VM 且冇 VM 側 disagreement | `test_the_smoke_run_samples_the_vm`、`test_no_sampled_case_is_a_bytecode_disagreement`（phase 15） |
+| 生成個案只會被指名拒絕，唔會拋其他 exception | `test_every_generated_case_fails_only_by_name` |
 | 向量就地可變（一個物件、`push` 唔重建） | `test_one_vector_object_no_copy_on_push` |
 | 向量跨 sweep 存活（改過兩次仍讀得到） | `test_push_on_a_collected_vector_is_kept_alive_by_its_slot` |
 | 向量入快照並可重建（含巢狀 struct 元素） | `test_a_vector_reaches_the_snapshot_and_decodes` |
@@ -546,18 +548,39 @@ hang 用指令數而唔用秒：`VM(step_limit=)` 一直都有，抽樣用 `DEFA
 
 ### 老實講嘅限制
 
-子集仍然窄，一個隨機 campaign 抽樣多數會落 `skipped`（例如多參數 `print`、`f32`）。
+子集仍然窄，一個隨機 campaign 抽樣多數會落 `skipped`（例如多參數 `print`、`if let`）。
 所以 CLI 那條端到端測試用兩支在子集內嘅 corpus 程式（`a.poly`／`b.poly`），
 唔用隨機個案：抽樣測試若果「有時先跑到」，就只係擲毫。skip 數係一個**度量**，
 phases 落地時佢會跌，跌唔跌得落去就係下一個階段嘅進度。
+
+### Smoke（Phase 15）
+
+細而決定性的一次跑，用嚟釘住「wiring 仲work、VM 跑到的地方仍然 agree」：
+
+```bash
+.venv/bin/python tools/fast_fuzz.py --cases 120 --seed 20261230 --workers 2 \
+    --bytecode-every 1 --no-global-record --bytecode-cache build/fuzz/cov-smoke.json
+```
+
+同一個 seed 同 case 數重跑兩次，答案一模一樣：**95 sampled（agree=40、skipped=55）、
+23 個 `bc:*` 標籤**。`tests/test_bytecode_phase15.py` 就係釘這個：sampled > 0、
+`agree=`／`skipped=` 兩邊都非零、`kinds:` 行冇 `bytecode_*`（即冇 VM 側 disagreement）、
+ledger 係自己一份而且冇 `bc:op:*`（冇未登記 opcode 跑過）、
+以及每個生成個案**只會因為指名而被拒**（唔會拋其他 exception）。
+
+skip 的 55 支唔係缺陷，係子集邊界，理由可以逐個數得出來：對
+`iter_cases(20261230, 120)` 逐支 lower，87 支落在子集外，最多係
+`println!` 巨集 17、optional chain 9、不知名 method call 8、`if let` 6、`while let` 5、
+let-else 4、`raise` 4，然後一條長尾。這條數字係下一階段該做邊個的依據。
 
 ## 11. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
 `TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅ →
 可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅ → `VecDeque`／`HashMap` ✅ →
-fuzz 整合 ✅ → `Option`／`Result` 的方法 ✅ → 窄整數同 `f32`／`f64`／`char` ✅。
-未做：多參數 `print`、`HashSet`、`m[0]`；
+fuzz 整合 ✅ → `Option`／`Result` 的方法 ✅ → 窄整數同 `f32`／`f64`／`char` ✅ →
+differential fuzz smoke ✅。未做（按 smoke 的 skip 排序）：`println!` 巨集、optional chain、
+`if let`／`while let`／let-else、`raise`／`catch` 的其餘形狀、多參數 `print`、`HashSet`、`m[0]`；
 pause 只限指令邊界，host call 或 handler 中間唔可以停（決定性理由見上）。
 
 `PHASE` 由 `phase 9` 起跳到 `phase 10`（`format!`），再升到 `phase 11`（兩個容器）；
