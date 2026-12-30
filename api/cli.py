@@ -5568,6 +5568,43 @@ def _remember_command(argv: list[str]) -> None:
         pass
 
 
+#: Building the parser costs more than running a small program. Every help
+#: string goes through gettext, and each lookup stats a dozen locale paths, so
+#: on a slow filesystem 625 `stat` calls accounted for 0.60 s of a 0.65 s
+#: `run` (cProfile, a four-line source). A process that invokes `main()` once
+#: pays it once and cannot do better; a *long-lived* caller — the test worker,
+#: or a harness that calls `main()` per case — pays it per case unless the
+#: parser is built once.
+#:
+#: Reuse is safe here for a reason a reader can check: `prog` is the literal
+#: "polyglot" rather than a value derived from `sys.argv[0]`, and `parse_args`
+#: builds a fresh `Namespace` on every call, so a reused parser answers exactly
+#: what a fresh one answers. The opt-in flag exists so the default stays the
+#: old behaviour and so a test can assert both paths agree.
+_ENV_REUSE_PARSER = "POLYGLOT_REUSE_PARSER"
+_PARSER_CACHE: list[argparse.ArgumentParser] = []
+#: How many times this process actually built one. Exposed for the test
+#: runner's report: "reused the parser" is only believable as a count.
+_PARSER_BUILDS = 0
+
+
+def parser_build_count() -> int:
+    """How many parsers this process built, not how many times it asked."""
+    return _PARSER_BUILDS
+
+
+def parser_for_run() -> argparse.ArgumentParser:
+    """The parser ``main`` uses: freshly built unless ``POLYGLOT_REUSE_PARSER=1``."""
+    global _PARSER_BUILDS
+    if os.environ.get(_ENV_REUSE_PARSER) != "1":
+        _PARSER_BUILDS += 1
+        return build_parser()
+    if not _PARSER_CACHE:
+        _PARSER_BUILDS += 1
+        _PARSER_CACHE.append(build_parser())
+    return _PARSER_CACHE[0]
+
+
 def main(argv: list[str] | None = None) -> int:
     # The host interpreter floor (SPEC 9.9) is checked before argument parsing
     # so an unsupported Python never reaches the lexer or a decorator that
@@ -5642,7 +5679,7 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as error:
                     print(f"backend {name}: unavailable ({error})")
         return 0
-    parser = build_parser()
+    parser = parser_for_run()
     argv, cfg_values = _extract_cfg(raw_argv)
     from compiler.analysis.cfg import configure, parse_assignment
 
