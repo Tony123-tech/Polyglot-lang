@@ -575,6 +575,10 @@ SEED_LABEL_CASES = (
     # marker is suite-skipped and function-scoped now, so its label is credited.
     ("errdefer_stmt", ("ir:SErrDefer",)),
     ("local_item", ("ir:SItem",)),
+    # `defers` is the only seed that reaches the exception/defer IR labels that
+    # no fuzz run credits on its own: they only appear behind `raise`/`catch`/
+    # `defer`, which the random mutator rarely assembles.
+    ("defers", ("ir:ERaise", "ir:IError", "ir:SCatch", "ir:SDefer")),
 )
 
 

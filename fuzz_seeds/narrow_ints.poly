@@ -1,0 +1,11 @@
+fn main() -> i64 {
+    let a: i8 = 100;
+    let b: u8 = 200;
+    let c: i16 = 1000;
+    let d: u16 = 2000;
+    let e: i32 = 100000;
+    let f: u32 = 200000;
+    let g = (a as i64) + (b as i64) + (c as i64) + (d as i64) + (e as i64) + (f as i64);
+    println!("{}", g);
+    g
+}

@@ -1,0 +1,6 @@
+fn main() -> i64 {
+    let c: char = 'a';
+    let n = c as i64;
+    println!("{}", n);
+    if c == 'a' { 1 } else { 0 }
+}

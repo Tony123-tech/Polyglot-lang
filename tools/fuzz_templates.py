@@ -325,6 +325,8 @@ LABEL_TEMPLATES: dict[str, str] = {
     "c99:vec_method": _VEC,
     "c99:vec_typedefs": _VEC,
     "c99:wrap": _OPTION,
+    "c99:wrap_to": _OPTION,
+    "c99:wrapped": _OPTION,
     # --- IR nodes ---------------------------------------------------------
     "ir:Arm": _MATCH,
     "ir:Block": _CFG,
@@ -469,6 +471,8 @@ LABEL_TEMPLATES: dict[str, str] = {
     ),
     "python:stmt_let": _BRANCH,
     "python:wrap": _OPTION,
+    "python:wrap_to": _OPTION,
+    "python:wrapped": _OPTION,
     # --- Zig lane ---------------------------------------------------------
     "zig:block_stmts": _CFG,
     "zig:block_text": _CFG,
@@ -503,6 +507,8 @@ LABEL_TEMPLATES: dict[str, str] = {
     "zig:struct_value": _STRUCT,
     "zig:value": _CAST,
     "zig:wrap": _OPTION,
+    "zig:wrap_to": _OPTION,
+    "zig:wrapped": _OPTION,
 }
 
 

@@ -1,0 +1,8 @@
+fn main() -> i64 {
+    let x: f32 = 1.5;
+    let y: f64 = 2.25;
+    let z = (x as f64) * y + 0.5;
+    let n = z as i64;
+    println!("{}", n);
+    n
+}

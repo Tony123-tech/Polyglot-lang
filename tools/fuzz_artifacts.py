@@ -369,6 +369,59 @@ def source_digest(text: str) -> str:
     normalized = "\n".join(line.rstrip() for line in text.strip().splitlines())
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
+def semantic_fingerprint(text: str) -> str:
+    """A fingerprint that ignores comments and normalises whitespace.
+
+    Two programs that differ only in comments, blank lines or spacing are the
+    same program for corpus purposes: keeping both wastes a file read on every
+    later run and gives the mutator the same starting point twice.
+    """
+    if not isinstance(text, str):
+        text = str(text)
+    # Strip comments (line and nested block) while preserving string and char
+    # literals, then normalise all whitespace.
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        out.append(ch)
+        i += 1
+    normalized = " ".join("".join(out).split())
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
 
 def _directory_size(directory: Path) -> int:
     total = 0
@@ -443,7 +496,7 @@ def prune_duplicates(directory: Path, *, keep: Path | None = None) -> int:
     removed = 0
     for path in sorted(directory.glob("*.poly")):
         try:
-            digest = source_digest(path.read_text(encoding="utf-8"))
+            digest = semantic_fingerprint(path.read_text(encoding="utf-8"))
         except OSError:
             continue
         if digest in seen:
@@ -494,6 +547,7 @@ __all__ = [
     "redact",
     "redact_text",
     "slug",
+    "semantic_fingerprint",
     "source_digest",
     "trim_artifacts",
     "write_case",
