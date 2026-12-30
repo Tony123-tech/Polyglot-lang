@@ -3076,6 +3076,30 @@ fn PolyVec(comptime T: type) type {
             else:
                 self.emit(f"_ = {rendered};")
             return
+        if isinstance(expr, CompoundAssign):
+            target = expr.target
+            if isinstance(target, Index) and self._infer_type(
+                target.receiver
+            ).startswith("PolyVec("):
+                base = self._emit_expr(target.receiver)
+                index = self._emit_expr(target.index)
+                value = self._emit_expr(expr.value)
+                if expr.op in {"+|", "-|", "*|"}:
+                    helper = {
+                        "+|": "_zig_sat_add",
+                        "-|": "_zig_sat_sub",
+                        "*|": "_zig_sat_mul",
+                    }[expr.op]
+                    self.emit(
+                        f"{base}.set({index}, {helper}({base}.at(@as(usize, @intCast({index}))), {value}));"
+                    )
+                    return
+                self.emit(
+                    f"{base}.set({index}, {base}.at(@as(usize, @intCast({index}))) {expr.op} {value});"
+                )
+                return
+            self.emit(f"{self._emit_expr(expr)};")
+            return
         self.emit(f"_ = {self._emit_expr(expr)};")
 
     def _emit_for(self, node: For) -> None:

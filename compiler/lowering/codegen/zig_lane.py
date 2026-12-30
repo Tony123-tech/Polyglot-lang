@@ -402,14 +402,25 @@ class ZigLane(Lane):
         self.module = module
         self.body = Emitter()
         self.out = self.body
-        self.units = unit_scales(module.items)
+        # Flatten `mod` blocks so their items share the same namespace.
+        items: list = []
+
+        def _flatten(xs: object) -> None:
+            for it in xs or ():
+                if isinstance(it, irl.IMod):
+                    _flatten(getattr(it, "items", None))
+                else:
+                    items.append(it)
+
+        _flatten(module.items)
+        self.units = unit_scales(items)
         self.struct_fields = {}
         self.enums = {}
         self.impls = {}
         self.ret_ty = None
         self.temps = 0
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, irl.IStruct):
                 if item.generics:
                     raise self.fail(
@@ -436,7 +447,7 @@ class ZigLane(Lane):
                 key = self.impl_key(item.ty.ty, item)
                 self.impls.setdefault(key, []).extend(item.methods)
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, (irl.IStruct, irl.IEnum)):
                 continue
             if isinstance(item, irl.IFn):

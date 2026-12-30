@@ -389,7 +389,6 @@ class C99Lane(Lane):
         self.module = module
         self.body = Emitter()
         self.out = self.body
-        self.units = unit_scales(module.items)
         self.protos = []
         self.options = {}
         self.impls = {}
@@ -403,12 +402,24 @@ class C99Lane(Lane):
         self.uses_cast_check = False
         self.uses_string_conversion = False
         self.temps = 0
+        # Flatten `mod` blocks so their items share the same namespace.
+        items: list = []
+
+        def _flatten(xs: object) -> None:
+            for it in xs or ():
+                if isinstance(it, irl.IMod):
+                    _flatten(getattr(it, "items", None))
+                else:
+                    items.append(it)
+
+        _flatten(module.items)
+        self.units = unit_scales(items)
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
         self.cnames: dict[str, str] = {}
         self.name_seq = 0
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, irl.IStruct):
                 if item.generics:
                     raise self.fail(
@@ -435,7 +446,7 @@ class C99Lane(Lane):
                 key = self.impl_key(item.ty.ty, item)
                 self.impls.setdefault(key, []).extend(item.methods)
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, (irl.IStruct, irl.IEnum)):
                 continue  # emitted as a typedef block before the bodies
             if isinstance(item, irl.IFn):
