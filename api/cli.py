@@ -3864,7 +3864,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_p.add_argument(
         "--backend",
-        choices=["python", "native", "wasm", "jit", "zig", "c99"],
+        # `bytecode` is phase 1 of the seventh backend: it runs the subset it
+        # models and refuses the rest at compile time.
+        choices=["python", "native", "wasm", "jit", "zig", "c99", "bytecode"],
         default="python",
         help=(
             "Backend to use (default: python). `jit` emits AArch64 machine "

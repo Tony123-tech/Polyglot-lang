@@ -120,6 +120,16 @@ def get_backend(
         from backends.c99 import C99Backend
 
         return C99Backend(trusted=trusted)
+
+    if name == "bytecode":
+        # Phase 1 of the seventh backend: a small stack VM over the shared IR.
+        # It refuses constructs outside its subset at compile time rather than
+        # at run time, so it can sit in the registry without a parity claim.
+        if target_width is not None:
+            raise ValueError("target_width is supported only by the Python backend")
+        from backends.bytecode import BytecodeBackend
+
+        return BytecodeBackend(trusted=trusted)
     raise ValueError(f"Unknown backend: {name!r}")
 
 
