@@ -1657,18 +1657,27 @@ class ZigLane(Lane):
 
     def expr_try(self, expr: irl.ETryOp) -> str:
         inner = expr.expr.ty
-        if inner is None or inner.kind != "result":
-            raise self.fail("`?` on a value that is not a Result", expr)
+        if inner is None or inner.kind not in {"result", "opt"}:
+            raise self.fail("`?` on a value that is not a Result or Option", expr)
         ret = self.ret_ty
-        if ret is None or ret.kind != "result":
-            raise self.fail("`?` in a function whose return is not a Result", expr)
+        if ret is None or ret.kind != inner.kind:
+            raise self.fail(
+                "`?` in a function whose return is not a " + inner.kind.capitalize(),
+                expr,
+            )
         storage = self.temp("q")
         label = self.temp("blk")
-        value = self.c_type(inner.args[0], "Result value")
+        if inner.kind == "result":
+            value = self.c_type(inner.args[0], "Result value")
+            return (
+                f"{label}: {{ const {storage} = {self.expr(expr.expr)}; "
+                f"if (!{storage}.ok) return _pl_err({value}, {storage}.code); "
+                f"break :{label} {storage}.value; }}"
+            )
         return (
             f"{label}: {{ const {storage} = {self.expr(expr.expr)}; "
-            f"if (!{storage}.ok) return _pl_err({value}, {storage}.code); "
-            f"break :{label} {storage}.value; }}"
+            f"if ({storage} == null) return null; "
+            f"break :{label} {storage}.?; }}"
         )
 
 

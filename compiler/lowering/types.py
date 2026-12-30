@@ -636,7 +636,9 @@ def annotate(module: object) -> None:
             return infer(expr.expr, env)  # type: ignore[attr-defined]
         if kind is irl.ETryOp:
             inner = infer(expr.expr, env)  # type: ignore[attr-defined]
-            return inner.args[0] if inner.kind == "result" and inner.args else UNKNOWN
+            if inner.kind in {"result", "opt"} and inner.args:
+                return inner.args[0]
+            return UNKNOWN
         if kind is irl.EMethodRef:
             return UNKNOWN
         if kind is irl.ERaise:

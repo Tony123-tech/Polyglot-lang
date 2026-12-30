@@ -1328,7 +1328,7 @@ class C99Lane(Lane):
             if name == "to_upper":
                 self.uses_upper = True
                 return f"_pl_upper({recv})"
-            if name in {"trim", "clone", "to_owned"}:
+            if name in {"trim", "clone", "to_owned", "to_string"}:
                 return recv
             if name == "contains":
                 return f"(strstr({recv}, {args[0]}) != NULL)"
@@ -1353,27 +1353,47 @@ class C99Lane(Lane):
         raise self.fail(f"`{name}` on {ty.text} has no C form", expr)
 
     def expr_try(self, expr: irl.ETryOp) -> str:
-        """`expr?` inside a function whose declared return is a Result.
+        """`expr?` inside a function whose declared return is a Result or Option.
 
         `return` inside a GNU statement expression leaves the enclosing
         function, which is exactly the propagation `?` asks for.
         """
         inner = expr.expr.ty
-        if inner is None or inner.kind != "result":
-            raise self.fail("`?` on a value that is not a Result", expr)
-        suffix = self.payload_name(inner.args[0])
-        self.c_type(inner, "Result")
+        if inner is None or inner.kind not in {"result", "opt"}:
+            raise self.fail("`?` on a value that is not a Result or Option", expr)
+        if inner.kind == "result":
+            suffix = self.payload_name(inner.args[0])
+            storage = "Result"
+            ok_field = "ok"
+            err_field = "error"
+            value_field = "value"
+        else:
+            suffix = self.payload_name(inner.args[0] if inner.args else Ty("unknown"))
+            storage = "Option"
+            ok_field = "has"
+            err_field = None
+            value_field = "value"
+        self.c_type(inner, storage)
         ret = self.ret_ty
         if ret is None:
             raise self.fail("`?` outside a function", expr)
-        if ret.kind != "result":
-            raise self.fail("`?` in a function whose return is not a Result", expr)
+        if ret.kind != inner.kind:
+            raise self.fail(
+                "`?` in a function whose return is not a " + inner.kind.capitalize(),
+                expr,
+            )
         carried = self.temp("q")
+        if inner.kind == "result":
+            cond = f"!{carried}.{ok_field}"
+            early = f"return _pl_res_{suffix}_err({carried}.{err_field});"
+        else:
+            cond = f"!{carried}.{ok_field}"
+            early = f"return _pl_opt_{suffix}_none();"
         return (
             "({ "
-            f"{self.c_type(inner, 'Result')} {carried} = {self.expr(expr.expr)}; "
-            f"if (!{carried}.ok) {{ return _pl_res_{suffix}_err({carried}.error); }} "
-            f"{carried}.value; "
+            f"{self.c_type(inner, storage)} {carried} = {self.expr(expr.expr)}; "
+            f"if ({cond}) {{ {early} }} "
+            f"{carried}.{value_field}; "
             "})"
         )
 

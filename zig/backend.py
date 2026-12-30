@@ -508,6 +508,7 @@ class ZigCodegen:
         self._method_returns: dict[tuple[str, str], str] = {}
         self._method_self_pointer: dict[tuple[str, str], bool] = {}
         self._method_self_mut: dict[tuple[str, str], bool] = {}
+        self._exported_names: set[str] = set()
         self._fn_returns: dict[str, str] = {}
         self._fn_params: dict[str, list[str]] = {}
         self._struct_fields: dict[str, dict[str, str]] = {}
@@ -1130,6 +1131,7 @@ class ZigCodegen:
         self._method_returns = {}
         self._method_self_pointer = {}
         self._method_self_mut = {}
+        self._exported_names = set()
         self._fn_returns = {}
         self._fn_params = {}
         self._struct_fields = {}
@@ -2241,6 +2243,8 @@ fn PolyVec(comptime T: type) type {
                 self._emit_block(fn.body, is_fn=True)
         self.indent -= 1
         self.emit("}\n")
+        if owner is None and (c_abi or _has_attr(fn, "no_mangle")):
+            self._exported_names.add(fn.name)
         self.exported_fns.append((fn.name, params, ret, owner is not None))
         self._current_err_type = previous_err_type
 
@@ -4850,6 +4854,11 @@ fn PolyVec(comptime T: type) type {
                 abi_params.append((name, ztype, cabi))
             abi_ret = _cabi_type(ret)
             if not supported or abi_ret is None:
+                if fname in self._exported_names:
+                    raise ZigUnsupportedError(
+                        f"function `{fname}` cannot cross the C ABI "
+                        f"(signature not ABI-carryable)",
+                    )
                 continue
             for ztype in [ztype for _, ztype, _ in abi_params] + [ret]:
                 if _vector_shape(ztype) is not None:
