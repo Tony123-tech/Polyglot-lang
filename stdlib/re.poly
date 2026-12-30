@@ -86,6 +86,7 @@ const FLAG_MULTILINE: i64 = 2;
 const FLAG_IGNORE_WHITESPACE: i64 = 4;
 
 const DEFAULT_BUDGET: i64 = 2000000;
+const MAX_INSTS: i64 = 50000;
 
 struct ReToken {
     kind: i64,
@@ -621,6 +622,16 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
                                 if chars[j as usize] == ')' {
                                     break;
                                 }
+                                if spaced && (chars[j as usize] == ' ' || chars[j as usize] == '\t' || chars[j as usize] == '\n' || chars[j as usize] == '\r') {
+                                    j = j + 1;
+                                    continue;
+                                }
+                                if spaced && chars[j as usize] == '#' {
+                                    while j < count && chars[j as usize] != '\n' {
+                                        j = j + 1;
+                                    }
+                                    continue;
+                                }
                                 name = name + chars[j as usize].to_string();
                                 j = j + 1;
                             }
@@ -641,6 +652,16 @@ fn re_tokenize(pattern: String, flags: i64) -> Result<Vec<ReToken>, String> {
                         while j < count {
                             if chars[j as usize] == '>' {
                                 break;
+                            }
+                            if spaced && (chars[j as usize] == ' ' || chars[j as usize] == '\t' || chars[j as usize] == '\n' || chars[j as usize] == '\r') {
+                                j = j + 1;
+                                continue;
+                            }
+                            if spaced && chars[j as usize] == '#' {
+                                while j < count && chars[j as usize] != '\n' {
+                                    j = j + 1;
+                                }
+                                continue;
                             }
                             name = name + chars[j as usize].to_string();
                             j = j + 1;
@@ -1125,10 +1146,19 @@ struct ReBuilder {
     // share its capture slots, so a group captured inside `(?=…)` is visible
     // afterwards exactly as it is in Python.
     subs: Vec<Vec<ReInst>>,
+    // Set when the compiled program exceeds the instruction limit, so the
+    // caller can refuse the pattern instead of exhausting memory.
+    error: String,
 }
 
 impl ReBuilder {
     fn emit(&mut self, op: i64, a: i64, b: i64, ch: String) -> i64 {
+        if self.insts.len() as i64 >= MAX_INSTS {
+            if self.error.len() == 0 {
+                self.error = "compile: pattern too large".to_string();
+            }
+            return (self.insts.len() as i64) - 1;
+        }
         self.insts.push(ReInst {
             op: op,
             a: a,
@@ -1142,6 +1172,12 @@ impl ReBuilder {
     }
 
     fn emit_class(&mut self, los: Vec<String>, his: Vec<String>, neg: i64) -> i64 {
+        if self.insts.len() as i64 >= MAX_INSTS {
+            if self.error.len() == 0 {
+                self.error = "compile: pattern too large".to_string();
+            }
+            return (self.insts.len() as i64) - 1;
+        }
         self.insts.push(ReInst {
             op: 7,
             a: 0,
@@ -1506,16 +1542,15 @@ impl Match {
 // would copy the whole prefix on every step, which is what made a long subject
 // quadratic.
 fn slice_chars(chars: &Vec<char>, from_pos: i64, to_pos: i64) -> String {
-    let chars = (*chars).clone();
     if from_pos < 0 {
         return "".to_string();
     }
-    let count = chars.len() as i64;
+    let count = (*chars).len() as i64;
     let mut pieces: Vec<String> = Vec::new();
     let mut i = from_pos;
     while i < to_pos {
         if i < count {
-            pieces.push(chars[i as usize].to_string());
+            pieces.push((*chars)[i as usize].to_string());
         }
         i = i + 1;
     }
@@ -1618,7 +1653,6 @@ fn expand_replacement(
     groups: i64,
     repl: String,
 ) -> String {
-    let bounds = (*bounds).clone();
     let chars = repl.chars();
     let count = chars.len() as i64;
     let mut pieces: Vec<String> = Vec::new();
@@ -1633,8 +1667,8 @@ fn expand_replacement(
                 let index = digit_index(chars[(i + 1) as usize]);
                 if index >= 0 {
                     if index <= groups {
-                        let from_pos = bounds[(index * 2) as usize];
-                        let to_pos = bounds[(index * 2 + 1) as usize];
+                        let from_pos = (*bounds)[(index * 2) as usize];
+                        let to_pos = (*bounds)[(index * 2 + 1) as usize];
                         if from_pos >= 0 {
                             if to_pos >= 0 {
                                 pieces.push(slice_chars(source, from_pos, to_pos));
@@ -1883,8 +1917,15 @@ impl ReVm {
                     let mut ok = sp == count;
                     if multi {
                         if sp < count {
-                            if self.chars[sp as usize] == '\n' {
+                            let c = self.chars[sp as usize];
+                            if c == '\n' {
                                 ok = true;
+                            } else if c == '\r' {
+                                // Support CRLF line endings: `$` matches
+                                // just before the `\r` of a `\r\n` pair.
+                                if sp + 1 == count || self.chars[(sp + 1) as usize] == '\n' {
+                                    ok = true;
+                                }
                             }
                         }
                     }
@@ -2159,6 +2200,37 @@ impl Regex {
     // leftmost match wins even when a later start would match longer: that is
     // what a reader expects of `find`, and it is why `+`/`*` are greedy inside
     // one position rather than across positions.
+    // Whether a start position cannot match because the literal prefix does
+    // not sit there. Used by search_from, find_all, split, split_keep and sub
+    // so a scan for a rare needle does not enter the machine at every position.
+    fn lead_fails(
+        &self,
+        machine: &ReVm,
+        start: i64,
+        count: i64,
+        plen: i64,
+        fold: bool
+    ) -> bool {
+        if plen <= 0 {
+            return false;
+        }
+        if start + plen > count {
+            return true;
+        }
+        let mut k: i64 = 0;
+        while k < plen {
+            let mut probe = machine.chars[(start + k) as usize].to_string();
+            if fold {
+                probe = re_lower_char(machine.chars[(start + k) as usize]).to_string();
+            }
+            if probe != self.lead[k as usize] {
+                return true;
+            }
+            k = k + 1;
+        }
+        return false;
+    }
+
     fn search_from(&self, chars: Vec<char>, from: i64) -> Result<Option<Match>, String> {
         let count = chars.len() as i64;
         let plen = self.lead.len() as i64;
@@ -2290,10 +2362,16 @@ impl Regex {
     pub fn find_all(&self, text: String) -> Result<Vec<Match>, String> {
         let chars = text.chars();
         let count = chars.len() as i64;
+        let plen = self.lead.len() as i64;
+        let fold = self.flag_bits & FLAG_CASE_INSENSITIVE != 0;
         let mut machine = self.vm(chars);
         let mut out: Vec<Match> = Vec::new();
         let mut probe: i64 = 0;
         while probe <= count {
+            if self.lead_fails(&machine, probe, count, plen, fold) {
+                probe = probe + 1;
+                continue;
+            }
             let found = machine.run_at(probe)?;
             match found {
                 Some(hit) => {
@@ -2341,6 +2419,8 @@ impl Regex {
         }
         let chars = text.chars();
         let count = chars.len() as i64;
+        let plen = self.lead.len() as i64;
+        let fold = self.flag_bits & FLAG_CASE_INSENSITIVE != 0;
         let mut machine = self.vm(chars.clone());
         let mut out: Vec<String> = Vec::new();
         let mut tail: i64 = 0;
@@ -2351,6 +2431,10 @@ impl Regex {
                 if cuts >= limit {
                     break;
                 }
+            }
+            if self.lead_fails(&machine, probe, count, plen, fold) {
+                probe = probe + 1;
+                continue;
             }
             let found = machine.run_at(probe)?;
             match found {
@@ -2395,6 +2479,8 @@ impl Regex {
         }
         let chars = text.chars();
         let count = chars.len() as i64;
+        let plen = self.lead.len() as i64;
+        let fold = self.flag_bits & FLAG_CASE_INSENSITIVE != 0;
         let mut machine = self.vm(chars.clone());
         let mut out: Vec<String> = Vec::new();
         let mut tail: i64 = 0;
@@ -2405,6 +2491,10 @@ impl Regex {
                 if cuts >= limit {
                     break;
                 }
+            }
+            if self.lead_fails(&machine, probe, count, plen, fold) {
+                probe = probe + 1;
+                continue;
             }
             let found = machine.run_at(probe)?;
             match found {
@@ -2442,6 +2532,8 @@ impl Regex {
         }
         let chars = text.chars();
         let count = chars.len() as i64;
+        let plen = self.lead.len() as i64;
+        let fold = self.flag_bits & FLAG_CASE_INSENSITIVE != 0;
         let mut machine = self.vm(chars.clone());
         // One piece per segment, joined once: appending to a String per match
         // recopies everything written so far and turns a long text quadratic.
@@ -2454,6 +2546,10 @@ impl Regex {
                 if done >= limit {
                     break;
                 }
+            }
+            if self.lead_fails(&machine, probe, count, plen, fold) {
+                probe = probe + 1;
+                continue;
             }
             let found = machine.run_at(probe)?;
             match found {
@@ -2509,19 +2605,22 @@ impl Regex {
         let mut out: Vec<String> = Vec::new();
         let mut matched = false;
         let mut start: i64 = 0;
+        // One machine for the whole trace so the step budget is shared across
+        // every starting position, matching search_from/find_all/split/sub.
+        let mut machine = ReVm {
+            insts: self.insts.clone(),
+            subs: self.subs.clone(),
+            chars: chars.clone(),
+            slots: self.slots(),
+            budget: self.budget,
+            flag_bits: self.flag_bits,
+            steps: 0,
+            tracing: 1,
+            lines: Vec::new(),
+        };
         while start <= count {
             out.push("start ".to_string() + start.to_string());
-            let mut machine = ReVm {
-                insts: self.insts.clone(),
-                subs: self.subs.clone(),
-                chars: chars.clone(),
-                slots: self.slots(),
-                budget: self.budget,
-                flag_bits: self.flag_bits,
-                steps: 0,
-                tracing: 1,
-                lines: Vec::new(),
-            };
+            machine.lines = Vec::new();
             let found = machine.run_at(start)?;
             let mut i: i64 = 0;
             while i < machine.lines.len() as i64 {
@@ -2684,7 +2783,7 @@ pub fn compile_with_budget(pattern: String, budget: i64) -> Result<Regex, String
     if budget < 1000 {
         return Err("invalid: the step budget must be at least 1000".to_string());
     }
-    let compiled = compile(pattern)?;
+    let compiled = compile_with(pattern, 0, budget)?;
     return Ok(Regex {
         insts: compiled.insts,
         subs: compiled.subs,
@@ -2736,9 +2835,12 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
     }
     let prefix = re_prefix_chars(nodes.clone(), root, flags & FLAG_CASE_INSENSITIVE);
     let mut builder =
-        ReBuilder { nodes: nodes, insts: Vec::new(), flag_bits: flags, subs: Vec::new() };
+        ReBuilder { nodes: nodes, insts: Vec::new(), flag_bits: flags, subs: Vec::new(), error: "".to_string() };
     let open = builder.emit(4, 0, 0, "".to_string());
     let body = builder.build(root);
+    if builder.error.len() > 0 {
+        return Err(builder.error.clone());
+    }
     builder.set_b(open, body);
     let close = builder.emit(4, 1, 0, "".to_string());
     builder.set_b(close, close + 1);
