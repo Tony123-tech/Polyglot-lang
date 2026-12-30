@@ -561,6 +561,11 @@ class VM:
         #: Collect once the arena holds this many aggregates.  ``None`` turns the
         #: collector off, which is what the leak test uses as its baseline.
         self.gc_threshold = gc_threshold
+        #: Optional debugger hook, called at every instruction boundary with
+        #: ``(vm, frames, frame, instr, steps)`` *before* the instruction runs,
+        #: so a stop sees the state the instruction is about to act on.
+        #: ``None`` means off; being off costs one ``is not None`` per step.
+        self.on_step: Callable[..., None] | None = None
         self.steps = 0
         self.step_limit = step_limit
         self._write = stdout if stdout is not None else sys.stdout.write
@@ -718,6 +723,8 @@ class VM:
                 # the complete set of roots — never in the middle of a handler,
                 # where a half-built aggregate would look unreachable.
                 self.collect(frames, generator)
+            if self.on_step is not None:
+                self.on_step(self, frames, frame, instr, self.steps)
 
             if instr.op == "RETURN":
                 value = frame.pop() if frame.stack else None

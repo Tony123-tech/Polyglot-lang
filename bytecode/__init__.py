@@ -1,4 +1,4 @@
-"""Bytecode backend — phase 5 (the seventh backend).
+"""Bytecode backend — phase 6 (the seventh backend).
 
 Public surface::
 
@@ -12,6 +12,8 @@ Modules:
     lower.py    shared IR -> flat instructions (values, closures, defer, generators)
     host.py     the reserved host names this phase wires (the std:time seam)
     trace.py    TRACE_LABEL: which constructs a run reached, for coverage
+    snapshot.py a flat object graph of the heap and the frames, as plain data
+    debug.py    a probe debugger over the dispatch loop (steps, breakpoints)
     backend.py  the ``Backend`` wrapper handed out by the registry
 """
 
@@ -20,6 +22,8 @@ from __future__ import annotations
 from .backend import BytecodeBackend, compile_source, run_source
 from .host import MockClock, real_host
 from .trace import TARGETS, Trace
+from .snapshot import SnapshotError, decode, encode, snapshot as vm_snapshot, to_json
+from .debug import Debugger, Stop
 from .lower import lower_module, lower_source
 from .vm import (
     BytecodeCompileError,
@@ -51,7 +55,14 @@ __all__ = [
     "StructVal",
     "VM",
     "VMError",
+    "Debugger",
+    "SnapshotError",
+    "Stop",
     "compile_source",
+    "decode",
+    "encode",
+    "to_json",
+    "vm_snapshot",
     "lower_module",
     "lower_source",
     "real_host",

@@ -2,7 +2,7 @@
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
-Phase 6（堆可達性賬本／collector）已完成**，範圍仍然刻意收窄。
+Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -38,6 +38,8 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `bytecode/lower.py` | 共用 IR → 平坦指令，逐節點判斷支援與否 |
 | `bytecode/host.py` | host seam：五個 `__time_*` hook、真鐘同 `MockClock` |
 | `bytecode/trace.py` | TRACE_LABEL 標籤表、`Trace`、覆蓋賬本同 runner |
+| `bytecode/snapshot.py` | 平坦物件圖（heap＋frames）、`encode`／`decode`、決定性 JSON |
+| `bytecode/debug.py` | 探針式偵錯器：步進記錄、breakpoint、stop 快照、`python -m bytecode.debug` |
 | `bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
 | `tests/test_bytecode_phase1.py` | 39 個測試：math.poly、parity、拒絕路徑、VM 自身 |
 | `tests/test_bytecode_phase2.py` | 28 個測試：closure parity、capture 語意、code shape |
@@ -45,6 +47,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase4.py` | 32 個測試：host seam parity、`MockClock` 決定性、arity E003、指名拒絕 |
 | `tests/test_bytecode_phase5.py` | 16 個測試：標籤可達性、動態標籤、行為不變、賬本合併、runner |
 | `tests/test_bytecode_phase6.py` | 14 個測試：arena 有界、跨 sweep 存活、程式不可觀測、cycle 終止 |
+| `tests/test_bytecode_phase6_debug.py` | 21 個測試：快照形狀、平坦化、往返、breakpoint 時機、runner |
 
 ## 2. 支援範圍
 
@@ -147,6 +150,11 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | arena 有界但答案不變（3000 次配置迴圈） | `test_a_loop_does_not_grow_the_arena_without_bound`、`test_the_collector_off_is_the_leak_baseline` |
 | 程式可命名的值跨 sweep 仍存活 | `test_a_struct_a_local_holds_survives_and_still_reads`、`test_a_struct_only_a_captured_cell_points_at_is_kept`、`test_a_suspended_generator_keeps_its_frame_across_a_collection` |
 | 收集對程式不可觀測 | `test_the_collector_is_invisible_to_the_program` |
+| 快照係平坦圖（cycle／共享子物件／generator） | `test_a_struct_that_contains_itself_encodes_as_a_reference`、`test_a_shared_child_appears_once_and_stays_shared`、`test_a_suspended_generator_snapshot_shows_its_parked_frame` |
+| 快照可重建 data，遇到 closure／generator 指名拒絕 | `test_scalars_and_enum_payloads_round_trip`、`test_a_closure_encodes_but_is_refused_on_decode` |
+| 同一程式快照 JSON 相同（可 diff） | `test_the_same_program_snapshots_to_the_same_json` |
+| breakpoint 喺指令**執行前**停、每圈各停一次 | `test_a_breakpoint_stops_before_the_instruction_runs`、`test_a_loop_breakpoint_stops_once_per_pass` |
+| 偵錯不改變結果與輸出 | `test_debugging_changes_neither_the_result_nor_the_output` |
 | 不動其他後端與 parity 契約 | 只加 registry 分支、`run` 的 `--backend` 選項、新目錄與新測試 |
 
 ## 5. TRACE_LABEL 同覆蓋率
@@ -215,7 +223,55 @@ roots 的定義：
 觸發點在 dispatch 迴圈的**指令邊界**：`steps % 256 == 0` 且 `len(heap.objects) >= gc_threshold`。
 唔喺 handler 中間掃，因為半建成嘅聚合（欄位未填完）喺那一刻可能真係唔可達，掃到就會誤殺。
 
-## 7. 已知差異（唔係 parity 宣稱）
+## 7. 快照同探針式偵錯器（Phase 6b／6c）
+
+### 快照：平坦物件圖
+
+```python
+from bytecode import vm_snapshot, to_json
+snap = vm_snapshot(ns["__vm__"])      # 程式跑完之後：arena + 賬本 + steps
+print(to_json(snap))                  # 決定性 JSON（sorted keys），可以 diff
+```
+
+一個 snapshot 有三部分：`heap`（`objects` 的圖）、`pinned`（host 持有的圖）、
+`frames`（活 frame 的 `fn`／`pc`／`slots`／`stack`／`upvalues`／`pending`／`error_exit`），
+外加 `stats`（`live`／`pinned`／`freed`／`collections`／`gc_threshold`）同 `steps`。
+
+圖**唔係樹**：聚合按首次到訪次序編號，之後一律寫 `{"$":"ref","i":n}`。所以自指 struct、
+兩處共用同一個 child、generator 停在自己 slots 入面，三者都只會描述一次而唔會無限遞歸
+（`test_a_struct_that_contains_itself_encodes_as_a_reference`）。
+
+`decode` 只重建 **data**（scalar、struct、enum、cell、list），碰到 closure 或 generator 會拋
+`SnapshotError`——嗰兩樣係「code＋state」，而 code 唔在快照入面。呢個係刻意拒絕，唔係未做。
+
+### 偵錯器：停止＝拍照後繼續
+
+```bash
+.venv/bin/python -m bytecode.debug prog.poly --break add:0 --break main:14 --trace --json
+```
+
+```python
+from bytecode import Debugger
+d = Debugger(ns["__vm__"], breakpoints=["add:0"], when=lambda s: s.frame.slots[0] == 2)
+value = d.run()                       # 同 ns["main"]() 一樣的值
+d.stops[0].event                      # Event(fn="add", pc=0, op="LOAD_SLOT", depth=2, steps=…)
+d.stops[0].snapshot                   # 停嗰一刻的 vm_snapshot
+d.ops()                               # trace=True 時：逐條 opcode 名
+```
+
+實作方式：`VM.on_step(vm, frames, frame, instr, steps)` 在每個指令邊界、**執行之前**被呼叫
+（`pc` 已前移，所以 event 的 `pc` 係 `frame.pc - 1`，即「即將執行」嗰條）。off 的成本就係每步
+一個 `is not None`。
+
+- breakpoint 係 `"fn:pc"` 精確匹配，配 `when` predicate 做條件式探針；每圈各停一次，唔會吞
+- stop 會帶 `frame`，所以測試可以直接檢查 slots，而 `str(stop)` 用語言格式印非 `None` 的 slot
+- `trace=True` 記 `Event` 串（`event_limit` 預設 100 000），`ops()` 直接對得住 `disassemble`
+- **唔係 pause／resume**：停止＝影快相再繼續。真正互動式 console 要能夠把 frame list 拎出嚟再放返去，
+  呢一階段嘅 dispatch 迴圈用 Python list 做，做唔到誠實嘅 resume，所以留待可序列化 VM 之後
+- `detach()`／`with` 會把 `on_step` 還原成 `None`；`test_debugging_changes_neither_the_result_nor_the_output`
+  確定開住偵錯跑出同一結果同一輸出
+
+## 8. 已知差異（唔係 parity 宣稱）
 
 | 情況 | reference（python lane） | bytecode VM |
 |---|---|---|
@@ -232,10 +288,11 @@ enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`）。
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
 唔當 parity 宣稱。
 
-## 8. 下一階段（未開始）
+## 9. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
-`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 序列化／偵錯器（VM 快照、逐步執行、frame 檢視）。
+`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅。
+未做：真正 pause／resume 的互動式偵錯器（要先有可序列化 VM）、以及 `match`／`Vec`／`format!` 等構造本身。
 未做：把 `bc:*` 標籤併入 `tools/fast_fuzz.py` 的競選迴圈（要另外決定 bytecode 算唔算一條
 differential lane），同 `match`／`Vec`／`format!` 等構造本身。
 做完一階、測試綠、commit 之後，先開下一階。
