@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .host import default_host
+from .trace import label_for_op
 
 __all__ = [
     "BytecodeCompileError",
@@ -54,6 +55,12 @@ __all__ = [
     "VM",
     "VMError",
 ]
+
+
+#: The phase this VM models.  Both the refusal message and the docs name it, so
+#: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
+#: :mod:`bytecode.lower` imports it rather than keeping a second copy.
+PHASE = "phase 5"
 
 
 class VMError(RuntimeError):
@@ -76,7 +83,7 @@ class BytecodeUnsupportedError(NotImplementedError):
     in one place: ``unsupported by bytecode backend (phase N): <what>``.
     """
 
-    def __init__(self, what: str, *, where: str = "", phase: str = "phase 4") -> None:
+    def __init__(self, what: str, *, where: str = "", phase: str = PHASE) -> None:
         text = f"unsupported by bytecode backend ({phase}): {what}"
         if where:
             text = f"{text} (at {where})"
@@ -468,6 +475,7 @@ class VM:
         stdout: Callable[[str], None] | None = None,
         step_limit: int = 1_000_000,
         host: dict[str, Callable[..., Any]] | None = None,
+        trace: Any = None,
     ) -> None:
         self.program = program
         self.heap = Heap()
@@ -475,6 +483,10 @@ class VM:
         #: and a mock one; a test passes ``MockClock().table`` instead of
         #: reaching for the wall clock.
         self.host = dict(host) if host is not None else default_host()
+        #: Optional TRACE_LABEL sink (``bytecode.trace.Trace``).  The dispatch
+        #: loop calls it with a label per executed instruction; ``None`` means
+        #: off, and the cost of being off is one ``is not None`` per step.
+        self.trace = trace
         self.steps = 0
         self.step_limit = step_limit
         self._write = stdout if stdout is not None else sys.stdout.write
@@ -538,6 +550,25 @@ class VM:
         """Advance one generator frame; ``Some(value)`` or :data:`_DONE`."""
         return self._run([frame], generator=generator)
 
+    def label(self, frame: Frame, instr: Instr) -> str | None:
+        """The TRACE_LABEL for one execution of ``instr``, or ``None``.
+
+        Mostly a table lookup, with two exceptions that only the frame knows:
+        ``RUN_DEFERS`` is a normal or an error exit depending on what reached
+        it, and a ``YIELD`` the frame is parked on is a resume, not a yield.
+        ``None`` means bookkeeping (a slot store, a stack dup): not a construct.
+        """
+        op = instr.op
+        if op == "RUN_DEFERS":
+            mode = instr.arg[1]
+            if mode == "auto":
+                mode = "error" if frame.error_exit else "normal"
+            return f"bc:defer:run:{mode}"
+        if op == "YIELD":
+            index = frame.pc - 1
+            return "bc:gen:resume" if frame.yield_pc == index else "bc:gen:yield"
+        return label_for_op(op)
+
     def disassemble(self, name: str) -> list[str]:
         """``[pc] OP arg`` lines for one function; used by failures and tests."""
         out = []
@@ -574,6 +605,10 @@ class VM:
             self.steps += 1
             if self.steps > self.step_limit:
                 raise VMError(f"step limit {self.step_limit} exceeded")
+            if self.trace is not None:
+                label = self.label(frame, instr)
+                if label is not None:
+                    self.trace(label)
 
             if instr.op == "RETURN":
                 value = frame.pop() if frame.stack else None

@@ -278,7 +278,7 @@ def test_a_host_name_outside_the_phase_is_refused_by_name(case: str) -> None:
         compile_source(source)
     message = str(caught.value)
     assert message.startswith(
-        "unsupported by bytecode backend (phase 4): host call '__"
+        "unsupported by bytecode backend (phase 5): host call '__"
     ), message
     assert "__" in message
 

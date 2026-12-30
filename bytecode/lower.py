@@ -1,4 +1,4 @@
-"""IR -> bytecode for the bytecode backend (phase 4: host calls).
+"""IR -> bytecode for the bytecode backend (phase 5: tracing).
 
 The input is the *shared* lowering IR (``compiler.lowering.ir``), the same tree
 the python / c99 / zig lanes consume, so this backend sees types after the type
@@ -35,7 +35,12 @@ becomes ``CALL_HOST`` and the callable is looked up in the VM's host table
 the table is refused by name, and a bare host name used as a value becomes
 ``LOAD_HOST`` (the reference lane allows ``let f = __time_now_ms;``).
 
-Every other node raises :class:`BytecodeUnsupportedError` with the phase-4
+Phase 5 adds no constructs: it is the VM's TRACE_LABEL support
+(:mod:`bytecode.trace`), which reads labels off the instructions that run, so
+nothing in this file changes for it.  The phase number still moves, because the
+refusal message names the current phase and a reader compares it with the docs.
+
+Every other node raises :class:`BytecodeUnsupportedError` with the phase-5
 message, so an unsupported program fails at lower time and never half-runs.
 """
 
@@ -49,6 +54,7 @@ from compiler.lowering import ir as irl
 
 from .host import SUPPORTED_HOSTS
 from .vm import (
+    PHASE,
     BytecodeCompileError,
     BytecodeUnsupportedError,
     Function,
@@ -58,14 +64,13 @@ from .vm import (
 )
 
 __all__ = [
+    "PHASE",
     "lower_module",
     "lower_source",
     "lower_program_ir",
     "free_names",
     "is_generator_return",
 ]
-
-PHASE = "phase 4"
 
 
 def is_generator_return(text: str) -> bool:

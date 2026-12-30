@@ -31,10 +31,18 @@ class BytecodeBackend(BackendBase):
 
     name = "bytecode"
 
-    def __init__(self, *, trusted: bool = True, host: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        trusted: bool = True,
+        host: dict[str, Any] | None = None,
+        trace: Any = None,
+    ) -> None:
         super().__init__(trusted=trusted)
         #: Optional host table handed to every VM this backend creates.
         self.host = host
+        #: Optional TRACE_LABEL sink (``bytecode.trace.Trace``).
+        self.trace = trace
 
     def compile(self, program: Any) -> dict[str, Any]:
         """Lower ``program`` and return ``{name: vm-runner}``.
@@ -45,7 +53,7 @@ class BytecodeBackend(BackendBase):
         """
         self._check_trust()
         bytecode: Program = lower_program_ir(program)
-        return namespace_for(bytecode, host=self.host)
+        return namespace_for(bytecode, host=self.host, trace=self.trace)
 
     def compile_bytecode(self, program: Any) -> Program:
         """The lowered unit itself, for disassembly and the VM tests."""
@@ -53,9 +61,9 @@ class BytecodeBackend(BackendBase):
         return lower_program_ir(program)
 
 
-def namespace_for(program: Program, *, stdout=None, host=None) -> dict[str, Any]:
+def namespace_for(program: Program, *, stdout=None, host=None, trace=None) -> dict[str, Any]:
     """Bind every function of ``program`` to a fresh VM instance."""
-    vm = VM(program, stdout=stdout, host=host)
+    vm = VM(program, stdout=stdout, host=host, trace=trace)
     namespace: dict[str, Any] = {}
     # Closure bodies live in `functions` too, under a `$cl` name; they are
     # reached through a value, never through the namespace.
@@ -72,13 +80,17 @@ def namespace_for(program: Program, *, stdout=None, host=None) -> dict[str, Any]
     return namespace
 
 
-def compile_source(source: str, *, stdout=None, host=None) -> dict[str, Any]:
+def compile_source(
+    source: str, *, stdout=None, host=None, trace=None
+) -> dict[str, Any]:
     """Lower and bind in one step; the tests' entry point."""
     from .lower import lower_source
 
-    return namespace_for(lower_source(source), stdout=stdout, host=host)
+    return namespace_for(lower_source(source), stdout=stdout, host=host, trace=trace)
 
 
-def run_source(source: str, entry: str, *args: Any, stdout=None, host=None) -> Any:
+def run_source(
+    source: str, entry: str, *args: Any, stdout=None, host=None, trace=None
+) -> Any:
     """Compile ``source`` and call ``entry(*args)``."""
-    return compile_source(source, stdout=stdout, host=host)[entry](*args)
+    return compile_source(source, stdout=stdout, host=host, trace=trace)[entry](*args)

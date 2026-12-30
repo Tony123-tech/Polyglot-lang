@@ -1,7 +1,7 @@
-# Bytecode 後端（第七個後端）— Phase 4
+# Bytecode 後端（第七個後端）— Phase 5
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
-Phase 4（host call＋`std:time` seam）已完成**，範圍仍然刻意收窄。
+Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -36,11 +36,13 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `bytecode/vm.py` | 值（`StructVal` / `EnumVal` / `ClosureVal` / `GeneratorVal`）、`Heap`、`Frame`、opcode dispatch |
 | `bytecode/lower.py` | 共用 IR → 平坦指令，逐節點判斷支援與否 |
 | `bytecode/host.py` | host seam：五個 `__time_*` hook、真鐘同 `MockClock` |
+| `bytecode/trace.py` | TRACE_LABEL 標籤表、`Trace`、覆蓋賬本同 runner |
 | `bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
 | `tests/test_bytecode_phase1.py` | 39 個測試：math.poly、parity、拒絕路徑、VM 自身 |
 | `tests/test_bytecode_phase2.py` | 28 個測試：closure parity、capture 語意、code shape |
 | `tests/test_bytecode_phase3.py` | 48 個測試：defer／loop／generator parity、出口次序、code shape |
 | `tests/test_bytecode_phase4.py` | 32 個測試：host seam parity、`MockClock` 決定性、arity E003、指名拒絕 |
+| `tests/test_bytecode_phase5.py` | 16 個測試：標籤可達性、動態標籤、行為不變、賬本合併、runner |
 
 ## 2. 支援範圍
 
@@ -117,7 +119,7 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 多參數 `print`（格式化） | `` `print` with 2 arguments (formatting) `` |
 
 以上全部喺 **lower 時**以
-`unsupported by bytecode backend (phase 4): <what> (at fn:line:col)` 拋出
+`unsupported by bytecode backend (phase 5): <what> (at fn:line:col)` 拋出
 （`BytecodeUnsupportedError`，承 `NotImplementedError`），程式未跑過一行。
 
 窄整數同浮點之所以要拒：reference lane 對窄整數會 wrap、對 `f64` 用 IEEE 語意，
@@ -142,7 +144,40 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | generator 協定（resume／send／yield from／完成後 defer） | `test_generators_match_the_reference_lane` |
 | 不動其他後端與 parity 契約 | 只加 registry 分支、`run` 的 `--backend` 選項、新目錄與新測試 |
 
-## 5. 已知差異（唔係 parity 宣稱）
+## 5. TRACE_LABEL 同覆蓋率
+
+Phase 5 唔加任何語言構造：加的是**執行期標籤**，用來看一次 run 究竟踩到哪些構造。
+
+```bash
+.venv/bin/python -m bytecode.trace prog.poly            # 單一程式
+.venv/bin/python -m bytecode.trace build/fuzz/corpus    # 一整個 corpus
+.venv/bin/python -m bytecode.trace prog.poly --cache build/fuzz/coverage-bytecode.json
+```
+
+```python
+from bytecode import Trace, compile_source, TARGETS
+trace = Trace()
+ns = compile_source(src, trace=trace, stdout=lambda _t: None)
+ns["main"]()
+sorted(trace.hits)        # ["bc:call:function", "bc:defer:run:error", ...]
+trace.coverage()          # 0.0 .. 1.0，分母係 len(TARGETS)
+```
+
+設計取捨（寫入 `bytecode/trace.py` 檔頭）：標籤**由已執行的指令推導**，唔係插一條 `TRACE_LABEL`
+指令。插入指令會令每份反匯編的 `pc` 全部位移，parity 測試就變成比較另一條指令流；VM 本來就逐條
+dispatch，直接由指令命名所跑的構造，資訊一樣，程式零成本，lowerer 同標籤表亦唔需要同步。
+
+- 標籤講**構造**唔講 opcode 編號：`bc:defer:run:error`、`bc:call:host`、`bc:gen:yield_from`…（27 個）
+- 兩個標籤由 frame 狀態決定，同一個 opcode 可以係兩件事：`RUN_DEFERS` 睇 `error_exit` 決定
+  normal／error；`YIELD` 第二次踩到係 `bc:gen:resume` 而唔係 `bc:gen:yield`
+- 純簿記（`LOAD_SLOT`／`STORE_SLOT`／`DUP`／`POP`…）在表內標成 `None`，唔算構造；**冇表項**的
+  opcode 才報 `bc:op:<NAME>`，呢個 catch-all 就係「標籤表落後於 VM」的訊號
+- `TARGETS` 係封閉集合，測試要求一個小 corpus 踩得晒全部 27 個標籤——死標籤會靜靜拉低覆蓋率
+- 賬本 JSON 形狀同 `tools/fuzz_cache.py` 一致（`targets`／`hits`／`coverage`），但**分開一份**
+  （`build/fuzz/coverage-bytecode.json`）：共用那份量的是 python／c99／zig 的 lowering 分支，
+  把 VM 的 run-time 標籤撈入去會令「coverage」同時代表兩件事。`tools/` 呢一階段完全冇改。
+
+## 6. 已知差異（唔係 parity 宣稱）
 
 | 情況 | reference（python lane） | bytecode VM |
 |---|---|---|
@@ -159,8 +194,10 @@ enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`）。
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
 唔當 parity 宣稱。
 
-## 6. 下一階段（未開始）
+## 7. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
-`TRACE_LABEL`＋fuzz coverage → GC／序列化／偵錯器。
+`TRACE_LABEL`＋覆蓋賬本 ✅ → GC／序列化／偵錯器。
+未做：把 `bc:*` 標籤併入 `tools/fast_fuzz.py` 的競選迴圈（要另外決定 bytecode 算唔算一條
+differential lane），同 `match`／`Vec`／`format!` 等構造本身。
 做完一階、測試綠、commit 之後，先開下一階。
