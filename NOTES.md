@@ -9749,3 +9749,29 @@ from 144 to 173.
 the non-boundary is between `o` and `y`, so the match stops before `y`. And
 `(?<=(ab))c` returns group 1 `"ab"`, because the lookbehind keeps what it
 captured — which is the whole reason sub-programs share the slot vector.
+
+**A block-bodied `errdefer` was a marker the suite also ran.** `fuzz_targets`'
+`errdefer_stmt` seed disagreed with the reference for weeks, and the note on it
+said "the lane runs errdefer on a normal return". Two defects sat behind that
+one symptom. The suite loop skipped `SDefer` and not `SErrDefer`, so the handler
+body was also emitted in statement position: `errdefer { println!("failed"); }`
+then `0` printed `failed` and returned. And `block_stmts` restored its defer
+frames with `pop()` followed by `extend(saved)`, which re-added every frame the
+block inherited — so a *block-bodied* marker, whose body opens one more frame,
+left two copies behind. `err_defers()` reads the frames at handler time, so it
+printed the body twice; a marker with an expression body, which opens no frame,
+was printed once and hid the second defect from the corpus.
+
+**`errdefer` is function-scoped, so it is now emitted from one place.** The
+reference answers nothing for a marker a nested block owns — the block is gone
+by the time the function returns its Err — and it does run the body-level one on
+both error exits. So the lane collects the function body's markers once
+(`fn_err_defers`), the handler emits them, and the suite skips them. The dep-free
+`return Err(..)` path had no way to reach that handler: a plain `return
+_pl_err(..)` never raises `_pl_Propagate`. `_pl_exit_err(..)` raises it for an
+Err value and passes an Ok through, so both exits share one copy of the cleanup;
+functions with no `errdefer` still emit the plain `return`, which is most of
+them. `tests/test_defer_lowering.py` pins the reference and the lane on five
+programs (block-bodied `defer`, block-bodied `errdefer` on a clean exit, through
+`?`, through `return Err(..)`, and one nested marker that must stay inert), and
+`errdefer_stmt` moved back into `SEED_LABEL_CASES` so `ir:SErrDefer` is credited.

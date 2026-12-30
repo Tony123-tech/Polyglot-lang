@@ -570,9 +570,10 @@ SEED_LABEL_CASES = (
             "ir:PSlice",
         ),
     ),
-    # `errdefer_stmt` is not here either: the Python lane lets `errdefer` fire
-    # on a normal return, so the case is a `stdout_mismatch` and its label is
-    # never credited.  It is pinned in `SEED_KNOWN_DEFECTS` instead.
+    # `errdefer_stmt` used to sit in `SEED_KNOWN_DEFECTS`: the lane printed a
+    # block-bodied `errdefer` on a clean return and twice on an error exit. The
+    # marker is suite-skipped and function-scoped now, so its label is credited.
+    ("errdefer_stmt", ("ir:SErrDefer",)),
     ("local_item", ("ir:SItem",)),
 )
 
@@ -589,10 +590,9 @@ SEED_LANE_REFUSALS = {
 #: These assert the *current* wrong answer, so the day the defect is fixed the
 #: test goes red and the seed moves back into `SEED_LABEL_CASES` above.  Pinned
 #: rather than allowlisted: an allowlist entry would take the bug out of the
-#: count, and this one is real.
-SEED_KNOWN_DEFECTS = {
-    "errdefer_stmt": ("ir:SErrDefer", "the lane runs errdefer on a normal return"),
-}
+#: count, and this one is real.  Empty today -- `errdefer_stmt` was the one
+#: entry, and its fix is what moved it back up.
+SEED_KNOWN_DEFECTS: dict[str, tuple[str, str]] = {}
 
 
 def test_targeted_seeds_reach_their_missing_ir_labels() -> None:
@@ -625,7 +625,11 @@ def test_a_refused_seed_still_refuses_by_name() -> None:
 
 
 def test_a_seed_with_a_known_defect_stays_red_until_it_is_fixed() -> None:
-    """The defect is pinned, not allowlisted: a fix has to wake this up."""
+    """The defect is pinned, not allowlisted: a fix has to wake this up.
+
+    Nothing is pinned today; the loop stays so the next defect has a home that
+    asserts the *wrong* answer instead of hiding it in an allowlist.
+    """
     fast_fuzz._init_worker(0)
     for name, (label, wrong) in SEED_KNOWN_DEFECTS.items():
         seed = fuzz_targets.seed_for(name)

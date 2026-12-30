@@ -131,6 +131,12 @@ The lanes are peers, not fallbacks:
 - `python_lane.py` reads like the reference backend, because it is checked
   against it: same stdout on every corpus case, `Vec`, `str`, `Result`, `?`,
   guards, chains, `with`, enums with payloads, defer/errdefer/catch/raise.
+  `errdefer` there is function-scoped, as it is in the reference: the marker is
+  emitted by the error handler and never in the statement suite, so it does not
+  run on a clean exit, it runs once when the function leaves with an Err --
+  through `?` or a written-out `return Err(..)` (`_pl_exit_err` raises the same
+  propagation the handler owns) -- and a marker a nested block owns is inert,
+  which is what the reference answers for it.
 - `c99_lane.py` spells values it cannot hold in an expression as GNU statement
   expressions, uses a tagged struct for enums, typedef'd `_PlOpt_*`/`_PlRes_*`
   and a small `_PlVec_*` runtime, and refuses exceptions.

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from compiler.lowering.codegen.python_lane import PythonLane
 from compiler.lowering.codegen.zig_lane import ZigLane
 from compiler.lowering.driver import lower_text
 
@@ -75,6 +76,50 @@ fn g() -> Result<i64, String> {
 fn main() -> i64 { g(); 0 }
 """
 
+BLOCK_DEFER = """\
+fn main() -> i64 {
+    defer { println!("d"); }
+    3
+}
+"""
+
+BLOCK_ERRDEFER_NORMAL = """\
+fn main() -> i64 {
+    errdefer { println!("failed"); }
+    0
+}
+"""
+
+BLOCK_ERRDEFER_PROPAGATE = """\
+fn h(x: i64) -> Result<i64, String> {
+    if x > 0 { Ok(x) } else { Err("neg") }
+}
+fn g(x: i64) -> Result<i64, String> {
+    errdefer { println!("failed"); }
+    let v = h(x)?;
+    Ok(v)
+}
+fn main() -> i64 { g(-1); 0 }
+"""
+
+BLOCK_ERRDEFER_ERR_RETURN = """\
+fn g() -> Result<i64, String> {
+    errdefer { println!("failed"); }
+    Err("bad")
+}
+fn main() -> i64 { g(); 0 }
+"""
+
+NESTED_ERRDEFER_INERT = """\
+fn g() -> Result<i64, String> {
+    if true {
+        errdefer { println!("nested"); }
+    }
+    Err("bad")
+}
+fn main() -> i64 { g(); 0 }
+"""
+
 #: name -> (source, stdout the reference lane prints)
 REFERENCE_CASES = {
     "block_exit": (BLOCK_EXIT, "1\n1"),
@@ -86,6 +131,20 @@ REFERENCE_CASES = {
 
 #: The three programs the Zig lane also runs: it has `defer`, no `errdefer`.
 ZIG_CASES = ("block_exit", "return_exit", "break_exit")
+
+#: Block-bodied markers: `errdefer` fires on an error exit only, once, and a
+#: marker a nested block owns is inert -- the reference answers nothing for it
+#: because that block is gone by the time the function returns its Err. The IR
+#: lane used to emit the body in the suite (so it ran on a clean return too) and
+#: keep the frame twice (so it ran twice), which `fuzz_targets.errdefer_stmt`
+#: found. name -> (source, stdout both the reference and the IR lane print).
+BLOCK_BODY_CASES = {
+    "block_defer": (BLOCK_DEFER, "d\n3"),
+    "block_errdefer_normal": (BLOCK_ERRDEFER_NORMAL, "0"),
+    "block_errdefer_propagate": (BLOCK_ERRDEFER_PROPAGATE, "failed\n0"),
+    "block_errdefer_err_return": (BLOCK_ERRDEFER_ERR_RETURN, "failed\n0"),
+    "nested_errdefer_inert": (NESTED_ERRDEFER_INERT, "0"),
+}
 
 
 def _reference(tmp_path: Path, source: str, name: str) -> str:
@@ -104,6 +163,21 @@ def _reference(tmp_path: Path, source: str, name: str) -> str:
 
 def _zig_source(source: str) -> str:
     return ZigLane().emit(lower_text(source))
+
+
+def _ir_lane(source: str, tmp_path: Path) -> str:
+    """Run the program the shared IR emits for the Python lane."""
+    path = tmp_path / "lane.py"
+    path.write_text(PythonLane().emit(lower_text(source)), encoding="utf-8")
+    finished = subprocess.run(
+        [sys.executable, str(path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert finished.returncode == 0, finished.stderr
+    return finished.stdout.strip()
 
 
 @pytest.mark.parametrize("name", sorted(REFERENCE_CASES))
@@ -135,3 +209,18 @@ def test_the_zig_lane_agrees_with_the_reference(tmp_path: Path, name: str) -> No
     )
     assert finished.returncode == 0, finished.stderr
     assert finished.stdout.strip() == expected
+
+
+@pytest.mark.parametrize("name", sorted(BLOCK_BODY_CASES))
+def test_block_bodied_errdefer_matches_the_reference(tmp_path: Path, name: str) -> None:
+    """`errdefer { .. }` runs on error exits only, once, whatever its body shape.
+
+    The body being a block is what used to break the IR lane: the marker was
+    emitted in the suite as well (a clean `return 0` printed it) and the frame
+    holding it was duplicated by the block's own save/restore (so the handler
+    printed it twice). Both sides are asserted, so a lane that drifts away from
+    the reference goes red instead of quietly redefining the semantics.
+    """
+    source, expected = BLOCK_BODY_CASES[name]
+    assert _reference(tmp_path, source, name) == expected
+    assert _ir_lane(source, tmp_path) == expected
