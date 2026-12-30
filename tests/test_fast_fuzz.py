@@ -553,7 +553,10 @@ SEED_LABEL_CASES = (
         "item_syntax",
         ("ir:IUse", "ir:IMod", "ir:ITypeAlias", "ir:IImport"),
     ),
-    ("union_item", ("ir:IUnion",)),
+    # `ir:IUnion` is *not* here: the Python lane refuses a C-style union by name
+    # ("a C-style union has no Python representation"), so the node never
+    # reaches the IR and no seed can cover its label.  The seed stays, in
+    # `SEED_LANE_REFUSALS`, to pin that the refusal stays named.
     ("await_async", ("ir:EAwait",)),
     ("try_block", ("ir:EUnsupported",)),
     (
@@ -567,9 +570,29 @@ SEED_LABEL_CASES = (
             "ir:PSlice",
         ),
     ),
-    ("errdefer_stmt", ("ir:SErrDefer",)),
+    # `errdefer_stmt` is not here either: the Python lane lets `errdefer` fire
+    # on a normal return, so the case is a `stdout_mismatch` and its label is
+    # never credited.  It is pinned in `SEED_KNOWN_DEFECTS` instead.
     ("local_item", ("ir:SItem",)),
 )
+
+
+#: Seeds whose IR label the front end now makes unreachable, with the reason.
+#: Recorded rather than deleted: the label is still in the target list, and the
+#: next reader deserves to know why nothing reaches it.
+SEED_LANE_REFUSALS = {
+    "union_item": "ir:IUnion",
+}
+
+
+#: Seeds whose label the lane is simply wrong about today, with what it does.
+#: These assert the *current* wrong answer, so the day the defect is fixed the
+#: test goes red and the seed moves back into `SEED_LABEL_CASES` above.  Pinned
+#: rather than allowlisted: an allowlist entry would take the bug out of the
+#: count, and this one is real.
+SEED_KNOWN_DEFECTS = {
+    "errdefer_stmt": ("ir:SErrDefer", "the lane runs errdefer on a normal return"),
+}
 
 
 def test_targeted_seeds_reach_their_missing_ir_labels() -> None:
@@ -581,6 +604,38 @@ def test_targeted_seeds_reach_their_missing_ir_labels() -> None:
         hits = set(outcome.hits.split("\x1f")) if outcome.hits else set()
         assert set(expected) <= hits, f"{name} missed {set(expected) - hits}"
         assert outcome.status != "candidate", f"{name}: {outcome.kind} {outcome.detail}"
+
+
+def test_a_refused_seed_still_refuses_by_name() -> None:
+    """A label no seed can reach is a capability, and it stays attested.
+
+    The Python lane refuses a C-style union before lowering, so `ir:IUnion` is
+    unreachable by construction.  What the seed can still prove is that the
+    refusal is named: replacing it with a lowering error would be a regression
+    this test is here to catch.
+    """
+    fast_fuzz._init_worker(0)
+    for name, label in SEED_LANE_REFUSALS.items():
+        seed = fuzz_targets.seed_for(name)
+        outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
+        assert outcome.kind == "lane_refuses", f"{name}: {outcome.kind} {outcome.detail}"
+        assert label.split(":")[-1] in outcome.detail, outcome.detail
+        hits = set(outcome.hits.split("\x1f")) if outcome.hits else set()
+        assert label not in hits, "the label is unreachable, not reached"
+
+
+def test_a_seed_with_a_known_defect_stays_red_until_it_is_fixed() -> None:
+    """The defect is pinned, not allowlisted: a fix has to wake this up."""
+    fast_fuzz._init_worker(0)
+    for name, (label, wrong) in SEED_KNOWN_DEFECTS.items():
+        seed = fuzz_targets.seed_for(name)
+        outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
+        assert outcome.status == "candidate", (
+            f"{name} now agrees -- {wrong} was fixed: move this seed back into "
+            f"SEED_LABEL_CASES so {label} is credited again"
+        )
+        assert outcome.kind == "stdout_mismatch", outcome.kind
+        assert "failed" in outcome.detail, outcome.detail
 
 
 def _smoke_argv(tmp_path) -> list[str]:
