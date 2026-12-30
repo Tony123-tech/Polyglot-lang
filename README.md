@@ -9,6 +9,10 @@
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
+## Star History
+
+[![Star History Chart](https://api.star-history.com/chart?repos=tony123-tech/polyglot-lang&type=date&legend=top-left)](https://www.star-history.com/?repos=tony123-tech%2Fpolyglot-lang&type=date&legend=top-left)
+
 **Write one small, typed, memory-checked library — then call it from the
 runtime you already ship. Python, C99 and Zig are doors out, not destinations
 to migrate into; no Rust toolchain, no `Cargo.toml`, no build step.**
