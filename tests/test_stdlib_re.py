@@ -242,6 +242,18 @@ def test_find_all_on_a_subject_without_a_match_is_empty(pattern):
     assert pattern("z+").find_all("abc").unwrap() == []
 
 
+def test_find_all_on_the_empty_pattern_covers_every_position(pattern):
+    # The empty pattern matches a zero-width slice at every position, including
+    # the position past the last character, so a scan never skips a spot.
+    found = pattern("").find_all("abc").unwrap()
+    assert [(item.start(), item.end()) for item in found] == [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (3, 3),
+    ]
+
+
 # -- split ----------------------------------------------------------------
 
 
