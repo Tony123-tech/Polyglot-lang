@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .host import default_host
 from .trace import label_for_op
@@ -60,7 +60,7 @@ __all__ = [
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 5"
+PHASE = "phase 6"
 
 
 class VMError(RuntimeError):
@@ -231,7 +231,7 @@ class GeneratorVal:
         if outcome is _DONE:
             self.done = True
             return EnumVal("Option", "None", ())
-        return outcome
+        return self.vm.heap.pin(outcome)
 
 
 @dataclass(frozen=True)
@@ -249,25 +249,74 @@ class UpvalueSpec:
 
 
 class Heap:
-    """Arena for aggregate values.
+    """Arena for aggregate values, and the reachability ledger over it.
 
-    Phase 1 aggregates are immutable after construction, so a handle *is* the
-    object and every read sees the same value.  The arena still exists as a
-    separate object because that is where phase 6 puts the collector and the
-    snapshot log: keeping allocation in one place now means that phase
-    changes this class and nothing else.
+    Aggregates are immutable after construction, so a handle *is* the object and
+    every read sees the same value.  The arena is what makes a collection
+    possible: allocation happens in exactly one place, so one sweep can say how
+    many aggregates a program left behind and drop the ones nothing can reach.
+
+    What a collection *is* here, precisely: Python owns the memory, so sweeping
+    does not free anything — it prunes the arena of objects the VM can no longer
+    reach from its own roots, which is what ``live`` and ``freed`` count.  A
+    value the host still holds stays pinned, so "reachable" means "reachable
+    from the VM or pinned by the host", never "the Python object died".
     """
 
     def __init__(self) -> None:
         self.objects: list[Any] = []
+        #: Objects the host holds: a closure returned to Python, a generator
+        #: parked between resumes.  A collection must never drop these.
+        self.pinned: list[Any] = []
+        self.collections = 0
+        self.freed = 0
 
     def alloc(self, value: Any) -> Any:
         self.objects.append(value)
         return value
 
+    def pin(self, value: Any) -> Any:
+        """Record that the host holds ``value``; returns it unchanged.
+
+        Scalars are skipped: they never live in the arena, and pinning every
+        integer a host call returned would make the pin list the leak it is
+        supposed to detect.
+        """
+        if value is None or isinstance(value, (bool, int, str)):
+            return value
+        self.pinned.append(value)
+        return value
+
     @property
     def live(self) -> int:
         return len(self.objects)
+
+    # -- collection --------------------------------------------------------
+
+    def collect(self, roots: Iterable[Any]) -> int:
+        """Sweep the arena, keeping everything reachable from ``roots``.
+
+        Returns how many objects were dropped.  Roots are the values a frame can
+        still name (slots, operand stack, upvalues) plus anything pinned; the
+        walk follows aggregate payloads, closure cells and generator frames, so
+        a value reached only through a captured cell survives.
+        """
+        marked: set[int] = set()
+        stack = list(roots) + list(self.pinned)
+        while stack:
+            value = stack.pop()
+            if value is None or isinstance(value, (bool, int, str)):
+                continue
+            if id(value) in marked:
+                continue
+            marked.add(id(value))
+            stack.extend(_children(value))
+        before = len(self.objects)
+        self.objects = [obj for obj in self.objects if id(obj) in marked]
+        dropped = before - len(self.objects)
+        self.collections += 1
+        self.freed += dropped
+        return dropped
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +452,27 @@ def _render_payload(value: Any) -> str:
     return _render(value)
 
 
+def _children(value: Any) -> list[Any]:
+    """What a value points at, for the reachability walk.
+
+    Unknown shapes yield nothing rather than failing: a collection must never be
+    the thing that breaks a running program.
+    """
+    if isinstance(value, StructVal):
+        return list(value.fields.values())
+    if isinstance(value, EnumVal):
+        return list(value.payload)
+    if isinstance(value, Cell):
+        return [value.value]
+    if isinstance(value, ClosureVal):
+        return list(value.upvalues)
+    if isinstance(value, GeneratorVal):
+        return [value.frame]
+    if isinstance(value, Frame):
+        return [*value.slots, *value.stack, *value.upvalues, value.delegate]
+    return []
+
+
 # ---------------------------------------------------------------------------
 # Frames and execution
 # ---------------------------------------------------------------------------
@@ -476,6 +546,7 @@ class VM:
         step_limit: int = 1_000_000,
         host: dict[str, Callable[..., Any]] | None = None,
         trace: Any = None,
+        gc_threshold: int | None = 10_000,
     ) -> None:
         self.program = program
         self.heap = Heap()
@@ -487,6 +558,9 @@ class VM:
         #: loop calls it with a label per executed instruction; ``None`` means
         #: off, and the cost of being off is one ``is not None`` per step.
         self.trace = trace
+        #: Collect once the arena holds this many aggregates.  ``None`` turns the
+        #: collector off, which is what the leak test uses as its baseline.
+        self.gc_threshold = gc_threshold
         self.steps = 0
         self.step_limit = step_limit
         self._write = stdout if stdout is not None else sys.stdout.write
@@ -508,8 +582,8 @@ class VM:
                 f"{name}() takes {len(fn.params)} argument(s), got {len(args)}"
             )
         if fn.is_generator:
-            return self._generator(fn, list(args))
-        return self._invoke(fn, list(args))
+            return self.heap.pin(self._generator(fn, list(args)))
+        return self.heap.pin(self._invoke(fn, list(args)))
 
     def call_value(self, closure: "ClosureVal", *args: Any) -> Any:
         """Call a closure value with ``args``.
@@ -523,8 +597,12 @@ class VM:
         if fn is None:
             raise VMError(f"call to unknown closure {closure.fn!r}")
         if fn.is_generator:
-            return self._generator(fn, list(args), upvalues=closure.upvalues)
-        return self._invoke(fn, list(args), upvalues=closure.upvalues)
+            return self.heap.pin(
+                self._generator(fn, list(args), upvalues=closure.upvalues)
+            )
+        return self.heap.pin(
+            self._invoke(fn, list(args), upvalues=closure.upvalues)
+        )
 
     def call_host(self, name: str, args: list[Any]) -> Any:
         """Run one reserved host name (``__time_now_ms`` ...).
@@ -549,6 +627,28 @@ class VM:
     def run_frame(self, frame: "Frame", generator: "GeneratorVal") -> Any:
         """Advance one generator frame; ``Some(value)`` or :data:`_DONE`."""
         return self._run([frame], generator=generator)
+
+    def roots(
+        self, frames: list[Frame], generator: "GeneratorVal | None" = None
+    ) -> list[Any]:
+        """What a collection may start from: the live frames, plus the generator
+        being driven when it is not on the list (a resume from the host)."""
+        roots: list[Any] = list(frames)
+        if generator is not None:
+            roots.append(generator.frame)
+        return roots
+
+    def collect(
+        self, frames: list[Frame], generator: "GeneratorVal | None" = None
+    ) -> int:
+        """Sweep the arena, keeping what ``frames`` can still reach."""
+        return self.heap.collect(self.roots(frames, generator))
+
+    def collect_now(self) -> int:
+        """Collect from the host's point of view: no frames are live, so only
+        pinned values survive.  This is how a test asks "what did it leave
+        behind?" after the program finished."""
+        return self.heap.collect([])
 
     def label(self, frame: Frame, instr: Instr) -> str | None:
         """The TRACE_LABEL for one execution of ``instr``, or ``None``.
@@ -609,6 +709,15 @@ class VM:
                 label = self.label(frame, instr)
                 if label is not None:
                     self.trace(label)
+            if (
+                self.gc_threshold is not None
+                and self.steps % 256 == 0
+                and len(self.heap.objects) >= self.gc_threshold
+            ):
+                # Collected at an instruction boundary, where the frame list is
+                # the complete set of roots — never in the middle of a handler,
+                # where a half-built aggregate would look unreachable.
+                self.collect(frames, generator)
 
             if instr.op == "RETURN":
                 value = frame.pop() if frame.stack else None

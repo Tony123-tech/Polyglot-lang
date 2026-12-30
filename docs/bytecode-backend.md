@@ -1,7 +1,8 @@
-# Bytecode 後端（第七個後端）— Phase 5
+# Bytecode 後端（第七個後端）— Phase 6
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
-Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）已完成**，範圍仍然刻意收窄。
+Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
+Phase 6（堆可達性賬本／collector）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -43,6 +44,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase3.py` | 48 個測試：defer／loop／generator parity、出口次序、code shape |
 | `tests/test_bytecode_phase4.py` | 32 個測試：host seam parity、`MockClock` 決定性、arity E003、指名拒絕 |
 | `tests/test_bytecode_phase5.py` | 16 個測試：標籤可達性、動態標籤、行為不變、賬本合併、runner |
+| `tests/test_bytecode_phase6.py` | 14 個測試：arena 有界、跨 sweep 存活、程式不可觀測、cycle 終止 |
 
 ## 2. 支援範圍
 
@@ -119,7 +121,7 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 多參數 `print`（格式化） | `` `print` with 2 arguments (formatting) `` |
 
 以上全部喺 **lower 時**以
-`unsupported by bytecode backend (phase 5): <what> (at fn:line:col)` 拋出
+`unsupported by bytecode backend (phase 6): <what> (at fn:line:col)` 拋出
 （`BytecodeUnsupportedError`，承 `NotImplementedError`），程式未跑過一行。
 
 窄整數同浮點之所以要拒：reference lane 對窄整數會 wrap、對 `f64` 用 IEEE 語意，
@@ -142,6 +144,9 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | 子集外乾淨拒絕 | 各 phase 的 `test_unsupported_constructs_raise_the_phase_message` |
 | defer 出口次序（return／break／continue／error／LIFO／巢狀） | `test_defer_order_matches_the_reference_lane` |
 | generator 協定（resume／send／yield from／完成後 defer） | `test_generators_match_the_reference_lane` |
+| arena 有界但答案不變（3000 次配置迴圈） | `test_a_loop_does_not_grow_the_arena_without_bound`、`test_the_collector_off_is_the_leak_baseline` |
+| 程式可命名的值跨 sweep 仍存活 | `test_a_struct_a_local_holds_survives_and_still_reads`、`test_a_struct_only_a_captured_cell_points_at_is_kept`、`test_a_suspended_generator_keeps_its_frame_across_a_collection` |
+| 收集對程式不可觀測 | `test_the_collector_is_invisible_to_the_program` |
 | 不動其他後端與 parity 契約 | 只加 registry 分支、`run` 的 `--backend` 選項、新目錄與新測試 |
 
 ## 5. TRACE_LABEL 同覆蓋率
@@ -177,7 +182,40 @@ dispatch，直接由指令命名所跑的構造，資訊一樣，程式零成本
   （`build/fuzz/coverage-bytecode.json`）：共用那份量的是 python／c99／zig 的 lowering 分支，
   把 VM 的 run-time 標籤撈入去會令「coverage」同時代表兩件事。`tools/` 呢一階段完全冇改。
 
-## 6. 已知差異（唔係 parity 宣稱）
+## 6. 堆與可達性賬本（Phase 6）
+
+先講清楚 collector 喺呢一階段**做咩**：**Python 仍然擁有記憶體**，sweep 唔會釋放任何
+Python 物件。它做的是把 VM 自己**已不可達**的聚合由 arena 剔除，`live`／`freed`／`collections`
+係賬本數字，唔係 RSS。呢個係刻意選擇：VM 係用 Python 寫嘅，真正嘅記憶體回收交返俾 CPython；
+VM 要在此階段證明嘅係「邊啲值仲活著」這件事本身，因為 phase 3 的 generator frame、
+phase 2 的 cell、host 持有的值三條路都係「唔喺 frame 上但仍然合法」的引用。
+
+```python
+from bytecode import compile_source
+ns = compile_source(src)
+vm = ns["__vm__"]
+vm.gc_threshold = 100      # 預設 10_000；None = 關閉（測試的 leak 基線）
+ns["main"]()
+vm.heap.live, vm.heap.collections, vm.heap.freed   # 例：50, 28, 2951
+vm.collect_now()           # -> 由 host 主動掃一次，回傳今次掃走幾多
+```
+
+roots 的定義：
+
+| root | 來源 |
+|---|---|
+| 活 frame | 每個 `Frame` 的 `slots`、值堆疊、`upvalues` |
+| 被驅動的 generator frame | `GeneratorVal.frame`（未完成即仍係 root） |
+| host 持有 | `Heap.pin(v)`，`VM.call`／`call_value`／`GeneratorVal.step` 的聚合回傳值自動 pin |
+
+走訪經 `StructVal.fields`／`EnumVal.payload`／`Cell.value`／`ClosureVal.upvalues`／
+`GeneratorVal.frame`／`Frame`，用已訪問集合避免 cycle 無限走（測試 `test_the_walk_terminates_on_a_cycle`）。
+未知值形狀唔會拋，直接當葉節點行過（`test_an_unknown_value_shape_is_walked_past`）。
+
+觸發點在 dispatch 迴圈的**指令邊界**：`steps % 256 == 0` 且 `len(heap.objects) >= gc_threshold`。
+唔喺 handler 中間掃，因為半建成嘅聚合（欄位未填完）喺那一刻可能真係唔可達，掃到就會誤殺。
+
+## 7. 已知差異（唔係 parity 宣稱）
 
 | 情況 | reference（python lane） | bytecode VM |
 |---|---|---|
@@ -194,10 +232,10 @@ enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`）。
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
 唔當 parity 宣稱。
 
-## 7. 下一階段（未開始）
+## 8. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
-`TRACE_LABEL`＋覆蓋賬本 ✅ → GC／序列化／偵錯器。
+`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 序列化／偵錯器（VM 快照、逐步執行、frame 檢視）。
 未做：把 `bc:*` 標籤併入 `tools/fast_fuzz.py` 的競選迴圈（要另外決定 bytecode 算唔算一條
 differential lane），同 `match`／`Vec`／`format!` 等構造本身。
 做完一階、測試綠、commit 之後，先開下一階。
