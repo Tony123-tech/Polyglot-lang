@@ -3,7 +3,7 @@
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
 Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）、Phase 7（`match`）、
-Phase 8（`Vec<T>`）已完成**，範圍仍然刻意收窄。
+Phase 8（`Vec<T>`）、Phase 9（可序列化 run＋真正 pause／resume 偵錯器）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -40,6 +40,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `bytecode/host.py` | host seam：五個 `__time_*` hook、真鐘同 `MockClock` |
 | `bytecode/trace.py` | TRACE_LABEL 標籤表、`Trace`、覆蓋賬本同 runner |
 | `bytecode/snapshot.py` | 平坦物件圖（heap＋frames）、`encode`／`decode`、決定性 JSON |
+| `bytecode/serialize.py` | 可續跑的 run 文件：frames／heap 圖／steps／code digest、`Run.resume()` |
 | `bytecode/debug.py` | 探針式偵錯器：步進記錄、breakpoint、stop 快照、`python -m bytecode.debug` |
 | `bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
 | `tests/test_bytecode_phase1.py` | 39 個測試：math.poly、parity、拒絕路徑、VM 自身 |
@@ -51,6 +52,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase6_debug.py` | 21 個測試：快照形狀、平坦化、往返、breakpoint 時機、runner |
 | `tests/test_bytecode_phase7.py` | 26 個測試：`match` parity 18 個程式、拒絕路徑、code shape |
 | `tests/test_bytecode_phase8.py` | 24 個測試：`Vec` parity 15 個程式、變更原物件、GC 存活、快照往返、拒絕路徑 |
+| `tests/test_bytecode_phase9.py` | 17 個測試：run 文件形狀、digest、跨 VM／CLI 續跑、pause 只行一次、step 恰好一條 |
 
 ## 2. 支援範圍
 
@@ -306,8 +308,8 @@ d.ops()                               # trace=True 時：逐條 opcode 名
 - breakpoint 係 `"fn:pc"` 精確匹配，配 `when` predicate 做條件式探針；每圈各停一次，唔會吞
 - stop 會帶 `frame`，所以測試可以直接檢查 slots，而 `str(stop)` 用語言格式印非 `None` 的 slot
 - `trace=True` 記 `Event` 串（`event_limit` 預設 100 000），`ops()` 直接對得住 `disassemble`
-- **唔係 pause／resume**：停止＝影快相再繼續。真正互動式 console 要能夠把 frame list 拎出嚟再放返去，
-  呢一階段嘅 dispatch 迴圈用 Python list 做，做唔到誠實嘅 resume，所以留待可序列化 VM 之後
+- Phase 6c 當時**未做 pause／resume**：停止＝影快相再繼續。真正互動式 console 要能夠把 frame list
+  拎出嚟再放返去，所以留待 phase 9 的可序列化 VM（見 §9）
 - `detach()`／`with` 會把 `on_step` 還原成 `None`；`test_debugging_changes_neither_the_result_nor_the_output`
   確定開住偵錯跑出同一結果同一輸出
 
@@ -335,11 +337,63 @@ enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`），
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
 唔當 parity 宣稱。
 
-## 9. 下一階段（未開始）
+## 9. 可序列化 run 同互動式偵錯器（Phase 9）
+
+Phase 6b 的快照**故意唔重建 code**（closure／generator 會拋 `SnapshotError`）。Phase 9 係另一半：
+把整部機器寫低，再喺**全新 VM** 用同一份原始碼重建，然後由同一個 `pc` 續跑。
+
+```python
+from bytecode import Interactive, load_run, save_run, program_digest, to_json
+
+session = Interactive(ns["__vm__"], breakpoints=["main:8"], source=src).start()
+session.continue_()                       # 停喺 main:8 之前，指令尚未執行
+doc = save_run(session.vm, session.frames, source=src)
+to_json(doc)                              # 決定性 JSON：同位置同文字
+run = load_run(json.loads(to_json(doc)))  # 新 VM，由 doc["source"] 重新 lower
+run.resume()                              # 續跑，同一次直跑答案一樣
+```
+
+| 部分 | 內容 |
+|---|---|
+| `frames` | 每個 frame 的 `fn`／`pc`／`slots`／`stack`／`upvalues`／`pending`／`continuations`／`delegate`／`sent`／`yield_pc`／`error_exit` |
+| `nodes` | 同快照一樣的平坦值圖，但 `closure`／`generator`／`frame` 係**可重建**的節點（唔再拒絕） |
+| `program` | `program_digest()`：code＋slot 數＋upvalue spec＋defer 入口的 sha256 前 16 位 |
+| `steps` | 已執行的指令數，續跑會照樣累加（`step_limit` 唔會被 reset 偷偷放寬） |
+| `source` | 呼叫時傳入才有；冇就 `load_run` 要你另外交 `vm=` 或 `source=` |
+
+`source=` 參數**優先於**文件內的一份：所以「程式改過之後再 load」會撞到 digest 而被拒
+（`this run belongs to a different program`），唔會靜靜跑另一個程式。
+digest **唔包行號**：加個註解唔會令舊 run 失效，改一條指令就會。
+
+### 真 pause／resume
+
+```bash
+.venv/bin/python -m bytecode.debug prog.poly --interactive      # bc> 提示符
+.venv/bin/python -m bytecode.debug prog.poly --steps 6 --save run.json
+.venv/bin/python -m bytecode.debug prog.poly --load run.json --interactive
+```
+
+指令：`s [n]`、`c`、`bt`、`slots`、`p N`、`stack`、`dis [fn]`、`b FN:PC`、`heap`、`snap [FILE]`、
+`save FILE`、`load FILE`、`q`。
+
+機制：hook 喺指令邊界 `raise Pause`，`Pause` 帶住 frame list 離開 dispatch 迴圈——未入 handler、
+未 pop frame、未 push 值，所以狀態係完整嘅。**pc 會回捲到該指令**，令續跑真係由它開始。
+
+兩個踩過的坑，都係「唔回捲就錯，回捲得唔對就死循環」：
+
+- `Pause.event` 要**凍結** `pc`：frame 一續跑 `pc` 就變，讀 live 值會報錯位置
+- 續跑第一條指令唔可以再停：`_resume_skip` 令 resume 之後的第一次 hook 直接放行，
+  否則同一個 pause 會自我重播無限次（測試 `test_the_instruction_the_pause_stopped_on_runs_once_not_twice`）
+
+## 10. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
-`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅。
-未做：可序列化 VM＋真正 pause／resume 的互動式偵錯器（現時停止＝拍照後繼續），
-`format!`／`VecDeque`／`HashMap` 等構造，以及把 `bc:*` 標籤併入 `tools/fast_fuzz.py`
-的競選迴圈（要另外決定 bytecode 算唔算一條 differential lane）。
+`TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅ →
+可序列化 run＋pause／resume 偵錯器 ✅。
+未做：`format!`／`VecDeque`／`HashMap` 等構造本身；把 `bc:*` 標籤併入 `tools/fast_fuzz.py`
+的競選迴圈（要另外決定 bytecode 算唔算一條 differential lane）；pause 只限指令邊界，
+host call 或 handler 中間唔可以停（決定性理由見上）。
+
+`PHASE` 仍然係 `phase 8`：phase 9 冇加任何語言構造，所以「未支援」訊息講的仍是子集版本，
+唔係交付編號。
 做完一階、測試綠、commit 之後，先開下一階。

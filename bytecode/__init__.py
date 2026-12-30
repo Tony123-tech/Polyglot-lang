@@ -7,13 +7,18 @@ Public surface::
     ns["add"](2, 3)          # -> 5
     ns["counter"]().resume() # -> Option::Some(0) from a generator
 
+    from bytecode import Interactive, save_run, load_run
+    run = load_run(save_run(ns["__vm__"], frames, source=src))   # paused run
+    run.resume()                                                  # continue it
+
 Modules:
     vm.py       values, heap, frames, opcode dispatch (with ``VecVal``)
     lower.py    shared IR -> flat instructions (values, closures, defer, generators, match, Vec)
     host.py     the reserved host names this phase wires (the std:time seam)
     trace.py    TRACE_LABEL: which constructs a run reached, for coverage
     snapshot.py a flat object graph of the heap and the frames, as plain data
-    debug.py    a probe debugger over the dispatch loop (steps, breakpoints)
+    debug.py    probe debugger (steps, breakpoints) plus the pause/resume prompt
+    serialize.py a run as plain data: frames, heap graph, steps, code digest
     backend.py  the ``Backend`` wrapper handed out by the registry
 """
 
@@ -23,7 +28,15 @@ from .backend import BytecodeBackend, compile_source, run_source
 from .host import MockClock, real_host
 from .trace import TARGETS, Trace
 from .snapshot import SnapshotError, decode, encode, snapshot as vm_snapshot, to_json
-from .debug import Debugger, Stop
+from .debug import Debugger, Interactive, Pause, Stop
+from .serialize import (
+    FORMAT as RUN_FORMAT,
+    SerializeError,
+    VERSION as RUN_VERSION,
+    load_run,
+    program_digest,
+    save_run,
+)
 from .lower import lower_module, lower_source
 from .vm import (
     BytecodeCompileError,
@@ -56,7 +69,15 @@ __all__ = [
     "VM",
     "VMError",
     "Debugger",
+    "Interactive",
+    "Pause",
+    "RUN_FORMAT",
+    "RUN_VERSION",
+    "SerializeError",
     "SnapshotError",
+    "load_run",
+    "program_digest",
+    "save_run",
     "Stop",
     "compile_source",
     "decode",
