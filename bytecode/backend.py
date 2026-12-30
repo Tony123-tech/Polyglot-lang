@@ -1,13 +1,17 @@
-"""The bytecode backend: phase 1 of the seventh backend.
+"""The bytecode backend: phase 4 of the seventh backend.
 
 ``get_backend("bytecode")`` returns one of these.  ``compile(program)`` lowers
 the shared IR to a flat instruction list and hands back a namespace whose
 entries run the VM, so the CLI, the visualizer and the tests treat it exactly
 like the other backends.
 
-Scope: see :mod:`bytecode.lower`.  A program outside phase 1 raises
+Scope: see :mod:`bytecode.lower`.  A program outside the current phase raises
 ``BytecodeUnsupportedError`` at compile time with the message
-``unsupported by bytecode backend (phase 1): <what>``.
+``unsupported by bytecode backend (phase N): <what>``.
+
+``host=`` hands the VM the table it calls reserved names through
+(:mod:`bytecode.host`); omitting it means the wall clock, and a test passes
+``MockClock().table`` instead.
 """
 
 from __future__ import annotations
@@ -23,12 +27,14 @@ __all__ = ["BytecodeBackend", "compile_source", "run_source"]
 
 
 class BytecodeBackend(BackendBase):
-    """Phase-1 bytecode backend."""
+    """The bytecode backend (phase 4)."""
 
     name = "bytecode"
 
-    def __init__(self, *, trusted: bool = True) -> None:
+    def __init__(self, *, trusted: bool = True, host: dict[str, Any] | None = None) -> None:
         super().__init__(trusted=trusted)
+        #: Optional host table handed to every VM this backend creates.
+        self.host = host
 
     def compile(self, program: Any) -> dict[str, Any]:
         """Lower ``program`` and return ``{name: vm-runner}``.
@@ -39,7 +45,7 @@ class BytecodeBackend(BackendBase):
         """
         self._check_trust()
         bytecode: Program = lower_program_ir(program)
-        return namespace_for(bytecode)
+        return namespace_for(bytecode, host=self.host)
 
     def compile_bytecode(self, program: Any) -> Program:
         """The lowered unit itself, for disassembly and the VM tests."""
@@ -47,9 +53,9 @@ class BytecodeBackend(BackendBase):
         return lower_program_ir(program)
 
 
-def namespace_for(program: Program, *, stdout=None) -> dict[str, Any]:
+def namespace_for(program: Program, *, stdout=None, host=None) -> dict[str, Any]:
     """Bind every function of ``program`` to a fresh VM instance."""
-    vm = VM(program, stdout=stdout)
+    vm = VM(program, stdout=stdout, host=host)
     namespace: dict[str, Any] = {}
     # Closure bodies live in `functions` too, under a `$cl` name; they are
     # reached through a value, never through the namespace.
@@ -66,13 +72,13 @@ def namespace_for(program: Program, *, stdout=None) -> dict[str, Any]:
     return namespace
 
 
-def compile_source(source: str, *, stdout=None) -> dict[str, Any]:
+def compile_source(source: str, *, stdout=None, host=None) -> dict[str, Any]:
     """Lower and bind in one step; the tests' entry point."""
     from .lower import lower_source
 
-    return namespace_for(lower_source(source), stdout=stdout)
+    return namespace_for(lower_source(source), stdout=stdout, host=host)
 
 
-def run_source(source: str, entry: str, *args: Any, stdout=None) -> Any:
+def run_source(source: str, entry: str, *args: Any, stdout=None, host=None) -> Any:
     """Compile ``source`` and call ``entry(*args)``."""
-    return compile_source(source, stdout=stdout)[entry](*args)
+    return compile_source(source, stdout=stdout, host=host)[entry](*args)

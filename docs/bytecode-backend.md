@@ -1,6 +1,7 @@
-# Bytecode 後端（第七個後端）— Phase 3
+# Bytecode 後端（第七個後端）— Phase 4
 
-狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）已完成**，範圍仍然刻意收窄。
+狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
+Phase 4（host call＋`std:time` seam）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -20,6 +21,12 @@ ns["__vm__"].disassemble("add")    # -> ["[0] LOAD_SLOT 0", ...]
 gen = ns["counter"]()              # GeneratorVal
 gen.resume()                       # -> EnumVal("Option", "Some", (0,))
 gen.send(7)
+
+# host seam：唔注入就用真鐘；測試注入決定性時鐘
+from bytecode import MockClock
+clock = MockClock()
+ns = compile_source("fn now() -> i64 { __time_now_ms() }", host=clock.table)
+ns["now"]()                        # -> 1_700_000_000_000
 ```
 
 模組位置：
@@ -28,10 +35,12 @@ gen.send(7)
 |---|---|
 | `bytecode/vm.py` | 值（`StructVal` / `EnumVal` / `ClosureVal` / `GeneratorVal`）、`Heap`、`Frame`、opcode dispatch |
 | `bytecode/lower.py` | 共用 IR → 平坦指令，逐節點判斷支援與否 |
+| `bytecode/host.py` | host seam：五個 `__time_*` hook、真鐘同 `MockClock` |
 | `bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
 | `tests/test_bytecode_phase1.py` | 39 個測試：math.poly、parity、拒絕路徑、VM 自身 |
 | `tests/test_bytecode_phase2.py` | 28 個測試：closure parity、capture 語意、code shape |
 | `tests/test_bytecode_phase3.py` | 48 個測試：defer／loop／generator parity、出口次序、code shape |
+| `tests/test_bytecode_phase4.py` | 32 個測試：host seam parity、`MockClock` 決定性、arity E003、指名拒絕 |
 
 ## 2. 支援範圍
 
@@ -80,6 +89,20 @@ Phase 3 加上控制流出口同 generator：
 - 宣告 `Iterator<T>` 但 body 冇 `yield` → 第一個 `resume()` 就 `None`
 - 一個 generator 物件一個 `Frame`；VM 用 list 做 frame stack，`CALL_VALUE` 同 `GEN_RESUME` 都唔靠 Python recursion
 
+Phase 4 加上 host call（`std:time` 的 seam）：
+
+- 五個保留名可以直接叫：`__time_now_ms`、`__time_now_ns`、`__time_monotonic_ms`、
+  `__time_monotonic_ns`、`__time_sleep_ms`；lower 出 `CALL_HOST`，callable 由 VM 的 host 表提供
+- 參數個數照 `backends/errors.HOST_CALL_ARITIES` —— 兩條 lane 讀同一張表，所以寫錯參數時
+  bytecode 出同 reference 一樣的 `E003`（`__time_now_ms expects 0 arguments, got 1`）
+- 裸名當值（`let f = __time_now_ms; f()`）→ `LOAD_HOST` 推一個 `HostFn`，`CALL_VALUE` 接住；
+  呢個寫法 reference 一樣接受
+- `__time_sleep_ms` 只喺 `millis > 0` 才睡，回 unit（`println` 印 `None`），同 reference 一致
+- host 表可注入：`compile_source(..., host=...)`、`VM(..., host=...)`、`BytecodeBackend(host=...)`；
+  預設係真鐘（`bytecode.host.real_host()`），測試用 `MockClock().table`
+- `MockClock` 只喺程式叫 sleep 時前進，所以 `__time_now_ns() == __time_now_ms() * 1_000_000`
+  永遠成立，測試可以寫死期望值
+
 ## 3. 明確拒絕（不會靜靜答錯）
 
 | 語法 | 訊息 |
@@ -88,12 +111,13 @@ Phase 3 加上控制流出口同 generator：
 | 標籤跳轉（`break 'a`）、`break value` | 逐項指名 |
 | `yield`／`yield from` 喺非 generator 函數內 | `yield outside a generator` |
 | 方法呼叫（receiver 唔係 struct、唔係 `Iterator` 的 `resume`/`send`） | `method call` |
+| 其他保留 host 名（`__fs_*`、`__http_*`、`__tcp_*`、`__tls_*`；即 seam 表其餘十四個） | `host call '__fs_exists'` |
 | cast、optional chain、index、tuple／array／range／repeat、struct update、`asm` | 逐項指名 |
 | 窄整數（`i8`／`u8`／`i16`…）與 `f32`／`f64`、`char` | `narrow integer `i8`` / `float `f64`` |
 | 多參數 `print`（格式化） | `` `print` with 2 arguments (formatting) `` |
 
 以上全部喺 **lower 時**以
-`unsupported by bytecode backend (phase 3): <what> (at fn:line:col)` 拋出
+`unsupported by bytecode backend (phase 4): <what> (at fn:line:col)` 拋出
 （`BytecodeUnsupportedError`，承 `NotImplementedError`），程式未跑過一行。
 
 窄整數同浮點之所以要拒：reference lane 對窄整數會 wrap、對 `f64` 用 IEEE 語意，
@@ -110,6 +134,9 @@ Phase 3 加上控制流出口同 generator：
 | `math.poly` 的 `add(2, 3)` 回 5（namespace 入口） | `test_math_poly_add_returns_five` |
 | CLI 跑出 `5` | `test_cli_run_prints_five_on_the_bytecode_backend` |
 | 子集內與 python reference 一致 | `test_parity_with_the_python_lane`（phase 1 12 個、phase 2 12 個、phase 3 27 個程式） |
+| host seam 同 reference 一致（11 個情境） | `test_the_time_seam_matches_the_reference_lane`（phase 4） |
+| 寫錯參數出同 reference 一樣的 `E003` | `test_a_malformed_host_call_is_the_shared_e003` |
+| 時鐘可注入且決定性 | `test_the_mock_clock_does_not_move_on_its_own`、`test_the_mock_clock_advances_by_exactly_what_the_program_slept` |
 | 子集外乾淨拒絕 | 各 phase 的 `test_unsupported_constructs_raise_the_phase_message` |
 | defer 出口次序（return／break／continue／error／LIFO／巢狀） | `test_defer_order_matches_the_reference_lane` |
 | generator 協定（resume／send／yield from／完成後 defer） | `test_generators_match_the_reference_lane` |
@@ -121,16 +148,19 @@ Phase 3 加上控制流出口同 generator：
 |---|---|---|
 | 有語句的 closure body（`|| { n = n + 1; n }`） | `E003`：a closure body with statements is not supported | 跑得到（VM 有完整 frame） |
 | Block 表達式內含 `defer`（`let r = { defer ...; r };`） | `E003`：unsupported statement DeferStmt | 跑得到 |
-| 聚合值內的字串 print（`Some("hi")`、`Err("neg")`） | Python repr，用單引號 `Some('hi')` | 用雙引號 `Some("hi")` |
+| 巢狀 enum payload（`Some(E::Custom(3))`） | Python tuple repr：`Some((Custom, 3))` | `Some(Custom(3))` |
 | 多參數 `print`（格式化） | 支援 | 指名拒絕 |
 | 窄整數、`f32`／`f64`、`char` | 支援 | 指名拒絕 |
 
-宿主（Python）拿到 closure 係 `ClosureVal`、generator 係 `GeneratorVal`；`heap.objects` 見到同一個物件，
+聚合值的 print 已經對齊：struct 欄位照語言格式（`ok: true`、`name: "yo"`），
+enum payload 照 reference 的 Python repr（`Some(True)`、`Err('boom')`）。
+
+宿主（Python）拿到 closure 係 `ClosureVal`、generator 係 `GeneratorVal`、裸 host 名係 `HostFn`；`heap.objects` 見到同一個物件，
 `vm.disassemble("<fn>$cl1")` 可以睇 closure body 的指令。第一行為差異（上表頭兩行）在測試檔內標成 VM-only，
 唔當 parity 宣稱。
 
 ## 6. 下一階段（未開始）
 
-順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` mock →
+順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
 `TRACE_LABEL`＋fuzz coverage → GC／序列化／偵錯器。
 做完一階、測試綠、commit 之後，先開下一階。

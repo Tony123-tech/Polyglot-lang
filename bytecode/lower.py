@@ -1,4 +1,4 @@
-"""IR -> bytecode for the bytecode backend (phase 3: defer and generators).
+"""IR -> bytecode for the bytecode backend (phase 4: host calls).
 
 The input is the *shared* lowering IR (``compiler.lowering.ir``), the same tree
 the python / c99 / zig lanes consume, so this backend sees types after the type
@@ -28,7 +28,14 @@ Phase 3, this file's addition:
   ``resume``/``send`` to the child, and ``resume``/``send`` are method calls on
   the generator value.
 
-Every other node raises :class:`BytecodeUnsupportedError` with the phase-3
+Phase 4, this file's addition: **host calls**.  A reserved name from
+``backends/errors.HOST_CALL_ARITIES`` is not a user function, so a call to it
+becomes ``CALL_HOST`` and the callable is looked up in the VM's host table
+(``bytecode.host``).  Only the five ``std:time`` hooks are wired; the rest of
+the table is refused by name, and a bare host name used as a value becomes
+``LOAD_HOST`` (the reference lane allows ``let f = __time_now_ms;``).
+
+Every other node raises :class:`BytecodeUnsupportedError` with the phase-4
 message, so an unsupported program fails at lower time and never half-runs.
 """
 
@@ -37,8 +44,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from backends.errors import HOST_CALL_ARITIES, check_host_call_arity
 from compiler.lowering import ir as irl
 
+from .host import SUPPORTED_HOSTS
 from .vm import (
     BytecodeCompileError,
     BytecodeUnsupportedError,
@@ -56,7 +65,7 @@ __all__ = [
     "is_generator_return",
 ]
 
-PHASE = "phase 3"
+PHASE = "phase 4"
 
 
 def is_generator_return(text: str) -> bool:
@@ -713,6 +722,25 @@ class _FnLowerer:
         # already refused by :meth:`reject_type` before dispatch.
         self.emit("LOAD_CONST", int(expr.value), line=expr.loc.line)
 
+    def host_call(self, expr: irl.ECall, name: str, args: list[Any]) -> None:
+        """Lower a call to a reserved host name (``__time_now_ms`` ...).
+
+        The reserved names are the host seam, not user functions: the call
+        becomes ``CALL_HOST`` and the callable is looked up in the VM's table at
+        run time, which is what lets a test swap the clock out.  The arity comes
+        from ``backends/errors.HOST_CALL_ARITIES`` — the table both lanes read —
+        so a malformed call is the same ``E003`` here as on the reference lane.
+        """
+        if name not in SUPPORTED_HOSTS:
+            # The seam exists, this phase does not wire it: say which, by name.
+            raise BytecodeUnsupportedError(
+                f"host call {name!r}", where=self._where(expr)
+            )
+        check_host_call_arity(name, args, line=expr.loc.line, col=expr.loc.col)
+        for arg in args:
+            self.expr(arg)
+        self.emit("CALL_HOST", (name, len(args)), line=expr.loc.line)
+
     def var(self, expr: irl.EVar) -> None:
         binding = self._lookup(expr.name)
         if binding is not None:
@@ -728,6 +756,15 @@ class _FnLowerer:
             if by_ref:
                 self.emit("DEREF", line=expr.loc.line)
             return
+        if expr.name in SUPPORTED_HOSTS:
+            # `let f = __time_now_ms; f()` — the reference lane allows a bare
+            # host name as a value; here it travels as a HostFn.
+            self.emit("LOAD_HOST", expr.name, line=expr.loc.line)
+            return
+        if expr.name in HOST_CALL_ARITIES:
+            raise BytecodeUnsupportedError(
+                f"host call {expr.name!r}", where=self._where(expr)
+            )
         if expr.name in self.program.functions:
             # `apply(inc, 4)` / `let g = inc;` — a named function used as a value
             # is a closure with no captures, same as the reference lane.
@@ -1140,6 +1177,9 @@ class _FnLowerer:
                 self.expr(args[0])
                 self.emit("CALL", (name, 1), line=expr.loc.line)
                 return
+            if name in HOST_CALL_ARITIES or name in SUPPORTED_HOSTS:
+                self.host_call(expr, name, args)
+                return
             if name in self.program.functions:
                 for arg in args:
                     self.expr(arg)
@@ -1237,9 +1277,15 @@ class _FnLowerer:
                 if outer_by_ref and not by_ref:
                     pushes.append(("DEREF", None))
                 continue
-            if name in _BUILTINS or name in self.program.functions:
-                # A builtin or a module-level function is reached by name, not
-                # captured: the VM resolves it at the call site.
+            if (
+                name in _BUILTINS
+                or name in self.program.functions
+                or name in HOST_CALL_ARITIES
+                or name in SUPPORTED_HOSTS
+            ):
+                # A builtin, a module-level function or a reserved host name is
+                # reached by name, not captured: the VM resolves it at the call
+                # site (and refuses a host name this phase does not wire).
                 continue
             raise BytecodeUnsupportedError(
                 f"unbound name {name!r} in a closure", where=self._where(expr)

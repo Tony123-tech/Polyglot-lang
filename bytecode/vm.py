@@ -12,11 +12,14 @@ It executes a flat instruction list produced by :mod:`bytecode.lower`:
   run through a trampoline inside the *same* frame so a deferred statement
   still sees the locals it was written next to;
 * suspension: a ``yield`` parks the frame's ``pc`` and operand stack; the next
-  resume pushes the sent value where the ``yield`` was.
+  resume pushes the sent value where the ``yield`` was;
+* host calls: a reserved name (``__time_now_ms`` ...) is a ``CALL_HOST``
+  instruction; the callable comes from :mod:`bytecode.host`, so the clock is
+  injectable and a test can run a program against a deterministic one.
 
-Not in this phase: host calls, ``TRACE_LABEL``, garbage collection, ``match``.
-``lower`` refuses those with :class:`BytecodeUnsupportedError`, so the VM never
-meets a construct it cannot run.
+Not in this phase: ``TRACE_LABEL``, garbage collection, ``match``.  ``lower``
+refuses those with :class:`BytecodeUnsupportedError`, so the VM never meets a
+construct it cannot run.
 
 Why a frame *list* rather than one stack: a call has to keep its own operand
 stack and locals, otherwise a nested call interleaves with the caller's
@@ -31,6 +34,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .host import default_host
+
 __all__ = [
     "BytecodeCompileError",
     "BytecodeUnsupportedError",
@@ -41,6 +46,7 @@ __all__ = [
     "Function",
     "GeneratorVal",
     "Heap",
+    "HostFn",
     "Instr",
     "Program",
     "StructVal",
@@ -70,7 +76,7 @@ class BytecodeUnsupportedError(NotImplementedError):
     in one place: ``unsupported by bytecode backend (phase N): <what>``.
     """
 
-    def __init__(self, what: str, *, where: str = "", phase: str = "phase 3") -> None:
+    def __init__(self, what: str, *, where: str = "", phase: str = "phase 4") -> None:
         text = f"unsupported by bytecode backend ({phase}): {what}"
         if where:
             text = f"{text} (at {where})"
@@ -149,6 +155,27 @@ class ClosureVal:
         if self.vm is None:
             raise VMError("this closure is detached from its VM")
         return self.vm.call_value(self, *args)
+
+
+@dataclass(frozen=True)
+class HostFn:
+    """A host callable used as a value (``let f = __time_now_ms; f()``).
+
+    The reference lane lets a program take a bare host name as a value; this is
+    the same thing minus the capture: the name travels, the body lives on the
+    machine.
+    """
+
+    name: str
+    vm: Any = field(default=None, compare=False, repr=False)
+
+    def __repr__(self) -> str:
+        return f"<host {self.name}>"
+
+    def __call__(self, *args: Any) -> Any:
+        if self.vm is None:
+            raise VMError("this host function is detached from its VM")
+        return self.vm.call_host(self.name, list(args))
 
 
 @dataclass
@@ -329,10 +356,13 @@ def _render(value: Any) -> str:
         return str(value)
     if isinstance(value, str):
         return value
+    if value is None:
+        # `println(__time_sleep_ms(1))` — the reference prints unit as `None`.
+        return "None"
     if isinstance(value, EnumVal):
         if not value.payload:
             return value.variant
-        inner = ", ".join(_render_inner(item) for item in value.payload)
+        inner = ", ".join(_render_payload(item) for item in value.payload)
         return f"{value.variant}({inner})"
     if isinstance(value, StructVal):
         inner = ", ".join(
@@ -343,9 +373,26 @@ def _render(value: Any) -> str:
 
 
 def _render_inner(value: Any) -> str:
-    """A value *inside* an aggregate: a string keeps its quotes there."""
+    """A value inside a *struct field*: a string keeps its quotes there."""
     if isinstance(value, str):
         return f'"{value}"'
+    return _render(value)
+
+
+def _render_payload(value: Any) -> str:
+    """A value inside an *enum* payload.
+
+    Measured: a struct field is rendered by the language (``ok: true``, a
+    quoted string), but an enum payload goes through the reference lane's
+    Python repr, so ``Some(true)`` prints as ``Some(True)`` and ``Err("boom")``
+    as ``Err('boom')``.  One nested case stays different: an enum variant *with*
+    a payload prints as a Python tuple there (``Some((Custom, 3))``) and as
+    ``Some(Custom(3))`` here — see docs/bytecode-backend.md.
+    """
+    if isinstance(value, str):
+        return repr(value)
+    if isinstance(value, bool):
+        return "True" if value else "False"
     return _render(value)
 
 
@@ -420,9 +467,14 @@ class VM:
         *,
         stdout: Callable[[str], None] | None = None,
         step_limit: int = 1_000_000,
+        host: dict[str, Callable[..., Any]] | None = None,
     ) -> None:
         self.program = program
         self.heap = Heap()
+        #: Reserved host name -> callable.  ``bytecode.host`` ships a real clock
+        #: and a mock one; a test passes ``MockClock().table`` instead of
+        #: reaching for the wall clock.
+        self.host = dict(host) if host is not None else default_host()
         self.steps = 0
         self.step_limit = step_limit
         self._write = stdout if stdout is not None else sys.stdout.write
@@ -461,6 +513,17 @@ class VM:
         if fn.is_generator:
             return self._generator(fn, list(args), upvalues=closure.upvalues)
         return self._invoke(fn, list(args), upvalues=closure.upvalues)
+
+    def call_host(self, name: str, args: list[Any]) -> Any:
+        """Run one reserved host name (``__time_now_ms`` ...).
+
+        The arity was settled at lower time against the shared seam table, so a
+        mismatch here means the lowering is wrong, not the program.
+        """
+        fn = self.host.get(name)
+        if fn is None:
+            raise VMError(f"host function {name!r} is not wired into this VM")
+        return fn(*args)
 
     def _generator(
         self,
@@ -623,10 +686,21 @@ class VM:
                 frames.append(self._frame(callee, call_args))
                 continue
 
+            if instr.op == "CALL_HOST":
+                name, argc = instr.arg
+                call_args = [frame.pop() for _ in range(argc)][::-1]
+                frame.push(self.call_host(name, call_args))
+                continue
+
             if instr.op == "CALL_VALUE":
                 argc = instr.arg
                 call_args = [frame.pop() for _ in range(argc)][::-1]
                 closure = frame.pop()
+                if isinstance(closure, HostFn):
+                    # `let f = __time_now_ms; f()`: a bare host name travels as
+                    # a value, and the call still lands on the host table.
+                    frame.push(self.call_host(closure.name, call_args))
+                    continue
                 if not isinstance(closure, ClosureVal):
                     raise VMError(
                         f"call of a {type(closure).__name__} value, not a closure"
@@ -705,6 +779,12 @@ class VM:
 @op("LOAD_CONST")
 def _load_const(frame: Frame, vm: VM, instr: Instr) -> None:
     frame.push(instr.arg)
+
+
+@op("LOAD_HOST")
+def _load_host(frame: Frame, vm: "VM", instr: Instr) -> None:
+    """Push a reserved host name as a value, for `let f = __time_now_ms;`."""
+    frame.push(HostFn(instr.arg, vm))
 
 
 @op("LOAD_SLOT")
