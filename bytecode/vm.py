@@ -27,8 +27,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = [
-    "BytecodeCompileError",
+    "BytecodeCompileError", 
     "BytecodeUnsupportedError",
+    "Cell",
+    "ClosureVal",
     "EnumVal",
     "Frame",
     "Function",
@@ -36,6 +38,7 @@ __all__ = [
     "Instr",
     "Program",
     "StructVal",
+    "UpvalueSpec",
     "VM",
     "VMError",
 ]
@@ -61,8 +64,8 @@ class BytecodeUnsupportedError(NotImplementedError):
     in one place: ``unsupported by bytecode backend (phase 1): <what>``.
     """
 
-    def __init__(self, what: str, *, where: str = "") -> None:
-        text = f"unsupported by bytecode backend (phase 1): {what}"
+    def __init__(self, what: str, *, where: str = "", phase: str = "phase 2") -> None:
+        text = f"unsupported by bytecode backend ({phase}): {what}"
         if where:
             text = f"{text} (at {where})"
         super().__init__(text)
@@ -104,6 +107,56 @@ class EnumVal:
             return f"{self.ty}::{self.variant}"
         inner = ", ".join(repr(item) for item in self.payload)
         return f"{self.ty}::{self.variant}({inner})"
+
+
+@dataclass
+class Cell:
+    """One boxed variable: the sharing unit a by-reference capture needs.
+
+    A closure that outlives its defining call must still see later writes to the
+    captured local, so the slot holds a ``Cell`` and both sides read and write
+    through it.  ``move`` closures capture the *value* instead and need no cell.
+    """
+
+    value: Any = None
+
+
+@dataclass
+class ClosureVal:
+    """A function value: which function, plus the values it captured.
+
+    ``upvalues`` holds ``Cell`` objects for by-reference captures and plain
+    values for ``move`` captures, in the order ``Function.upvalues`` lists.
+    """
+
+    fn: str
+    upvalues: tuple[Any, ...] = ()
+    #: The machine that made this value, so a closure handed back to Python is
+    #: still callable (`ns["mk"](2)(3)`) the way the reference lane's function
+    #: object is.  Not part of equality or repr: it is plumbing, not data.
+    vm: Any = field(default=None, compare=False, repr=False)
+
+    def __repr__(self) -> str:
+        return f"<closure {self.fn}>"
+
+    def __call__(self, *args: Any) -> Any:
+        if self.vm is None:
+            raise VMError("this closure is detached from its VM")
+        return self.vm.call_value(self, *args)
+
+
+@dataclass(frozen=True)
+class UpvalueSpec:
+    """Where one captured value comes from, as seen by the *enclosing* frame."""
+
+    #: True when the value comes from the enclosing frame's own upvalue list.
+    from_upvalue: bool
+    #: Slot index or upvalue index, depending on ``from_upvalue``.
+    index: int
+    #: True for a shared cell (`|x| ...`), False for a copied value (`move ||`).
+    by_ref: bool
+    #: The source name, for disassembly only.
+    name: str = ""
 
 
 class Heap:
@@ -158,6 +211,11 @@ class Function:
     code: list[Instr] = field(default_factory=list)
     slot_count: int = 0
     ret: str = ""
+    #: Captured values this function expects, in the order they were captured.
+    upvalues: list[UpvalueSpec] = field(default_factory=list)
+    #: Parameter slots a nested closure shares: the frame boxes those arguments
+    #: on entry, so a capture made later already points at the shared cell.
+    boxed_params: tuple[int, ...] = ()
 
 
 @dataclass
@@ -167,6 +225,9 @@ class Program:
     functions: dict[str, Function] = field(default_factory=dict)
     structs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     enums: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: Names the namespace exposes; closure bodies live in ``functions`` too but
+    #: are reached through a value, never by name.
+    entries: set[str] = field(default_factory=set)
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +276,7 @@ class Frame:
     slots: list[Any]
     stack: list[Any] = field(default_factory=list)
     pc: int = 0
+    upvalues: tuple[Any, ...] = ()
 
     def push(self, value: Any) -> None:
         self.stack.append(value)
@@ -268,6 +330,19 @@ class VM:
             )
         return self._invoke(fn, list(args))
 
+    def call_value(self, closure: "ClosureVal", *args: Any) -> Any:
+        """Call a closure value with ``args``.
+
+        A closure is not a name, so it cannot go through :meth:`call`; this is
+        the entry the host uses (``ClosureVal.__call__``) and the tests use.
+        """
+        if not isinstance(closure, ClosureVal):
+            raise VMError(f"call of a {type(closure).__name__} value, not a closure")
+        fn = self.program.functions.get(closure.fn)
+        if fn is None:
+            raise VMError(f"call to unknown closure {closure.fn!r}")
+        return self._invoke(fn, list(args), upvalues=closure.upvalues)
+
     def disassemble(self, name: str) -> list[str]:
         """``[pc] OP arg`` lines for one function; used by failures and tests."""
         out = []
@@ -277,8 +352,14 @@ class VM:
 
     # -- execution ---------------------------------------------------------
 
-    def _invoke(self, fn: Function, args: list[Any]) -> Any:
-        frames = [self._frame(fn, args)]
+    def _invoke(
+        self,
+        fn: Function,
+        args: list[Any],
+        *,
+        upvalues: tuple[Any, ...] = (),
+    ) -> Any:
+        frames = [self._frame(fn, args, upvalues=upvalues)]
         while frames:
             frame = frames[-1]
             if frame.pc >= len(frame.fn.code):
@@ -316,19 +397,53 @@ class VM:
                 frames.append(self._frame(callee, call_args))
                 continue
 
+            if instr.op == "CALL_VALUE":
+                argc = instr.arg
+                call_args = [frame.pop() for _ in range(argc)][::-1]
+                closure = frame.pop()
+                if not isinstance(closure, ClosureVal):
+                    raise VMError(
+                        f"call of a {type(closure).__name__} value, not a closure"
+                    )
+                callee = self.program.functions.get(closure.fn)
+                if callee is None:
+                    raise VMError(f"call to unknown closure {closure.fn!r}")
+                if len(call_args) != len(callee.params):
+                    raise VMError(
+                        f"{closure.fn}() takes {len(callee.params)} argument(s), "
+                        f"got {len(call_args)}"
+                    )
+                frames.append(
+                    self._frame(callee, call_args, upvalues=closure.upvalues)
+                )
+                continue
+
             handler = OPS.get(instr.op)
             if handler is None:
                 raise VMError(f"unknown opcode {instr.op!r}")
             handler(frame, self, instr)
         raise VMError("no frame returned a value")
 
-    def _frame(self, fn: Function, args: list[Any]) -> Frame:
+    def _frame(
+        self,
+        fn: Function,
+        args: list[Any],
+        *,
+        upvalues: tuple[Any, ...] = (),
+    ) -> Frame:
         if len(args) > fn.slot_count:
             # slot_count covers the params; more arguments than params is a
             # lowering bug, not a user error, and would silently drop values.
             raise VMError(f"{fn.name}() got {len(args)} slots for {fn.slot_count}")
+        if len(upvalues) != len(fn.upvalues):
+            raise VMError(
+                f"{fn.name}() expects {len(fn.upvalues)} upvalue(s), "
+                f"got {len(upvalues)}"
+            )
         slots = list(args) + [None] * (fn.slot_count - len(args))
-        return Frame(fn=fn, slots=slots)
+        for index in fn.boxed_params:
+            slots[index] = Cell(slots[index])
+        return Frame(fn=fn, slots=slots, upvalues=tuple(upvalues))
 
     # -- builtins ----------------------------------------------------------
 
@@ -454,6 +569,53 @@ def _alloc_enum(frame: Frame, vm: VM, instr: Instr) -> None:
     ty, variant, arity = instr.arg
     values = [frame.pop() for _ in range(arity)][::-1]
     frame.push(vm.heap.alloc(EnumVal(ty, variant, tuple(values))))
+
+
+@op("MAKE_CELL")
+def _make_cell(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(Cell(frame.pop()))
+
+
+@op("DEREF")
+def _deref(frame: Frame, vm: VM, instr: Instr) -> None:
+    cell = frame.pop()
+    if not isinstance(cell, Cell):
+        raise VMError(f"dereference of a {type(cell).__name__} value")
+    frame.push(cell.value)
+
+
+@op("STORE_SLOT_BOXED")
+def _store_slot_boxed(frame: Frame, vm: VM, instr: Instr) -> None:
+    # A boxed slot keeps its cell: replacing the cell would cut every closure
+    # that already captured it off from later writes.
+    value = frame.pop()
+    cell = frame.slots[instr.arg]
+    if not isinstance(cell, Cell):
+        raise VMError(f"slot {instr.arg} is not boxed")
+    cell.value = value
+    frame.push(None)
+
+
+@op("LOAD_UPVALUE")
+def _load_upvalue(frame: Frame, vm: VM, instr: Instr) -> None:
+    frame.push(frame.upvalues[instr.arg])
+
+
+@op("STORE_UPVALUE")
+def _store_upvalue(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    cell = frame.upvalues[instr.arg]
+    if not isinstance(cell, Cell):
+        raise VMError("assignment to a by-value capture")
+    cell.value = value
+    frame.push(None)
+
+
+@op("MAKE_CLOSURE")
+def _make_closure(frame: Frame, vm: VM, instr: Instr) -> None:
+    fn_name, specs = instr.arg
+    captured = [frame.pop() for _ in specs][::-1]
+    frame.push(vm.heap.alloc(ClosureVal(fn_name, tuple(captured), vm)))
 
 
 @op("GET_FIELD")

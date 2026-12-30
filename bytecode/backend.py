@@ -51,7 +51,10 @@ def namespace_for(program: Program, *, stdout=None) -> dict[str, Any]:
     """Bind every function of ``program`` to a fresh VM instance."""
     vm = VM(program, stdout=stdout)
     namespace: dict[str, Any] = {}
-    for name in program.functions:
+    # Closure bodies live in `functions` too, under a `$cl` name; they are
+    # reached through a value, never through the namespace.
+    exposed = program.entries or set(program.functions)
+    for name in sorted(exposed):
 
         def runner(*args: Any, _name: str = name) -> Any:
             return vm.call(_name, *args)

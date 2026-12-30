@@ -8,7 +8,7 @@ The phase-1 contract, in the order the acceptance criteria state it:
    entry the CLI calls.
 2. Everything inside the subset agrees with the python reference lane.
 3. A construct outside the subset raises ``BytecodeUnsupportedError`` with
-   "unsupported by bytecode backend (phase 1)" and names the construct.
+   "unsupported by bytecode backend (phase 2)" and names the construct.
 4. The other backends are untouched (no test in this file imports them for
    anything but the parity comparison).
 """
@@ -94,10 +94,11 @@ def test_cli_run_prints_five_on_the_bytecode_backend(tmp_path):
     assert result.stdout.strip() == "5"
 
 
-def test_cli_run_reports_the_phase_message_for_a_closure(tmp_path):
-    program = tmp_path / "closure.poly"
+def test_cli_run_reports_the_phase_message_for_a_loop(tmp_path):
+    # Closures landed in phase 2; a `while` loop is still outside the subset.
+    program = tmp_path / "loop.poly"
     program.write_text(
-        "fn main() { let f = |x: i64| x + 1; print(f(1)); }\n"
+        "fn main() { let mut i = 0; while i < 2 { i = i + 1; } print(i); }\n"
     )
     result = subprocess.run(
         [sys.executable, "-m", "api.cli", "run", str(program), "--backend", "bytecode"],
@@ -108,8 +109,8 @@ def test_cli_run_reports_the_phase_message_for_a_closure(tmp_path):
     )
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert "unsupported by bytecode backend (phase 1)" in combined
-    assert "closure" in combined
+    assert "unsupported by bytecode backend (phase 2)" in combined
+    assert "while loop" in combined
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +229,6 @@ def test_values_are_allocated_on_the_heap():
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED = {
-    "closure": ("fn f() -> i64 { let g = |x: i64| x; g(1) }", "closure"),
     "defer": ("fn f() -> i64 { defer { } 1 }", "defer"),
     "yield": ("fn f() -> i64 { yield 1; 2 }", "yield"),
     "while loop": ("fn f() -> i64 { let i = 0; while i < 2 { } 1 }", "while loop"),
@@ -250,7 +250,7 @@ def test_unsupported_constructs_raise_the_phase_message(name):
     with pytest.raises(BytecodeUnsupportedError) as caught:
         compile_source(source)
     message = str(caught.value)
-    assert message.startswith("unsupported by bytecode backend (phase 1):")
+    assert message.startswith("unsupported by bytecode backend (phase 2):")
     assert hint in message, message
 
 
@@ -270,6 +270,13 @@ def test_unsupported_error_is_a_not_implemented_error():
     # backend gap rather than a crash in this project's own code.
     with pytest.raises(NotImplementedError):
         compile_source("fn f(n: i64) -> i64 { yield n }")
+
+
+def test_closures_are_no_longer_refused():
+    # The phase-1 refusal for `|x| ...` was lifted in phase 2; this test pins
+    # the hand-over so a regression to "unsupported" is visible.
+    ns = compile_source("fn f() -> i64 { let g = |x: i64| x + 1; g(4) }")
+    assert ns["f"]() == 5
 
 
 # ---------------------------------------------------------------------------

@@ -17,7 +17,10 @@ from __future__ import annotations
 from .backend import BytecodeBackend, compile_source, run_source
 from .lower import lower_module, lower_source
 from .vm import (
+    BytecodeCompileError,
     BytecodeUnsupportedError,
+    Cell,
+    ClosureVal,
     EnumVal,
     Program,
     StructVal,
@@ -27,6 +30,9 @@ from .vm import (
 
 __all__ = [
     "BytecodeBackend",
+    "BytecodeCompileError",
+    "Cell",
+    "ClosureVal",
     "BytecodeUnsupportedError",
     "EnumVal",
     "Program",
